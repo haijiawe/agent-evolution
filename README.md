@@ -364,6 +364,8 @@ lint：否则在 stable 上开发的人可以写出一个钉死版本的工具�
 
 - Rust 的 provider 通过钉死的 `webpki-roots` 包接受 `https://`，另外可以用一个可选的 `ca_file` PEM
   （见 `crates/llm/README.md`）配私有 CA。移植期间没有对示例端点发过真实请求。
+  2026-11-23 补了两轮真模型任务，但走的是本机网关的 `http://127.0.0.1`（模型是真的，TLS 那一段没经过），
+  所以 `https://` 加根证书这条路径仍然只对着脚本化服务器验证过。
 
 - 从本机做交叉目标 release 构建只是编译检查；见工具链一节与 `docs/release.md`。
   CI 用它声称的产物的原生 runner。

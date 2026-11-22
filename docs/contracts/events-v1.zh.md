@@ -149,11 +149,11 @@ Go 的消息是信息性的，不是规范性的：实现 MUST 把这个条件�
 
 ## 4. 事件类型
 
-v1 的类型目录是**开放的**。今天 `hearth` 里这三十五种类型各有生产者：
+v1 的类型目录是**开放的**。今天 `hearth` 里这三十六种类型各有生产者：
 
 | `type` | 发出时机 | 当前生产者里的载荷成员 |
 |     |     |     |
-| `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 8 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
+| `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `workbench`（生效的能力包，§4.0.14），可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 8 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
 | `session/end` | 一个**终结性**会话结束时（子会话有；可续的会话没有——见下文） | `reason`（`completed` \| `aborted`）、`turns` |
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
 | `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序） |
@@ -162,7 +162,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十五种类型各
 | `step/end` | 一次模型调用结束时 | `index`、`reason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`） |
 | `llm/call` | 一个请求即将发出时 | `model`、`messages`（数量）、`tools`（名字），可选的 `temperature`、`maxTokens` |
 | `user/message` | 用户输入被接受时（在轮次开始时，或在支持转向的界面上于轮次中途——该界面在收下输入时写这一行，而循环只会在下一个步边界把文本放到模型面前，绝不会写第二行） | `text`、`attachments`（数组） |
-| `assistant/message` | 某一步的模型输出 | `text`、`stopReason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`），可选的 `partial`、`usage`（`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`）、`durationMs` |
+| `assistant/message` | 某一步的模型输出 | `text`、`stopReason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`），可选的 `partial`、可选的 `reasoning`（§4.0.15）、`usage`（`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`，可选的 `uncachedInputTokens`——§4.0.15）、`durationMs` |
 | `tool/call` | 工具即将运行时 | `callId`、`tool`、`args`（对象） |
 | `tool/result` | 工具结束时 | `callId`、`tool`、`ok`（布尔）、`output`，可选的 `code`（当 `ok` 为 false 时）、`truncated`、`meta`（自由形式的工具事实：`exitCode`、`bytes`、`durationMs`、……；`read_image` 把 `imagePath`/`mediaType`/`bytes` 放在这里——§4.0.2） |
 | `approval/request` | 一个工具需要同意 | `approvalId`、`callId`、`tool`、`args`、`reason`，可选的 `timeoutMs` |
@@ -188,6 +188,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十五种类型各
 | `file/revert` | 一个人把文件恢复到它已提交的字节（§4.0.11） | `path`（工作区相对路径）、`bytes`、`sha256` |
 | `terminal/run` | 一个人在 IDE 终端里跑了一条 shell 命令（§4.0.12） | `command`、`cwd`（工作区相对路径） |
 | `terminal/end` | `terminal/run` 的那条命令结束、被取消，或者根本没拿到退出码（§4.0.12） | `command`、`cwd`、`exitCode`、`durationMs`、`cancelled`、`stdoutTail`、`stderrTail`、可选 `message` |
+| `workbench/switch` | 会话换了它正在跑的能力包（§4.0.14） | `workbench`（现在生效的 slug）、可选 `from`（它之前的那个 slug） |
 
 三个 `goal/*` 载荷上可选的 `revision` 是多写者续作用来在**写入之前**判断自己是否
 仍然是推进该目标的那个写者的版本号：写者读取日志里最新的 `revision`，仅当自己的
@@ -703,6 +704,67 @@ id，都会在写出第一个事件之前失败。这就是让子会话挺过重
 一条工具结果带着它发生时所处的事件信封 `turn`——不在轮内时是 `0`——所以读者
 可以按轮把这些声称聚起来，回答「这一轮 agent 动了什么」。那种聚合是一个**视图**：
 关于它没有任何东西被写下来，而一轮还在跑的时候，它的结尾还不成立。
+
+### 4.0.14 `workbench/switch`
+
+工作台是一个能力包：一段系统提示词、它允许使用的工具，以及它打开的停靠页。一个会话
+正在跑哪个工作台是关于这个会话的事实，所以它是这里的一行，而不是进程上的一个开关
+——重启之后，只有日志能说出下一轮可以伸手去拿哪些工具。
+
+| 成员 | 类型 | 何时 |
+|     |     |     |
+| `workbench` | string | 现在生效的 slug；非空，`^[a-z0-9][a-z0-9-]{0,63}$` |
+| `from` | string | 可选；这一行之前生效的 slug |
+
+三条规矩：
+
+1. **最后一行赢。** 读者先折叠 `session/start` 上可选的 `workbench`，再按顺序折叠
+   每一条 `workbench/switch`。一个会话里切两次是两行，不是把第一行改掉。
+2. **缺失不等于 `general`。** 两个成员都没有的日志，要么写于工作台存在之前，要么
+   出自一个没有记录它的生产者。读者报一个空串，由**进程**套用自己的默认值；一个
+   自己编出 `general` 的读者，是在声称日志里并没有的知识。
+3. **这一行写在回复之前。** 一次回了 200 却没追加的切换，会被点击与响应之间的一次
+   重启丢掉，所以路由先追加。被拒绝的切换——未知 slug，或者已经有一轮在跑——什么都
+   不追加。
+
+已经在跑的那一轮保留它开局时的工具与提示词：新包在**下一轮**才生效，因为一套在模型
+调用中途变掉的工具集，会让转录声称一些从未被提供过的调用。这一行只在日志里，从不进入
+模型历史；模型收到的是那个包的提示词，位于下一次请求的系统提示词中，而
+`request/context` 已经带着那段提示词的指纹，所以读者能认出哪一次请求是新包下的第一次，
+而不必在日志里再存一份提示词。
+
+### 4.0.15 `assistant/message`：思考文本与用量拆分
+
+两个可选成员回答了原先冻住的成员回答不了的问题。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `reasoning` | 字符串 | provider 为这一步流出了思考；没有就没有 |
+| `usage.uncachedInputTokens` | 整数，`>= 0` | 解码器能算出 `usage.inputTokens` 里**没有**命中缓存的那部分 |
+
+**思考不是答案。** 它在 provider 发来时就照原样记录，永不并入 `text`：只折叠 `text`
+的读者必须仍然看到这个成员存在之前的那个答案，而展示答案的界面也不能开始把模型的
+草稿漏进去。循环从不把这段文本放回模型面前——它是对已发生之事的记录，不是对话的
+一部分。
+
+已经流出思考之后再重试，与已经流出正文之后再重试被同样拒绝：第二次尝试会把同一段
+思考再追加一遍，日志就会声称模型想了两次。
+
+**要的是拆分，不是总数。** `inputTokens` 保留 provider 自己叫「输入数」的那个数值，
+因为改写一个冻住的成员会让旧日志变成新的意思。两大 API 对这个数并不一致：
+chat-completions 方言把 `prompt_tokens` 定义为命中加未命中，而 Messages 方言的
+`input_tokens` 本来就不含缓存读取。所以拆分只在**还知道方言的地方**——SSE 解码器
+——算出来，再单独旅行。
+
+由此有三条规则：
+
+1. **缺省不是零。** provider 没报输入数时成员就不出现，读者必须说「没报」，而不是
+   「全部未命中」。零在它是事实时才写出去（每一个输入 token 都命中了缓存）。
+2. **缓存写入不参与减法。** 这里见过的方言没有一个把它算进输入总数；如果哪天有一个
+   这样做了，这个成员会偏大，但永远不会偏小。
+3. **它是对 `inputTokens` 的拆分，不是账单。** `usage.total()` 仍然是粗略上界（可能
+   把命中重复计入）；要对得上的数字用
+   `uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`。
 
 ## 5. 只追加，永不重写
 

@@ -1,0 +1,130 @@
+/* 转录顶部的过程可见性分段控件。
+ *
+ * 只表现"哪一档是当前档"，不参与滚动区的布局：外层 .transcript-shell 才是列里的
+ * flex 项，条固定在滚动区外面，用户滚到中间也换得了档。
+ *
+ * 颜色全部走令牌，亮色主题下同一份规则也成立；圆角只用 --ui-radius-* 令牌。 */
+
+.transcript-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  /* 与 .transcript 原来的约束对齐：这一列必须能收缩，否则长内容会把输入框挤出去。 */
+  min-height: 0;
+}
+
+/* 滚动区 + 回合轨的定位层：轨道要贴着滚动区、但不能是它的后代（在后代里会
+ * 跟着内容滚走）。这一层和滚动区完全重合，所以高度量一次就够。
+ * 轨道自己不占布局（position:absolute; height:0），这一层不会因为它变形。 */
+.transcript-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.transcript-detail-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  /* 这一条常驻在滚动区上方，不跟着虚拟化的行一起动。 */
+  min-height: 0;
+}
+
+.transcript-detail-label {
+  color: var(--text-muted);
+  font-size: 11px;
+  /* 与行文字的基线对齐：控件比正文矮，靠 flex 居中会看起来偏高。 */
+  line-height: 1;
+}
+
+.transcript-detail {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--ui-radius-sm);
+  /* 分组之间的细线由 .transcript-detail-option + .transcript-detail-option 画，
+     这样首尾不会多出一条悬空的边。 */
+}
+
+.transcript-detail-option {
+  appearance: none;
+  border: 0;
+  padding: 2px 10px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.transcript-detail-option + .transcript-detail-option {
+  border-left: 1px solid var(--border);
+}
+
+.transcript-detail-option:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.transcript-detail-option[aria-pressed='true'] {
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+  /* 当前档用一条下划的强调线：亮色下 --bg-raised 与 --bg 的差很小，光靠背景
+     看不出选中的是哪一个。 */
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.transcript-detail-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.transcript-detail-hidden {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 11px;
+  /* 窄窗口下这块先被省略：收起计数是解释，不是操作。 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ChatView 宿主：外层仍是「条 + 舞台」两段，与 Transcript 同一套视觉。
+ * ChatView 自己的 .frame/.root 是 flex:1 1 auto，所以这里必须把高度一路让下去，
+ * 否则它会按内容撑开、滚动条长到页面上而不是对话区里。 */
+.chatview-host {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.chatview-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 空态压在上面而不是占一行：ChatView 在没有节点时也会画滚动容器与回合轨，
+ * 把它挤开会让整列跳一下。 */
+.chatview-empty {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  pointer-events: none;
+}
+

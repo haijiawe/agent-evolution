@@ -150,6 +150,8 @@ the Rust signatures live in the crates' README.md files.
 | 21 | `POST` | `/api/sessions/{id}/revert` | 把一个文件恢复到提交时的字节 | `200` |
 | 22 | `GET` | `/api/sessions/{id}/search` | 那个工作区里包含 ?q= 的行 | `200` |
 | 23 | `GET` | `/api/sessions/{id}/terminal` | WebSocket：跑一行命令，把它的输出实时回传 | `101` |
+| 24 | `GET` | `/api/workbenches` | 本进程能让会话跑在哪些能力包下 | `200` |
+| 25 | `POST` | `/api/sessions/{id}/workbench` | 换下一轮要跑的能力包 | `201` |
 
 ### 4.1 `GET /healthz`
 
@@ -172,6 +174,7 @@ the Rust signatures live in the crates' README.md files.
   "sessions": [
     {
       "id": "s_01jya7c9q3r5t7v9w1x3y5z7ab",
+      "title": "Fix the login redirect",
       "createdAt": 1794787200000,
       "updatedAt": 1794787222110,
       "status": "ended",
@@ -185,6 +188,13 @@ the Rust signatures live in the crates' README.md files.
 }
 ```
 
+`title` 从日志折出，绝不另存：它是第一条**压完空白后非空**的 `user/message` 事件
+的文本，连续空白（含换行）压成一个空格并去掉首尾，再按 **60 个 Unicode 字符**截断
+——不是字节，一个汉字算一个字符——有内容被截掉时补一个 `…`。空白的消息不占名字：
+它没有内容可命名，让它占掉会使这个会话永远没有标题。日志里还没有可用
+`user/message` 的会话根本没有标题：整个键省略，客户端必须退回显示 `id`，而不是编
+一个标签。折叠只读日志，所以重启后同样的字节折出同样的标题。
+
 `status` 由最近的相关事件派生（`session/start`、`turn/start`、没有决定结果的
 `approval/request`、`session/end`、`turn/end`）。最后一页上 `nextCursor` 是 `null`；排序按
 `updatedAt` 降序，并列时按 `id` 决出，所以翻页是稳定的。
@@ -196,15 +206,20 @@ the Rust signatures live in the crates' README.md files.
 ```
 
 `workspace` 必填，且必须是绝对路径；不存在的目录会被创建（`0755`），而存在但不是目录的
-路径会被拒绝。`model` 与 `profile` 可选，缺省时回落到配置。服务器追加一个 `session/start`
+路径会被拒绝。`model` 与 `profile` 可选，缺省时回落到配置。`workbench` 可选，点名这个会话起步时用的
+能力包（§4.24）；省略或留空意味着用本服务器的默认包。服务器追加一个 `session/start`
 事件（因此它带 `seq: 1`）并响应 `201`：
 
 ```json
 {"session":{"id":"s_01jya7c9q3r5t7v9w1x3y5z7ab","createdAt":1794787200000,"updatedAt":1794787200000,"status":"idle","lastSeq":1,"turns":0,"workspace":"D:/work/demo","model":"deepseek-chat"},"lastSeq":1}
 ```
 
+新会话还没有 `user/message`，所以这个摘要里没有 `title` 键（§4.2）。
+
 错误：`400 bad_request`（缺少 `workspace`、路径不是绝对路径、路径存在但不是目录、或者
-未知的 `profile`）、`409 conflict`（同一工作区已经有一个会话处于 `running` 或
+未知的 `profile`、或者未知的 `workbench`——后者带
+`details: {"workbench":…,"known":[…]}`）、`409 conflict`（同一工作区已经有一个会话处于
+`running` 或
 `awaiting_approval`）。
 
 > **实现状态。** 这个构建里没有 profile 注册表，只有一个已知取值 `"default"`（空 profile
@@ -219,6 +234,7 @@ the Rust signatures live in the crates' README.md files.
 ```json
 {
   "id": "s_01jya7c9q3r5t7v9w1x3y5z7ab",
+  "title": "Fix the login redirect",
   "createdAt": 1794787200000,
   "updatedAt": 1794787222110,
   "status": "awaiting_approval",
@@ -241,6 +257,13 @@ the Rust signatures live in the crates' README.md files.
 除非有一个 `approval/request` 没有匹配的 `approval/decision`，否则省略 `pendingApproval`。
 对一个 `running` 会话，在日志追赶期间，同一个请求也可能由缓存回答；响应里的 `seq` 值绝不能
 跑在日志前面。
+
+`title` 与 §4.2 同一条折叠口径：来自本会话日志里第一条文本非空的 `user/message`，
+在出现这样一条用户消息之前整个键缺席。
+
+`workbench` 只在日志记录过时出现（§4.25）：当前生效的包，由 `session/start` 与最后
+一条 `workbench/switch` 折叠而来。它缺失意味着**没记录**，不是 `general`——读者不得
+自己发明一个默认值。
 
 ### 4.5 `GET /api/sessions/{id}/events`
 
@@ -366,6 +389,15 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
   "session": { "id": "s_01jya7c9q3r5t7v9w1x3y5z7ab", "status": "running", "turns": 2, "workspace": "D:/work/demo", "model": "deepseek-chat", "updatedAt": 1794787222110 }
 }
 ```
+
+快照里的 `session` 对象是 **protocol-1 冻结的流会话对象**：恰好 `id`、
+`createdAt`、`updatedAt`、`status`、`lastSeq`、`turns`、`workspace`、
+`model` 八个成员。它刻意**不是** HTTP 列表行（§4.2）：`title` 以及 detail 独有的
+`workbench` / `pendingApproval` 属于 HTTP 面，不许出现在快照里——
+`tests/conformance/cases/ws/` 下的录制逐字节冻住了这些字节，而语料只读。
+因此客户端把快照**合并**到从 `GET /api/sessions/{id}` 读到的 detail 上：
+快照对 `status` 与 `lastSeq` 权威，它没带的成员保留 HTTP 读到的值。新的
+`title` 靠重读 detail 取得，永远不来自流。
 
 **`event`** ——一条被追加的事件，原样，按 `seq` 顺序：
 
@@ -1005,6 +1037,83 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
 
 ---
 ---
+
+### 4.24 `GET /api/workbenches`
+
+本进程能让会话跑在哪些能力包下。与 §4.12 一样是进程级的：不带会话 id，答案也不依赖
+任何会话。
+
+```json
+{
+  "workbenches": [
+    {
+      "slug": "general",
+      "name": "通用",
+      "description": "不预设行业的助手。答问题、查资料、读代码、改文件都行，右栏按需打开。",
+      "emoji": "🧭",
+      "dock": "none",
+      "tabs": ["files", "terminal"],
+      "tools": ["*"],
+      "deny": [],
+      "skills": [],
+      "experts": [],
+      "builtin": true,
+      "path": "workbenches/general/WORKBENCH.md"
+    }
+  ]
+}
+```
+
+- 一个包一条，顺序就是选择器该展示的顺序：先是内置三个（`general`、`coding`、
+  `writing`），再是扫描根加进来的。扫描根**按 slug 覆盖**：用户自己写的 `coding`
+  替换内置那个，而不会把 `general` 弄丢。
+- `dock` 是这个工作台默认打开的面板（`none`、`files`、`terminal`、`manuscript`）；
+  `tabs` 是它的停靠面允许展示的集合，除了 `dock` 为 `none` 的情形，它一定包含
+  `dock`。两者都是给前端的声明，不是权限。
+- `tools` 与 `deny` 是包**要求的**，不是生效集合。生效集合是本构建注册了的工具，
+  先按 `tools` 收窄、再按 `deny` 减；包点名了一个本构建没有的工具时，这一轮直接
+  失败，而不是安静地少给几个（`docs/15-workbenches.md` §4）。
+- `model` 只在包点名了模型时出现。`skills` 与 `experts` 是声明的 slug：本构建解析
+  并上报它们，但还没有按它们裁剪技能名册或专家名册。
+- 提示词正文**不在**这个答案里。它是系统提示词，每轮组装，并且已经（裁剪到 8 KiB）
+  记在 `session/start.system` 里。目录是给选择器用的；多一个读提示词的地方就是多
+  一处真相。
+- `workbenches: []` 意味着本服务器不提供任何包，并拒绝每一个具名 slug。这是给
+  「忘了接线的调用方」的 fail-closed 默认值，不是一个可以渲染的空名册。
+- 其他方法一律 `405 method_not_allowed`。
+
+### 4.25 `POST /api/sessions/{id}/workbench`
+
+换**下一轮**要跑的能力包。正在跑的那一轮保留它起步时拿到的工具与提示词。
+
+请求头：`Idempotency-Key` 必填，规则同 §4.6。
+
+```json
+{"workbench":"writing"}
+```
+
+`201` 回答追加的那条 `workbench/switch` 的 seq：
+
+```json
+{"sessionId":"s_01jya7c9q3r5t7v9w1x3y5z7ab","workbench":"writing","from":"general","seq":18}
+```
+
+- 事件在响应**之前**追加，形如 `{"workbench":…,"from":…,"idempotencyKey":…}`，
+  所以答复之后立刻崩溃，这次切换也还在。
+- `from` 是这一行之前生效的包，日志没记录过时是 `null`。它是给读者看的数据：投影
+  只折 `workbench`，因为存了 `from` 就得决定保留哪一行的 `from`。
+- 同一个 `Idempotency-Key` 重放是 `200`，body 与原来的 `seq` 都一样；事件只追加
+  一次。
+- `409 conflict`——有一轮在跑（带 `details: {"workbench":…,"turn":…}`），或者会话
+  已经结束。在一轮 running 时切换，等于让注册表与提示词在这一轮中途换掉。
+- `422 unprocessable_entity`——`workbench` 为空或只有空白。
+- `400 bad_request`——未知 slug，带 `details: {"workbench":…,"known":[…]}`。日志
+  不得声称一个没有任何代码能兑现的包，与 §4.3 对 `profile` 的规则相同。
+- `428 precondition_required`——缺 `Idempotency-Key`；未知会话是 `404`。
+- 历史不被重写：先前的轮次保留它们当时跑的包，下一轮从新包重建注册表与系统
+  提示词。在 `hearth web` 里，常驻 host 按会话**且按 slug** 缓存，所以一次切换会
+  丢掉旧 host（连带关掉它的 MCP 与插件子进程），而不是继续端出旧工具集。
+- 包只减工具，从不授权。`--sandbox` 与 `--approve` 仍是进程级的，切换两者都不改。
 
 ## 5. 错误信封
 

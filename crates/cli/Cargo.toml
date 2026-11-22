@@ -31,6 +31,7 @@ hearth-goal = { path = "../goal" }
 hearth-schedule = { path = "../schedule" }
 hearth-plugin = { path = "../plugin" }
 hearth-experts = { path = "../experts" }
+hearth-workbench = { path = "../workbench" }
 hearth-team = { path = "../team" }
 hearth-market = { path = "../market" }
 hearth-context = { path = "../context" }

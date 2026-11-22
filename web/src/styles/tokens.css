@@ -1,0 +1,176 @@
+/* hearth 设计令牌 —— 移植自 @deepseek-ai/dsh-client-ui-theme 0.2.2-rc.5（MIT）。
+ *
+ * 只搬用得到的子集，不照抄 DSH 的 512 行 design-platform.css：静态色板（第一层）
+ * → 语义别名（第二层）→ 亮/暗两块（第三层），外加 base.css 里被界面真正用到的
+ * 字体族/圆角/动效标量。
+ *
+ * 亮/暗由 <html data-theme="light|dark"> 切换；没有属性时（脚本尚未跑、或脚本被禁）
+ * 跟随 prefers-color-scheme，color-scheme 一并跟着变，原生控件才不会串色。
+ *
+ * 这里没有硬编码颜色以外的任何东西；styles.css 的 :root 只引用下面的 --alias-*，
+ * 组件 CSS 只引用 --bg / --accent / --on-accent 这样的应用层变量。品牌资产
+ * （Montserrat 字体、鲸鱼图、DSH 名称与徽标）按任务书一律不带。 */
+
+/* ---------- 第一层：静态色板（只取别名实际用到的档位） ---------- */
+:root {
+  --static-neutral-bluish-00: rgb(255, 255, 255);
+  --static-neutral-bluish-50: rgb(249, 250, 251);
+  --static-neutral-bluish-100: rgb(235, 238, 242);
+  --static-neutral-bluish-200: rgb(225, 229, 238);
+  --static-neutral-bluish-300: rgb(207, 211, 214);
+  --static-neutral-bluish-700: rgb(97, 102, 107);
+  --static-neutral-bluish-800: rgb(53, 54, 56);
+  --static-neutral-bluish-850: rgb(44, 44, 46);
+  --static-neutral-bluish-875: rgb(35, 35, 36);
+  --static-neutral-bluish-950: rgb(21, 21, 23);
+  --static-neutral-bluish-1000: rgb(15, 17, 21);
+
+  --static-green-500: rgb(34, 197, 94);
+  --static-amber-100: rgb(254, 245, 231);
+  --static-amber-500: rgb(245, 158, 11);
+  --static-amber-900: rgb(39, 36, 31);
+  --static-red-400: rgb(242, 90, 90);
+  --static-red-600: rgb(236, 19, 19);
+  --static-blue-75: rgb(229, 240, 255);
+  --static-blue-500: rgb(59, 130, 246);
+  /* DSH 的链接蓝（design-platform.css 的 --alias-link 就指这两档）。
+     brand-primary 是近黑/近白的高对比中性色，拿它当强调色会把链接与命中高亮
+     变成单色，所以强调色走 link 这一支。 */
+  --static-deepseek-400: rgb(122, 170, 255);
+  --static-deepseek-500: rgb(65, 118, 230);
+
+  /* ---------- base.css 的基础标量（字体 / 圆角 / 动效） ---------- */
+  --ui-font-family-text: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  /* 代码字体族刻意不以裸 monospace 收尾：Windows 的 CJK 回退会变成宋体。 */
+  --ui-font-family-code: 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas,
+    'Liberation Mono', Menlo, Courier, 'PingFang SC', 'Microsoft YaHei';
+
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-transition-duration: 0.2s;
+  --ds-transition-duration-fast: 0.1s;
+  --ds-transition-duration-slow: 0.3s;
+
+  --ui-radius-xs: 4px;
+  --ui-radius-sm: 8px;
+  --ui-radius-md: 12px;
+  --ui-radius-lg: 16px;
+  --ui-radius-xl: 20px;
+  --ui-radius-panel: 28px;
+}
+
+/* ---------- 亮色（也是无 data-theme 时的默认值） ---------- */
+:root,
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* 第二层：语义别名（与 DSH 同名同义，取值按本界面需要选了托盘里的档位） */
+  --alias-bg-base: var(--static-neutral-bluish-50);
+  --alias-bg-layer-1: var(--static-neutral-bluish-100);
+  --alias-bg-layer-2: var(--static-neutral-bluish-00);
+  --alias-bg-layer-3: var(--static-neutral-bluish-00);
+  --alias-border-l2: rgba(0, 0, 0, 0.1);
+  --alias-border-l3: rgba(0, 0, 0, 0.16);
+  --alias-label-primary: var(--static-neutral-bluish-1000);
+  --alias-label-secondary: var(--static-neutral-bluish-700);
+  --alias-label-primary-foreground: var(--static-neutral-bluish-00);
+  --alias-brand-primary: var(--static-neutral-bluish-1000);
+  --alias-link: var(--static-deepseek-500);
+  --alias-state-success-primary: var(--static-green-500);
+  --alias-state-warn-primary: var(--static-amber-500);
+  --alias-state-error-primary: var(--static-red-600);
+
+  /* 本界面的语义扩展（不属于 DSH 别名层）：把 styles.css 里原来的 14 处
+     硬编码颜色收编成变量。亮色下橙/蓝/绿底换成浅色调，遮罩与阴影减弱。 */
+  /* 强调色两个主题都是饱和蓝，所以它上面的字两个主题都是白。
+     label-primary-foreground 跟着正文色翻，暗色下会变成近黑，蓝底黑字读不了。 */
+  --on-accent: var(--static-neutral-bluish-00);
+  --scrim: rgba(0, 0, 0, 0.35);
+  --shadow-pop: 0 4px 14px rgba(0, 0, 0, 0.12);
+  --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.18);
+  --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.1);
+  --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.18);
+  --overlay-1: rgba(0, 0, 0, 0.03);
+  --overlay-hairline: rgba(0, 0, 0, 0.06);
+  --hl-reveal-bg: var(--static-amber-100);
+  --hl-reveal-faint: rgba(245, 158, 11, 0.1);
+  --hl-changed-bg: var(--static-blue-75);
+  --hl-changed-edge: var(--static-blue-500);
+  --diff-add-bg: rgb(230, 244, 231);
+  --diff-del-bg: rgb(252, 230, 226);
+  --diff-hunk-bg: var(--static-amber-100);
+}
+
+/* ---------- 暗色 ---------- */
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --alias-bg-base: var(--static-neutral-bluish-950);
+  --alias-bg-layer-1: var(--static-neutral-bluish-875);
+  --alias-bg-layer-2: var(--static-neutral-bluish-850);
+  --alias-bg-layer-3: var(--static-neutral-bluish-800);
+  --alias-border-l2: rgba(255, 255, 255, 0.12);
+  --alias-border-l3: rgba(255, 255, 255, 0.16);
+  --alias-label-primary: var(--static-neutral-bluish-50);
+  --alias-label-secondary: var(--static-neutral-bluish-300);
+  --alias-label-primary-foreground: var(--static-neutral-bluish-1000);
+  --alias-brand-primary: var(--static-neutral-bluish-50);
+  --alias-link: var(--static-deepseek-400);
+  --alias-state-success-primary: var(--static-green-500);
+  --alias-state-warn-primary: var(--static-amber-500);
+  --alias-state-error-primary: var(--static-red-400);
+
+  --on-accent: var(--static-neutral-bluish-00);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.6);
+  --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.5);
+  --overlay-1: rgba(255, 255, 255, 0.03);
+  --overlay-hairline: rgba(255, 255, 255, 0.04);
+  --hl-reveal-bg: rgba(255, 138, 61, 0.12);
+  --hl-reveal-faint: rgba(255, 138, 61, 0.06);
+  --hl-changed-bg: rgba(110, 168, 254, 0.1);
+  --hl-changed-edge: rgba(110, 168, 254, 0.55);
+  --diff-add-bg: rgba(63, 185, 80, 0.12);
+  --diff-del-bg: rgba(248, 81, 73, 0.12);
+  --diff-hunk-bg: rgba(210, 153, 34, 0.12);
+}
+
+/* 脚本尚未点亮 data-theme 时跟随系统：显式 light 会被 :not 排除，故不会打架。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --alias-bg-base: var(--static-neutral-bluish-950);
+    --alias-bg-layer-1: var(--static-neutral-bluish-875);
+    --alias-bg-layer-2: var(--static-neutral-bluish-850);
+    --alias-bg-layer-3: var(--static-neutral-bluish-800);
+    --alias-border-l2: rgba(255, 255, 255, 0.12);
+    --alias-border-l3: rgba(255, 255, 255, 0.16);
+    --alias-label-primary: var(--static-neutral-bluish-50);
+    --alias-label-secondary: var(--static-neutral-bluish-300);
+    --alias-label-primary-foreground: var(--static-neutral-bluish-1000);
+    --alias-brand-primary: var(--static-neutral-bluish-50);
+    --alias-link: var(--static-deepseek-400);
+    --alias-state-success-primary: var(--static-green-500);
+    --alias-state-warn-primary: var(--static-amber-500);
+    --alias-state-error-primary: var(--static-red-400);
+
+    --on-accent: var(--static-neutral-bluish-00);
+    --scrim: rgba(0, 0, 0, 0.55);
+    --shadow-pop: 0 4px 14px rgba(0, 0, 0, 0.45);
+    --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.6);
+    --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.5);
+    --overlay-1: rgba(255, 255, 255, 0.03);
+    --overlay-hairline: rgba(255, 255, 255, 0.04);
+    --hl-reveal-bg: rgba(255, 138, 61, 0.12);
+    --hl-reveal-faint: rgba(255, 138, 61, 0.06);
+    --hl-changed-bg: rgba(110, 168, 254, 0.1);
+    --hl-changed-edge: rgba(110, 168, 254, 0.55);
+    --diff-add-bg: rgba(63, 185, 80, 0.12);
+    --diff-del-bg: rgba(248, 81, 73, 0.12);
+    --diff-hunk-bg: rgba(210, 153, 34, 0.12);
+  }
+}

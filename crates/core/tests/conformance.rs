@@ -98,12 +98,15 @@ fn every_case_file_is_present() {
     // terminal case is the twelfth: the IDE terminal added `terminal/run` and
     // `terminal/end` for the same human-versus-loop reason, and it pins the one
     // shape that makes the feature defensible at all — a denied command has a
-    // `run` row and no `end` row, because nothing started.
+    // `run` row and no `end` row, because nothing started. The workbench case is
+    // the thirteenth: the switchable workbench added `workbench/switch` and an
+    // optional `session/start.workbench`, and it pins the shape that makes a
+    // mid-session switch readable at all — a second row, not an edit of the first.
     let found = cases();
     assert_eq!(
         found.len(),
-        35,
-        "expected 35 conformance cases, found {}: {:?}",
+        36,
+        "expected 36 conformance cases, found {}: {:?}",
         found.len(),
         found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
     );

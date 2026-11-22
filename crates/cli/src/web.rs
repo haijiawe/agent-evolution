@@ -42,10 +42,18 @@ Serve the browser UI on loopback (default 127.0.0.1:8420).\n\n\
   --workspace <dir>   workspace root (default current directory)\n\
   --no-browser        do not open the browser\n\
   --sandbox <mode>    read-only, workspace-write or full-access\n\
-  --approve <mode>    web, never or always (default web)\n\n\
+  --approve <mode>    web, never or always (default web)\n\
+  --workbench <slug>  capability pack to start in (default general)\n\n\
 exit: 0 clean shutdown, 1 error, 2 usage error, 130 interrupted\n";
 
-const WEB_VALUE_FLAGS: &[&str] = &["addr", "model", "workspace", "sandbox", "approve"];
+const WEB_VALUE_FLAGS: &[&str] = &[
+    "addr",
+    "model",
+    "workspace",
+    "sandbox",
+    "approve",
+    "workbench",
+];
 const DEFAULT_ADDR: &str = "127.0.0.1:8420";
 /// Below this many log records the web surface does not attempt compaction: a
 /// short session would lose a turn or two while paying for a provider call and
@@ -63,6 +71,7 @@ struct WebOptions {
     no_browser: bool,
     sandbox: String,
     approve: String,
+    workbench: String,
     positionals: Vec<String>,
 }
 
@@ -128,7 +137,7 @@ fn parse_web_flags(
             None
         };
         match name {
-            "addr" | "model" | "workspace" | "sandbox" | "approve" => {
+            "addr" | "model" | "workspace" | "sandbox" | "approve" | "workbench" => {
                 let val = value.ok_or_else(|| {
                     let _ = writeln!(stderr, "hearth web: flag needs an argument: -{name}");
                     EXIT_USAGE
@@ -139,6 +148,7 @@ fn parse_web_flags(
                     "workspace" => opts.workspace = val,
                     "sandbox" => opts.sandbox = val,
                     "approve" => opts.approve = val,
+                    "workbench" => opts.workbench = val,
                     _ => unreachable!(),
                 }
             }
@@ -267,12 +277,19 @@ impl Approver for WebApprover {
 
 /// What every turn needs in order to rebuild its tool set: the config the
 /// external bridges read, the data directory a subagent session must land in,
-/// and the system prompt. Bundled so `WebRunner::new` stays readable and so the
-/// four values a turn shares cannot drift apart.
+/// the system prompt, and the capability packs a session may run under. Bundled
+/// so `WebRunner::new` stays readable and so the values a turn shares cannot
+/// drift apart.
 struct TurnEnv {
     cfg: Arc<Config>,
     data_dir: PathBuf,
     system: String,
+    /// Every pack this process offers, resolved once at startup. Re-scanning per
+    /// turn would let an edit on disk change the tools under a running session.
+    workbenches: Arc<hearth_workbench::Set>,
+    /// The slug a session with nothing recorded starts in. The log wins over this
+    /// whenever it says anything (events-v1 §4.0.14).
+    selected: String,
 }
 
 /// One turn runner per session, supplied to the server by the factory closure.
@@ -431,6 +448,10 @@ struct ResidentHost {
     /// Turns are serialised: two runs at once would interleave two turns in one
     /// log, and the second would read a history the first is still writing.
     lock: Mutex<()>,
+    /// The pack this host was built under. Compared against the log on every
+    /// turn: a switch appends a row, and the row is what tells the next turn that
+    /// this object is stale.
+    workbench: String,
     /// Dropped with the host. `WiredTools` owns the plugin host and the MCP
     /// children; dropping it unloads the plugins whose tools this agent exposes.
     _wired: crate::wiring::WiredTools,
@@ -479,13 +500,34 @@ impl WebRunner {
     /// approver bound to it, the workspace, the model — so it is safe to keep. The
     /// per-turn parts live in `slot` and in `agent_cancel`.
     fn host_for(&self, session_id: &str) -> Result<Arc<ResidentHost>> {
+        let log_path = self.server.path(session_id);
+        // Which pack is in force is a fact about the log, not about this process:
+        // a switch the HTTP route appended must reach the next turn even though
+        // the resident host was built before it. Read before taking the hosts
+        // lock, because this opens the log and the lock is held across a build.
+        let slug = crate::workbenches::slug_in_force(&log_path, &self.env.selected)?;
+        let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
+            hearth_core::Error::new(
+                hearth_core::ErrorKind::Invalid,
+                format!(
+                    "web: session {session_id} runs workbench {slug:?}, which this build does not offer"
+                ),
+            )
+        })?;
         let mut hosts = self.hosts.lock().expect("web: hosts lock poisoned");
         if let Some(host) = hosts.get(session_id) {
-            *self
-                .agent_cancel
-                .lock()
-                .expect("web: agent_cancel poisoned") = host.cancel.clone();
-            return Ok(Arc::clone(host));
+            if host.workbench == slug {
+                *self
+                    .agent_cancel
+                    .lock()
+                    .expect("web: agent_cancel poisoned") = host.cancel.clone();
+                return Ok(Arc::clone(host));
+            }
+            // The pack changed. A resident host holds the tool registry and the
+            // system prompt it was built with, so reusing it would answer with the
+            // old tools while the log claimed the new ones. Dropping it here also
+            // closes its MCP clients and plugins, which is what a rebuild means.
+            hosts.remove(session_id);
         }
 
         self.host_builds
@@ -501,7 +543,6 @@ impl WebRunner {
             server: Arc::clone(&self.server),
             session: session_id.to_string(),
         });
-        let log_path = self.server.path(session_id);
 
         let approver: Option<Arc<dyn Approver>> = match self.approve {
             WebApproveMode::Never => None,
@@ -538,7 +579,14 @@ impl WebRunner {
             system: self.env.system.clone(),
             parent_session: session_id.to_string(),
             goal: false,
-        });
+            workbench: Some(pack),
+        })
+        .map_err(|e| {
+            hearth_core::Error::new(
+                hearth_core::ErrorKind::Invalid,
+                format!("web: wiring: {}", e.message()),
+            )
+        })?;
         note_diagnostics(&self.env.data_dir, &wired.notes);
         let executor = wired.executor();
         let tools: Option<Arc<dyn hearth_agent::ToolRunner>> =
@@ -581,6 +629,11 @@ impl WebRunner {
         opts.steering = Some(steering);
         opts.cancel = cancel.clone();
         opts.provider_name = self.provider_name.clone();
+        // The web surface sent no system prompt at all before workbenches existed;
+        // the pack's body is the first one it sends. `system_for` keeps any base
+        // prompt below a separator so neither half can be read as the other.
+        opts.system = crate::wiring::system_for(Some(pack), &self.env.system);
+        opts.workbench = slug.clone();
 
         let agent = match Agent::new(opts) {
             Ok(agent) => agent,
@@ -596,6 +649,7 @@ impl WebRunner {
             cancel,
             slot,
             lock: Mutex::new(()),
+            workbench: slug,
             _wired: wired,
         });
         hosts.insert(session_id.to_string(), Arc::clone(&host));
@@ -699,6 +753,34 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         Ok(cfg) => cfg,
         Err(code) => return code,
     };
+
+    // Resolved once per process, and the same set the catalog route will report:
+    // a panel that offered a pack the runner cannot build would be a lie the
+    // operator only discovers after sending a message.
+    let packs = crate::workbenches::load(&cfg);
+    for note in &packs.notes {
+        let _ = writeln!(stderr, "hearth web: {note}");
+    }
+    let workbench = if opts.workbench.trim().is_empty() {
+        crate::workbenches::DEFAULT_SLUG.to_string()
+    } else {
+        opts.workbench.trim().to_string()
+    };
+    if packs.set.get(&workbench).is_none() {
+        let known: Vec<&str> = packs
+            .set
+            .workbenches()
+            .iter()
+            .map(|pack| pack.slug.as_str())
+            .collect();
+        return usage_error(
+            stderr,
+            &format!(
+                "unknown --workbench {workbench:?}: this build offers {}",
+                known.join(", ")
+            ),
+        );
+    }
 
     let workspace = if opts.workspace.trim().is_empty() {
         match std::env::current_dir() {
@@ -817,6 +899,11 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                 data_dir: &data_dir,
             },
         ),
+        // The packs this process can run, handed over for the same reason as
+        // `capabilities`. The catalog carries no prompt body: the prompt belongs
+        // to the model, not to a browser that only picks.
+        workbenches: crate::workbenches::infos(&packs.set),
+        default_workbench: workbench.clone(),
         ..Default::default()
     };
 
@@ -838,6 +925,8 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         let cfg = Arc::clone(&cfg);
         let data_dir = data_dir.clone();
         let exec_sandbox = exec_sandbox.clone();
+        let workbenches = Arc::clone(&packs.set);
+        let selected = workbench.clone();
         server_options.new_runner = Some(Arc::new(move |_session_id: &str| {
             let server = slot
                 .lock()
@@ -858,6 +947,8 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                         cfg: Arc::clone(&cfg),
                         data_dir: data_dir.clone(),
                         system: String::new(),
+                        workbenches: Arc::clone(&workbenches),
+                        selected: selected.clone(),
                     },
                 )
                 .with_exec_sandbox(exec_sandbox.clone()),
@@ -906,6 +997,9 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         workspace: workspace_str.clone(),
         model: Some(model.clone()),
         profile: None,
+        // Written into `session/start` by the server, so the log — not this
+        // process — is what says which pack the session began in.
+        workbench: Some(workbench.clone()),
     };
     let session: CreateSessionResponse = match server.create_session(&request) {
         Ok(response) => response,
@@ -921,7 +1015,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     let _ = writeln!(stderr, "hearth web: serving {base_url}");
     let _ = writeln!(
         stderr,
-        "hearth web: session={session_id} model={model} workspace={workspace_str} sandbox={} approve={}",
+        "hearth web: session={session_id} model={model} workspace={workspace_str} sandbox={} approve={} workbench={workbench}",
         sandbox.as_str(),
         approve.as_str()
     );
@@ -1174,6 +1268,8 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
         assert!(
@@ -1283,6 +1379,8 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
 
@@ -1355,6 +1453,8 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
         runner
@@ -1428,6 +1528,8 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
 
@@ -1509,6 +1611,8 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
 

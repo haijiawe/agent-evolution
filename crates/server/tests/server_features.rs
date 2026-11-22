@@ -328,7 +328,7 @@ fn websocket_snapshot_backlog_live_ping_and_close() {
     let snapshot: SnapshotFrame = serde_json::from_slice(&payload).expect("snapshot frame");
     assert_eq!(snapshot.kind, "snapshot");
     assert_eq!(snapshot.protocol, 1);
-    assert_eq!(snapshot.session.summary.id, session);
+    assert_eq!(snapshot.session.id, session);
     assert!(snapshot.last_seq >= 2, "session/start plus turn/start");
 
     // Backlog starts with session/start (seq 1), then our seeded turn/start.
@@ -472,7 +472,7 @@ fn a_browser_style_upgrade_authenticates_by_cookie_and_names_its_subprotocol() {
     let (op, payload) = read_ws_frame(&mut stream);
     assert_eq!(op, 0x1);
     let snapshot: SnapshotFrame = serde_json::from_slice(&payload).expect("snapshot frame");
-    assert_eq!(snapshot.session.summary.id, session);
+    assert_eq!(snapshot.session.id, session);
 }
 
 #[test]

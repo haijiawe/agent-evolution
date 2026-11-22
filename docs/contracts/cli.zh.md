@@ -58,7 +58,7 @@ hearth <command> [flags]
 | --- | --- | --- |
 | `0` | 成功 | 命令完成。包括 `--version`、`help`、没有任何检查状态为 `fail` 的 `doctor`，以及以 `completed` 结束的一轮 `chat`。 |
 | `1` | 失败 | `doctor` 跑完了，但至少一项检查报告 `fail`；配置路径无法确定时也用它。对 `chat` 而言：这一轮跑不起来或以 `error` 结束（§2.3），再加上 `--resume`/`--fork` 可能被拒绝的三种情形——会话 id 不存在、日志里有一轮在等待审批、或者另一个进程正持有这个会话（§2.3“恢复与 fork”）。它不是崩溃。 |
-| `2` | 用法错误 | 未知命令、未知 flag、flag 解析失败、非法的 `--session`、`--resume` 或 `--fork`、`--resume` 与 `--fork` 同时给出、`--resume` 与 `--session` 同时给出、空的 prompt、未知的 `--approve` 值、`--no-tools` 与非默认的 `--approve` 同时给出、`--approve=prompt` 配一个不是终端的 stdin、未知的 `--sandbox` 值、一个不在记录边界上或落在打开轮次内部的 fork 切点，以及 `hearth web --approve=prompt`（web 的审批者是 `web`，不是终端）。总会伴随一条打到 stderr 的消息。 |
+| `2` | 用法错误 | 未知命令、未知 flag、flag 解析失败、非法的 `--session`、`--resume` 或 `--fork`、`--resume` 与 `--fork` 同时给出、`--resume` 与 `--session` 同时给出、空的 prompt、未知的 `--approve` 值、`--no-tools` 与非默认的 `--approve` 同时给出、`--approve=prompt` 配一个不是终端的 stdin、未知的 `--sandbox` 值、未知的 `--workbench` 值、一个不在记录边界上或落在打开轮次内部的 fork 切点，以及 `hearth web --approve=prompt`（web 的审批者是 `web`，不是终端）。总会伴随一条打到 stderr 的消息。 |
 | `130` | 已取消 | `hearth chat` 被 Ctrl+C 中断。在进程退出之前，日志里这一轮以原因 `cancelled` 关闭（§2.3）。 |
 
 本表之外的任何退出码（包括运行时因 Go panic 产生的 `2`）都是 bug，不是契约。`hearth` 不会
@@ -186,7 +186,8 @@ stdout/stderr 的分工是契约：
   `fix the bug`。flag 可以在 prompt **之前或之后**：`cmd/forge/flags.go`（`reorderFlags`）在
   `flag` 解析它们之前把 flag 挪到位置参数前面，让每个带值 flag 紧挨着它的值，并尊重 `--`
   终止符（`--` 之后的一切都保留为 prompt 文本，即使它以 `-` 开头）。它认识的带值 flag 有
-  `--model`、`--session`、`--resume`、`--fork`、`--system`、`--approve` 和 `--sandbox`；
+  `--model`、`--session`、`--resume`、`--fork`、`--system`、`--workbench`、`--approve` 和
+  `--sandbox`；
   未知 flag 出现在哪里都仍然是错误。
 - 没有位置参数时，stdin 被读到 EOF，末尾的 `\r`/`\n` 被去掉：`echo hi | hearth chat` 和
   `hearth chat < prompt.txt` 都能用。这一点加上 `--approve=prompt` 的审批问题，是 `hearth`
@@ -202,7 +203,8 @@ stdout/stderr 的分工是契约：
 | --- | --- | --- | --- |
 | `--model` | string | 配置里的 `model` | 按原样发给 provider 的模型 id。flag 与配置都没有时：退出 `1`，`hearth chat: no model configured: …`，且在任何网络调用之前。 |
 | `--session` | string | 生成的 | 会话 id，它同时也是日志文件名。必须匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`；否则退出 `2`，`hearth chat: invalid --session "…": …`，这个判定发生在配置、stdin 或任何文件访问之前。已存在的 id 会追加到那个会话的日志。 |
-| `--system` | string | 空 | 这一轮的系统提示词；作为第一条模型消息发送，不记进日志。 |
+| `--system` | string | 空 | 这一轮的额外指令，接在工作台提示词下面、用一条 `---` 分隔。组装后的提示词作为第一条模型消息发送，并记进 `session/start`（`system`，会被裁剪；裁过就带 `systemTruncated` 与 `systemBytes`）。工作台提示词为空且没给 `--system` 时，完全没有 system 消息。 |
+| `--workbench` | string | `general` | 这个会话跑在哪个能力包下：它提供系统提示词并过滤工具注册表（`docs/15-workbenches.md`）。**日志里记着的包赢过这个 flag**，所以 `--resume` 会保留通过 API 切过去的包。未知 slug 是用法错误：退出 `2`，`hearth chat: unknown --workbench "…": this build offers general, coding, writing`。包点名了本构建没有的工具、或日志记着本构建不提供的包，都在这一轮开始前退出 `1`。 |
 | `--approve` | string 枚举 | `never` | 对沙箱策略标为 `ask` 的工具调用给出的同意：`never`（拒绝，不问任何人）、`always`（放行每一次调用，记录为 `flag:--approve=always`）、`prompt`（在 stderr 上提问，从 stdin 读一行）。任何其他值都是用法错误：退出 `2`，`hearth chat: invalid --approve "…": use never, always or prompt`。 |
 | `--no-tools` | bool | `false` | 让会话完全不带工具启动：请求不宣告任何工具（见下文“工具与审批”）。把它与 `never` 之外的任何 `--approve` 值组合都是用法错误，退出 `2`。 |
 | `--json` | bool | `false` | 在 stdout 上写一个报告对象，而不是流式输出（见下文）。诊断仍然去 stderr。 |
@@ -387,7 +389,7 @@ stdout 上一个 JSON 对象，紧凑（无缩进），后面跟一个 `\n`：
 | `reason` | string | `turn/end` 的原因：`completed`、`error` 或 `cancelled`。 |
 | `steps` | integer | 尝试过的模型调用数；一次失败的调用也算一次。 |
 | `text` | string | 这一轮的助手文本；这一轮没产出文本时为空。 |
-| `usage` | object | `inputTokens` 与 `outputTokens`，在这一轮内累加；`cacheReadTokens` / `cacheWriteTokens` 只在非零时出现。 |
+| `usage` | object | `inputTokens` 与 `outputTokens`，在这一轮内累加；`cacheReadTokens` / `cacheWriteTokens` 只在非零时出现；`uncachedInputTokens`（提示侧没命中缓存的那部分，见 `events-v1.md` §4.0.15）只在这一轮每一步都报了它时才出现。 |
 | `events` | integer | 这次调用追加到日志的事件数。 |
 | `tools` | array of string | 请求所宣告的名字，已排序。`--no-tools` 下是 `[]`，从不是 `null`。 |
 | `approvals` | array of object | 这一轮内做出的审批，按事件顺序；没有时是 `[]`，从不是 `null`。 |
@@ -409,7 +411,7 @@ stdout 上一个 JSON 对象，紧凑（无缩进），后面跟一个 `\n`：
 | --- | --- |
 | `0` | 这一轮以 `completed` 结束。因 `max_tokens` 停下也算完成。被策略拒绝、被审批者拒绝、失败或超时的工具都是模型读到的数据，不是失败的轮次：这一轮仍然以 `completed` 结束，退出码是 `0`。 |
 | `1` | 这一轮跑不起来或以 `error` 结束：配置读不了、没有配置模型、工作目录无法解析、provider/transport 失败、流断了，或者模型索要了不存在的工具（在 `--no-tools` 下索要工具本身也算）。一行诊断打到 stderr。 |
-| `2` | 用法错误：未知 flag、非法的 `--session`、空的 prompt、未知的 `--approve` 值、`--no-tools` 与 `--approve=always`/`--approve=prompt` 组合，或者 `--approve=prompt` 配一个不是终端的 stdin。不创建会话文件。 |
+| `2` | 用法错误：未知 flag、非法的 `--session`、空的 prompt、未知的 `--approve` 值、未知的 `--workbench` 值、`--no-tools` 与 `--approve=always`/`--approve=prompt` 组合，或者 `--approve=prompt` 配一个不是终端的 stdin。不创建会话文件。 |
 | `130` | Ctrl+C：第一次信号取消这一轮，在日志里以原因 `cancelled` 关闭它，打印汇总行并退出 `130`；第二次 Ctrl+C 立刻退出，不做栈展开。 |
 
 ### 2.4 `hearth doctor [flags]`

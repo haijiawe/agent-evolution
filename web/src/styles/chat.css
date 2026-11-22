@@ -1,0 +1,130 @@
+/* 聊天阅读列（任务书 fix-chatcol）。
+ *
+ * 后加载，层叠覆盖 styles.css 里的 .row / .row-user 等：把「事件日志表格」
+ * （每行下边框 + 1100px 宽 + 固定行内边距）改成居中的阅读列。只调布局与间距，
+ * 不写死字号——typography.css 把 body 字号接到用户偏好，这里覆盖 .row 的
+ * font-size 会切断那条接线。颜色一律走既有令牌，亮暗两套都能看。
+ *
+ * 由 main.tsx 在 styles.css 之后 import（主理人接线）。行距不在这里：它是
+ * 每行 .row-wrap 的 inline paddingTop，落在 border-box 内才被虚拟化器量到，
+ * 见 Transcript.tsx 的 flowGapBefore。容器不加 padding——那在 totalHeight
+ * 之外，会把贴底/锚定的算术算错。
+ */
+
+.transcript-shell {
+  /* 阅读列宽：748px 居中，窄列自适应 100%。气泡上限按这个宽度比例算。 */
+  --chat-content-width: 748px;
+}
+
+/* 去掉日志表格感：无每行下边框，内容收到阅读列宽并居中。行内边距清零，
+   行距改由 .row-wrap 的 padding 承担（量得到），不再给每行固定内边距。 */
+.row {
+  padding: 0;
+  border-bottom: none;
+  max-width: var(--chat-content-width);
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* 用户气泡右对齐（margin-left:auto 沿用 styles.css），上限约 70% 列宽；
+   窄列时不超过容器的 82%，与 DSH MessageItem 的 userStack 一致。 */
+.row-user .user-bubble {
+  max-width: min(calc(var(--chat-content-width) * 0.702), 82%);
+}
+
+/* 审批/错误原本靠 .row 的横向内边距把文字推离彩色边条；padding 清零后
+   补回左内边距，免得文字贴着 border-left。 */
+.row-approval,
+.row-error {
+  padding-left: 11px;
+}
+
+/* 压缩提示是个底纹卡片：补回内边距与圆角（行 padding 已清零）。 */
+.row-compressed {
+  padding: 8px 11px;
+  border-radius: var(--ui-radius-sm, 8px);
+}
+
+/* 调试标记（工具调用 id）只在详细档画。档位由 Transcript 写在
+   .transcript-shell 的 data-detail 上；ToolCard 不在本任务改动范围，
+   所以用层叠隐藏而不是改它的 JSX。序号/事件类型/块 id 那几处标记由
+   TranscriptRow 按 detail 直接不渲染，不走这里。 */
+.transcript-shell:not([data-detail='verbose']) .tool-call-id {
+  display: none;
+}
+
+/* DSH 切片二：IconActions 与运行时钟的落位（哈希类名从外面够不着，用稳定类名/数据属性）。 */
+.row-actions-user { justify-content: flex-end; }
+.row-actions-assistant { margin-top: 2px; }
+/* 必须显式写 width:100%：.screen 是 flex 容器，横向 auto 外边距会让这一项
+   按内容收缩（实测只有 90px 并居中），而 DSH 里它占满整列、内容靠左、
+   顶部那条分隔线横贯整列。宽度定死之后再 auto 才只负责在列宽上限内居中。 */
+[data-chat-running] {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  padding: 0 0 8px;
+}
+
+/* ——— 第三切片：过程折叠与回合尾 ———
+ *
+ * 过程组（头、图标、展开体、高度上限、4px 子间距、展开时头下 8px）现在全部由
+ * DSH 的 ChatGroupSeat 原件与它自己的 ChatGroupSeat.module.css 负责，这里不再
+ * 重复一份数值——抄一份就会与原件漂移，而漂移只有真机看得见。
+ *
+ * 我们只补三件原件做不到的事：
+ *   1. 收起状态的替身（DSH 用 flow-motion 的高度动画；我们没有 motion 引擎）；
+ *   2. 展开体里的行不再自带列宽——它们已经在过程条目的列里；
+ *   3. 回合尾那一行小字。
+ */
+
+/* 回合尾：这一轮几条回复、几次工具、多久、多少 token。一行小字，居中不行——
+ * 它与正文左对齐（DSH 的 turn-tail 也在列左）。 */
+.chat-turn-tail {
+  max-width: var(--chat-content-width);
+  margin: 2px auto 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+/* 非详细档的用户附件名（详细档里它在 row-meta 内）。 */
+.row-attachments {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.row-meta-notes {
+  gap: 6px;
+}
+
+/* ── 过程组（DSH ChatGroupSeat 原件）─────────────────────────────────────
+   DSH 用 flow-motion 的高度动画把收起的一组的 body 折掉；我们没搬 motion 引擎，
+   这里用一条等价的状态替身：头 aria-expanded 不是 true 时 body 不占布局。
+   头本身在「平铺」形态（data-group-expanded-mode）下也不画——那时组没有边界。 */
+[data-step-process] > [data-step-process-body] {
+  display: none;
+}
+/* 展开体里的行不再各自居中定宽：它们已经在过程条目那一列里。 */
+[data-step-process-content] .row {
+  margin: 0;
+  max-width: none;
+}
+[data-step-process]:has(> div > button[aria-expanded='true']) > [data-step-process-body] {
+  display: block;
+}
+[data-step-process][data-group-expanded-mode] > div:first-child {
+  display: none;
+}
+/* 会话统计条：贴在 composer 上方，右对齐一行小字。没有数字时组件自己不渲染。 */
+.chat-stats {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  padding: 0 16px 4px;
+  font-size: 12px;
+  color: var(--alias-label-tertiary, var(--muted));
+}

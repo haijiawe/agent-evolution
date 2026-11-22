@@ -192,6 +192,7 @@ dependencies = [
  "hearth-subagent",
  "hearth-team",
  "hearth-tool",
+ "hearth-workbench",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -416,6 +417,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "hearth-workbench"
+version = "0.1.0"
 
 [[package]]
 name = "hearth-ws"

@@ -252,6 +252,21 @@ pub struct Usage {
     pub cache_read_tokens: i64,
     #[serde(default, rename = "cacheWriteTokens")]
     pub cache_write_tokens: i64,
+    /// The part of `input_tokens` the provider billed *without* a cache hit.
+    ///
+    /// `input_tokens` stays whatever the provider called its input count, and
+    /// the two major APIs disagree about that: OpenAI/DeepSeek report
+    /// `prompt_tokens` inclusive of cache hits (so the uncached part is a
+    /// subtraction), while the Messages API reports `input_tokens` already
+    /// exclusive. Rather than reinterpret a frozen field, this member carries
+    /// the split when the decoder can compute it and stays absent when it
+    /// cannot. An absent member means "not reported", never "zero".
+    #[serde(
+        default,
+        rename = "uncachedInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub uncached_input_tokens: Option<i64>,
 }
 
 impl Usage {
@@ -260,8 +275,19 @@ impl Usage {
         self.output_tokens += other.output_tokens;
         self.cache_read_tokens += other.cache_read_tokens;
         self.cache_write_tokens += other.cache_write_tokens;
+        // Usage normally arrives once, on the last chunk. When more than one
+        // chunk carries it, a part that omits the split is treated as zero,
+        // exactly like the numeric members above — inventing a number here
+        // would be worse than under-reporting one.
+        if let Some(part) = other.uncached_input_tokens {
+            self.uncached_input_tokens = Some(self.uncached_input_tokens.unwrap_or(0) + part);
+        }
     }
 
+    /// A rough upper bound on the tokens involved, not a bill: for providers
+    /// whose `input_tokens` already includes cache hits, adding the cache
+    /// members counts that part twice. Use `uncached_input_tokens` when a
+    /// number has to add up.
     pub fn total(&self) -> i64 {
         self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
     }

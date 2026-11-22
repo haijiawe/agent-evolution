@@ -1,0 +1,376 @@
+/* 设置页：左侧节约 180px 的节导航，右侧内容。
+ *
+ * 颜色只用 styles.css 声明的应用层令牌（--bg / --bg-raised / --border / --text /
+ * --text-muted / --accent ...），一个色字面量都不写，所以亮色主题不需要任何额外处理。
+ * 圆角一律用 --ui-radius-* 令牌，不写死 px。
+ *
+ * 为什么左栏用 sticky 而不是固定高度：内容区自己滚（.screen 就是滚动容器），
+ * 左栏跟着视口停在顶部，读长节时导航不会滚出屏幕。
+ */
+
+.settings-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-head h1 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.settings-body {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  padding: 18px 14px 32px;
+  max-width: 1020px;
+}
+
+@media (max-width: 720px) {
+  .settings-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 0 0 8px;
+  }
+}
+
+/* --- 左栏 --- */
+
+.settings-nav {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-self: start;
+  min-width: 0;
+  padding: 0 8px 0 0;
+  border-right: 1px solid var(--border);
+}
+
+.settings-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav-link:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.settings-nav-link[aria-current='true'],
+.settings-nav-link[aria-current='location'] {
+  background: var(--bg-raised);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 滚动监听没跑过的时候（首帧、或 IntersectionObserver 不可用）第一个链接仍然要点亮，
+   否则读者会以为这一页没有当前位置。 */
+.settings-nav-link[data-fallback='true'] {
+  background: var(--bg-raised);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+/* --- 右栏 --- */
+
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-section > h2 {
+  margin: 0;
+  font-size: 15px;
+  scroll-margin-top: 12px;
+}
+
+.settings-section-lead {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.settings-label {
+  min-width: 96px;
+  font-size: 13px;
+}
+
+.settings-choices {
+  display: flex;
+  gap: 6px;
+}
+
+.settings-choice[aria-checked='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.settings-input {
+  width: 72px;
+}
+
+.settings-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+/* 一条会拦下人的提示（例如「这里不是开关」）。左边一道线而不是整块红底：
+   它说的是一件事，不是一个错误。 */
+.settings-callout {
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--ui-radius-sm);
+  background: var(--bg-raised);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.settings-kv {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.settings-kv dt {
+  color: var(--text-muted);
+}
+
+.settings-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- 字号行 --- */
+
+.settings-font-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-font-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.settings-font-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-font-sample {
+  font-size: var(--hearth-font-size-text, 14px);
+  color: var(--text-muted);
+}
+
+.settings-font-sample[data-role='code'] {
+  font-family: var(--mono);
+  font-size: var(--hearth-font-size-code, 11px);
+}
+
+.settings-font-sample[data-role='terminal'] {
+  font-family: var(--mono);
+  font-size: var(--hearth-font-size-terminal, 13px);
+}
+
+.settings-font-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-font-slider {
+  width: 160px;
+  accent-color: var(--accent);
+}
+
+/* --- 选择卡（过程可见性、工作台、主题） --- */
+
+.settings-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-md);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+.settings-card-select {
+  cursor: pointer;
+}
+
+.settings-card-select:hover {
+  border-color: var(--border-strong);
+}
+
+.settings-card[aria-checked='true'],
+.settings-card[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.settings-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-card-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.settings-badge {
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--text-muted);
+}
+
+.settings-badge-accent {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* --- 工作台清单 --- */
+
+.settings-pack-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-pack-code {
+  font-family: var(--mono);
+  font-size: var(--hearth-font-size-code, 11px);
+}
+
+.settings-group-title {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* --- 能力清单 --- */
+
+.settings-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-list-group h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.settings-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-list-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.settings-list-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* --- 只读的沙箱说明 --- */
+
+.settings-readonly {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-md);
+  background: var(--bg-sunken);
+}

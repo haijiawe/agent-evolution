@@ -64,6 +64,12 @@ pub fn usage_payload(u: &Usage) -> Value {
     if u.cache_write_tokens != 0 {
         m.insert("cacheWriteTokens".into(), json!(u.cache_write_tokens));
     }
+    // Zero is a value here, unlike the members above: "all of the input was a
+    // cache hit" is a fact worth recording, and omitting it would look the
+    // same as "this provider did not report a split".
+    if let Some(uncached) = u.uncached_input_tokens {
+        m.insert("uncachedInputTokens".into(), json!(uncached));
+    }
     Value::Object(m)
 }
 
@@ -234,4 +240,34 @@ pub fn error_event(message: &str, code: &str, retryable: bool) -> (EventType, Va
     }
     m.insert("retryable".into(), json!(retryable));
     (EventType::ERROR, Value::Object(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_all_cache_hit_split_is_recorded_as_zero_not_omitted() {
+        let usage = Usage {
+            cache_read_tokens: 40,
+            uncached_input_tokens: Some(0),
+            ..Default::default()
+        };
+        let value = usage_payload(&usage);
+        assert_eq!(value["uncachedInputTokens"], json!(0));
+        assert_eq!(value["cacheReadTokens"], json!(40));
+        assert!(value.get("inputTokens").is_none());
+    }
+
+    #[test]
+    fn an_unreported_split_stays_absent() {
+        let usage = Usage {
+            input_tokens: 11,
+            output_tokens: 3,
+            ..Default::default()
+        };
+        let value = usage_payload(&usage);
+        assert!(value.get("uncachedInputTokens").is_none());
+        assert_eq!(value["inputTokens"], json!(11));
+    }
 }

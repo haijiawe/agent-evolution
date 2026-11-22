@@ -1233,10 +1233,17 @@ struct PendingState {
 struct SessionState {
     id: String,
     path: PathBuf,
+    /// 标题只认日志里第一条**压完空白后非空**的 `user/message`：None 表示
+    /// 还没见过这样的消息。一条纯空白的首条消息不占名字——否则会话会永远
+    /// 顶着空标题，左栏只能退回 id（判据见 crates/server/tests/session_title.rs）。
+    title: Option<String>,
     created_at: i64,
     updated_at: i64,
     last_seq: u64,
     model: String,
+    /// The capability pack in force, folded from `session/start` and every
+    /// `workbench/switch`. Empty means the log recorded none — not "general".
+    workbench: String,
     workspace: String,
     turns: u32,
     max_turn: u32,
@@ -1302,6 +1309,24 @@ fn payload_number(payload: Option<&Value>, keys: &[&str]) -> i64 {
         .unwrap_or(0)
 }
 
+/// 标题按字符而不是字节截断：一个汉字占三个字节，按字节截会画出半个字，
+/// 而左栏的读者看到乱码只会以为日志坏了。60 是契约口径（api.md §4.2）。
+const TITLE_CHARS: usize = 60;
+
+/// 把一条用户消息折成左栏能画的标题：连续空白（含换行、制表符）压成一个
+/// 空格并去掉首尾，超过 60 个字符时截断并补一个 `…`。标题从日志折出、
+/// 绝不另存——重启后必须仅凭日志重现同一个答案。
+fn session_title(text: &str) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    let mut chars = normalized.chars();
+    let head: String = chars.by_ref().take(TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 impl SessionState {
     fn status(&self) -> &'static str {
         if self.ended && is_abort_reason(&self.end_reason) {
@@ -1319,6 +1344,22 @@ impl SessionState {
 
     fn summary(&self) -> SessionSummary {
         SessionSummary {
+            id: self.id.clone(),
+            title: self.title.clone().unwrap_or_default(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            status: self.status().to_string(),
+            last_seq: self.last_seq,
+            turns: self.turns,
+            workspace: self.workspace.clone(),
+            model: self.model.clone(),
+        }
+    }
+
+    /// 快照用的冻结形状：不带 title/workbench/pendingApproval，理由见
+    /// `hearth_protocol::StreamSession` 的注释。
+    fn stream_session(&self) -> StreamSession {
+        StreamSession {
             id: self.id.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -1347,6 +1388,7 @@ impl SessionState {
         SessionDetail {
             summary: self.summary(),
             pending_approval: pending,
+            workbench: self.workbench.clone(),
         }
     }
 
@@ -1372,6 +1414,25 @@ impl SessionState {
                 let model = payload_str(payload, &["model"]);
                 if !model.is_empty() {
                     self.model = model;
+                }
+                let workbench = payload_str(payload, &["workbench"]);
+                if !workbench.is_empty() {
+                    self.workbench = workbench;
+                }
+            }
+            "workbench/switch" => {
+                // The last row wins, and an empty slug is ignored rather than
+                // erasing the pack in force: a row that names nothing cannot
+                // say what the next turn should run (events-v1 §4.0.14).
+                let workbench = payload_str(payload, &["workbench"]);
+                if !workbench.is_empty() {
+                    self.workbench = workbench;
+                }
+                // Recorded like a message's key, so a replayed switch answers
+                // from the row it already wrote instead of appending a second.
+                let key = payload_str(payload, &["idempotencyKey"]);
+                if !key.is_empty() {
+                    self.idem.entry(key).or_insert(event.seq);
                 }
             }
             "session/end" => {
@@ -1401,6 +1462,16 @@ impl SessionState {
                 }
             }
             "user/message" => {
+                // 第一条用户消息命名这个会话；后来的消息不改标题，否则左栏
+                // 会在每次 steer 之后换名字，读者刚认出的那条会话就丢了。
+                if self.title.is_none() {
+                    let folded = session_title(&payload_str(payload, &["text"]));
+                    // 空白的首条消息不许把名字占掉：占掉之后真正的第一句话再也
+                    // 补不上，这个会话会永远没有标题。
+                    if !folded.is_empty() {
+                        self.title = Some(folded);
+                    }
+                }
                 let key = payload_str(payload, &["idempotencyKey"]);
                 if !key.is_empty() {
                     self.idem.entry(key).or_insert(event.seq);
@@ -1465,10 +1536,12 @@ impl Server {
         let mut state = SessionState {
             id: id.to_string(),
             path,
+            title: None,
             created_at: 0,
             updated_at: 0,
             last_seq: 0,
             model: String::new(),
+            workbench: String::new(),
             workspace: String::new(),
             turns: 0,
             max_turn: 0,
@@ -1595,6 +1668,20 @@ impl Server {
         // same reason -- it describes the machine, not one session log -- and it
         // answers on a box that has never presented anything, because "nothing
         // has been handed over" is a fact and not an error.
+        // The packs this process can run. Beside `capabilities` for the same
+        // reason: it describes the machine, not one log, and it answers from the
+        // options the CLI filled in — no directory walk on the request path.
+        if segments.len() == 1 && segments[0] == "workbenches" {
+            return match request.method.as_str() {
+                "GET" => Ok(Response::json(
+                    200,
+                    &hearth_protocol::WorkbenchCatalog {
+                        workbenches: self.shared.options.workbenches.clone(),
+                    },
+                )),
+                _ => Err(method_not_allowed("GET")),
+            };
+        }
         if segments.len() == 1 && segments[0] == "presents" {
             return match request.method.as_str() {
                 "GET" => Ok(Response::json(
@@ -1624,6 +1711,9 @@ impl Server {
                 }
                 "cancel" if request.method == "POST" => self.handle_cancel(request, segments[1]),
                 "steer" if request.method == "POST" => self.handle_steer(request, segments[1]),
+                "workbench" if request.method == "POST" => {
+                    self.handle_switch_workbench(request, segments[1])
+                }
                 "goal" if request.method == "GET" => self.handle_goal(segments[1]),
                 "subagents" if request.method == "GET" => self.handle_subagents(segments[1]),
                 "files" if request.method == "GET" => {
@@ -1649,6 +1739,7 @@ impl Server {
                 "messages" => Err(method_not_allowed("POST")),
                 "cancel" => Err(method_not_allowed("POST")),
                 "steer" => Err(method_not_allowed("POST")),
+                "workbench" => Err(method_not_allowed("POST")),
                 "goal" => Err(method_not_allowed("GET")),
                 "subagents" => Err(method_not_allowed("GET")),
                 "files" => Err(method_not_allowed("GET")),
@@ -2274,6 +2365,37 @@ impl Server {
             ));
         }
 
+        // The pack this session starts in. A named slug must be one this
+        // process can run; an unnamed one takes the process default, and an
+        // empty default records nothing — the log then says "not recorded"
+        // rather than inventing a pack (events-v1 §4.0.14).
+        let workbench = request
+            .workbench
+            .as_deref()
+            .map(str::trim)
+            .filter(|slug| !slug.is_empty())
+            .unwrap_or(self.shared.options.default_workbench.trim());
+        if !workbench.is_empty()
+            && !self
+                .shared
+                .options
+                .workbenches
+                .iter()
+                .any(|pack| pack.slug == workbench)
+        {
+            let known: Vec<&str> = self
+                .shared
+                .options
+                .workbenches
+                .iter()
+                .map(|pack| pack.slug.as_str())
+                .collect();
+            return Err(CreateProblem::Bad(
+                "unknown workbench".into(),
+                Some(json!({ "workbench": workbench, "known": known })),
+            ));
+        }
+
         for state in self.list_sessions().map_err(|_| {
             CreateProblem::Internal("the sessions directory could not be read".into())
         })? {
@@ -2301,6 +2423,9 @@ impl Server {
         if !profile.is_empty() {
             payload["profile"] = json!(profile);
         }
+        if !workbench.is_empty() {
+            payload["workbench"] = json!(workbench);
+        }
         let event = Event::new(&id, EventType::SESSION_START, Some(payload));
         let log_path = self.session_path(&id);
         let _guard = lock_append(&self.shared.append_lock);
@@ -2314,6 +2439,8 @@ impl Server {
         Ok(CreateSessionResponse {
             session: SessionSummary {
                 id,
+                // 刚创建的会话还没有用户消息：标题缺席，而不是编一个。
+                title: String::new(),
                 created_at: created,
                 updated_at: created,
                 status: status::IDLE.to_string(),
@@ -2333,6 +2460,7 @@ impl Server {
                 workspace: String::new(),
                 model: None,
                 profile: None,
+                workbench: None,
             });
         self.validate_and_create(&body)
             .map_err(|problem| match problem {
@@ -2693,6 +2821,143 @@ impl Server {
                 seq,
                 accepted: true,
                 deduplicated: false,
+            },
+        ))
+    }
+
+    /// Change which capability pack a session runs.
+    ///
+    /// The row is appended before the reply (events-v1 §4.0.14): a 201 without
+    /// a row would be lost by a restart between the click and the response.
+    /// Refused while a turn is open, because that turn already holds the old
+    /// registry and the old prompt; the new pack takes effect on the next turn,
+    /// when the runner folds the slug again and rebuilds its host.
+    fn handle_switch_workbench(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: hearth_protocol::SwitchWorkbenchRequest =
+            self.parse_json(request)?
+                .unwrap_or(hearth_protocol::SwitchWorkbenchRequest {
+                    workbench: String::new(),
+                });
+        let slug = body.workbench.trim();
+        if slug.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "workbench is required",
+            ));
+        }
+        let known: Vec<&str> = self
+            .shared
+            .options
+            .workbenches
+            .iter()
+            .map(|pack| pack.slug.as_str())
+            .collect();
+        if !known.contains(&slug) {
+            return Err(ApiFailure::bad("unknown workbench")
+                .with_details(json!({ "workbench": slug, "known": known })));
+        }
+
+        let _guard = lock_append(&self.shared.append_lock);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        let from = if state.workbench.is_empty() {
+            None
+        } else {
+            Some(state.workbench.clone())
+        };
+        if let Some(seq) = state.idem.get(&key) {
+            // A replay changed nothing: the same body, 200, no second row. The body
+            // is read back from the row that key wrote rather than recomputed from
+            // the state now, because a replay after a later switch must still
+            // answer with the transition it recorded — otherwise one key returns
+            // two different bodies and the caller cannot trust either.
+            let seq = *seq;
+            let unreadable = || {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded workbench switch",
+                )
+            };
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| unreadable())?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(unreadable)?;
+            let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+            let recorded = payload
+                .get("workbench")
+                .and_then(Value::as_str)
+                .unwrap_or(slug);
+            let from = payload
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            return Ok(Response::json(
+                200,
+                &hearth_protocol::SwitchWorkbenchResponse {
+                    session_id: id.to_string(),
+                    workbench: recorded.to_string(),
+                    from,
+                    seq,
+                },
+            ));
+        }
+        if state.ended {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the session has ended",
+            ));
+        }
+        if state.turn_open {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "a turn is running; it keeps the tools and the prompt it started with",
+            )
+            .with_details(json!({ "workbench": slug, "turn": state.running })));
+        }
+        let event = Event::new(
+            id,
+            EventType::WORKBENCH_SWITCH,
+            Some(json!({
+                "workbench": slug,
+                "from": from.clone(),
+                "idempotencyKey": key,
+            })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the workbench switch: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &hearth_protocol::SwitchWorkbenchResponse {
+                session_id: id.to_string(),
+                workbench: slug.to_string(),
+                from,
+                seq,
             },
         ))
     }
@@ -3681,7 +3946,7 @@ impl Server {
             kind: kind::SNAPSHOT.to_string(),
             protocol: VERSION,
             last_seq: state.last_seq,
-            session: state.detail(),
+            session: state.stream_session(),
         };
         if send_ws_json(stream, &snapshot).is_err() {
             return;

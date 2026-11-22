@@ -21,6 +21,14 @@ use hearth_agent::{cancelled_error, provider_error, Cancel, ToolResult, ToolRunn
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A unique on-disk log path for a test (no tempfile dependency needed).
+///
+/// The path must also start EMPTY. Windows recycles process ids and the counter
+/// restarts at 0 in every process, so a tag/pid/counter triple can name a log an
+/// earlier run left in %TEMP%. Measured: one gate run adopted a log whose first
+/// turn was stamped 29,324,250 ms (8.15 h) before its own, and seven tests then
+/// failed with every count doubled — two turns where one was expected. The
+/// agent was right to adopt the open turn it found; the harness was wrong to
+/// hand it a stranger's log.
 pub fn temp_log(name: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let mut p = std::env::temp_dir();
@@ -30,6 +38,7 @@ pub fn temp_log(name: &str) -> PathBuf {
         std::process::id(),
         n
     ));
+    let _ = std::fs::remove_file(&p);
     p
 }
 

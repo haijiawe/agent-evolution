@@ -1,0 +1,173 @@
+/* 会话底部三件套的覆盖层：composer、状态栏、能力面板。
+ *
+ * 为什么单独一个文件而不改 styles.css：styles.css 是共享文件，中列版式另有任务
+ * 在并行改。这一层由 main.tsx 在 styles.css 之后 import（接线归主理人），用层叠
+ * 覆盖既有规则，旧文件一行不动。
+ *
+ * 覆盖特意带上元素名（form.composer / footer.status-bar / section.capabilities）：
+ * 特异性比 styles.css 的裸类名高一档，将来即使加载顺序变了，覆盖也不会被静默
+ * 翻回去——顺序是约定，特异性是保险。
+ *
+ * 颜色只取 styles.css 声明的应用层令牌（--bg* / --border* / --text* / --accent /
+ * --good / --warn / --bad / --mono），亮暗两套由 <html data-theme> 驱动，这里零
+ * 硬编码颜色。圆角用 var(--ui-radius-sm) 或沿用既有 px。
+ *
+ * 版式出处（参考其版式，不照搬代码）：DSH，MIT 许可 ——
+ *   @deepseek-ai/dsh-client-ui-attachment  src/client/ComposerAttachments.module.css
+ *       （.rail 的注释写明 composer 是一张逐行排布的卡片，行与行之间靠 gap 分隔）
+ *   @deepseek-ai/dsh-client-ui-conversation  src/client/input/editor/ComposerContentEditable.tsx
+ *       （输入区是独立一块，不与附件、发送按钮同排）
+ * 没有搬任何品牌资产。
+ */
+
+/* --- composer：整宽卡片，上下两段 ---
+ * 旧版式把 textarea 和两个按钮排在同一行（styles.css 的 .composer 是横向 flex），
+ * 右栏开着、中列只剩约 480px 时输入框被挤到约 190px，占位文字折成两行。
+ * 改成纵向：输入区独占一行，工具条（附件在左、发送在右）在下面一行。
+ * 320px 宽时工具条自己换行，输入框永远整宽——被挤扁的必须是工具条，不是输入。 */
+
+form.composer {
+  flex-direction: column;
+  align-items: stretch;
+  /* 横向版式靠 wrap 把附件条挤到单独一行；纵向版式里每一块天然就是一行，
+   * wrap 反而可能在高度受限时把工具条折出去。 */
+  flex-wrap: nowrap;
+}
+
+/* 附件条与拒绝提示条：横向版式用 flex-basis:100% 强制换行，纵向里 basis 指的
+ * 是高度，100% 会变成「和整个 composer 一样高」的歧义，改回内容高度。 */
+form.composer > .composer-strip {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+form.composer > .composer-input {
+  flex: 0 0 auto;
+  width: 100%;
+  /* 44px 是触摸目标的下限，也容得下一行 14px 文字加上下 padding；
+   * 纵向拉伸（resize:vertical）与 40vh 上限沿用 styles.css，不重复声明。 */
+  min-height: 44px;
+}
+
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* 窄屏时右侧按钮组整体换到下一行，而不是把附件控件压成一条缝。 */
+  flex-wrap: wrap;
+}
+
+.composer-toolbar-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composer-toolbar-left {
+  flex: 1 1 auto;
+  /* 小字说明放不下时换到附件控件下方，胜过被省略号吃掉——快捷键说明是
+   * 读者真会找的东西。 */
+  flex-wrap: wrap;
+}
+
+.composer-toolbar-right {
+  flex: 0 0 auto;
+  /* 换行后仍然靠右：发送是这一行的主操作，不该跟着换行跑到左边去。 */
+  margin-left: auto;
+}
+
+.composer-toolbar-right .button {
+  flex: none;
+}
+
+/* 完整快捷键说明的小字副本（textarea 的 title 里还有一份全文）。 */
+.composer-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* 原生 file input 保留在 tab 序里（styles.css 的注释解释了为什么不能藏），
+ * 但 260px 的上限在 320px 中列里太宽，收窄让工具条放得下。 */
+form.composer .composer-attach {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 180px;
+}
+
+/* --- 状态栏：一行小字 ---
+ * 旧版把会话 id、序号当主角平铺，读者要的是「什么状态、连着没有」。
+ * 现在状态词与连接状态是主角，序号弱化成等宽小字，会话 id 退到 footer 的
+ * title（悬停可见）——事实都还在，只是不再抢一整行的注意力。 */
+
+footer.status-bar {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 3px 14px;
+  /* 永远一行：放不下时让模型名与错误文本省略，而不是折成第二行。 */
+  overflow: hidden;
+}
+
+footer.status-bar .status-dot {
+  flex: none;
+}
+
+footer.status-bar .status-mode {
+  flex: none;
+}
+
+/* 模型名是这一行里唯一允许收缩省略的长文本。 */
+footer.status-bar .status-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+/* 序号是重连游标：停住不动时值得看一眼，所以保留，但用等宽小字与次要色。 */
+footer.status-bar .status-seq {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+footer.status-bar .conn {
+  flex: none;
+}
+
+footer.status-bar .status-error {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- 能力面板：默认收起成一行摘要 ---
+ * 长解释说的是真的，但不该常驻：读者先看到「工具 · N 个」，点开才是清单
+ * 与解释。用原生 details/summary，键盘可达性不花一行 JS。 */
+
+section.capabilities {
+  padding: 6px 14px;
+}
+
+.capability-disclosure > summary.capability-summary {
+  cursor: pointer;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  /* 摘要行是一眼扫过的东西，不该一拖就选中一片文字。 */
+  user-select: none;
+}
+
+.capability-disclosure[open] > summary.capability-summary {
+  margin-bottom: 6px;
+}
+
+.capability-summary-count {
+  font-weight: 400;
+}

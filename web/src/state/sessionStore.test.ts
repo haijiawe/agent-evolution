@@ -45,6 +45,9 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     cancel: vi.fn(async () => ({ cancelled: true, seq: 2 })),
     steer: vi.fn(async () => ({ seq: 3, accepted: true, deduplicated: false })),
     decide: vi.fn(async () => ({ approvalId: 'apr-1', decision: 'allow' as const, seq: 4 })),
+    workbenches: vi.fn(async () => ({ workbenches: [] })),
+    createSession: vi.fn(async () => ({ session: sessionDetail, lastSeq: 1 })),
+    switchWorkbench: vi.fn(async () => ({ sessionId: 'sess-1', workbench: 'general', seq: 2 })),
     capabilities: vi.fn(async () => ({
       mode: 'workspace-write',
       workspace: 'C:/work',
@@ -378,6 +381,73 @@ describe('SessionStore — 首屏读取失败', () => {
       store.reload();
       await until(() => store.getSnapshot().session !== null);
       expect(store.getSnapshot().loadError).toBeNull();
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('SessionStore 标题补读', () => {
+  const TEXT = '把 README 的第一行改成 hello';
+
+  // storeFor() injects scheduleFrame: () => 0, which swallows the callback:
+  // nothing is ever published, so a test that waits on getSnapshot() would
+  // hang. These two tests watch published state, so they need a real flush.
+  function flushingStore(api: HearthApi): SessionStore {
+    return new SessionStore({
+      api,
+      sessionId: 'sess-1',
+      token: 'tok',
+      scheduleFrame: (callback) => setTimeout(callback, 0),
+    });
+  }
+
+  function pushUserMessage(sock: FakeWebSocket): void {
+    sock.onmessage?.({
+      data: JSON.stringify({ kind: 'event', protocol: 1, event: envelope(1, 'user/message', { text: TEXT }) }),
+    } as MessageEvent);
+  }
+
+  it('首条用户消息到达后补读一次 HTTP detail，把标题带进头部', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      let calls = 0;
+      const api = fakeApi({
+        getSession: vi.fn(async () => {
+          calls += 1;
+          return calls === 1 ? sessionDetail : { ...sessionDetail, title: TEXT };
+        }),
+      });
+      const store = flushingStore(api);
+      const before = FakeWebSocket.instances.length;
+      store.start();
+      await until(() => FakeWebSocket.instances.length > before);
+      await until(() => store.getSnapshot().session !== null);
+      pushUserMessage(FakeWebSocket.instances[before]!);
+      await until(() => store.getSnapshot().session?.title === TEXT);
+      expect(api.getSession).toHaveBeenCalledTimes(2);
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('已经有标题的会话不再补读', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      const api = fakeApi({
+        getSession: vi.fn(async () => ({ ...sessionDetail, title: '旧名字' })),
+      });
+      const store = flushingStore(api);
+      const before = FakeWebSocket.instances.length;
+      store.start();
+      await until(() => FakeWebSocket.instances.length > before);
+      await until(() => store.getSnapshot().session !== null);
+      pushUserMessage(FakeWebSocket.instances[before]!);
+      await until(() => store.getSnapshot().rows.length >= 1);
+      expect(api.getSession).toHaveBeenCalledTimes(1);
+      expect(store.getSnapshot().session?.title).toBe('旧名字');
       store.stop();
     } finally {
       vi.unstubAllGlobals();

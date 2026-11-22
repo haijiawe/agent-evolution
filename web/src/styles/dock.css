@@ -1,0 +1,152 @@
+/*
+ * DockPanel —— 右栏停靠套件的 chrome。
+ *
+ * 颜色只走共享变量（--bg --bg-raised --bg-sunken --border --border-strong --text
+ * --text-muted --accent --on-accent），圆角只走 --ui-radius-* 令牌，亮色主题才不会串色。
+ */
+
+.dock-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  background: var(--bg-raised);
+  color: var(--text);
+  border-left: 1px solid var(--border);
+}
+
+.dock-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sunken);
+  flex: 0 0 auto;
+}
+
+.dock-tablist {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.dock-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dock-tab:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.dock-tab[aria-selected='true'] {
+  background: var(--bg-raised);
+  color: var(--text);
+  border-color: var(--border);
+  /* 选中态不只靠颜色：底部一条 accent 边，亮暗主题都看得见。 */
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.dock-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.dock-tab-glyph {
+  font-size: 13px;
+  opacity: 0.85;
+  line-height: 1;
+}
+
+.dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.dock-icon-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dock-icon-button:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.dock-icon-button[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.dock-icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.dock-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 面板舞台：每块都铺满 body；hidden 时移出视线。
+   注意：作者写的 display:flex 会盖过 [hidden] 的 UA display:none，所以必须显式
+   再关一次，否则「隐藏」的面板会继续画在别的面板上面。 */
+.dock-tabpanel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dock-tabpanel[hidden] {
+  display: none;
+}
+
+.dock-note {
+  margin: 0;
+  padding: 24px 18px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}

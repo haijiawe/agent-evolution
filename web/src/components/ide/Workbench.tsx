@@ -94,9 +94,19 @@ function editorNotice(tab: FileTab): string | null {
 export interface WorkbenchProps {
   sessionId: string;
   /** The session header, built by SessionView so both layouts share one node. */
-  head: ReactNode;
+  head?: ReactNode;
   /** Transcript, banners, approval, composer, status bar — in that order. */
-  agent: ReactNode;
+  agent?: ReactNode;
+  /**
+   * Docked mode: this component is the right-hand panel of the app frame, so the
+   * agent column lives in the centre column and is not rendered here.
+   *
+   * One component for both layouts on purpose. Closing the dock changes a grid
+   * track, not the tree: the editor keeps its drafts, its tab order and its
+   * scroll position, and Monaco re-lays itself out when the track comes back
+   * (automaticLayout is on). Two components would lose all of that on a toggle.
+   */
+  dock?: boolean;
   connecting: boolean;
   needsResync: boolean;
   /** Injectable for tests; production leaves it out. */
@@ -125,8 +135,9 @@ export interface WorkbenchProps {
 
 export function Workbench({
   sessionId,
-  head,
-  agent,
+  head = null,
+  agent = null,
+  dock = false,
   connecting,
   needsResync,
   api,
@@ -210,12 +221,21 @@ export function Workbench({
   // The track count has to follow the children: a collapsed tree is not a
   // zero-width column, it is a column that is not rendered, or the grid would
   // place the centre pane in the 0px track.
-  const columns = treeOpen
-    ? `${String(TREE_WIDTH)}px minmax(0, 1fr) ${String(GRIP_WIDTH)}px ${String(rightWidth)}px`
-    : `minmax(0, 1fr) ${String(GRIP_WIDTH)}px ${String(rightWidth)}px`;
+  // Docked: no agent track and no grip, because the agent is the centre column
+  // of the frame and its width belongs to the frame's own grip.
+  const columns = dock
+    ? treeOpen
+      ? `${String(TREE_WIDTH)}px minmax(0, 1fr)`
+      : 'minmax(0, 1fr)'
+    : treeOpen
+      ? `${String(TREE_WIDTH)}px minmax(0, 1fr) ${String(GRIP_WIDTH)}px ${String(rightWidth)}px`
+      : `minmax(0, 1fr) ${String(GRIP_WIDTH)}px ${String(rightWidth)}px`;
+  const shellClass = ['wb-shell', dock ? 'wb-dock' : '', dragging ? 'wb-dragging' : '']
+    .filter((part) => part !== '')
+    .join(' ');
 
   return (
-    <div className={dragging ? 'wb-shell wb-dragging' : 'wb-shell'}>
+    <div className={shellClass}>
       <div className="wb-toolbar">
         {head}
         <div className="wb-tools">
@@ -398,13 +418,21 @@ export function Workbench({
                     </div>
                   </div>
                 )}
+                {/* 空态只说一句读者此刻要知道的事。保存键、日志口径、改动列表这些
+                    是真的，但它们是「想知道时再看」的说明，常驻一整段会把空面板变成
+                    一页说明书——所以收进 details，默认折起。 */}
                 {tab === null && (
-                  <p className="wb-empty">
-                    还没有打开任何文件。在文件面板里挑一个：中间这一栏一次只显示一个
-                    文件。改动用 Ctrl+S 保存（macOS 上是 Cmd+S），并会作为 `file/write`
-                    单独记录在会话日志里，与代理做的事互不相干。上面的“改动”按钮会把编辑器
-                    换成已改动文件的列表。
-                  </p>
+                  <div className="wb-empty">
+                    <p>还没有打开任何文件。在左边的文件面板里挑一个。</p>
+                    <details className="wb-empty-more">
+                      <summary>保存与改动是怎么回事</summary>
+                      <p>
+                        中间这一栏一次只显示一个文件。改动用 Ctrl+S 保存（macOS 上是
+                        Cmd+S），并会作为 `file/write` 单独记录在会话日志里，与代理做的事
+                        互不相干。上面的“改动”按钮会把编辑器换成已改动文件的列表。
+                      </p>
+                    </details>
+                  </div>
                 )}
                 {tab !== null && tab.loading && <p className="wb-empty">正在读取 {tab.path}…</p>}
                 {tab !== null && tab.error !== null && (
@@ -456,17 +484,21 @@ export function Workbench({
           )}
         </section>
 
-        <div
-          className="wb-grip"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整代理面板宽度"
-          tabIndex={0}
-          onPointerDown={grab}
-          onKeyDown={nudge}
-        />
+        {!dock && (
+          <>
+            <div
+              className="wb-grip"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整代理面板宽度"
+              tabIndex={0}
+              onPointerDown={grab}
+              onKeyDown={nudge}
+            />
 
-        <aside className="wb-pane wb-pane-agent">{agent}</aside>
+            <aside className="wb-pane wb-pane-agent">{agent}</aside>
+          </>
+        )}
       </div>
 
       {terminalOpen && (

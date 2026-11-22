@@ -36,6 +36,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/workbenches",
+        purpose: "本进程能提供哪些工作台能力包（提示词正文不在这里）",
+    },
+    Route {
+        method: "GET",
         path: "/api/teams",
         purpose: "列出 agent 团队留下的工作板",
     },
@@ -93,6 +98,11 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/sessions/{id}/steer",
         purpose: "给下一步排队一条消息，不打断当前步骤",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/workbench",
+        purpose: "换这个会话的工作台（需要 Idempotency-Key；有一轮在跑时拒绝）",
     },
     Route {
         method: "POST",

@@ -4,20 +4,42 @@
 // useSyncExternalStore and re-renders once per published frame (the store
 // batches to requestAnimationFrame, see state/sessionStore.ts).
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import type { HearthApi, OutgoingAttachment } from '../api/client';
 import type { CapabilityReport } from '../api/capabilities';
 import type { Goal } from '../api/goal';
 import type { ApprovalDecision } from '../api/types';
 import type { SubagentTree } from '../api/subagents';
 import { SessionStore } from '../state/sessionStore';
+import type { WorkbenchesStore } from '../state/workbenches';
 import { ApprovalDialog } from './ApprovalDialog';
 import { CapabilityPanel } from './CapabilityPanel';
 import { Composer } from './Composer';
 import { ErrorBanner } from './ErrorBanner';
 import { GoalPill } from './GoalPill';
+import { SessionHeader, type SessionHeaderStatus } from './SessionHeader';
 import { StatusBar } from './StatusBar';
 import { SubagentPanel } from './SubagentPanel';
 import { Transcript } from './Transcript';
+import { ChatViewHost } from './ChatViewHost';
+
+// 容器开关：默认用 DSH 的 ChatView（外层滚动、贴底、回合轨、运行时钟都是它的），
+// 老的虚拟化转录退到 'off' 后面。留这个键是因为两者代价不同：DSH 的容器没有
+// 虚拟化也没有分页，长会话是整列渲染；真遇到撑不住的会话，一个键就换回去，
+// 不用重新构建。带上 'off' 才回到老容器，其它值（含没写过）都走新容器。
+const CHAT_VIEW_FLAG = 'hearth.chatView';
+
+function chatViewEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(CHAT_VIEW_FLAG) !== 'off';
+  } catch {
+    // 存储被禁（隐私模式）时按默认走，而不是崩掉整个会话视图。
+    return true;
+  }
+}
+import { RunningStatus } from '../vendor/chat/chat/RunningStatus';
+import { ChatStatsBar } from './ChatStatsBar';
+import { t as chatT } from './chatSeats';
 import { Workbench, useWideLayout } from './ide/Workbench';
 
 export interface SessionViewProps {
@@ -26,9 +48,46 @@ export interface SessionViewProps {
   token: string;
   baseUrl?: string;
   onBack: () => void;
+  /** Owned by App so the header picker and the new-session cards agree. */
+  workbenches: WorkbenchesStore;
+  rightOpen: boolean;
+  onToggleRight: () => void;
+  /**
+   * 停靠套件里「文件」页的常驻容器，窄屏或还没挂载时是 null。
+   *
+   * IDE 用 portal 放进去而不是包在转录外面：关右栏只是改一条网格轨道，
+   * 标签页与草稿都还在。它由 App 拥有，所以换会话时这个容器不会跟着重挂载。
+   */
+  filesSlot: HTMLElement | null;
+  /**
+   * 详情读回来后把「这个会话跑在哪个包下」报给 App。
+   *
+   * 为什么由这里报：会话列表（SessionSummary）没有 workbench 字段，只有详情有；
+   * 而按包的 dock 自动开页是 App 的几何决定。null 表示日志从没记录过包。
+   */
+  onWorkbenchKnown?: (slug: string | null) => void;
 }
 
-export function SessionView({ api, sessionId, token, baseUrl, onBack }: SessionViewProps) {
+/** The header's four words, from the two stream flags and the session status. */
+function headerStatus(state: { connecting: boolean; needsResync: boolean; status: string }): SessionHeaderStatus {
+  if (state.connecting) return 'connecting';
+  if (state.needsResync) return 'resync';
+  if (state.status === 'ended') return 'ended';
+  return 'live';
+}
+
+export function SessionView({
+  api,
+  sessionId,
+  token,
+  baseUrl,
+  onBack,
+  workbenches,
+  rightOpen,
+  onToggleRight,
+  filesSlot,
+  onWorkbenchKnown,
+}: SessionViewProps) {
   const store = useMemo(() => {
     const options = {
       api,
@@ -47,6 +106,17 @@ export function SessionView({ api, sessionId, token, baseUrl, onBack }: SessionV
   }, [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const wb = useSyncExternalStore(
+    workbenches.subscribe,
+    workbenches.getSnapshot,
+    workbenches.getSnapshot,
+  );
+  const switchPack = useCallback(
+    (slug: string) => {
+      void workbenches.switchTo(sessionId, slug);
+    },
+    [workbenches, sessionId],
+  );
 
   // One GET at mount. Configuration does not change while the process runs --
   // plugins are loaded once, before the server binds -- so there is nothing to
@@ -163,42 +233,48 @@ export function SessionView({ api, sessionId, token, baseUrl, onBack }: SessionV
   // The turn is open while it waits for an approval too, so stopping stays
   // available there; only input closes, because the dialog owns the decision.
   const turnActive = running || state.status === 'awaiting_approval';
+  // 只读一次：开关不是响应式的，改完要刷新页面（真机探针就是这么用的）。
+  const [chatView] = useState(chatViewEnabled);
+  // 运行时钟的起点取自投影里最后一个 turn/start，不另存一份状态；
+  // 连接断开时 paused，时钟冻住而不是假装还在走。
+  const runStart = useMemo(() => {
+    if (!turnActive) return undefined;
+    for (let i = state.rows.length - 1; i >= 0; i -= 1) {
+      const row = state.rows[i];
+      if (row !== undefined && row.kind === 'turn' && row.phase === 'start') return row.ts;
+    }
+    return undefined;
+  }, [turnActive, state.rows]);
   // Counted from the projection, not stored twice: `blocks` is what the log
   // wrote, and the marks in `rows` are what those blocks hid.
   const blocksLabel = `${String(state.blocks.length)} 个块已从模型中隐藏`;
 
-  // One screen, two shapes. Everything below the fold is built once and placed
-  // in either layout: the workbench wraps the same transcript and composer in a
-  // three-column shell, and a window narrower than 900px keeps exactly the
-  // single column this screen has always been. `useWideLayout` answers false
-  // where matchMedia does not exist, so nothing degrades into a layout it was
-  // never tested in.
+  // The centre column is always this one column. The IDE used to wrap the
+  // transcript on a wide window; it is now the frame's right-hand dock, so the
+  // transcript keeps its width when the dock opens and closes. `useWideLayout`
+  // answers false where matchMedia does not exist, so a window that cannot be
+  // measured never gets a dock it has no room for.
   const wide = useWideLayout();
 
-  const head = (
-    <header className="session-head">
-      <button type="button" className="button button-ghost" onClick={onBack}>
-        ← 会话列表
-      </button>
-      <div className="session-title">
-        <span className="mono">{state.session?.id ?? sessionId}</span>
-        {state.session !== null && (
-          <span className="mono muted" title={state.session.workspace}>
-            {state.session.workspace}
-          </span>
-        )}
-      </div>
-      <GoalPill goal={goal} error={goalError} />
-      {state.blocks.length > 0 && (
-        <span
-          className="session-compressed"
-          title={`块 id：${state.blocks.map((block) => block.blockId).join(', ')}`}
-        >
-          {blocksLabel}
-        </span>
-      )}
-    </header>
-  );
+  // A 201 answer is a fact, not a guess: until the detail is re-read it is the
+  // newest statement about which pack this session runs. Absent from both means
+  // the log never recorded one, and the picker then says 未记录 — never general.
+  const recorded = state.session?.workbench ?? '';
+  const workbench =
+    wb.lastSwitch !== null && wb.lastSwitch.sessionId === sessionId
+      ? wb.lastSwitch.workbench
+      : recorded === ''
+        ? null
+        : recorded;
+
+  // 详情还没读回来（而且不是读失败）时，头部那两处事实都写「读取中…」。
+  // 读失败时不写读取中：错误横幅已经把理由说清楚了，再写读取中是第二句谎。
+  const detailLoading = state.session === null && state.loadError === null;
+
+  // 包一旦确定就报上去（详情落地、或切换拿到 201）。App 拿它决定右栏开哪一页。
+  useEffect(() => {
+    onWorkbenchKnown?.(workbench);
+  }, [workbench, onWorkbenchKnown]);
 
   const agent = (
     <>
@@ -218,7 +294,26 @@ export function SessionView({ api, sessionId, token, baseUrl, onBack }: SessionV
         <p className="banner banner-warn">正在从事件日志重新同步对话记录…</p>
       )}
 
-      <Transcript rows={state.rows} rowKeys={state.rowKeys} emptyHint="正在等待第一个事件…" />
+      {chatView ? (
+        // DSH 的 ChatView 自带滚动、贴底、回合轨与运行时钟，所以上面那条
+        // RunningStatus 不能再画一遍（会同时出现两个「正在思考」）。
+        <ChatViewHost
+          sessionId={sessionId}
+          rows={state.rows}
+          rowKeys={state.rowKeys}
+          emptyHint="正在等待第一个事件…"
+          running={state.status === 'running'}
+          connecting={state.connecting}
+          cwd={state.session?.workspace ?? undefined}
+        />
+      ) : (
+        <>
+          <Transcript rows={state.rows} rowKeys={state.rowKeys} emptyHint="正在等待第一个事件…" />
+
+          {/* 运行时钟放在虚拟化列表之外：它不是日志里的一行，不该进高度缓存。 */}
+          {turnActive && <RunningStatus startTime={runStart} paused={state.connecting} t={chatT} />}
+        </>
+      )}
 
       <CapabilityPanel names={state.toolNames} report={report} reportError={reportError} />
 
@@ -227,6 +322,9 @@ export function SessionView({ api, sessionId, token, baseUrl, onBack }: SessionV
       {state.pendingApproval !== null && (
         <ApprovalDialog pending={state.pendingApproval} onDecide={decide} />
       )}
+
+      {/* 统计条在 composer 上方（DSH 的 dock 位置）；它只报日志里记下的事。 */}
+      <ChatStatsBar rows={state.rows} rowKeys={state.rowKeys} />
 
       <Composer
         disabled={state.status === 'awaiting_approval'}
@@ -249,24 +347,58 @@ export function SessionView({ api, sessionId, token, baseUrl, onBack }: SessionV
     </>
   );
 
-  if (wide) {
-    return (
-      <Workbench
-        sessionId={sessionId}
-        head={head}
-        agent={agent}
-        connecting={state.connecting}
-        needsResync={state.needsResync}
-        turnChanges={state.turnChanges}
-        agentWrite={state.agentWrite}
-      />
-    );
-  }
+  const dock =
+    wide && filesSlot !== null
+      ? createPortal(
+          <Workbench
+            dock
+            sessionId={sessionId}
+            connecting={state.connecting}
+            needsResync={state.needsResync}
+            turnChanges={state.turnChanges}
+            agentWrite={state.agentWrite}
+          />,
+          filesSlot,
+        )
+      : null;
 
   return (
     <main className="screen screen-session">
-      {head}
+      {/* 标题是会话的第一句话，不是它的编号。还没发过消息的会话没有标题，
+          那时才退回 id——画一个空标题会让人以为页面没加载出来。 */}
+      <SessionHeader
+        title={state.session?.title || state.session?.id || sessionId}
+        status={headerStatus(state)}
+        workbench={workbench}
+        packs={wb.packs}
+        model={state.session?.model ?? ''}
+        loading={detailLoading}
+        switching={wb.switching}
+        switchError={wb.switchError}
+        rightOpen={rightOpen}
+        rightAvailable={wide}
+        onToggleRight={onToggleRight}
+        onSwitch={switchPack}
+        onBack={onBack}
+      />
+      <div className="session-meta">
+        {state.session !== null && (
+          <span className="mono muted" title={state.session.workspace}>
+            {state.session.workspace}
+          </span>
+        )}
+        <GoalPill goal={goal} error={goalError} />
+        {state.blocks.length > 0 && (
+          <span
+            className="session-compressed"
+            title={`块 id：${state.blocks.map((block) => block.blockId).join(', ')}`}
+          >
+            {blocksLabel}
+          </span>
+        )}
+      </div>
       {agent}
+      {dock}
     </main>
   );
 }

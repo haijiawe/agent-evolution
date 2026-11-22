@@ -13,6 +13,7 @@ import type { HearthApi } from '../api/client';
 import type { CancelResponse, EventsPage, SessionDetail } from '../api/types';
 import type { EventEnvelope } from '../api/events';
 import { SessionView } from './SessionView';
+import { WorkbenchesStore } from '../state/workbenches';
 import { flush, interact, mount, typeInto, waitFor } from '../test/render';
 
 const sessionDetail: SessionDetail = {
@@ -76,6 +77,9 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     cancel: vi.fn(async () => ({ cancelled: true, seq: 3 })),
     steer: vi.fn(async () => ({ seq: 4, accepted: true, deduplicated: false })),
     decide: vi.fn(async () => ({ approvalId: 'apr-1', decision: 'allow' as const, seq: 5 })),
+    workbenches: vi.fn(async () => ({ workbenches: [] })),
+    createSession: vi.fn(async () => ({ session: sessionDetail, lastSeq: 1 })),
+    switchWorkbench: vi.fn(async () => ({ sessionId: 'sess-1', workbench: 'general', seq: 2 })),
     capabilities: vi.fn(async () => ({
       mode: 'workspace-write',
       workspace: 'C:/work',
@@ -98,8 +102,20 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
 }
 
 function mountView(api: HearthApi) {
+  // A fresh catalog store that is never started: these tests are about turn
+  // controls, so the picker stays on 未记录 and no catalog request is made.
+  // filesSlot null is the narrow-window case — no dock, no portal.
   return mount(
-    <SessionView api={api} sessionId="sess-1" token="tok" onBack={() => undefined} />,
+    <SessionView
+      api={api}
+      sessionId="sess-1"
+      token="tok"
+      onBack={() => undefined}
+      workbenches={new WorkbenchesStore()}
+      rightOpen={false}
+      onToggleRight={() => undefined}
+      filesSlot={null}
+    />,
   );
 }
 

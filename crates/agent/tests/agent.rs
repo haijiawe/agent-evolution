@@ -1495,3 +1495,80 @@ fn an_earlier_request_is_a_snapshot_not_a_window_into_later_history() {
         );
     }
 }
+
+/// Reasoning belongs on the message, not in the answer, and both destinations
+/// are asserted: `text` is what the user sees; `reasoning` is only the record.
+#[test]
+fn reasoning_is_recorded_on_the_message_and_kept_out_of_the_text() {
+    let path = temp_log("reasoning");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
+        Delta {
+            reasoning: "think ".into(),
+            ..Default::default()
+        },
+        Delta {
+            reasoning: "again".into(),
+            ..Default::default()
+        },
+        Delta {
+            text: "answer".into(),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("stop".into()),
+            ..Default::default()
+        },
+    ])]));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("think for me");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.text, "answer", "reasoning leaked into the answer");
+
+    let events = read_all(&open_store(&path));
+    let reply = events
+        .iter()
+        .find(|e| e.typ == hearth_core::EventType::ASSISTANT_MESSAGE.as_str())
+        .expect("one assistant/message");
+    let payload = reply.payload.as_ref().expect("payload");
+    assert_eq!(payload["text"], json!("answer"));
+    assert_eq!(payload["reasoning"], json!("think again"));
+}
+
+/// A provider that never thinks out loud leaves the member out entirely:
+/// "no reasoning" must not become an empty string that looks like one.
+#[test]
+fn a_step_without_reasoning_has_no_member() {
+    let path = temp_log("no-reasoning");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
+        Delta {
+            text: "plain".into(),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("stop".into()),
+            ..Default::default()
+        },
+    ])]));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("say something");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.text, "plain");
+    let events = read_all(&open_store(&path));
+    let reply = events
+        .iter()
+        .find(|e| e.typ == hearth_core::EventType::ASSISTANT_MESSAGE.as_str())
+        .expect("one assistant/message");
+    let payload = reply.payload.as_ref().expect("payload");
+    assert!(
+        payload.get("reasoning").is_none(),
+        "empty reasoning must not be written"
+    );
+}

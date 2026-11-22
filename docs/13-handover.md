@@ -14,17 +14,17 @@
 
 | | |
 | --- | --- |
-| HEAD | `f4ccae4`，与 `origin/master` 一致，工作区干净 |
+| HEAD | `f4ccae4`，与 `origin/master` 一致，工作区干净（这张表是那次交接的快照；此后的变化见下面各节） |
 | 提交数 | `master` 上 88 个（这棵树丢过一次历史又找回来一次——见坑） |
-| crate 数 | 24 个（`crates/*`），外加 `tools/archcheck` 与 `tools/bench` |
+| crate 数 | 25 个（`crates/*`，含 `workbench`），外加 `tools/archcheck` 与 `tools/bench` |
 | Rust | 279 个被跟踪的 `.rs`，含测试约 109k 行 |
-| 测试 | 整个 workspace 1425 通过、0 失败（`cargo test --workspace --offline`） |
-| 二进制 | `bin/hearth.exe`，9,180,160 B，`hearth 0.0.0-dev (unknown) windows/amd64 rustc 1.96.0` |
+| 测试 | 整个 workspace 1633 通过、0 失败、118 套（`cargo test --workspace --offline`） |
+| 二进制 | `bin/hearth.exe`，14,598,656 B，SHA-256 `F2177E7668101198898FF7D40D7978372D4AF085CF480E3293AA62DEDBC5026E`，`hearth 0.0.0-dev (unknown) windows/amd64 rustc 1.96.0` |
 | 门禁 | `check.ps1` → `check: ok`（fmt、clippy `-D warnings`、archcheck、workspace 测试） |
 | CI | 六个 job；这个提交上的最近一次运行全绿（ubuntu、windows、lint、what-changed；web 与 macos 按设计跳过） |
 | 许可证 | MIT（`LICENSE`、`Cargo.toml`） |
 
-`bin/hearth.exe` 是提交进仓库的，**不是** cargo 产物：它内嵌了构建好的 web bundle。在信任它之前先看下面的"重建二进制"。
+`bin/hearth.exe` **不在 git 里**：`.gitignore` 忽略 `/bin/*`（只留 `bin/README.md`）与 `*.exe`，所以一份新克隆根本没有这个文件，得按下面"重建二进制"自己造一份。它也不是 cargo 产物——它内嵌了构建好的 web bundle，跳过 `vite build` 得到的是上一版 UI。
 
 ## 东西都在哪
 
@@ -117,6 +117,51 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
   代价要说清：**第一次**在机器上跑受约束的子进程，AppContainer 要重写祖先目录的 DACL，本机实测 60–90 秒（`hearth: sandbox: granting read access to C:\Users\…\AppData\Local for the first time (11685 ms)` 这样几行），之后同一条命令暖跑 200 毫秒级。这笔钱原本按**工作区**付：祖先的 traverse ACE 授给每工作区自己的 package SID（profile 名按工作区路径哈希，`hearth.sandbox.{hash:016x}`），所以每个新工作区的第一条命令都要再等一次，e2e 用例就是被这一分钟拖到 120 秒超时上炸的。现在祖先的 traverse ACE 改授给一个本项目所有容器共享的 capability SID（`S-1-15-3-2048-40`），而工作区与 `sandboxAccess` 里的每个路径本身仍只授给那个工作区自己的 package SID——**数据隔离没变，只有「穿过祖先目录」从每工作区一次变成每机器一次**（验收测试量到第一块新工作区 61 秒、第二块 5 秒内，改前同样的第二块要再付一遍）。这个 capability 不单独给予任何访问权：它只出现在 traverse ACE 上，而 traverse 只让人走到路径、不能列目录或读文件。剩下的账是每台机器第一次的那一分钟，它发生在子进程里，所以会算进那条命令的耗时（`shell` 工具默认 120 秒超时仍然够，但一台更慢的机器上这笔账要和命令本身抢同一份预算）。
 
+### 工作台（能力包）
+
+一个会话跑在哪个能力包下，现在是日志里的事实，而不是进程启动时的一个开关：
+
+- **包是 Markdown**：`workbenches/<slug>/WORKBENCH.md`，frontmatter 声明 slug/name/description/emoji/dock/tabs/tools/deny/skills/experts/model，正文就是系统提示词，字节原样（保 CRLF）。新 crate `crates/workbench` 在 L1、只用标准库，解析是拒绝式的：读不懂就报错并指名文件与修法，因为一个漏写的 `tools:` 会让只读评审者变成能跑命令的角色。三个内置包 general/coding/writing 由 `include_str!` 编进二进制，扫描根按 slug **覆盖**而不是替换——否则用户写一个自己的 coding 就丢了 general。
+- **工具装配先白名单再减 deny，deny 赢 allow**，而且过滤发生在 team/subagent 两个桥注册**之前**：那两个桥把同一个注册表交给子代理执行器，晚一步过滤，被收走的工具就会经子代理原样回来。包点名了本构建没有的工具时立刻失败并指名是哪个包要哪个工具，而不是安静地少一个能力。
+- **两个入口都接了**：`hearth chat --workbench <slug>` 与 `hearth web --workbench <slug>`，默认 general。每一轮都从日志重新折叠当前 slug，所以重启之后切换仍然成立；日志记着的包赢过命令行。未知 slug 是退出码 2 **且不留任何会话文件**——这条是 e2e 抓出来的，校验原本排在创建日志目录之后。
+- **服务端三条改动**：`GET /api/workbenches` 交目录（**不含提示词正文**，那是作者写给模型的话，不是给浏览器的）、`POST /api/sessions` 接受可选 workbench、`POST /api/sessions/{id}/workbench` 换包（要幂等键；有一轮在跑时 409，因为那一轮已经拿着旧工具集与旧提示词；重放读回那一行记录的 body，而不是按今天的状态重算）。契约见 [api.md](contracts/api.md) §4.24/§4.25，双语。
+- **一个行为变化要说清**：默认包接上之后，每轮第一条模型消息是 system。旧的 cli 契约写着 `--system` 不记进日志，那与实现不符，两处都已改正；两条 e2e 断言因此加强成核对角色序列与包标记，而不是数消息个数。
+- **前端阶段一已进**：界面换成 DSH 式三列外壳（左栏导航 / 中列对话 / 右栏停靠），左栏取代了原来的会话列表页，新增新建会话页（按能力包建会话）、会话头部的工作台切换器（日志没记录时显示「未记录」，不猜成 general）、外观设置页（亮/暗/跟随系统）。原来的 IDE 三列壳加了 `dock` 模式变成右栏的文件页，由 portal 常驻挂载，所以关闭右栏不丢标签与草稿。判据：web 63 文件 / 702 测试通过、tsc 与 bundle budget 干净；真机探针（Edge headless + CDP）外壳 58 条、停靠与手稿 31 条、设置页与过程三档 22 条，全过，第一轮抓出四个真缺陷（侧栏没有可见开关、窄屏抽屉关不掉还压住中列、抽屉模式中列被隐式轨道挤歪、导航列写死 232px 露出 48px 底色并画双边框），都已修并补了会在旧代码上失败的单测。复跑又判明两个瞬时失败，顺带修掉一个真缺口：工作台 store 的六条读路径原本一次都不重试（服务器每个响应都 `Connection: close`，浏览器挑到已关的 socket 就留下一块死面板），现在接上与会话 store 同形的重试阶梯；头部在详情读回来之前写「读取中…」，而不是过早断言「未记录」。**停靠 chrome 已接**：右栏 tab 条、全屏、每会话状态都由包声明的 `dock` 与 `tabs` 驱动（none 不开、files、terminal、manuscript），手动开合/切页/全屏不会被包改回去；文件、终端、手稿三页已接，DSH 的浏览器页没有搬。停靠状态只在内存里，刷新即重置（与 DSH 一致）。设置页六节（外观、过程、工作台、能力、沙箱、关于）已接，字号真的改像素（覆盖正文、代码、终端与工具输出，侧栏等次要标签仍固定），过程可见性三档默认「标准」，沙箱节**没有任何可用控件**——界面上能放宽沙箱的开关就是后门。仍然只解析不强制的是包里的 `skills` 与 `experts`；界面文字也还没有 i18n（仍是写死的中文）。用户指着截图说「UI 做的不对」之后又修了六处（左栏会话标题、空态分成三句事实、composer 上下两段、工具面板与右栏空态折叠、中列 748px 去分隔线按 4/12/16 分级行距），并把 WS 快照的 session 冻成八键 `StreamSession`——title 只进 HTTP 面，冻结语料零改动，客户端合并快照而非替换；真机探针 19 条全过。之后又把 DSH 的聊天呈现组件真搬了一个切片进来（`web/src/vendor/chat/`，MIT 随目录）：AssistantMarkdown/ReasoningRow/UserContent 逐字搬、框架缝重写成本地 shim、容器层与虚拟化不搬，代码块工具条（复制/换行）真机验过剪贴板内容；reasoning 与附件卡因日志投影暂无挂点只单测覆盖。第二批（消息动作条、压缩标记、运行时钟与蓝鲸尾）照同样办法搬了，运行时钟真机验过位置/时长/断开暂停；压缩标记与「从这里分支」暂无真机挂点，清单与限制见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.6/§4.7/§6.2/§6.3。第三批把聊天列的结构也搬了（按轮分组、过程折叠、回合尾用量，`web/src/state/chatEntries.ts` 与 `web/src/components/ChatFlow.tsx`），真机 23 条断言抓出三处真缺陷并修掉（直播中的会话一行不画、过程头露出 `fs_write`、空正文的工具步骤被算成一条回复），清单、A/B 读数与未搬部分见同文档 §4.8/§6.4 与 §7。第四批把过程组换成 DSH 原件——用户问「你是直接把组件搬过来的还是自己重构写的？搬过来呀」，于是从 `app.asar` 解出 `dsh-client-ui-chat` 的 TypeScript 源，`ChatGroupSeat`/`ChatNodeSeat` 与 `use-disclosure`/`use-process-scroll`/`step-process`/`render-entry`/`chat-nodes`/`group-tree`/`turn-process`/`store` 逐字搬进 `web/src/vendor/chat/`，只改 import；设计系统（`dsh-client-ui-primitives` 不在 asar 里）仍是本地 shim，适配层 `web/src/components/ChatProcessGroup.tsx` 只做三件事：把行包成过程组、喂四个钩子替身、叶子回落到本树的 `TranscriptRow`。收起状态用一条 CSS `:has()` 替 `flow-motion` 的高度动画（代价：收起的 body 仍在 DOM 里，所以测试判可见性要顺 `aria-expanded`），详细档改成 DSH 的 flat、不折，整回合折叠刻意不接。过程头措辞换成 DSH 的 `processTitle`，只报活动不报次数。真机 23 条断言全过；未搬的（`MessageItem`、回合尾 `TurnTailNodeView`、`TurnUsagePanel`、DSH 的工具卡、`use-chat-viewport` 等）见同文档 §7。取舍与判据见 [15-workbenches.md](15-workbenches.md)，搬了什么与 MIT 归属见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.5/§6.1 与 API 侧 §4.24/§4.25。
+
+### 回合导航轨（2026-11-23）
+
+右侧那条刻度轨（`TurnNavigator`）已搬并接进 `web/src/components/Transcript.tsx`：两轮以上才出现，点刻度跳到那一轮，悬停给出该轮提问预览。真机上它先是「画出来了但点不动」，两个根因都不在轨道本身：①我测的是重建之前那个服务器进程（页面上跑的还是旧包的哈希），排除 `crates/server/build.rs` 之后才发现；②虚拟化器**从来没量过行高**——rows 一次到达那帧 `range()` 用的是旧 key，一行都没渲染、没节点可量，补渲染的 effect 依赖没变不会重跑，行高永远停在估计值 48，总高 288 比视口 727 还小，`maxScrollTop()` 就是 0。修法是把量高挪进一个每次提交后都跑的无依赖 `useLayoutEffect`，只有量出变化才补渲染；护栏是「量到 0 不采信」（jsdom 里所有盒子都是 0 高，喂进去会让窗口无限扩大，两个 5000 行用例当场崩成 `Maximum update depth exceeded`）。修后读数：`.transcript-inner` 288px → 912px，点第 1/第 2 刻度 `scrollTop` 0/185。依赖决定：装了 `@tanstack/react-virtual@3.14.28`（DSH 打进 bundle、asar 里没有源码；不装只能自己写替身，那就不是逐字搬）。两条操作教训值得记：Windows 上不能覆盖正在运行的 exe（`Copy-Item` 失败而 stdout 只打旧哈希，会误判成编译没生效）；前端改了必须重编进二进制（`vite build` → 触碰 build.rs → `cargo build` → 重启），只 `vite build` 再刷新看到的是旧包。细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.14/§6.9。
+
+- **DSH 聊天列的第五到第七批（真搬，不是照形状重写）**：`MessageItem`（用户气泡、引导气泡、本地提交回声、重试行、回合错误、超限提示）、`AssistantNodeView`（助手行渲染器）、`ChatFlow`（流程容器：条目→节点座位/过程组、待提交输入、运行时钟的插入顺序）都逐字搬进 `web/src/vendor/chat/`，只改 import。用户气泡与助手行已接到 `TranscriptRow`（提交 `ed3f3ad`、`ce9644a`），`ChatFlow` 只搬入未接（`a2275cf`）——它要求的 `entries`/`pendingInputs`/`useChat`/`useSession` 是流程层的职责，接它等于换掉虚拟化与滚动锚定。契约层继续是手写子集：原件的 `dsh-client-ui-conversation` 在 asar 里，但照抄它的 import 闭包会拉进 299 个文件 / 2.47M 字符（各包的桶文件把整个平台卷进来）；`dsh-client-ui-primitives`、`dsh-client-store`、`dsh-client-ui-slots` 确实不在 asar 里，设计系统与 store 永远是我们自己的一层。**名字也清了**：`vendor/dsh-chat` → `vendor/chat`、`--dsh-*`/`--dsw-*` 令牌换成 `--chat-*`/`--alias-*`/`--ui-*`、`DshChatGroup` 一类组件改名、`16-dsh-ui-port.md` → `16-chat-ui-port.md`（同为 docs 目录下）；逐字搬来的版权头与 MIT 归属保留（许可要求）。随后用**真会话**截图时抓到两处只有真数据才会暴露的缺陷并修掉：一轮 12 次工具调用被画成八组「运行命令」（不可见行先 `flush()` 再计数，标准档每一步都切断了过程组）、用户消息的气泡皮丢了（`renderFactorySlot` 跳过 DSH 的气泡链，而 `.bubble` 是 `display: contents` 的空壳）。清单、逐件表与读数见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.11/§4.12/§4.13/§6.7/§6.8。
+
+- **DSH 聊天件的最后两件（2026-11-23）**：`StatsPills`（回合统计小条）已逐字搬进 `web/src/vendor/chat/chat/`，配套补了 `contract/turn-metrics.ts` 与三个替身类型（`agent-types` 的 InboxState、`token-meter` 的 TokenUsageProjection、`session-stats` 的空导出），`PerformanceUsageMode` 按原件从 `'summary'|'detailed'` 改成 `'compact'|'detailed'`。它能编译但**没有接线**：它读 `ChatSnapshot.legacy.nodes`，节点要带回合号与步骤时间轴，而我们的行投影不产生这两个字段——硬接会让「3 轮 5 步」变成编出来的数。`ChatView` 试搬过，`tsc` 报 114 行，全是同一类缺口：分页（`loadOlder`/`loadThrough`）、分组视图 `views.grouped('chat')`、整日志投影（`turnOutline`/`inbox`）、划词交互、会话级滚动位置存储——补齐要么喂假值，要么先搬 DSH 的会话/投影层，等于换掉我们的事件流架构，所以撤出并记为阻塞，六行依赖面表在 [16-chat-ui-port.md](16-chat-ui-port.md) §4.15。留一条教训：删 `ChatView.module.css` 会让已接线的 `ChatNodeSeat`/`RunningStatus` 一起挂；恢复要从 HEAD 取，从解包目录原样拷回会把改名回退 38 处。
+
+  `StatsPills` 随后**接上了**：新增 `web/src/state/sessionStats.ts` 把行投影折成原件认的两种节点，新增 `web/src/components/ChatStatsBar.tsx` 把它挂在 composer 上方（DSH 的 dock 位置），只接活动条——轮数取 `turn/start`、步数取已落定的 `assistant/message`、模型用时取它的 `durationMs`、工具用时取 `tool/result.meta.durationMs`；首 token 时刻本树没记，`firstTokenTime` 一律 `null`，于是 TTFT 与解码速度留空而不是算错。**用量条没接**：契约里 `usage.inputTokens` 没写是否已含缓存读取，两种读法差一个 `cacheReadTokens` 的量级，接上去就是猜。真机读数「2 轮 · 17 步 / 模型用时 35.2 秒 / 工具用时 25.1 秒」，与脚本直接读 jsonl 重算的 `turns=2, steps=17, llmMs=35193, toolMs=25063` 逐项一致。web 65 文件 / 711 测试、`check.ps1` 绿（Rust 1627），细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.16/§6.11。
+
+  **用量条与思考随后都接上了（同一天，2026-11-23）**：两件「搬了没数据」的件不是靠猜填平的，是先补数据面再接线。思考走 `assistant/message.reasoning`（`crates/llm/src/sse.rs` 早就在解析 `reasoning_content`，但 `crates/agent` 从来没落盘；现在 `consume`/`StreamOut` 累加，payload 可选写入，**永不并进 `text`**，且「正文或思考任一流出就不重试」——否则一次重试会把同一段思考写两遍）。用量走 `Usage.uncachedInputTokens`：SSE 侧 `prompt_tokens - cache_read`（只在 `prompt_tokens > 0` 时做），缺省含义写死为「没报」而不是零，`usage_payload` 对 `Some(0)` 也照写（全都命中是事实，不是缺失），CLI 的 `--json` 只在每一步都报了它时才给（否则那个和是看起来精确的下界）。前端会话级 `tokenUsageOf` 与回合级 `TurnTail` 用同一条规则：**任一条拆不开就一个桶都不给**，宁可这条用量条不画。真机（假 provider 发 `prompt_tokens=100` + `cached_tokens=40`，即含命中口径）14 条断言全 PASS：思考披露默认收起、点开有全文；用量条 `120 tokens · 缓存命中 40%`，对话框四行 `输入（未命中缓存）60 / 缓存读取 40 / 输出 20`；回合尾写 `120 tokens` 而不是 `140`。web 65 文件 / **727** 测试、`check.ps1` 绿（Rust **1633** / 118 套），`bin/hearth.exe` SHA-256 `41E8B1CD…`，细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.17/§6.12。
+
+  **聊天容器换成了 DSH 的（同一天，2026-11-23）**：用户拍板「直接搬 dsh 的，后续再改 UI」，于是 `ChatView.tsx` 与五个滚动/划词控制器（`use-chat-viewport`/`use-chat-scroll`/`use-chat-navigation`/`use-chat-reading`/`text-interaction`/`text-selection`）逐字进树，契约与 primitive 替身补到能编译，再由我们自己的两个文件把它接上：`web/src/state/chatSnapshot.ts`（条目 → 节点 + 广播源）与 `web/src/components/ChatViewHost.tsx`（23 个 props 与两级插槽）。**默认路径已经是新容器**，老的虚拟化 `Transcript` 留在 `localStorage['hearth.chatView']='off'`。如实回答「没有」的：`hasMore=false`、无 older 分页、滚动位置只在内存里、`openFile` 直接拒绝、`useChatNodeProcess` 返回 undefined（不做 DSH 的整回合折叠）。代价是 ChatView 不分页也不虚拟化，长会话整列渲染——所以留了那个一键退回的开关。web 67 文件 / **736** 测试。细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.18 与 §6.13；真机 15 PASS、探针读数（列宽 748、跟随尾部、回到最新、回合轨）都在 §6.13。
+
+
+### 能力验证：两轮真任务（2026-11-23）
+
+界面的门禁只能证明「不崩」，证不了「能干活」。所以拿真模型跑了两轮真任务：树外一个独立小 crate（`duration_probe`），任务是修一个故意写坏的 `parse_duration`——`s` 当成毫秒、不认 `ms`、`m` 只乘 60，集成测试文件 `duration.rs` 里四条测试红着。
+
+| | 第一轮（照着红测试修） | 第二轮（加 `h` 单位 + 自己写测试） |
+| --- | --- | --- |
+| 模型调用 / 工具调用 | 11 / 12 | 6 / 5 |
+| 输入 token | 4442 → 7554 | 7861 → 9317 |
+| 用时 | 约 25–40 秒 | 约 30 秒 |
+| 结果 | 改 9 行，5 passed | 改 27 行，7 passed（新增 2 条） |
+
+- **接入点**：本机 magpie 网关（OpenAI 兼容，`/v1/models` 与 `/v1/chat/completions`），模型 `auto/deepseek-v4.1-flash`。这次官方端点用不上：凭据文件里 `DEEPSEEK_API_KEY` 与 dashscope 的 `QWEN_API_KEY` 实测都 401。
+- **怎么发**：`POST /api/sessions/{id}/messages`，四个头缺一不可——`Authorization: Bearer <token>`、`X-Hearth-Protocol: 1`、`Origin`（必须与 `--addr` 一致）、`Idempotency-Key`（唯一值）。缺了分别回 400 `protocol_required`、403、428 `precondition_required`；成功是 202 加一个 `seq`。命令行里带中文 body 要用 `curl.exe --data-binary @file.json`，`Invoke-WebRequest` 那条路这次只回空 status（没查到底，绕过去了）。
+- **第一轮它做对的细节**：`strip_suffix` 先剥 `ms` 再 `s` 再 `m`——顺序错了会把 `500ms` 读成 500 秒；换算是 `checked_mul`。
+- **第二轮它做对的细节**：`overflow_is_none` 写得有分寸——`u64::MAX` 毫秒本身合法要 `Some`，换更大单位才 `None`，还补了「数字大到连 parse 都失败」。而且它主动说明「溢出路径上一轮就已经是 `checked_mul`，这条需求其实是补测试锁住已有行为」；源码我核过，说得对。
+- **它做对的一件小事**：这台机器 `rustup` 没有默认 toolchain，裸 `cargo test` 报 `could not choose a version of cargo to run, because one was not specified explicitly, and no default is configured.`。它改用 `cargo +stable` 跑通，并且**拒绝**替我们执行 `rustup default stable`（理由是那会改用户级配置）。发现环境问题、绕过去、说清楚、不擅自动用户配置——这四件事一起做对，比修好那个函数更值钱。
+- **复核**：两轮的 `cargo test` 我自己在探针仓库里重跑过（5 passed / 7 passed）；`git diff --stat` 只有 `src/lib.rs` 与集成测试文件 `duration.rs` 两个文件，没有顺手改别的。会话日志与探针仓库都留在树外（`hearth-agent-home` 与探针目录），没进这棵树。
+
+这件事改变了两处旧说法：`README.md` 的「真正的限制」与下面「真实限制」里那条「移植期间没有对示例端点发过真实请求」。现在补了例外，但**没有**变成「端到端验过 HTTPS」——两轮走的都是本机 `http://127.0.0.1`，TLS 与根证书那条路径仍然只对着脚本化服务器验证过。
 ## 刻意没造的东西
 
 这些是决策，不是待办。关掉其中一条会改变这个产物声称什么，所以每条都需要自己的 ADR，而不是一个安静的提交。
@@ -131,7 +176,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 - 比 CI 的 ubuntu 镜像更老的内核、比 runner 更老的 macOS 版本，都没有测。
 - ETXTBSY 的 spawn 重试只在 CI 的 ubuntu 上验证过。Windows 与 macOS 走的是直通分支，所以本地门禁绿只证明"没有回归"，不证明"重试有效"。
 - `scripts/sync.cjs` 依赖 API 的元数据能精确复现一个提交对象。如果 GitHub 改了那个格式，它会 fail closed（不移动分支），需要的是新的候选格式，不是手改 SHA。
-- 移植期间没有对示例模型端点做过真实请求；provider 是对着脚本化的本地服务器演练的（完整清单见 [../README.md](../README.md) 的 "Real limits"）。
+- 移植期间没有对示例模型端点做过真实请求；provider 是对着脚本化的本地服务器演练的（完整清单见 [../README.md](../README.md) 的 "Real limits"）。2026-11-23 有了一个例外：两轮真模型任务走本机 OpenAI 兼容网关的 `http://127.0.0.1`，模型是真的，但 TLS 与根证书那一段仍然没被真实端点验证过（见下文「能力验证」）。
 - **`web/src/api/protocol.ts` 不再是生成的。** 它镜像 `crates/protocol/src/protocol.rs`，两者必须在同一个提交里改；过去生成它的 Go 生成器没有跟过来。两份冻结文档（[contracts/m6-surface.md](contracts/m6-surface.md) 与 [contracts/api.md](contracts/api.md) §1）里仍然写着 `go run ./scripts/gen-protocol`，因为它们描述的是 Go oracle，而它们正是对着它冻结的；那些不是给本树的指令。
 
 ## 已经吃掉过某人几个小时的坑

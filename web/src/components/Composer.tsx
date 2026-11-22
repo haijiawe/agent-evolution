@@ -1,5 +1,10 @@
 // Message composer. Enter sends, Shift+Enter is a newline.
 //
+// 版式是整宽卡片、上下两段：输入区独占一行，工具条（附件在左、发送在右）在
+// 下面一行。旧版式把三者排在同一行，右栏开着、中列约 480px 时输入框被挤到
+// 约 190px——输入是这张卡片的主角，任何宽度下都不许给它让位。覆盖样式在
+// styles/composer.css（styles.css 是共享文件，不动）。
+//
 // While a turn is running the box does not close: the same Enter steers that
 // turn (§4.10) instead of opening the next one, and a Stop button asks it to
 // end (§4.9). Two turns still cannot overlap on one session.
@@ -166,11 +171,17 @@ export function Composer({
     }
   };
 
+  // 占位文字只说「这是什么」，快捷键全文进 title 与工具条小字：占位文字在
+  // 窄输入框里会折行，折行的占位文字比没有占位文字更难读。前缀「给代理发
+  // 消息」「引导正在运行的回合」被 SessionView.test.tsx 钉住，不能改。
   const placeholder = disabled
     ? (disabledReason ?? '代理正在运行…')
     : steering
-      ? '引导正在运行的回合 — 按 Enter 在步骤之间插入'
-      : '给代理发消息 — Enter 发送，Shift+Enter 换行';
+      ? '引导正在运行的回合'
+      : '给代理发消息';
+  const keyboardHint = steering
+    ? 'Enter 在步骤之间插入引导'
+    : 'Enter 发送，Shift+Enter 换行';
 
   return (
     <form
@@ -233,6 +244,7 @@ export function Composer({
         value={draft}
         rows={2}
         placeholder={placeholder}
+        title={keyboardHint}
         disabled={blocked}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
@@ -242,37 +254,46 @@ export function Composer({
           }
         }}
       />
-      {/* A real file input, not a hidden one behind a styled label: a
-          display:none input cannot be tabbed to, and a mouse-only affordance is
-          the one thing a keyboard user cannot work around. It stays in the tab
-          order and opens with Enter/Space on its own. */}
-      <input
-        className="composer-attach"
-        type="file"
-        multiple
-        accept="image/*,.diff,.patch"
-        aria-label="添加图片或 .diff/.patch 文件"
-        title={PICKER_HINT}
-        disabled={blocked || reading}
-        onChange={(event) => {
-          void pick(event);
-        }}
-      />
-      {running && onStop !== undefined && (
-        <button
-          type="button"
-          className="button button-ghost"
-          disabled={stopping}
-          onClick={() => {
-            void stop();
-          }}
-        >
-          {stopping ? '正在停止…' : '停止'}
-        </button>
-      )}
-      <button type="submit" className="button button-primary" disabled={blocked || draft.trim() === ''}>
-        {sending ? '正在发送…' : steering ? '引导' : '发送'}
-      </button>
+      {/* 工具条独占输入框下面一行：附件在左、停止与发送在右。窄屏时这一行
+          自己换行（见 styles/composer.css），输入框不参与挤压。 */}
+      <div className="composer-toolbar">
+        <div className="composer-toolbar-side composer-toolbar-left">
+          {/* A real file input, not a hidden one behind a styled label: a
+              display:none input cannot be tabbed to, and a mouse-only affordance
+              is the one thing a keyboard user cannot work around. It stays in
+              the tab order and opens with Enter/Space on its own. */}
+          <input
+            className="composer-attach"
+            type="file"
+            multiple
+            accept="image/*,.diff,.patch"
+            aria-label="添加图片或 .diff/.patch 文件"
+            title={PICKER_HINT}
+            disabled={blocked || reading}
+            onChange={(event) => {
+              void pick(event);
+            }}
+          />
+          <span className="composer-hint">{keyboardHint}</span>
+        </div>
+        <div className="composer-toolbar-side composer-toolbar-right">
+          {running && onStop !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost"
+              disabled={stopping}
+              onClick={() => {
+                void stop();
+              }}
+            >
+              {stopping ? '正在停止…' : '停止'}
+            </button>
+          )}
+          <button type="submit" className="button button-primary" disabled={blocked || draft.trim() === ''}>
+            {sending ? '正在发送…' : steering ? '引导' : '发送'}
+          </button>
+        </div>
+      </div>
     </form>
   );
 }

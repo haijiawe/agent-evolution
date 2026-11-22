@@ -1,6 +1,9 @@
 // The capability panel: what the last request could call, and what this process
 // was configured with.
 //
+// 默认收起成一行摘要（工具 · N 个），点开才看清单与解释：面板是参考不是对话，
+// 不该在会话底部常驻一大段文字。解释一句不删，只是折起来。
+//
 // Two sources, on purpose, because they answer different questions:
 //
 //   * `names` comes from the session's own event log (state/capabilities.ts) and
@@ -13,6 +16,7 @@
 // installs anything, because no route could. The one thing it still cannot see
 // is whether an MCP server actually answered, and it says so instead of showing
 // a configured server as healthy.
+import { useState } from 'react';
 import { configuredGroups, inactiveCount, type CapabilityReport } from '../api/capabilities';
 import { sectionsFor, type CapabilitySection } from '../state/capabilities';
 
@@ -105,44 +109,60 @@ function Configured({ report, error }: { report: CapabilityReport | null; error:
 }
 
 export function CapabilityPanel({ names, report = null, reportError = null }: CapabilityPanelProps) {
+  // 默认收起成一行摘要：读者扫一眼「工具 · N 个」就够了，清单与长解释点开
+  // 才看。解释本身一句不删——它说的是真的，只是不该常驻在会话底部。
+  //
+  // open 用 React 状态受控，而不是交给 summary 的原生 toggle：jsdom 不实现
+  // summary 的点击激活行为，受控写法让测试和浏览器走同一条路径；浏览器里
+  // preventDefault 取消原生 toggle，状态说了算，键盘 Enter/Space 触发的
+  // click 走的是同一个处理器。
+  const [open, setOpen] = useState(false);
   const sections: CapabilitySection[] = sectionsFor(names);
   const total = sections.reduce((count, section) => count + section.tools.length, 0);
 
-  if (total === 0) {
-    return (
-      <section className="capabilities" aria-label="能力">
-        <h2 className="capabilities-head">工具</h2>
-        <p className="muted capabilities-empty">
-          本次会话还没有 <code>llm/call</code> 事件，因此那条会列出工具的请求尚未写入。
-          这里不做任何猜测：空列表意味着“还没有发起请求”，而不是“没有安装工具”。
-        </p>
-        <Configured report={report} error={reportError} />
-      </section>
-    );
-  }
-
   return (
     <section className="capabilities" aria-label="能力">
-      <h2 className="capabilities-head">
-        工具 <span className="muted">上次请求共 {String(total)} 个</span>
-      </h2>
-      {sections.map((section) => (
-        <div className="capability-section" key={section.group}>
-          <h3 className="capability-title">
-            {section.title} <span className="muted">{String(section.tools.length)}</span>
-          </h3>
-          <p className="muted capability-detail">{section.detail}</p>
-          <ul className="capability-tools">
-            {section.tools.map((tool) => (
-              <li className="mono capability-tool" key={tool.name} title={tool.group}>
-                {tool.name}
-              </li>
+      <details className="capability-disclosure" open={open}>
+        <summary
+          className="capability-summary"
+          onClick={(event) => {
+            event.preventDefault();
+            setOpen((value) => !value);
+          }}
+        >
+          工具{' '}
+          <span className="muted capability-summary-count">
+            · {total === 0 ? '还没有发起请求' : `${String(total)} 个`}
+          </span>
+        </summary>
+        {total === 0 ? (
+          <p className="muted capabilities-empty">
+            本次会话还没有 <code>llm/call</code> 事件，因此那条会列出工具的请求尚未写入。
+            这里不做任何猜测：空列表意味着“还没有发起请求”，而不是“没有安装工具”。
+          </p>
+        ) : (
+          <>
+            <h2 className="capabilities-head">上次请求共 {String(total)} 个</h2>
+            {sections.map((section) => (
+              <div className="capability-section" key={section.group}>
+                <h3 className="capability-title">
+                  {section.title} <span className="muted">{String(section.tools.length)}</span>
+                </h3>
+                <p className="muted capability-detail">{section.detail}</p>
+                <ul className="capability-tools">
+                  {section.tools.map((tool) => (
+                    <li className="mono capability-tool" key={tool.name} title={tool.group}>
+                      {tool.name}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ))}
-          </ul>
-        </div>
-      ))}
-      <PlatformNote sections={sections} />
-      <Configured report={report} error={reportError} />
+            <PlatformNote sections={sections} />
+          </>
+        )}
+        <Configured report={report} error={reportError} />
+      </details>
     </section>
   );
 }

@@ -33,6 +33,11 @@ import type {
   SessionDetail,
   SessionList,
   SteerResponse,
+  CreateSessionRequest,
+  CreateSessionResponse,
+  SwitchWorkbenchRequest,
+  SwitchWorkbenchResponse,
+  WorkbenchCatalog,
 } from './types';
 
 /** The error envelope's machine-readable half, surfaced as a throwable. */
@@ -123,6 +128,16 @@ export interface HearthApi {
   presents(): Promise<PresentReport>;
   /** The subagent tree of one session, joined with each child's timing. */
   subagents(id: string): Promise<SubagentTree>;
+  /** The capability packs this process offers. The prompt bodies are not published. */
+  workbenches(): Promise<WorkbenchCatalog>;
+  /**
+   * Start a session. No Idempotency-Key: unlike a message or a switch, the
+   * server does not require one here (api.md §4.3), and sending one would
+   * promise a deduplication the route does not implement.
+   */
+  createSession(request: CreateSessionRequest): Promise<CreateSessionResponse>;
+  /** Change the pack a session runs under. A running turn refuses with 409. */
+  switchWorkbench(id: string, workbench: string): Promise<SwitchWorkbenchResponse>;
 }
 
 function trimTrailingSlash(baseUrl: string): string {
@@ -347,6 +362,29 @@ export class HearthClient implements HearthApi {
     return this.request<unknown>(
       `/api/sessions/${encodeURIComponent(id)}/subagents`,
     ).then(parseTree);
+  }
+
+  workbenches(): Promise<WorkbenchCatalog> {
+    return this.request<WorkbenchCatalog>('/api/workbenches');
+  }
+
+  createSession(request: CreateSessionRequest): Promise<CreateSessionResponse> {
+    return this.request<CreateSessionResponse>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  }
+
+  switchWorkbench(id: string, workbench: string): Promise<SwitchWorkbenchResponse> {
+    const body: SwitchWorkbenchRequest = { workbench };
+    return this.request<SwitchWorkbenchResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/workbench',
+      {
+        method: 'POST',
+        headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
+        body: JSON.stringify(body),
+      },
+    );
   }
 
   /**

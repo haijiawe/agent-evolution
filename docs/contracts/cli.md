@@ -64,7 +64,7 @@ hearth <command> [flags]
 | --- | --- | --- |
 | `0` | success | Command completed. Includes `--version`, `help`, `doctor` where no check has status `fail`, and a `chat` turn that ended `completed`. |
 | `1` | failure | `doctor` completed but at least one check reported `fail`; also used when the config path cannot be determined. For `chat`: the turn could not run or ended in `error` (§2.3), plus the three ways a `--resume`/`--fork` can be refused — the session id does not exist, the log has a turn waiting for an approval, or another process holds the session (§2.3 "Resume and fork"). Not a crash. |
-| `2` | usage error | Unknown command, unknown flag, flag parse failure, invalid `--session`, `--resume` or `--fork`, `--resume` together with `--fork`, `--resume` together with `--session`, empty prompt, unknown `--approve` value, `--no-tools` together with a non-default `--approve`, `--approve=prompt` with a stdin that is not a terminal, an unknown `--sandbox` value, a fork cut that is not on a record boundary or lands inside an open turn, and `hearth web --approve=prompt` (the web approver is `web`, not a terminal). Always accompanied by a message on stderr. |
+| `2` | usage error | Unknown command, unknown flag, flag parse failure, invalid `--session`, `--resume` or `--fork`, `--resume` together with `--fork`, `--resume` together with `--session`, empty prompt, unknown `--approve` value, `--no-tools` together with a non-default `--approve`, `--approve=prompt` with a stdin that is not a terminal, an unknown `--sandbox` value, an unknown `--workbench` value, a fork cut that is not on a record boundary or lands inside an open turn, and `hearth web --approve=prompt` (the web approver is `web`, not a terminal). Always accompanied by a message on stderr. |
 | `130` | cancelled | `hearth chat` interrupted by Ctrl+C. The turn is closed in the log with reason `cancelled` before the process exits (§2.3). |
 
 Any exit code outside this table (including a Go panic's `2` from the runtime) is
@@ -207,8 +207,9 @@ completion tokens, `total` is their sum (cache tokens are not included).
   flags ahead of the positionals before `flag` parses them, keeping each
   value-flag next to its value and honouring a `--` terminator (everything after
   `--` stays prompt text, even if it starts with `-`). The value-flags it knows
-  are `--model`, `--session`, `--resume`, `--fork`, `--system`, `--approve` and
-  `--sandbox`; an unknown flag is still an error wherever it appears.
+  are `--model`, `--session`, `--resume`, `--fork`, `--system`, `--workbench`,
+  `--approve` and `--sandbox`; an unknown flag is still an error wherever it
+  appears.
 - With no positional argument, stdin is read to EOF and trailing `\r`/`\n` are
   removed: `echo hi | hearth chat` and `hearth chat < prompt.txt` both work. This
   and the approval questions of `--approve=prompt` are the only paths on which
@@ -225,7 +226,8 @@ completion tokens, `total` is their sum (cache tokens are not included).
 | --- | --- | --- | --- |
 | `--model` | string | config `model` | Model id sent to the provider as-is. With neither flag nor config: exit `1`, `hearth chat: no model configured: …`, before any network call. |
 | `--session` | string | generated | Session id, which is also the log file name. Must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; otherwise exit `2`, `hearth chat: invalid --session "…": …`, decided before the config, stdin or any file access. An existing id appends to that session's log. |
-| `--system` | string | empty | System prompt for this turn; sent as the first model message and not recorded in the log. |
+| `--system` | string | empty | Extra instructions for this turn, appended to the workbench prompt below a `---` rule. The composed prompt is sent as the first model message and recorded in `session/start` (`system`, clipped, with `systemTruncated` and `systemBytes` when it had to be cut). With an empty workbench prompt and no `--system` there is no system message at all. |
+| `--workbench` | string | `general` | Capability pack this session runs under: it supplies the system prompt and filters the tool registry (`docs/15-workbenches.md`). The pack recorded in the log wins over this flag, so `--resume` keeps a pack that was switched through the API. An unknown slug is a usage error: exit `2`, `hearth chat: unknown --workbench "…": this build offers general, coding, writing`. A pack naming a tool this build does not provide, or a log naming a pack this build does not offer, exits `1` before the turn. |
 | `--approve` | string enum | `never` | Consent for tool calls the sandbox policy marks as `ask`: `never` (deny, nobody is asked), `always` (allow every call, recorded as `flag:--approve=always`), `prompt` (ask on stderr, read one line from stdin). Any other value is a usage error: exit `2`, `hearth chat: invalid --approve "…": use never, always or prompt`. |
 | `--no-tools` | bool | `false` | Start the session with no tools at all: the request advertises none ("Tools and approvals", below). Combining it with any `--approve` value other than `never` is a usage error, exit `2`. |
 | `--json` | bool | `false` | Write one report object on stdout instead of streaming (below). Diagnostics still go to stderr. |
@@ -448,7 +450,7 @@ One JSON object on stdout, compact (no indentation), followed by one `\n`:
 | `reason` | string | The `turn/end` reason: `completed`, `error` or `cancelled`. |
 | `steps` | integer | Model calls attempted; a call that failed counts as one. |
 | `text` | string | Assistant text of the turn; empty when the turn produced none. |
-| `usage` | object | `inputTokens` and `outputTokens`, summed over the turn; `cacheReadTokens` / `cacheWriteTokens` appear only when non-zero. |
+| `usage` | object | `inputTokens` and `outputTokens`, summed over the turn; `cacheReadTokens` / `cacheWriteTokens` appear only when non-zero; `uncachedInputTokens` (the prompt-side share that missed cache, `events-v1.md` §4.0.15) appears only when every step of the turn reported it. |
 | `events` | integer | Events this invocation appended to the log. |
 | `tools` | array of string | Names the request advertised, sorted. `[]` under `--no-tools`, never `null`. |
 | `approvals` | array of object | Approvals decided during this turn, in event order; `[]` when none, never `null`. |
@@ -472,7 +474,7 @@ below.
 | --- | --- |
 | `0` | The turn ended `completed`. A `max_tokens` stop counts as completed. Tools denied by policy, refused by an approver, failed or timed out are data the model reads, not a failed turn: the turn still ends `completed` and the exit code is `0`. |
 | `1` | The turn could not run or ended `error`: the config cannot be read, no model is configured, the working directory cannot be resolved, the provider/transport fails, the stream breaks, or the model asked for tools that do not exist (which includes asking at all under `--no-tools`). A one-line diagnosis goes to stderr. |
-| `2` | Usage error: unknown flag, invalid `--session`, empty prompt, unknown `--approve` value, `--no-tools` combined with `--approve=always`/`--approve=prompt`, or `--approve=prompt` with a stdin that is not a terminal. No session file is created. |
+| `2` | Usage error: unknown flag, invalid `--session`, empty prompt, unknown `--approve` value, unknown `--workbench` value, `--no-tools` combined with `--approve=always`/`--approve=prompt`, or `--approve=prompt` with a stdin that is not a terminal. No session file is created. |
 | `130` | Ctrl+C: the first signal cancels the turn, closes it in the log with reason `cancelled`, prints the summary line and exits `130`; a second Ctrl+C exits immediately without unwinding. |
 
 ### 2.4 `hearth doctor [flags]`

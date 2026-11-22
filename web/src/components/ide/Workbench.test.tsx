@@ -177,6 +177,34 @@ describe('Workbench', () => {
     view.unmount();
   });
 
+  // 空面板曾经是一整段说明书：保存键、日志口径、改动列表全常驻。读者此刻只需要
+  // 知道「挑一个文件」，其余是想看时再看的事实——所以它们必须在折起的 details 里。
+  it('keeps the empty pane to one line and folds the explanation away', async () => {
+    const view = mount(
+      <Workbench
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
+    const empty = view.container.querySelector('.wb-empty');
+    if (empty === null) throw new Error('the empty pane was not drawn');
+    const line = empty.querySelector('p');
+    expect(line?.textContent).toContain('还没有打开任何文件');
+    expect(line?.textContent).not.toContain('Ctrl+S');
+    const more = empty.querySelector<HTMLDetailsElement>('.wb-empty-more');
+    if (more === null) throw new Error('the folded explanation was not drawn');
+    expect(more.open).toBe(false);
+    // 说明没有删掉：它说的是真的，只是不该常驻。
+    expect(more.textContent).toContain('Ctrl+S');
+    expect(more.textContent).toContain('file/write');
+    view.unmount();
+  });
+
   it('marks a typed buffer unsaved and saves it with Ctrl+S', async () => {
     const saveFile = vi.fn((_sessionId: string, path: string, text: string) =>
       Promise.resolve({ path, bytes: text.length, sha256: digestOf(text) }),
@@ -397,7 +425,10 @@ describe('Workbench', () => {
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
     click(buttonByText(view.container, '改动'));
 
-    await waitFor(() => (view.container.textContent ?? '').includes('git unavailable'));
+    // 500 是可自愈的失败：store 自己按 400/1200/3000ms 重试三次，消息要等阶梯
+    // 走完（约 4.6s）才落到面板上。这里的等待必须比阶梯长，否则量到的是重试还
+    // 没结束的那一刻，而不是「失败留下了消息」。
+    await waitFor(() => (view.container.textContent ?? '').includes('git unavailable'), 6000);
     expect(buttonByText(view.container, '重试')).toBeDefined();
     view.unmount();
   });

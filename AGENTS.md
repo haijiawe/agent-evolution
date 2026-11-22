@@ -19,7 +19,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 
 ## 东西都在哪
 
-二十四个 crate，四层。`architecture.yaml` 是权威；下面这张表是同一份信息，外加
+二十五个 crate，四层。`architecture.yaml` 是权威；下面这张表是同一份信息，外加
 每个 crate 的用途——因为层号不能告诉你一个新文件该放哪一格。
 
 | 层 | Crate | 它拥有什么 |
@@ -32,6 +32,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | L1 | `crates/skill` | 技能发现、frontmatter、扫描 |
 | L1 | `crates/net` | HTTP GET/POST、TLS 根证书、HTML→文本 |
 | L1 | `crates/experts` | Markdown 写的专家/团队名册 |
+| L1 | `crates/workbench` | Markdown 写的工作台能力包：提示词与工具收窄 |
 | L2 | `crates/session` | 日志存储、投影、压缩、fork、二进制块 |
 | L2 | `crates/llm` | provider 契约、SSE 客户端、内容分段 |
 | L2 | `crates/tool` | 注册表、执行器、策略、审批、内置工具 |

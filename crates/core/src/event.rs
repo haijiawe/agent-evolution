@@ -171,6 +171,27 @@ impl EventType {
     /// a build turn the log into the build.
     pub const TERMINAL_END: EventType = EventType("terminal/end");
 
+    /// One row per change of the workbench a session is running.
+    ///
+    /// A workbench is a capability pack: a system prompt, the tools it may use,
+    /// and the dock page it opens. Which one is in force is a fact about the
+    /// session, so it is a row here rather than a flag on a process — after a
+    /// restart the log is the only thing that can say which tools the next turn
+    /// may reach for, and a reader that guessed would guess differently from the
+    /// process that wrote it.
+    ///
+    /// It is not a second `session/start`: the session did not start again, and
+    /// a reader folding heads would otherwise see two workspaces for one log.
+    /// Payload: `{workbench, from?}` — `workbench` is the slug now in force,
+    /// `from` the one before it. The last row wins; a log with no row and no
+    /// `session/start.workbench` reads as empty, which means "not recorded", not
+    /// "general": the default belongs to the process, not to the reader.
+    ///
+    /// Log-only, like `file/write`: it never enters model history. What the model
+    /// receives is the pack's prompt in the next request's system prompt, whose
+    /// fingerprint `request/context` already carries.
+    pub const WORKBENCH_SWITCH: EventType = EventType("workbench/switch");
+
     /// Every type this build knows. A test asserts it matches the contract
     /// document, and the reader uses it to decide what it can fold.
     pub const ALL: &'static [EventType] = &[
@@ -209,6 +230,7 @@ impl EventType {
         EventType::FILE_REVERT,
         EventType::TERMINAL_RUN,
         EventType::TERMINAL_END,
+        EventType::WORKBENCH_SWITCH,
     ];
 
     pub fn as_str(self) -> &'static str {

@@ -159,6 +159,12 @@ export interface Health {
  */
 export interface SessionSummary {
   id: string;
+  /**
+   * 会话标题，服务端从日志折出：第一条 user/message 的文本，连续空白压成
+   * 一个空格，按字符截到 60 个，超出补 …。缺席（而不是空串）表示日志里还
+   * 没有用户消息——左栏这时退回显示 id，不许画空白，也不许编一个标签。
+   */
+  title?: string;
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
@@ -175,6 +181,12 @@ export interface SessionSummary {
  */
 export interface SessionDetail extends SessionSummary {
   pendingApproval?: PendingApproval;
+  /**
+   * The capability pack in force, folded from the log. Absent when the log
+   * recorded none — do not read that as "general": the default belongs to the
+   * process, and a client that invents one claims knowledge the log lacks.
+   */
+  workbench?: string;
 }
 
 /**
@@ -210,6 +222,55 @@ export interface CreateSessionRequest {
   workspace: string;
   model?: string;
   profile?: string;
+  /** The capability pack to start in. Omitted means the process default. */
+  workbench?: string;
+}
+
+/**
+ * WorkbenchInfo is one capability pack as GET /api/workbenches lists it: what it
+ * is called, which dock page it opens, and which tools it may reach. The prompt
+ * body is deliberately absent — a browser picks a pack, it does not read the
+ * instructions the model will be given.
+ */
+export interface WorkbenchInfo {
+  slug: string;
+  name: string;
+  description: string;
+  emoji: string;
+  /** "none" | "files" | "terminal" | "manuscript" */
+  dock: string;
+  tabs: string[];
+  /** A single "*" means every tool this build provides. */
+  tools: string[];
+  deny: string[];
+  skills: string[];
+  experts: string[];
+  model?: string;
+  builtin: boolean;
+  path: string;
+}
+
+/** WorkbenchCatalog is GET /api/workbenches. */
+export interface WorkbenchCatalog {
+  workbenches: WorkbenchInfo[];
+}
+
+/** SwitchWorkbenchRequest is POST /api/sessions/{id}/workbench. */
+export interface SwitchWorkbenchRequest {
+  workbench: string;
+}
+
+/**
+ * SwitchWorkbenchResponse is 201 from a switch, or 200 for a replayed
+ * Idempotency-Key (which appended nothing). The from member is absent when the
+ * log had recorded no pack before this row.
+ */
+export interface SwitchWorkbenchResponse {
+  sessionId: string;
+  workbench: string;
+  from?: string;
+  /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  seq: number;
 }
 
 /**
@@ -341,15 +402,36 @@ export interface ErrorResponse {
 }
 
 /**
+ * StreamSession is the frozen protocol-1 session object inside a snapshot:
+ * exactly these eight members. title / workbench / pendingApproval live on the
+ * HTTP surface only (SessionDetail); the ws recording corpus freezes these
+ * bytes, so they must not leak into the snapshot. Mirrors
+ * crates/protocol/src/protocol.rs StreamSession.
+ */
+export interface StreamSession {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  status: SessionStatus;
+  lastSeq: number;
+  turns: number;
+  workspace: string;
+  model: string;
+}
+
+/**
  * SnapshotFrame is always the first frame on a new connection. It carries the
  * derived session state so a client can render before the first event arrives.
+ * The session object is the frozen StreamSession: applySnapshot must MERGE it
+ * over the HTTP detail, never replace it, or the title / workbench /
+ * pendingApproval fetched over HTTP would be dropped on every reconnect.
  */
 export interface SnapshotFrame {
   kind: "snapshot";
   protocol: number;
   /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
   lastSeq: number;
-  session: SessionDetail;
+  session: StreamSession;
 }
 
 /**

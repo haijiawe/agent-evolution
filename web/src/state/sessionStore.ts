@@ -14,7 +14,7 @@ import { latestToolNames } from './capabilities';
 import { latestWrite, turnChangesFrom, type TurnChangeTurn } from './turnChanges';
 import { StreamMachine, type StreamInput, type StreamState } from '../api/stream';
 import { SessionStream, type StreamEvent } from '../api/transport';
-import type { ApprovalDecision, PendingApproval, ServerFrame, SessionDetail } from '../api/types';
+import type { ApprovalDecision, EventFrame, PendingApproval, ServerFrame, SessionDetail } from '../api/types';
 import {
   RowAccumulator,
   blocksFromScan,
@@ -118,6 +118,8 @@ export class SessionStore {
   private stream: SessionStream | null = null;
   private state: SessionViewState;
   private version = 0;
+  /** 见 maybeRefreshTitle：一次补读在飞或已拿到标题时为 true。 */
+  private titleRefreshed = false;
   private frame: number | null = null;
   private projectedSeq = 0;
   /** How far the compressed-block walk has got; see `collectBlocks`. */
@@ -282,6 +284,7 @@ export class SessionStore {
         this.enqueue({ kind: 'snapshot', frame });
         return;
       case 'event':
+        this.maybeRefreshTitle(frame);
         this.enqueue({ kind: 'event', frame });
         return;
       case 'delta':
@@ -293,6 +296,37 @@ export class SessionStore {
       case 'pong':
         return;
     }
+  }
+
+  /**
+   * 快照的会话对象是冻结形状，不带 title（见 protocol.ts StreamSession），
+   * 而标题要等首条用户消息落日志后服务端才折得出来。所以见到第一条
+   * `user/message` 且当前还没有标题时补读一次 HTTP detail——否则头部会一直
+   * 顶着 id，直到用户离开再回来。读失败或读回来仍为空都不报错：标题是展示
+   * 元数据，下一条用户消息还会再试。
+   */
+  private maybeRefreshTitle(frame: EventFrame): void {
+    // EventFrame.event 在线上是 unknown：先窄成对象再读 type，不猜 payload。
+    const event = frame.event;
+    if (this.titleRefreshed || typeof event !== 'object' || event === null) return;
+    if ((event as { type?: unknown }).type !== 'user/message') return;
+    const current = this.machine.state.session;
+    if (current === null || (current.title ?? '') !== '') return;
+    this.titleRefreshed = true;
+    void this.options.api
+      .getSession(this.options.sessionId)
+      .then((detail) => {
+        if (this.disposing) return;
+        if ((detail.title ?? '') === '') {
+          this.titleRefreshed = false;
+          return;
+        }
+        this.machine.state.session = { ...this.machine.state.session, ...detail };
+        this.schedule();
+      })
+      .catch(() => {
+        this.titleRefreshed = false;
+      });
   }
 
   private enqueue(input: StreamInput): void {

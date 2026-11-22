@@ -1,0 +1,257 @@
+// Sidebar: collapsed rail, approval-first ordering, workspace grouping, and the
+// three list states (loading, empty, error-with-retry).
+//
+// Uses the hand-rolled mount/interact helper (vitest + jsdom; testing-library is
+// deliberately not a dependency).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { interact, mount, type Mounted } from '../../test/render';
+import type { SessionSummary } from '../../api/protocol';
+import { Sidebar, groupSessions, type SidebarProps } from './Sidebar';
+
+const NOW = Date.UTC(2026, 10, 22, 8, 0, 0);
+
+let live: Mounted | null = null;
+
+afterEach(() => {
+  live?.unmount();
+  live = null;
+});
+
+function summary(partial: Partial<SessionSummary> & { id: string }): SessionSummary {
+  return {
+    createdAt: NOW - 3_600_000,
+    updatedAt: NOW - 60_000,
+    status: 'idle',
+    lastSeq: 1,
+    turns: 0,
+    workspace: 'D:\\hearth',
+    model: 'default',
+    ...partial,
+  };
+}
+
+function props(overrides: Partial<SidebarProps> = {}): SidebarProps {
+  return {
+    collapsed: false,
+    sessions: [],
+    activeId: null,
+    loading: false,
+    error: null,
+    onOpen: () => undefined,
+    onNew: () => undefined,
+    onSettings: () => undefined,
+    onRetry: () => undefined,
+    version: '0.3.1',
+    ...overrides,
+  };
+}
+
+describe('Sidebar', () => {
+  it('collapsed keeps only the icon rail and gives every control a title', () => {
+    const sessions = [
+      summary({ id: 's-aaaaaaaaaaaa', status: 'running' }),
+      summary({ id: 's-bbbbbbbbbbbb', updatedAt: NOW - 20 * 60_000 }),
+    ];
+    live = mount(<Sidebar {...props({ collapsed: true, sessions })} />);
+    const { container } = live;
+
+    const nav = container.querySelector('nav.nav');
+    expect(nav).not.toBeNull();
+    expect(nav?.className).toContain('nav-collapsed');
+    expect(nav?.getAttribute('data-collapsed')).toBe('true');
+
+    // Collapse is CSS (nav.css hides the wide-only spans in the rail); the DOM
+    // keeps the labels so the same markup serves both widths.
+    expect(container.querySelector('.nav-brand-text')?.textContent).toBe('hearth');
+    expect(container.querySelectorAll('.nav-session-time').length).toBe(sessions.length);
+
+    // Every button in the rail has a title, so a glyph is never an unlabelled box.
+    const buttons = [...container.querySelectorAll('button')];
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
+      expect((button.getAttribute('title') ?? '').length).toBeGreaterThan(0);
+    }
+    expect(container.querySelector('.nav-new')?.getAttribute('title')).toContain('Alt+N');
+  });
+
+  it('expanded shows the brand word, the new-session hint and the version', () => {
+    live = mount(<Sidebar {...props()} />);
+    const { container } = live;
+    expect(container.querySelector('.nav-brand-text')?.textContent).toBe('hearth');
+    expect(container.querySelector('.nav-new')?.textContent).toContain('Alt+N');
+    expect(container.querySelector('.nav-version')?.textContent).toBe('v0.3.1');
+  });
+
+  // Below the auto-collapse line the rail is the default, so the rail must carry
+  // a visible way back: Mod+B alone is not discoverable with a mouse.
+  it('the rail carries a visible expand control that reports the next state', () => {
+    const onToggleCollapsed = vi.fn();
+    live = mount(<Sidebar {...props({ collapsed: true, onToggleCollapsed })} />);
+    const toggle = live.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-toggle"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-label')).toBe('打开侧边栏');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle?.getAttribute('title')).toContain('Ctrl+B');
+    interact(() => toggle?.click());
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+  });
+
+  it('the expanded column offers collapse, and no callback means no button', () => {
+    const onToggleCollapsed = vi.fn();
+    live = mount(<Sidebar {...props({ onToggleCollapsed })} />);
+    const toggle = live.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-toggle"]');
+    expect(toggle?.getAttribute('aria-label')).toBe('收起侧边栏');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    interact(() => toggle?.click());
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+    live.unmount();
+    live = mount(<Sidebar {...props()} />);
+    expect(live.container.querySelector('[data-testid="sidebar-toggle"]')).toBeNull();
+  });
+
+  it('puts sessions waiting for an approval first, above every workspace group', () => {
+    const sessions = [
+      summary({ id: 's-recent-idle', updatedAt: NOW - 1_000, workspace: 'D:\\one' }),
+      summary({ id: 's-waiting', status: 'awaiting_approval', updatedAt: NOW - 59_000, workspace: 'D:\\two' }),
+      summary({ id: 's-old-running', status: 'running', updatedAt: NOW - 5_000, workspace: 'D:\\one' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions })} />);
+    const { container } = live;
+
+    const rows = [...container.querySelectorAll('.nav-session')];
+    const ids = rows.map((row) => row.querySelector('.nav-session-title')?.textContent);
+    expect(ids[0]).toBe('s-waiting');
+    expect(ids.slice(1).sort()).toEqual(['s-old-running', 's-recent-idle']);
+
+    // It lives in its own labelled section, not inside a workspace group.
+    const waiting = container.querySelector('.nav-group-waiting');
+    expect(waiting).not.toBeNull();
+    expect(waiting?.querySelector('.nav-session')?.textContent).toContain('s-waiting');
+    // Inside a group the render order is the props order, which the server
+    // already sorted by updatedAt: page order is kept, never re-sorted here.
+    expect(ids[1]).toBe('s-recent-idle');
+  });
+
+  it('groups sessions by workspace and marks the active row', () => {
+    const sessions = [
+      summary({ id: 's-a', workspace: 'D:\\hearth' }),
+      summary({ id: 's-b', workspace: 'D:\\other' }),
+      summary({ id: 's-c', workspace: 'D:\\hearth' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions, activeId: 's-b' })} />);
+    const { container } = live;
+
+    const groups = [...container.querySelectorAll('.nav-group:not(.nav-group-waiting)')];
+    expect(groups.length).toBe(2);
+    const active = container.querySelector('.nav-session-active');
+    expect(active?.getAttribute('aria-current')).toBe('page');
+    expect(active?.querySelector('.nav-session-title')?.textContent).toBe('s-b');
+  });
+
+  it('draws the folded title and falls back to the id when it is missing or empty', () => {
+    const sessions = [
+      summary({ id: 's-titled', title: 'Fix the login redirect' }),
+      summary({ id: 's-untitled' }),
+      summary({ id: 's-empty-title', title: '' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions })} />);
+    const { container } = live;
+
+    const rows = [...container.querySelectorAll('.nav-session')];
+    expect(rows.length).toBe(3);
+    const labels = rows.map((row) => row.querySelector('.nav-session-title')?.textContent);
+    expect(labels).toEqual(['Fix the login redirect', 's-untitled', 's-empty-title']);
+    // No blank rows and no invented label: a session without a user message is
+    // still identified by the id that actually exists in the log.
+    for (const label of labels) {
+      expect((label ?? '').length).toBeGreaterThan(0);
+    }
+
+    // The full id stays reachable in the hover title even when a title is drawn,
+    // and the relative time keeps its place in every row.
+    sessions.forEach((session, index) => {
+      const row = rows[index];
+      expect(row?.getAttribute('title') ?? '').toContain(session.id);
+      const time = row?.querySelector('.nav-session-time');
+      expect(time?.textContent?.length ?? 0).toBeGreaterThan(0);
+    });
+  });
+
+  it('draws a CJK title verbatim in both widths, with the id still in the tooltip', () => {
+    const title = '把登录页的报错改成中文，并补一条回归测试';
+    const sessions = [summary({ id: 's-cjk', title })];
+    live = mount(<Sidebar {...props({ sessions })} />);
+    expect(live.container.querySelector('.nav-session-title')?.textContent).toBe(title);
+    live.unmount();
+
+    live = mount(<Sidebar {...props({ collapsed: true, sessions })} />);
+    // The rail hides the label with CSS but keeps it in the DOM, so the same
+    // markup serves both widths; the tooltip must still carry the id.
+    expect(live.container.querySelector('.nav-session-title')?.textContent).toBe(title);
+    expect(live.container.querySelector('.nav-session')?.getAttribute('title') ?? '').toContain('s-cjk');
+  });
+
+  it('opens a session through onOpen and fires onNew / onSettings', () => {
+    const opened: string[] = [];
+    let created = 0;
+    let settings = 0;
+    live = mount(
+      <Sidebar
+        {...props({
+          sessions: [summary({ id: 's-click' })],
+          onOpen: (id) => opened.push(id),
+          onNew: () => {
+            created += 1;
+          },
+          onSettings: () => {
+            settings += 1;
+          },
+        })}
+      />,
+    );
+    const { container } = live;
+    const row = container.querySelector('.nav-session') as HTMLElement;
+    interact(() => row.click());
+    interact(() => (container.querySelector('.nav-new') as HTMLElement).click());
+    interact(() => (container.querySelector('.nav-foot .nav-action') as HTMLElement).click());
+
+    expect(opened).toEqual(['s-click']);
+    expect(created).toBe(1);
+    expect(settings).toBe(1);
+  });
+
+  it('shows one note per state: loading, empty, and error with a retry', () => {
+    live = mount(<Sidebar {...props({ loading: true })} />);
+    expect(live.container.textContent).toContain('正在读取会话');
+    expect(live.container.querySelector('.nav-retry')).toBeNull();
+    live.unmount();
+
+    live = mount(<Sidebar {...props()} />);
+    expect(live.container.textContent).toContain('还没有会话');
+    live.unmount();
+
+    let retries = 0;
+    live = mount(
+      <Sidebar
+        {...props({
+          error: 'log_read_failed: 磁盘不可读',
+          onRetry: () => {
+            retries += 1;
+          },
+        })}
+      />,
+    );
+    const alert = live.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('log_read_failed: 磁盘不可读');
+    interact(() => (live?.container.querySelector('.nav-retry') as HTMLElement).click());
+    expect(retries).toBe(1);
+  });
+
+  it('formatRelative and groupSessions do not mutate their input', () => {
+    const sessions = [summary({ id: 's-1' }), summary({ id: 's-2', workspace: 'D:\\x' })];
+    const before = sessions.map((s) => s.id);
+    const grouped = groupSessions(sessions);
+    expect(grouped.groups.length).toBe(2);
+    expect(sessions.map((s) => s.id)).toEqual(before);
+  });
+});

@@ -46,6 +46,7 @@ pub mod teamcmd;
 pub mod terminal;
 pub mod web;
 pub mod wiring;
+pub mod workbenches;
 
 /// The four exit codes of the frozen contract (`docs/contracts/cli.md` §2.1):
 /// success, runtime failure, usage mistake, and interrupted.

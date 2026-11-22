@@ -1286,3 +1286,27 @@ fn an_image_only_message_is_not_rejected_as_empty() {
     };
     req.validate().expect("an image-only message has content");
 }
+
+#[test]
+fn uncached_input_is_the_split_of_an_inclusive_prompt_count() {
+    // DeepSeek documents prompt_tokens as cache-hit + cache-miss, so the
+    // uncached part is a subtraction while input_tokens stays the raw number.
+    let payload = r#"{"choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":40}}"#;
+    let deltas = sse::decode_event(payload).unwrap();
+    let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
+    assert_eq!(usage.input_tokens, 100);
+    assert_eq!(usage.uncached_input_tokens, Some(60));
+
+    // Every input token was a hit: the decoder still reports Some(0) so the
+    // payload can write the zero instead of dropping the member.
+    let all_hit = r#"{"choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":40,"completion_tokens":5,"prompt_cache_hit_tokens":40}}"#;
+    let deltas = sse::decode_event(all_hit).unwrap();
+    let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
+    assert_eq!(usage.uncached_input_tokens, Some(0));
+
+    // No input count at all: the split is unknown, which is not the same as 0.
+    let missing = r#"{"choices":[{"index":0,"delta":{}}],"usage":{"completion_tokens":5,"cache_read_input_tokens":7}}"#;
+    let deltas = sse::decode_event(missing).unwrap();
+    let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
+    assert_eq!(usage.uncached_input_tokens, None);
+}

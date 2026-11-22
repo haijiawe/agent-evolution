@@ -222,6 +222,27 @@ pub struct ExpertsConfig {
     pub roots: Vec<String>,
 }
 
+/// The `"workbench"` object: directories the workbench scanner walks.
+///
+/// A workbench is a capability pack — a prompt plus the tools it may use plus
+/// the dock page it opens. Roots are searched most trusted first and the first
+/// non-empty one wins, exactly like [`ExpertsConfig`], so a machine that has
+/// never created the directory still starts.
+///
+/// Unlike the expert roster, the three built-in packs are always reachable: they
+/// are compiled into the binary, and a scanned root *overlays* them by slug
+/// rather than replacing the set. A user who writes their own `coding` pack
+/// must not thereby lose `general`, which is the default a session falls back
+/// to. The default root is `<dataDir>/workbenches`, like skills.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkbenchConfig {
+    /// Roots, most trusted first. A leading `~` is expanded by
+    /// [`Config::workbench_roots`], never stored expanded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+}
+
 /// The `"team"` object: parallel workers over a shared board.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -265,6 +286,8 @@ pub struct Config {
     pub plugins: PluginsConfig,
     /// Expert roster roots.
     pub experts: ExpertsConfig,
+    /// Workbench capability-pack roots.
+    pub workbench: WorkbenchConfig,
     /// Team concurrency.
     pub team: TeamConfig,
 }
@@ -303,6 +326,10 @@ impl Config {
             .join("skills")
             .to_string_lossy()
             .into_owned();
+        let workbenches_root = Path::new(&home)
+            .join("workbenches")
+            .to_string_lossy()
+            .into_owned();
         Config {
             profile: "default".to_string(),
             model: String::new(),
@@ -319,6 +346,9 @@ impl Config {
             search: SearchConfig::default(),
             plugins: PluginsConfig::default(),
             experts: ExpertsConfig::default(),
+            workbench: WorkbenchConfig {
+                roots: vec![workbenches_root],
+            },
             team: TeamConfig::default(),
         }
     }
@@ -436,6 +466,11 @@ impl Config {
         if let Some(experts) = raw.experts {
             if let Some(roots) = experts.roots {
                 self.experts.roots = roots;
+            }
+        }
+        if let Some(workbench) = raw.workbench {
+            if let Some(roots) = workbench.roots {
+                self.workbench.roots = roots;
             }
         }
         if let Some(team) = raw.team {
@@ -619,6 +654,16 @@ impl Config {
     /// [`Config::skill_roots`].
     pub fn expert_roots(&self) -> Vec<String> {
         self.experts
+            .roots
+            .iter()
+            .map(|root| expand_tilde(root))
+            .collect()
+    }
+
+    /// Configured workbench roots with a leading `~` expanded, same rule as
+    /// [`Config::expert_roots`].
+    pub fn workbench_roots(&self) -> Vec<String> {
+        self.workbench
             .roots
             .iter()
             .map(|root| expand_tilde(root))
@@ -845,6 +890,7 @@ struct RawConfig {
     search: Option<SearchConfig>,
     plugins: Option<RawPluginsConfig>,
     experts: Option<RawExpertsConfig>,
+    workbench: Option<RawWorkbenchConfig>,
     team: Option<RawTeamConfig>,
 }
 
@@ -893,6 +939,12 @@ struct RawPluginsConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawExpertsConfig {
+    roots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawWorkbenchConfig {
     roots: Option<Vec<String>>,
 }
 

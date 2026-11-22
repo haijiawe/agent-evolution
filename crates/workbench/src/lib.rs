@@ -1,0 +1,156 @@
+//! Workbench capability packs: one Markdown file per workbench, read once.
+//!
+//! A workbench is what a session *is*: which system prompt it carries, which
+//! tools it may call, and which page the right-hand dock opens on. It is written
+//! as `workbenches/<slug>/WORKBENCH.md` — frontmatter for the declarations, body
+//! for the prompt — so an operator can add one without touching Rust.
+//!
+//! Three decisions shape this crate, and they are the same three that
+//! `hearth-experts` made for the same reason:
+//!
+//! 1. **Refuse, do not warn.** A pack that does not parse is an error naming the
+//!    file and the fix. A warning would let a half-read pack start a session, and
+//!    the half that got lost is usually the half that constrained it.
+//! 2. **The body is bytes.** The prompt is returned exactly as written, CRLF and
+//!    all. Normalising line endings would change what the model is told.
+//! 3. **Assembly is a pure function.** [`missing_tools`] and [`effective_tools`]
+//!    take names and return names. No clock, no filesystem, no registry handle, so
+//!    "the same pack produces the same agent" is a test rather than a hope.
+//!
+//! This crate is L1 with no dependencies. It does not know what a session is, what
+//! a tool registry is, or what HTTP is; it reads files and answers questions about
+//! them. Filtering a real registry, and assembling the final system prompt, belong
+//! to the caller that owns those things.
+
+#![forbid(unsafe_code)]
+
+mod error;
+mod frontmatter;
+mod fsio;
+mod pack;
+mod util;
+
+pub use error::{Error, ErrorKind, Result};
+pub use pack::{
+    builtin, effective_tools, missing_tools, prompt_for, scan, valid_slug, CatalogEntry, Dock, Set,
+    Tab, Workbench, DOCKS, KEYS, PACK_FILE, TABS,
+};
+
+/// Every refusal code this crate can produce, in enum order.
+///
+/// Published here so `doctor` can print the whole set without matching on the
+/// enum, and so adding a variant breaks the test below until this array is
+/// updated too. A code that exists but is not listed is a code nobody can look up.
+pub const ERROR_CODES: [&str; 9] = [
+    "missing_frontmatter",
+    "bad_frontmatter",
+    "missing_field",
+    "bad_slug",
+    "duplicate_slug",
+    "bad_dock",
+    "bad_tabs",
+    "bad_tool_list",
+    "unreadable",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_codes_match_the_enum() {
+        let kinds = [
+            ErrorKind::MissingFrontmatter,
+            ErrorKind::BadFrontmatter,
+            ErrorKind::MissingField,
+            ErrorKind::BadSlug,
+            ErrorKind::DuplicateSlug,
+            ErrorKind::BadDock,
+            ErrorKind::BadTabs,
+            ErrorKind::BadToolList,
+            ErrorKind::Unreadable,
+        ];
+        let codes: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(codes, ERROR_CODES);
+    }
+
+    #[test]
+    fn an_empty_set_is_empty_and_answers_none() {
+        let set = Set::empty();
+        assert!(set.is_empty());
+        assert_eq!(set.len(), 0);
+        assert!(set.workbenches().is_empty());
+        assert!(set.get("general").is_none());
+        assert!(set.catalog().is_empty());
+        assert_eq!(prompt_for(&set, "general"), None);
+    }
+
+    #[test]
+    fn the_builtin_packs_parse_and_declare_their_docks() {
+        let set = builtin().expect("the compiled-in packs must parse");
+        assert_eq!(set.len(), 3);
+        let slugs: Vec<&str> = set.workbenches().iter().map(|p| p.slug.as_str()).collect();
+        assert_eq!(slugs, ["general", "coding", "writing"]);
+        assert_eq!(set.get("general").expect("general").dock, Dock::None);
+        assert_eq!(set.get("coding").expect("coding").dock, Dock::Files);
+        assert_eq!(set.get("writing").expect("writing").dock, Dock::Manuscript);
+        for pack in set.workbenches() {
+            assert!(pack.builtin);
+            assert!(
+                !pack.prompt.trim().is_empty(),
+                "{} has no prompt",
+                pack.slug
+            );
+            assert!(pack.path.starts_with("workbenches/"));
+        }
+    }
+
+    #[test]
+    fn prompt_for_returns_the_body_verbatim() {
+        let set = builtin().expect("parse");
+        let pack = set.get("general").expect("general");
+        assert_eq!(prompt_for(&set, "general"), Some(pack.prompt.clone()));
+        assert_eq!(prompt_for(&set, "nope"), None);
+    }
+
+    #[test]
+    fn the_catalog_mirrors_the_packs() {
+        let set = builtin().expect("parse");
+        let catalog = set.catalog();
+        assert_eq!(catalog.len(), set.len());
+        for (entry, pack) in catalog.iter().zip(set.workbenches()) {
+            assert_eq!(entry.slug, pack.slug);
+            assert_eq!(entry.dock, pack.dock.as_str());
+            assert_eq!(entry.tabs.len(), pack.tabs.len());
+            assert_eq!(entry.builtin, pack.builtin);
+        }
+    }
+
+    #[test]
+    fn dock_and_tab_spellings_round_trip() {
+        for text in DOCKS {
+            let dock = Dock::parse(text).expect("known dock");
+            assert_eq!(dock.as_str(), text);
+        }
+        for text in TABS {
+            let tab = Tab::parse(text).expect("known tab");
+            assert_eq!(tab.as_str(), text);
+        }
+        assert_eq!(Dock::parse("nope"), None);
+        assert_eq!(Tab::parse("none"), None);
+    }
+
+    #[test]
+    fn slug_grammar_is_what_the_docs_say() {
+        assert!(valid_slug("general"));
+        assert!(valid_slug("code-2"));
+        assert!(valid_slug("9lives"));
+        assert!(!valid_slug(""));
+        assert!(!valid_slug("-lead"));
+        assert!(!valid_slug("Upper"));
+        assert!(!valid_slug("under_score"));
+        assert!(!valid_slug("has space"));
+        assert!(!valid_slug(&"a".repeat(65)));
+        assert!(valid_slug(&"a".repeat(64)));
+    }
+}

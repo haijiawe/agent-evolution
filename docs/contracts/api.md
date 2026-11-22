@@ -170,6 +170,8 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 21 | `POST` | `/api/sessions/{id}/revert` | Put one file back to its committed bytes | `200` |
 | 22 | `GET` | `/api/sessions/{id}/search` | The lines in that workspace containing ?q= | `200` |
 | 23 | `GET` | `/api/sessions/{id}/terminal` | WebSocket: run one command line, stream its output back | `101` |
+| 24 | `GET` | `/api/workbenches` | The capability packs this process can run a session under | `200` |
+| 25 | `POST` | `/api/sessions/{id}/workbench` | Switch the pack the next turn runs under | `201` |
 
 ### 4.1 `GET /healthz`
 
@@ -193,6 +195,7 @@ Query: `limit` (default 50, max 200), `cursor` (opaque, from a previous page),
   "sessions": [
     {
       "id": "s_01jya7c9q3r5t7v9w1x3y5z7ab",
+      "title": "Fix the login redirect",
       "createdAt": 1794787200000,
       "updatedAt": 1794787222110,
       "status": "ended",
@@ -205,6 +208,17 @@ Query: `limit` (default 50, max 200), `cursor` (opaque, from a previous page),
   "nextCursor": null
 }
 ```
+
+`title` is folded from the log, never stored separately: it is the text of the
+first `user/message` event whose text is non-empty after the collapse below,
+with runs of whitespace (including newlines) collapsed to single spaces and
+trimmed, then truncated to **60 Unicode characters** — not bytes, so a CJK
+character counts as one — with a single `…` appended when anything was cut. A
+blank message does not claim the name: it has nothing to name the session with,
+and letting it would leave the session unnamed forever. A session whose log has
+no usable `user/message` yet has no title at all: the key is omitted entirely,
+and a client must fall back to the `id` rather than invent a label. Because the
+fold reads only the log, a restart reproduces the same title from the same bytes.
 
 `status` is derived from the last relevant events (`session/start`,
 `turn/start`, `approval/request` without a decision, `session/end`, `turn/end`).
@@ -219,15 +233,21 @@ ties break on `id` so paging is stable.
 
 `workspace` is required and must be an absolute path; a missing directory is
 created (`0755`), and a path that exists but is not a directory is refused.
-`model` and `profile` are optional and fall back to config. The server appends a
+`model` and `profile` are optional and fall back to config. `workbench` is
+optional and names the capability pack the session starts under (§4.24); omitted
+or blank means this server's default pack. The server appends a
 `session/start` event (which therefore has `seq: 1`) and responds `201`:
 
 ```json
 {"session":{"id":"s_01jya7c9q3r5t7v9w1x3y5z7ab","createdAt":1794787200000,"updatedAt":1794787200000,"status":"idle","lastSeq":1,"turns":0,"workspace":"D:/work/demo","model":"deepseek-chat"},"lastSeq":1}
 ```
 
+The new session has no `user/message` yet, so the summary carries no `title`
+key (§4.2).
+
 Errors: `400 bad_request` (missing `workspace`, a path that is not absolute, a
-path that exists and is not a directory, or an unknown `profile`), `409 conflict`
+path that exists and is not a directory, an unknown `profile`, or an unknown
+`workbench` — the last with `details: {"workbench":…,"known":[…]}`), `409 conflict`
 (a session for the same workspace is already `running` or `awaiting_approval`).
 
 > **Implementation status.** There is no profile registry in this build and
@@ -244,6 +264,7 @@ Same object as one element of §4.2, plus derived detail:
 ```json
 {
   "id": "s_01jya7c9q3r5t7v9w1x3y5z7ab",
+  "title": "Fix the login redirect",
   "createdAt": 1794787200000,
   "updatedAt": 1794787222110,
   "status": "awaiting_approval",
@@ -267,6 +288,13 @@ Same object as one element of §4.2, plus derived detail:
 `approval/decision`. For a `running` session the same request may also be
 answered from a cache while the log catches up; the `seq` values in the response
 must never run ahead of the log.
+
+`title` follows the same fold as §4.2: it comes from the first `user/message`
+with non-empty text in this session's log, and the key is absent until one exists.
+
+`workbench` is present only when the log recorded one (§4.25): the pack in
+force, folded from `session/start` and the last `workbench/switch`. Its absence
+means *not recorded*, not `general` — a reader must not invent a default.
 
 ### 4.5 `GET /api/sessions/{id}/events`
 
@@ -405,6 +433,17 @@ frames carry `"protocol": 1`.
   "session": { "id": "s_01jya7c9q3r5t7v9w1x3y5z7ab", "status": "running", "turns": 2, "workspace": "D:/work/demo", "model": "deepseek-chat", "updatedAt": 1794787222110 }
 }
 ```
+
+The `session` object in a snapshot is the **frozen protocol-1 stream session**:
+exactly `id`, `createdAt`, `updatedAt`, `status`, `lastSeq`, `turns`, `workspace`,
+`model`. It is deliberately *not* the HTTP list row (§4.2): `title`, and the
+detail-only `workbench` / `pendingApproval`, belong to the HTTP surface and must
+not appear in a snapshot — the recording corpus under
+`tests/conformance/cases/ws/` freezes these bytes, and the corpus is read-only.
+A client therefore **merges** the snapshot over the detail it read from
+`GET /api/sessions/{id}`: the snapshot is authoritative for `status` and
+`lastSeq`, while members it does not carry keep their HTTP values. A fresh
+`title` comes from re-reading the detail, never from the stream.
 
 **`event`** — one appended event, verbatim, in `seq` order:
 
@@ -1170,6 +1209,98 @@ queued. A refused frame writes no event at all.
 
 ---
 ---
+
+### 4.24 `GET /api/workbenches`
+
+The capability packs this process can run a session under. Process-wide like
+§4.12: no session id, and the answer does not depend on one.
+
+```json
+{
+  "workbenches": [
+    {
+      "slug": "general",
+      "name": "通用",
+      "description": "不预设行业的助手。答问题、查资料、读代码、改文件都行，右栏按需打开。",
+      "emoji": "🧭",
+      "dock": "none",
+      "tabs": ["files", "terminal"],
+      "tools": ["*"],
+      "deny": [],
+      "skills": [],
+      "experts": [],
+      "builtin": true,
+      "path": "workbenches/general/WORKBENCH.md"
+    }
+  ]
+}
+```
+
+- One entry per pack, in the order a chooser should show them: the built-in
+  three (`general`, `coding`, `writing`) first, then whatever a scanned root
+  added. A scanned root **overlays by slug**: a user-written `coding` replaces
+  the built-in one and does not remove `general`.
+- `dock` is the pane the workbench opens by default (`none`, `files`,
+  `terminal`, `manuscript`); `tabs` is the set its dock may show, and it always
+  contains `dock` unless `dock` is `none`. Both are declarations for the front
+  end, not permissions.
+- `tools` and `deny` are what the pack **asks for**, not the effective set. The
+  effective set is what this build registered, narrowed by `tools` and then
+  reduced by `deny`; a pack naming a tool the build does not provide fails the
+  turn instead of quietly offering less (`docs/15-workbenches.md` §4).
+- `model` appears only when the pack names one. `skills` and `experts` are
+  declared slugs: this build parses and reports them but does not yet narrow
+  the skill roster or the expert roster by them.
+- The prompt body is **not** in this answer. It is the system prompt, it is
+  assembled per turn, and it is already recorded (clipped at 8 KiB) in
+  `session/start.system`. A catalog is what a chooser needs; a second place to
+  read a prompt from is one place too many.
+- `workbenches: []` means this server offers no pack and refuses every named
+  slug. That is the fail-closed default for a caller that never wired the
+  catalog, not an empty roster to render.
+- `405 method_not_allowed` for any other method.
+
+### 4.25 `POST /api/sessions/{id}/workbench`
+
+Switch the pack the **next** turn runs under. A turn in flight keeps the tools
+and the prompt it started with.
+
+Header: `Idempotency-Key` required, same rule as §4.6.
+
+```json
+{"workbench":"writing"}
+```
+
+`201` answers with the seq of the appended `workbench/switch`:
+
+```json
+{"sessionId":"s_01jya7c9q3r5t7v9w1x3y5z7ab","workbench":"writing","from":"general","seq":18}
+```
+
+- The event is appended **before** the response, as
+  `{"workbench":…,"from":…,"idempotencyKey":…}`, so the switch survives a
+  crash immediately after the answer.
+- `from` is the pack in force before this row, or `null` when the log recorded
+  none. It is data for a reader: the projection folds `workbench` only, because
+  a stored `from` would have to choose which row's `from` to keep.
+- A replay of the same `Idempotency-Key` is `200` with the same body and the
+  original `seq`; the event is appended once.
+- `409 conflict` — a turn is running (with `details: {"workbench":…,"turn":…}`),
+  or the session has ended. Switching under a running turn would change the
+  registry and the prompt halfway through one turn.
+- `422 unprocessable_entity` — `workbench` is empty or whitespace only.
+- `400 bad_request` — unknown slug, with `details: {"workbench":…,"known":[…]}`.
+  The log must not claim a pack no code can honour, the same rule §4.3 applies
+  to `profile`.
+- `428 precondition_required` — missing `Idempotency-Key`; `404` for an unknown
+  session.
+- History is not rewritten: earlier turns keep the pack they ran under, and the
+  next turn rebuilds its registry and system prompt from the new pack. In
+  `hearth web` the resident host is cached per session **and per slug**, so a
+  switch drops the old host (closing its MCP and plugin children) rather than
+  serving the old tool set.
+- A pack subtracts tools; it never grants permission. `--sandbox` and
+  `--approve` stay process-wide, and a switch changes neither.
 
 ## 5. Error envelope
 

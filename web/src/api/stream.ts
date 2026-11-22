@@ -187,7 +187,10 @@ export class StreamMachine {
     const lastSeq = typeof frame.lastSeq === 'number' ? frame.lastSeq : this.state.headSeq;
     this.state.headSeq = Math.max(this.state.headSeq, lastSeq);
     if (frame.session) {
-      this.state.session = frame.session;
+      // 快照只带冻结的八个成员；title/workbench/pendingApproval 来自 HTTP
+      // detail，整体替换会把它们丢掉（每次重连丢一次）。合并：快照对
+      // status/lastSeq/turns 权威，没带的成员保留旧值。
+      this.state.session = { ...this.state.session, ...frame.session };
       this.state.status = frame.session.status;
     }
     return [];

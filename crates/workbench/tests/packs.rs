@@ -1,0 +1,369 @@
+//! Integration tests: what `scan` does to a real directory tree.
+//!
+//! Every refusal branch that a user can hit by editing a file is exercised here
+//! against real bytes on disk, because a pack reader that only works on the
+//! happy path is a reader that will silently start the wrong agent.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hearth_workbench::{
+    effective_tools, missing_tools, scan, Dock, ErrorKind, Set, Tab, PACK_FILE,
+};
+
+/// A throwaway root, removed on drop. Each test uses its own tag so parallel
+/// tests never share a directory.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        let path = std::env::temp_dir().join(format!("hearth-wb-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp root");
+        Temp(path)
+    }
+
+    fn root(&self) -> &Path {
+        &self.0
+    }
+
+    fn pack(&self, dir: &str, text: &str) {
+        let path = self.0.join(dir);
+        fs::create_dir_all(&path).expect("create pack dir");
+        fs::write(path.join(PACK_FILE), text).expect("write pack");
+    }
+
+    fn file(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).expect("write file");
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(slug: &str) -> String {
+    format!("---\nslug: {slug}\nname: Title\ntools: [\"*\"]\n---\nbody of {slug}\n")
+}
+
+fn refusal(root: &Path) -> hearth_workbench::Error {
+    scan(root).expect_err("must refuse")
+}
+
+#[test]
+fn an_absent_root_is_an_empty_set() {
+    let path = std::env::temp_dir().join(format!("hearth-wb-absent-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    let set = scan(&path).expect("an absent root is a normal machine");
+    assert!(set.is_empty());
+}
+
+#[test]
+fn a_root_that_is_a_file_is_refused() {
+    let temp = Temp::new("rootfile");
+    let path = temp.root().join("not-a-dir");
+    fs::write(&path, "x").expect("write");
+    let err = refusal(&path);
+    assert_eq!(err.kind(), ErrorKind::Unreadable);
+    assert!(err.message().contains("is not a directory"));
+}
+
+#[test]
+fn one_pack_is_read_with_its_body_verbatim() {
+    let temp = Temp::new("one");
+    temp.pack("general", "---\nslug: general\nname: 通用\ndescription: d\nemoji: 🧭\ndock: none\ntabs: [files, terminal]\ntools: [\"*\"]\n---\n第一行\r\n第二行\t带 tab\n");
+    let set = scan(temp.root()).expect("scan");
+    assert_eq!(set.len(), 1);
+    let pack = set.get("general").expect("general");
+    assert_eq!(pack.name, "通用");
+    assert_eq!(pack.description, "d");
+    assert_eq!(pack.emoji, "🧭");
+    assert_eq!(pack.dock, Dock::None);
+    assert_eq!(pack.tabs, [Tab::Files, Tab::Terminal]);
+    assert!(pack.unrestricted());
+    assert!(!pack.builtin);
+    assert_eq!(pack.prompt, "第一行\r\n第二行\t带 tab\n");
+    assert!(pack.path.ends_with("general/WORKBENCH.md"));
+}
+
+#[test]
+fn a_readme_beside_the_packs_is_not_a_pack() {
+    let temp = Temp::new("readme");
+    temp.pack("general", &text("general"));
+    temp.file("README.md", "# documentation, not a pack\n");
+    let set = scan(temp.root()).expect("scan");
+    assert_eq!(set.len(), 1);
+}
+
+#[test]
+fn a_nested_pack_is_found() {
+    let temp = Temp::new("nested");
+    temp.pack("group/coding", &text("coding"));
+    let set = scan(temp.root()).expect("scan");
+    assert_eq!(set.len(), 1);
+    assert!(set.get("coding").is_some());
+}
+
+#[test]
+fn a_slug_that_disagrees_with_its_directory_is_refused() {
+    let temp = Temp::new("mismatch");
+    temp.pack("coding", &text("general"));
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadSlug);
+    assert!(err.message().contains("does not match its directory"));
+}
+
+#[test]
+fn two_directories_with_one_slug_are_refused_naming_both() {
+    let temp = Temp::new("dup");
+    temp.pack("a/general", &text("general"));
+    temp.pack("b/general", &text("general"));
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::DuplicateSlug);
+    assert!(err.message().contains("a/general/WORKBENCH.md"));
+    assert!(err.message().contains("b/general/WORKBENCH.md"));
+}
+
+#[test]
+fn an_unknown_key_is_refused_with_the_vocabulary() {
+    let temp = Temp::new("unknownkey");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntool: [\"*\"]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadFrontmatter);
+    assert!(err.message().contains("unknown key"));
+    assert!(err.message().contains("tools"));
+}
+
+#[test]
+fn a_pack_without_tools_is_refused() {
+    let temp = Temp::new("notools");
+    temp.pack("general", "---\nslug: general\nname: N\n---\n");
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::MissingField);
+    assert!(err.message().contains("missing required key tools"));
+}
+
+#[test]
+fn tools_as_a_scalar_is_refused() {
+    let temp = Temp::new("toolsscalar");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: shell\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadFrontmatter);
+    assert!(err.message().contains("must be a list"));
+}
+
+#[test]
+fn a_wildcard_mixed_with_names_is_refused() {
+    let temp = Temp::new("mixwild");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\", shell]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadToolList);
+    assert!(err.message().contains("mixes the wildcard"));
+}
+
+#[test]
+fn denying_everything_is_refused_with_a_fix() {
+    let temp = Temp::new("denyall");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\ndeny: [\"*\"]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadToolList);
+    assert!(err.message().contains("tools: []"));
+}
+
+#[test]
+fn an_empty_allow_list_is_legal_and_means_no_tools() {
+    let temp = Temp::new("allowempty");
+    temp.pack("general", "---\nslug: general\nname: N\ntools: []\n---\n");
+    let set = scan(temp.root()).expect("scan");
+    let pack = set.get("general").expect("general");
+    assert!(!pack.unrestricted());
+    let available = ["shell".to_string(), "fs_read".to_string()];
+    assert!(effective_tools(pack, &available).is_empty());
+}
+
+#[test]
+fn an_unknown_dock_is_refused_with_the_list() {
+    let temp = Temp::new("baddock");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\ndock: browser\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadDock);
+    assert!(err.message().contains("manuscript"));
+}
+
+#[test]
+fn a_dock_missing_from_tabs_is_refused() {
+    let temp = Temp::new("docktabs");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\ndock: files\ntabs: [terminal]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadTabs);
+    assert!(err.message().contains("does not include it"));
+}
+
+#[test]
+fn an_unknown_tab_is_refused() {
+    let temp = Temp::new("badtab");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\ntabs: [browser]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadTabs);
+}
+
+#[test]
+fn a_repeated_tab_is_refused() {
+    let temp = Temp::new("duptab");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\ntabs: [files, files]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadTabs);
+    assert!(err.message().contains("twice"));
+}
+
+#[test]
+fn an_illegal_skill_slug_is_refused() {
+    let temp = Temp::new("badskill");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\nskills: [Not_A_Slug]\n---\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadSlug);
+    assert!(err.message().contains("skills"));
+}
+
+#[test]
+fn a_pack_over_the_cap_is_refused_not_truncated() {
+    let temp = Temp::new("toobig");
+    let mut big = String::from("---\nslug: general\nname: N\ntools: [\"*\"]\n---\n");
+    big.push_str(&"x".repeat((1 << 20) + 1));
+    temp.pack("general", &big);
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::Unreadable);
+    assert!(err.message().contains("refused, not truncated"));
+}
+
+#[test]
+fn the_packs_shipped_in_this_tree_validate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../workbenches");
+    let set = scan(&root).expect("the shipped packs must scan");
+    let slugs: Vec<&str> = set.workbenches().iter().map(|p| p.slug.as_str()).collect();
+    assert_eq!(slugs, ["coding", "general", "writing"]);
+    let writing = set.get("writing").expect("writing");
+    assert_eq!(writing.dock, Dock::Manuscript);
+    assert_eq!(writing.deny, ["shell".to_string(), "worktree".to_string()]);
+}
+
+#[test]
+fn allow_then_deny_in_available_order() {
+    let temp = Temp::new("select");
+    temp.pack(
+        "coding",
+        "---\nslug: coding\nname: N\ntools: [shell, fs_read, fs_write]\ndeny: [shell]\n---\n",
+    );
+    let set = scan(temp.root()).expect("scan");
+    let pack = set.get("coding").expect("coding");
+    let available = [
+        "fs_read".to_string(),
+        "fs_write".to_string(),
+        "shell".to_string(),
+        "web_fetch".to_string(),
+    ];
+    assert_eq!(
+        effective_tools(pack, &available),
+        ["fs_read".to_string(), "fs_write".to_string()]
+    );
+    assert!(missing_tools(pack, &available).is_empty());
+}
+
+#[test]
+fn a_named_tool_the_build_lacks_is_reported() {
+    let temp = Temp::new("missing");
+    temp.pack(
+        "coding",
+        "---\nslug: coding\nname: N\ntools: [shell, teleport]\n---\n",
+    );
+    let set = scan(temp.root()).expect("scan");
+    let pack = set.get("coding").expect("coding");
+    let available = ["shell".to_string()];
+    assert_eq!(missing_tools(pack, &available), ["teleport".to_string()]);
+    assert_eq!(effective_tools(pack, &available), ["shell".to_string()]);
+}
+
+#[test]
+fn a_wildcard_pack_reports_nothing_missing_and_denies_still_apply() {
+    let temp = Temp::new("wild");
+    temp.pack(
+        "general",
+        "---\nslug: general\nname: N\ntools: [\"*\"]\ndeny: [shell, absent]\n---\n",
+    );
+    let set = scan(temp.root()).expect("scan");
+    let pack = set.get("general").expect("general");
+    let available = ["fs_read".to_string(), "shell".to_string()];
+    assert!(missing_tools(pack, &available).is_empty());
+    assert_eq!(effective_tools(pack, &available), ["fs_read".to_string()]);
+}
+
+#[test]
+fn an_empty_set_answers_none_for_every_slug() {
+    let set = Set::empty();
+    assert!(set.get("anything").is_none());
+    assert!(set.catalog().is_empty());
+}
+
+#[test]
+fn an_overlay_replaces_only_the_slugs_it_defines() {
+    let temp = Temp::new("overlay");
+    temp.pack(
+        "coding",
+        "---\nslug: coding\nname: Mine\ntools: [fs_read]\n---\nmy body\n",
+    );
+    let user = scan(temp.root()).expect("scan");
+    let set = hearth_workbench::builtin().expect("builtin").overlay(user);
+    // general and writing survive: a user who writes their own coding must not
+    // thereby lose the slug a session falls back to.
+    assert_eq!(set.len(), 3);
+    assert!(set.get("general").is_some());
+    assert!(set.get("writing").is_some());
+    let coding = set.get("coding").expect("coding");
+    assert_eq!(coding.prompt, "my body\n");
+    assert_eq!(coding.tools, ["fs_read".to_string()]);
+    assert!(!coding.builtin);
+    // The built-in general is still the built-in one, byte for byte.
+    let general = set.get("general").expect("general");
+    assert!(general.builtin);
+}
+
+#[test]
+fn an_overlay_of_an_empty_set_changes_nothing() {
+    let base = hearth_workbench::builtin().expect("builtin");
+    let before = base.catalog();
+    let after = base.overlay(Set::empty()).catalog();
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(after.iter()) {
+        assert_eq!(a.slug, b.slug);
+        assert_eq!(a.path, b.path);
+    }
+}

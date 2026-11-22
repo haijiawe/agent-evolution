@@ -5,20 +5,21 @@
  * overflowing element, otherwise the virtualizer's scroll container is not the
  * element whose clientHeight it measures. */
 
+/* 应用层变量只做一次指向：值来自 ./styles/tokens.css 里的 DSH 语义别名，亮/暗两套
+ * 由 <html data-theme> 决定。旧类名与布局规则一律不动；这一块是唯一允许改的配色入口。 */
 :root {
-  color-scheme: dark;
-  --bg: #0f1115;
-  --bg-raised: #161a21;
-  --bg-sunken: #0b0d11;
-  --border: #262c37;
-  --border-strong: #39414f;
-  --text: #e6e9ef;
-  --text-muted: #98a1b3;
-  --accent: #6ea8fe;
-  --good: #4ade80;
-  --warn: #fbbf24;
-  --bad: #f87171;
-  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --bg: var(--alias-bg-base);
+  --bg-raised: var(--alias-bg-layer-2);
+  --bg-sunken: var(--alias-bg-layer-1);
+  --border: var(--alias-border-l2);
+  --border-strong: var(--alias-border-l3);
+  --text: var(--alias-label-primary);
+  --text-muted: var(--alias-label-secondary);
+  --accent: var(--alias-link);
+  --good: var(--alias-state-success-primary);
+  --warn: var(--alias-state-warn-primary);
+  --bad: var(--alias-state-error-primary);
+  --mono: var(--ui-font-family-code);
   --row-pad: 10px 14px;
 }
 
@@ -83,7 +84,7 @@ body {
 .button-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #0b1020;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
@@ -295,7 +296,7 @@ body {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 45%);
+  box-shadow: var(--shadow-pop);
 }
 
 /* --- rows --- */
@@ -481,6 +482,16 @@ body {
   padding: 0;
 }
 
+/* DSH 聊天切片接进来的 fence 工具条：语言标签 + 换行/复制，只在调用方给标签时出现。 */
+.md-fence { margin: 0 0 8px; }
+.md-fence-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--bg-raised); border: 1px solid var(--border); border-bottom: none; border-radius: 6px 6px 0 0; }
+.md-fence-lang { font-size: 11px; color: var(--text-muted); font-family: var(--mono); }
+.md-fence-actions { display: inline-flex; gap: 6px; }
+.md-fence-btn { border: none; background: none; padding: 2px 6px; font-size: 11px; color: var(--text-muted); cursor: pointer; border-radius: 4px; }
+.md-fence-btn:hover { background: var(--bg-raised); color: var(--text); }
+.md-fence .md-pre { margin: 0; border-radius: 0 0 6px 6px; }
+.md-pre-wrap { white-space: pre-wrap; word-break: break-word; }
+
 .row a {
   color: var(--accent);
 }
@@ -614,7 +625,7 @@ body {
 .approval-backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(0 0 0 / 55%);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -630,7 +641,7 @@ body {
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 16px;
-  box-shadow: 0 24px 60px rgb(0 0 0 / 60%);
+  box-shadow: var(--shadow-dialog);
 }
 
 .approval-dialog h2 {
@@ -1472,6 +1483,63 @@ body {
   color: var(--text);
 }
 
+/* The frame fills what is left of .app after the token banner. Without this the
+   frame's height:100% resolves against the whole app and the banner pushes the
+   status bar below the bottom of the window. */
+.app-frame {
+  flex: 1;
+  min-height: 0;
+}
+
+/* A closed dock is a 0px track, not a missing column, so the track's own left
+   border would still paint a 1px line down the window edge. The frame marks the
+   track open/closed; the border follows the mark. */
+.frame-right[data-right-open='false'] {
+  border-left: 0;
+}
+
+/* The dock's portal target. Always mounted, even at a 0px track, so closing the
+   right column does not unmount the editors and lose their drafts. */
+/* 停靠套件「文件」页里的常驻 portal 目标：Workbench 挂在这里面，
+   关右栏只是把轨道收成 0 宽，这个容器不卸载，草稿与滚动都还在。 */
+.dock-files-slot {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 右列的边线归外壳（.frame-right），停靠面板自己不要再画一条。 */
+.frame-right .dock-panel {
+  border-left: 0;
+}
+
+.app-right-slot {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Workspace, goal pill and the compression count: facts about the session that
+   are not the connection state, so they sit under the header rather than in it. */
+.session-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Docked in the app frame's right column: the track supplies the height, so
+   100vh here would push the terminal drawer below the bottom of the window. */
+.wb-shell.wb-dock {
+  height: 100%;
+  max-width: 100%;
+}
+
 .wb-dragging {
   cursor: col-resize;
   user-select: none;
@@ -1573,6 +1641,25 @@ body {
 .wb-empty-nested {
   padding-top: 2px;
   padding-bottom: 4px;
+}
+
+/* 空态现在是一个 div：一句话 + 一个折起的说明。段落自己的外边距要清掉，
+   否则浏览器默认的 1em 会把这句话推离面板边缘。 */
+.wb-empty p {
+  margin: 0;
+}
+
+.wb-empty-more {
+  margin-top: 6px;
+}
+
+.wb-empty-more summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.wb-empty-more p {
+  margin: 6px 0 0;
 }
 
 .wb-error {
@@ -1735,7 +1822,7 @@ body {
   font-size: 11px;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border);
-  background: rgba(255, 138, 61, 0.06);
+  background: var(--hl-reveal-faint);
 }
 
 .wb-changed-count {
@@ -1795,7 +1882,7 @@ body {
   align-items: baseline;
   gap: 10px;
   padding: 5px 10px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--overlay-1);
   border-bottom: 1px solid var(--border);
 }
 
@@ -1819,7 +1906,7 @@ body {
 
 .wb-turn-files > li {
   padding: 4px 10px 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.04);
+  border-top: 1px solid var(--overlay-hairline);
 }
 
 .wb-turn-files > li:first-child {
@@ -1977,7 +2064,7 @@ body {
   font-size: 11px;
   line-height: 16px;
   cursor: pointer;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-chip);
 }
 
 .wb-ask-chip:hover {
@@ -2343,14 +2430,14 @@ body {
 /* The line a search hit jumped to. Monaco decorations must be plain classes:
    it puts them on generated spans, so no descendant selectors. */
 .wb-line-revealed {
-  background: rgba(255, 138, 61, 0.12);
+  background: var(--hl-reveal-bg);
 }
 
 /* 与提交版本相比新增或改写的行。比「跳到的那一行」淡一档：它描述的是整份文件里
    有几十行的地方，而高亮描述的是你正要读的那一行。 */
 .wb-line-changed {
-  background: rgba(110, 168, 254, 0.10);
-  box-shadow: inset 2px 0 0 rgba(110, 168, 254, 0.55);
+  background: var(--hl-changed-bg);
+  box-shadow: inset 2px 0 0 var(--hl-changed-edge);
 }
 /* --- side by side diff --- */
 /* 一张表铺满整栏，而不是缩到「内容有多宽」。
@@ -2380,11 +2467,11 @@ body {
   border-right: 1px solid var(--line);
 }
 .wb-side-add {
-  background: rgba(63, 185, 80, 0.12);
+  background: var(--diff-add-bg);
   color: var(--good);
 }
 .wb-side-del {
-  background: rgba(248, 81, 73, 0.12);
+  background: var(--diff-del-bg);
   color: var(--bad);
 }
 .wb-side-blank {
@@ -2394,7 +2481,7 @@ body {
   color: var(--muted);
 }
 .wb-side-hunk {
-  background: rgba(210, 153, 34, 0.12);
+  background: var(--diff-hunk-bg);
   color: var(--warn);
 }
 .wb-side-wide td {

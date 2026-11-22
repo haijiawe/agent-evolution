@@ -114,6 +114,13 @@ pub struct Health {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
+    /// 会话标题，由服务端从日志折出：第一条压完空白后非空的 `user/message`
+    /// 文本，连续空白压成一个空格，按字符截到 60 个，超出补 `…`。空串意味着
+    /// 日志里还没有用户消息——序列化时整个键省略，HTTP 面的旧 golden 与旧
+    /// 客户端看到的字节因此不变；客户端这时应退回显示 id，而不是编一个标签。
+    /// 它只属于 HTTP 面：WS 快照的会话对象是冻结形状，见 `StreamSession`。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
     #[serde(rename = "updatedAt")]
@@ -134,6 +141,11 @@ pub struct SessionDetail {
     pub summary: SessionSummary,
     #[serde(rename = "pendingApproval", skip_serializing_if = "Option::is_none")]
     pub pending_approval: Option<PendingApproval>,
+    /// The capability pack in force, folded from the log. Omitted when the log
+    /// recorded none: a client must not read an absent member as "general",
+    /// because the default belongs to the process (events-v1 §4.0.14).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workbench: String,
 }
 
 /// An `approval/request` with no matching `approval/decision`.
@@ -170,6 +182,67 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The capability pack the session starts in. Absent means "the process's
+    /// default", which is a process decision rather than a wire one: a client
+    /// that sent `general` explicitly would be recording a choice nobody made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<String>,
+}
+
+/// `GET /api/workbenches`: every pack this process can offer, in catalog order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkbenchCatalog {
+    pub workbenches: Vec<WorkbenchInfo>,
+}
+
+/// One capability pack as the interface needs it.
+///
+/// The prompt body is deliberately absent. It is the reviewed instruction the
+/// model runs under, not a UI concern, and shipping it to every page load would
+/// put a prompt in browser caches that nobody asked to publish. `tools` and
+/// `deny` are here because a card that claims a pack cannot run commands has to
+/// be checkable against what it actually declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkbenchInfo {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub emoji: String,
+    /// `none`, `files`, `terminal` or `manuscript`: the dock page this pack
+    /// opens. A hint about layout, never a permission.
+    pub dock: String,
+    pub tabs: Vec<String>,
+    pub tools: Vec<String>,
+    pub deny: Vec<String>,
+    pub skills: Vec<String>,
+    pub experts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// True for the packs compiled into the binary. A built-in can be overlaid by
+    /// a user pack of the same slug, and then this is false: the card must not
+    /// claim a file is shipped when the operator wrote it.
+    pub builtin: bool,
+    /// Where the pack was read from, so "open its file" can go somewhere real.
+    pub path: String,
+}
+
+/// `POST /api/sessions/{id}/workbench`. Requires `Idempotency-Key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchWorkbenchRequest {
+    pub workbench: String,
+}
+
+/// 201 from the switch route: the row is already in the log before this is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchWorkbenchResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub workbench: String,
+    /// The pack in force before this row. Absent when the log recorded none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The seq of the appended `workbench/switch` row.
+    pub seq: u64,
 }
 
 /// 201 from `POST /api/sessions`: the new log already has `session/start` at 1.
@@ -327,6 +400,27 @@ pub struct ErrorResponse {
     pub error: APIError,
 }
 
+/// WS 快照里的会话对象：protocol-1 冻结的八个成员，刻意**不是**
+/// `SessionSummary`/`SessionDetail`。`tests/conformance/cases/ws/` 的录制逐字节
+/// 冻住了这个形状（法则 1：语料只读），所以后来加到 HTTP 面上的 `title`、
+/// `workbench`、`pendingApproval` 都不许漏进快照——它们是展示元数据，客户端
+/// 从 `GET /api/sessions/{id}` 拿，并在合并快照时保留（web/src/api/stream.ts）。
+/// 快照只负责恢复锚点：status 与 lastSeq 以它为准。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamSession {
+    pub id: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: i64,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: i64,
+    pub status: String,
+    #[serde(rename = "lastSeq")]
+    pub last_seq: u64,
+    pub turns: u32,
+    pub workspace: String,
+    pub model: String,
+}
+
 /// One struct per frame kind: an illegal field combination cannot be expressed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotFrame {
@@ -334,7 +428,7 @@ pub struct SnapshotFrame {
     pub protocol: u8,
     #[serde(rename = "lastSeq")]
     pub last_seq: u64,
-    pub session: SessionDetail,
+    pub session: StreamSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -472,6 +566,7 @@ mod tests {
         let detail = SessionDetail {
             summary: SessionSummary {
                 id: "s_test".into(),
+                title: String::new(),
                 created_at: 1,
                 updated_at: 2,
                 status: status::IDLE.into(),
@@ -481,10 +576,43 @@ mod tests {
                 model: "m".into(),
             },
             pending_approval: None,
+            workbench: String::new(),
         };
         let value = serde_json::to_value(&detail).unwrap();
         assert_eq!(value["id"], "s_test");
         assert_eq!(value["lastSeq"], 1);
         assert!(value.get("pendingApproval").is_none());
+        // 空标题必须整个键缺席：旧 golden 的字节不能因为新增字段而改变。
+        assert!(value.get("title").is_none());
+    }
+
+    #[test]
+    fn a_set_title_flattens_into_the_detail_and_round_trips() {
+        let detail = SessionDetail {
+            summary: SessionSummary {
+                id: "s_test".into(),
+                title: "把登录页的报错改成中文".into(),
+                created_at: 1,
+                updated_at: 2,
+                status: status::IDLE.into(),
+                last_seq: 1,
+                turns: 0,
+                workspace: "/tmp".into(),
+                model: "m".into(),
+            },
+            pending_approval: None,
+            workbench: String::new(),
+        };
+        let value = serde_json::to_value(&detail).unwrap();
+        assert_eq!(value["title"], "把登录页的报错改成中文");
+        let back: SessionDetail = serde_json::from_value(value).unwrap();
+        assert_eq!(back, detail);
+        // 旧日志折出的旧响应没有 title 键，反序列化必须仍然成立。
+        let legacy = serde_json::json!({
+            "id": "s_old", "createdAt": 1, "updatedAt": 2, "status": "idle",
+            "lastSeq": 1, "turns": 0, "workspace": "/tmp", "model": "m"
+        });
+        let old: SessionSummary = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.title, "");
     }
 }

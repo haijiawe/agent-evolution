@@ -11,7 +11,7 @@ version: 1
 
 layers:
   L0: [hearth-core, hearth-config]
-  L1: [hearth-exec, hearth-sandbox, hearth-mcp, hearth-skill, hearth-net, hearth-experts]
+  L1: [hearth-exec, hearth-sandbox, hearth-mcp, hearth-skill, hearth-net, hearth-experts, hearth-workbench]
   L2: [hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-agent, hearth-store, hearth-import, hearth-subagent, hearth-goal, hearth-schedule, hearth-market, hearth-plugin, hearth-team, hearth-context]
   L3: [hearth-server, hearth-cli]
 
@@ -47,6 +47,7 @@ documented_dirs:
   - apps
   - apps/desktop
   - skills
+  - workbenches
   - examples
   - bin
   - web

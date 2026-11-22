@@ -180,6 +180,16 @@ pub struct Snapshot {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
+    /// The workbench (capability pack) in force, folded from
+    /// `session/start.workbench` and then every `workbench/switch` in order.
+    ///
+    /// Empty means *not recorded*, never "general": a log written before
+    /// workbenches existed must not be reported as running a pack it never
+    /// named. The default belongs to the process that starts the next turn.
+    /// Skipped when empty so every golden snapshot taken before this member
+    /// existed keeps its bytes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workbench: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cwd: String,
     pub ended: bool,
@@ -200,6 +210,16 @@ struct SessionStartPayload {
     cwd: String,
     model: String,
     profile: String,
+    workbench: String,
+}
+
+/// `workbench/switch` (events-v1 §4.0.14). Only `workbench` is folded: `from`
+/// is there for a reader that wants to show the transition, and a projection
+/// that stored it would have to decide which of two rows' `from` to keep.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct WorkbenchSwitchPayload {
+    workbench: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -332,6 +352,7 @@ pub struct Projection {
     session_id: String,
     model: String,
     profile: String,
+    workbench: String,
     cwd: String,
     ended: bool,
     end_reason: String,
@@ -394,6 +415,17 @@ impl Projection {
                     payload.cwd.as_str(),
                     self.cwd.as_str(),
                 ]);
+                self.workbench =
+                    first_non_empty(&[payload.workbench.as_str(), self.workbench.as_str()]);
+            }
+            "workbench/switch" => {
+                let payload: WorkbenchSwitchPayload = decode(event)?;
+                // The last row wins. An empty slug is not a slug (the contract
+                // requires non empty), so it is ignored rather than erasing the
+                // pack the session really is running.
+                if !payload.workbench.is_empty() {
+                    self.workbench = payload.workbench;
+                }
             }
             "session/end" => {
                 let payload: TurnEndPayload = decode(event)?;
@@ -671,6 +703,7 @@ impl Projection {
             session_id: self.session_id.clone(),
             model: self.model.clone(),
             profile: self.profile.clone(),
+            workbench: self.workbench.clone(),
             cwd: self.cwd.clone(),
             ended: self.ended,
             end_reason: self.end_reason.clone(),

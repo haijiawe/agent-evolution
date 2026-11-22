@@ -20,6 +20,7 @@
 import type { ApprovalDecision } from '../api/types';
 import type { Event, EventEnvelope } from '../api/events';
 import type { PendingDelta } from '../api/stream';
+import type { ProcessDetail } from './preferences';
 
 export interface RowBase {
   /** Stable identity across appends and prepends: the virtualizer keys on it. */
@@ -41,6 +42,24 @@ export interface UserRow extends RowBase {
   attachmentLabels: string[];
 }
 
+/**
+ * What the provider reported for one model call. Every field is optional on
+ * purpose: a provider that does not report usage must not be shown as zero
+ * tokens, because zero is a claim and silence is not (events-v1.md §4.4).
+ */
+export interface AssistantUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /**
+   * The miss half of `inputTokens` (events-v1.md §4.0.15). Absent when the
+   * provider reported no input count: missing is not zero, and a provider that
+   * reports everything as cached writes a real zero here.
+   */
+  uncachedInputTokens?: number;
+}
+
 export interface AssistantRow extends RowBase {
   kind: 'assistant';
   text: string;
@@ -48,6 +67,16 @@ export interface AssistantRow extends RowBase {
   streaming: boolean;
   stopReason?: string;
   partial?: boolean;
+  /**
+   * The model's reasoning for this step, verbatim (events-v1.md §4.0.15). Kept
+   * apart from `text` because a thought is not an answer, and never merged
+   * into it: the transcript shows one as a disclosure and the other as prose.
+   */
+  reasoning?: string;
+  /** Provider-reported token counts. Absent when the event carried none. */
+  usage?: AssistantUsage;
+  /** How long the call took, in ms, as the writer recorded it. */
+  durationMs?: number;
 }
 
 export interface ToolRow extends RowBase {
@@ -233,6 +262,22 @@ function genericRow(event: EventEnvelope, folded: boolean): EventRow {
 }
 
 /** One event → zero or one primary row (mergeable rows are handled by caller). */
+/** Token counts from an `assistant/message` payload, dropping anything unreadable. */
+function usageOf(value: unknown): AssistantUsage | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const usage: AssistantUsage = {};
+  let saw = false;
+  for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'uncachedInputTokens'] as const) {
+    const count = record[key];
+    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) {
+      usage[key] = count;
+      saw = true;
+    }
+  }
+  return saw ? usage : undefined;
+}
+
 export function rowFromEvent(event: EventEnvelope, options: ProjectionOptions = {}): Row | null {
   const payload = payloadOf(event);
   const base = {
@@ -258,15 +303,23 @@ export function rowFromEvent(event: EventEnvelope, options: ProjectionOptions = 
         attachmentLabels: labels,
       };
     }
-    case 'assistant/message':
+    case 'assistant/message': {
+      const usage = usageOf(payload['usage']);
+      const duration = payload['durationMs'];
       return {
         ...base,
         kind: 'assistant',
         text: str(payload['text']) ?? '',
         streaming: false,
         ...(str(payload['stopReason']) === undefined ? {} : { stopReason: str(payload['stopReason']) }),
+        ...(typeof payload['reasoning'] === 'string' && payload['reasoning'].trim() !== ''
+          ? { reasoning: payload['reasoning'] }
+          : {}),
         ...(typeof payload['partial'] === 'boolean' ? { partial: payload['partial'] } : {}),
+        ...(usage === undefined ? {} : { usage }),
+        ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {}),
       };
+    }
     case 'tool/call':
       return {
         ...base,
@@ -743,4 +796,65 @@ export class RowAccumulator {
     this.composedKeys = keys;
     return keys;
   }
+}
+/**
+ * 过程可见性三档下，这一行画不画。
+ *
+ * 这是**视图**判断，不是投影判断：rows 数组永远不因为换档而变短，切回 verbose 时
+ * 一行不少——用户丢掉的过程记录无法从界面恢复，而重画一行是免费的。投影只回答
+ * 「日志里有什么」，这里只回答「这一档看不看它」。
+ *
+ * 三档的边界是三种读者问的不同问题：
+ *
+ * - brief：会话里「我说了什么、它回了什么、有什么要我动手」。tool 卡、turn 页脚、
+ *   压缩摘要都是过程，收起来。
+ * - standard（默认）：再加上工具卡与轮结束页脚——读代码的人要知道它跑了什么、这一
+ *   轮在哪结束。event（step/start、llm/call、未知类型……）与 summary 仍是过程，
+ *   留到 verbose。turn/start 也算 event：它和上一条 turn/end 说的是同一件事。
+ * - verbose：今天的全部行为，包含未知事件（法则 2：未知事件是数据，必须能看见）。
+ */
+export function rowVisibleAtDetail(row: Row, detail: ProcessDetail): boolean {
+  if (detail === 'verbose') return true;
+  const body =
+    row.kind === 'user' ||
+    row.kind === 'assistant' ||
+    row.kind === 'approval' ||
+    row.kind === 'error' ||
+    row.kind === 'compressed';
+  if (detail === 'brief') return body;
+  if (row.kind === 'turn') return row.phase === 'end';
+  return body || row.kind === 'tool';
+}
+
+/** {@link rowsForDetail} 的返回值：rows 与 rowKeys 等长且一一对应。 */
+export interface DetailRows {
+  rows: Row[];
+  rowKeys: string[];
+}
+
+/**
+ * 按过程档位过滤 rows 与 rowKeys，输出两个等长且一一对应的数组。
+ *
+ * key 用的是**输入里的那一个字符串**（输入缺位时才退回 row.key），所以同一行在任何
+ * 档位下 key 都相同：换档对虚拟化器是「行集合变了」，而不是「这些行换成了别的行」，
+ * 切回 verbose 时不会整片重挂载，之前量到的高度也还按 key 命中。
+ *
+ * 只做一次 O(rows) 遍历，输入只读。调用方用 useMemo 缓存住三元身份即可：
+ * RowAccumulator 只在行真的变了时换数组身份，所以换一帧不产生新数组。
+ */
+export function rowsForDetail(
+  rows: readonly Row[],
+  rowKeys: readonly string[],
+  detail: ProcessDetail,
+): DetailRows {
+  const keptRows: Row[] = [];
+  const keptKeys: string[] = [];
+  for (let at = 0; at < rows.length; at += 1) {
+    const row = rows[at];
+    if (row === undefined) continue;
+    if (!rowVisibleAtDetail(row, detail)) continue;
+    keptRows.push(row);
+    keptKeys.push(rowKeys[at] ?? row.key);
+  }
+  return { rows: keptRows, rowKeys: keptKeys };
 }

@@ -1,0 +1,9 @@
+[package]
+name = "hearth-workbench"
+description = "workbench capability packs parsed from Markdown plus YAML frontmatter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

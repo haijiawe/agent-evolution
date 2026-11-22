@@ -1,4 +1,4 @@
-# crates/ — 二十四个 crate，一个边界一个
+# crates/ — 二十五个 crate，一个边界一个
 
 每加一个 crate 就是承诺一个别人不能越过的缝。这里不是「按功能分文件夹」，而是**按依赖方向分层**：
 低层不知道高层存在，`tools/archcheck` 会把指向上层的 `Cargo.toml` 依赖变成构建失败。
@@ -11,7 +11,7 @@
 | 层 | 含义 | 能不能依赖 | 里面有哪些 |
 | --- | --- | --- | --- |
 | **L0** | 词汇与常量：事件信封、id 规则、规范 JSON、错误种类、配置 | 只能依赖标准库和外部 crate | `core`、`config` |
-| **L1** | 与外界打交道的**机制**：起进程、关进程、连网络、说 MCP、读技能、读名册 | 可以依赖 L0 | `exec`、`sandbox`、`mcp`、`skill`、`net`、`experts` |
+| **L1** | 与外界打交道的**机制**：起进程、关进程、连网络、说 MCP、读技能、读名册、读工作台 | 可以依赖 L0 | `exec`、`sandbox`、`mcp`、`skill`、`net`、`experts`、`workbench` |
 | **L2** | 会话语义：日志、投影、模型、工具、编排 | 可以依赖 L0、L1 | `session`、`llm`、`tool`、`protocol`、`agent`、`store`、`import`、`subagent`、`goal`、`schedule`、`market`、`plugin`、`team`、`context` |
 | **L3** | 产品面：HTTP/WS 服务与 `hearth` 可执行文件 | 可以依赖任何层 | `server`、`cli` |
 
@@ -35,6 +35,7 @@
 | [`skill/`](skill/README.md) | L1 | 扫描技能目录，被要之前不读正文 |
 | [`net/`](net/README.md) | L1 | 阻塞式 HTTP(S)、重定向、HTML 转文本 |
 | [`experts/`](experts/README.md) | L1 | 从 Markdown frontmatter 读专家与团队名册 |
+| [`workbench/`](workbench/README.md) | L1 | 从 Markdown frontmatter 读工作台能力包，声明提示词、工具与停靠页 |
 | [`session/`](session/README.md) | L2 | 只追加日志、投影、压缩、fork、附件块 |
 | [`llm/`](llm/README.md) | L2 | provider 契约与 OpenAI 兼容 SSE 客户端 |
 | [`tool/`](tool/README.md) | L2 | 工具注册表、执行器、策略、审批、内置工具 |

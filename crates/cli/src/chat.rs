@@ -43,6 +43,7 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --resume <id>      resume an existing session, adopting its open turn\n\
   --fork <id>        fork a session at its last completed turn\n\
   --system <text>    override the system prompt\n\
+  --workbench <slug> capability pack to run under (default general; the session log wins once it records one)\n\
   --approve <mode>   never, always or prompt (default never)\n\
   --no-tools         run with no tools\n\
   --sandbox <mode>   read-only, workspace-write or full-access\n\
@@ -62,6 +63,7 @@ const CHAT_VALUE_FLAGS: &[&str] = &[
     "resume",
     "fork",
     "system",
+    "workbench",
     "approve",
     "sandbox",
     "goal",
@@ -95,6 +97,7 @@ struct ChatOptions {
     resume: String,
     fork: String,
     system: String,
+    workbench: String,
     approve: String,
     sandbox: String,
     goal: String,
@@ -154,8 +157,8 @@ fn parse_chat_flags(
             None
         };
         match name {
-            "model" | "session" | "resume" | "fork" | "system" | "approve" | "sandbox" | "goal"
-            | "max-rounds" => {
+            "model" | "session" | "resume" | "fork" | "system" | "workbench" | "approve"
+            | "sandbox" | "goal" | "max-rounds" => {
                 let val = value.ok_or_else(|| {
                     usage_error(
                         stderr,
@@ -168,6 +171,7 @@ fn parse_chat_flags(
                     "resume" => opts.resume = val,
                     "fork" => opts.fork = val,
                     "system" => opts.system = val,
+                    "workbench" => opts.workbench = val,
                     "approve" => opts.approve = val,
                     "sandbox" => opts.sandbox = val,
                     "goal" => opts.goal = val,
@@ -887,7 +891,7 @@ struct DeltaState {
 }
 
 fn agent_usage(log: &Store, turn: u32) -> Usage {
-    let mut usage = Usage::default();
+    let mut parts = Vec::new();
     if let Ok(events) = log.read_all() {
         for event in &events {
             if event.turn != turn || event.typ != EventType::ASSISTANT_MESSAGE.as_str() {
@@ -896,11 +900,31 @@ fn agent_usage(log: &Store, turn: u32) -> Usage {
             if let Some(payload) = &event.payload {
                 if let Some(value) = payload.get("usage") {
                     if let Ok(part) = serde_json::from_value::<Usage>(value.clone()) {
-                        usage.add(part);
+                        parts.push(part);
                     }
                 }
             }
         }
+    }
+    merge_usage(parts)
+}
+
+/// 把一步一条的用量加成整轮的数。
+///
+/// 「未命中输入」缺省的含义是「没报」，不是 0。只要有一条没报，整轮就说不清
+/// 这个数——把报了的几条加起来会给出一个看起来精确的下界，所以宁可退回 None。
+/// 别的桶没有这个问题：它们的 0 就是 0。
+fn merge_usage(parts: impl IntoIterator<Item = Usage>) -> Usage {
+    let mut usage = Usage::default();
+    let mut uncached_incomplete = false;
+    for part in parts {
+        if part.uncached_input_tokens.is_none() {
+            uncached_incomplete = true;
+        }
+        usage.add(part);
+    }
+    if uncached_incomplete {
+        usage.uncached_input_tokens = None;
     }
     usage
 }
@@ -1010,6 +1034,35 @@ fn execute_turn(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> std::result::Result<i32, i32> {
+    // Which pack this turn runs under. The flag is refused here, before the
+    // sessions directory exists: a usage error must not leave a log behind
+    // (cli.md §2.3, exit 2). The log is folded further down, once its path is
+    // known, because a pack recorded there wins over the flag.
+    let packs = crate::workbenches::load(cfg);
+    for note in &packs.notes {
+        let _ = writeln!(stderr, "hearth chat: {note}");
+    }
+    let asked = opts.workbench.trim();
+    if !asked.is_empty() && packs.set.get(asked).is_none() {
+        let known: Vec<&str> = packs
+            .set
+            .workbenches()
+            .iter()
+            .map(|pack| pack.slug.as_str())
+            .collect();
+        let _ = writeln!(
+            stderr,
+            "hearth chat: unknown --workbench {asked:?}: this build offers {}",
+            known.join(", ")
+        );
+        return Err(EXIT_USAGE);
+    }
+    let fallback = if asked.is_empty() {
+        crate::workbenches::DEFAULT_SLUG
+    } else {
+        asked
+    };
+
     let client = LlmClient::new(LlmOptions::default())
         .map_err(|e| runtime_error_str(stderr, &format!("no LLM provider: {}", e.message())))?;
     // The loop cannot see an endpoint through Arc<dyn Provider>, so the host is
@@ -1175,6 +1228,21 @@ fn execute_turn(
         ))),
     };
 
+    // The log decides; the flag only seeded a session that had recorded nothing
+    // yet (events-v1 §4.0.14), so resuming a session that switched to `writing`
+    // does not hand it back the shell because the operator forgot the flag.
+    let slug = crate::workbenches::slug_in_force(&log_path, fallback)
+        .map_err(|e| runtime_error_str(stderr, &format!("workbench: {}", e.message())))?;
+    let pack = packs.set.get(&slug).ok_or_else(|| {
+        runtime_error_str(
+            stderr,
+            &format!(
+                "workbench: session {session_id} runs {slug:?}, which this build does not offer"
+            ),
+        )
+    })?;
+    let system = crate::wiring::system_for(Some(pack), &opts.system);
+
     // The registry, the policy and the external bridges (MCP servers, skills,
     // subagent) are assembled in one place so `hearth chat` and `hearth web` cannot
     // drift about which tools exist or which of them ask first.
@@ -1189,10 +1257,12 @@ fn execute_turn(
         exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
         approver,
         limits: DefaultLimits,
-        system: opts.system.clone(),
+        system: system.clone(),
         parent_session: session_id.to_string(),
         goal: goal_open,
-    });
+        workbench: Some(pack),
+    })
+    .map_err(|e| runtime_error_str(stderr, &format!("wiring: {}", e.message())))?;
     for note in &wired.notes {
         let _ = writeln!(stderr, "hearth chat: {note}");
     }
@@ -1247,7 +1317,8 @@ fn execute_turn(
         session_id.to_string(),
         workspace.to_string(),
     );
-    agent_opts.system = opts.system.clone();
+    agent_opts.system = system;
+    agent_opts.workbench = slug.clone();
     agent_opts.tools = tools;
     // The loop checks this between steps; a pause set here stops the round at its
     // next boundary rather than at the next process boundary.
@@ -1295,17 +1366,23 @@ fn execute_turn(
         || result.reason == hearth_agent::STOP_CANCELLED;
 
     if opts.json {
+        let mut usage_json = json!({
+            "inputTokens": usage.input_tokens,
+            "outputTokens": usage.output_tokens,
+            "cacheReadTokens": usage.cache_read_tokens,
+            "cacheWriteTokens": usage.cache_write_tokens,
+        });
+        // 未命中输入是 §4.0.15 才有的成员：没报就是没有，绝不补 0——0 的含义是
+        // 「全部命中」，和「这个 provider 不报」是两件事。
+        if let Some(uncached) = usage.uncached_input_tokens {
+            usage_json["uncachedInputTokens"] = json!(uncached);
+        }
         let report = json!({
             "turn": result.turn,
             "reason": result.reason,
             "steps": result.steps,
             "text": result.text,
-            "usage": {
-                "inputTokens": usage.input_tokens,
-                "outputTokens": usage.output_tokens,
-                "cacheReadTokens": usage.cache_read_tokens,
-                "cacheWriteTokens": usage.cache_write_tokens,
-            },
+            "usage": usage_json,
             "events": appended,
             "tools": tool_names,
             "approvals": approvals,
@@ -1373,6 +1450,70 @@ mod tests {
         fn approve(&self, _req: ApprovalRequest) -> std::result::Result<bool, String> {
             Err(self.0.clone())
         }
+    }
+
+    /// The flag vocabulary is checked in two places: CHAT_VALUE_FLAGS decides
+    /// whether the next argument is a value, and the outer match decides whether
+    /// the name is known at all. Adding a value flag to only the first list made
+    /// --help advertise --workbench while every use of it answered "unknown flag
+    /// -workbench", so both spellings are pinned here.
+    /// 只有每一步都报了「未命中输入」，整轮才有这个数；有一条没报就是没有。
+    #[test]
+    fn merged_usage_keeps_uncached_only_when_every_step_reported_it() {
+        let reported = Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            uncached_input_tokens: Some(60),
+            ..Usage::default()
+        };
+        let silent = Usage {
+            input_tokens: 50,
+            output_tokens: 5,
+            ..Usage::default()
+        };
+        let both = merge_usage(vec![reported, reported]);
+        assert_eq!(both.input_tokens, 200);
+        assert_eq!(both.uncached_input_tokens, Some(120));
+        // 一条没报：总数还在，但这个拆分不再成立。
+        let partial = merge_usage(vec![reported, silent]);
+        assert_eq!(partial.input_tokens, 150);
+        assert_eq!(partial.uncached_input_tokens, None);
+    }
+
+    #[test]
+    fn workbench_flag_parses_in_both_spellings() {
+        let mut err = Vec::new();
+        let spaced: Vec<String> = ["--workbench", "coding", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&spaced, &mut err).expect("the spaced form parses");
+        assert_eq!(opts.workbench, "coding");
+        assert_eq!(opts.positionals, vec!["hi".to_string()]);
+
+        let inline: Vec<String> = ["--workbench=writing", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&inline, &mut err).expect("the inline form parses");
+        assert_eq!(opts.workbench, "writing");
+        assert!(
+            err.is_empty(),
+            "no diagnostics: {}",
+            String::from_utf8_lossy(&err)
+        );
+    }
+
+    #[test]
+    fn a_workbench_typo_is_still_an_unknown_flag() {
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--workbenches", "coding"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let code = parse_chat_flags(&args, &mut err).expect_err("a typo is not a flag");
+        assert_eq!(code, EXIT_USAGE);
+        assert!(String::from_utf8_lossy(&err).contains("unknown flag -workbenches"));
     }
 
     /// A cancelled/timed-out/error ask is an audit fact with its own decidedBy;

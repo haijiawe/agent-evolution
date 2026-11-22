@@ -450,6 +450,23 @@ fn event_types(events: &[Value]) -> Vec<&str> {
         .collect()
 }
 
+/// The tool names one request advertises, in wire order.
+///
+/// The provider body nests them as {type:"function", function:{name,…}}; reading
+/// the name out of that shape is what makes "this pack withheld the shell" an
+/// assertion about the request rather than about the registry.
+fn advertised_tools(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .map(|tool| str_field(&tool["function"], "name").to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value
         .get(key)
@@ -815,9 +832,18 @@ fn cli_plain_turn_streams_text_and_writes_dense_event_log() {
     assert_eq!(str_field(request, "model"), MODEL);
     assert_eq!(request["stream"].as_bool(), Some(true));
     let messages = request["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1);
-    assert_eq!(str_field(&messages[0], "role"), "user");
-    assert_eq!(str_field(&messages[0], "content"), "say something");
+    // The default pack (`general`) supplies a system prompt, so the first message
+    // is the pack's and the user's text is second. Checking the marker keeps this
+    // an assertion about *which* prompt was sent, not just about a count.
+    assert_eq!(messages.len(), 2);
+    assert_eq!(str_field(&messages[0], "role"), "system");
+    assert!(
+        str_field(&messages[0], "content").contains("<!-- workbench:general -->"),
+        "the first message must carry the workbench marker: {}",
+        str_field(&messages[0], "content")
+    );
+    assert_eq!(str_field(&messages[1], "role"), "user");
+    assert_eq!(str_field(&messages[1], "content"), "say something");
 }
 
 #[test]
@@ -1000,13 +1026,15 @@ fn cli_two_turn_resume_replays_history_and_uses_the_remembered_fact() {
     );
     let first_count = payload(calls[0])["messages"].as_u64().unwrap();
     let second_count = payload(calls[1])["messages"].as_u64().unwrap();
+    // Both counts include the workbench's system prompt, which is rebuilt from
+    // the pack on every turn and never replayed from the log.
     assert_eq!(
-        first_count, 1,
-        "first turn should send only the user message"
+        first_count, 2,
+        "first turn should send the workbench prompt and the user message"
     );
     assert_eq!(
-        second_count, 3,
-        "resumed turn should send user, assistant and new user messages"
+        second_count, 4,
+        "resumed turn should send the prompt, user, assistant and new user messages"
     );
     let second_turns: Vec<u64> = of_type(&events, "turn/start")
         .iter()
@@ -1016,16 +1044,123 @@ fn cli_two_turn_resume_replays_history_and_uses_the_remembered_fact() {
 
     let requests = provider.wait_for_requests(2);
     let replayed = requests[1]["messages"].as_array().unwrap();
-    assert_eq!(replayed.len(), 3);
-    assert_eq!(str_field(&replayed[0], "role"), "user");
-    assert!(str_field(&replayed[0], "content").contains(FACT));
-    assert_eq!(str_field(&replayed[1], "role"), "assistant");
-    assert_eq!(str_field(&replayed[2], "role"), "user");
+    assert_eq!(replayed.len(), 4);
+    assert_eq!(str_field(&replayed[0], "role"), "system");
+    assert!(str_field(&replayed[0], "content").contains("<!-- workbench:general -->"));
+    assert_eq!(str_field(&replayed[1], "role"), "user");
+    assert!(str_field(&replayed[1], "content").contains(FACT));
+    assert_eq!(str_field(&replayed[2], "role"), "assistant");
+    assert_eq!(str_field(&replayed[3], "role"), "user");
     assert_eq!(
-        str_field(&replayed[2], "content"),
+        str_field(&replayed[3], "content"),
         "What is my secret code?"
     );
     let _ = &first.home; // keep the first run alive for its log-path diagnostic
+}
+
+#[test]
+fn cli_writing_workbench_withholds_the_shell_and_records_the_pack() {
+    let tmp = TempDir::new("workbench-writing");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    let provider = FakeProvider::new(vec![
+        Reply::Text(ANSWER.to_owned()),
+        Reply::Text(ANSWER.to_owned()),
+    ]);
+
+    // A control run under the default pack, so "no shell" below cannot pass
+    // vacuously on a build that never offered the shell in the first place.
+    let plain = run_chat(&home, &workspace, &provider, &[], "say something");
+    assert!(
+        plain.status.success(),
+        "default turn failed:\n{}",
+        plain.stderr
+    );
+    let writing = run_chat(
+        &home,
+        &workspace,
+        &provider,
+        &["--workbench", "writing"],
+        "say something",
+    );
+    assert!(
+        writing.status.success(),
+        "writing turn failed:\n{}",
+        writing.stderr
+    );
+
+    // The pack is a fact about the session, not about this process: it belongs in
+    // the log, or a later --resume would hand the shell back to a writing session.
+    let events = writing.events();
+    assert_eq!(
+        str_field(payload(one_event(&events, "session/start")), "workbench"),
+        "writing"
+    );
+
+    let requests = provider.wait_for_requests(2);
+    let offered = advertised_tools(&requests[0]);
+    assert!(
+        offered.iter().any(|name| name == "shell"),
+        "the default pack must offer the shell, or this test proves nothing: {offered:?}"
+    );
+    let withheld = advertised_tools(&requests[1]);
+    assert!(
+        !withheld.is_empty(),
+        "writing still offers its other tools, not an empty registry"
+    );
+    assert!(
+        !withheld
+            .iter()
+            .any(|name| name == "shell" || name == "worktree"),
+        "writing denies shell and worktree, but the request advertised: {withheld:?}"
+    );
+
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(str_field(&messages[0], "role"), "system");
+    assert!(
+        str_field(&messages[0], "content").contains("<!-- workbench:writing -->"),
+        "the writing prompt must carry its own marker: {}",
+        str_field(&messages[0], "content")
+    );
+}
+
+#[test]
+fn cli_unknown_workbench_is_a_usage_error_and_creates_no_session() {
+    let tmp = TempDir::new("workbench-unknown");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    let provider = FakeProvider::new(vec![Reply::Text(ANSWER.to_owned())]);
+
+    let run = run_chat(
+        &home,
+        &workspace,
+        &provider,
+        &["--workbench", "nope"],
+        "say something",
+    );
+    assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
+    assert!(
+        run.stderr.contains("unknown --workbench \"nope\""),
+        "stderr must name the refused slug:\n{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("general"),
+        "stderr must list the packs this build offers:\n{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("hearth chat: session="),
+        "a usage error must not start a session:\n{}",
+        run.stderr
+    );
+    let sessions = home.join("sessions");
+    let any = fs::read_dir(&sessions)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    assert!(!any, "a usage error must not create a session log");
 }
 
 #[test]

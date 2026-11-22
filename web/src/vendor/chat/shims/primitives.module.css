@@ -1,0 +1,70 @@
+/* hearth 重写的 primitive 视觉：只走 --ui-* / --chat-* 令牌，不引第二套颜色。 */
+/* 气泡皮：DSH 的原始实现 design primitives 包里，那份不在 asar 里（本树拿不到），
+   所以这里补一个同形的壳——右对齐的圆角底色块。曾经的 display:contents 等于
+   没有壳：真机截图里用户消息是一行裸字，没有底色和圆角。 */
+.bubble {
+  max-width: 100%;
+  padding: 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-raised));
+  overflow-wrap: anywhere;
+}
+.markdownText { font-size: var(--content-font-size); }
+.shimmer {
+  background: linear-gradient(90deg, var(--alias-label-tertiary) 25%, var(--alias-label-primary) 50%, var(--alias-label-tertiary) 75%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: dsh-shimmer 1.6s linear infinite;
+}
+@keyframes dsh-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.disclosureHead {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 4px 0; border: none; background: none; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.disclosureHead:disabled { cursor: default; }
+.leading { display: inline-flex; align-items: center; gap: 6px; color: var(--alias-label-secondary); }
+.chevron { transition: transform 120ms ease; }
+.chevron[data-open='true'] { transform: rotate(90deg); }
+.title { font-size: var(--content-font-size-secondary); color: var(--alias-label-secondary); }
+.disclosureBody { padding: 2px 0 6px 22px; }
+.json { margin: 4px 0; }
+.json summary { cursor: pointer; font-size: var(--content-font-size-secondary); color: var(--alias-label-secondary); }
+.jsonPre {
+  margin: 6px 0 0; padding: 8px; overflow: auto;
+  background: var(--alias-bg-layer-1); border-radius: var(--ui-radius-sm);
+  font-size: var(--ui-font-markdown-code-block-small);
+}
+.jsonTrunc { display: block; margin-top: 4px; font-size: var(--content-font-size-secondary); color: var(--alias-state-warn-primary); }
+.tooltip { display: inline-flex; }
+
+/* 按钮：两种语气。原件的规格是 28px 高、圆角 6px；颜色只走令牌。 */
+.button {
+  height: 28px; padding: 0 12px; border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--border); background: var(--bg-raised); color: var(--alias-label-primary);
+  font: inherit; font-size: var(--content-font-size-secondary); cursor: pointer;
+}
+.button:disabled { opacity: 0.55; cursor: default; }
+.button[data-variant='primary'] { background: var(--accent); border-color: transparent; color: #fff; }
+
+/* 模态：盖住整个视口，内容居中；这一层不接管键盘焦点（已知缺口）。 */
+.modalBackdrop {
+  position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
+  background: rgb(0 0 0 / 45%);
+}
+.modal {
+  width: min(420px, calc(100vw - 32px)); padding: 16px; border-radius: var(--ui-radius-md, 8px);
+  background: var(--bg-raised); border: 1px solid var(--border); box-shadow: var(--dsw-elevation-panel, 0 8px 24px rgb(0 0 0 / 25%));
+}
+.modalTitle { margin: 0 0 8px; font-size: 15px; }
+.modalDescription { margin: 0 0 12px; font-size: var(--content-font-size-secondary); color: var(--alias-label-secondary); overflow-wrap: anywhere; }
+.modalFooter { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* 围栏兜底：只画代码本身。 */
+.fence {
+  margin: 6px 0; padding: 8px; overflow: auto; border-radius: var(--ui-radius-sm);
+  background: var(--alias-bg-layer-1); font-size: var(--ui-font-markdown-code-block-small);
+}

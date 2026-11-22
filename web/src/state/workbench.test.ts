@@ -204,19 +204,26 @@ describe('WorkbenchStore', () => {
   });
 
   it('a diff read that fails keeps its message and retries on request', async () => {
-    let attempts = 0;
-    const listDiff = vi.fn(() => {
-      attempts += 1;
-      return attempts === 1
-        ? Promise.reject(new ApiError('http_500', 'git unavailable', 500))
-        : Promise.resolve([]);
+    // 500 是可自愈的失败，store 现在会自己重试三次；这里注入一个零延迟的阶梯，
+    // 判据仍然是原来那两条（失败留下消息、点重试能好），另外钉住重试的次数。
+    let up = false;
+    const listDiff = vi.fn(() =>
+      up
+        ? Promise.resolve([])
+        : Promise.reject(new ApiError('http_500', 'git unavailable', 500)),
+    );
+    const store = new WorkbenchStore({
+      sessionId: SESSION,
+      api: fakeApi({ listDiff }),
+      retry: { delaysMs: [0, 0, 0], wait: () => Promise.resolve() },
     });
-    const store = new WorkbenchStore({ sessionId: SESSION, api: fakeApi({ listDiff }) });
     store.toggleDiff();
     await settle();
     expect(store.getSnapshot().diff).toBeNull();
     expect(store.getSnapshot().diffError).toBe('http_500: git unavailable');
+    expect(listDiff).toHaveBeenCalledTimes(4);
 
+    up = true;
     store.refreshDiff();
     await settle();
     expect(store.getSnapshot().diffError).toBeNull();
@@ -696,13 +703,18 @@ describe('WorkbenchStore — 改动标记', () => {
     const readDiff = vi.fn(() =>
       Promise.reject(new ApiError('not_a_repository', 'no git here', 500)),
     );
-    const store = new WorkbenchStore({ sessionId: SESSION, api: fakeApi({ readDiff }) });
+    const store = new WorkbenchStore({
+      sessionId: SESSION,
+      api: fakeApi({ readDiff }),
+      retry: { delaysMs: [0, 0, 0], wait: () => Promise.resolve() },
+    });
     store.openFile('a.ts');
     await settle();
 
     const changes = store.getSnapshot().changes;
     expect(changes?.lines).toBeNull();
     expect(changes?.error).toContain('not_a_repository');
+    expect(readDiff).toHaveBeenCalledTimes(4);
   });
 
   it('re-reads the marks after a save, because the disk moved', async () => {
@@ -851,6 +863,73 @@ describe('WorkbenchStore — 外部写盘', () => {
     await settle();
 
     expect(store.getSnapshot().outsideWrite).toBeNull();
+  });
+});
+
+describe('WorkbenchStore — 读不到服务器时的重试', () => {
+  const immediate = { delaysMs: [0, 0, 0], wait: () => Promise.resolve() };
+
+  it('文件树的第一次读被连接重置打断时，自己再读一次', async () => {
+    let calls = 0;
+    const listDir = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve(listing('', [{ name: 'src', kind: 'dir' }]));
+    });
+    const store = new WorkbenchStore({ sessionId: SESSION, api: fakeApi({ listDir }), retry: immediate });
+    store.start();
+    await settle();
+    const root = store.getSnapshot().dirs[''];
+    expect(root?.error).toBeNull();
+    expect(root?.listing?.entries).toHaveLength(1);
+    expect(listDir).toHaveBeenCalledTimes(2);
+  });
+
+  it('404 这种不会自愈的失败立刻报出来，不等三次延迟', async () => {
+    const wait = vi.fn(() => Promise.resolve());
+    const listDir = vi.fn(() => Promise.reject(new ApiError('not_found', 'gone', 404)));
+    const store = new WorkbenchStore({
+      sessionId: SESSION,
+      api: fakeApi({ listDir }),
+      retry: { delaysMs: [0, 0, 0], wait },
+    });
+    store.start();
+    await settle();
+    expect(listDir).toHaveBeenCalledTimes(1);
+    expect(wait).not.toHaveBeenCalled();
+    expect(store.getSnapshot().dirs['']?.error).toContain('not_found');
+  });
+
+  it('打开文件时连接被重置一次，文件仍然打得开', async () => {
+    let calls = 0;
+    const readFile = vi.fn((_sessionId: string, path: string) => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve(textFile(path, 'one\n'));
+    });
+    const store = new WorkbenchStore({ sessionId: SESSION, api: fakeApi({ readFile }), retry: immediate });
+    store.openFile('a.ts');
+    await settle();
+    const tab = store.getSnapshot().open.find((t) => t.path === 'a.ts');
+    expect(tab?.error).toBeNull();
+    expect(tab?.file?.text).toBe('one\n');
+    expect(readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('改动列表也重试：一次重置不该留下一句 Failed to fetch', async () => {
+    let calls = 0;
+    const listDiff = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve([{ path: 'a.ts', status: 'modified', additions: 1, deletions: 0 }]);
+    });
+    const store = new WorkbenchStore({ sessionId: SESSION, api: fakeApi({ listDiff }), retry: immediate });
+    store.toggleDiff();
+    await settle();
+    const state = store.getSnapshot();
+    expect(state.diffError).toBeNull();
+    expect(state.diff).toHaveLength(1);
+    expect(listDiff).toHaveBeenCalledTimes(2);
   });
 });
 });

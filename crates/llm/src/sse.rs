@@ -362,11 +362,29 @@ fn to_usage(u: ApiUsage) -> Usage {
     } else {
         u.cache_read_input_tokens.max(0)
     };
+    // This decoder speaks the chat-completions dialect, where `prompt_tokens`
+    // is documented as cache-hit + cache-miss ("It equals
+    // prompt_cache_hit_tokens + prompt_cache_miss_tokens"). So the uncached
+    // part is a subtraction, and this is the only place that knows the
+    // dialect: a reader of the log cannot tell the two APIs apart afterwards.
+    //
+    // Cache *writes* are left out of the subtraction: no dialect seen here
+    // reports them inside `prompt_tokens` (they arrive as a separate
+    // Anthropic-style member, which also omits `prompt_tokens` entirely). If
+    // a provider ever did both, this number errs high — it never claims less
+    // input was billed than the provider said.
+    let uncached_input_tokens = if u.prompt_tokens > 0 {
+        Some((u.prompt_tokens - cache_read).max(0))
+    } else {
+        // No input count at all: the split cannot be computed.
+        None
+    };
     Usage {
         input_tokens: u.prompt_tokens,
         output_tokens: u.completion_tokens,
         cache_read_tokens: cache_read,
         cache_write_tokens: u.cache_creation_input_tokens.max(0),
+        uncached_input_tokens,
     }
 }
 

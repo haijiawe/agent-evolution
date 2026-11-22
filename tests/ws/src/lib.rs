@@ -730,3 +730,93 @@ fn golden_ws_transcripts() {
         failures.join("\n\n")
     );
 }
+
+/// 快照的会话对象必须保持 protocol-1 冻结的八键形状：HTTP 面后来加了
+/// `title`（api.md §4.2），但 `tests/conformance/cases/ws/` 的录制逐字节冻住了
+/// 快照，语料只读（法则 1），所以展示元数据不许漏进流里。这条判据钉住这个
+/// 分歧：同一个会话，快照无 title，HTTP 列表有。
+#[test]
+fn snapshot_session_stays_frozen_while_http_gains_title() {
+    let case = Case {
+        name: "frozen-snapshot-shape".to_string(),
+        session_id: "ws-frozen-0001".to_string(),
+        ping_interval: Duration::from_millis(30_000),
+        seed_events: vec![
+            serde_json::json!({
+                "id": "evt_frozen_0001",
+                "payload": {"cwd": "/workspace/ws-frozen", "model": "conformance-model", "workspace": "/workspace/ws-frozen"},
+                "seq": 1,
+                "session": "ws-frozen-0001",
+                "ts": 1000000000000_i64,
+                "turn": 0,
+                "type": "session/start",
+                "v": 1
+            }),
+            serde_json::json!({
+                "id": "evt_frozen_0002",
+                "payload": {"text": "seed prompt"},
+                "seq": 2,
+                "session": "ws-frozen-0001",
+                "ts": 1000000000001_i64,
+                "turn": 0,
+                "type": "user/message",
+                "v": 1
+            }),
+        ],
+        post: false,
+        live_events: Vec::new(),
+        runner_delta: None,
+        connections: Vec::new(),
+        mode: String::new(),
+        expect_http_status: 0,
+    };
+    let (harness, _release) = Harness::start(&case);
+    harness.write_seed(&case);
+    let (client, response) = dial(&harness.addr, &case.session_id, 0, TOKEN);
+    let mut client =
+        client.unwrap_or_else(|| panic!("handshake status {}: {}", response.status, response.body));
+    let frame: Value =
+        serde_json::from_str(&client.read_text().expect("snapshot frame")).expect("snapshot json");
+    let session = frame["session"]
+        .as_object()
+        .expect("snapshot session object");
+    let mut keys: Vec<&str> = session.keys().map(|key| key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "createdAt",
+            "id",
+            "lastSeq",
+            "model",
+            "status",
+            "turns",
+            "updatedAt",
+            "workspace"
+        ],
+        "the snapshot session shape is frozen by the ws corpus"
+    );
+    assert!(
+        session.get("title").is_none(),
+        "title belongs to the HTTP surface only"
+    );
+
+    let request = format!(
+        "GET /api/sessions HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nX-Hearth-Protocol: 1\r\nConnection: close\r\n\r\n",
+        harness.addr
+    );
+    let mut stream = TcpStream::connect(&harness.addr).expect("connect GET");
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.write_all(request.as_bytes()).expect("write GET");
+    let list = read_http_response(&mut stream).expect("read list");
+    assert_eq!(list.status, 200, "list: {}", list.body);
+    let body: Value = serde_json::from_str(&list.body).expect("list json");
+    let row = body["sessions"]
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .find(|row| row["id"] == "ws-frozen-0001")
+        .expect("seeded session in list");
+    assert_eq!(row["title"], "seed prompt", "HTTP list folds the title");
+    let _ = harness.server.shutdown();
+}

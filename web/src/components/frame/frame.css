@@ -1,0 +1,199 @@
+/*
+ * AppFrame — three-column shell styles.
+ *
+ * Ported from dsh-client-ui-layout 0.2.2-rc.5 (MIT), src/client/AppFrame.module.css.
+ * Colours are NEVER hard-coded: every value comes from the shared CSS variables
+ * declared in styles.css (--bg --bg-raised --bg-sunken --border --border-strong
+ * --text --text-muted --accent --good --warn --bad --mono --row-pad).
+ */
+
+.frame {
+  position: relative; /* anchors the drag grip, which straddles the column border */
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Only discrete open/close and viewport changes ease the tracks. A steady-state
+   resize stays instant (the JSX drops the transition while dragging); an eased
+   track would chase the live window edge and the centre would rubber-band. */
+.frame:not(.frame-dragging) {
+  transition: grid-template-columns 180ms ease-in-out;
+}
+
+/* Dragging writes widths at pointer cadence; easing would detach the column
+   from the grip. */
+.frame-dragging {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame:not(.frame-dragging) {
+    transition: none;
+  }
+}
+
+/* ---- columns ---------------------------------------------------------- */
+
+.frame-sidebar {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-raised);
+  border-right: 1px solid var(--border);
+}
+
+.frame-centre {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* The right column never clips: its occupant anchors content to the right edge. */
+.frame-right {
+  grid-column: 3;
+  grid-row: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+
+/* ---- drag grip -------------------------------------------------------- */
+
+/* A 6px hit strip straddling the right column's left border. Invisible at rest;
+   a faint accent appears on hover/focus so a keyboard user can see it. */
+.frame-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  margin-left: 0;
+  cursor: col-resize;
+  z-index: 11;
+  touch-action: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.frame-grip:hover,
+.frame-grip:focus-visible {
+  background: var(--accent);
+  opacity: 0.35;
+  outline: none;
+}
+
+/* ---- drawer (below SIDEBAR_DRAWER_BREAKPOINT) ------------------------- */
+
+.frame-drawer {
+  /* The sidebar leaves the grid flow and overlays the centre. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.frame-sidebar-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 71;
+  box-sizing: border-box;
+  border-right: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-drawer);
+  overflow-y: auto;
+  transition: transform 180ms ease-in-out, visibility 0s;
+}
+
+/* A closed drawer is OUT OF SIGHT, not just un-masked. It stays mounted (so the
+   occupant keeps its scroll and drafts) but slides off the left edge and leaves
+   the tab order and the accessibility tree; without this the 280px panel painted
+   over the centre column at z-index 71 on every window below 768px, and nothing
+   could dismiss it because the mask only exists while it is open. */
+.frame-drawer.frame-collapsed .frame-sidebar-drawer {
+  transform: translateX(-100%);
+  visibility: hidden;
+  transition: transform 180ms ease-in-out, visibility 0s linear 180ms;
+}
+
+/* The one visible way back into a closed drawer. It sits in the centre column's
+   leading corner, which is why the centre reserves room for it below. */
+.frame-drawer-open {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 12;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.frame-drawer-open:hover,
+.frame-drawer-open:focus-visible {
+  border-color: var(--accent);
+}
+
+/* Only in drawer mode: keep the occupant's own header clear of the button, and
+   put the centre in the ONE explicit column. The wide layout pins it to column
+   2; in a single-column grid that creates an implicit track, the empty 1fr
+   column 1 then takes all the free space, and the centre ends up content-sized
+   and pushed right (measured: x=12 w=688 in a 700px window). */
+.frame-drawer .frame-centre {
+  grid-column: 1;
+  padding-left: 44px;
+}
+
+/* Below the drawer breakpoint there is no room for a right column, but the
+   occupant stays MOUNTED: App portals the docked workbench into it and unmounting
+   would throw away open editors and drafts. So it leaves the grid flow instead of
+   being removed, and is invisible and non-interactive until the window is wide
+   again. */
+.frame-drawer .frame-right {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  border-left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame-sidebar-drawer,
+  .frame-drawer.frame-collapsed .frame-sidebar-drawer {
+    transition: none;
+  }
+}
+
+.frame-drawer-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 70;
+  background: var(--scrim);
+}

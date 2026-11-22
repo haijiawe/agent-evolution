@@ -1,10 +1,11 @@
-// Smoke test of the whole tree: the app mounts, reads the hash route, renders
-// the session list and a session screen without a runtime error. jsdom has no
-// layout, so the transcript renders an empty window; the point here is wiring,
-// not geometry (geometry is covered in Transcript.test.tsx).
+// Smoke test of the whole tree: the app mounts, reads the hash route, and
+// renders the sidebar, the new-session page, a session screen and the settings
+// page without a runtime error. jsdom has no layout and no matchMedia, so the
+// transcript renders an empty window and the right dock is absent; the point
+// here is wiring, not geometry (geometry lives in Transcript/AppFrame tests).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import { mount, waitFor } from './test/render';
+import { interact, mount, waitFor } from './test/render';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -24,12 +25,34 @@ const session = {
   model: 'deepseek-v4',
 };
 
+function pack(slug: string, name: string, dock: string) {
+  return {
+    slug,
+    name,
+    description: name + '能力包',
+    emoji: '▧',
+    dock,
+    tabs: dock === 'none' ? ['files', 'terminal'] : [dock],
+    tools: ['*'],
+    deny: [],
+    skills: [],
+    experts: [],
+    builtin: true,
+    path: 'workbenches/' + slug + '/WORKBENCH.md',
+  };
+}
+
 beforeEach(() => {
   window.location.hash = '';
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes('/api/workbenches')) {
+        return jsonResponse({
+          workbenches: [pack('general', '通用', 'none'), pack('coding', '编程', 'files'), pack('writing', '写作', 'manuscript')],
+        });
+      }
       if (url.includes('/api/sessions/sess-1/events')) {
         return jsonResponse({
           sessionId: 'sess-1',
@@ -55,15 +78,20 @@ afterEach(() => {
 });
 
 describe('App', () => {
-  it('renders the session list from the API', async () => {
+  it('renders the sidebar and the new-session page from the API', async () => {
     const view = mount(<App baseUrl="" />);
     const rendered = () => view.container.textContent ?? '';
-    await waitFor(() => rendered().includes('sess-1'));
+    await waitFor(() => rendered().includes('sess-1') && rendered().includes('编程'));
     const text = rendered();
-    expect(text).toContain('会话');
+    // The sidebar replaced the old list screen: same rows, new column.
+    expect(text).toContain('新会话');
     expect(text).toContain('sess-1');
-    expect(text).toContain('deepseek-v4');
     expect(text).toContain('work/repo');
+    // The cards come from GET /api/workbenches, not from a hardcoded list.
+    expect(text).toContain('通用');
+    expect(text).toContain('写作');
+    expect(view.container.querySelector('[data-testid="frame-sidebar"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="frame-centre"]')).not.toBeNull();
     view.unmount();
   });
 
@@ -76,6 +104,34 @@ describe('App', () => {
     expect(text).toContain('hello');
     expect(text).toContain('hi');
     expect(text).toContain('序号');
+    // This log records no workbench, so the picker says so. Guessing general
+    // here would put a pack name on a session that never ran under one.
+    expect(text).toContain('未记录');
+    // jsdom has no matchMedia, so useWideLayout answers false: no dock and no
+    // toggle for a column that does not exist.
+    expect(view.container.querySelector('[data-testid="session-right-toggle"]')).toBeNull();
+    view.unmount();
+  });
+
+  it('routes #/settings to the settings page', async () => {
+    window.location.hash = '#/settings';
+    const view = mount(<App baseUrl="" />);
+    await waitFor(() => view.container.querySelector('[data-testid="settings-page"]') !== null);
+    const text = view.container.textContent ?? '';
+    expect(text).toContain('外观');
+    expect(text).toContain('跟随系统');
+    view.unmount();
+  });
+
+  it('Alt+N leaves a session for the new-session page', async () => {
+    window.location.hash = '#/s/sess-1';
+    const view = mount(<App baseUrl="" />);
+    await waitFor(() => (view.container.textContent ?? '').includes('hello'));
+    interact(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', altKey: true, bubbles: true, cancelable: true }));
+    });
+    await waitFor(() => window.location.hash === '#/');
+    await waitFor(() => view.container.querySelector('[data-testid="settings-page"]') === null && (view.container.textContent ?? '').includes('能力包'));
     view.unmount();
   });
 });

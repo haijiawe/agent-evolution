@@ -417,3 +417,105 @@ describe('Composer attachments', () => {
   // is gone rather than stale — the draft now survives a throwing handler too.
   });
 });
+
+// 版式契约：输入区独占一行，工具条在下面一行。jsdom 不做布局，vitest 默认也
+// 不处理 CSS（import 进来是空模块），所以这里钉的是 DOM 结构——谁在哪一行、
+// 谁和谁同排——像素级效果由 styles/composer.css 的规则保证，真机截图另行验收。
+import '../styles/composer.css';
+
+describe('Composer · 版式', () => {
+  function formOf(container: HTMLElement): HTMLFormElement {
+    const form = container.querySelector('form.composer');
+    if (!(form instanceof HTMLFormElement)) throw new Error('no composer form');
+    return form;
+  }
+
+  it('input owns its row; attach and send share the toolbar below it', () => {
+    const view = mount(<Composer disabled={false} onSend={vi.fn(async () => true)} />);
+    const form = formOf(view.container);
+    const textarea = textareaOf(view.container);
+    // 输入框是 form 的直接子元素，不和任何按钮同排——这是「整宽卡片」的
+    // 结构面：同一行里塞进按钮，窄列就会把输入框挤扁。
+    expect(textarea.parentElement).toBe(form);
+    const toolbar = form.querySelector('.composer-toolbar');
+    if (!(toolbar instanceof HTMLElement)) throw new Error('no toolbar');
+    expect(toolbar.contains(textarea)).toBe(false);
+    // 附件在左、发送在右，各归其位。
+    const left = toolbar.querySelector('.composer-toolbar-left');
+    const right = toolbar.querySelector('.composer-toolbar-right');
+    expect(left?.querySelector('input[type="file"]')).not.toBeNull();
+    expect(right?.querySelector('button[type="submit"]')).not.toBeNull();
+    // 工具条在输入框之后（下面一行），不是之前。
+    const kids = Array.from(form.children);
+    expect(kids.indexOf(toolbar)).toBeGreaterThan(kids.indexOf(textarea));
+    view.unmount();
+  });
+
+  // 附件助手住在外层 describe 里，跨块借不到；版式用途写一个最小版：
+  // jsdom 没法设置 file input 的选择，把文件列表影子到元素上再派发 change。
+  function pickOnePng(container: HTMLElement): void {
+    const input = container.querySelector('input[type="file"]');
+    if (!(input instanceof HTMLInputElement)) throw new Error('no file input');
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+      'shot.png',
+      { type: 'image/png' },
+    );
+    Object.defineProperty(input, 'files', { value: [png], configurable: true });
+    interact(() => {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  it('attachment and refusal strips stay on their own lines above the input', async () => {
+    const view = mount(<Composer disabled={false} onSend={vi.fn(async () => true)} />);
+    const form = formOf(view.container);
+    pickOnePng(view.container);
+    await waitFor(() => view.container.querySelectorAll('.composer-attachment').length === 1);
+    const strip = form.querySelector('.composer-attachments');
+    if (!(strip instanceof HTMLElement)) throw new Error('no attachment strip');
+    expect(strip.parentElement).toBe(form);
+    const kids = Array.from(form.children);
+    expect(kids.indexOf(strip)).toBeLessThan(kids.indexOf(textareaOf(view.container)));
+    view.unmount();
+  });
+
+  it('placeholder stays short; the full keyboard hint lives in title and toolbar', () => {
+    const idle = mount(<Composer disabled={false} onSend={vi.fn(async () => true)} />);
+    const idleArea = textareaOf(idle.container);
+    expect(idleArea.placeholder).toBe('给代理发消息');
+    expect(idleArea.placeholder).not.toContain('Shift+Enter');
+    expect(idleArea.title).toBe('Enter 发送，Shift+Enter 换行');
+    expect(idle.container.querySelector('.composer-hint')?.textContent).toBe('Enter 发送，Shift+Enter 换行');
+    idle.unmount();
+
+    const running = mount(
+      <Composer disabled={false} running onSend={vi.fn(async () => true)} onSteer={vi.fn(async () => true)} />,
+    );
+    const steerArea = textareaOf(running.container);
+    expect(steerArea.placeholder).toBe('引导正在运行的回合');
+    expect(steerArea.title).toContain('Enter');
+    expect(running.container.querySelector('.composer-hint')?.textContent).toContain('Enter');
+    running.unmount();
+  });
+
+  it('stop sits beside send in the toolbar while a turn runs', () => {
+    const view = mount(
+      <Composer
+        disabled={false}
+        running
+        onSend={vi.fn(async () => true)}
+        onSteer={vi.fn(async () => true)}
+        onStop={vi.fn(async () => true)}
+      />,
+    );
+    const right = view.container.querySelector('.composer-toolbar-right');
+    const stop = Array.from(right?.querySelectorAll('button') ?? []).find(
+      (button) => button.textContent === '停止',
+    );
+    expect(stop).toBeDefined();
+    expect(right?.querySelector('button[type="submit"]')?.textContent).toBe('引导');
+    view.unmount();
+  });
+});

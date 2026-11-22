@@ -11,7 +11,7 @@
 // message; the views decide which of the three to draw. That is what keeps the
 // "empty" text a statement about the workspace rather than about the network.
 
-import { ApiError } from '../api/client';
+import { ApiError, isTransientFailure } from '../api/client';
 import {
   listDir,
   listDiff,
@@ -184,9 +184,17 @@ export interface SearchState {
   answer: SearchAnswer | null;
 }
 
+// How a read that never reached the server is tried again. Same shape as the
+// session store's option so one fake clock can drive both.
+export interface WorkbenchRetry {
+  delaysMs?: readonly number[];
+  wait?: (ms: number) => Promise<void>;
+}
+
 export interface WorkbenchOptions {
   sessionId: string;
   api?: WorkbenchApi;
+  retry?: WorkbenchRetry;
 }
 
 function errorMessage(error: unknown): string {
@@ -203,9 +211,11 @@ export class WorkbenchStore {
   private state: WorkbenchState;
   private version = 0;
   private started = false;
+  private readonly retry: WorkbenchRetry;
 
   constructor(options: WorkbenchOptions) {
     this.api = options.api ?? defaultWorkbenchApi;
+    this.retry = options.retry ?? {};
     this.state = {
       version: 0,
       sessionId: options.sessionId,
@@ -669,6 +679,33 @@ export class WorkbenchStore {
   }
 
   /**
+   * Run one read, and try it again while it fails in a way that can heal.
+   *
+   * Measured on the real machine: the docked tree's first read died with
+   * 'Failed to fetch' and then stayed dead, because this store had no retry
+   * while the session store did. The server answers every response with
+   * Connection: close (crates/server/src/server.rs:541), so a socket the
+   * browser picks out of its pool can already be closed: the request never
+   * reaches the server and fetch rejects with a TypeError. These are all GETs
+   * of an immutable prefix, so repeating one is safe; a 404 or a 401 is not
+   * transient and is reported at once rather than after three delays.
+   */
+  private async attempt<T>(read: () => Promise<T>): Promise<T> {
+    const delays = this.retry.delaysMs ?? [400, 1200, 3000];
+    const wait =
+      this.retry.wait ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (let i = 0; ; i += 1) {
+      try {
+        return await read();
+      } catch (error) {
+        if (i >= delays.length || !isTransientFailure(error)) throw error;
+        await wait(delays[i] ?? 0);
+      }
+    }
+  }
+
+  /**
    * One file's unified diff, reduced to the lines that exist on disk and not in
    * the commit.
    *
@@ -678,7 +715,7 @@ export class WorkbenchStore {
    */
   private async readChanges(path: string): Promise<void> {
     try {
-      const body = await this.api.readDiff(this.state.sessionId, path);
+      const body = await this.attempt(() => this.api.readDiff(this.state.sessionId, path));
       if (this.state.changes?.path !== path) return;
       this.publish({
         changes: {
@@ -699,7 +736,7 @@ export class WorkbenchStore {
 
   private async loadFileDiff(path: string): Promise<void> {
     try {
-      const body = await this.api.readDiff(this.state.sessionId, path);
+      const body = await this.attempt(() => this.api.readDiff(this.state.sessionId, path));
       // The operator may have collapsed the row, or expanded another one, while
       // the read was in flight; an answer for a row that is no longer the open
       // one is dropped rather than shown under the wrong path.
@@ -718,7 +755,7 @@ export class WorkbenchStore {
     if (known !== undefined && known.loading) return;
     this.setDir(path, { listing: known?.listing ?? null, loading: true, error: null });
     try {
-      const listing = await this.api.listDir(this.state.sessionId, path);
+      const listing = await this.attempt(() => this.api.listDir(this.state.sessionId, path));
       this.setDir(path, { listing, loading: false, error: null });
     } catch (error) {
       this.setDir(path, { listing: null, loading: false, error: errorMessage(error) });
@@ -730,7 +767,7 @@ export class WorkbenchStore {
     if (known === undefined || known.loading) return;
     this.patchTab(path, { loading: true, error: null });
     try {
-      const file = await this.api.readFile(this.state.sessionId, path);
+      const file = await this.attempt(() => this.api.readFile(this.state.sessionId, path));
       // A read replaces the buffer outright: any draft was built on bytes that
       // no longer exist, and a reload is exactly what the conflict message asks
       // the operator to do.
@@ -744,7 +781,7 @@ export class WorkbenchStore {
     if (this.state.diffLoading) return;
     this.publish({ diffLoading: true, diffError: null });
     try {
-      const files = await this.api.listDiff(this.state.sessionId);
+      const files = await this.attempt(() => this.api.listDiff(this.state.sessionId));
       this.publish({ diff: files, diffLoading: false, diffError: null });
     } catch (error) {
       this.publish({ diff: null, diffLoading: false, diffError: errorMessage(error) });
@@ -764,7 +801,7 @@ export class WorkbenchStore {
    */
   private async runSearch(query: string): Promise<void> {
     try {
-      const answer = await this.api.searchFiles(this.state.sessionId, query);
+      const answer = await this.attempt(() => this.api.searchFiles(this.state.sessionId, query));
       if (this.state.search?.query !== query) return;
       this.publish({ search: { query, loading: false, error: null, answer } });
     } catch (error) {

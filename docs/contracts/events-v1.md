@@ -164,11 +164,11 @@ the condition, and the substring above is what the conformance suite asserts.
 
 ## 4. Event types
 
-The v1 type catalogue is **open**. These thirty five types have producers in `hearth` today:
+The v1 type catalogue is **open**. These thirty six types have producers in `hearth` today:
 
 | `type` | Emitted when | Payload members in current producers |
 |     |     |     |
-| `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 8 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
+| `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `workbench` (the capability pack in force, §4.0.14), optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 8 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
 | `session/end` | a **terminal** session finishes (a child session has one; a resumable one does not — see below) | `reason` (`completed` \| `aborted`), `turns` |
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
 | `turn/start` | a user turn begins | `number` (the 1 based turn number; absent in older logs, where a reader falls back to arrival order) |
@@ -177,7 +177,7 @@ The v1 type catalogue is **open**. These thirty five types have producers in `he
 | `step/end` | one model call finished | `index`, `reason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`) |
 | `llm/call` | a request is about to be sent | `model`, `messages` (count), `tools` (names), optional `temperature`, `maxTokens` |
 | `user/message` | user input is accepted (at turn start, or mid turn by a surface that supports steering — the surface writes this row when it takes the input in, and the loop only puts the text in front of the model at the next step boundary, never a second row) | `text`, `attachments` (array) |
-| `assistant/message` | model output for a step | `text`, `stopReason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`), optional `partial`, `usage` (`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`), `durationMs` |
+| `assistant/message` | model output for a step | `text`, `stopReason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`), optional `partial`, optional `reasoning` (§4.0.15), `usage` (`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`, optional `uncachedInputTokens` — §4.0.15), `durationMs` |
 | `tool/call` | a tool is about to run | `callId`, `tool`, `args` (object) |
 | `tool/result` | a tool finished | `callId`, `tool`, `ok` (bool), `output`, optional `code` (when `ok` is false), `truncated`, `meta` (free form tool facts: `exitCode`, `bytes`, `durationMs`, …; `read_image` puts `imagePath`/`mediaType`/`bytes` here — §4.0.2) |
 | `approval/request` | a tool needs consent | `approvalId`, `callId`, `tool`, `args`, `reason`, optional `timeoutMs` |
@@ -203,6 +203,7 @@ The v1 type catalogue is **open**. These thirty five types have producers in `he
 | `file/revert` | a person put a file back to its committed bytes (§4.0.11) | `path` (workspace relative), `bytes`, `sha256` |
 | `terminal/run` | a person ran a shell command from the IDE terminal (§4.0.12) | `command`, `cwd` (workspace relative) |
 | `terminal/end` | a command from `terminal/run` ended, was cancelled, or never reaped a status (§4.0.12) | `command`, `cwd`, `exitCode`, `durationMs`, `cancelled`, `stdoutTail`, `stderrTail`, optional `message` |
+| `workbench/switch` | the session changed which capability pack it runs (§4.0.14) | `workbench` (slug now in force), optional `from` (the slug before it) |
 
 The optional `revision` on the three `goal/*` payloads is the version a
 multi writer continuation uses to decide, *before it writes*, whether it is still
@@ -796,6 +797,78 @@ a turn — so a reader may group these claims per turn to answer "what did the
 agent touch in this turn". That grouping is a **view**; nothing about it is
 written down, and a turn that is still running has an ending that is not yet
 true.
+
+### 4.0.14 `workbench/switch`
+
+A workbench is a capability pack: a system prompt, the tools it may use, and the
+dock page it opens. Which one a session runs is a fact about the session, so it
+is a row here rather than a flag on a process — after a restart the log is the
+only thing that can say which tools the next turn may reach for.
+
+| member | type | when |
+|     |     |     |
+| `workbench` | string | the slug now in force; non empty, `^[a-z0-9][a-z0-9-]{0,63}$` |
+| `from` | string | optional; the slug in force before this row |
+
+Three rules:
+
+1. **The last row wins.** A reader folds `session/start`'s optional `workbench`
+   first, then every `workbench/switch` in order. Switching twice in one session
+   is two rows, not an edit of the first.
+2. **Absence is not `general`.** A log with neither member was written before
+   workbenches existed, or by a producer that recorded none. The reader reports
+   an empty string and the *process* applies its own default; a reader that
+   invented `general` would claim knowledge the log does not contain.
+3. **The row is written before the reply.** A switch that answered 200 without
+   appending would be lost by a restart between the click and the response, so
+   the route appends first. A refused switch — an unknown slug, or a turn already
+   running — appends nothing.
+
+A turn that is already running keeps the tools and the prompt it started with:
+the pack takes effect on the **next** turn, because a tool set that changed under
+a model mid-call would make the transcript claim calls that were never offered.
+The row is log-only and never enters model history; what the model receives is
+the pack's prompt in the next request's system prompt, and `request/context`
+already carries that prompt's fingerprint, so a reader can tell which request was
+the first under the new pack without a second copy of the prompt in the log.
+
+### 4.0.15 `assistant/message`: reasoning and the usage split
+
+Two optional members answer questions the frozen ones could not.
+
+| member | type | when |
+|     |     |     |
+| `reasoning` | string | the provider streamed its thinking for this step; absent when it did not |
+| `usage.uncachedInputTokens` | integer, `>= 0` | the decoder could work out how much of `usage.inputTokens` was *not* a cache hit |
+
+**Reasoning is not the answer.** It is recorded exactly when the provider sent it,
+and never merged into `text`: a reader that folds only `text` must keep seeing the
+answer it saw before this member existed, and a surface that shows the answer must
+not start leaking the model's notes into it. The loop never puts this text back in
+front of the model — it is a record of what happened, not part of the conversation.
+
+A retry that has already begun reasoning is refused for the same reason one that
+has begun text is refused: a second attempt would append the same thinking twice,
+and the log would claim the model thought it twice.
+
+**The split, not the total.** `inputTokens` keeps whatever number the provider
+called its input count, because rewriting a frozen member would make old logs
+mean something new. The two major APIs disagree about that number: the
+chat-completions dialect documents `prompt_tokens` as cache-hit plus cache-miss,
+while the Messages dialect reports `input_tokens` already exclusive of cache
+reads. So the split is computed where the dialect is still known — the SSE
+decoder — and travels as its own member.
+
+Three rules follow:
+
+1. **Absent is not zero.** A provider that reported no input count leaves the
+   member out, and a reader must say "not reported" rather than "all uncached".
+   Zero is written when it is a fact (every input token was a cache hit).
+2. **Cache writes are not subtracted.** No dialect seen here counts them inside
+   the input total; if one ever did, this member errs high, never low.
+3. **It is a split of `inputTokens`, not a bill.** `usage.total()` remains a
+   rough upper bound (it can count cache hits twice); a number that has to add up
+   uses `uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`.
 
 ## 5. Append only, never rewrite
 

@@ -137,10 +137,20 @@ export interface Usage {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /**
+   * The miss half of {@link inputTokens} (events-v1.md §4.0.15). Absent when the
+   * provider did not report an input count at all: missing is not zero.
+   */
+  uncachedInputTokens?: number;
 }
 
 export interface AssistantMessagePayload {
   text?: string;
+  /**
+   * The model's reasoning for this step, verbatim (events-v1.md §4.0.15). It is
+   * never part of `text`: a thought is not an answer.
+   */
+  reasoning?: string;
   stopReason?: 'end_turn' | 'tool_use' | 'cancelled' | 'max_tokens' | 'error' | string;
   partial?: boolean;
   usage?: Usage;

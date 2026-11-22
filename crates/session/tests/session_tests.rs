@@ -1011,3 +1011,102 @@ fn a_message_without_attachments_projects_with_an_empty_list() {
         .expect("the user message");
     assert!(message.attachments.is_empty());
 }
+
+// ---- workbench/switch (events-v1 §4.0.14) ----------------------------------
+
+#[test]
+fn the_last_workbench_switch_wins_and_from_is_only_data() {
+    let events = vec![
+        event(
+            1,
+            "session/start",
+            0,
+            0,
+            json!({"model": "m", "workbench": "general"}),
+        ),
+        event(
+            2,
+            "workbench/switch",
+            0,
+            0,
+            json!({"workbench": "coding", "from": "general"}),
+        ),
+        event(
+            3,
+            "workbench/switch",
+            0,
+            0,
+            json!({"workbench": "writing", "from": "coding"}),
+        ),
+    ];
+    let snapshot = Projection::project(&events).expect("fold");
+    assert_eq!(snapshot.workbench, "writing");
+    // Log-only: a switch is not a turn and not a message, so it never reaches
+    // model history and never inflates the counters a reader reports.
+    assert!(snapshot.turns.is_empty());
+    assert!(snapshot.messages.is_empty());
+    assert_eq!(snapshot.counters.skipped, 0);
+    assert_eq!(snapshot.last_seq, 3);
+}
+
+#[test]
+fn a_log_with_no_workbench_reads_as_empty_not_as_general() {
+    let events = vec![event(1, "session/start", 0, 0, json!({"model": "m"}))];
+    let snapshot = Projection::project(&events).expect("fold");
+    assert_eq!(snapshot.workbench, "");
+    // Skipped when empty, so every golden snapshot taken before this member
+    // existed keeps its bytes.
+    let bytes = canonical(&serde_json::to_value(&snapshot).unwrap()).unwrap();
+    assert!(!bytes.contains("workbench"), "{bytes}");
+}
+
+#[test]
+fn a_switch_with_no_from_still_folds() {
+    let events = vec![
+        event(1, "session/start", 0, 0, json!({"model": "m"})),
+        event(2, "workbench/switch", 0, 0, json!({"workbench": "coding"})),
+    ];
+    assert_eq!(
+        Projection::project(&events).expect("fold").workbench,
+        "coding"
+    );
+}
+
+#[test]
+fn an_empty_slug_does_not_erase_the_pack_in_force() {
+    let events = vec![
+        event(
+            1,
+            "session/start",
+            0,
+            0,
+            json!({"model": "m", "workbench": "coding"}),
+        ),
+        event(2, "workbench/switch", 0, 0, json!({"workbench": ""})),
+    ];
+    assert_eq!(
+        Projection::project(&events).expect("fold").workbench,
+        "coding"
+    );
+}
+
+#[test]
+fn a_replayed_switch_row_is_counted_not_applied_again() {
+    // A replay carries the same seq. Applying it twice would be harmless for a
+    // slug that repeats itself and wrong for one that does not, so the fold
+    // counts the duplicate and leaves the pack in force alone.
+    let events = vec![
+        event(
+            1,
+            "session/start",
+            0,
+            0,
+            json!({"model": "m", "workbench": "coding"}),
+        ),
+        event(2, "workbench/switch", 0, 0, json!({"workbench": "writing"})),
+        event(2, "workbench/switch", 0, 0, json!({"workbench": "general"})),
+    ];
+    let snapshot = Projection::project(&events).expect("fold");
+    assert_eq!(snapshot.workbench, "writing");
+    assert_eq!(snapshot.counters.duplicates, 1);
+}

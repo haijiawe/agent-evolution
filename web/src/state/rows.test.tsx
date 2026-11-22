@@ -12,6 +12,8 @@ import {
   emptyBlockScan,
   projectRows,
   rowFromEvent,
+  rowVisibleAtDetail,
+  rowsForDetail,
 } from './rows';
 import { interact, mount } from '../test/render';
 import { TranscriptRow } from '../components/TranscriptRow';
@@ -348,5 +350,136 @@ describe('context/compressed rows', () => {
     const fresh = collectBlocks(scan, messages([1, 2]));
     expect(fresh.ranges).toEqual([]);
     expect(fresh.scanned).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 按过程档位过滤
+//
+// 这一层是纯函数：给定 rows 与 rowKeys，回答「这一档画哪些、它们的 key 是什么」。
+// 关键是**不丢数据、不改 key**——所以这里既断言被留下的行，也断言被收起的行仍在
+// 输入里、且留下的行拿到的是同一批 key 字符串。
+// ---------------------------------------------------------------------------
+
+describe('rowsForDetail', () => {
+  function detailLog(): EventEnvelope[] {
+    return [
+      envelope({ seq: 1, type: 'user/message', payload: { text: 'hi' } }),
+      envelope({ seq: 2, type: 'step/start', payload: { step: 1 } }),
+      envelope({ seq: 3, type: 'tool/call', payload: { callId: 'c1', tool: 'read', args: {} } }),
+      envelope({ seq: 4, type: 'turn/end', payload: {} }),
+      envelope({ seq: 5, type: 'compaction/summary', payload: { summary: 's' } }),
+    ];
+  }
+
+  function detailRows(): {
+    rows: ReturnType<RowAccumulator['rows']['slice']>;
+    rowKeys: string[];
+  } {
+    const accumulator = new RowAccumulator();
+    for (const event of detailLog()) accumulator.push(event);
+    return { rows: accumulator.rows, rowKeys: accumulator.rowKeys() };
+  }
+
+  it('每个 kind 在三档下的可见性是固定的', () => {
+    const { rows } = detailRows();
+    const byKind = (kind: string) => rows.filter((row) => row.kind === kind);
+    const visible = (kind: string, detail: 'brief' | 'standard' | 'verbose') =>
+      byKind(kind).map((row) => rowVisibleAtDetail(row, detail));
+
+    expect(visible('user', 'brief')).toEqual([true]);
+    expect(visible('tool', 'brief')).toEqual([false]);
+    expect(visible('turn', 'brief')).toEqual([false]);
+    expect(visible('summary', 'brief')).toEqual([false]);
+    expect(visible('event', 'brief')).toEqual([false]);
+
+    // standard：工具与轮结束页脚进来，event 与 summary 仍然收起。
+    expect(visible('tool', 'standard')).toEqual([true]);
+    expect(visible('turn', 'standard')).toEqual([true]);
+    expect(visible('event', 'standard')).toEqual([false]);
+    expect(visible('summary', 'standard')).toEqual([false]);
+
+    // verbose：一样不留，未知事件也必须看得见（法则 2）。
+    expect(rows.every((row) => rowVisibleAtDetail(row, 'verbose'))).toBe(true);
+  });
+
+  it('verbose 原样返回，键就是输入的那一批字符串', () => {
+    const { rows, rowKeys } = detailRows();
+    const result = rowsForDetail(rows, rowKeys, 'verbose');
+
+    expect(result.rows).toEqual(rows);
+    // 同一个对象，而不是内容相等的副本：这一步不该重建任何行。
+    expect(result.rows[0]).toBe(rows[0]);
+    expect(result.rowKeys).toEqual(rowKeys);
+    expect(result.rowKeys[0]).toBe(rowKeys[0]);
+  });
+
+  it('standard 收起 event 与 summary，留下的行 key 不变', () => {
+    const { rows, rowKeys } = detailRows();
+    const result = rowsForDetail(rows, rowKeys, 'standard');
+
+    expect(result.rows.map((row) => row.kind)).toEqual(['user', 'tool', 'turn']);
+    expect(result.rowKeys).toEqual(['evt:1', 'tool:c1', 'evt:4']);
+    // 逐字符相同的字符串对象：虚拟化器按 key 认行，换档不能让同一行换名字。
+    expect(result.rowKeys[0]).toBe(rowKeys[0]);
+    expect(result.rowKeys[1]).toBe(rowKeys[2]);
+    expect(result.rowKeys[2]).toBe(rowKeys[3]);
+    // 输入没被改：收起的行还在 rows 里，切回去就能全看见。
+    expect(rows).toHaveLength(5);
+    expect(rowKeys).toHaveLength(5);
+  });
+
+  it('brief 只留正文，且和 standard 用同一批 key', () => {
+    const { rows, rowKeys } = detailRows();
+    const brief = rowsForDetail(rows, rowKeys, 'brief');
+    const standard = rowsForDetail(rows, rowKeys, 'standard');
+
+    expect(brief.rows.map((row) => row.kind)).toEqual(['user']);
+    expect(brief.rowKeys).toEqual(['evt:1']);
+    expect(brief.rowKeys[0]).toBe(standard.rowKeys[0]);
+  });
+
+  it('输入缺 key 时退回 row.key，仍然一一对应', () => {
+    const { rows } = detailRows();
+    const result = rowsForDetail(rows, [], 'verbose');
+
+    expect(result.rowKeys).toEqual(rows.map((row) => row.key));
+    expect(result.rowKeys).toHaveLength(result.rows.length);
+  });
+});
+// events-v1.md §4.0.15：思考文本与用量拆分是 payload 上的两个可选成员。
+// 缺省不是零——没报输入数就不该出现 uncachedInputTokens；空的思考不出一行。
+describe('assistant/message 的思考与用量拆分', () => {
+  it('reasoning 原样落到行上，且不并进 text', () => {
+    const row = rowFromEvent(envelope({ type: 'assistant/message', payload: { text: '答案', reasoning: '先想一想' } }));
+    if (row === null || row.kind !== 'assistant') throw new Error('expected assistant row');
+    expect(row.reasoning).toBe('先想一想');
+    expect(row.text).toBe('答案');
+  });
+
+  it('空白思考当作没有：不留下一个空的披露', () => {
+    const row = rowFromEvent(envelope({ type: 'assistant/message', payload: { text: '答案', reasoning: '   ' } }));
+    if (row === null || row.kind !== 'assistant') throw new Error('expected assistant row');
+    expect(row.reasoning).toBeUndefined();
+  });
+
+  it('uncachedInputTokens 进用量；没报就不出现（零只在是事实时写）', () => {
+    const withSplit = rowFromEvent(envelope({
+      type: 'assistant/message',
+      payload: { text: 'a', usage: { inputTokens: 100, uncachedInputTokens: 60, cacheReadTokens: 40 } },
+    }));
+    if (withSplit === null || withSplit.kind !== 'assistant') throw new Error('expected assistant row');
+    expect(withSplit.usage).toEqual({ inputTokens: 100, uncachedInputTokens: 60, cacheReadTokens: 40 });
+
+    const allCached = rowFromEvent(envelope({
+      type: 'assistant/message',
+      payload: { text: 'a', usage: { inputTokens: 40, uncachedInputTokens: 0, cacheReadTokens: 40 } },
+    }));
+    if (allCached === null || allCached.kind !== 'assistant') throw new Error('expected assistant row');
+    expect(allCached.usage?.uncachedInputTokens).toBe(0);
+
+    const silent = rowFromEvent(envelope({ type: 'assistant/message', payload: { text: 'a', usage: { outputTokens: 3 } } }));
+    if (silent === null || silent.kind !== 'assistant') throw new Error('expected assistant row');
+    expect(silent.usage).toEqual({ outputTokens: 3 });
   });
 });

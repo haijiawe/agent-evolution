@@ -1,6 +1,6 @@
 # docs —— 这里有什么，以及先读哪一篇
 
-这棵树是 `hearth`，一个 Rust 实现：二十四个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：35 个事件用例、34 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
+这棵树是 `hearth`，一个 Rust 实现：二十五个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：36 个事件用例、34 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
 
 下面每一篇文档都属于两类之一，而类别很重要：**决策**（decision）记录某件事为什么是现在这样，并且不该自行改变；**记录**（record）是对已经发生的工作的叙述，带提交和数字，预期是收尾而不是继续延长。一个已经执行完的计划留在树里就是记录，因为它里面的验收标准是那份工作形状唯一的书面出处。
 
@@ -28,6 +28,8 @@
 | [09 平台层](09-platform-tier.md) | 平台层当时缺什么、每一部分用什么写的——下一轮规划者 | 部分交付 (ADR-0003；P1–P5 已进，有一项刻意没做) |
 | [11 agent 钩子](11-adr-agent-hooks.md) | 为什么恰好有两个重写缝和一个决策缝、每个缝不许做什么 | 已交付 (ADR-0004，W5 + D 波) |
 | [14 终端 ADR](14-adr-terminal.md) | 为什么终端是一条行式命令通路而不是 shell 复用器、为什么不逐命令审批、它的非目标是什么——面板与服务器作者 | 已交付 (ADR-0005) |
+| [15 工作台](15-workbenches.md) | 能力包是什么形状、工具怎么被收窄、会话跑在哪个包下为什么由日志决定、哪些声明还没生效——crate 与前端作者 | 部分交付（后端与阶段一前端已进；停靠 chrome、手稿页、完整设置页未做，见该文 §8） |
+| [16 DSH 界面移植](16-chat-ui-port.md) | 从 DSH 搬了哪些布局规则与令牌、刻意没搬什么、归属与许可、与 DSH 的行为差异——界面作者 | 部分交付（阶段一：外壳/令牌/左栏/新建页/头部切换器/外观） |
 
 ## 执行记录 —— 造了什么，以及证据
 

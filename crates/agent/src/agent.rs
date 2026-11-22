@@ -74,6 +74,10 @@ pub struct Options {
     pub session_id: String,
     pub workspace: String,
     pub system: String,
+    /// The capability pack this turn runs under. Recorded in `session/start` so
+    /// a later process can fold which pack a session chose without being told
+    /// again; empty means the caller recorded none (events-v1 §4.0.14).
+    pub workbench: String,
     /// Set later by the W3 tool crate; `None` means the loop refuses tool calls.
     pub tools: Option<Arc<dyn ToolRunner>>,
     pub max_steps: usize,
@@ -123,6 +127,7 @@ impl Options {
             session_id: session_id.into(),
             workspace: workspace.into(),
             system: String::new(),
+            workbench: String::new(),
             tools: None,
             max_steps: 24,
             max_retries: 2,
@@ -472,6 +477,9 @@ impl Agent {
                 m.insert("systemTruncated".into(), json!(true));
                 m.insert("systemBytes".into(), json!(self.opt.system.len()));
             }
+        }
+        if !self.opt.workbench.is_empty() {
+            m.insert("workbench".into(), json!(self.opt.workbench));
         }
         self.emit(0, 0, (EventType::SESSION_START, Value::Object(m)))?;
         Ok(())
@@ -864,6 +872,11 @@ impl Agent {
         if streamed.usage.total() > 0 {
             payload.insert("usage".into(), usage_payload(&streamed.usage));
         }
+        // Only when there was any: an absent member means the provider did
+        // not think out loud, which is the common case and needs no row weight.
+        if !streamed.reasoning.is_empty() {
+            payload.insert("reasoning".into(), json!(streamed.reasoning));
+        }
         if streamed.stop == STOP_CANCELLED {
             payload.insert("partial".into(), json!(true));
         }
@@ -913,6 +926,9 @@ impl Agent {
 
     fn stream(&self, req: &Request) -> StreamOut {
         let mut text = String::new();
+        // Reasoning is collected separately from text: it is recorded on the
+        // message, never mixed into the answer the user sees.
+        let mut reasoning = String::new();
         let mut usage = Usage::default();
         for attempt in 0..=self.opt.max_retries {
             let mut agg = Aggregator::new();
@@ -924,6 +940,7 @@ impl Agent {
                         self.record_attempt(attempt, "cancelled", &e);
                         return StreamOut {
                             text,
+                            reasoning,
                             usage,
                             calls: Vec::new(),
                             stop: STOP_CANCELLED,
@@ -931,7 +948,11 @@ impl Agent {
                         };
                     }
                     // Transport policy: retry a retryable failure before any text.
-                    if retryable_of(&e) && text.is_empty() && attempt < self.opt.max_retries {
+                    if retryable_of(&e)
+                        && text.is_empty()
+                        && reasoning.is_empty()
+                        && attempt < self.opt.max_retries
+                    {
                         self.record_attempt(attempt, "retry", &e);
                         self.wait_retry(&e);
                         continue;
@@ -950,6 +971,7 @@ impl Agent {
                             self.record_error_from(&hook_err);
                             return StreamOut {
                                 text,
+                                reasoning,
                                 usage,
                                 calls: Vec::new(),
                                 stop: STOP_ERROR,
@@ -961,6 +983,7 @@ impl Agent {
                     self.record_error_from(&e);
                     return StreamOut {
                         text,
+                        reasoning,
                         usage,
                         calls: Vec::new(),
                         stop: STOP_ERROR,
@@ -971,11 +994,13 @@ impl Agent {
 
             let consumed = self.consume(stream, &mut agg, &mut usage);
             text.push_str(&consumed.text);
+            reasoning.push_str(&consumed.reasoning);
             if consumed.cancelled {
                 let err = cancelled_error();
                 self.record_attempt(attempt, "cancelled", &err);
                 return StreamOut {
                     text,
+                    reasoning,
                     usage,
                     calls: Vec::new(),
                     stop: STOP_CANCELLED,
@@ -985,14 +1010,18 @@ impl Agent {
             if let Some(e) = consumed.error {
                 // Only retry before the first text fragment; a retry after text
                 // would duplicate that fragment in the log.
-                if retryable_of(&e) && text.is_empty() && attempt < self.opt.max_retries {
+                if retryable_of(&e)
+                    && text.is_empty()
+                    && reasoning.is_empty()
+                    && attempt < self.opt.max_retries
+                {
                     self.record_attempt(attempt, "retry", &e);
                     self.wait_retry(&e);
                     continue;
                 }
                 // A retry after text would duplicate it, so the hook is consulted
                 // only when nothing has been streamed yet.
-                if text.is_empty() {
+                if text.is_empty() && reasoning.is_empty() {
                     match self.hooks_request_retry(attempt, &e) {
                         Ok(true) => {
                             self.record_attempt(attempt, "retry", &e);
@@ -1005,6 +1034,7 @@ impl Agent {
                             self.record_error_from(&hook_err);
                             return StreamOut {
                                 text,
+                                reasoning,
                                 usage,
                                 calls: Vec::new(),
                                 stop: STOP_ERROR,
@@ -1017,6 +1047,7 @@ impl Agent {
                 self.record_error_from(&e);
                 return StreamOut {
                     text,
+                    reasoning,
                     usage,
                     calls: Vec::new(),
                     stop: STOP_ERROR,
@@ -1030,6 +1061,7 @@ impl Agent {
                     self.record_error_from(&e);
                     return StreamOut {
                         text,
+                        reasoning,
                         usage,
                         calls: Vec::new(),
                         stop: STOP_ERROR,
@@ -1041,6 +1073,7 @@ impl Agent {
                 stop_with_calls(normalize_stop(consumed.stop_reason.as_deref()), calls.len());
             return StreamOut {
                 text,
+                reasoning,
                 usage,
                 calls,
                 stop,
@@ -1050,6 +1083,7 @@ impl Agent {
         // Unreachable: every branch above returns at the last attempt.
         StreamOut {
             text,
+            reasoning,
             usage,
             calls: Vec::new(),
             stop: STOP_ERROR,
@@ -1105,11 +1139,13 @@ impl Agent {
             closed: false,
         };
         let mut text = String::new();
+        let mut reasoning = String::new();
         let mut stop_reason: Option<String> = None;
         loop {
             if self.opt.cancel.is_cancelled() {
                 return Consumed {
                     text,
+                    reasoning,
                     stop_reason,
                     cancelled: true,
                     error: None,
@@ -1130,6 +1166,9 @@ impl Agent {
                             );
                         }
                     }
+                    if !delta.reasoning.is_empty() {
+                        reasoning.push_str(&delta.reasoning);
+                    }
                     if let Some(tc) = delta.tool_call {
                         agg.add(tc);
                     }
@@ -1144,6 +1183,7 @@ impl Agent {
                 Err(e) => {
                     return Consumed {
                         text,
+                        reasoning,
                         stop_reason,
                         cancelled: is_cancelled(&e),
                         error: Some(e),
@@ -1153,6 +1193,7 @@ impl Agent {
         }
         Consumed {
             text,
+            reasoning,
             stop_reason,
             cancelled: false,
             error: None,
@@ -1274,6 +1315,7 @@ struct StepOut {
 
 struct StreamOut {
     text: String,
+    reasoning: String,
     usage: Usage,
     calls: Vec<ToolCall>,
     stop: &'static str,
@@ -1282,6 +1324,7 @@ struct StreamOut {
 
 struct Consumed {
     text: String,
+    reasoning: String,
     stop_reason: Option<String>,
     cancelled: bool,
     error: Option<Error>,

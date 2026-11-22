@@ -230,3 +230,20 @@ describe('StreamMachine approvals and status', () => {
     expect(m.state.status).toBe('running');
   });
 });
+
+describe('StreamMachine snapshot merge', () => {
+  it('keeps HTTP-only members when a frozen snapshot arrives', () => {
+    const m = machine();
+    // The HTTP detail carries members the frozen snapshot does not.
+    m.state.session = { ...m.state.session!, title: '把 README 改一行', workbench: 'code' };
+    const frame = snapshot(4);
+    frame.session = { ...frame.session, status: 'idle' };
+    m.apply({ kind: 'snapshot', frame });
+    expect(m.state.session?.title).toBe('把 README 改一行');
+    expect(m.state.session?.workbench).toBe('code');
+    // The snapshot is authoritative for what it does carry.
+    expect(m.state.session?.status).toBe('idle');
+    expect(m.state.status).toBe('idle');
+    expect(m.state.session?.lastSeq).toBe(4);
+  });
+});

@@ -1,0 +1,262 @@
+/* 会话头与工作台切换器的样式。
+ *
+ * 出处（参考其版式，不照搬代码）：DSH 0.2.2-rc.5，MIT 许可 ——
+ *   @deepseek-ai/dsh-client-ui-conversation  src/client/skeleton/ConversationRoot.module.css
+ *       （.header 的单行网格、.titleRow 的省略号标题、.headerCorner 的角落按钮座位）
+ *   @deepseek-ai/dsh-client-ui-sidebar-right  src/client/shell/ExpandButton.tsx
+ *       （「展开右栏」的按钮坐在会话头自己的角落里，而不是浮在右栏上）
+ *   @deepseek-ai/dsh-client-ui-chat           src/client/chat/ChatView.module.css
+ *       （会话头与正文的 6px/12px 间距节奏）
+ * 没有搬任何品牌资产：Montserrat 字体、running-whale 图、DSH 名称与徽标都不在这里。
+ *
+ * 颜色只取 styles.css 声明的变量（--bg / --bg-raised / --bg-sunken / --border /
+ * --border-strong / --text / --text-muted / --accent / --good / --warn / --bad），
+ * 因此主题负责人把变量指到亮色配色时，这个文件不用改一行。
+ */
+
+/* 一行 44px：返回、状态、标题、工作台、模型、右栏开关。标题是唯一的弹性项，
+ * 其余都不收缩 —— 一个 24 字的工作台名不该把返回按钮挤出屏幕。 */
+.hs-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.hs-back {
+  flex: none;
+}
+
+/* 状态点 + 中文状态词。点只是强调，词永远在：分不清绿与琥珀色的读者读到的
+ * 仍然是「重新同步中」。 */
+.hs-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.hs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted);
+}
+
+.hs-dot-connecting {
+  background: var(--warn);
+}
+
+.hs-dot-live {
+  background: var(--good);
+}
+
+.hs-dot-resync {
+  background: var(--warn);
+}
+
+.hs-dot-ended {
+  background: var(--text-muted);
+}
+
+.hs-status-connecting .hs-status-word {
+  color: var(--warn);
+}
+
+.hs-status-live .hs-status-word {
+  color: var(--good);
+}
+
+.hs-status-resync .hs-status-word {
+  color: var(--warn);
+}
+
+.hs-status-ended .hs-status-word {
+  color: var(--text-muted);
+}
+
+.hs-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hs-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.hs-right {
+  flex: none;
+}
+
+.hs-right[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* --- 工作台切换器 --- */
+
+.hs-picker {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.hs-picker-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 26ch;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hs-picker-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.hs-picker-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.hs-picker-button[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+
+.hs-picker-emoji,
+.hs-picker-caret {
+  flex: none;
+}
+
+.hs-picker-caret {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.hs-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 下拉与拒绝理由都绝对定位：44px 的会话头不能被一张 8 行的错误文本顶高。 */
+.hs-picker-panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 100%;
+  max-width: min(360px, 80vw);
+}
+
+.hs-picker-error {
+  margin: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--bad);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--bad);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hs-picker-list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.hs-pick {
+  display: grid;
+  grid-template-columns: 14px 20px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  padding: 5px 7px;
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hs-pick:hover,
+.hs-pick:focus {
+  background: var(--bg-sunken);
+  outline: none;
+}
+
+.hs-pick[aria-selected='true'] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.hs-pick-check {
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.hs-pick-emoji {
+  line-height: 1.4;
+}
+
+.hs-pick-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hs-pick-name {
+  font-weight: 600;
+}
+
+.hs-pick-desc {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.hs-pick-empty {
+  padding: 6px 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+}

@@ -169,6 +169,17 @@ pub struct Options {
     /// not depend on; the default is an empty report, which is honest for a
     /// server embedded in a test.
     pub capabilities: crate::capabilities::Report,
+    /// The capability packs this process can offer, for `GET /api/workbenches`
+    /// and for validating a create or a switch. The CLI fills this in once at
+    /// startup for the same reason as `capabilities`: reading packs needs a
+    /// crate this one must not depend on. The default is empty, which means this
+    /// server offers no workbench and refuses every named one — a caller that
+    /// forgot the wire fails closed instead of accepting a slug it cannot run.
+    pub workbenches: Vec<hearth_protocol::WorkbenchInfo>,
+    /// The slug a create request that names no workbench starts in. Empty means
+    /// the server records none and a reader reports empty (events-v1 §4.0.14):
+    /// the default belongs to the process, not to the log.
+    pub default_workbench: String,
     /// May `PUT /file` write into the workspace?
     ///
     /// The default is `false`: a server started without being told it may edit
@@ -193,6 +204,8 @@ impl Default for Options {
             delta_interval: Duration::from_millis(50),
             rate_limit: RateLimit::default(),
             capabilities: crate::capabilities::Report::default(),
+            workbenches: Vec::new(),
+            default_workbench: String::new(),
             workspace_write: false,
         }
     }

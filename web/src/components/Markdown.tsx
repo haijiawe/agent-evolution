@@ -1,6 +1,6 @@
 // Block renderer. Each block is its own memoized component, so a streaming row
 // re-renders only the tail block that changed, not the whole message.
-import { memo, useMemo, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { parseBlocksCached, type Block } from '../markdown/parse';
 
 const SAFE_URL = /^(https?:|mailto:|\/|#)/i;
@@ -57,7 +57,52 @@ function textWithBreaks(text: string, keyPrefix: string): ReactNode[] {
   return out;
 }
 
-const BlockView = memo(function BlockView({ block }: { block: Block }) {
+/** DSH 聊天切片接进来的 fence 工具条标签；不给就没有工具条，行为与原来相同。 */
+export interface FenceLabels {
+  copyLabel: string;
+  copiedLabel: string;
+  codeLabel: string;
+  wrapLabel: string;
+  unwrapLabel: string;
+}
+
+const FenceView = memo(function FenceView({ block, labels }: { block: Extract<Block, { kind: 'code' }>; labels: FenceLabels }) {
+  const [copied, setCopied] = useState(false);
+  const [wrap, setWrap] = useState(false);
+  const copy = (): void => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) return;
+    void clipboard
+      .writeText(block.code)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {
+        // 剪贴板被拒时不谎报「已复制」：按钮保持原文案。
+      });
+  };
+  return (
+    <div className="md-fence">
+      <div className="md-fence-bar">
+        <span className="md-fence-lang">{block.lang || labels.codeLabel}</span>
+        <span className="md-fence-actions">
+          <button type="button" className="md-fence-btn" aria-pressed={wrap} onClick={() => setWrap((w) => !w)}>
+            {wrap ? labels.unwrapLabel : labels.wrapLabel}
+          </button>
+          <button type="button" className="md-fence-btn" onClick={copy}>
+            {copied ? labels.copiedLabel : labels.copyLabel}
+          </button>
+        </span>
+      </div>
+      <pre className={`md-pre${block.open ? ' md-pre-open' : ''}${wrap ? ' md-pre-wrap' : ''}`}>
+        <code className="md-codeblock">{block.code}</code>
+      </pre>
+    </div>
+  );
+});
+
+const BlockView = memo(function BlockView({ block, fenceLabels }: { block: Block; fenceLabels?: FenceLabels }) {
   switch (block.kind) {
     case 'heading': {
       const Tag = `h${String(block.level)}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
@@ -66,7 +111,9 @@ const BlockView = memo(function BlockView({ block }: { block: Block }) {
     case 'paragraph':
       return <p className="md-paragraph">{textWithBreaks(block.text, 'p')}</p>;
     case 'code':
-      return (
+      return fenceLabels ? (
+        <FenceView block={block} labels={fenceLabels} />
+      ) : (
         <pre className={`md-pre${block.open ? ' md-pre-open' : ''}`}>
           <code className="md-codeblock">{block.code}</code>
         </pre>
@@ -84,13 +131,13 @@ const BlockView = memo(function BlockView({ block }: { block: Block }) {
   }
 });
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text, fenceLabels }: { text: string; fenceLabels?: FenceLabels }) {
   // Parsing is cached by exact source, so a re-render of unchanged text is free.
   const blocks = useMemo(() => parseBlocksCached(text), [text]);
   return (
     <div className="markdown">
       {blocks.map((block, index) => (
-        <BlockView key={`${String(index)}-${block.kind}`} block={block} />
+        <BlockView key={`${String(index)}-${block.kind}`} block={block} fenceLabels={fenceLabels} />
       ))}
     </div>
   );

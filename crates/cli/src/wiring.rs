@@ -105,6 +105,11 @@ pub struct BuildOptions<'a> {
     /// `goal_end` exists at all: the tool is how the model talks to the loop,
     /// and there is no loop to talk to in a one-shot turn.
     pub goal: bool,
+    /// The capability pack this turn runs under, already resolved by the caller
+    /// from the session's log. `None` means no pack: every tool this build
+    /// provides stays, which is what `hearth chat` did before workbenches
+    /// existed and what a caller with no pack root still gets.
+    pub workbench: Option<&'a hearth_workbench::Workbench>,
 }
 
 /// The result of wiring: a registry the loop reads specs from, the policy that
@@ -700,8 +705,36 @@ impl hearth_agent::ToolRunner for ExecutorRunner {
 // Wiring
 // ---------------------------------------------------------------------------
 
+/// The system prompt for a turn under `pack`.
+///
+/// The pack's body goes first and the caller's own prompt after a rule, because
+/// the body is the standing instruction ("you are in the writing workbench") and
+/// the caller's text is this invocation's addition. The marker is an HTML
+/// comment: it is invisible to a renderer and greppable in a log, so a reader can
+/// tell which pack produced a request without a second copy of the prompt.
+///
+/// Pure: no clock, no filesystem, no randomness. Two calls with the same pack and
+/// the same base produce the same bytes, which is what makes the prompt
+/// fingerprint in `request/context` a stable identity.
+pub fn system_for(pack: Option<&hearth_workbench::Workbench>, base: &str) -> String {
+    let Some(pack) = pack else {
+        return base.to_string();
+    };
+    let mut out = format!("<!-- workbench:{} -->\n\n{}", pack.slug, pack.prompt);
+    if !base.trim().is_empty() {
+        out.push_str("\n\n---\n\n");
+        out.push_str(base);
+    }
+    out
+}
+
 /// Builds the full tool set for one command.
-pub fn build(options: BuildOptions<'_>) -> WiredTools {
+///
+/// Refuses (rather than notes) when the workbench names a tool this build does
+/// not provide: a pack that promised `shell` and got a turn without it would
+/// discover the gap mid-call, and the model would improvise around a tool the
+/// operator believed was there.
+pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     let mut notes: Notes = Vec::new();
     let logger = NoteLogger::default();
 
@@ -736,7 +769,7 @@ pub fn build(options: BuildOptions<'_>) -> WiredTools {
         }
     }
 
-    let registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
+    let mut registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
     let mut clients: Vec<Arc<Mutex<Box<dyn Client>>>> = Vec::new();
     let mut bridge_rules: Vec<hearth_tool::Rule> = Vec::new();
 
@@ -1027,6 +1060,81 @@ pub fn build(options: BuildOptions<'_>) -> WiredTools {
         }
     }
 
+    // --- Workbench (capability pack) ---------------------------------------
+    // Applied *before* the team and subagent bridges, because both hand a copy
+    // of this registry to a child (below). Filtering afterwards would leave a
+    // delegated turn holding tools the pack denied — the one thing a deny list
+    // must not do.
+    let mut allowed: Option<BTreeSet<String>> = None;
+    if let Some(pack) = options.workbench {
+        let mut available = registry.names();
+        // Two names are registered below, once the policy exists. They count as
+        // available here so a pack may name them; the check at the end of this
+        // function catches the case where building one of them failed.
+        if team_wanted {
+            available.push(bridges::TEAM_TOOL_NAME.to_string());
+        }
+        if options.cfg.subagent.max_depth > 0 {
+            available.push(hearth_subagent::TOOL_NAME.to_string());
+        }
+        available.sort();
+        available.dedup();
+        let missing = hearth_workbench::missing_tools(pack, &available);
+        if !missing.is_empty() {
+            let listed = missing
+                .iter()
+                .map(|name| format!("{name:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let message = if missing.len() == 1 {
+                format!(
+                    "workbench {:?} requires tool {listed}, which this build does not provide",
+                    pack.slug
+                )
+            } else {
+                format!(
+                    "workbench {:?} requires tools {listed}, which this build does not provide",
+                    pack.slug
+                )
+            };
+            return Err(hearth_core::Error::new(
+                hearth_core::ErrorKind::Invalid,
+                message,
+            ));
+        }
+        let mut keep = hearth_workbench::effective_tools(pack, &available);
+        // `goal_end` is how the model tells the goal loop it is finished. A pack
+        // that forgot it would leave an open goal unable to close, so in goal
+        // mode it is kept even when the allow list omitted it — and said out
+        // loud, because a tool the pack did not ask for is the operator's
+        // business.
+        if options.goal
+            && !keep.iter().any(|name| name == "goal_end")
+            && registry.lookup("goal_end").is_some()
+        {
+            keep.push("goal_end".to_string());
+            notes.push(format!(
+                "workbench {:?}: goal_end kept in goal mode although the pack did not list it",
+                pack.slug
+            ));
+        }
+        allowed = Some(keep.iter().cloned().collect());
+        let kept: Vec<Arc<dyn Tool>> = keep
+            .iter()
+            .filter_map(|name| registry.lookup(name))
+            .collect();
+        let before = registry.len();
+        if kept.len() != before {
+            notes.push(format!(
+                "workbench {:?}: {} of {} tools",
+                pack.slug,
+                kept.len(),
+                before
+            ));
+            registry = Arc::new(Registry::new(kept));
+        }
+    }
+
     // --- Policy ------------------------------------------------------------
     let base = hearth_tool::default_rules(&options.sandbox);
     let extra = if bridge_rules.is_empty() {
@@ -1037,7 +1145,11 @@ pub fn build(options: BuildOptions<'_>) -> WiredTools {
     let policy: Arc<dyn Policy> = Arc::new(merge(Some(&base), extra.as_ref()));
 
     // --- Team tool (registered now that the policy exists) -------------------
-    if team_wanted {
+    if team_wanted
+        && allowed
+            .as_ref()
+            .is_none_or(|set| set.contains(bridges::TEAM_TOOL_NAME))
+    {
         match build_worker_runner(
             &options,
             Arc::clone(&registry),
@@ -1064,7 +1176,11 @@ pub fn build(options: BuildOptions<'_>) -> WiredTools {
     // --- Subagent ----------------------------------------------------------
     // Only when the operator asked for it: `maxDepth` defaults to zero, and a
     // tool nobody configured is a tool that spends a turn discovering that.
-    if options.cfg.subagent.max_depth > 0 {
+    if options.cfg.subagent.max_depth > 0
+        && allowed
+            .as_ref()
+            .is_none_or(|set| set.contains(hearth_subagent::TOOL_NAME))
+    {
         let parent_runner: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ExecutorRunner {
             executor: Executor::new(
                 Arc::clone(&registry),
@@ -1136,11 +1252,29 @@ pub fn build(options: BuildOptions<'_>) -> WiredTools {
         }
     }
 
+    // Every name the pack allowed must really exist now. The two bridges above
+    // can fail to build (a roster with no team, a runner that would not start),
+    // and a turn that silently lacked a tool the pack promised is the trap this
+    // refusal exists to prevent.
+    if let (Some(pack), Some(set)) = (options.workbench, allowed.as_ref()) {
+        for name in set {
+            if registry.lookup(name).is_none() {
+                return Err(hearth_core::Error::new(
+                    hearth_core::ErrorKind::Invalid,
+                    format!(
+                        "workbench {:?} requires tool {:?}, which this build does not provide",
+                        pack.slug, name
+                    ),
+                ));
+            }
+        }
+    }
+
     // Diagnostics the bridges collected (a child process that complained, a
     // skill that was skipped) are the operator's business.
     notes.extend(logger.take());
 
-    WiredTools {
+    Ok(WiredTools {
         registry,
         policy,
         notes,
@@ -1150,7 +1284,7 @@ pub fn build(options: BuildOptions<'_>) -> WiredTools {
         clients,
         plugins: plugin_host,
         hooks: plugin_hooks,
-    }
+    })
 }
 
 /// A subagent runner for team workers.
@@ -1589,6 +1723,7 @@ mod tests {
             // context tools stay out, which is exactly what a caller without a
             // log should get.
             log: None,
+            workbench: None,
         }
     }
 
@@ -1718,7 +1853,7 @@ mod tests {
         let data_dir = std::env::temp_dir();
         let mut options = build_options(&cfg, &data_dir, ".");
         options.exec_sandbox = Some(Arc::new(Named));
-        let wired = build(options);
+        let wired = build(options).expect("build");
         let shell = wired
             .registry
             .specs()
@@ -1744,7 +1879,7 @@ mod tests {
         cfg.plugins.enabled = vec!["reference".to_string()];
         cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
 
         // The names are namespaced, so two plugins with an `echo` tool cannot
         // collide and a model can tell whose tool it called.
@@ -1877,7 +2012,7 @@ mod tests {
         cfg.plugins.enabled = vec!["reference".to_string()];
         cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         // The reference plugin claims `before_turn`, so wiring installs exactly
         // one hook on the loop's pre-step seam.
         assert_eq!(
@@ -1949,7 +2084,7 @@ mod tests {
         let data_dir = root.clone();
         let cfg = Config::defaults();
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         assert!(
             wired.hooks().is_empty(),
             "no plugin is enabled, so there is no hook seam"
@@ -1996,7 +2131,7 @@ mod tests {
         let mut cfg = Config::defaults();
         cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         assert!(
             !wired
                 .registry
@@ -2020,7 +2155,7 @@ mod tests {
         // A team needs a model and a runner; leave the team out of this test.
         cfg.team.max_parallel = 0;
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         assert!(
             wired.registry.lookup(bridges::EXPERT_TOOL_NAME).is_some(),
             "expected an `expert` tool: {:?}",
@@ -2104,7 +2239,7 @@ mod tests {
         cfg.experts.roots = vec![empty.to_str().expect("utf-8 path").to_string()];
         cfg.team.max_parallel = 0;
 
-        let wired = build(build_options(&cfg, &empty, "."));
+        let wired = build(build_options(&cfg, &empty, ".")).expect("build");
         assert!(
             wired.registry.lookup(bridges::EXPERT_TOOL_NAME).is_none(),
             "an empty roster must not pay for a tool that can only say so"
@@ -2124,7 +2259,7 @@ mod tests {
         cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
         cfg.team.max_parallel = 0;
         cfg.model = "fake-model".to_string();
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         assert!(
             wired.registry.lookup(bridges::TEAM_TOOL_NAME).is_none(),
             "team.maxParallel = 0 must not register the team tool"
@@ -2136,7 +2271,7 @@ mod tests {
         cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
         cfg.team.max_parallel = 2;
         cfg.model = "fake-model".to_string();
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         assert!(
             wired.registry.lookup(bridges::TEAM_TOOL_NAME).is_some(),
             "a configured team must appear: {:?}",
@@ -2164,7 +2299,7 @@ mod tests {
         let mut cfg = Config::defaults();
         cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         assert!(wired.plugins().is_none());
         // Nothing namespaced, and nothing loaded: the two claims are the same
         // claim, checked from the registry side.
@@ -2198,7 +2333,7 @@ mod tests {
         cfg.plugins.enabled = vec!["reference".to_string()];
         cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
 
-        let wired = build(build_options(&cfg, &data_dir, "."));
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
         let host = wired.plugins().expect("an enabled plugin starts a host");
         assert_eq!(host.loaded_names(), vec!["reference".to_string()]);
         assert!(host.is_loaded("reference"));
@@ -2214,7 +2349,7 @@ mod tests {
         // tool list.
         let data_dir = scratch("ctx-none");
         let cfg = Config::defaults();
-        let bare = build(build_options(&cfg, &data_dir, "."));
+        let bare = build(build_options(&cfg, &data_dir, ".")).expect("build");
         for name in [
             crate::context_tools::TOOL_COMPRESS,
             crate::context_tools::TOOL_DECOMPRESS,
@@ -2235,7 +2370,7 @@ mod tests {
         std::fs::write(&log, "").expect("an empty log is a valid log");
         let mut options = build_options(&cfg, &data_dir, ".");
         options.log = Some(log);
-        let wired = build(options);
+        let wired = build(options).expect("build");
         for name in [
             crate::context_tools::TOOL_COMPRESS,
             crate::context_tools::TOOL_DECOMPRESS,

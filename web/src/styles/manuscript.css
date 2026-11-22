@@ -1,0 +1,302 @@
+/* 手稿页：左目录 200px、右正文。散文不是代码 —— 无行号、宽行距、72ch 列宽。
+ * 颜色一律走令牌，亮色主题必须能用；圆角走令牌，不写死 px。 */
+
+.manuscript {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* ---- 左：章节目录 ---- */
+.manuscript-sidebar {
+  width: 200px;
+  flex: 0 0 200px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-sunken);
+}
+
+.manuscript-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.manuscript-sidebar-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
+.manuscript-refresh {
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+  color: var(--text);
+  border-radius: var(--ui-radius-sm);
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.manuscript-refresh:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.manuscript-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.manuscript-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.manuscript-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.manuscript-file:hover {
+  background: var(--bg-raised);
+}
+
+.manuscript-file-active {
+  background: var(--bg-raised);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.manuscript-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manuscript-file-dirty {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--warn);
+}
+
+.manuscript-note {
+  margin: 8px 6px;
+  font-size: 12px;
+}
+
+.manuscript-error {
+  margin: 8px 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--bad);
+  border-radius: var(--ui-radius-sm);
+  background: var(--bg-raised);
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.manuscript-error p {
+  margin: 0 0 6px;
+}
+
+.manuscript-retry {
+  border: 1px solid var(--bad);
+  background: transparent;
+  color: var(--bad);
+  border-radius: var(--ui-radius-sm);
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.manuscript-empty {
+  padding: 8px 6px;
+}
+
+/* ---- 新建章节 ---- */
+.manuscript-new {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.manuscript-new-input {
+  flex: 1 1 100%;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: var(--ui-radius-sm);
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.manuscript-new-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  border-radius: var(--ui-radius-sm);
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.manuscript-new-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.manuscript-new-error {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 11px;
+  color: var(--bad);
+}
+
+/* ---- 右：正文 ---- */
+.manuscript-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 24px;
+}
+
+.manuscript-placeholder {
+  margin: auto;
+  font-size: 14px;
+}
+
+.manuscript-header {
+  flex: 0 0 auto;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.manuscript-path {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.manuscript-warning,
+.manuscript-save-error {
+  flex: 0 0 auto;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: var(--ui-radius-sm);
+  font-size: 12px;
+}
+
+.manuscript-warning {
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  background: var(--bg-raised);
+}
+
+.manuscript-save-error {
+  border: 1px solid var(--bad);
+  color: var(--bad);
+  background: var(--bg-raised);
+}
+
+/* 正文列：约 72ch 居中，散文行距。 */
+.manuscript-editor-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.manuscript-editor {
+  width: 100%;
+  max-width: 72ch;
+  height: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--ui-font-family-text);
+  font-size: var(--hearth-manuscript-size, 16px);
+  line-height: 1.8;
+  padding: 8px 0;
+}
+
+.manuscript-editor:read-only {
+  opacity: 0.85;
+}
+
+.manuscript-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.manuscript-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.manuscript-dirty-mark {
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.manuscript-save {
+  margin-left: auto;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--ui-radius-sm);
+  padding: 5px 16px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.manuscript-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
