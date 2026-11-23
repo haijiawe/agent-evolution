@@ -668,6 +668,65 @@ fn decision_watcher_retries_a_torn_tail_without_duplicating() {
     assert!(watcher.poll("c1").unwrap().is_none());
 }
 
+/// A question travels the same road as an approval: the decision is the
+/// yes/no, the note is what the person actually wrote. The watcher has to
+/// carry that text out, because it is the tool's only answer.
+#[test]
+fn a_decision_carries_the_answer_text_a_question_was_given() {
+    let dir = TempDir::new("decision-note");
+    let path = dir.join("log.jsonl");
+    let request = event(
+        1,
+        "approval/request",
+        1,
+        0,
+        json!({"id": "a1", "callId": "c1", "tool": "ask_user", "kind": "question"}),
+    );
+    let decision = event(
+        2,
+        "approval/decision",
+        1,
+        0,
+        json!({"callId": "c1", "decision": "allow", "note": "postgres, the read replica"}),
+    );
+    fs::write(
+        &path,
+        format!(
+            "{}\n{}\n",
+            request.canonical().unwrap(),
+            decision.canonical().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let mut watcher = DecisionWatcher::new(&path);
+    let found = watcher
+        .poll_full("c1")
+        .unwrap()
+        .expect("the decision is in the log");
+    assert_eq!(found.decision, "allow");
+    assert_eq!(
+        found.note.as_deref(),
+        Some("postgres, the read replica"),
+        "the answer text is the whole point of the tool"
+    );
+
+    // A decision that carries no note is still a decision; the field is absent
+    // rather than an empty string, because \"no answer\" and \"empty answer\" differ.
+    let plain = dir.join("plain.jsonl");
+    let denied = event(
+        3,
+        "approval/decision",
+        1,
+        0,
+        json!({"callId": "c2", "decision": "deny"}),
+    );
+    fs::write(&plain, denied.canonical().unwrap() + "\n").unwrap();
+    let mut watcher = DecisionWatcher::new(&plain);
+    let found = watcher.poll_full("c2").unwrap().expect("the decision");
+    assert_eq!(found.note, None);
+}
+
 #[test]
 fn decision_watcher_skips_other_calls_and_missing_file() {
     let dir = TempDir::new("decision-other");

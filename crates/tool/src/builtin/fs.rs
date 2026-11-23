@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use regex::Regex;
 use serde::Deserialize;
@@ -11,7 +12,7 @@ use serde_json::json;
 use crate::builtin::lines;
 use crate::contract::{
     decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
-    ERR_BAD_ARGS,
+    CODE_TIMEOUT, ERR_BAD_ARGS,
 };
 use crate::truncate::{truncate, DefaultLimits};
 use crate::Tool;
@@ -23,6 +24,17 @@ const BINARY_SNIFF_BYTES: usize = 8 << 10;
 const GLOB_MAX_RESULTS: usize = 500;
 const GREP_DEFAULT_MAX: usize = 100;
 const GREP_MAX_FILE_BYTES: u64 = 2 << 20;
+
+/// How long one search may take before it stops and says so.
+///
+/// Searching a big tree is the one read that can quietly keep going for
+/// minutes. It can stop between files, so it declares a budget and looks at the
+/// deadline the executor stamped. Stopping is safe here for the same reason the
+/// tool is parallel-safe: a search writes nothing.
+const GREP_BUDGET: Duration = Duration::from_secs(30);
+
+/// The same reasoning for a glob: walking a tree is unbounded work.
+const GLOB_BUDGET: Duration = Duration::from_secs(20);
 const OUTPUT_RESERVE: usize = 256;
 const SKIP_DIRS: [&str; 7] = [
     ".git",
@@ -83,6 +95,12 @@ struct GrepArgs {
 }
 
 impl Tool for FsRead {
+    /// Observing only: two of these may run at once without either seeing the
+    /// other's half-finished work.
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "fs_read".into(),
@@ -358,6 +376,18 @@ impl Tool for FsEdit {
 }
 
 impl Tool for FsGlob {
+    /// Walking a tree can outlast any conversation; the loop below checks the
+    /// deadline the executor stamped and stops between files.
+    fn timeout(&self) -> Option<Duration> {
+        Some(GLOB_BUDGET)
+    }
+
+    /// Observing only: two of these may run at once without either seeing the
+    /// other's half-finished work.
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "fs_glob".into(),
@@ -408,6 +438,16 @@ impl Tool for FsGlob {
                 return path_error("fs_glob", &root_rel, err);
             }
             for file in files {
+                if call.remaining().is_some_and(|left| left.is_zero()) {
+                    return Result::error(
+                        CODE_TIMEOUT,
+                        format!(
+                            "fs_glob: stopped after its {}s budget; {} matches were collected so far, which may be incomplete. Narrow the pattern or the path",
+                            GLOB_BUDGET.as_secs(),
+                            matches.len()
+                        ),
+                    );
+                }
                 let rel = file
                     .strip_prefix(&root)
                     .map(|path| path.to_string_lossy().replace('\\', "/"))
@@ -442,6 +482,18 @@ impl Tool for FsGlob {
 }
 
 impl Tool for FsGrep {
+    /// A search can walk a large tree; the loop below checks the deadline between
+    /// files and hands back what it found instead of pretending it finished.
+    fn timeout(&self) -> Option<Duration> {
+        Some(GREP_BUDGET)
+    }
+
+    /// Observing only: two of these may run at once without either seeing the
+    /// other's half-finished work.
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "fs_grep".into(),
@@ -522,6 +574,20 @@ impl Tool for FsGrep {
         let mut count = 0usize;
         let mut cap_reason = String::new();
         'files: for file in files {
+            if call.remaining().is_some_and(|left| left.is_zero()) {
+                let partial = if output.is_empty() {
+                    "no matches were found before it ran out".to_string()
+                } else {
+                    format!("what it found so far, which may be incomplete:\n{output}")
+                };
+                return Result::error(
+                    CODE_TIMEOUT,
+                    format!(
+                        "fs_grep: stopped after its {}s budget. Here is {partial}",
+                        GREP_BUDGET.as_secs()
+                    ),
+                );
+            }
             let rel_to_root = file
                 .strip_prefix(&root)
                 .map(|path| path.to_string_lossy().replace('\\', "/"))
@@ -966,6 +1032,7 @@ mod tests {
             name: "fs_write".into(),
             args,
             workspace: dir.to_string_lossy().into_owned(),
+            deadline: None,
         }
     }
 
@@ -1026,6 +1093,7 @@ mod tests {
             name: "fs_edit".into(),
             args: json!({"path": "a.txt", "old": "4", "new": "four\nfive"}),
             workspace: dir.to_string_lossy().into_owned(),
+            deadline: None,
         };
         let result = FsEdit.call(call);
         assert!(!result.is_error, "{}", result.output);
@@ -1045,6 +1113,7 @@ mod tests {
             name: "fs_grep".into(),
             args: json!({"pattern": "foo(?=bar)"}),
             workspace: ".".into(),
+            deadline: None,
         };
         let result = FsGrep.call(call);
         assert_eq!(result.code, ERR_BAD_ARGS);
@@ -1052,5 +1121,55 @@ mod tests {
         assert!(result
             .output
             .contains("lookahead/lookbehind and backreferences are not supported"));
+    }
+    /// A budget of zero is the deterministic version of "the budget ran out":
+    /// the loop must stop and say so rather than report a short search as whole.
+    #[test]
+    fn a_search_that_runs_out_of_budget_hands_back_what_it_had() {
+        let dir = scratch("grep-budget");
+        fs::write(dir.join("a.txt"), "needle\n").expect("write");
+        let call = Call {
+            id: "c1".into(),
+            name: "fs_grep".into(),
+            args: json!({"pattern": "needle"}),
+            workspace: dir.to_string_lossy().into_owned(),
+            deadline: Some(std::time::Instant::now()),
+        };
+        let result = FsGrep.call(call);
+        assert!(result.is_error, "{}", result.output);
+        assert_eq!(result.code, CODE_TIMEOUT);
+        assert!(
+            result
+                .output
+                .contains("fs_grep: stopped after its 30s budget"),
+            "{}",
+            result.output
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_glob_that_runs_out_of_budget_says_how_many_it_had() {
+        let dir = scratch("glob-budget");
+        fs::write(dir.join("a.txt"), "x").expect("write");
+        fs::write(dir.join("b.txt"), "x").expect("write");
+        let call = Call {
+            id: "c1".into(),
+            name: "fs_glob".into(),
+            args: json!({"pattern": "**/*.txt"}),
+            workspace: dir.to_string_lossy().into_owned(),
+            deadline: Some(std::time::Instant::now()),
+        };
+        let result = FsGlob.call(call);
+        assert!(result.is_error, "{}", result.output);
+        assert_eq!(result.code, CODE_TIMEOUT);
+        assert!(
+            result
+                .output
+                .contains("fs_glob: stopped after its 20s budget"),
+            "{}",
+            result.output
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

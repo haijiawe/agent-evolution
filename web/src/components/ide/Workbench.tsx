@@ -13,6 +13,7 @@
 // answers false, and the caller keeps the plain single-column screen it always
 // had.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { subscribeOpenInWorkbench } from '../../state/openInWorkbench';
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react';
 import { askAboutSelection } from '../../state/ask';
 import { WorkbenchStore } from '../../state/workbench';
@@ -153,6 +154,13 @@ export function Workbench({
   useEffect(() => {
     store.start();
   }, [store]);
+
+  // 聊天列里的文件引用：这一列是唯一知道「怎么打开一个文件」的地方。请求带着
+  // 行号时走 openHit（它会收起差异列表并把编辑器滚到那一行），否则只是开标签。
+  useEffect(() => subscribeOpenInWorkbench(sessionId, (request) => {
+    if (request.line === undefined) store.openFile(request.path);
+    else store.openHit(request.path, request.line);
+  }), [sessionId, store]);
 
   // A write in the log is the only signal this pane gets that the disk moved.
   // The seq is in the dependency list because two writes to one file are two

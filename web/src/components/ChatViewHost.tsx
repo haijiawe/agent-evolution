@@ -11,12 +11,14 @@
 //   2. 没有整回合折叠。档位已经在行投影层（chatEntries.ts）折过一次，这里再折
 //      就是双折，所以 useChatNodeProcess 恒 undefined。
 //   3. 没有本地回声。提交后等日志回来才出现消息，所以 pendingSubmissions 恒空。
-import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { Row } from '../state/rows';
 import type { ProcessDetail } from '../state/preferences';
 import { PROCESS_DETAILS, preferencesStore } from '../state/preferences';
 import { chatFlow } from '../state/chatEntries';
+import { openInWorkbench } from '../state/openInWorkbench';
+import { readChatScroll, writeChatScroll, type ChatScrollPosition } from '../state/chatScroll';
 import { ChatSnapshotSource, chatSnapshotOf } from '../state/chatSnapshot';
 import { ChatView } from '../vendor/chat/chat/ChatView';
 import { ChatFlow } from '../vendor/chat/chat/ChatFlow';
@@ -29,7 +31,7 @@ import type { ChatStoreState } from '../vendor/chat/contract/store';
 import { ChatFlowEntry } from './ChatFlow';
 import { emptyStateOf } from './Transcript';
 import { loadImage, renderFactorySlot, t, useGroupAction, usePresentation } from './chatSeats';
-import { Markdown } from './Markdown';
+import { Markdown, setFileLinkOpener } from './Markdown';
 import '../styles/transcript.css';
 import '../styles/chat.css';
 
@@ -50,9 +52,6 @@ const STORE_STATE: ChatStoreState = { turnProcesses: [] };
 const USE_STORE: ChatFlowSlotProps['useStore'] = (selector) => selector(STORE_STATE);
 const ACTIONS: ChatFlowSlotProps['actions'] = { setTurnProcessOpen: () => {} };
 
-// 阅读位置只活在内存里，按会话分开。DSH 存进会话设置，我们没有那份存储；
-// 界面重启后回到「跟尾部」，这是诚实的默认值，不是丢数据。
-const SCROLL_POSITIONS = new Map<string, { anchorKey: string; anchorTop: number; scrollTop: number }>();
 
 export interface ChatViewHostProps {
   sessionId: string;
@@ -97,22 +96,39 @@ export function ChatViewHost({
   const sourceRef = useRef<ChatSnapshotSource | null>(null);
   if (sourceRef.current === null) sourceRef.current = new ChatSnapshotSource(bundle.snapshot, sessionSnapshot);
   const source = sourceRef.current;
-  // 提交后广播：座位是 memo 的，没有这一次通知，新内容不会进到已经挂着的座位里。
+  // 在**渲染期**就把新快照换上去，不能等到 layout effect。
+  //
+  // 这是真机抓到的缺陷（不是洁癖）：子组件的 layout effect 先于父组件的跑。
+  // ChatView 第一次挂载时会在自己的 layout effect 里恢复阅读位置，那时它读到的
+  // 若还是初始的空快照，列里一行都没有、scrollHeight 等于视口 ⇒ 它把「没内容」
+  // 当成「读者就在底部」，于是 commit 里 store.save(null)，把读者存下的位置删掉。
+  // 渲染期赋值之后，子组件第一次渲染看见的就是这一份，恢复时锚点在 DOM 里。
+  source.update(bundle.snapshot, sessionSnapshot);
+  // 提交后广播一次：座位是 memo 的，没有这一次通知，新内容不会进到已经挂着的座位里。
   useLayoutEffect(() => {
-    if (source.update(bundle.snapshot, sessionSnapshot)) source.emit();
+    source.announce();
   });
 
+  // 正文里的相对路径链接交给右栏。订阅占着这条钩子直到这个宿主卸载；没有它，
+  // 那些链接保持成纯文本（这是原来就有的行为，不是回归）。
+  useEffect(() => {
+    setFileLinkOpener((path) => openInWorkbench({ sessionId, path }));
+    return () => { setFileLinkOpener(null); };
+  }, [sessionId]);
+
   const scroll = useMemo(() => ({
-    save: (position: { anchorKey: string; anchorTop: number; scrollTop: number } | null) => {
-      if (position === null) SCROLL_POSITIONS.delete(sessionId);
-      else SCROLL_POSITIONS.set(sessionId, position);
-    },
-    read: () => SCROLL_POSITIONS.get(sessionId) ?? null,
+    save: (position: ChatScrollPosition | null) => { writeChatScroll(sessionId, position); },
+    read: () => readChatScroll(sessionId),
   }), [sessionId]);
 
   const noop = useCallback(() => {}, []);
-  // 打开文件失败必须说出来：ChatView 会弹一个「打不开」对话框，把拒绝原因照实显示。
-  const openFile = useCallback((): Promise<void> => Promise.reject(new Error('这个视图还没有接文件面板')), []);
+  // 消息里的文件引用交给右栏的编辑器。右栏没开（窄窗口，或那个面板还没挂载）时
+  // 必须拒绝：ChatView 会把拒绝原因弹成「打不开这个文件」，比静默吞掉一次点击诚实。
+  const openFile = useCallback((path: string, options?: { line?: number }): Promise<void> => {
+    const opened = openInWorkbench({ sessionId, path, line: options?.line });
+    if (opened) return Promise.resolve();
+    return Promise.reject(new Error('右栏的文件面板没打开，跳不过去。'));
+  }, [sessionId]);
   const useConnectionState: ChatFlowSlotProps['useConnectionState'] = (selector) =>
     selector(connecting ? 'connecting' : 'connected');
   const useChatGroup: ChatFlowSlotProps['useChatGroup'] = (_key, selector) => selector(undefined);
@@ -196,7 +212,10 @@ export function ChatViewHost({
         {flow.hidden > 0 && <span className="transcript-detail-hidden">已收起 {flow.hidden} 行过程记录</span>}
       </div>
       <div className="chatview-stage" data-chat-stage>
-        <ChatView
+        {/* 有内容才挂 ChatView。它第一次打开时会 restore() 存下的阅读位置；如果那一
+            刻列里还是空的（会话详情还没回来），锚点找不到，它就按「贴底」结算并把
+            存下的位置删掉——刷新之后位置就再也回不来了。所以让它等第一行。 */}
+        {entries.length > 0 && <ChatView
           sessionId={sessionId}
           useSession={source.useSession}
           useChat={source.useChat}
@@ -220,7 +239,7 @@ export function ChatViewHost({
           dispatchInteraction={() => null}
           t={t}
           fileDrag={{}}
-        />
+        />}
         {empty === 'no-events' && (
           <p className="transcript-empty chatview-empty">{emptyHint ?? '还没有事件'}</p>
         )}

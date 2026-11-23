@@ -28,6 +28,7 @@ import {
   type DraftAttachment,
 } from '../state/attachments';
 import { onAskRequested, snippetFor } from '../state/ask';
+import { runSlash } from '../state/slash';
 
 export interface ComposerProps {
   /** True while the composer must not accept input (an approval is pending). */
@@ -37,7 +38,7 @@ export interface ComposerProps {
    * Resolves true when the message was accepted; the draft — text *and* files —
    * is cleared then, and only then.
    */
-  onSend: (text: string, attachments: OutgoingAttachment[]) => Promise<boolean>;
+  onSend: (text: string, attachments: OutgoingAttachment[], plan: boolean) => Promise<boolean>;
   /** True while a turn is running: Enter steers it rather than sending. */
   running?: boolean;
   /** Resolves true when the text was appended to the running turn. */
@@ -61,6 +62,13 @@ export function Composer({
   const [stopping, setStopping] = useState(false);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [refusals, setRefusals] = useState<AttachmentRefusal[]>([]);
+  // 计划模式不是会话状态，只是这条消息的意图：打开时本条消息带 plan:true，
+  // 代理这一回合只能看、不能写。它不写进任何地方，所以刷新页面就回到关闭——
+  // 一个悄悄留在打开位置的「只读」开关，会让下一条消息莫名其妙地不能改文件。
+  const [plan, setPlan] = useState(false);
+  // 一条斜杠命令的回话（切换结果、命令列表、没有这个命令）。它不进会话日志：
+  // 命令是界面的，不是发给模型的话。下一次输入就清掉，免得旧提示当过期的状态读。
+  const [notice, setNotice] = useState('');
   const [reading, setReading] = useState(false);
   // The refs, not the state, are the guard. React commits discrete events
   // between events a browser delivers, so `sending` is enough for real input —
@@ -121,6 +129,15 @@ export function Composer({
 
   const submit = async (): Promise<void> => {
     if (sendingRef.current || blocked || reading || draft.trim() === '') return;
+    // 斜杠命令在附件之前处理：命令没有「附带文件」这回事，先把它挡在门外，
+    // 免得一份附件跟着一条不发送的命令被静默丢掉。
+    const command = runSlash(draft, plan);
+    if (command.handled) {
+      setDraft('');
+      setPlan((was) => command.plan ?? was);
+      setNotice(command.message ?? '');
+      return;
+    }
     const files = toAttachments(attachmentsRef.current);
     // A steer has no attachments on the wire (SteerRequest carries only text),
     // so steering with a file attached would drop it without a word. Refuse
@@ -138,7 +155,9 @@ export function Composer({
     sendingRef.current = true;
     setSending(true);
     try {
-      const accepted = steering ? await onSteer(draft) : await onSend(draft, files);
+      // 引导是往运行中的回合里塞一句话，它没有 plan 这个概念：那一回合的权限
+      // 早已按它自己的消息决定了，所以只有新消息才带这个意图。
+      const accepted = steering ? await onSteer(draft) : await onSend(draft, files, plan);
       if (accepted) {
         // Cleared on acceptance only. A failed send keeps the text and the
         // files: the store reports the failure in its own banner, and a file
@@ -246,7 +265,10 @@ export function Composer({
         placeholder={placeholder}
         title={keyboardHint}
         disabled={blocked}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setNotice('');
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -274,13 +296,27 @@ export function Composer({
               void pick(event);
             }}
           />
-          <span className="composer-hint">{keyboardHint}</span>
+          <button
+            type="button"
+            className="composer-plan"
+            aria-pressed={plan}
+            title="这一回合只看不改：只提供读取、搜索与抓取，写文件与跑命令会被拒绝"
+            disabled={blocked || steering}
+            onClick={() => {
+              setPlan((was) => !was);
+            }}
+          >
+            {plan ? '计划模式：开' : '计划模式'}
+          </button>
+          <span className="composer-hint" role="status">
+            {notice === '' ? keyboardHint : notice}
+          </span>
         </div>
         <div className="composer-toolbar-side composer-toolbar-right">
           {running && onStop !== undefined && (
             <button
               type="button"
-              className="button button-ghost"
+              className="button button-ghost composer-stop"
               disabled={stopping}
               onClick={() => {
                 void stop();

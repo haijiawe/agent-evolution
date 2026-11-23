@@ -18,6 +18,7 @@ import { Composer } from './Composer';
 import { ErrorBanner } from './ErrorBanner';
 import { GoalPill } from './GoalPill';
 import { SessionHeader, type SessionHeaderStatus } from './SessionHeader';
+import { workspaceName } from './nav/format';
 import { StatusBar } from './StatusBar';
 import { SubagentPanel } from './SubagentPanel';
 import { Transcript } from './Transcript';
@@ -41,6 +42,7 @@ import { RunningStatus } from '../vendor/chat/chat/RunningStatus';
 import { ChatStatsBar } from './ChatStatsBar';
 import { t as chatT } from './chatSeats';
 import { Workbench, useWideLayout } from './ide/Workbench';
+import { subscribeOpenInWorkbench } from '../state/openInWorkbench';
 
 export interface SessionViewProps {
   api: HearthApi;
@@ -215,8 +217,8 @@ export function SessionView({
   }, [api, sessionId, settled]);
 
   const send = useCallback(
-    (text: string, attachments: readonly OutgoingAttachment[]) =>
-      store.sendMessage(text, attachments),
+    (text: string, attachments: readonly OutgoingAttachment[], plan: boolean) =>
+      store.sendMessage(text, attachments, plan),
     [store],
   );
   const steer = useCallback((text: string) => store.steerTurn(text), [store]);
@@ -255,6 +257,18 @@ export function SessionView({
   // answers false where matchMedia does not exist, so a window that cannot be
   // measured never gets a dock it has no room for.
   const wide = useWideLayout();
+
+  // 聊天正文里点一个路径，要真的看得见它。右栏是一条 0px 宽的轨道：文件面板
+  // 一直挂在里面（标签与草稿不能因为收起而丢掉），所以「打开文件」在收起状态
+  // 下也会成功，只是打开在一个看不见的列里——那等于点击没反应。这里补上另一半：
+  // 有请求进来时把右栏展开。窄窗口没有右栏可展，这时不订阅，让那个请求落空，
+  // 调用方会如实说「右栏的文件面板没打开」。
+  useEffect(() => {
+    if (!wide || filesSlot === null) return;
+    return subscribeOpenInWorkbench(sessionId, () => {
+      if (!rightOpen) onToggleRight();
+    });
+  }, [wide, filesSlot, sessionId, rightOpen, onToggleRight]);
 
   // A 201 answer is a fact, not a guess: until the detail is re-read it is the
   // newest statement about which pack this session runs. Absent from both means
@@ -382,9 +396,12 @@ export function SessionView({
         onBack={onBack}
       />
       <div className="session-meta">
+        {/* 这一行说「在哪个项目」，不是「哪个盘符路径」：\?\D:\… 那种前缀
+            在 1936 宽的窗口里横着占掉半行，读者从里面也只能认出最后一段。
+            完整路径留在 title 上，要核对时悬停就有。 */}
         {state.session !== null && (
-          <span className="mono muted" title={state.session.workspace}>
-            {state.session.workspace}
+          <span className="muted" title={state.session.workspace}>
+            {workspaceName(state.session.workspace)}
           </span>
         )}
         <GoalPill goal={goal} error={goalError} />

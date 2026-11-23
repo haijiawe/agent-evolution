@@ -55,6 +55,10 @@ pub struct TurnContext {
     pub cancel: CancelToken,
     pub delta: Option<Arc<dyn DeltaSink>>,
     pub steering: Option<Arc<dyn SteeringSource>>,
+    /// The turn runs in plan mode: observing tools only, writes refused. The
+    /// server does not interpret this; the runner applies it to its agent and
+    /// the loop enforces it.
+    pub plan: bool,
 }
 
 impl TurnContext {

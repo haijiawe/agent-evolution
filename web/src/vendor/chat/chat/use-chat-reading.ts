@@ -124,7 +124,14 @@ export class ChatReading {
     const landing = this.viewport.restore(saved)
     if (landing === null) return
     this.cancelPending()
-    const following = this.follow.nearBottom(landing.metrics)
+    // 「落到锚点上」与「只落回一个原始数字」是两种事实，不能都按读者意图结算。
+    // 找不到锚点时 viewport 会把 raw scrollTop 写回去，而那一刻内容可能还没长齐，
+    // 于是被 clamp 到当时的底部、nearBottom 恒为真——照这个结论 commit 就会
+    // store.save(null)，把读者存下的位置当成「他按了回到底部」删掉。真机上的
+    // 表现是刷新之后永远回到最新一条消息。所以兜底落点一律不算贴底：保留记忆，
+    // 由下面的 capturePosition 重新锚一次。
+    const anchored = landing.position !== null
+    const following = anchored && this.follow.nearBottom(landing.metrics)
     this.commit(landing, following, following ? this.viewport.latestTurn : this.state.activeTurn, following)
     if (!this.state.followingTail && landing.position === null) {
       const position = this.viewport.capturePosition()

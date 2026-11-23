@@ -13,6 +13,7 @@
 | 如果你想 | 读 |
 | --- | --- |
 | 知道这棵树是什么、怎么构建 | [../README.md](../README.md) |
+| 想快速知道这棵树能做什么、agent 有哪些能力 | [manual.md](manual.md)（说明书；不是决策也不是记录） |
 | 从别人手里接过这棵树 | [13-handover.md](13-handover.md) |
 | 知道一次改动必须遵守哪些规则 | [../AGENTS.md](../AGENTS.md) |
 | 知道什么被冻结、不许动 | [contracts/README.md](contracts/README.md) |

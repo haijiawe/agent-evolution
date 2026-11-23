@@ -4,6 +4,7 @@
 //! is data for the loop to record; a failing tool is not a failed Rust call.
 
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use hearth_llm::{ContentPart, ToolCall, ToolSpec};
 use serde::de::DeserializeOwned;
@@ -32,6 +33,13 @@ pub struct Call {
     pub args: Value,
     #[serde(default)]
     pub workspace: String,
+    /// When this invocation must be finished by, if the tool declared a budget.
+    ///
+    /// Set by the executor from [`Tool::timeout`] and never serialized: it is a
+    /// scheduling fact about this run, not part of the request the model made, so
+    /// it must not become part of the call that gets recorded or replayed.
+    #[serde(skip)]
+    pub deadline: Option<Instant>,
 }
 
 fn empty_object() -> Value {
@@ -50,6 +58,7 @@ impl Call {
             name: name.into(),
             args,
             workspace: workspace.into(),
+            deadline: None,
         }
     }
 
@@ -60,7 +69,24 @@ impl Call {
             name: call.name.clone(),
             args: call.args.clone(),
             workspace: workspace.into(),
+            deadline: None,
         }
+    }
+
+    /// Give this call a budget starting now.
+    pub fn with_budget(mut self, budget: Duration) -> Self {
+        self.deadline = Some(Instant::now() + budget);
+        self
+    }
+
+    /// How much of the budget is left, or `None` when the tool declared none.
+    ///
+    /// `Some(ZERO)` means the budget is spent. Tools that can stop early should
+    /// ask this between units of work, not mid-write: half a write is worse than
+    /// a late one.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -162,6 +188,29 @@ pub fn decode_args<T: DeserializeOwned>(call: &Call) -> std::result::Result<T, R
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn call(&self, call: Call) -> Result;
+
+    /// Whether two calls of this tool may run at the same time.
+    ///
+    /// Only a tool whose whole effect is to observe something may answer
+    /// `true`: read a file, list a glob, search, fetch a URL. Anything that
+    /// writes, spawns a process, or asks a human stays `false`, because the
+    /// agent loop uses `false` as a barrier and a wrong `true` here is a
+    /// data race between two side effects that the log can never explain.
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    /// How long one call of this tool may take, or `None` for "no budget".
+    ///
+    /// The executor turns this into a deadline on the call; the tool decides
+    /// whether to look at it. `None` is the honest default: a budget a tool will
+    /// not check is a promise to the operator that nothing keeps, and cutting a
+    /// write off half way is worse than letting it finish. Only a tool that can
+    /// stop between units of work — between files, between lines, between
+    /// requests — should answer `Some`.
+    fn timeout(&self) -> Option<Duration> {
+        None
+    }
 }
 
 #[cfg(test)]

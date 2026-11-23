@@ -132,6 +132,25 @@ describe('Sidebar', () => {
     expect(ids[1]).toBe('s-recent-idle');
   });
 
+  it('names each workspace group by its last path segment, and keeps the full path in title', () => {
+    const sessions = [
+      summary({ id: 's-a', workspace: 'C:\\work\\hearth' }),
+      summary({ id: 's-b', workspace: 'C:\\Users\\someone\\src\\world-engine' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions })} />);
+    const { container } = live;
+
+    const titles = [...container.querySelectorAll('.nav-group-title')];
+    expect(titles.length).toBe(2);
+    // 显示的是项目名（最后一段），不是整条盘符路径；完整路径仍在 title 上。
+    expect(titles[0]?.querySelector('.nav-group-name')?.textContent).toBe('hearth');
+    expect(titles[0]?.getAttribute('title')).toBe('C:\\work\\hearth');
+    expect(titles[1]?.querySelector('.nav-group-name')?.textContent).toBe('world-engine');
+    // 文件夹是纯 CSS 画的线框，不是 emoji：占位元素在，文字里不许有图标字符。
+    expect(titles[0]?.querySelector('.nav-folder')).not.toBeNull();
+    expect(titles[0]?.textContent).toBe('hearth');
+  });
+
   it('groups sessions by workspace and marks the active row', () => {
     const sessions = [
       summary({ id: 's-a', workspace: 'D:\\hearth' }),

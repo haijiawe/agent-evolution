@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1684,4 +1684,84 @@ fn the_subagent_tree_route_is_read_only() {
         &[],
     );
     assert_eq!(status, 405);
+}
+// ---------------------------------------------------------------------------
+// Plan mode rides on the message, and the runner is what applies it
+// ---------------------------------------------------------------------------
+
+/// Records what the server told it about each turn. The flag is per message in
+/// `PostMessageRequest`, so the only place it can be observed is the context a
+/// runner receives: that is exactly the seam this test pins.
+struct PlanWatcher {
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+impl TurnRunner for PlanWatcher {
+    fn run_turn(
+        &self,
+        context: &TurnContext,
+        _session: &str,
+        _text: &str,
+    ) -> hearth_core::Result<()> {
+        self.seen
+            .lock()
+            .expect("plan watcher poisoned")
+            .push(context.plan);
+        Ok(())
+    }
+
+    fn cancel(&self) -> hearth_core::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn plan_mode_is_per_message_and_defaults_to_off() {
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&seen);
+    let options = Options {
+        addr: "127.0.0.1:0".to_string(),
+        data_dir: unique_dir("plan-mode"),
+        new_runner: Some(Arc::new(move |_| {
+            Arc::new(PlanWatcher {
+                seen: Arc::clone(&recorder),
+            }) as Arc<dyn TurnRunner>
+        })),
+        rate_limit: RateLimit::disabled(),
+        ..Options::default()
+    };
+    let fixture = Fixture::start(options);
+    let workspace = fixture.data_dir().join("workspace-plan-mode");
+    let session = fixture.create_session(&workspace);
+
+    let (status, bytes) = post_message(
+        &fixture,
+        &session,
+        &json!({ "text": "make a plan for the retry loop", "plan": true }),
+        "plan-1",
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+    // No plan field at all: an older client must keep the old behaviour, which
+    // is the whole reason the field is `#[serde(default)]`.
+    let (status, bytes) = post_message(
+        &fixture,
+        &session,
+        &json!({ "text": "now do it" }),
+        "plan-2",
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+
+    // The turn runs on its own thread, so wait for both records rather than
+    // sleeping a fixed amount: that would be flaky when fast and a lie when slow.
+    let mut spins = 0;
+    while seen.lock().expect("plan watcher poisoned").len() < 2 && spins < 600 {
+        thread::sleep(Duration::from_millis(25));
+        spins += 1;
+    }
+    let observed = seen.lock().expect("plan watcher poisoned").clone();
+    assert_eq!(
+        observed,
+        vec![true, false],
+        "the first message asked for plan mode, the second did not"
+    );
 }

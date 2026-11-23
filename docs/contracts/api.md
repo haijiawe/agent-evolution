@@ -353,6 +353,14 @@ failed attempt landed, so the retry opens the next turn and runs.
 `text` is required and non-empty (max 256 KiB); `attachments` is optional, max 10
 entries, each `{kind:"file"|"image"|"diff", path?, data?, mediaType?, name?}`.
 
+`plan` is optional and defaults to `false`. When it is `true` this turn may observe
+but not modify: the agent is offered only the reading tools (`fs_read`, `fs_glob`,
+`fs_grep`, `read_image`, `web_fetch`, `web_search`), and any other call is refused
+with code `plan_read_only` instead of being executed. The flag belongs to the
+message, not to the session: the next message decides again, and a client that
+omits the field gets exactly the behaviour it had before the field existed.
+Nothing about it is written to the log — a refusal is an ordinary `tool/result`.
+
 An attachment's body is **not** part of the turn's event. `data` (standard base64,
 max 1 MiB each, 8 MiB for all of them together) is decoded and written to a file
 under `<dataDir>/blobs/`, and the `user/message` event records only

@@ -30,8 +30,18 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
   const inFlight = useRef(false);
   const args = useMemo(() => formatArgs(pending.args), [pending.args]);
   const disabled = submitting || busy || inFlight.current;
+  // A question is an approval with a text answer: the turn is blocked on a
+  // person either way, and the answer rides in the same note field the server
+  // already records. Only the words differ.
+  const question = pending.tool === 'ask_user';
 
   const submit = async (decision: ApprovalDecision): Promise<void> => {
+    // An answered question with no words is not an answer. Checked before the
+    // in-flight guard so the guard never has to be reset on this path.
+    if (question && decision === 'allow' && note.trim() === '') {
+      setError('请先写下回答，再提交。');
+      return;
+    }
     // Synchronous guard: a second click in the same tick never gets past this.
     if (inFlight.current) return;
     inFlight.current = true;
@@ -50,8 +60,10 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
   return (
     <div className="approval-backdrop" role="presentation">
       <div className="approval-dialog" role="dialog" aria-modal="true" aria-labelledby="approval-title">
-        <h2 id="approval-title">需要审批</h2>
-        <p className="approval-reason">{pending.reason ?? '有工具请求执行。'}</p>
+        <h2 id="approval-title">{question ? '代理在问你' : '需要审批'}</h2>
+        <p className="approval-reason">
+          {pending.reason ?? (question ? '代理需要你的一个回答。' : '有工具请求执行。')}
+        </p>
 
         <dl className="approval-meta">
           <dt>工具</dt>
@@ -70,7 +82,7 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
         )}
 
         <label className="approval-note">
-          <span>备注（可选）</span>
+          <span>{question ? '回答（必填）' : '备注（可选）'}</span>
           <textarea
             className="mono"
             value={note}
@@ -84,10 +96,10 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
 
         <div className="approval-actions">
           <button type="button" className="button button-danger" disabled={disabled} onClick={() => void submit('deny')}>
-            {submitting ? '正在提交…' : '拒绝'}
+            {submitting ? '正在提交…' : question ? '不回答' : '拒绝'}
           </button>
           <button type="button" className="button button-primary" disabled={disabled} onClick={() => void submit('allow')}>
-            {submitting ? '正在提交…' : '允许'}
+            {submitting ? '正在提交…' : question ? '回答' : '允许'}
           </button>
         </div>
       </div>

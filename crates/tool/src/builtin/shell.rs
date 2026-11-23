@@ -136,6 +136,18 @@ impl Tool for ShellTool {
         }
 
         let (timeout_ms, requested_ms, clamped) = shell_timeout(args.timeout_ms);
+        // A deadline stamped on the call is a ceiling over what the model asked
+        // for: whichever is smaller wins. The shell tool declares no budget of its
+        // own (a long command is the whole point of it), but an outer caller — a
+        // subagent with a turn budget, a future scheduler — can still set one, and
+        // then the command must not outlive it.
+        let (timeout_ms, budget_clamped) = match call.remaining() {
+            Some(left) => {
+                let left_ms = left.as_millis().max(1) as i64;
+                (timeout_ms.min(left_ms), timeout_ms > left_ms)
+            }
+            None => (timeout_ms, false),
+        };
         let dir = if call.workspace.is_empty() {
             std::env::current_dir()
                 .map(|path| path.to_string_lossy().into_owned())
@@ -186,6 +198,9 @@ impl Tool for ShellTool {
         if clamped {
             meta.push(("timeoutRequestedMs", json!(requested_ms)));
             meta.push(("timeoutClamped", json!(true)));
+        }
+        if budget_clamped {
+            meta.push(("timeoutBudgetMs", json!(timeout_ms)));
         }
         if executed.truncated {
             meta.push(("captureTruncated", json!(true)));
@@ -414,6 +429,7 @@ mod tests {
             name: "shell".into(),
             args: json!({ "command": command }),
             workspace: std::path::PathBuf::from(".").to_string_lossy().into_owned(),
+            deadline: None,
         }
     }
 
@@ -471,5 +487,43 @@ mod tests {
             shell_cmd_line("\"C:\\Program Files\\Go\\bin\\go.exe\" env \"GOROOT\""),
             "/c \"\"C:\\Program Files\\Go\\bin\\go.exe\" env \"GOROOT\"\""
         );
+    }
+    /// An outer budget (a caller with a turn deadline) is a ceiling over what the
+    /// model asked for. Checked through `timeoutMs`, which is what actually goes
+    /// into the process command, so this is the number that matters.
+    #[test]
+    fn an_outer_deadline_caps_the_timeout_the_command_gets() {
+        let runner = Arc::new(FakeRunner::default());
+        let tool = ShellTool::new(Limits::default()).with_runner(runner);
+        let mut bounded = call("go test ./...");
+        bounded.args = json!({"command": "go test ./...", "timeout_ms": 60000});
+        bounded.deadline = Some(std::time::Instant::now() + Duration::from_millis(50));
+        let result = tool.call(bounded);
+        let effective = result
+            .meta
+            .get("timeoutMs")
+            .and_then(|value| value.as_i64())
+            .expect("timeoutMs");
+        assert!(
+            (1..=50).contains(&effective),
+            "the outer budget must win, got {effective}"
+        );
+        assert_eq!(
+            result.meta.get("timeoutBudgetMs"),
+            Some(&json!(effective)),
+            "the log should say the budget, not the request, is what capped it"
+        );
+    }
+
+    /// Without an outer deadline nothing changes: the model still decides.
+    #[test]
+    fn without_a_deadline_the_model_timeout_is_untouched() {
+        let runner = Arc::new(FakeRunner::default());
+        let tool = ShellTool::new(Limits::default()).with_runner(runner);
+        let mut plain = call("go test ./...");
+        plain.args = json!({"command": "go test ./...", "timeout_ms": 45000});
+        let result = tool.call(plain);
+        assert_eq!(result.meta.get("timeoutMs"), Some(&json!(45000)));
+        assert!(result.meta.get("timeoutBudgetMs").is_none());
     }
 }

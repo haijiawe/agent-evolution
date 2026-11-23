@@ -14,7 +14,7 @@
 import { useMemo, type ReactElement } from 'react';
 import type { SessionSummary } from '../../api/protocol';
 import { StatusAwaitingApproval } from '../../api/protocol';
-import { formatRelative, shortWorkspace } from './format';
+import { formatRelative, shortWorkspace, workspaceName } from './format';
 import '../../styles/nav.css';
 
 export interface SidebarProps {
@@ -105,7 +105,8 @@ export function Sidebar(props: SidebarProps) {
         onClick={() => props.onOpen(session.id)}
       >
         <span className={`nav-dot nav-dot-${statusTone(session.status)}`} aria-hidden="true" />
-        <span className="nav-session-title">{label}</span>
+        {/* 有标题时用正文字体，退回 id 时切等宽小字：两种身份不该长得一样。 */}
+        <span className={`nav-session-title${session.title ? '' : ' nav-session-id'}`}>{label}</span>
         <span className="nav-session-time">{formatRelative(session.updatedAt)}</span>
         {collapsed && <span className="nav-sr">{statusWord(session.status)}</span>}
       </button>
@@ -187,8 +188,10 @@ export function Sidebar(props: SidebarProps) {
           groups.map((group) => (
             <section className="nav-group" key={group.workspace} aria-label={group.workspace}>
               <h2 className="nav-group-title" title={group.workspace}>
-                {shortWorkspace(group.workspace) || '（未记录工作区）'}
-                <span className="nav-count">{String(group.sessions.length)}</span>
+                {/* 文件夹是个纯 CSS 画的线框图标：emoji 在深色底上是彩色的，
+                    和这一列的线条图标不是一套。 */}
+                <span className="nav-folder" aria-hidden="true" />
+                <span className="nav-group-name">{workspaceName(group.workspace) || '（未记录工作区）'}</span>
               </h2>
               <ul className="nav-list">{group.sessions.map(renderRow)}</ul>
             </section>

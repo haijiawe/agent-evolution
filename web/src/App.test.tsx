@@ -86,7 +86,10 @@ describe('App', () => {
     // The sidebar replaced the old list screen: same rows, new column.
     expect(text).toContain('新会话');
     expect(text).toContain('sess-1');
-    expect(text).toContain('work/repo');
+    // 分组标题现在只写项目名（最后一段）；完整路径退到 title 属性里，因为
+    // 一列会话要回答的是「哪个项目」，不是「哪条盘符路径」。
+    expect(text).toContain('repo');
+    expect(view.container.querySelector('.nav-group-title')?.getAttribute('title')).toBe('C:\\work\\repo');
     // The cards come from GET /api/workbenches, not from a hardcoded list.
     expect(text).toContain('通用');
     expect(text).toContain('写作');

@@ -89,6 +89,32 @@ form.composer > .composer-input {
   white-space: nowrap;
 }
 
+/* 计划模式开关：一个能按下去的胶囊，开启时用强调色描边。
+ * 它是「这条消息只看不改」的意图，不是权限——真正的门在服务端与循环里，
+ * 这里只负责让用户看得见自己按下去了。 */
+form.composer .composer-plan {
+  flex: none;
+  padding: 2px 10px;
+  font-size: 11px;
+  line-height: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+form.composer .composer-plan[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+form.composer .composer-plan:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* 原生 file input 保留在 tab 序里（styles.css 的注释解释了为什么不能藏），
  * 但 260px 的上限在 320px 中列里太宽，收窄让工具条放得下。 */
 form.composer .composer-attach {
@@ -171,3 +197,62 @@ section.capabilities {
 .capability-summary-count {
   font-weight: 400;
 }
+
+
+/* --- 第三段：composer 是一张圆角卡片（对齐 DSH 实测） ---
+ * DSH 的输入区是阅读列里一张浮起来的圆角盒子（实测 rgb(44,44,46)、圆角约 12px，
+ * 左右各留一段白），盒子内部左下是附件、右下是圆角发送键。旧版是整宽的一条色带
+ * 顶着一条 1px 上边框，像日志窗口的输入栏。这一段只加外观，不改 DOM：
+ * 工具条与输入框的上下两段版式仍由上面那些规则负责。 */
+
+form.composer {
+  background: var(--bg-raised);
+  border-top: none;
+  border-radius: 12px;
+  margin: 6px auto 10px;
+  /* 卡片两侧留白用外边距做（宽度留 28px），这样窄列里它也不会贴满。 */
+  width: calc(100% - 28px);
+  max-width: var(--chat-content-width);
+  padding: 8px 10px 6px;
+}
+
+/* 盒子里的输入区不再自己画边框与底色：它已经是卡片的一部分。 */
+form.composer > .composer-input {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 4px 4px 6px;
+}
+
+form.composer > .composer-input:focus {
+  outline: none;
+}
+
+/* 发送键收成药丸（DSH 是圆形箭头键；文字键保持可读，所以走药丸）。 */
+form.composer .composer-toolbar-right .button-primary {
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: 12px;
+}
+
+/* 停止键与次要控件同样圆角，免得一行里两种外形。 */
+form.composer .composer-toolbar-right .button {
+  border-radius: 999px;
+}
+
+/* --- 状态栏：卡片底部的细字，不再是一条独立的横带 --- */
+footer.status-bar {
+  background: transparent;
+  border-top: none;
+  padding-bottom: 6px;
+}
+
+
+/* 能力面板收进阅读列：它是中列的一部分，不该横贯整张卡片。
+   整宽横条是日志面板的语汇，DSH 的下方控件都在同一列宽里。 */
+section.capabilities {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+}
+

@@ -11,6 +11,9 @@
   --bg: var(--alias-bg-base);
   --bg-raised: var(--alias-bg-layer-2);
   --bg-sunken: var(--alias-bg-layer-1);
+  /* 应用底色 / 导航面：DSH 实测 27,27,28。对话列（--bg）是浮在它上面的卡片，
+     所以侧栏与顶栏用它，中列用 --bg。 */
+  --bg-nav: var(--alias-bg-nav);
   --border: var(--alias-border-l2);
   --border-strong: var(--alias-border-l3);
   --text: var(--alias-label-primary);

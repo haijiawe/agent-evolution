@@ -98,4 +98,45 @@ describe('ApprovalDialog', () => {
     expect(buttons.every((button) => (button as HTMLButtonElement).disabled)).toBe(false);
     view.unmount();
   });
+
+  it('renders an ask_user request as a question, not a permission', () => {
+    const question: PendingApproval = {
+      approvalId: 'apr-2',
+      callId: 'call-10',
+      tool: 'ask_user',
+      reason: 'which database should the migration target?',
+      requestedAt: 1_700_000_000_000,
+    };
+    const view = mount(<ApprovalDialog pending={question} onDecide={() => undefined} />);
+    const text = view.container.textContent ?? '';
+    expect(text).toContain('代理在问你');
+    expect(text).not.toContain('需要审批');
+    expect(text).toContain('which database should the migration target?');
+    expect(text).toContain('回答（必填）');
+    expect(text).toContain('不回答');
+    view.unmount();
+  });
+
+  it('refuses to submit an empty answer to a question', async () => {
+    const question: PendingApproval = {
+      approvalId: 'apr-3',
+      callId: 'call-11',
+      tool: 'ask_user',
+      reason: 'which database?',
+      requestedAt: 1_700_000_000_000,
+    };
+    const decided = vi.fn();
+    const view = mount(<ApprovalDialog pending={question} onDecide={decided} />);
+    click(view.container, '回答');
+    await flush();
+    expect(decided).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain('请先写下回答');
+    const textarea = view.container.querySelector('textarea');
+    if (textarea === null) throw new Error('no answer textarea');
+    typeInto(textarea, 'postgres');
+    click(view.container, '回答');
+    await flush();
+    expect(decided).toHaveBeenCalledWith('allow', 'postgres');
+    view.unmount();
+  });
 });

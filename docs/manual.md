@@ -1,0 +1,490 @@
+# hearth 说明书
+
+> 这份文档回答两件事：**这个项目是什么**，以及**它的 agent 能做什么**。
+> 它不是决策记录（`docs/08`–`docs/16`），也不是交接（[13-handover.md](13-handover.md)）；
+> 它是一份面向使用者的导览。当这份文档和代码、契约、实测不一致时，以那三者为事实来源，
+> 并把不一致当成这份文档的 bug。
+
+## 1. 一句话
+
+`hearth` 是一个本地编程 Agent 宿主：一个可执行文件、一条只追加的事件日志、一个只监听
+loopback 的 HTTP/WebSocket 服务，以及一层可选的图形外壳。工具跑在沙箱里，每个动作先过策略、
+需要时过审批；会话可以中断、恢复、分叉、压缩、导入和检索，也可以派生子代理。
+
+| 事实 | 取值（2026-11-23 本机实测） |
+| --- | --- |
+| 语言与工具链 | Rust，MSVC，最低 rustc 1.89，离线构建 |
+| 产品 crate | 25 个（分层见第 8 节），另有 2 个门禁 crate |
+| 版本 | `hearth --version` → `hearth 0.0.0-dev ... windows/amd64 rustc 1.96.0` |
+| 跟踪文件 / 提交 | 862 个文件、128 个提交 |
+| 出身 | Go 树 `forge-go` 的 Rust 重写；Go 树于 2026-11-17 删除，行为判据冻结在 `tests/` 与 `docs/contracts/` |
+
+## 2. 五分钟上手
+
+### 2.1 构建
+
+```powershell
+cargo build --release -p hearth-cli --offline
+```
+
+- `bin/hearth.exe` **不是** cargo 产物，是手工重建的发布件（内嵌 `web/dist`），见 [bin/README.md](../bin/README.md)。
+- 重新出一次发布件：
+
+  ```powershell
+  cd web; npx vite build; cd ..
+  cargo build --release -p hearth-cli --offline
+  Copy-Item target\release\hearth.exe bin\hearth.exe
+  ```
+
+  完成后核对两个文件的 SHA-256 一致，再拿它做任何真机验证。
+- 三条硬约束（都是实测出来的，见 [../README.md](../README.md) 的「工具链约束」）：
+  构建路径必须全 ASCII；只能用 MSVC；必须 `--offline`（crates 来自 rsproxy 镜像）。
+
+### 2.2 检查环境
+
+```powershell
+hearth doctor
+```
+
+11 项检查，每项给 `OK` / `WARN` / `SKIP` 和一句解释。**`SKIP` 不是 `OK`**：它说的是
+「这项没验」，不是「这项没问题」。
+
+| 检查 | 回答什么 |
+| --- | --- |
+| config | 用的是默认配置还是某个 `config.json` |
+| data dir | 数据目录在哪、可写不可写 |
+| workspace | 当前工作区路径、是不是 git 仓库 |
+| git | 找到的 git 可执行文件 |
+| sandbox | 这台机器上的遏制由什么提供（Windows 是 job object + AppContainer） |
+| disk | 数据目录所在卷的剩余空间 |
+| model | 有没有配置模型（没配会 `SKIP`，并且 `hearth web` 会因此拒绝启动） |
+| mcp | 配了哪些 MCP 服务器 |
+| proxy | 有没有走代理（会影响 `web_fetch` 的观感） |
+| pty | shell 走管道还是 pty（当前是管道：交互式程序不会渲染） |
+| office | docx/xlsx/pptx/转换各自可用不可用 |
+
+### 2.3 跑一轮
+
+```powershell
+hearth "解释一下工作区里策略默认拒绝的那条规则"
+```
+
+`hearth "<prompt>"` 是 `hearth chat` 的简写。常用旗标：
+
+| 旗标 | 作用 |
+| --- | --- |
+| `--model <name>` | 指定模型（否则用配置里的 `model`） |
+| `--session <id>` / `--resume <id>` / `--fork <id>` | 新开 / 继续 / 在最后一个完成回合处分叉 |
+| `--workbench <slug>` | 换能力包（默认 `general`；日志里记下之后以日志为准） |
+| `--sandbox <mode>` | `read-only` / `workspace-write` / `full-access` |
+| `--approve <mode>` | `never` / `always` / `prompt`（chat 默认 `never`） |
+| `--goal <text>` + `--max-rounds <n>` | 持续追一个目标，直到它结束或轮数用尽 |
+| `--no-tools` | 不给任何工具 |
+| `--json` | 输出一份结构化报告而不是正文 |
+| `--no-compact` | 不在 200 事件处压缩日志 |
+
+不带 prompt 时从 stdin 读到 EOF，所以 `echo hi | hearth chat` 可用。
+退出码：0 完成、1 错误、2 用法、130 取消。
+
+### 2.4 开界面
+
+```powershell
+hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approve web
+```
+
+- **必须给 `--model`**，否则进程打印
+  `hearth web: no model configured: pass --model <name> or set "model" in config.json` 并退出 1。
+- 只监听 loopback（默认 `127.0.0.1:8420`）；启动后打印一个带 token 的 URL，
+  打开之后 token 被应用收进内存，地址栏里就看不到了。
+- 其它旗标：`--addr`、`--workbench`、`--no-browser`。
+
+### 2.5 配置与数据目录
+
+- home 目录：`$HEARTH_HOME`，没设就是 `~/.hearth`。
+- 配置：`<home>/config.json`。顶层键：
+  `profile`、`model`、`ca_file`、`data_dir`、`sandbox`、`debug`、`mcp`、`skills`、
+  `subagent`、`sandbox_access`、`search`、`plugins`、`experts`、`workbench`、`team`、
+  `endpoint`、`key`。
+- 数据目录默认就是 home，典型内容：
+
+  ```
+  sessions/<id>.jsonl   会话日志，只追加
+  index.db              SQLite 派生索引，删了能重建
+  token                 界面用的 bearer token
+  plugins/  skills/  experts/  workbenches/   各类扩展的扫描根
+  ```
+
+## 3. 数据：事件日志是唯一的真相
+
+三条法则（[../AGENTS.md](../AGENTS.md)）：
+
+1. 关于一个会话的每个事实，都是 `<dataDir>/sessions/<id>.jsonl` 里按顺序追加的一行，永不重写。
+2. 未知的事件**类型**是数据（跳过并计数）；未知的**版本**是错误（拒绝这个文件）。
+3. 该 fail closed 的地方就 fail closed，并说清你没做什么。
+
+当前构建认识 36 种事件（契约 [contracts/events-v1.md](contracts/events-v1.md)）：
+
+| 用途 | 事件 |
+| --- | --- |
+| 会话 | `session/start`、`session/end`、`session/archived` |
+| 轮与步 | `turn/start`、`turn/end`、`step/start`、`step/end` |
+| 消息 | `user/message`、`assistant/message`、`assistant/attempt` |
+| 模型调用 | `llm/call`、`request/header`、`request/context` |
+| 工具与文件 | `tool/call`、`tool/result`、`file/write`、`file/revert` |
+| 审批 | `approval/request`、`approval/decision` |
+| 压缩 | `compaction/start`、`compaction/end`、`compaction/summary`、`compaction/summary-error`、`context/compressed` |
+| 钩子 | `hook/rewrite` |
+| 目标 | `goal/created`、`goal/continued`、`goal/ended` |
+| 子代理与收件箱 | `subagent/catalog`、`subagent/descriptor`、`agent/inbox`、`agent/status` |
+| 终端 | `terminal/run`、`terminal/end` |
+| 工作台 | `workbench/switch` |
+| 其它 | `error` |
+
+加一个事件类型要同时改五处（`EventType::ALL`、契约的目录行与 §4 小节、一致性用例、
+用例计数、`docs/README.md` 的语料计数），少一处就有一条谎——`crates/core/tests/contract.rs`
+会替你核对表格与计数。
+
+`index.db` 是派生数据：删掉什么都不会丢，`hearth index --rebuild` 从日志重新推导。
+
+## 4. agent 的一轮里发生什么
+
+1. **组装上下文**：工作台系统提示词 + 收窄后的工具表 + 日志投影（含压缩块）+ 技能与专家名册 + 目标。
+2. **调模型**：`llm/call`，流式回包；请求头与上下文摘要记成 `request/header`、`request/context`。
+3. **决断**：写 `assistant/message`。没有工具调用就 `turn/end`；有就走下一步。
+4. **过策略**：`crates/tool/src/policy.rs` 是点名制——没被点名的工具会被兜底规则静默拒绝。
+   命中危险清单的（`rm`、`del`、`format`、`mkfs`、`shutdown`、`curl`、`bash` 之类）转成待批。
+5. **执行**：在沙箱里跑，产生 `tool/call` → `tool/result`；输出受截断限制，超限内容溢写到文件。
+6. **回到第 2 步**，直到这一轮没有更多工具调用。
+
+轮次之间可以：
+
+- **取消**（`POST .../cancel`）——打断正在跑的这一轮；
+- **转向**（`POST .../steer`）——给下一步排队一条消息，不打断当前步，记 `agent/inbox`；
+- **压缩**（默认 200 事件触发）——把旧区间折成带名字、可还原、可搜索的块；
+- **分叉**（`hearth session fork`）——在某个 seq 处复制成新会话，默认停在最后一个完成的回合，
+  不会带着一个开着的轮次走。
+
+两个改写缝与一个决策缝的设计理由在 [11-adr-agent-hooks.md](11-adr-agent-hooks.md)。
+
+## 5. 能力清单
+
+### 5.1 内置工具
+
+本构建注册的固定十件（`GET /api/capabilities` 原样返回）：
+
+| 工具 | 做什么 |
+| --- | --- |
+| `fs_read` | 读工作区里的文件 |
+| `fs_write` | 写工作区里的文件 |
+| `fs_edit` | 按精确匹配替换文件里的一段文字 |
+| `fs_glob` | 按通配符找文件 |
+| `fs_grep` | 按正则搜索文件内容 |
+| `read_image` | 把一张图片读进对话（只在沙箱允许读它的路径范围内） |
+| `shell` | 在工作区里跑一条命令，输出受截断限制 |
+| `todo_write` | 维护本轮的任务清单 |
+| `present` | 把一个文件交给操作者（登记路径，不改内容） |
+| `worktree` | 在 git 里建、列、删工作树 |
+
+另有五件**条件工具**，只有对应能力被配置时才注册——缺一个工具是可发现的，
+一个永远失败的工具不是：
+
+| 工具 | 出现的条件 |
+| --- | --- |
+| `ask_user` | 这一轮配置了提问通道 |
+| `goal_end` | 会话在目标模式（目标模式下即使工作台白名单没写它，也会追加回来） |
+| `web_fetch` | 配置了 `net` |
+| `web_search` | 配置了搜索提供方 |
+| 子代理桥（`subagent` / `team`） | 注册了 runner |
+
+### 5.2 沙箱与审批
+
+沙箱三档，进程级，工作台不能改它：
+
+| 模式 | 含义 |
+| --- | --- |
+| `read-only` | 只能读；没有终端 |
+| `workspace-write` | 可写工作区 |
+| `full-access` | 不受限（只应在你信任这一轮时用） |
+
+Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID、对工作区读写、
+**没有 capability 所以没有出站 socket**，job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
+进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 用 Landlock，macOS 用 `sandbox-exec`。
+一个无法约束的沙箱会**拒绝启动**，而不是安静地不受约束地启动。
+
+审批三档：`web`（在界面里点）、`never`、`always`。命中危险清单、或策略要求人裁决的动作，
+会先写 `approval/request` 再等人；`never` 下没人可等，于是这类动作直接拒绝。
+
+### 5.3 计划模式与斜杠命令
+
+界面输入框里的斜杠命令是**界面自己的命令**，永远不会发给模型：
+
+- `/plan`：切换计划模式。开启时这一回合只有读取、搜索与抓取。
+- `/help`：列出可用命令。
+- 以 `/` 开头但不是命令的一行会被**拒绝**而不是当成消息发出去；确实要以斜杠开头的消息，
+  前面加一个空格。
+
+### 5.4 目标、定时任务、任务清单
+
+- **目标**：`hearth goal start|status|end`，或 `chat --goal`。目标是从日志折出来的状态，
+  有轮数上限（默认 10）；结束时必须给 `--reason`（complete / blocked）。
+- **定时任务**：`hearth schedule add|list|remove|next|run`，规则是 RFC 5545 的子集
+  （`FREQ`、`INTERVAL`、`BYDAY`、`BYHOUR`、`BYMINUTE`、`COUNT`、`UNTIL`）。
+  `run` 只打开**到期**的轮，`--dry-run` 先说会做什么。
+- **任务清单**：`todo_write` 只维护本轮清单，不进会话日志。
+
+### 5.5 技能、专家、MCP、插件、市场
+
+| 能力 | 是什么 | 怎么用 |
+| --- | --- | --- |
+| 技能 | `SKILL.md`（frontmatter + 正文），**只在被要时才加载正文** | 随树发布的在 `skills/`；扫描根来自配置 |
+| 专家 / 团队 | Markdown 写的名册，描述一个 persona 或一组 persona | `hearth expert list|show` |
+| MCP | 外部工具服务器，stdio 与 Streamable HTTP 两种传输 | 配置 `mcp.servers` |
+| 插件 | 目录 + `plugin.json`（`name`/`version`/`runtime`/`entry`），讲 stdio JSON-RPC | `hearth plugin new|list|start|stop|call|doctor`；协议见 `crates/plugin/PROTOCOL.md` |
+| 市场 | 带摘要校验的安装、能发现篡改的卸载 | `hearth market ...`；版本要求写**精确版本或 `*`**，区间被故意拒绝 |
+
+技能与插件都是**数据不是代码**：技能不许 import 任何 crate；插件不启动就不跑它的代码。
+
+### 5.6 子代理与团队
+
+- **子代理**：一次委派跑在全新的子日志上，有深度上限与并发上限。
+  `hearth subagent list|tree|resolve|timing|prompt|interrupt`，
+  也可以进程外 worker 模式。设计见 [12-subagent-port.md](12-subagent-port.md)。
+- **团队**：共享任务板 + 并行 worker，每个 worker 一个信箱；看板通过
+  `GET /api/teams`、`GET /api/teams/{board}` 读。它不依赖某个 provider，也不依赖异步运行时。
+
+### 5.7 上下文压缩
+
+长会话会在 200 事件处压缩：旧区间变成一个有名字的块，块能还原、能按关键词搜到。
+压缩失败会写 `compaction/summary-error`，而不是安静地留一段没人命名的区间。
+
+### 5.8 工作台
+
+一个工作台是一个 Markdown 能力包：一份提示词、一份工具要求、一份界面声明。会话跑在哪个包下
+是**日志里的事实**（`workbench/switch`），重启之后还在。
+
+内置三个：`general`、`coding`、`writing`（源文件在 `workbenches/<slug>/WORKBENCH.md`，
+用 `include_str!` 编进二进制）。自定义包放进配置根（默认 `<dataDir>/workbenches/`）。
+
+解析是**拒绝式**的：`tools` 必填（漏写等于完全不限制）、key 是闭集（`tool:` 这种 typo 会被拒，
+而不是被忽略）、`slug` 必须等于目录名。
+
+工具装配顺序：本构建注册的工具 → 按 `tools` 白名单收窄（`["*"]` 等于全量）→ 按 `deny` 减。
+**deny 赢 allow**，过滤发生在子代理桥注册之前。包点名了本构建没有的工具时，这一轮**直接失败**。
+**包只减工具，从不授权**——沙箱与审批仍是进程级的两个开关。
+
+细节与未交付的部分（停靠 chrome、手稿页、完整设置页）见 [15-workbenches.md](15-workbenches.md)。
+
+### 5.9 终端
+
+终端是**一次一条命令**的行式通路，不是 shell 复用器：敲一行、跑、输出实时回传，结束就结束。
+`read-only` 会话没有终端。为什么不逐命令审批、它的非目标是什么，见 [14-adr-terminal.md](14-adr-terminal.md)。
+**交互式终端（ConPTY + 双向流）没有做**，理由在 [13-handover.md](13-handover.md)。
+
+## 6. 对外接口
+
+### 6.1 CLI
+
+| 命令 | 做什么 |
+| --- | --- |
+| `hearth --version` | 打印版本（快速路径，不读配置） |
+| `hearth chat [flags] [prompt]` | 跑一轮并把答案流到 stdout |
+| `hearth web [flags]` | 在 loopback 上开浏览器界面 |
+| `hearth session fork|archive` | 在某个 seq 处分叉；标记会话不再开新工作 |
+| `hearth import <old-dir>` | 只读导入上一代会话树（`--dry-run` 先出计划） |
+| `hearth index` | 读或重建 SQLite 索引（`--rebuild` / `--stats` / `--search`） |
+| `hearth goal start|status|end` | 记录、查看、结束目标 |
+| `hearth schedule add|list|remove|next|run` | 定时任务 |
+| `hearth plugin new|list|start|stop|call|doctor` | 插件 |
+| `hearth expert list|show` | 专家名册 |
+| `hearth skill list|show` | 模型实际被提供到的技能 |
+| `hearth subagent ...` | 子代理树、计时、续跑、打断 |
+| `hearth team ...` | 列团队或在共享板上跑一个 |
+| `hearth market ...` | 安装 / 卸载插件包 |
+| `hearth doctor` | 环境检查 |
+
+用法文本本身是冻结契约：[contracts/cli.md](contracts/cli.md)。
+
+### 6.2 HTTP 与 WebSocket
+
+服务只监听 loopback。实测这一构建的路由：
+
+| 分组 | 路由 |
+| --- | --- |
+| 能力与名录 | `GET /api/capabilities`、`GET /api/workbenches`、`GET /api/presents` |
+| 会话 | `GET/POST /api/sessions`、`GET /api/sessions/{id}`、`POST .../messages`、`POST .../cancel`、`POST .../steer`、`POST .../workbench` |
+| 事件 | `GET /api/sessions/{id}/events`、`GET .../stream`（WS） |
+| 终端 | `GET /api/sessions/{id}/terminal`（WS；read-only 会话没有） |
+| 审批 | `POST /api/sessions/{id}/approvals/{approvalId}` |
+| 目标与子代理 | `GET .../goal`、`GET .../subagents` |
+| 文件 | `GET .../files`、`GET .../file`、`PUT .../file`（可带 `expectedSha256`）、`POST .../revert` |
+| 诊断与阅读 | `GET .../diff`（带 `?path=` 时给逐行 diff）、`GET .../search?q=`、`GET .../attachments/{attachmentId}` |
+| 团队 | `GET /api/teams`、`GET /api/teams/{board}` |
+
+路径、状态码与帧在 [contracts/api.md](contracts/api.md)（译文 [contracts/api.zh.md](contracts/api.zh.md)）。
+
+### 6.3 协议与认证
+
+- 除健康检查外的 API 要 `Authorization: Bearer <token>`。
+- 部分端点（如 `/api/capabilities`）还要求 `X-Hearth-Protocol: 1` 与**同源** `Origin`，
+  否则 400。
+- WS 升级需要子协议或协议头。
+- 访问本机端口时，如果机器上设了系统代理，命令行的 HTTP 客户端要显式绕过代理，
+  否则会把 loopback 请求发给代理。
+
+## 7. 界面
+
+浏览器界面在 `web/`：React 19 + TypeScript + Vite，**没有 UI 框架、没有 CSS 框架**，
+虚拟化自己写。构建产物 `web/dist` 被编进二进制。
+
+| 面板 | 组件（`web/src/components/`） | 做什么 |
+| --- | --- | --- |
+| 左栏 | `ChatViewHost`、`SessionHeader` | 会话列表、新建、搜索 |
+| 聊天流 | `ChatFlow`、`Transcript`、`ChatAssistantMessage`、`ChatProcessGroup` | 消息、思考要点、产物卡、虚拟滚动 |
+| 工具卡 | `ToolCard` | 一次工具调用的输入、输出、截断提示 |
+| 输入区 | `Composer` | 发消息、计划模式开关、附件、斜杠命令 |
+| 审批 | `ApprovalDialog` | 对一次待批动作裁决 |
+| 改动 | `TurnChanges`、`DiffList` | 按轮的改动；统一文本与左右两列可切换 |
+| 编辑器 | `EditorPane`（Monaco，懒加载）、`FileTree`、`Tabs` | 读写文件、草稿、外部写盘提示 |
+| 搜索 | `SearchPanel` | 整个工作区按子串搜，点命中跳到那一行并高亮 |
+| 工作台 | `Workbench`、`WorkbenchPicker` | 切换能力包、标签页、停靠区 |
+| 终端 | `TerminalPanel` | 一次一条命令 |
+| 目标 / 子代理 / 团队 | `GoalPill`、`SubagentPanel`、`TeamBoards` | 目标状态、子代理树、共享任务板 |
+| 交付物 | `Presents` | `present` 登记过的文件清单 |
+| 设置 | `SettingsPage`、`CapabilityPanel` | 外观与本进程被配置成了什么 |
+| 状态栏 | `StatusBar` | 连接状态、重新同步、统计 |
+
+桌面壳在 `apps/desktop`：Tauri 2，自己的 cargo workspace，启动时拉起本机服务再装窗口。
+它**谁都不许 import**，也**不进 `check.ps1`**（否则 Linux CI 要装 webkit2gtk）。
+
+## 8. 项目构成
+
+### 8.1 25 个产品 crate，四层
+
+`architecture.yaml` 是权威；下面这张表是同一份信息，外加每个 crate 拥有什么。
+
+| 层 | crate | 拥有什么 |
+| --- | --- | --- |
+| L0 | `core` | 事件信封、id、规范 JSON、错误种类、摘要 |
+| L0 | `config` | 配置文件、home 目录、默认值、校验 |
+| L1 | `exec` | 起进程、杀进程树、沙箱钩子 |
+| L1 | `sandbox` | job object / AppContainer、Landlock、`sandbox-exec` |
+| L1 | `mcp` | MCP 客户端：stdio 与 HTTP 两种传输 |
+| L1 | `skill` | 技能发现、frontmatter、扫描 |
+| L1 | `net` | HTTP GET/POST、TLS 根证书、HTML→文本 |
+| L1 | `experts` | Markdown 写的专家/团队名册 |
+| L2 | `session` | 日志存储、投影、压缩、fork、二进制块 |
+| L2 | `llm` | provider 契约、SSE 客户端、内容分段 |
+| L2 | `tool` | 注册表、执行器、策略、审批、内置工具 |
+| L2 | `protocol` | 与界面共享的 wire 类型 |
+| L2 | `agent` | 轮次循环、历史、钩子、收件箱 |
+| L2 | `store` | SQLite 索引与它的检索 |
+| L2 | `import` | 导入外来的会话日志 |
+| L2 | `subagent` | 目录、描述符、后端、归档、权限 |
+| L2 | `goal` | 目标的领域模型、事件、折叠、运行时认领 |
+| L2 | `schedule` | rrule 子集与时刻表 |
+| L2 | `market` | 索引、摘要校验的安装、能发现篡改的卸载 |
+| L2 | `plugin` | 讲 stdio JSON-RPC 的插件宿主 |
+| L2 | `team` | 共享工作板、并行 worker、任务图 |
+| L2 | `context` | 压缩块、裁剪、账本 |
+| L2 | `workbench` | 能力包的解析、工具收窄、日志里的归属 |
+| L3 | `server` | HTTP/1.1 + WebSocket，全部路由 |
+| L3 | `cli` | `hearth` 二进制与它的子命令 |
+
+分层图不是建议：边指向上层时 `make arch` 让构建失败。一个 crate 就是一个边界。
+
+### 8.2 其它目录
+
+| 路径 | 是什么 | 规矩 |
+| --- | --- | --- |
+| `tests/` | 语言中立的判据：一致性用例、fixture、golden | 只读——永远不要改用例去让某个 reader 通过 |
+| `tools/` | `archcheck`、`bench` | 只在构建期用，不进二进制 |
+| `docs/` | 决策、记录、对比、运维 + 冻结契约 | 分类见 [README.md](README.md) |
+| `web/` | React 界面，构建进 `web/dist` | 界面依赖为零；`web/src/api/protocol.ts` 必须与 `crates/protocol` 同一次提交里改 |
+| `apps/` | 图形外壳 | 谁都不许 import 它 |
+| `skills/` | 随树发布的技能 | 技能是数据不是代码 |
+| `workbenches/` | 内置工作台的源文件 | 运行时扫描根在配置里，不是这里 |
+| `examples/` | 能跑的样例（一个插件） | 要么一直能跑，要么删掉 |
+| `scripts/` | `sync.cjs`、安装脚本 | 运行时不许依赖它们 |
+| `bin/` | 发布二进制，手工重建 | 不是 cargo 产物 |
+
+### 8.3 前端
+
+`web/package.json`：React 19.3.1、Vite 8.3.8、vitest 5.1.0、Monaco 0.54、
+`@tanstack/react-virtual`；依赖清单只有四项运行时依赖。界面“依赖为零”是一项决策，
+不是疏忽：要加 npm 依赖得先有决策记录。
+
+### 8.4 契约与语料
+
+冻结的东西在 [contracts/](contracts/README.md)：v1 事件格式、CLI 文本、HTTP/WS 协议、
+M4–M6 的 crate 接口面。守约的证明是 `tests/` 下的语料：36 个事件用例、34 个 HTTP 用例、
+8 个 WS 用例、5 份 fixture 日志、3 个 golden，全部语言中立。
+
+## 9. 安全模型
+
+按「最坏情况先假设」写：
+
+- **fail closed**：约束不住的沙箱拒绝启动；跑不了的检查报 `SKIP`；没做完的一波不许标成做完。
+- **点名制**：没被 `policy.rs` 点名的工具会被兜底规则**静默拒绝**——忘了点名是拒绝，不是放行。
+- **危险清单**：删盘、格盘、关机、下载并执行、换 shell 之类的命令会被转成待批，而不是直接跑。
+- **审批**：每个需要裁决的动作先写 `approval/request`，再等人；`never` 下直接拒绝。
+- **收窄只减不加**：工作台只能减工具，不能授权；沙箱与审批是进程级的。
+- **loopback + token**：服务只监听本机，API 要 bearer token，部分端点还要协议头与同源 Origin。
+- **日志即审计**：`tool/call`、`tool/result`、`approval/decision`、`file/write` 全在日志里，
+  重启后仍在。
+
+## 10. 构建、验证、发布
+
+本机实测（2026-11-23，`cargo clean` 之后从零全量）：
+
+| 门禁 | 结果 |
+| --- | --- |
+| `pwsh .\check.ps1` | `check: ok`，215.4s，exit 0 |
+| `cargo test --workspace --offline`（`check.ps1` 内） | 聚合 **1684 passed / 0 failed** |
+| `cd web; npx vitest run` | **70 files / 764 tests passed** |
+| `npx tsc --noEmit` | 干净 |
+| `cargo build --release -p hearth-cli --offline` | 67.7s；`bin/hearth.exe` 与 `target/release/hearth.exe` SHA-256 一致 |
+
+完整门禁的顺序（`make check` / `check.ps1` 与 CI 一致）：
+`cargo fmt --check` → `cargo clippy -D warnings` → `archcheck` → `cargo test --offline` →
+web 测试与类型检查 → `check-links.cjs`（文档链接与反引号里的仓库路径）→
+`check-translations.cjs`（契约原文与译文的围栏代码块、标题层级、表格行数不走散）。
+
+CI（`.github/workflows/`）：
+
+- `ci.yml`：每次推送都跑；Windows 与 Ubuntu 上跑 1.89 这个下限，lint 与 web 跑当前 stable。
+- `bench.yml`：手动触发。
+- `release.yml`：打 tag 时跑，或 dry run；2026-11-20 演练过，产出三个平台的原生产物。
+
+**推送**在这张网络上不能用 `git push`（github.com:443 被重置），`origin/master` 靠 REST API 维护：
+
+```powershell
+node scripts/sync.cjs --dry "提交信息"        # 先说会做什么，什么都不写
+node scripts/sync.cjs "提交信息"              # 提交、推送、对齐
+node scripts/sync.cjs --message-file note.txt # 多段式信息
+node scripts/sync.cjs --no-commit             # 只推送并对齐当前 HEAD
+```
+
+排比一行标题长的信息一律用 `--message-file`：反引号、引号和空行在文件里能活下来。
+
+## 11. 诚实的边界
+
+这份说明书同样要说清**没做什么**：
+
+- **交互式终端**没有做。终端只是一次一条命令；要 ConPTY + 双向流，而且一条能跑任意命令的
+  UI 通路必须先过策略与审批。理由写在 [13-handover.md](13-handover.md)，不是忘了。
+- **工作台前端**只到阶段一：停靠 chrome、手稿页、完整设置页未交付（[15-workbenches.md](15-workbenches.md) §8）。
+- **纯 Rust 文档写出器**是 [09-platform-tier.md](09-platform-tier.md) 里刻意没做的非目标。
+- **office 的格式转换**不可用（doctor 报 `convert=missing`），需要 LibreOffice。
+- **pty** 现在没有：`shell` 走管道，交互式程序不会渲染（doctor 会说明）。
+- 还缺什么，账本在 [agent-gaps.md](agent-gaps.md)。
+
+## 12. 延伸阅读
+
+| 你想 | 读 |
+| --- | --- |
+| 从别人手里接过这棵树 | [13-handover.md](13-handover.md) |
+| 知道一次改动必须守哪些规则 | [../AGENTS.md](../AGENTS.md) |
+| 知道什么被冻结 | [contracts/README.md](contracts/README.md) |
+| 理解 agent 执行层 | [agent-comparison.md](agent-comparison.md)、[agent-gaps.md](agent-gaps.md) |
+| 看界面移植的取舍 | [16-chat-ui-port.md](16-chat-ui-port.md) |
+| 看每个目录放什么 | [../README.md](../README.md)、[../crates/README.md](../crates/README.md) |

@@ -179,16 +179,64 @@ waterfall 插件式恢复（hearth 是内建策略，不是可插拔监听器，
 
 ---
 
+## I. 工具执行
+
+| 能力 | DSH 在哪 | hearth 现状 | 状态 |
+|---|---|---|---|
+| 工具批次并发（按 `executionMode` 分组、`maxParallel` 默认 10、`concluded` 提前结束整轮、中止时对未执行调用逐个 `skip`） | `core/tools/src/batch.ts` `executeToolBatch` | `crates/agent/src/agent.rs` 的 `run_tools` 把连续的 `parallel_safe` 调用切段交给 `run_group`：`std::thread::scope` 按 `Options::max_parallel`（默认 `DEFAULT_MAX_PARALLEL = 10`）分块并发；结果仍按调用顺序落日志（顺序是契约，不是调度副产品）；非 safe 调用是屏障。声明面在 `crates/tool/src/contract.rs` 的 `Tool::parallel_safe`（默认 false），`Registry::parallel_safe` 对未知名 fail closed，`Executor::parallel_safe` 转发给三个 `ToolRunner` 适配器。目前只有 `fs_read`/`fs_glob`/`fs_grep`/`read_image`/`web_fetch`/`web_search` 为 true | 已实现（`concluded` 提前结束与取消时的 `skipped` 行见下面两行） |
+| `ask_user` 中途提问并等回答 | `interaction/tool-ask-user` | `crates/tool/src/builtin/ask.rs` 的 `ask_user` 工具 + `crates/tool/src/asker.rs` 的 `Asker` trait。**走的是审批那条路**：请求写成 `approval/request`（payload 里 `kind: "question"`），答案沿 `approval/decision` 的 `note` 回来——一个问题与一次审批从循环的角度是同一件事，轮次被一个人挡住了，另起一对事件只会换来同一种阻塞的另一个名字。宿主决定工具**是否存在**：`builtin::Options.asker = None` 时 `ask_user` 根本不在工具表里（缺一个工具是可发现的，一个永远失败的工具不是）。CLI 宿主 `StdinAsker` 只在 stdin 是终端时装上；Web 宿主 `WebAsker` 写请求后轮询日志里的 decision，600s 超时、可取消。空问题直接拒（不送达宿主），空答案算答案（`the user answered without typing anything`，不能交给循环换成 `(no output)`），宿主失败时带 `ask_unanswered` 码回给模型，因为模型只能对具体原因行动 | 已实现（不新增事件类型、不改路由；`read-only`/`workspace-write` 都允许它，它不碰磁盘也不是权限。前端审批框按 `ask_user` 分支成「代理在问你 / 回答·不回答」，空回答不许提交） |
+| 重复调用提醒（同工具同参第 3/5/8 次，advisory 不阻断） | `guard/repeat-tool-reminder` | `crates/agent/src/repeat.rs`：模型看到的历史里，同一工具同一参数的第 3/5/8 次调用把一句提示附在**工具结果末尾**；提示是**从日志推导**的（`annotate` 扫一遍重建出来的消息列表），不写成事件——I1 仍然成立，重启后同一份日志推导出同一句提示。用户消息（含 steering）清零计数；参数按 canonical JSON 比较，键序不同算同一次 | 已实现 |
+| 每工具协作式超时 | `guard/timeout-policy` | `Tool::timeout() -> Option<Duration>`（默认 `None`）+ `Call.deadline`：执行器在调用前用工具声明的预算盖一个截止时刻（`serde(skip)`，不进日志也不进重放），工具在能停的地方停。`fs_grep` 声明 30s 并在每个文件之间检查，超预算时把已找到的匹配一并交回并说明可能不完整；`fs_glob` 声明 20s 同理；`shell` 自己不声明预算（长命令是它的用途），但若外层给了截止时刻就把命令超时夹到剩余时间里，`timeoutMs` 记生效值、`timeoutBudgetMs` 记是预算把它压下来的。**没有强制看门狗**：`&dyn Tool` 没有 `static` 生命周期，`thread::scope` 会在作用域结束 join（等于没超时），detach 会让写工具在后台继续写盘——一个工具若不能自己停，执行器就不假装能替它停，所以写工具一律 `None` | 已实现 |
+| 批次结算（一个工具宣告整轮结束、同批剩余标 `skip`；取消不留孤儿 `tool/call`） | `core/tools/src/batch.ts` 的 `BatchSettlement.concluded` | `crates/agent/src/payload.rs` 的两个名字：`CONCLUDE_META = "conclude"`（`meta.conclude == true` 的工具结果宣告本轮结束）与 `CODE_SKIPPED = "skipped"`。`run_tools` 每跑完一段就查这一段里有没有 `conclude`，命中就把后面的调用逐条写成 `tool/result`：`is_error: true`、`code: "skipped"`、`output: "skipped: an earlier tool in this step concluded the turn (call id …)"`——没跑不是失败，两者靠 code 区分。取消同理写 `CODE_CANCELLED` 而不是提前 return：以前那条路径会把后面的结果丢在日志外，留下一对没有结果的 `tool/call`。结果槽位是 `Vec<Option<Result>>`，收尾时仍为空就返回 `Refused`（`no result was recorded for tool call …`）：按构造不可达，但拒绝比编造结果好 | 已实现 |
+| 模型一段程序批量调工具（PTC 子集） | `tool-executor-ptc` | `batch` 工具在**执行器里**展开（`crates/tool/src/batch.rs` + `Executor::expand_batch`），不是注册表里的普通工具：注册表里的工具拿不到执行器，要拿就形成 `Registry → Tool → Registry` 的环；让执行器自己展开，环不存在，而且「每条子调用走同一道门」是结构上成立的（策略、审批、预算、spill 全都照常生效）。参数是 `{"calls":[{"tool":…,"args":{…}}]}`，上限 `BATCH_MAX_CALLS = 20`（`ExecutorOptions::batch_max`，0 表示不提供该工具），嵌套 `batch` 直接拒（`batch_nested`，「要嵌套就把那些调用写在这里」），子调用串行（子调用会触发审批，一个人只能按顺序回答），每条结果带 `calls[i]: <tool> (ok=…[, code=…])` 的行头，整份结果 meta 记 `batchCalls` | 已实现（是 Rust 原生实现，不是「模型生成 SDK 的程序」；没有嵌套上限、没有 SDK 生成、没有独立进程） |
+| 计划模式（只读调研，先出方案再动手） | 类似 `packages/plan`（DSH 侧实现细节未在本树核对） | `crates/agent/src/agent.rs`：`PLAN_TOOLS = ["fs_read","fs_glob","fs_grep","read_image","web_fetch","web_search"]`、`plan_allows(name)`、`CODE_PLAN_READ_ONLY`、`PLAN_BRIEF`。开关是 `Options::plan_mode: Arc<AtomicBool>`（`set_plan_mode`），**故意不落日志**：重启回到普通模式，丢一把没执行的锁比显示一把没人执行的锁诚实。开启后的一个回合里：`step` 只广告白名单里的工具（打不了的工具不该被广告）并临时追加一条 `PLAN_BRIEF` system 消息（不落盘）；`run_tools` 对白名单外的调用不执行，直接写一条 `plan_read_only` 的 `tool/result`（被拒也要配对，否则是孤儿，且它不是屏障，周围的读仍可重叠）。白名单用**名字**而不是能力查询，没列上的一律拒，失败方向是「不写」；`batch` 故意不在里面，因为它能藏嵌套写。开关随消息走：`PostMessageRequest.plan` → `TurnContext.plan` → 宿主 `set_plan_mode`，所以「只看不改」不会莫名其妙地延续到下一条消息 | 已实现 |
+| 大输出落盘再引用（spill） | `packages/spill` | `crates/tool/src/executor.rs` 的 `spill`：非错误输出超过 `ExecutorOptions::spill_bytes`（接线处 `DEFAULT_SPILL_BYTES = 32 KiB`；必须低于 `truncate::DEFAULT_MAX_BYTES = 64 KiB`，因为内置工具会先把自己的输出砍到 64 KiB，阈值高于它就永远不触发——真机实测 128 KiB 在 1.3 MB 的 `fs_grep` 上确实一次都没触发）时，**整份原文**先写进 `<工作区>/.hearth/spill/<callId>-<毫秒>.txt`，再走原来的截断。transcript 里留前 4 KiB 预览加一句「完整内容在 `…`，用 fs_read 分页读」，meta 里记 `spillPath`/`spillBytes`。落盘目录必须在工作区内，因为 `fs_read` 对工作区外一律 `outside_workspace` 拒绝——给一个读不到的路径等于没给。写盘失败时保留完整输出并记 `spillError`，不假装文件在。错误输出不落盘 | 已实现 |
+| 上下文超限自动压缩 | 超过窗口时自动摘要 | `Options::compact_after_bytes`（默认 `DEFAULT_COMPACT_AFTER_BYTES = 512 KiB`，0 关闭）：每轮开始、构造请求之前按历史字节数判断，超限就自己走一遍手动路径同一套事务——`compaction/start` → 摘要 → `compaction/summary{replaces}` → `compaction/end{ok:true}`，然后**从日志重建**历史（`Projection` 在摘要处清空消息，模型看到的就只有摘要与最近的轮次）。摘要失败或为空时记 `compaction/summary-error` + `end{ok:false}`，历史保持原样、这一轮照常跑：压缩是尽力而为，不该因为一次housekeeping 失败挡住对话。只在轮次边界触发，绝不在步内——步内重建历史会丢掉还在飞的工具调用 | 已实现 |
+
+**并发的三条代价**：一条调用返回 Err 时，同组里已经发出的调用不会撤回——只有只读工具被标成
+safe，所以「多发了几次读」是可接受的代价，而写工具永远是屏障；审批仍是串行的（`Approver`
+在调用线程上问人），并行组里混进需要审批的调用时它自己会排队等锁；工具 panic 只让那一条调用
+变成 `Refused` 错误，不带走整轮。
+
+## J. 界面动作
+
+| DSH 做过的事 | 出处 | 本树 | 状态 |
+|---|---|---|---|
+| 斜杠命令（`/plan` 之类） | `packages/commands` | `web/src/state/slash.ts`：`/plan` 翻转这条消息的计划模式、`/help` 列出命令；未知命令拒发并提示「前面加一个空格」发字面量。命令只活在浏览器里，一个字节都不发送 | 已交付两条，不做假命令 |
+| 权限预设（会话中途切换审批的宽松度） | `interaction/permission-presets` | 无。`--approve` 只有 `web`/`never`/`always`，是启动时操作者的一次决定（`crates/cli/src/web.rs` 的 `web_approve_mode`） | **故意不做**，理由见下 |
+
+**为什么不给界面一个「放宽审批」的开关**：`--approve=never` 是操作者在启动时签的字，界面上再出现一个
+能把 `never` 改成 `always` 的按钮，等于把那个签字撤销掉——而撤销签字的人恰好是它本要防的人。
+这与本树拒绝做交互式终端是同一条理由：一条能跑任意命令、又先越过策略的 UI 通路，就是一个不写日志的后门。
+
+能做的只有反方向：让**这一条消息**比会话设置更严（每次都问，哪怕策略本来允许）。它需要
+`PostMessageRequest` 加一个成员、`TurnContext` 转发、执行器的策略外面再包一层 Ask，以及前端一个只说「更严」的开关；
+没做是因为它和计划模式在效果上重叠（计划模式已经把写工具拿掉了），而多一条「只是更啰嗦」的通路不值它跨的四层。
+
+
+---
+
 ## 汇总：按「该优先补什么」
 
 | 优先级 | 缺口 | 状态 |
 |---|---|---|
 | ~~P0~~ | E 子代理：结构化输出、进程外后端、容量槽 >1、catalog、cold resume | **已交付** S1–S5 + W1（`47118db`/`cec20ec`/`a42df34`/`ea42128`/`cae8d74`/`5343e28`）+ S2/S3/S4 收尾（`maxActive`/`ChildLock`/`Providers`/`Delivery`/`interrupt`/`continuation`/`delegationDepth`） |
 | — | B 输入队列 | **已交付**双持久队列 `agent/inbox` + `Agent::kick`/`enqueue`/`pending`（G3/G4）；`/steer` 与运行中 POST 早已持久落日志（`03ab35d`） |
+| — | J 界面动作：斜杠命令 | **已交付** `/plan` 与 `/help`（`web/src/state/slash.ts`，命令不出浏览器）；未知命令拒发并提示用前导空格发字面量 |
+| — | J 界面动作：权限预设 | **故意不做**。`--approve` 是启动时操作者的签字，界面里放宽它就是后门；只有「这一条消息更严」的方向可做，与计划模式效果重叠而未做（`docs/agent-gaps.md` §J） |
 | ~~P1~~ | F 目标续跑 revision/CAS + 打断 | **已交付** revision/CAS（W3 `d6c98b2`）+ per-step race fence（`hearth_goal::fence` + `goalfence::hook`，B 波 `30e760c`）；steer 也已补（G5：`next-step` 队列在每步前被 claim 并记录） |
 | ~~P1~~ | H 压缩 surfaceOp + pruner + 事务 | **已交付** surfaceOp 与 tool-result-pruner（W4 `6150b27`）+ 三事件事务/孤儿检测/summary-error 失败不隐藏（C 波）；image-offload 在此设计下无对象可卸 |
 | ~~P2~~ | C waterfall 扩展点 | **已交付** 三相位 hooks（W5 `69aa3c9` + D 波）+ 通用 `Dispatch` 的 `emit`/`serial` 观察面（G2） |
 | ~~P2~~ | G 团队依赖图 + journal | **已交付**（W6 `fedd8fe`） |
+| — | I 工具执行：每工具超时 | **已交付** `Tool::timeout` + `Call.deadline`（协作式，不进日志/重放）；`fs_grep` 30s、`fs_glob` 20s 逐文件检查，`shell` 夹取外层预算；8 条测试（含「声明预算的工具真的看到截止时刻」「没声明就永远没有」「序列化里没有 deadline」）；写工具一律不声明，因为没有强制看门狗 |
+| — | I 工具执行：重复调用提醒 | **已交付** `crates/agent/src/repeat.rs`（第 3/5/8 次同参调用给模型一条提示，日志里不写；用户消息清零）；4 条单测 + 4 条集成测试（含重启后重建仍带提示） |
+| — | I 工具执行：计划模式 | **已交付** `Options::plan_mode`（`Arc<AtomicBool>`，不落日志）+ `PLAN_TOOLS` 白名单：开启的回合只广告、只执行 6 个读取工具，其余写一条 `plan_read_only` 的 `tool/result`；`PLAN_BRIEF` 临时 system 消息不落盘；开关随消息走（`PostMessageRequest.plan` → `TurnContext.plan` → 宿主），3 条集成测试（写工具不广告不执行、同一回合不开就是旧的、brief 不进日志）+ 1 条服务端用例（`plan:true` 到达 runner、省略即 false）+ 前端「计划模式」胶囊 + 双语契约 §4.6 |
+| — | I 工具执行：批次结算 | **已交付** `meta.conclude` 宣告整轮结束、同批剩余逐条写 `code: skipped` 的 `tool/result`；取消改为写 `CODE_CANCELLED` 而不是提前返回（不再丢结果、不再留孤儿 `tool/call`）；结果槽位为空时拒绝而不是编造；3 条集成测试（conclude 停住、取消留全配、普通批次不受影响） |
+| — | I 工具执行：batch 工具 | **已交付** 执行器里展开的 `batch`（`crates/tool/src/batch.rs`）：最多 20 条子调用、拒嵌套、逐条走策略/审批/预算/spill、结果带行头与 `batchCalls`；6 条单元测试（跑通两条、未接线时不存在、spec 只在确有工具时出现、三种畸形参数、嵌套拒、一条失败不牵连其他） |
+| — | I 工具执行：并行调用 | **已交付** `run_tools` 分段并发 + `Tool::parallel_safe` 声明（只读 6 个为 true、写工具是屏障、结果仍按调用序落日志） |
+| — | I 工具执行：自动压缩 | **已交付** `Options::compact_after_bytes`（默认 512 KiB，0 关闭）+ 轮次边界的 `compact_now`：自己写 `compaction/start`/`summary`/`end` 三事件、从日志重建历史；摘要失败记 `summary-error` 并保留全部历史；4 条集成测试（真的不再发送被压掉的记录、短历史不动、0 关闭、失败不隐藏） |
+| — | I 工具执行：ask_user | **已交付** `ask_user` 工具（`crates/tool/src/builtin/ask.rs`）+ `Asker` trait：请求复用 `approval/request`（`kind: "question"`），答案沿 `approval/decision.note` 回来；没有 asker 时工具不存在；CLI 走 stdin（仅终端）、Web 走日志轮询（600s 超时/可取消）；空问题不送达、空答案仍是答案；前端「代理在问你」+ 空回答不许提交；4 条工具单测 + 1 条注册用例 + 2 条策略断言 + 1 条 decision note 回读 + 2 条前端用例 |
+| — | I 工具执行：spill | **已交付** 超 **32 KiB**（`DEFAULT_SPILL_BYTES`，必须低于 64 KiB 的截断线，否则内置工具先砍掉的字节永远救不回来）的原文落 `<工作区>/.hearth/spill/`、transcript 留 4 KiB 预览 + 可 `fs_read` 的路径、meta 记 `spillPath`/`spillBytes`；写盘失败保留原文并记 `spillError`；5 条测试（整份逐字节可读回 / 低于阈值不写 / 写盘失败不撒谎 / 阈值必须低于截断线 / 40 KiB 输出在接线阈值下真的落盘）；真机 1.3 MB `fs_grep` 落盘 65 570 字节，transcript 只留 4 319 字节 |
 | — | A 的跨命令常驻宿主 | 已实现（H7：`hearth web` 每会话持一个 `Agent`，工具/插件/MCP 只装配一次，跨轮复用到会话结束；H4 每轮后抽干 `agent/inbox`。**未**引入后台守护进程——跨 CLI 命令仍靠日志与 `hearth-goal`/`hearth-schedule` 另起一次 `run()`） |
 
 ---

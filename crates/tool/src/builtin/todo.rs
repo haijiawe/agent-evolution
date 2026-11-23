@@ -156,6 +156,7 @@ mod tests {
             name: "todo_write".into(),
             args,
             workspace: ".".into(),
+            deadline: None,
         }
     }
 

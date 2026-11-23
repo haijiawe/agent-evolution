@@ -2498,6 +2498,7 @@ impl Server {
         let body: PostMessageRequest = self.parse_json(request)?.unwrap_or(PostMessageRequest {
             text: String::new(),
             attachments: None,
+            plan: false,
         });
         validate_text(&body.text)?;
         if let Some(attachments) = &body.attachments {
@@ -2696,6 +2697,7 @@ impl Server {
         }
         let worker = self.clone();
         let text = body.text.clone();
+        let plan = body.plan;
         thread::spawn(move || {
             let context = TurnContext {
                 cancel: cancel.clone(),
@@ -2707,6 +2709,7 @@ impl Server {
                     state: Arc::clone(&worker.shared.state),
                     session: sid.clone(),
                 })),
+                plan,
             };
             let _ = runner.run_turn(&context, &sid, &text);
             let mut shared = lock_state(&worker.shared.state);

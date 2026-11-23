@@ -14,11 +14,13 @@ pub mod history;
 pub mod hooks;
 pub mod inbox;
 pub mod payload;
+pub mod repeat;
 pub mod summarizer;
 pub mod tool;
 
 pub use agent::{
-    Agent, AttachmentHook, Clock, DeltaHook, Options, RunResult, SteeringHook, TextHook,
+    plan_allows, Agent, AttachmentHook, Clock, DeltaHook, Options, RunResult, SteeringHook,
+    TextHook, CODE_PLAN_READ_ONLY, PLAN_TOOLS,
 };
 pub use cancel::{Cancel, Cause};
 pub use dispatch::{Dispatch, EventView, Listener, Problem};
@@ -31,9 +33,9 @@ pub use hooks::{is_hook_phase, Hook, HookCall, HookOutcome, Hooks, HOOK_PHASES};
 pub use inbox::{Inbox, Msg, Target};
 pub use payload::{
     clip_system, error_event, llm_call, normalize_stop, step_end, step_start, stop_with_calls,
-    turn_end, turn_reason, turn_start, usage_payload, user_message, CODE_CANCELLED,
-    MAX_SYSTEM_BYTES, STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
-    TURN_CANCELLED, TURN_COMPLETED, TURN_ERROR,
+    turn_end, turn_reason, turn_start, usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED,
+    CONCLUDE_META, MAX_SYSTEM_BYTES, STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS,
+    STOP_TOOL_USE, TURN_CANCELLED, TURN_COMPLETED, TURN_ERROR,
 };
 pub use summarizer::{
     clip_summary, strip_thinking, ProviderSummarizer, Summary, DEFAULT_SUMMARY_BYTES,

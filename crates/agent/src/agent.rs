@@ -8,7 +8,7 @@
 //! the frozen events-v1 order; the envelope step is 1-based while payload
 //! indices stay 0-based.
 
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,10 +26,10 @@ use crate::inbox::{Inbox, Msg, Target};
 use crate::payload::{
     assistant_attempt, clip_system, error_event, llm_call, normalize_stop, request_context,
     request_header, step_end, step_start, stop_with_calls, turn_end, turn_reason, turn_start,
-    usage_payload, user_message, CODE_CANCELLED, MAX_SYSTEM_BYTES, STOP_CANCELLED, STOP_END_TURN,
-    STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
+    usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, MAX_SYSTEM_BYTES,
+    STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
 };
-use crate::tool::{EventLog, ToolRunner};
+use crate::tool::{EventLog, ToolResult, ToolRunner};
 
 /// Callback receiving each streamed text fragment.
 pub type TextHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -82,6 +82,22 @@ pub struct Options {
     pub tools: Option<Arc<dyn ToolRunner>>,
     pub max_steps: usize,
     pub max_retries: usize,
+    /// Upper bound on tool calls in flight at once inside one parallel group.
+    /// One is the old behaviour; the default matches the reference
+    /// implementation's batch width (10).
+    pub max_parallel: usize,
+    /// Compact the older half of the log when the next request would exceed
+    /// this many bytes. Zero means the loop never compacts by itself and only
+    /// the model's own `compress` call or an operator's manual compaction runs.
+    pub compact_after_bytes: usize,
+    /// Plan mode: the turn may only look, never touch. Shared rather than a
+    /// plain `bool` because the surface that flips it (the HTTP route) and the
+    /// loop that enforces it are different threads on one resident agent.
+    ///
+    /// It is deliberately not persisted in the log: a restart comes back in
+    /// the normal mode, which can write. Losing the lock is a smaller lie than
+    /// showing a lock that is not being enforced.
+    pub plan_mode: Arc<AtomicBool>,
     /// The HTTP layer already wrote `turn/start` and `user/message`.
     pub prompt_recorded: bool,
     pub steering: Option<SteeringHook>,
@@ -131,6 +147,9 @@ impl Options {
             tools: None,
             max_steps: 24,
             max_retries: 2,
+            max_parallel: DEFAULT_MAX_PARALLEL,
+            compact_after_bytes: DEFAULT_COMPACT_AFTER_BYTES,
+            plan_mode: Arc::new(AtomicBool::new(false)),
             prompt_recorded: false,
             steering: None,
             on_text: None,
@@ -163,6 +182,88 @@ pub struct RunResult {
     pub text: String,
     /// One of `TURN_COMPLETED`, `TURN_CANCELLED`, `TURN_ERROR`.
     pub reason: &'static str,
+}
+
+/// The history's size, as the request will carry it: text bytes, tool-call
+/// arguments, and the bytes of any image the model is about to be sent.
+///
+/// This is not a token count: the loop cannot see a tokenizer, and an estimate
+/// that errs toward *not* compacting is the honest direction — a needless
+/// summary replaces records a reader can no longer see.
+fn request_bytes(history: &[Message]) -> usize {
+    let mut total = 0usize;
+    for message in history {
+        total += message.content.len();
+        for call in &message.tool_calls {
+            total += call.name.len() + call.args.to_string().len();
+        }
+        for part in &message.parts {
+            total += match part {
+                ContentPart::Text(text) => text.len(),
+                ContentPart::Image { media_type, data } => media_type.len() + data.len(),
+            };
+        }
+    }
+    total
+}
+
+/// How many tool calls one parallel group may have in flight. Ten is what the
+/// reference implementation batches by; it is a small number on purpose — a
+/// model asking for thirty reads does not get thirty threads over a workspace
+/// whose filesystem may be on a spinning disk.
+pub const DEFAULT_MAX_PARALLEL: usize = 10;
+
+/// When the model's next request would carry more than this many bytes of
+/// history, the loop compacts the log's older half before sending it.
+///
+/// The number is a guess at where providers start refusing, made deliberately
+/// large: compaction costs a provider call and replaces records a reader can no
+/// longer see in the transcript, so it must only fire on sessions that are
+/// genuinely long. Zero turns it off, which is what a caller that wants manual
+/// control sets.
+pub const DEFAULT_COMPACT_AFTER_BYTES: usize = 512 * 1024;
+
+/// The tools a plan-mode turn may still use: the ones that only observe.
+///
+/// This is a name allowlist, not a capability query, because the loop has no
+/// `Tool` trait to ask. A name that is not listed is refused even if a later
+/// build adds something harmless under a new name: the failure direction is
+/// "no writes", which is the only safe one for a mode whose whole point is
+/// that nothing is touched yet. `batch` is refused on purpose - it can hide a
+/// write inside a nested call the executor dispatches, and the loop cannot see
+/// through it.
+pub const PLAN_TOOLS: [&str; 6] = [
+    "fs_read",
+    "fs_glob",
+    "fs_grep",
+    "read_image",
+    "web_fetch",
+    "web_search",
+];
+
+/// Whether a tool may run while the session is planning.
+pub fn plan_allows(name: &str) -> bool {
+    PLAN_TOOLS.contains(&name)
+}
+
+/// Code on a `tool/result` for a call a plan-mode turn refused to run.
+pub const CODE_PLAN_READ_ONLY: &str = "plan_read_only";
+
+/// What the model is told while plan mode is on. A mode that changes which
+/// tools exist must say so in words too: a model that only discovers the wall
+/// by hitting it spends steps on refusals instead of on the plan.
+const PLAN_BRIEF: &str = "Plan mode is on for this turn. You may only observe: read files, search, and fetch. Nothing you say is written to the workspace, and the tools that would write are not being offered to you. Work out what should change, where, and in what order, then say so as a plan the human can read. Do not claim to have changed anything; the human will leave plan mode and ask you to execute.";
+
+/// What changes while a turn runs, threaded through the step functions.
+///
+/// `repeats` is derived from history at the turn boundary and updated as tool
+/// calls go out; `plan` is read once at that same boundary so the model is not
+/// told one thing and faced with another halfway through. They travel together
+/// because every step needs both, and neither is session state: the counts reset
+/// on a new user message and the plan flag belongs to that one message.
+struct TurnFlags {
+    repeats: crate::repeat::RepeatGuard,
+    plan: bool,
 }
 
 /// Phase values for [`Agent::phase`]. Kept as `u8` in an atomic because the
@@ -241,6 +342,18 @@ impl Agent {
     /// A handle callers use to cancel an in-flight turn.
     pub fn canceller(&self) -> Cancel {
         self.opt.cancel.clone()
+    }
+
+    /// Turn plan mode on or off. The next turn that starts reads it; a turn
+    /// already running keeps the mode it started with, because flipping it
+    /// mid-turn would let a write through a wall the model was told about.
+    pub fn set_plan_mode(&self, on: bool) {
+        self.opt.plan_mode.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether plan mode is on right now.
+    pub fn plan_mode(&self) -> bool {
+        self.opt.plan_mode.load(Ordering::SeqCst)
     }
 
     // ---- the resident surface ---------------------------------------------
@@ -403,10 +516,13 @@ impl Agent {
         // is byte for byte the text-only history it has always built.
         let hidden = self.opt.hidden.clone();
         let hide = move |seq: u64| hidden.as_ref().map(|hook| hook(seq)).unwrap_or(false);
-        let mut history = match &self.opt.attachments {
-            Some(hook) => to_llm_messages_hiding(&snap, &self.opt.system, hook.as_ref(), &hide),
-            None => to_llm_messages_hiding(&snap, &self.opt.system, &|_| Vec::new(), &hide),
+        // The same builder runs twice when a compaction happens below: once for
+        // the history as the log stands, and once after the summary is appended.
+        let build = |snapshot: &Snapshot| match &self.opt.attachments {
+            Some(hook) => to_llm_messages_hiding(snapshot, &self.opt.system, hook.as_ref(), &hide),
+            None => to_llm_messages_hiding(snapshot, &self.opt.system, &|_| Vec::new(), &hide),
         };
+        let mut history = build(&snap);
 
         // PromptRecorded: adopt the turn the HTTP layer already opened instead
         // of writing turn/start + user/message a second time.
@@ -428,7 +544,43 @@ impl Agent {
             history.push(Message::user(text));
         }
 
-        let steps = self.steps(turn, &mut history);
+        // Auto-compaction happens at a turn boundary and never mid-step: the
+        // summary clears the projection's message list, so it is safe only while
+        // the history in hand is about to be rebuilt anyway. A turn that grows
+        // past the window through its own tool results is compacted at the start
+        // of the next turn; doing it inside the step loop would need a second
+        // history builder and could drop a tool call whose result is still in
+        // flight.
+        if self.opt.compact_after_bytes > 0
+            && request_bytes(&history) > self.opt.compact_after_bytes
+        {
+            match self.compact_now() {
+                Ok(true) => match self.snapshot() {
+                    Ok(fresh) => history = build(&fresh),
+                    Err(e) => return (RunResult::default(), Some(e)),
+                },
+                // Nothing was replaceable (the tail is all there is) or the
+                // summarizer failed and said so on the log. The turn proceeds:
+                // compaction is best effort, and refusing to run because a
+                // housekeeping step failed would be worse than a large request.
+                Ok(false) => {}
+                Err(e) => return (RunResult::default(), Some(e)),
+            }
+        }
+
+        // The repetition reminder is derived here rather than recorded: the log
+        // already says which calls happened, in what order, so the same scan over
+        // the same records rebuilds the same reminders after a restart (I1).
+        //
+        // The plan flag is read once, at the turn boundary: a mode that changed
+        // halfway through a turn would mean the model was told one thing and
+        // faced another. Both facts live in one struct because they travel
+        // together through the step functions.
+        let mut flags = TurnFlags {
+            repeats: crate::repeat::annotate(&mut history),
+            plan: self.plan_mode(),
+        };
+        let steps = self.steps(turn, &mut history, &mut flags);
         let reason = turn_reason(steps.stop);
         // Serial listeners run at the boundary between the last step and the
         // turn's own close: this is the one place a listener may need to finish
@@ -546,6 +698,97 @@ impl Agent {
         Ok(seq)
     }
 
+    /// Compact the log's older turns once, writing the same three records the
+    /// manual path writes: `compaction/start`, then either
+    /// `compaction/summary` or `compaction/summary-error`, then
+    /// `compaction/end`.
+    ///
+    /// The transaction is opened before anyone is asked for text, so a process
+    /// that dies here leaves an orphan a reader can see (the session crate's
+    /// `open_compaction` reports exactly that) instead of a silent half-write.
+    ///
+    /// Returns whether a summary actually replaced a range. `Ok(false)` is not
+    /// an error: a log whose only remaining records are the recent tail has
+    /// nothing to compact, and a summarizer that failed has already said so on
+    /// the log.
+    fn compact_now(&self) -> Result<bool> {
+        let events = self.opt.log.read_all()?;
+        let plan = hearth_session::plan_compaction(&events, 0)?;
+        if plan.is_empty() {
+            return Ok(false);
+        }
+        // Exactly the events the plan covers, in log order: the summary replaces
+        // that range and nothing else, so handing it the whole log would
+        // describe events the record does not claim.
+        let covered: Vec<Event> = events
+            .iter()
+            .filter(|event| event.seq >= plan.from && event.seq <= plan.to)
+            .cloned()
+            .collect();
+        self.emit(
+            0,
+            0,
+            (
+                EventType::COMPACTION_START,
+                json!({"from": plan.from, "to": plan.to}),
+            ),
+        )?;
+        // No fallback text: a summary that is not the model's words would become
+        // the permanent record of what those events said.
+        let summarizer = crate::summarizer::ProviderSummarizer::new(
+            Some(Arc::clone(&self.opt.provider)),
+            self.opt.model.clone(),
+        );
+        let text = match summarizer.summarize(&covered) {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => {
+                self.emit(
+                    0,
+                    0,
+                    (
+                        EventType::COMPACTION_SUMMARY_ERROR,
+                        json!({"reason": "empty", "message": "the summarizer returned no text"}),
+                    ),
+                )?;
+                self.emit(
+                    0,
+                    0,
+                    (
+                        EventType::COMPACTION_END,
+                        json!({"ok": false, "reason": "empty"}),
+                    ),
+                )?;
+                return Ok(false);
+            }
+            Err(err) => {
+                self.emit(
+                    0,
+                    0,
+                    (
+                        EventType::COMPACTION_SUMMARY_ERROR,
+                        json!({"reason": "error", "message": err.message()}),
+                    ),
+                )?;
+                self.emit(
+                    0,
+                    0,
+                    (
+                        EventType::COMPACTION_END,
+                        json!({"ok": false, "reason": "error"}),
+                    ),
+                )?;
+                return Ok(false);
+            }
+        };
+        let payload = json!({
+            "summary": text,
+            "replaces": {"from": plan.from, "to": plan.to},
+        });
+        self.emit(0, 0, (EventType::COMPACTION_SUMMARY, payload))?;
+        self.emit(0, 0, (EventType::COMPACTION_END, json!({"ok": true})))?;
+        Ok(true)
+    }
+
     fn record_error(&self, message: &str, code: &str, retryable: bool) {
         // Append failures on the diagnostic channel are deliberately ignored;
         // the primary outcome is carried by the turn's own events.
@@ -594,7 +837,7 @@ impl Agent {
 
     // ---- step loop --------------------------------------------------------
 
-    fn steps(&self, turn: u32, history: &mut Vec<Message>) -> StepsOut {
+    fn steps(&self, turn: u32, history: &mut Vec<Message>, flags: &mut TurnFlags) -> StepsOut {
         let mut text = String::new();
         for index in 0..self.opt.max_steps {
             if self.opt.cancel.is_cancelled() {
@@ -636,6 +879,7 @@ impl Agent {
                                 };
                             }
                             history.push(Message::user(&msg.text));
+                            flags.repeats.reset();
                         }
                         Ok(None) => break,
                         Err(e) => {
@@ -652,13 +896,16 @@ impl Agent {
                     for s in steer() {
                         if !s.trim().is_empty() {
                             history.push(Message::user(s));
+                            // A steering message is a new instruction: the same
+                            // signal that clears the counts on a rebuilt history.
+                            flags.repeats.reset();
                         }
                     }
                 }
             }
 
             let step_no = index as u32; // 0-based payload index, same as step()
-            let out = self.step(turn, step_no, history);
+            let out = self.step(turn, step_no, history, flags.plan);
             text.push_str(&out.text);
             if !out.text.is_empty() || !out.calls.is_empty() {
                 let mut m = Message::assistant(&out.text);
@@ -707,19 +954,39 @@ impl Agent {
                         };
                     }
                 };
-                if let Err(e) =
-                    self.run_tools(turn, count as u32, &out.calls, tools.as_ref(), history)
-                {
-                    let stop = if is_cancelled(&e) {
-                        STOP_CANCELLED
-                    } else {
-                        STOP_ERROR
-                    };
+                let concluded = match self.run_tools(
+                    turn,
+                    count as u32,
+                    &out.calls,
+                    tools.as_ref(),
+                    history,
+                    flags,
+                ) {
+                    Ok(concluded) => concluded,
+                    Err(e) => {
+                        let stop = if is_cancelled(&e) {
+                            STOP_CANCELLED
+                        } else {
+                            STOP_ERROR
+                        };
+                        return StepsOut {
+                            count,
+                            stop,
+                            text,
+                            error: Some(e),
+                        };
+                    }
+                };
+                if concluded {
+                    // The tool said the turn is over. Asking the provider again
+                    // would be the loop second-guessing the only party that knows
+                    // why the work stopped; the leftover calls are already
+                    // recorded as skipped.
                     return StepsOut {
                         count,
-                        stop,
+                        stop: STOP_END_TURN,
                         text,
-                        error: Some(e),
+                        error: None,
                     };
                 }
                 continue;
@@ -749,18 +1016,24 @@ impl Agent {
         }
     }
 
-    fn step(&self, turn: u32, index: u32, history: &[Message]) -> StepOut {
+    fn step(&self, turn: u32, index: u32, history: &[Message], plan: bool) -> StepOut {
         let step_no = index + 1; // envelope step is 1-based; payload index stays 0-based
         self.cur_turn.store(turn, Ordering::SeqCst);
         self.cur_step.store(step_no, Ordering::SeqCst);
         let _ = self.emit(turn, step_no, step_start(index, &self.opt.model));
 
-        let specs = self
+        let mut specs = self
             .opt
             .tools
             .as_ref()
             .map(|t| t.specs())
             .unwrap_or_default();
+        // Plan mode narrows the offer as well as guarding the call: a tool the
+        // model cannot call should not be advertised, or every step becomes a
+        // refusal the model has to learn from instead of a plan.
+        if plan {
+            specs.retain(|spec| crate::plan_allows(&spec.name));
+        }
 
         // Seam 1 (`pre-step`): the message list the provider is about to receive.
         // The rewrite is transient — it shapes this request, it does not edit the
@@ -768,6 +1041,13 @@ impl Agent {
         // hook installed => `history.to_vec()` unchanged, byte-for-byte the loop
         // this crate shipped before.
         let mut messages = history.to_vec();
+        if plan {
+            // Transient, like every other seam rewrite: this shapes the request,
+            // it does not become a record. Recorded policy in the log would have
+            // to be folded by every reader, and the mode is a property of how the
+            // turn runs, not of what the session is.
+            messages.push(Message::system(PLAN_BRIEF));
+        }
         if !self.opt.hooks.is_empty() {
             match self.opt.hooks.run_pre_step(turn, index, messages) {
                 Ok((next, changed)) => {
@@ -1219,14 +1499,114 @@ impl Agent {
         calls: &[ToolCall],
         tools: &dyn ToolRunner,
         history: &mut Vec<Message>,
-    ) -> Result<()> {
+        flags: &mut TurnFlags,
+    ) -> Result<bool> {
+        // Calls the runner declares independent run together; every other call
+        // is a barrier that runs alone. The split is by *consecutive* runs, so a
+        // serial call between two reads keeps them from overlapping something
+        // they might observe.
+        //
+        // Every slot starts empty and is filled by whoever ran that call, so a
+        // step that stops early (a tool concluded the turn, or the user
+        // cancelled) still has a place to record "this one never ran". A call
+        // without a `tool/result` is an orphan in the log, and the pairing is a
+        // contract readers rely on.
+        let mut outcomes: Vec<Option<Result<ToolResult>>> =
+            (0..calls.len()).map(|_| None).collect();
+        // Which call ended the turn, if any. Kept as an index so the leftover
+        // records can name the call that did it instead of a bare "skipped".
+        let mut concluded_by: Option<usize> = None;
+        let mut cancelled = false;
+        let mut next = 0;
+        while next < calls.len() {
+            if self.opt.cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            // A refused call still gets a result: a call without one is an
+            // orphan, and the pairing is what readers rely on. It is not a
+            // barrier either, so the reads around it can still overlap.
+            if flags.plan && !crate::plan_allows(&calls[next].name) {
+                outcomes[next] = Some(Ok(plan_refusal(&calls[next].name)));
+                next += 1;
+                continue;
+            }
+            let end = if tools.parallel_safe(&calls[next].name) {
+                let mut end = next + 1;
+                while end < calls.len() && tools.parallel_safe(&calls[end].name) {
+                    end += 1;
+                }
+                end
+            } else {
+                next + 1
+            };
+            let group = if end == next + 1 {
+                vec![tools.run(calls[next].clone())]
+            } else {
+                self.run_group(&calls[next..end], tools)
+            };
+            for (offset, result) in group.into_iter().enumerate() {
+                outcomes[next + offset] = Some(result);
+            }
+            // A concluding call stops the *rest of the batch*. The group it was
+            // in has already run — concurrency means we cannot take that back —
+            // but nothing after it is dispatched.
+            let stop_at = (next..end).find(|index| match &outcomes[*index] {
+                Some(Ok(result)) => concluded(result),
+                _ => false,
+            });
+            if let Some(index) = stop_at {
+                concluded_by = Some(index);
+                break;
+            }
+            next = end;
+        }
+
+        if cancelled || concluded_by.is_some() {
+            let (code, why) = match concluded_by {
+                Some(index) => (
+                    CODE_SKIPPED,
+                    format!(
+                        "skipped: an earlier tool in this step concluded the turn (call id {})",
+                        calls[index].id
+                    ),
+                ),
+                None => (
+                    CODE_CANCELLED,
+                    "skipped: the turn was cancelled before this call ran".to_string(),
+                ),
+            };
+            for slot in outcomes.iter_mut() {
+                if slot.is_none() {
+                    // `is_error` is true because the call did not produce what it
+                    // promises; the code keeps "never ran" distinct from "failed".
+                    *slot = Some(Ok(ToolResult {
+                        output: why.clone(),
+                        is_error: true,
+                        code: code.to_string(),
+                        truncated: false,
+                        meta: None,
+                        parts: Vec::new(),
+                    }));
+                }
+            }
+        }
+
         let mut msgs = Vec::with_capacity(calls.len());
         let mut parts: Vec<ContentPart> = Vec::new();
-        for call in calls {
-            if self.opt.cancel.is_cancelled() {
-                return Err(cancelled_error());
-            }
-            let res = tools.run(call.clone())?;
+        for (call, slot) in calls.iter().zip(outcomes) {
+            let res = match slot {
+                Some(result) => result?,
+                // Unreachable by construction: every slot is either filled by a
+                // run or by the skip pass above. Refusing loudly beats writing a
+                // result for a call nobody can explain.
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::Refused,
+                        format!("no result was recorded for tool call {}", call.id),
+                    ))
+                }
+            };
             let mut m = Map::new();
             m.insert("callId".into(), json!(call.id));
             m.insert("tool".into(), json!(call.name));
@@ -1262,7 +1642,11 @@ impl Agent {
                 }
             }
             if res.code == CODE_CANCELLED {
-                return Err(cancelled_error());
+                // The tool itself reported cancellation. Keep walking the batch:
+                // the remaining results are already in hand, and returning here
+                // used to leave them out of the log. `cancelled` is raised so the
+                // turn still ends as cancelled once every record is written.
+                cancelled = true;
             }
             // Providers reject an empty tool message, so substitute a marker.
             let output = if res.output.is_empty() {
@@ -1273,6 +1657,13 @@ impl Agent {
                 }
             } else {
                 res.output
+            };
+            // The log keeps what the tool produced; the model copy also carries
+            // the advisory when this is the 3rd/5th/8th identical call. The next
+            // turn rebuilds history from the log and re-derives the same text.
+            let output = match flags.repeats.note(&call.name, &call.args) {
+                Some(note) => format!("{output}\n\n{note}"),
+                None => output,
             };
             msgs.push(Message::tool_result(&call.id, output));
             if !res.parts.is_empty() {
@@ -1293,7 +1684,92 @@ impl Agent {
                 .with_parts(parts),
             );
         }
-        Ok(())
+        if cancelled {
+            // The records are on disk first; the outcome is still a cancelled
+            // turn, which is what callers and the turn footer expect.
+            return Err(cancelled_error());
+        }
+        Ok(concluded_by.is_some())
+    }
+
+    /// Run one contiguous group of calls the runner declared parallel-safe.
+    ///
+    /// Results come back **in call order**, never completion order: the log's
+    /// sequence is the contract (I1), and a reader must not be able to tell that
+    /// two records were produced by two threads. A tool that panics is reported
+    /// as an error for that one call — `Executor` already turns a panic into a
+    /// result, so this only catches a runner that does not.
+    fn run_group(&self, group: &[ToolCall], tools: &dyn ToolRunner) -> Vec<Result<ToolResult>> {
+        let width = self.opt.max_parallel.max(1);
+        let mut out = Vec::with_capacity(group.len());
+        for chunk in group.chunks(width) {
+            let mut slot: Vec<Option<Result<ToolResult>>> =
+                (0..chunk.len()).map(|_| None).collect();
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|call| {
+                        let call = call.clone();
+                        scope.spawn(move || tools.run(call))
+                    })
+                    .collect();
+                for (i, handle) in handles.into_iter().enumerate() {
+                    slot[i] = Some(match handle.join() {
+                        Ok(result) => result,
+                        // Unwinding out of the loop would lose the turn's other
+                        // results and leave the log mid-step; one broken tool is
+                        // one broken call, not a dead session.
+                        Err(_) => Err(Error::new(
+                            ErrorKind::Refused,
+                            "tool panicked while running in parallel",
+                        )),
+                    });
+                }
+            });
+            out.extend(slot.into_iter().map(|s| {
+                s.unwrap_or_else(|| {
+                    Err(Error::new(
+                        ErrorKind::Refused,
+                        "parallel tool slot was never filled",
+                    ))
+                })
+            }));
+        }
+        out
+    }
+}
+
+/// Whether a result asked the loop to end the turn at this point.
+///
+/// Only the tool that produced the result can answer this: the loop never infers
+/// a conclusion from an empty output or an error. A malformed `conclude` value
+/// (a string, a number) reads as "no", because guessing intent from data the
+/// contract does not describe is how a reader starts lying.
+fn concluded(result: &ToolResult) -> bool {
+    result
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get(CONCLUDE_META))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+/// The result the loop writes for a call plan mode refused to run.
+///
+/// `is_error` is true because the model asked for something that did not happen:
+/// a silent success would leave it believing a file changed. The code is its own
+/// so a reader can tell this apart from a tool that failed on its own.
+fn plan_refusal(name: &str) -> ToolResult {
+    ToolResult {
+        output: format!(
+            "plan mode: {name} was not run. This turn may only observe ({}); write tools are refused until the session leaves plan mode.",
+            PLAN_TOOLS.join(", ")
+        ),
+        is_error: true,
+        code: CODE_PLAN_READ_ONLY.to_string(),
+        truncated: false,
+        meta: None,
+        parts: Vec::new(),
     }
 }
 

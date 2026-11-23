@@ -451,11 +451,20 @@ export class SessionStore {
   async sendMessage(
     text: string,
     attachments: readonly OutgoingAttachment[] = [],
+    plan = false,
   ): Promise<boolean> {
     const trimmed = text.trim();
     if (trimmed === '') return false;
     try {
-      await this.options.api.postMessage(this.options.sessionId, trimmed, attachments);
+      // Plan mode rides on this one message (see PostMessageRequest.plan): it is
+      // not remembered anywhere, so the next message says what it wants. The
+      // four-argument call happens only when it is on, which keeps every other
+      // request identical to what older servers and tests already see.
+      if (plan) {
+        await this.options.api.postMessage(this.options.sessionId, trimmed, attachments, true);
+      } else {
+        await this.options.api.postMessage(this.options.sessionId, trimmed, attachments);
+      }
       return true;
     } catch (error) {
       this.setActionError(errorMessage(error));

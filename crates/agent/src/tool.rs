@@ -33,6 +33,18 @@ pub struct ToolResult {
 pub trait ToolRunner: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
     fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult>;
+
+    /// Whether `run` may be called concurrently with another call from the same
+    /// step that also answers `true`.
+    ///
+    /// Defaults to `false` because that is the only honest default: a runner
+    /// that has not been told otherwise cannot promise that two of its tools
+    /// will not observe each other's half-finished work. The loop treats a
+    /// `false` call as a barrier — it runs alone, in call order, exactly as
+    /// every call did before this method existed.
+    fn parallel_safe(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// The slice of a session store the agent appends events to and reads identity

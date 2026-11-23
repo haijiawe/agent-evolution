@@ -22,9 +22,11 @@
   gap: 10px;
   height: 44px;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-raised);
+  /* 会话头不再是独立的一条色带：它现在坐在阅读列那张卡片里，
+     所以底色交出去（DSH 实测：标题行与卡片同色，只有一条细线）。 */
+  background: transparent;
   color: var(--text);
 }
 

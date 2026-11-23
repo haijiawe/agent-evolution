@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod asker;
+pub mod batch;
 pub mod builtin;
 pub mod contract;
 pub mod executor;
@@ -17,12 +19,14 @@ pub mod truncate;
 pub use approval::{
     AllowAll, ApprovalRequest, Approver, Decision, DecisionRecorder, Policy, PolicyFunc,
 };
+pub use asker::{AskRequest, Asker};
+pub use batch::{BatchCall, BATCH_MAX_CALLS, BATCH_TOOL, CODE_BATCH_NESTED, DEFAULT_BATCH_MAX};
 pub use builtin::{
-    all, dangerous, names, Dangerous, FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool,
-    Options, PresentTool, ReadImageTool, SearchConfig, ShellTool, TodoWriteTool, WebFetchTool,
-    WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, CODE_AMBIGUOUS, CODE_BINARY, GOAL_META_KEY,
-    MAX_IMAGE_BYTES, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED,
-    SHELL_CODE_SANDBOX, WEB_CODE_BAD_CONTENT,
+    all, dangerous, names, AskUserTool, Dangerous, FsEdit, FsGlob, FsGrep, FsRead, FsWrite,
+    GoalEndTool, Options, PresentTool, ReadImageTool, SearchConfig, ShellTool, TodoWriteTool,
+    WebFetchTool, WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED,
+    CODE_AMBIGUOUS, CODE_BINARY, GOAL_META_KEY, MAX_IMAGE_BYTES, SHELL_CODE_BLOCKED,
+    SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX, WEB_CODE_BAD_CONTENT,
 };
 pub use contract::{
     decode_args, Call, Meta, Result, Tool, CODE_CANCELLED, CODE_DENIED, CODE_IO_ERROR,
@@ -151,6 +155,40 @@ mod tests {
             .contains(&"goal_end".to_string()));
     }
 
+    /// A question tool with nobody to answer it is a tool that can only lie, so
+    /// it is absent from the set rather than present and failing.
+    #[test]
+    fn ask_user_exists_only_where_a_person_can_answer() {
+        struct Fixed(&'static str);
+        impl crate::Asker for Fixed {
+            fn ask(&self, request: crate::AskRequest) -> std::result::Result<String, String> {
+                Ok(format!("{}{}", self.0, request.question.len()))
+            }
+        }
+
+        let options = Options::new(DefaultLimits);
+        assert!(!names(&options).contains(&"ask_user".to_string()));
+        assert!(!Registry::new(all(&options))
+            .names()
+            .contains(&"ask_user".to_string()));
+
+        let mut options = Options::new(DefaultLimits);
+        options.asker = Some(Arc::new(Fixed("db:")));
+        let registry = Registry::new(all(&options));
+        assert!(registry.names().contains(&"ask_user".to_string()));
+
+        let executor = Executor::from_registry(registry, ExecutorOptions::default());
+        let runner: &dyn ToolRunner = &executor;
+        let result = runner.run(Call::new(
+            "c9",
+            "ask_user",
+            json!({"question": "which db?"}),
+            ".",
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(result.output, "db:9");
+    }
+
     /// The platform tools appear only when their capability is configured, so a
     /// caller can read the tool list and know what this turn can actually do.
     /// A sandbox that records being asked to confine a command.
@@ -232,5 +270,318 @@ mod tests {
         });
         let with_search = names(&options);
         assert!(with_search.contains(&"web_search".to_string()));
+    }
+    /// A tool that declares a budget and reports whether the executor stamped
+    /// it, so the plumbing is checked from the tool side — where a real tool
+    /// reads it — and not from the field it happens to live in.
+    struct Budgeted {
+        budget: Option<std::time::Duration>,
+    }
+
+    impl Tool for Budgeted {
+        fn spec(&self) -> hearth_llm::ToolSpec {
+            hearth_llm::ToolSpec {
+                name: "budgeted".into(),
+                description: "Report the deadline it was given".into(),
+                schema: json!({"type":"object","properties":{}}),
+            }
+        }
+
+        fn timeout(&self) -> Option<std::time::Duration> {
+            self.budget
+        }
+
+        fn call(&self, call: Call) -> Result {
+            match call.remaining() {
+                Some(left) => Result::ok(format!(
+                    "budget:{:?}:{}",
+                    self.budget,
+                    left <= self.budget.expect("declared")
+                )),
+                None => Result::ok("budget:none".to_string()),
+            }
+        }
+    }
+
+    fn run_budgeted(budget: Option<std::time::Duration>) -> String {
+        let registry = Registry::new(vec![Arc::new(Budgeted { budget }) as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(registry, ExecutorOptions::default());
+        executor
+            .run(Call::new("c1", "budgeted", json!({}), "."))
+            .output
+    }
+
+    #[test]
+    fn a_declared_budget_reaches_the_tool_as_a_deadline() {
+        let seen = run_budgeted(Some(std::time::Duration::from_secs(5)));
+        assert!(seen.starts_with("budget:Some(5s):true"), "{seen}");
+    }
+
+    #[test]
+    fn a_tool_that_declares_no_budget_gets_no_deadline() {
+        assert_eq!(run_budgeted(None), "budget:none");
+    }
+
+    #[test]
+    fn the_deadline_never_enters_the_serialized_call() {
+        // A call that gets recorded or replayed must not carry a moment that has
+        // already passed: the JSON is the request the model made, nothing else.
+        let bounded = Call::new("c1", "echo", json!({"text":"hello"}), ".")
+            .with_budget(std::time::Duration::from_secs(5));
+        let json = serde_json::to_value(&bounded).expect("serialize");
+        assert!(json.get("deadline").is_none(), "{json}");
+        let back: Call = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back.deadline, None);
+        assert_eq!(back.id, bounded.id);
+        assert_eq!(back.args, bounded.args);
+    }
+
+    /// Returns exactly `bytes` bytes so the spill boundary is arithmetic, not
+    /// guesswork.
+    struct Big {
+        bytes: usize,
+    }
+
+    impl Tool for Big {
+        fn spec(&self) -> hearth_llm::ToolSpec {
+            hearth_llm::ToolSpec {
+                name: "big".into(),
+                description: "Return a long line".into(),
+                schema: json!({"type":"object","properties":{}}),
+            }
+        }
+
+        fn call(&self, _call: Call) -> Result {
+            Result::ok("x".repeat(self.bytes))
+        }
+    }
+
+    fn temp_workspace(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("hearth-spill-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp workspace");
+        dir.to_string_lossy().into_owned()
+    }
+
+    fn run_big(bytes: usize, spill_bytes: usize, workspace: String) -> (Result, String) {
+        let registry = Registry::new(vec![Arc::new(Big { bytes }) as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                spill_bytes,
+                ..Default::default()
+            },
+        );
+        let result = executor.run(Call::new("c1", "big", json!({}), workspace.clone()));
+        (result, workspace)
+    }
+
+    #[test]
+    fn a_large_output_is_written_to_the_workspace_and_referenced() {
+        // The reference has to be a path fs_read will accept, so the file must be
+        // inside the workspace — this asserts both halves in one place.
+        let (result, workspace) = run_big(5_000, 1_000, temp_workspace("over"));
+        let relative = result
+            .meta
+            .get("spillPath")
+            .and_then(|value| value.as_str())
+            .expect("spillPath")
+            .to_string();
+        let on_disk = std::fs::read_to_string(std::path::Path::new(&workspace).join(&relative))
+            .expect("the spilled file is where the meta says");
+        assert_eq!(on_disk.len(), 5_000, "the file keeps every byte");
+        assert!(result.output.contains(&relative), "{}", result.output);
+        assert!(result.output.contains("spilled"), "{}", result.output);
+        assert!(
+            result.output.len() < 5_000,
+            "the transcript got the preview"
+        );
+        assert_eq!(
+            result
+                .meta
+                .get("spillBytes")
+                .and_then(|value| value.as_u64()),
+            Some(5_000)
+        );
+    }
+
+    #[test]
+    fn an_output_under_the_threshold_is_left_alone() {
+        let (result, workspace) = run_big(500, 1_000, temp_workspace("under"));
+        assert!(result.meta.get("spillPath").is_none());
+        assert_eq!(result.output.len(), 500);
+        assert!(
+            !std::path::Path::new(&workspace)
+                .join(crate::executor::SPILL_DIR)
+                .exists(),
+            "nothing is written when nothing had to be"
+        );
+    }
+
+    #[test]
+    fn the_wired_threshold_is_below_what_the_tools_would_drop_anyway() {
+        // Builtins shorten their own output to truncate::DEFAULT_MAX_BYTES before
+        // the executor runs. A spill threshold at or above that would never fire
+        // while the bytes it was meant to save were already gone.
+        assert!(
+            crate::executor::DEFAULT_SPILL_BYTES < crate::truncate::DEFAULT_MAX_BYTES as usize,
+            "a spilled file can only rescue bytes a tool has not dropped yet"
+        );
+    }
+
+    #[test]
+    fn the_wired_threshold_catches_an_output_the_executor_would_truncate() {
+        // 40 KiB is under the 64 KiB truncation cap, so today it would reach the
+        // transcript whole; with the wired threshold it is saved instead and only
+        // the preview stays inline.
+        let (result, workspace) = run_big(
+            40_000,
+            crate::executor::DEFAULT_SPILL_BYTES,
+            temp_workspace("wired"),
+        );
+        let relative = result
+            .meta
+            .get("spillPath")
+            .and_then(|value| value.as_str())
+            .expect("spillPath")
+            .to_string();
+        let on_disk = std::fs::read_to_string(std::path::Path::new(&workspace).join(&relative))
+            .expect("the spilled file is there");
+        assert_eq!(on_disk.len(), 40_000);
+        assert!(result.output.len() < crate::executor::SPILL_PREVIEW_BYTES + 512);
+    }
+
+    #[test]
+    fn a_failed_spill_keeps_the_output_and_says_so() {
+        // A workspace that is a regular file cannot hold the spill directory. The
+        // model must still get the output it was going to get, plus the reason.
+        let file =
+            std::env::temp_dir().join(format!("hearth-spill-blocker-{}", std::process::id()));
+        std::fs::write(&file, b"not a directory").expect("blocker");
+        let (result, _) = run_big(5_000, 1_000, file.to_string_lossy().into_owned());
+        assert!(result.meta.get("spillError").is_some(), "{:?}", result.meta);
+        assert!(result.meta.get("spillPath").is_none());
+        assert_eq!(result.output.len(), 5_000, "the full output survives");
+    }
+
+    // ---- batch -----------------------------------------------------------
+
+    fn batch_executor(max: usize) -> Executor {
+        let registry = Registry::new(vec![Arc::new(Echo) as Arc<dyn Tool>]);
+        Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                batch_max: max,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// One call in, several results out, in the order the model wrote them.
+    #[test]
+    fn a_batch_runs_every_nested_call_and_labels_the_results() {
+        let executor = batch_executor(crate::batch::BATCH_MAX_CALLS);
+        let result = executor.run(Call::new(
+            "b1",
+            crate::batch::BATCH_TOOL,
+            json!({"calls":[{"tool":"echo","args":{"text":"first"}},{"tool":"echo","args":{"text":"second"}}]}),
+            ".",
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(
+            result.meta.get("batchCalls").and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        let first = result.output.find("first").expect("first result");
+        let second = result.output.find("second").expect("second result");
+        assert!(
+            first < second,
+            "results keep the order they were written in"
+        );
+        assert!(result.output.contains("calls[0]: echo (ok=true)"));
+        assert!(result.output.contains("calls[1]: echo (ok=true)"));
+    }
+
+    /// No budget means no tool: an executor that refuses every batch is a tool
+    /// that only exists to fail.
+    #[test]
+    fn batch_is_refused_when_the_executor_was_not_wired_for_it() {
+        let executor = batch_executor(0);
+        assert!(!executor
+            .specs()
+            .iter()
+            .any(|spec| spec.name == crate::batch::BATCH_TOOL));
+        let result = executor.run(Call::new(
+            "b2",
+            crate::batch::BATCH_TOOL,
+            json!({"calls":[{"tool":"echo","args":{"text":"x"}}]}),
+            ".",
+        ));
+        assert!(result.is_error);
+        assert_eq!(result.code, crate::batch::CODE_BATCH_NESTED);
+    }
+
+    #[test]
+    fn the_batch_spec_appears_only_when_the_tool_does() {
+        assert!(!batch_executor(0)
+            .specs()
+            .iter()
+            .any(|spec| spec.name == crate::batch::BATCH_TOOL));
+        assert!(batch_executor(4)
+            .specs()
+            .iter()
+            .any(|spec| spec.name == crate::batch::BATCH_TOOL));
+    }
+
+    /// A bad shape is the model mistake, and must come back as one.
+    #[test]
+    fn malformed_batches_are_refused_as_bad_arguments() {
+        let executor = batch_executor(4);
+        for args in [
+            json!({}),
+            json!({"calls":[]}),
+            json!({"calls":[{"args":{}}]}),
+        ] {
+            let result = executor.run(Call::new("b3", crate::batch::BATCH_TOOL, args.clone(), "."));
+            assert!(result.is_error, "{} should be refused", args);
+            assert_eq!(result.code, crate::ERR_BAD_ARGS, "{}", result.output);
+        }
+    }
+
+    #[test]
+    fn a_batch_call_inside_a_batch_is_refused_instead_of_recursing() {
+        let executor = batch_executor(4);
+        let result = executor.run(Call::new(
+            "b4",
+            crate::batch::BATCH_TOOL,
+            json!({"calls":[{"tool":"batch","args":{"calls":[]}}]}),
+            ".",
+        ));
+        assert!(result.is_error);
+        assert_eq!(result.code, crate::ERR_BAD_ARGS);
+        assert!(
+            result.output.contains("nesting is refused"),
+            "{}",
+            result.output
+        );
+    }
+
+    /// One broken nested call is one broken result, not a dead batch.
+    #[test]
+    fn a_failing_nested_call_does_not_cancel_the_others() {
+        let executor = batch_executor(4);
+        let result = executor.run(Call::new(
+            "b5",
+            crate::batch::BATCH_TOOL,
+            json!({"calls":[{"tool":"no_such_tool","args":{}},{"tool":"echo","args":{"text":"still here"}}]}),
+            ".",
+        ));
+        assert!(!result.is_error);
+        assert!(
+            result.output.contains("calls[0]: no_such_tool (ok=false"),
+            "{}",
+            result.output
+        );
+        assert!(result.output.contains("still here"), "{}", result.output);
     }
 }

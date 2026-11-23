@@ -318,6 +318,12 @@ export interface Attachment {
 export interface PostMessageRequest {
   text: string;
   attachments?: Attachment[];
+  /**
+   * This turn may look but not touch: the agent gets observing tools only and
+   * writes are refused. Per message, not session state, so a mode never
+   * outlives the turn that asked for it.
+   */
+  plan?: boolean;
 }
 
 /**

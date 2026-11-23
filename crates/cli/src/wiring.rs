@@ -110,6 +110,10 @@ pub struct BuildOptions<'a> {
     /// provides stays, which is what `hearth chat` did before workbenches
     /// existed and what a caller with no pack root still gets.
     pub workbench: Option<&'a hearth_workbench::Workbench>,
+    /// Somewhere a human can answer a question about this turn. `None` means no
+    /// `ask_user` tool at all: with nobody reachable, offering the tool would
+    /// only teach the model to fail in a way that looks like a policy problem.
+    pub asker: Option<Arc<dyn hearth_tool::Asker>>,
 }
 
 /// The result of wiring: a registry the loop reads specs from, the policy that
@@ -144,6 +148,8 @@ impl WiredTools {
                 approver: self.approver.clone(),
                 limits: self.limits,
                 workspace: self.workspace.clone(),
+                spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
+                batch_max: hearth_tool::DEFAULT_BATCH_MAX,
             },
         )
     }
@@ -683,6 +689,10 @@ impl hearth_agent::ToolRunner for ExecutorRunner {
         self.executor.specs()
     }
 
+    fn parallel_safe(&self, name: &str) -> bool {
+        self.executor.parallel_safe(name)
+    }
+
     fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
         let input = Call::from_tool_call(&call, self.executor.workspace());
         let out = self.executor.run(input);
@@ -745,6 +755,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     let mut tool_options = hearth_tool::Options::new(options.limits);
     tool_options.data_dir = options.data_dir.clone();
     tool_options.goal = options.goal;
+    tool_options.asker = options.asker.clone();
     // The shell tool starts children; this is the enforcer they are submitted to.
     tool_options.sandbox = options.exec_sandbox.clone();
     match hearth_net::Client::new(hearth_net::ClientOptions {
@@ -1189,6 +1200,8 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                     approver: None,
                     limits: options.limits,
                     workspace: options.workspace.clone(),
+                    spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
+                    batch_max: hearth_tool::DEFAULT_BATCH_MAX,
                 },
             ),
         });
@@ -1307,6 +1320,8 @@ fn build_worker_runner(
                 approver: None,
                 limits: options.limits,
                 workspace: options.workspace.clone(),
+                spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
+                batch_max: hearth_tool::DEFAULT_BATCH_MAX,
             },
         ),
     });
@@ -1724,6 +1739,9 @@ mod tests {
             // log should get.
             log: None,
             workbench: None,
+            // No person is reachable from a unit test, so the question tool
+            // stays out of the set — the same rule the real hosts follow.
+            asker: None,
         }
     }
 

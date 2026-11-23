@@ -5,6 +5,7 @@
 //! goal. A missing capability is a missing tool rather than a tool that fails at
 //! call time, so the tool list is a truthful answer to "what can this turn do".
 
+pub mod ask;
 pub mod danger;
 pub mod fs;
 pub mod goal;
@@ -21,9 +22,11 @@ use std::sync::Arc;
 
 use hearth_exec::{Runner, Sandbox};
 
+use crate::asker::Asker;
 use crate::truncate::Limits;
 use crate::Tool;
 
+pub use ask::{AskUserTool, ASK_CODE_UNANSWERED};
 pub use danger::{dangerous, Dangerous};
 pub use fs::{FsEdit, FsGlob, FsGrep, FsRead, FsWrite, CODE_AMBIGUOUS, CODE_BINARY};
 pub use goal::{GoalEndTool, GOAL_META_KEY};
@@ -59,6 +62,9 @@ pub struct Options {
     /// has nothing to say in a turn nobody is looping over, and offering it
     /// would let the model believe a sentence it wrote stopped something.
     pub goal: bool,
+    /// Somewhere a human can be reached. Without it ask_user is not registered:
+    /// a question nobody can answer must be a missing tool, not a failing one.
+    pub asker: Option<Arc<dyn Asker>>,
 }
 
 impl Options {
@@ -91,6 +97,11 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         Arc::new(shell),
         Arc::new(TodoWriteTool::new(limits)),
     ];
+
+    // Only where a person is reachable. See `Options::asker`.
+    if let Some(asker) = &options.asker {
+        tools.push(Arc::new(AskUserTool::new(Arc::clone(asker))));
+    }
 
     // Only while a loop is open. See `Options::goal`.
     if options.goal {

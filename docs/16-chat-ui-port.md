@@ -409,15 +409,52 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 4. **默认换过来了**：`SessionView` 的 `chatViewEnabled()` 默认真，只有 `localStorage['hearth.chatView'] === 'off'` 才回到老的虚拟化 `Transcript`。ChatView 自带运行时钟（`ChatFlow` 在 `running` 时插 `RunningStatus`），所以新路径不再另画一遍。
 
-**如实回答「没有」的地方**：`hasMore=false`、`loadingOlder=false`、`historyLoadStatus='complete'`、`pendingSubmissions=[]`、`useChatNodeProcess=()=>undefined`（关掉 DSH 的整回合折叠，避免与我们的三档双折）、`chatScroll` 用模块级 Map 按 sessionId 存（刷新即丢，DSH 用持久存储）、`useConnectionState` 只区分 connecting/connected。`openFile` 直接拒绝并说明「这个视图还没有接文件面板」，而不是假装能打开。
+**如实回答「没有」的地方**：`hasMore=false`、`loadingOlder=false`、`historyLoadStatus='complete'`、`pendingSubmissions=[]`、`useChatNodeProcess=()=>undefined`（关掉 DSH 的整回合折叠，避免与我们的三档双折）、`useConnectionState` 只区分 connecting/connected。
+
+5. **随后补上的两处真空（同一天）**——它们原本是「宿主先不接、如实拒绝」，后来都接成了真通路：
+
+| 通道 | 落点 | 为什么原来不通 |
+| --- | --- | --- |
+| 正文里的路径 → 右栏文件 | `web/src/state/openInWorkbench.ts`（会话内广播）+ `ide/Workbench.tsx` 的订阅（有 `line` 走 `store.openHit`，否则 `openFile`）+ `Markdown.tsx` 的 `setFileLinkOpener`/`looksLikeFilePath` | `openFile` 在 ChatView 里只有两个调用方（打开失败重试、回合尾的 `fileMentions`），而我们的助手行没传 `fileMentions`，所以那条通道没有可见入口。于是给 Markdown 加了文件链接：过不了 `SAFE_URL` 但像路径的 `href` 渲染成 `a.md-file-link`。**踩到的坑**：`BlockView` 是 memo 的，opener 是挂载后 effect 才注册，只在渲染时读模块变量会让首屏段落永远停在纯文本——必须 `useSyncExternalStore` 订阅 |
+| 阅读位置 → 刷新后还在 | `web/src/state/chatScroll.ts`（`hearth.chatScroll.<sessionId>`）+ 宿主实现 `chatScroll.save/read` | 原先是模块级 Map，刷新即丢；DSH 存会话设置，我们存浏览器本地存储。**踩到的真缺陷**：宿主原来只在 `useLayoutEffect` 里 `source.update(...)`，而子组件的 layout effect 先跑 ⇒ ChatView 首帧读到空快照 ⇒ 列表一行都没有 ⇒ `restore()` 的兜底把 raw `scrollTop` 写回、被 clamp、`nearBottom` 恒真 ⇒ `commit` 执行 `store.save(null)`，把读者存的位置当成「按了回到底部」抹掉。修法三处：`source.update` 移到渲染期、新增 `announce()` 在 `useLayoutEffect` 里只广播、`use-chat-reading.restore()` 里「兜底落点一律不算贴底」 |
+
+两处都另有一个「点了看不见」的坑：右栏收起时是 **0px 宽的轨道**（`App.tsx` 的 `effectiveRight = dockVisible ? rightWidth : 0`），文件面板 portal 在里面、标签也确实开了，只是宽 0。所以 `SessionView` 在 `wide && filesSlot !== null` 时订阅同一个广播，`!rightOpen` 就 `onToggleRight()` 把右栏展开；窄窗口不订阅，于是 ChatViewHost 照旧如实拒绝并说「右栏的文件面板没打开，跳不过去。」
 
 **代价，写在这里而不是留给下一个人发现**：ChatView 不分页也不虚拟化，长会话是整列渲染；老的 `Transcript` 有虚拟化。真要撑不住的会话，`hearth.chatView=off` 一键退回去，不用重新构建。
 
 **本轮踩到的真坑**：`bin/hearth.exe` 在服务器进程运行时被占用，`Copy-Item` 失败而命令序列继续往下走；我一度以为「内嵌资源没更新」，连着重构三次、还 touch 了 `crates/server/build.rs`。判据不是时间戳：搜二进制里有没有新的 `index-<hash>.js` 名字。以后拷 `bin/` 之前先停进程。
 
+### 4.19 用户说「UI 好像跟 dsh 的界面 UI 不一样」——对的是实测的颜色与左栏形状（已修）
+
+这一轮不是凭印象调的。DSH 的窗口没有开 remote debugging，所以用 `PrintWindow` 抓了它的真窗口（1936×1048，`D:\tmp-shots\dsh-ui-01.png`），再按像素取样，把差异落到具体的颜色值与盒子上；同时用 Edge headless + CDP 抓我们自己的窗口，量同一批盒子。两边读数如下：
+
+| 表面 | DSH 实测 | 我们改前 | 改后 |
+| --- | --- | --- | --- |
+| 左栏 / 窗口底 | `rgb(27, 27, 28)` | `rgb(35, 35, 36)`（`--bg-sunken` = bluish-875） | `rgb(27, 27, 28)` |
+| 对话列卡片 | `rgb(21, 21, 23)`，左上角 (288,48)，圆角约 8px | 与窗口同底，没有卡片边界 | `rgb(21, 21, 23)`，`border-radius: 8px`、`margin: 8px 10px 8px 0` |
+| 顶部条 | 与左栏同色（27），只是被分隔线切开 | `rgb(44, 44, 46)`（`--bg-raised`） | 透明，坐进卡片里 |
+| composer 盒 | `rgb(44, 44, 46)`，圆角 | `rgb(35, 35, 36)`，无圆角、`border-top` 分隔 | `rgb(44, 44, 46)`，`border-radius: 12px`，748 宽居中 |
+| 工具面板 | —（DSH 无此面板） | 1646px 通栏横条 | 748px，与阅读列同宽 |
+
+根因是**我们只有一个底色层级可用**：`web/src/styles.css` 的 `:root` 把应用变量一次性指到 DSH 的别名（`--bg`→bluish-950 即 21；`--bg-raised`→bluish-850 即 44；`--bg-sunken`→bluish-875 即 35），而 `web/src/styles/tokens.css` 的静态色板里**没有 27 这一档**。侧栏于是借用了 875，顶部条借用了 850——都不是 DSH 的那两个值。
+
+修法不是改 875 的值（它还被别处用），而是补一档并给一个语义名：`tokens.css` 加 `--static-neutral-bluish-900: rgb(27, 27, 28)`，三层主题各加 `--alias-bg-nav`（亮色 = bluish-100，暗色 = bluish-900），`styles.css` 的 `:root` 暴露成 `--bg-nav`。`frame.css` 让窗口与左右两栏都用 `--bg-nav`，中列卡片浮在上面；`header.css` 的会话头改透明；`composer.css` 把输入区改成卡片。这样「哪一层是什么」在令牌层就说清楚了，组件不需要知道 DSH 的具体色号。
+
+左栏同时补了三处形状差异，都是照 DSH 真界面对出来的：
+
+- **分组标题写项目名，不写路径**：原来 `shortWorkspace` 给的是 `…/D:/hearth-ui-link`，一列会话里每行都在重复同一串前缀。新增 `workspaceName`（`web/src/components/nav/format.ts`）只取最后一段，完整路径退到 `title`；只有盘符（`D:`）这种说不出项目名的情况才回退 `shortWorkspace`。中列 `session-meta` 那一行同样处理——它原来画的是 `\\?\D:\hearth-ui-link`，那串前缀在 1936 宽的窗口里横着占掉半行。
+- **文件夹图标是纯 CSS 线框**：`.nav-folder` 是一个 13×10 的方框加顶上 7×4 的小标签，跟 DSH 的线条图标同一套语言；用 emoji 会在深色底上冒出彩色，和这一列不是一套。
+- **分组标题不再挂计数**：DSH 的工作区行只有图标和名字。计数本来也不提供信息——下面就是那几行。
+
+会话行还改了三处：`.nav-session-title` 去掉等宽字体（13px），只有「没有标题退回 id」那一档用新增的 `.nav-session-id`（等宽 12px、次要色）——id 是编号，不该长得像标题；`.nav-session-active` 去描边改实心圆角块；`.nav-dot` 从 7px 实心改成 8px 空心环，颜色只留给「等待审批 / 正在跑」这两种需要喊的状态。
+
+改完的读数（Edge headless + CDP，`D:\tmp-shots\shot-chat-v2.mjs`，端口 9571，1936×1048）：`nav` 的背景 `rgb(27, 27, 28)`、composer 盒 `rgb(44, 44, 46)` 且 `{x:729, y:903, w:748, h:102}`、`.hs-head` `{x:280, y:8, w:1646, h:44}`、工具面板宽 748。分组标题文本 `hearth-ui-link`、`title` 属性仍是完整路径、`.nav-folder` 在 DOM 里但不是文字。
+
 ## 5. 与 DSH 的行为差异（诚实清单）
 
 - 布局状态刷新即重置（DSH 相同）。
+- **左栏的分组标题只写项目名**（路径最后一段），完整路径在 title 属性上；`D:` 这种只有盘符的情况退回 shortWorkspace 的「…/前一段/末段」。DSH 的分组是用户可命名的工作区，hearth 的工作区是启动参数里的一个路径，所以这一格只能是推导出来的名字，不是读者自己起的。
+- **颜色是照 DSH 实测值对上的，不是照设计规范推的**：侧栏 rgb(27, 27, 28)、卡片 rgb(21, 21, 23)、composer rgb(44, 44, 46) 三个值来自 DSH 真窗口的像素取样。DSH 换主题时这三个值不必跟着变——hearth 有自己的三层令牌，--bg-nav 在亮色主题下走 bluish-100。web/src/styles.css 里既有的 2552 行没有逐条重审，这一轮只动了这些表面的入口。
 - 左栏版本号显示 `—`：HearthApi 没有 health 方法（`web/src/api/protocol.ts` 的 Health 有 version，但客户端没接）。
 - 字号已接线，但**只覆盖主要文字表面**：`web/src/styles/typography.css` 让正文、composer、工具参数与输出、代码块、编辑器文本、终端与错误码跟着 `--hearth-font-size-*` 变（真机实测设为 18 后 `body` 与 `.composer-input` 的计算字号都是 18px）。侧栏的 13/12/11px、状态栏、设置页自身、按钮与头部标题仍写死 px——它们是次要标签，不是读书的地方；文件头列明了这张清单，没有假装全站都跟着变。
 - 新建会话快捷键是 **Alt+N** 不是 Ctrl+N：Chrome/Edge 保留 Ctrl+N，页面抢不回来；DSH 是桌面壳所以能用 Mod+N。左栏提示与 App 的 keydown 都已按 Alt+N 落实。
@@ -435,8 +472,8 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 - **标准档的过程头不带次数**：DSH 只报活动（「写入文件」），§4.8 里那个「· 1 次」是自己加的，已去掉。
 - **整回合折叠没有接**：`foldCompletedTurns` 与 hearth 自己的三档是两套机制，同时生效会打架；适配层让 `useChatNodeProcess` 恒返回 `undefined`，`ChatNodeSeat` 因此永远渲染成员。
 - **过程组没有 DSH 的展开动画**：`flow-motion.ts`（22.9KB）与 `use-chat-viewport.ts`（51KB）没有搬，展开是瞬时的高度变化；虚拟化仍按条目算，滚动锚定沿用原有实现。
-- **容器换成了 DSH 的，长会话的代价也说清楚**：默认路径现在是 `ChatView`（§4.18），它按 DSH 的假设工作——服务端有 older 分页、滚动位置可持久化、划词交互有 `dispatchInteraction`。这三样在 hearth 里都不存在，所以 `hasMore` 恒 false、滚动位置只在内存里、划词面板不会弹；换来的是 DSH 的贴底跟随、反向滚动、回合轨与「回到最新」。老的虚拟化转录留在 `localStorage['hearth.chatView']='off'`，长会话撑不住时一个键退回去。
-- **新容器里点文件引用打不开**：`openFile` 目前直接拒绝并说明「这个视图还没有接文件面板」，因为 ChatViewHost 没把右栏文件面板接进来；老的 `Transcript` 路径里也没有这条通路。
+- **容器换成了 DSH 的，长会话的代价也说清楚**：默认路径现在是 `ChatView`（§4.18），它按 DSH 的假设工作——服务端有 older 分页、滚动位置可持久化、划词交互有 `dispatchInteraction`。分页在 hearth 里不存在（`hasMore` 恒 false），划词面板也不会弹（没有 `dispatchInteraction` 的接收方）；滚动位置已经改成按会话存浏览器本地存储（§4.18 第 5 条），但**它记的是锚点行 + 偏移，不是像素**：锚点行不在（被压缩挡住、换了档位）时会重锚到第一行并如实改写存档，而不是假装回到原处。换来的是 DSH 的贴底跟随、反向滚动、回合轨与「回到最新」。老的虚拟化转录留在 `localStorage['hearth.chatView']='off'`，长会话撑不住时一个键退回去。
+- **新容器的文件通路依赖「右栏能展开」这一个前提**：助手正文里像路径的片段现在是可点的（`a.md-file-link`），点了会开右栏的文件面板并跳到那一行（给了 `line` 时）。窄窗口（`< 900px`，没有右栏）里这条通路如实失败并说「右栏的文件面板没打开，跳不过去。」——不是静默什么都没发生。老的 `Transcript` 路径里没有这条通路（它不经过 ChatViewHost 的 `openFile`），也不经过 Markdown 的 opener 注册。
 - **WS 快照与 HTTP detail 是两种形状（刻意）**：快照 session 是 protocol-1 冻结的八键 `StreamSession`，不带 title/workbench/pendingApproval；客户端把快照合并进 HTTP detail 而不是替换，首条用户消息后补读一次 detail 取标题。判据与理由见 §4.5 与契约 §4.8。
 
 ## 6. 判据（本机实测，Windows）
@@ -632,6 +669,42 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 运行时钟另测一轮（把假 provider 的块间隔从 5ms 放到 60ms）：发一条消息后 `[role=status]` 1 个、文本「正在思考」，回合结束后 0 个、行数 4→6。截图：`cv-01-old-container.png`、`cv-02-chatview.png`、`cv-03-scrolled-up.png`、`cv-04-back-to-bottom.png`、`cv-05-top.png`、`cv-06-running.png`、`cv-07-finished.png`（`D:\tmp-shots\shell\`）。
 
+### 6.14 文件链接与阅读位置这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0 |
+| `npx vitest run` | **69 files / 751 passed**（上一轮 736；本轮 +15：`openInWorkbench` 5 条、`chatScroll` 3 条、`Workbench` 1 条、`ChatViewHost` 2 条、`SessionView` 2 条，另有 `ChatViewHost` 的 2 条由旧语义改写） |
+| `npx vite build` | exit 0，1.58s |
+| `pwsh .\check.ps1` | exit 0，81s，`check: ok`；Rust 聚合 **118 套 / 1633 passed / 0 failed**（本轮没改 Rust）；日志 `D:\tmp-shots\check-link2.log`。首轮曾在 test 阶段以 `STATUS_STACK_BUFFER_OVERRUN` + `regex_syntax ... not available in rlib format` 失败，单跑同一条测试 6/6 通过、重跑门禁即绿——是构建环境的偶发，不是代码 |
+| `bin/hearth.exe` | SHA-256 `267E322A329C3A047B7835C800133A2390EC5A84119DCD0354FEB007E1576F73`，14,598,656 B（与 `target/release/hearth.exe` 同） |
+| 真机探针 `verify-link6.mjs`（端口 9558） | **8 PASS / 0 FAIL** |
+| 真机探针 `verify-link7.mjs`（端口 9560） | **6 PASS / 0 FAIL** |
+
+读数（都是实测）：`.dock-files-slot` 初始宽 **0**、右栏开关 `aria-pressed=false`；正文里 `a.md-file-link` 的文本是 `main.rs`；点它之后 `.wb-tab` 出现 `main.rs×`、右栏文本含 `println`、轨宽 **629**；手动收起回 0、再点又到 629。滚动那条：真滚轮（`Input.dispatchMouseEvent` 的 `mouseWheel`，程序化改 `scrollTop` 不算读者动作）后存储里是 `{"anchorKey":"evt:8","anchorTop":-338,"scrollTop":460}`；刷新后 60/150/300/600/1200/2500ms 六个采样点全部 `top=460`、存档原样、`[data-chat-following-tail]` 不存在；再滚到底则标记回来、存档被清（\(null\) 就是「我在跟尾部」）。
+
+根因与修法见 §4.18 第 5 条的表；这里只记读数。一个必须写下来的判据：**DOM 里有没有标签不等于读者看不看得见**。第一版修完 `openInWorkbench` 返回 `true`、`.wb-tab` 也确实存在，但轨宽 0，人看到的是「点了没反应」；探针不看返回值，只看 `getBoundingClientRect().width`。
+
+截图：`link6-01-file-open.png`、`link6-02-scrolled.png`、`link6-03-restored.png`、`link7-01-dock-opened.png`（`D:\tmp-shots\shell\`）。
+
+### 6.15 对 DSH 真界面的配色与左栏形状这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0 |
+| `npx vitest run` | **69 files / 752 passed**（上一轮 751；本轮 +1：`Sidebar.test.tsx` 的「分组标题写最后一段、完整路径留在 title」） |
+| `npx vite build` | exit 0，812ms |
+| `pwsh .\check.ps1` | exit 0，97s，`check: ok`（本轮源码上跑的；日志 `D:\tmp-shots\check-ui.log`） |
+| `bin/hearth.exe` | SHA-256 `456B775A9443CC6EC458A45164C335F51D03432F94AE442F4DDA212B700FE37D`（与 `target/release/hearth.exe` 同） |
+| 真机截图 | `D:\tmp-shots\hearth-chat-v2.png`（1936×1048，新外壳） |
+| 对照图 | `D:\tmp-shots\cmp-left2.png`（DSH 左栏与我们的并排） |
+
+读数（Edge headless + CDP，`D:\tmp-shots\shot-chat-v2.mjs` 与 `D:\tmp-shots\measure-meta.mjs`，端口 9581）：`.nav` 背景 `rgb(27, 27, 28)`；composer 盒 `rgb(44, 44, 46)` 且 `{x:729, y:903, w:748, h:102}`；`.hs-head` `{x:280, y:8, w:1646, h:44}`；工具面板宽 748。分组标题 `textContent` 是 `hearth-ui-link`、`title` 属性是 `\\?\D:\hearth-ui-link`；`.nav-folder` 在 DOM 里而标题文字里没有任何图标字符。状态栏五项依次是 `status-dot`、`空闲`、`demo-model`、`序号 10`、`在线`。
+
+两张对照截图：DSH 与我们的窗口都在 1936×1048 下取，左栏 0..300px 裁出来并排放大 1.4 倍（`cmp-left2.png`）。逐像素取样用的是同一台机器上的 PIL（`D:\tmp-shots\cmp2.py`、`zoom.py`）。
+
+一个必须写下来的判据：**「看起来像」要用颜色值和盒子量出来，不能用形容词**。这一轮的四处修法全部来自两边的实测读数差；凭印象调色只会把 35 改成另一个猜的数。
+
 ## 7. 还没做
 
 - **i18n**：界面文字仍是直接写在组件里的中文（DSH 是 zh 键集为真相、其余语言对照检查完整性）。这是阶段四唯一没做的部分，也最需要单独的提交：它要动每一个组件的字符串，混在功能改动里无法复核。
@@ -639,7 +712,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 - 停靠状态不持久化（见 §5），浏览器页签（DSH 的 `sidebar-browser`）没有搬。
 - 左栏版本号仍是 `—`：客户端没有接 `/healthz` 的 version；设置页的「关于」节已经会显示它，左栏要共用那条读。
 - 包里的 `skills`、`experts` 字段只解析、不强制（服务端不接受任何由界面改写沙箱或审批的东西，这条是刻意的）。
-- **容器已整搬（§4.18），代价是分页与虚拟化**：`ChatView` + 五个滚动/划词控制器现在是默认容器，之前「六块数据面」的判断靠我们自己补了 snapshot 生产者与 23 个宿主 props 兑现；真实缺口（`hasMore=false`、无 older 分页、无持久滚动位置、`openFile` 未接）在 §4.18 与 §5 里逐条写着。老容器留在 `hearth.chatView=off` 后面。`StatsPills` 已搬并接线（见 §4.16）：活动条用日志里的 `turn/start`、`assistant/message.durationMs`、`tool/result.meta.durationMs` 算，首 token 时刻没记就留空；**用量条**已接（§4.17）：契约新增 `uncachedInputTokens`，拆分不了的旧日志整份不画，而不是猜一个命中率。`TurnNavigator` 已搬并接线，见 §4.14。`@tanstack/react-virtual@3.14.28` 已装（理由与取舍同上节末尾）。
+- **容器已整搬（§4.18），代价是分页与虚拟化**：`ChatView` + 五个滚动/划词控制器现在是默认容器，之前「六块数据面」的判断靠我们自己补了 snapshot 生产者与 23 个宿主 props 兑现；真实缺口（`hasMore=false`、无 older 分页；持久滚动位置与 `openFile` 已在 §4.18 第 5 条接上，但只到「浏览器本地存储」与「有右栏才生效」这一步）在 §4.18 与 §5 里逐条写着。老容器留在 `hearth.chatView=off` 后面。`StatsPills` 已搬并接线（见 §4.16）：活动条用日志里的 `turn/start`、`assistant/message.durationMs`、`tool/result.meta.durationMs` 算，首 token 时刻没记就留空；**用量条**已接（§4.17）：契约新增 `uncachedInputTokens`，拆分不了的旧日志整份不画，而不是猜一个命中率。`TurnNavigator` 已搬并接线，见 §4.14。`@tanstack/react-virtual@3.14.28` 已装（理由与取舍同上节末尾）。
 - **已搬但还没接线的只剩命令与上下文那一族**：命令线八件（`ApprovalCommand`/`GenericCommandCard`/`CompactionCommandCard`/`CommandNodeView`/`ContextInjectionRow`/`SystemPromptRow`/`QuotaNoticeHost`/`ReasoningContent`）。它们能编译，但 hearth 的事件投影不产生对应的节点：日志里没有 DSH 那种 slash 命令节点与上下文注入节点（hearth 的 `terminal/command` 是 IDE 终端策略，不是一回事）。接线等于给投影层加新语义，这不是搬组件能顺带做完的。`ChatFlow`（流程容器）与 `ChatNodeSeat` 本轮已经真的在渲染，不再属于这一栏。
 - **ToolCard 仍是本树自己的**：DSH 的工具卡没有搬，所以展开过程组后卡里露出的仍是 `fs_write` 这类工具原名。
 - **结构化附件**：投影保留 name/bytes 之后，`UserContent` 的附件卡才有真机挂点；图片通路还要服务端给一条可取的媒体 URL（现在 `fileMediaUrl` 对本地路径返回 undefined）。

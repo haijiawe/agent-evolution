@@ -290,6 +290,13 @@ pub struct PostMessageRequest {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<Attachment>>,
+    /// Plan mode for this turn: the model may look, not touch. Carried on the
+    /// message rather than kept as session state because a mode that outlives
+    /// the turn it was chosen for is a mode nobody asked for: the next message
+    /// says what it wants, and a default of `false` keeps every existing client
+    /// exactly where it was.
+    #[serde(default)]
+    pub plan: bool,
 }
 
 /// `PUT /api/sessions/{id}/file`: save an edited buffer.

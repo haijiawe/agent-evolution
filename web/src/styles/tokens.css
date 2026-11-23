@@ -22,6 +22,11 @@
   --static-neutral-bluish-800: rgb(53, 54, 56);
   --static-neutral-bluish-850: rgb(44, 44, 46);
   --static-neutral-bluish-875: rgb(35, 35, 36);
+  /* DSH 被实测出来的另一档：侧栏与窗口底色。取像素得到 rgb(27,27,28)，
+     它比 layer-1(35) 深、比 base(21) 浅，正是「应用底色」，对话列是浮在
+     它上面的一张更暗的卡片。862 与 875 之间这一档在旧色板里不存在，所以
+     侧栏一直是 35，比 DSH 亮一档——见 docs/16-chat-ui-port.md 的实测表。 */
+  --static-neutral-bluish-900: rgb(27, 27, 28);
   --static-neutral-bluish-950: rgb(21, 21, 23);
   --static-neutral-bluish-1000: rgb(15, 17, 21);
 
@@ -66,6 +71,7 @@ html[data-theme='light'] {
 
   /* 第二层：语义别名（与 DSH 同名同义，取值按本界面需要选了托盘里的档位） */
   --alias-bg-base: var(--static-neutral-bluish-50);
+  --alias-bg-nav: var(--static-neutral-bluish-100);
   --alias-bg-layer-1: var(--static-neutral-bluish-100);
   --alias-bg-layer-2: var(--static-neutral-bluish-00);
   --alias-bg-layer-3: var(--static-neutral-bluish-00);
@@ -106,6 +112,7 @@ html[data-theme='dark'] {
   color-scheme: dark;
 
   --alias-bg-base: var(--static-neutral-bluish-950);
+  --alias-bg-nav: var(--static-neutral-bluish-900);
   --alias-bg-layer-1: var(--static-neutral-bluish-875);
   --alias-bg-layer-2: var(--static-neutral-bluish-850);
   --alias-bg-layer-3: var(--static-neutral-bluish-800);

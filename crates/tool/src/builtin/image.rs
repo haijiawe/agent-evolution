@@ -50,6 +50,12 @@ struct ReadImageArgs {
 }
 
 impl Tool for ReadImageTool {
+    /// Observing only: two of these may run at once without either seeing the
+    /// other's half-finished work.
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "read_image".into(),

@@ -275,6 +275,85 @@ impl Approver for WebApprover {
     }
 }
 
+/// Asks the browser a question and waits for the answer.
+///
+/// A question travels the same road as an approval: an `approval/request` is
+/// appended before anybody is asked, the HTTP layer folds it into the session's
+/// pending approval, and the human's answer arrives as `approval/decision` with
+/// the text in `note`. Reusing that road is deliberate — a question and a
+/// permission request are the same fact from the loop's side (the turn is
+/// blocked on a person), and a second event pair just for questions would need
+/// its own projection, route, and UI for the same block.
+struct WebAsker {
+    log: Arc<dyn EventLog>,
+    session: String,
+    path: PathBuf,
+    cancel: hearth_agent::Cancel,
+}
+
+impl hearth_tool::Asker for WebAsker {
+    fn ask(&self, request: hearth_tool::AskRequest) -> std::result::Result<String, String> {
+        let id = crate::chat::approval_id()?;
+        let (turn, step) = crate::chat::call_turn_step(self.log.as_ref(), &request.call.id);
+        let args = if request.call.args.is_null() {
+            json!({})
+        } else {
+            request.call.args.clone()
+        };
+        // "kind": "question" is what tells the browser to render a text answer
+        // rather than allow/deny. An approval that is a question and an approval
+        // that is a permission differ in what the human is being asked, and that
+        // difference has to survive the log.
+        let event = crate::chat::step_event(
+            &self.session,
+            turn,
+            step,
+            EventType::APPROVAL_REQUEST,
+            json!({
+                "approvalId": id,
+                "callId": request.call.id,
+                "tool": request.call.name,
+                "args": args,
+                "reason": request.question,
+                "kind": "question",
+            }),
+        );
+        self.log
+            .append(&event)
+            .map_err(|e| e.message().to_string())?;
+
+        let mut watcher = DecisionWatcher::new(&self.path);
+        let deadline = Instant::now() + APPROVAL_TIMEOUT;
+        loop {
+            if self.cancel.is_cancelled() {
+                return Err("cancelled: the question was not answered".to_string());
+            }
+            match watcher.poll_full(&request.call.id) {
+                Ok(Some(decision)) => {
+                    if decision.decision == decision::ALLOW {
+                        return Ok(decision.note.unwrap_or_default());
+                    }
+                    return Err(match decision.note {
+                        Some(note) if !note.trim().is_empty() => {
+                            format!("the user did not answer: {note}")
+                        }
+                        _ => "the user did not answer".to_string(),
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => return Err(format!("error: {e}")),
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "no answer in {}s; ask again or continue without it",
+                    APPROVAL_TIMEOUT.as_secs()
+                ));
+            }
+            thread::sleep(APPROVAL_POLL);
+        }
+    }
+}
+
 /// What every turn needs in order to rebuild its tool set: the config the
 /// external bridges read, the data directory a subagent session must land in,
 /// the system prompt, and the capability packs a session may run under. Bundled
@@ -580,6 +659,12 @@ impl WebRunner {
             parent_session: session_id.to_string(),
             goal: false,
             workbench: Some(pack),
+            asker: Some(Arc::new(WebAsker {
+                log: Arc::clone(&log),
+                session: session_id.to_string(),
+                path: log_path.clone(),
+                cancel: cancel.clone(),
+            })),
         })
         .map_err(|e| {
             hearth_core::Error::new(
@@ -670,6 +755,10 @@ impl TurnRunner for WebRunner {
         // a belt-and-braces path for in-process callers.
         *self.turn_cancel.lock().expect("web: turn_cancel poisoned") = Some(ctx.cancel.clone());
         let host = self.host_for(session_id)?;
+        // Plan mode is a property of this turn, so it is set from the context on
+        // every turn rather than left on the agent: a host is resident across
+        // turns, and a flag nobody clears is a session stuck unable to write.
+        host.agent.set_plan_mode(ctx.plan);
         host.turn(ctx, &self.env.data_dir, text);
         Ok(())
     }

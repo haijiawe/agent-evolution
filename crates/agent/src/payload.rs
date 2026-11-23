@@ -19,6 +19,15 @@ pub const TURN_CANCELLED: &str = "cancelled";
 pub const TURN_ERROR: &str = "error";
 
 pub const CODE_CANCELLED: &str = "cancelled";
+
+/// A call that never ran because an earlier result in the same step ended the
+/// turn. It is an error for the model's purposes (`tool/result.ok` is false) but
+/// its own code, so a reader can tell "this never happened" from "this failed".
+pub const CODE_SKIPPED: &str = "skipped";
+
+/// Meta key a tool result may carry to end the turn at this point:
+/// `{"conclude": true}`. The loop never invents it.
+pub const CONCLUDE_META: &str = "conclude";
 pub const MAX_SYSTEM_BYTES: usize = 8 << 10;
 
 /// Map the provider's own stop vocabulary onto the harness vocabulary.

@@ -317,6 +317,12 @@ the Rust signatures live in the crates' README.md files.
 `text` 必填且非空（最大 256 KiB）；`attachments` 可选，最多 10 项，每项是
 `{kind:"file"|"image"|"diff", path?, data?, mediaType?, name?}`。
 
+`plan` 可选，缺省为 `false`。为 `true` 时这一轮只看不改：只向代理提供读取类工具
+（`fs_read`、`fs_glob`、`fs_grep`、`read_image`、`web_fetch`、`web_search`），其余
+调用一律以 `plan_read_only` 拒绝，而不是被执行。这个标记属于消息而不属于会话：
+下一条消息自己重新决定，省略它的客户端得到的是这个字段出现之前一模一样的行为。
+它不会写进日志——拒绝就是一条普通的 `tool/result`。
+
 附件的正文**不**是这一轮事件的一部分。`data`（标准 base64，每个最大 1 MiB，全部加起来
 最大 8 MiB）被解码并写到 `<dataDir>/blobs/` 下的一个文件里，而 `user/message` 事件只记录
 `{kind, id, mediaType, name, bytes, path}`。三个理由，都是量出来的而不是假设的：日志的每个

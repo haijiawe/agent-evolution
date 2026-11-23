@@ -206,6 +206,11 @@ pub fn default_rules(mode: &str) -> Rules {
                 // the model can only act on it by asking for it explicitly.
                 Rule::new("read_image", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
+                // Asking a question changes nothing on disk. It is not a
+                // permission either — the approval prompt owns that — so no
+                // mode has a reason to gate it. The tool only exists where a
+                // person is reachable, which is the real constraint.
+                Rule::new("ask_user", "", ACTION_ALLOW),
                 // A goal's state is bookkeeping the operator already asked
                 // for by starting the goal; ending it cannot touch the
                 // filesystem, so no mode has a reason to ask.
@@ -229,6 +234,7 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("read_image", "", ACTION_ALLOW),
                 Rule::new("todo_write", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
+                Rule::new("ask_user", "", ACTION_ALLOW),
                 // Ending a goal cannot touch anything outside the log.
                 Rule::new("goal_end", "", ACTION_ALLOW),
                 Rule::new("fs_write", PATH_ANY, ACTION_ALLOW),
@@ -662,6 +668,9 @@ mod tests {
         // Reading an image opens a file and writes nothing; if the mode allows
         // fs_read it has no reason to interrogate read_image.
         assert_eq!(read_only.decide(&call("read_image")).0, Decision::Allow);
+        // A question is not a permission and touches nothing on disk; whether
+        // anyone can answer decides whether the tool exists at all.
+        assert_eq!(read_only.decide(&call("ask_user")).0, Decision::Allow);
 
         let workspace = default_rules("workspace-write");
         assert_eq!(workspace.decide(&call("present")).0, Decision::Allow);
@@ -671,6 +680,7 @@ mod tests {
         assert_eq!(workspace.decide(&call("shell")).0, Decision::Ask);
         assert_eq!(workspace.decide(&call("fs_read")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("read_image")).0, Decision::Allow);
+        assert_eq!(workspace.decide(&call("ask_user")).0, Decision::Allow);
 
         let full = default_rules("full-access");
         for tool in ["present", "web_fetch", "web_search", "worktree", "shell"] {

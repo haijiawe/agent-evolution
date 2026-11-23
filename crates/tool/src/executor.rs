@@ -1,9 +1,11 @@
 //! The single choke point between a model call and a tool side effect.
 //! Ported from `forge-go/internal/tool/executor.go`.
 
+use std::fs;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_llm::ToolSpec;
 use serde_json::json;
@@ -19,6 +21,32 @@ pub const CODE_APPROVAL_FAILED: &str = "approval_failed";
 pub const CODE_DENIED_REFUSED: &str = "denied_refused";
 pub const CODE_NO_APPROVER: &str = "no_approver";
 
+/// How much of a spilled output stays inline as a preview.
+///
+/// The rest is on disk and reachable with `fs_read`, which is why the file has
+/// to live under the workspace: `fs_read` refuses paths outside it, and a
+/// reference the model cannot follow is not a reference.
+pub const SPILL_PREVIEW_BYTES: usize = 4096;
+
+/// Where spilled outputs go, relative to the workspace root.
+pub const SPILL_DIR: &str = ".hearth/spill";
+
+/// The threshold the harness wires in: wide enough that ordinary results stay
+/// inline, narrow enough that a runaway listing cannot eat the context window.
+///
+/// This is not a new capability behind a switch: the agent can already write
+/// anywhere in its workspace, and a spill only moves bytes it was going to paste
+/// into a file that lives in the same place. What it buys is that the transcript
+/// keeps the start and the model keeps a path it can page through with `fs_read`.
+///
+/// It sits below `truncate::DEFAULT_MAX_BYTES` (64 KiB) on purpose. Several
+/// builtins already shorten their own output to that cap before the executor
+/// sees it, so a threshold above it would be dead code: the bytes that hurt
+/// would have been dropped by the tool, unsaved, before spilling could run.
+/// Measured on a real session, 128 KiB never fired for `fs_grep` on a 1.3 MB
+/// file for exactly that reason.
+pub const DEFAULT_SPILL_BYTES: usize = 32 * 1024;
+
 #[derive(Clone, Default)]
 pub struct ExecutorOptions {
     /// No policy means allow with reason `no policy configured` (test use only).
@@ -27,12 +55,92 @@ pub struct ExecutorOptions {
     pub approver: Option<Arc<dyn Approver>>,
     pub limits: Limits,
     pub workspace: String,
+    /// Outputs larger than this many bytes are written to the workspace and
+    /// referenced instead of pasted. Zero means off, which is what `Default`
+    /// gives: a caller that wants spilling asks for it.
+    pub spill_bytes: usize,
+    /// How many nested calls one `batch` may carry. Zero means this executor
+    /// does not offer the tool at all — a tool that always refuses is a lie.
+    pub batch_max: usize,
 }
 
 #[derive(Clone)]
 pub struct Executor {
     registry: Option<Arc<Registry>>,
     options: ExecutorOptions,
+}
+
+/// Move a large output to a file in the workspace and leave a preview behind.
+///
+/// On failure the result keeps its full output and gains a `spillError` note:
+/// claiming a file exists when the write failed would send the model to a path
+/// that is not there.
+fn spill(call: &Call, mut result: Result, threshold: usize) -> Result {
+    let dir = PathBuf::from(&call.workspace).join(SPILL_DIR);
+    let name = format!(
+        "{}-{}.txt",
+        safe_stem(&call.id),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let path = dir.join(&name);
+    let bytes = result.output.len();
+    let written = fs::create_dir_all(&dir).and_then(|_| fs::write(&path, result.output.as_bytes()));
+    if let Err(err) = written {
+        result
+            .meta
+            .insert("spillError".to_string(), json!(err.to_string()));
+        return result;
+    }
+    let preview = head(&result.output, SPILL_PREVIEW_BYTES.min(threshold));
+    let preview_bytes = preview.len();
+    let relative = format!("{SPILL_DIR}/{name}");
+    result.output = format!(
+        "{preview}\n\n[spilled] this tool returned {bytes} bytes; the {preview_bytes} above are only the start. The whole output is at `{relative}` in the workspace — read it with fs_read (offset and limit page through it)."
+    );
+    result.meta.insert("spillPath".to_string(), json!(relative));
+    result.meta.insert("spillBytes".to_string(), json!(bytes));
+    result
+}
+
+/// A file-name stem that cannot escape the spill directory or surprise a shell.
+fn safe_stem(id: &str) -> String {
+    let stem: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if stem.is_empty() {
+        "call".to_string()
+    } else {
+        stem
+    }
+}
+
+/// The longest prefix of `text` under `limit` bytes that does not split a
+/// character: both fs_read and the model deal in text, and half a character is
+/// not text.
+fn head(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
 }
 
 impl Executor {
@@ -50,6 +158,13 @@ impl Executor {
     /// Run one call through defaults, lookup, policy, approval, execution, and
     /// bounding. No events are written; the loop owns the log.
     pub fn run(&self, mut call: Call) -> Result {
+        // `batch` is a transport, not a side effect: expanding it here is what
+        // makes "every nested call goes through the same gate" structural
+        // instead of a promise. It is refused when the executor was not wired
+        // with a budget for it.
+        if call.name == crate::batch::BATCH_TOOL {
+            return self.expand_batch(&call);
+        }
         let started = Instant::now();
         let limits = effective_limits(self.options.limits);
         if call.workspace.is_empty() {
@@ -59,6 +174,17 @@ impl Executor {
         let mut policy_ran = false;
         let mut policy_reason = String::new();
         let mut result = self.admit_and_run(&call, limits, &mut policy_ran, &mut policy_reason);
+
+        // Spill before truncating: truncation throws the rest away, and the point
+        // of spilling is that the rest stays somewhere the model can reach. An
+        // error output stays inline — errors are short, and moving one to a file
+        // makes the failure harder to read, not easier.
+        if self.options.spill_bytes > 0
+            && !result.is_error
+            && result.output.len() > self.options.spill_bytes
+        {
+            result = spill(&call, result, self.options.spill_bytes);
+        }
 
         let (output, cut) = truncate(&result.output, limits);
         result.output = output;
@@ -77,14 +203,73 @@ impl Executor {
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.registry
+        let mut specs = self
+            .registry
             .as_ref()
             .map(|registry| registry.specs())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.options.batch_max > 0 {
+            specs.push(crate::batch::spec());
+        }
+        specs
+    }
+
+    /// Expand one `batch` call into the calls it carries, one at a time.
+    ///
+    /// Serial on purpose. The nested calls can ask for approval, and an approval
+    /// prompt is a thing one person answers in order; running several at once
+    /// would interleave prompts with no way to tell which answer belongs to
+    /// which question. The calls a model puts in one batch are the ones it
+    /// already knows it wants, so the round trip saved is the win, not the
+    /// wall-clock.
+    fn expand_batch(&self, call: &Call) -> Result {
+        if self.options.batch_max == 0 {
+            return Result::error(
+                crate::batch::CODE_BATCH_NESTED,
+                format!(
+                    "{}: this session does not offer batch calls; call the tools one at a time",
+                    crate::batch::BATCH_TOOL
+                ),
+            );
+        }
+        let nested = match crate::batch::parse(&call.args) {
+            Ok(nested) => nested,
+            Err(message) => return crate::batch::bad_args(message),
+        };
+        let started = Instant::now();
+        let mut rows = Vec::with_capacity(nested.len());
+        for (index, item) in nested.into_iter().enumerate() {
+            let child = Call::new(
+                crate::batch::nested_id(call, index),
+                item.tool.clone(),
+                item.args.clone(),
+                call.workspace.clone(),
+            );
+            let result = self.run(child);
+            rows.push((item, result));
+        }
+        let mut result = Result::ok(crate::batch::render(&rows));
+        result
+            .meta
+            .insert("batchCalls".to_string(), json!(rows.len()));
+        result.meta.insert(
+            "durationMs".to_string(),
+            json!(started.elapsed().as_millis() as i64),
+        );
+        result
     }
 
     pub fn workspace(&self) -> &str {
         &self.options.workspace
+    }
+
+    /// Forwarded from the registry so an adapter can answer the agent loop's
+    /// `parallel_safe` without holding the registry itself.
+    pub fn parallel_safe(&self, name: &str) -> bool {
+        self.registry
+            .as_ref()
+            .map(|registry| registry.parallel_safe(name))
+            .unwrap_or(false)
     }
 
     fn admit_and_run(
@@ -163,7 +348,15 @@ impl Executor {
             }
         }
 
-        match panic::catch_unwind(AssertUnwindSafe(|| tool.call(call.clone()))) {
+        // The tool says how long it may take; the executor stamps the moment.
+        // A tool that declares no budget gets no deadline — inventing one would
+        // cut off work nobody told to hurry, and the deadline would then only be
+        // decorative.
+        let mut bounded = call.clone();
+        if let Some(budget) = tool.timeout() {
+            bounded.deadline = Some(Instant::now() + budget);
+        }
+        match panic::catch_unwind(AssertUnwindSafe(|| tool.call(bounded))) {
             Ok(result) => result,
             Err(payload) => Result::error(
                 CODE_PANIC,

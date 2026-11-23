@@ -869,6 +869,10 @@ impl ToolRunner for ChildToolRunner {
         self.registry.specs()
     }
 
+    fn parallel_safe(&self, name: &str) -> bool {
+        self.registry.parallel_safe(name)
+    }
+
     fn run(&self, call: ToolCall) -> Result<ToolResult> {
         let executor = Executor::new(
             Arc::clone(&self.registry),
@@ -877,6 +881,8 @@ impl ToolRunner for ChildToolRunner {
                 approver: None,
                 limits: self.limits,
                 workspace: self.workspace.clone(),
+                spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
+                batch_max: hearth_tool::DEFAULT_BATCH_MAX,
             },
         );
         let fc = ToolCallInput::from_tool_call(&call, &self.workspace);

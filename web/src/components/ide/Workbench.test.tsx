@@ -11,6 +11,7 @@ import { ApiError } from '../../api/client';
 import type { DiffEntry, DirListing, FileText } from '../../api/workbench';
 import { interact, mount, waitFor } from '../../test/render';
 import { Workbench, WIDE_QUERY, useWideLayout } from './Workbench';
+import { openInWorkbench } from '../../state/openInWorkbench';
 import type { WorkbenchApi } from '../../state/workbench';
 
 const SESSION = 's1';
@@ -686,4 +687,31 @@ describe('useWideLayout', () => {
     expect(view.container.textContent).toContain('保存全部（1）');
     view.unmount();
   });
+
+  it('opens the file the chat column asked for, at the line it named', async () => {
+    const view = mount(
+      <Workbench
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
+
+    // 中列的消息引用走这条通道：没有这一条，「点文件名」就是一次点了没反应的点击。
+    await interact(() => {
+      expect(openInWorkbench({ sessionId: SESSION, path: 'src/main.ts', line: 12 })).toBe(true);
+    });
+    await waitFor(() => view.container.querySelector('.wb-tab') !== null);
+    expect(view.container.textContent).toContain('main.ts');
+
+    // 没人接的时候必须说没人接：调用方据此拒绝，而不是假装打开过。
+    expect(openInWorkbench({ sessionId: 'some-other-session', path: 'src/main.ts' })).toBe(false);
+    view.unmount();
+    expect(openInWorkbench({ sessionId: SESSION, path: 'src/main.ts' })).toBe(false);
+  });
 });
+

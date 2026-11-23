@@ -611,6 +611,7 @@ mod tests {
             name: "present".into(),
             args,
             workspace: workspace.to_string_lossy().into_owned(),
+            deadline: None,
         }
     }
 

@@ -130,11 +130,14 @@ export function chatSnapshotOf(entries: readonly ChatEntry[]): ChatSnapshotBundl
 export class ChatSnapshotSource {
   private chatSnapshot: ChatSnapshot;
   private sessionSnapshot: SessionSnapshot;
+  /** 已经广播出去的那份快照；相同就不再通知（否则每次提交都白重渲一遍）。 */
+  private announced: ChatSnapshot;
   private readonly listeners = new Set<() => void>();
 
   constructor(chat: ChatSnapshot, session: SessionSnapshot) {
     this.chatSnapshot = chat;
     this.sessionSnapshot = session;
+    this.announced = chat;
   }
 
   readonly getChat = (): ChatSnapshot => this.chatSnapshot;
@@ -160,6 +163,21 @@ export class ChatSnapshotSource {
 
   emit(): void {
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /**
+   * 广播一次「渲染期已经换上的那份快照」。
+   *
+   * 为什么不是「变没变才广播」由调用方判断：真正要紧的不是有没有变，而是有没有
+   * 人还没被告知。宿主在渲染期就把新快照换上去（子组件第一次渲染必须看见它，
+   * 否则恢复阅读位置时看到的是一份空转录，见 ChatViewHost 的注释），提交后统一
+   * 通知一次订阅者。重复通知没有代价：同一个快照再发一次，useSyncExternalStore
+   * 拿到同样的引用，React 不会重渲。
+   */
+  announce(): void {
+    if (this.chatSnapshot === this.announced) return;
+    this.announced = this.chatSnapshot;
+    this.emit();
   }
 
   readonly useChat: UseChat = (selector) => selector(useSyncExternalStore(

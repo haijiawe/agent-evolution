@@ -31,6 +31,23 @@ export function formatRelative(ms: number, now: number = Date.now()): string {
  * where it lives without a column of `C:\\Users\\someone\\src\\…`. Windows
  * separators are normalised to '/' only for display; no path is rewritten.
  */
+/**
+ * workspaceName is the last path segment — "hearth" for D:\hearth.
+ *
+ * 这是分组标题用的名字。列出会话时读者认的是「哪个项目」，不是「哪条盘符
+ * 路径」；完整路径仍在标题的 title 属性里，需要核对时悬停就有。短到只剩
+ * 两段时退回 shortWorkspace，免得把 \\?\D:\ 这种前缀当成名字。
+ */
+export function workspaceName(workspace: string): string {
+  const trimmed = workspace.replace(/[\\/]+$/, '');
+  if (trimmed === '') return '';
+  const parts = trimmed.split(/[\\/]+/);
+  const last = parts[parts.length - 1] ?? '';
+  // 只有盘符（"D:"）或空段时说不出项目名，交给 shortWorkspace。
+  if (last === '' || /^[A-Za-z]:$/.test(last)) return shortWorkspace(workspace);
+  return last;
+}
+
 export function shortWorkspace(workspace: string): string {
   const trimmed = workspace.replace(/[\\/]+$/, '');
   if (trimmed === '') return workspace;

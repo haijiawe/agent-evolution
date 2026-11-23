@@ -15,7 +15,8 @@
   min-height: 0;
   box-sizing: border-box;
   overflow: hidden;
-  background: var(--bg);
+  /* 画布是导航面（DSH 实测 rgb(27,27,28)），中列是浮在它上面的一张卡片。 */
+  background: var(--bg-nav);
   color: var(--text);
 }
 
@@ -45,8 +46,10 @@
   grid-row: 1;
   min-width: 0;
   overflow: hidden;
-  background: var(--bg-raised);
-  border-right: 1px solid var(--border);
+  /* 侧栏与画布同色：DSH 的侧栏和窗口底色都是 27,27,28，两者之间没有第二条线，
+     分界由中列卡片的边缘自己画出来。 */
+  background: var(--bg-nav);
+  border-right: none;
 }
 
 .frame-centre {
@@ -57,7 +60,11 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  /* 阅读列是卡片：DSH 实测左上角在 (288,48) 起、圆角半径约 8px，
+     卡片底色 #151517，画布 27,27,28。外边距即卡片与窗口边缘的留白。 */
   background: var(--bg);
+  border-radius: 8px;
+  margin: 8px 10px 8px 0;
 }
 
 /* The right column never clips: its occupant anchors content to the right edge. */
@@ -71,7 +78,7 @@
   flex-direction: column;
   overflow: hidden;
   border-left: 1px solid var(--border);
-  background: var(--bg-raised);
+  background: var(--bg-nav);
 }
 
 /* ---- drag grip -------------------------------------------------------- */

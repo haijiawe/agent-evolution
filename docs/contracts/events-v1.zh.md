@@ -165,7 +165,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十六种类型各
 | `assistant/message` | 某一步的模型输出 | `text`、`stopReason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`），可选的 `partial`、可选的 `reasoning`（§4.0.15）、`usage`（`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`，可选的 `uncachedInputTokens`——§4.0.15）、`durationMs` |
 | `tool/call` | 工具即将运行时 | `callId`、`tool`、`args`（对象） |
 | `tool/result` | 工具结束时 | `callId`、`tool`、`ok`（布尔）、`output`，可选的 `code`（当 `ok` 为 false 时）、`truncated`、`meta`（自由形式的工具事实：`exitCode`、`bytes`、`durationMs`、……；`read_image` 把 `imagePath`/`mediaType`/`bytes` 放在这里——§4.0.2） |
-| `approval/request` | 一个工具需要同意 | `approvalId`、`callId`、`tool`、`args`、`reason`，可选的 `timeoutMs` |
+| `approval/request` | 一个工具需要同意 | `approvalId`、`callId`、`tool`、`args`、`reason`，可选的 `timeoutMs`，可选的 `kind`（工具是 `ask_user`、答案就是 decision 的 `note` 时写 `question`） |
 | `approval/decision` | 用户答复了 | `approvalId`、`callId`、`decision`（`allow` \| `deny`）、`decidedBy`，可选的 `note` |
 | `compaction/summary` | 历史被压缩时 | `summary`、`replaces`（`{from,to}` 的 seq 范围） |
 | `error` | 框架让某一步失败了 | `message`，可选的 `code`、`retryable` |
@@ -206,6 +206,8 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十六种类型各
 答复。自己记录决定的审批者用 `tool.DecisionRecorder` 声明这一点，循环于是只写请求。
 两个写者会把一次点击变成两条记录，让审计无法说清一个人被问了几次。*超时*仍然由循环
 记录成带 `note` 的 `deny`：「没人答复」是循环没能拿到答案，不是任何人的决定。
+
+提问是一种同意请求，只不过它等的不是「是/否」而是文字：`ask_user` 写的 `approval/request` 带 `kind: "question"`，答案沿 decision 的 `note` 回来。于是弹窗、路由以及「每个 approvalId 恰好一条 decision」都沿用同一套机制——另起一对事件只会是同一种阻塞的另一个名字。只有 `decision: "allow"` 而没有 `note` 等于什么都没答，所以各个界面都拒绝提交空回答。
 
 `decidedBy` 指明**谁**答复了，而不是哪个二进制写了这条记录：人在 HTTP 界面答复时是
 `user`（浏览器就是用户，不是进程），CLI 审批者用它自己的 `Name()`（`flag:  approve=always`、

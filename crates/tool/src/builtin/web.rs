@@ -77,6 +77,12 @@ impl WebFetchTool {
 }
 
 impl Tool for WebFetchTool {
+    /// Observing only: two of these may run at once without either seeing the
+    /// other's half-finished work.
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "web_fetch".to_string(),
@@ -240,6 +246,12 @@ fn parse_hits(value: &Value) -> Option<Vec<Hit>> {
 }
 
 impl Tool for WebSearchTool {
+    /// Observing only: two of these may run at once without either seeing the
+    /// other's half-finished work.
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "web_search".to_string(),

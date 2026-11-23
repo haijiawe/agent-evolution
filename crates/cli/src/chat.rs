@@ -699,7 +699,7 @@ impl RecordingApprover {
 
 /// `hearth_core::new_id` is 16 random bytes (32 hex); the contract asks for a
 /// fresh opaque id with exactly that shape.
-fn approval_id() -> std::result::Result<String, String> {
+pub(crate) fn approval_id() -> std::result::Result<String, String> {
     hearth_core::new_id().map_err(|e| e.message().to_string())
 }
 
@@ -719,7 +719,13 @@ fn decided_by_for_error(err: &str) -> &'static str {
     }
 }
 
-fn step_event(session: &str, turn: u32, step: u32, typ: EventType, payload: Value) -> Event {
+pub(crate) fn step_event(
+    session: &str,
+    turn: u32,
+    step: u32,
+    typ: EventType,
+    payload: Value,
+) -> Event {
     let mut event = Event::new(session, typ, Some(payload));
     event.turn = turn;
     event.step = step;
@@ -728,7 +734,7 @@ fn step_event(session: &str, turn: u32, step: u32, typ: EventType, payload: Valu
 
 /// Locate the tool/call event that belongs to a call so the approval events
 /// carry the same turn and step. Falls back to (0, 0) if the log is unreadable.
-fn call_turn_step(log: &dyn EventLog, call_id: &str) -> (u32, u32) {
+pub(crate) fn call_turn_step(log: &dyn EventLog, call_id: &str) -> (u32, u32) {
     let mut found = (0, 0);
     if let Ok(events) = log.read_all() {
         for event in &events {
@@ -817,6 +823,101 @@ impl Approver for RecordingApprover {
     }
 }
 
+/// Asks a question on stderr and reads one line from stdin.
+///
+/// The same shape as the browser asker: an approval/request with
+/// kind=question is appended first, then the answer comes back as
+/// approval/decision with the text in the note. A terminal answer is also
+/// written durably, so a resumed session still shows what was asked and what
+/// the person typed.
+pub(crate) struct StdinAsker {
+    log: Arc<dyn EventLog>,
+    session: String,
+}
+
+impl StdinAsker {
+    pub(crate) fn new(log: Arc<dyn EventLog>, session: String) -> Self {
+        Self { log, session }
+    }
+
+    fn record(&self, turn: u32, step: u32, payload: Value) {
+        let event = step_event(
+            &self.session,
+            turn,
+            step,
+            EventType::APPROVAL_DECISION,
+            payload,
+        );
+        // A failed write must not pretend the answer was recorded. The
+        // question has already been answered by the time this runs, so the
+        // honest thing is to keep going and let the missing line be visible
+        // in the log rather than turning a real answer into a tool error.
+        let _ = self.log.append(&event);
+    }
+}
+
+impl hearth_tool::Asker for StdinAsker {
+    fn ask(&self, request: hearth_tool::AskRequest) -> std::result::Result<String, String> {
+        let id = approval_id()?;
+        let (turn, step) = call_turn_step(self.log.as_ref(), &request.call.id);
+        let args = if request.call.args.is_null() {
+            json!({})
+        } else {
+            request.call.args.clone()
+        };
+        let event = step_event(
+            &self.session,
+            turn,
+            step,
+            EventType::APPROVAL_REQUEST,
+            json!({
+                "approvalId": id,
+                "callId": request.call.id,
+                "tool": request.call.name,
+                "args": args,
+                "reason": request.question,
+                "kind": "question",
+            }),
+        );
+        self.log
+            .append(&event)
+            .map_err(|e| e.message().to_string())?;
+
+        {
+            let mut stderr = std::io::stderr().lock();
+            let _ = write!(
+                stderr,
+                "hearth chat: the agent asks: {}\nanswer (empty line skips): ",
+                request.question
+            );
+        }
+        let mut line = String::new();
+        let read = std::io::stdin().read_line(&mut line);
+        let answer = line.trim_end().to_string();
+        let (word, note) = match (&read, answer.is_empty()) {
+            (Ok(0), _) => ("deny", "no input: stdin closed".to_string()),
+            (Err(e), _) => ("deny", format!("no input: {e}")),
+            (Ok(_), true) => ("deny", "the question was skipped".to_string()),
+            (Ok(_), false) => ("allow", answer.clone()),
+        };
+        self.record(
+            turn,
+            step,
+            json!({
+                "approvalId": id,
+                "callId": request.call.id,
+                "decision": word,
+                "decidedBy": "user",
+                "note": note,
+            }),
+        );
+        if word == "allow" {
+            return Ok(answer);
+        }
+        Err(note)
+    }
+}
+
 /// Unattended consent: answer yes without a human. Used by --approve=always.
 pub(crate) struct AlwaysApprover;
 
@@ -864,6 +965,10 @@ pub(crate) struct ToolRunnerAdapter {
 impl hearth_agent::ToolRunner for ToolRunnerAdapter {
     fn specs(&self) -> Vec<hearth_llm::ToolSpec> {
         self.executor.specs()
+    }
+
+    fn parallel_safe(&self, name: &str) -> bool {
+        self.executor.parallel_safe(name)
     }
 
     fn run(&self, call: hearth_llm::ToolCall) -> Result<AgentToolResult> {
@@ -1228,6 +1333,18 @@ fn execute_turn(
         ))),
     };
 
+    // A question needs a person on the other end of stdin. When stdin is a pipe,
+    // the ask_user tool is not registered at all: a question nobody can answer
+    // must be a missing tool, not a failing one.
+    let asker: Option<Arc<dyn hearth_tool::Asker>> = if std::io::stdin().is_terminal() {
+        Some(Arc::new(StdinAsker::new(
+            Arc::clone(&store_log),
+            session_id.to_string(),
+        )))
+    } else {
+        None
+    };
+
     // The log decides; the flag only seeded a session that had recorded nothing
     // yet (events-v1 §4.0.14), so resuming a session that switched to `writing`
     // does not hand it back the shell because the operator forgot the flag.
@@ -1261,6 +1378,7 @@ fn execute_turn(
         parent_session: session_id.to_string(),
         goal: goal_open,
         workbench: Some(pack),
+        asker,
     })
     .map_err(|e| runtime_error_str(stderr, &format!("wiring: {}", e.message())))?;
     for note in &wired.notes {

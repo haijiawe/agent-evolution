@@ -51,6 +51,15 @@ impl Registry {
         tools.values().map(|tool| tool.spec()).collect()
     }
 
+    /// Whether this registry's tool declares itself safe to overlap. An
+    /// unknown name is `false`: the loop then runs that call alone, and the
+    /// executor reports the unknown tool the way it always did.
+    pub fn parallel_safe(&self, name: &str) -> bool {
+        self.lookup(name)
+            .map(|tool| tool.parallel_safe())
+            .unwrap_or(false)
+    }
+
     pub fn names(&self) -> Vec<String> {
         let tools = self.tools.read().unwrap_or_else(|err| err.into_inner());
         tools.keys().cloned().collect()
@@ -112,5 +121,80 @@ mod tests {
     fn empty_name_panics() {
         let registry = Registry::default();
         registry.register(Named(""));
+    }
+
+    struct Safe(&'static str);
+
+    impl Tool for Safe {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.0.to_string(),
+                description: self.0.to_string(),
+                schema: json!({"type":"object"}),
+            }
+        }
+
+        fn call(&self, _call: Call) -> Result {
+            Result::ok(self.0)
+        }
+
+        fn parallel_safe(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn parallel_safe_comes_from_the_tool_and_unknown_names_are_not() {
+        let registry = Registry::new(vec![
+            Arc::new(Safe("s")) as Arc<dyn Tool>,
+            Arc::new(Named("w")) as Arc<dyn Tool>,
+        ]);
+        assert!(registry.parallel_safe("s"));
+        assert!(!registry.parallel_safe("w"), "the default must be no");
+        assert!(
+            !registry.parallel_safe("missing"),
+            "an unknown tool is not safe: fail closed"
+        );
+    }
+
+    /// The declarations themselves are the contract: if someone marks a writer
+    /// safe, two side effects race and the log cannot explain the outcome.
+    #[test]
+    fn builtin_declarations_match_their_side_effects() {
+        let registry = Registry::new(crate::builtin::all(&crate::builtin::Options::default()));
+        for name in ["fs_read", "fs_glob", "fs_grep", "read_image"] {
+            assert!(registry.parallel_safe(name), "{name} only observes");
+        }
+        for name in ["fs_write", "fs_edit", "shell", "todo_write"] {
+            assert!(!registry.parallel_safe(name), "{name} has side effects");
+        }
+    }
+    /// A budget a tool will not check is a promise to the operator that nothing
+    /// keeps. Only a tool that can stop between units of work gets one; a writer
+    /// must not, because half a write is worse than a late one.
+    #[test]
+    fn only_tools_that_can_stop_between_files_declare_a_deadline() {
+        let registry = Registry::new(crate::builtin::all(&crate::builtin::Options::default()));
+        for name in ["fs_glob", "fs_grep"] {
+            let tool = registry.lookup(name).expect(name);
+            assert!(
+                tool.timeout().is_some(),
+                "{name} walks a tree and can stop between files, so it declares one"
+            );
+        }
+        for name in [
+            "fs_read",
+            "fs_write",
+            "fs_edit",
+            "shell",
+            "todo_write",
+            "present",
+        ] {
+            let tool = registry.lookup(name).expect(name);
+            assert!(
+                tool.timeout().is_none(),
+                "{name} cannot stop safely, so it must not promise a budget"
+            );
+        }
     }
 }

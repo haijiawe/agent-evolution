@@ -107,6 +107,7 @@ export interface HearthApi {
     id: string,
     text: string,
     attachments?: readonly OutgoingAttachment[],
+    plan?: boolean,
   ): Promise<PostMessageResponse>;
   /** Ask the running turn to stop (§4.9); the turn's ending arrives on the stream. */
   cancel(id: string): Promise<CancelResponse>;
@@ -239,13 +240,18 @@ export class HearthClient implements HearthApi {
     id: string,
     text: string,
     attachments: readonly OutgoingAttachment[] = [],
+    plan = false,
   ): Promise<PostMessageResponse> {
     // The key makes a retry safe: the same key never appends a second message.
     // `attachments` is left out entirely when there are none: the field is
     // optional, and a message without files must stay byte-identical to what it
     // was before attachments existed (api/client.test.ts asserts that body). An
     // empty array would be a different request for no gain.
-    const body = attachments.length === 0 ? { text } : { text, attachments };
+    // Same reasoning for `plan`: false is the old request byte for byte, so a
+    // message sent without the toggle is indistinguishable from before the
+    // field existed.
+    const withFiles = attachments.length === 0 ? { text } : { text, attachments };
+    const body = plan ? { ...withFiles, plan } : withFiles;
     return this.request<PostMessageResponse>(`/api/sessions/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
       headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },

@@ -26,6 +26,10 @@ use serde_json::Value;
 pub struct Decision {
     pub call_id: String,
     pub decision: String,
+    /// The free text the answerer typed. An approval may carry a note, and an
+    /// answer to a question is carried the same way: the decision says yes or
+    /// no, the note says what the person actually wrote.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -35,6 +39,8 @@ struct DecisionPayload {
     call_id_camel: String,
     id: String,
     decision: String,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 impl DecisionPayload {
@@ -153,6 +159,7 @@ impl DecisionWatcher {
             let decision = Decision {
                 call_id: payload.call_id(),
                 decision: payload.decision,
+                note: payload.note,
             };
             // An empty decision word is not an answer; keep scanning. The
             // vocabulary belongs to the contract, but an absent word does not

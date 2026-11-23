@@ -73,7 +73,7 @@ describe('Composer', () => {
     // The second argument is the attachment list — empty, because nothing was
     // picked. It is passed on every send so the caller never has to guess
     // whether "no files" means `undefined` or `[]`.
-    expect(onSend).toHaveBeenCalledWith('hello agent', []);
+    expect(onSend).toHaveBeenCalledWith('hello agent', [], false);
     expect(onSteer).not.toHaveBeenCalled();
     expect(onStop).not.toHaveBeenCalled();
 
@@ -120,7 +120,9 @@ describe('Composer', () => {
       <Composer disabled={false} running onSend={onSend} onSteer={onSteer} onStop={onStop} />,
     );
     const stopButton = (): HTMLButtonElement => {
-      const button = view.container.querySelector('.composer button[type="button"]');
+      // 按类名找，而不是「第一个 type=button」：工具条里多一个按钮就让后者
+      // 找到别人（计划模式开关加进来时正是这样红的）。
+      const button = view.container.querySelector('.composer-stop');
       if (button === null) throw new Error('no Stop button');
       return button as HTMLButtonElement;
     };
@@ -195,7 +197,7 @@ describe('Composer', () => {
     typeInto(textarea, 'line one\nline two');
     keydown(textarea);
     await waitFor(() => onSend.mock.calls.length === 1);
-    expect(onSend).toHaveBeenCalledWith('line one\nline two', []);
+    expect(onSend).toHaveBeenCalledWith('line one\nline two', [], false);
     view.unmount();
   });
 
@@ -310,10 +312,14 @@ describe('Composer attachments', () => {
     keydown(textarea);
 
     await waitFor(() => onSend.mock.calls.length === 1);
-    expect(onSend).toHaveBeenCalledWith('what is wrong in this screenshot?', [
-      // 89 50 4E 47 0D 0A 1A 0A -> iVBORw0KGgo= (see attachments.test.ts).
-      { kind: 'image', data: 'iVBORw0KGgo=', name: 'shot.png', mediaType: 'image/png' },
-    ]);
+    expect(onSend).toHaveBeenCalledWith(
+      'what is wrong in this screenshot?',
+      [
+        // 89 50 4E 47 0D 0A 1A 0A -> iVBORw0KGgo= (see attachments.test.ts).
+        { kind: 'image', data: 'iVBORw0KGgo=', name: 'shot.png', mediaType: 'image/png' },
+      ],
+      false,
+    );
     // Accepted, so the chip goes with the draft.
     await waitFor(() => chips(view.container).length === 0);
     view.unmount();
@@ -408,6 +414,30 @@ describe('Composer attachments', () => {
     );
     expect(chips(view.container).length).toBe(1);
     expect(textarea.value).toBe('and this too');
+    view.unmount();
+  });
+
+  it('plan mode is this one message, and the button says which state it is in', async () => {
+    const onSend = vi.fn(async () => true);
+    const view = mount(<Composer disabled={false} onSend={onSend} />);
+    const chip = view.container.querySelector('.composer-plan');
+    if (!(chip instanceof HTMLButtonElement)) throw new Error('no plan button');
+    // 关是默认值，而且要写在按钮上：一个打开页面就已经打开的只读开关，只有
+    // 在写文件失败的那一刻才会被发现。
+    expect(chip.getAttribute('aria-pressed')).toBe('false');
+    expect(chip.textContent).toBe('计划模式');
+
+    interact(() => chip.click());
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    expect(chip.textContent).toBe('计划模式：开');
+
+    const textarea = textareaOf(view.container);
+    typeInto(textarea, '看看这里，告诉我你会改什么');
+    keydown(textarea);
+    await waitFor(() => onSend.mock.calls.length === 1);
+    // 第三个参数就是「这条消息只看不改」，它只是这条消息的事实，不写进任何
+    // 会话状态，所以下一条消息会重新回到 false。
+    expect(onSend).toHaveBeenCalledWith('看看这里，告诉我你会改什么', [], true);
     view.unmount();
   });
 
@@ -516,6 +546,61 @@ describe('Composer · 版式', () => {
     );
     expect(stop).toBeDefined();
     expect(right?.querySelector('button[type="submit"]')?.textContent).toBe('引导');
+    view.unmount();
+  });
+});
+// 斜杠命令是界面自己的动词，不是发给模型的话：它们一条都不许离开浏览器。
+describe('Composer · 斜杠命令', () => {
+  it('/plan flips the plan button and sends nothing', async () => {
+    const onSend = vi.fn(async () => true);
+    const view = mount(<Composer disabled={false} onSend={onSend} />);
+    const textarea = textareaOf(view.container);
+    const chip = view.container.querySelector('.composer-plan');
+    if (!(chip instanceof HTMLButtonElement)) throw new Error('no plan button');
+    typeInto(textarea, '/plan');
+    keydown(textarea);
+    await flush();
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    expect(textarea.value).toBe('');
+    expect(onSend).not.toHaveBeenCalled();
+    // 再说一次就是关，命令本身仍然不发。
+    typeInto(textarea, '/plan');
+    keydown(textarea);
+    await flush();
+    expect(chip.getAttribute('aria-pressed')).toBe('false');
+    expect(onSend).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('/help lists the commands where the keyboard hint lives', async () => {
+    const onSend = vi.fn(async () => true);
+    const view = mount(<Composer disabled={false} onSend={onSend} />);
+    const textarea = textareaOf(view.container);
+    typeInto(textarea, '/help');
+    keydown(textarea);
+    await flush();
+    const hint = view.container.querySelector('.composer-hint');
+    expect(hint?.textContent).toContain('/plan');
+    expect(onSend).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('an unknown command is refused, and a leading space sends it literally', async () => {
+    const onSend = vi.fn(async () => true);
+    const view = mount(<Composer disabled={false} onSend={onSend} />);
+    const textarea = textareaOf(view.container);
+    typeInto(textarea, '/nope');
+    keydown(textarea);
+    await flush();
+    const hint = view.container.querySelector('.composer-hint');
+    expect(hint?.textContent).toContain('没有这个命令');
+    // 拒绝的是一条命令的写法，不是那条消息本身：留一个空格就还是普通消息。
+    expect(textarea.value).toBe('');
+    expect(onSend).not.toHaveBeenCalled();
+    typeInto(textarea, ' /nope 是真实存在的一个路径吗');
+    keydown(textarea);
+    await waitFor(() => onSend.mock.calls.length === 1);
+    expect(onSend).toHaveBeenCalledWith(' /nope 是真实存在的一个路径吗', [], false);
     view.unmount();
   });
 });

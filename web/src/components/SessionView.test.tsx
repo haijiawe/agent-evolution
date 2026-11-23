@@ -14,6 +14,7 @@ import type { CancelResponse, EventsPage, SessionDetail } from '../api/types';
 import type { EventEnvelope } from '../api/events';
 import { SessionView } from './SessionView';
 import { WorkbenchesStore } from '../state/workbenches';
+import { openInWorkbench } from '../state/openInWorkbench';
 import { flush, interact, mount, typeInto, waitFor } from '../test/render';
 
 const sessionDetail: SessionDetail = {
@@ -134,7 +135,9 @@ function keydown(input: HTMLTextAreaElement): void {
 }
 
 function stopButton(container: HTMLElement): HTMLButtonElement {
-  const button = container.querySelector('.composer button[type="button"]');
+  // 按类名找：工具条里多一个按钮（计划模式开关）就让「第一个 type=button」
+  // 找到别的按钮，这条测试就会以看不懂的方式红。
+  const button = container.querySelector('.composer-stop');
   if (button === null) throw new Error('no Stop button in the composer');
   return button as HTMLButtonElement;
 }
@@ -317,6 +320,78 @@ describe('SessionView compressed blocks', () => {
     await waitFor(() => textareaOf(view.container).placeholder.includes('给代理发消息'));
     expect(view.container.querySelector('.session-compressed')).toBeNull();
     view.unmount();
+    await flush();
+  });
+});
+describe('正文里的文件链接要落在看得见的地方', () => {
+  // 右栏是一条 0px 宽的轨道，文件面板一直挂在里面。所以「打开文件」在收起状态
+  // 下也会成功，只是打开在一个看不见的列里——点击等于没反应。这里钉住另一半：
+  // 有请求进来时把右栏展开；已经展开时不要重复触发。
+  // jsdom 没有 matchMedia，而窄窗口下这段订阅本来就该缺席（没有右栏可展）。
+  // 要看「展开」这条路径，就得先把环境装成宽窗口。
+  function stubWide(matches: boolean): void {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }));
+  }
+
+  function mountWithDock(api: HearthApi, rightOpen: boolean, onToggleRight: () => void) {
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const view = mount(
+      <SessionView
+        api={api}
+        sessionId="sess-1"
+        token="tok"
+        onBack={() => undefined}
+        workbenches={new WorkbenchesStore()}
+        rightOpen={rightOpen}
+        onToggleRight={onToggleRight}
+        filesSlot={slot}
+      />,
+    );
+    return { view, slot };
+  }
+
+  it('收起状态下收到打开文件的请求，就把右栏展开', async () => {
+    stubWide(true);
+    const toggled: number[] = [];
+    const { view, slot } = mountWithDock(fakeApi(), false, () => toggled.push(1));
+    await flush();
+
+    // 这次调用会触发 App 级的停靠状态更新，所以包一层 act。
+    interact(() => {
+      expect(openInWorkbench({ sessionId: 'sess-1', path: 'src/main.rs' })).toBe(true);
+    });
+    await flush();
+    expect(toggled).toEqual([1]);
+
+    view.unmount();
+    slot.remove();
+    await flush();
+  });
+
+  it('已经展开时不再触发第二次展开', async () => {
+    stubWide(true);
+    const toggled: number[] = [];
+    const { view, slot } = mountWithDock(fakeApi(), true, () => toggled.push(1));
+    await flush();
+
+    interact(() => {
+      expect(openInWorkbench({ sessionId: 'sess-1', path: 'src/main.rs' })).toBe(true);
+    });
+    await flush();
+    expect(toggled).toEqual([]);
+
+    view.unmount();
+    slot.remove();
     await flush();
   });
 });
