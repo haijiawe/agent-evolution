@@ -25,6 +25,8 @@ import { rangeLabel } from '../../state/ask';
 import type { SelectionAsk } from '../../state/ask';
 import { touches } from '../../state/changed';
 import type { ChangedLines } from '../../state/changed';
+import { t as ui } from '../../i18n';
+
 
 export interface EditorPaneProps {
   path: string;
@@ -108,29 +110,26 @@ function ChangedBar({
   if (!changed.seen) return null;
   if (changed.added === 0 && changed.removed === 0 && !truncated) return null;
   const title =
-    '与 git 提交的版本比较：磁盘上新增或改写的行为橙色，' +
-    '提交里有而这个文件已经没有的行不在这里（看「改动」面板）。' +
-    '日志记的是摘要不是内容，所以这里分不出哪几行是 agent 写的、哪几行是你自己写的。';
+    ui("dyn.83716d0f90") +
+    ui("dyn.686ab263a2") +
+    ui("dyn.b9b7b1d65f");
   return (
     <div className="wb-changed" title={title}>
-      <span className="wb-changed-count">
-        与提交版本相比：+{changed.added} −{changed.removed}
+      <span className="wb-changed-count">{ui('ui.6cc24173ac')}{changed.added} −{changed.removed}
       </span>
-      {truncated === true && <span className="wb-muted">（服务端截断了这份改动，标记可能不全）</span>}
+      {truncated === true && <span className="wb-muted">{ui('ui.a287731502')}</span>}
       {outsideChange === true && (
-        <span className="wb-changed-outside" title="这个标签页读取之后，文件在磁盘上又被写了一次；这里的文字是你自己的草稿，没有被替换。保存会以冲突拒绝。">
-          磁盘上又写了一次，保存会冲突
-        </span>
+        <span className="wb-changed-outside" title={ui('ui.29a3aa5686')}>{ui('ui.69d201be1f')}</span>
       )}
       {onRevert !== undefined && (
         <button
           type="button"
           className="wb-changed-revert"
           disabled={reverting === true}
-          title="把磁盘上的这个文件退回 git 里已提交的字节；只动这一个文件"
+          title={ui('ui.a23f891856')}
           onClick={onRevert}
         >
-          {reverting === true ? '还原中…' : '撤销这个文件'}
+          {reverting === true ? ui("dyn.2e8b64e069") : ui("dyn.8fefbaefe9")}
         </button>
       )}
     </div>
@@ -253,15 +252,14 @@ function PlainEditor({
         <button
           type="button"
           className="wb-ask-chip wb-ask-chip-bar"
-          title="把选中的代码放进输入框，后面接着写你要它做什么"
+          title={ui('ui.13a4a19991')}
           // 按下不抢焦点：抢走之后光标不在输入框里，人接着敲的头几个字会掉进
           // 空处（真机上实测：点完按钮，焦点停在按钮上）。
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             onAskSelection?.(pick);
           }}
-        >
-          问 agent（{rangeLabel(pick.fromLine, pick.toLine)}）
+        >{ui('ui.0c09cd84de')}{rangeLabel(pick.fromLine, pick.toLine)}）
         </button>
       )}
       <div className="wb-editor-body">
@@ -600,7 +598,7 @@ function MonacoEditor({
             type="button"
             className="wb-ask-chip"
             style={{ top: pick.top, left: pick.left }}
-            title="把选中的代码放进输入框，后面接着写你要它做什么"
+            title={ui('ui.13a4a19991')}
             // 同兜底编辑器：按钮不能把焦点从输入框手里拿走。
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
@@ -611,8 +609,7 @@ function MonacoEditor({
                 text: pick.text,
               });
             }}
-          >
-            问 agent（{rangeLabel(pick.fromLine, pick.toLine)}）
+          >{ui('ui.0c09cd84de')}{rangeLabel(pick.fromLine, pick.toLine)}）
           </button>
         )}
       </div>

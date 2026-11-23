@@ -46,44 +46,44 @@ export interface CapabilitySection {
 
 const TITLES: Record<CapabilityGroup, { title: string; detail: string }> = {
   files: {
-    title: '文件',
-    detail: '在工作区内读取、写入、搜索',
+    title: 'cap.files',
+    detail: 'cap.files.detail',
   },
   process: {
-    title: '进程',
-    detail: '在沙箱中运行；是否需要审批取决于当前模式',
+    title: 'cap.process',
+    detail: 'cap.process.detail',
   },
   notes: {
-    title: '笔记',
-    detail: '模型自己的记事本',
+    title: 'cap.notes',
+    detail: 'cap.notes.detail',
   },
   network: {
-    title: '网络',
-    detail: '在 harness 内部运行，因此沙箱无法约束它',
+    title: 'cap.network',
+    detail: 'cap.network.detail',
   },
   servers: {
-    title: 'MCP 服务器',
-    detail: '远端工具；每次调用都要由操作者审批',
+    title: 'cap.servers',
+    detail: 'cap.servers.detail',
   },
   plugins: {
-    title: '插件',
-    detail: '用插件协议通信的子进程',
+    title: 'cap.plugins',
+    detail: 'cap.plugins.detail',
   },
   platform: {
-    title: '平台（专家与团队）',
-    detail: 'P3：从名册中召唤一位专家，或者通过任务板派出一支团队',
+    title: 'cap.platform',
+    detail: 'cap.platform.detail',
   },
   delegation: {
-    title: '委派',
-    detail: '会花掉比本回合更多的模型调用',
+    title: 'cap.delegation',
+    detail: 'cap.delegation.detail',
   },
   skills: {
-    title: '技能',
-    detail: '已安装、模型可以打开阅读的文档',
+    title: 'cap.skills',
+    detail: 'cap.skills.detail',
   },
   other: {
-    title: '其他',
-    detail: '本构建无法归类的名称；显示出来，而不是隐藏',
+    title: 'cap.other',
+    detail: 'cap.other.detail',
   },
 };
 

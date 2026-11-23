@@ -5,6 +5,8 @@
 
 /** 图片附件描述：宿主只需认得出是哪一张（名字/地址），字节由授权加载器取。 */
 export interface ImageAttachment {
+  readonly id?: string;
+  readonly mimeType?: string;
   readonly name?: string;
   readonly url?: string;
   readonly attachment?: unknown;

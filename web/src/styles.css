@@ -16,8 +16,14 @@
   --bg-nav: var(--alias-bg-nav);
   --border: var(--alias-border-l2);
   --border-strong: var(--alias-border-l3);
+  /* 纸面发丝线：比分隔线更轻，用于计划清单、事实行这类内部规则。 */
+  --border-subtle: var(--paper-rule);
   --text: var(--alias-label-primary);
   --text-muted: var(--alias-label-secondary);
+  /* 再低一档的说明文字。它仍是可读文字，不是装饰：亮色下 9–11px 的
+     标签也要过 4.5，所以直接用 secondary 而不是再往底色里混——
+     混出来的 2.87 在纸白上读不清。层级由字号与字距承担。 */
+  --text-faint: var(--alias-label-secondary);
   --accent: var(--alias-link);
   --good: var(--alias-state-success-primary);
   --warn: var(--alias-state-warn-primary);

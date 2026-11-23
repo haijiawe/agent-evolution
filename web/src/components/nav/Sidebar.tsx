@@ -16,6 +16,8 @@ import type { SessionSummary } from '../../api/protocol';
 import { StatusAwaitingApproval } from '../../api/protocol';
 import { formatRelative, shortWorkspace, workspaceName } from './format';
 import '../../styles/nav.css';
+import { t as ui } from '../../i18n';
+
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -75,11 +77,11 @@ function statusTone(status: string): 'wait' | 'busy' | 'good' | 'muted' {
 }
 
 function statusWord(status: string): string {
-  if (status === StatusAwaitingApproval) return '等审批';
-  if (status === 'running') return '运行中';
-  if (status === 'idle') return '空闲';
-  if (status === 'ended') return '已结束';
-  if (status === 'aborted') return '已中止';
+  if (status === StatusAwaitingApproval) return ui("dyn.1d4631e011");
+  if (status === 'running') return ui("status.running");
+  if (status === 'idle') return ui("status.idle");
+  if (status === 'ended') return ui("status.ended");
+  if (status === 'aborted') return ui("status.aborted");
   return status;
 }
 
@@ -90,23 +92,34 @@ export function Sidebar(props: SidebarProps) {
 
   const renderRow = (session: SessionSummary): ReactElement => {
     const active = session.id === activeId;
-    // 标题缺席（或为空）时退回 id：左栏不许画空白，也不许编一个「新会话」
-    // 当事实——id 虽丑，却是日志里真实存在的身份。完整 id 始终在 hover 的
-    // title 属性里，截断的标题也能找回它指的是哪条会话。
-    const label = session.title || session.id;
-    const title = session.workspace === '' ? session.id : `${shortWorkspace(session.workspace)}\n${session.id}`;
+    // 标题缺席时写「未命名会话」，不把日志 id 抬到标题位置。id 仍是会话在
+    // 日志里的真身份，完整地留在 hover 的 title 里；把 s_xxx 当作读者扫视的
+    // 第一行，只是在把内部命名当成内容。没有标题的会话靠相对时间区分。
+    const hasTitle = (session.title ?? '').trim() !== '';
+    const label = hasTitle ? (session.title ?? '') : ui("dyn.16abc19987");
+    const when = formatRelative(session.updatedAt);
+    // 折叠成 56px 的图标轨道后，行里只剩状态点；标题本身也被 CSS 隐掉。此时
+    // tooltip 若只给日志 id，十个会话看起来就是十个点。宽轨里标题会被省略号
+    // 截断，同样需要完整标题。两种形态都把 label 放在第一行。
+    const title = collapsed
+      ? `${label}\n${when} · ${statusWord(session.status)}\n${session.id}`
+      : `${label}\n${session.workspace === '' ? '' : shortWorkspace(session.workspace) + '\n'}${session.id}`;
     return (
       <button
         key={session.id}
         type="button"
         className={`nav-session${active ? ' nav-session-active' : ''}`}
+        data-session-id={session.id}
         aria-current={active ? 'page' : undefined}
-        title={collapsed ? `${session.id} · ${statusWord(session.status)}` : title}
+        title={title}
         onClick={() => props.onOpen(session.id)}
       >
         <span className={`nav-dot nav-dot-${statusTone(session.status)}`} aria-hidden="true" />
-        {/* 有标题时用正文字体，退回 id 时切等宽小字：两种身份不该长得一样。 */}
-        <span className={`nav-session-title${session.title ? '' : ' nav-session-id'}`}>{label}</span>
+        <span
+          className={`nav-session-title${hasTitle ? '' : ' nav-session-untitled'}`}
+        >
+          {label}
+        </span>
         <span className="nav-session-time">{formatRelative(session.updatedAt)}</span>
         {collapsed && <span className="nav-sr">{statusWord(session.status)}</span>}
       </button>
@@ -116,12 +129,12 @@ export function Sidebar(props: SidebarProps) {
   return (
     <nav
       className={`nav${collapsed ? ' nav-collapsed' : ''}`}
-      aria-label="会话导航"
+      aria-label={ui('ui.3c21a680d8')}
       data-collapsed={collapsed ? 'true' : 'false'}
     >
       <div className="nav-brand" title="hearth">
         <span className="nav-brand-mark" aria-hidden="true">
-          ⁂
+          h
         </span>
         <span className="nav-brand-text">hearth</span>
         {props.onToggleCollapsed !== undefined && (
@@ -129,9 +142,9 @@ export function Sidebar(props: SidebarProps) {
             type="button"
             className="nav-toggle"
             data-testid="sidebar-toggle"
-            aria-label={collapsed ? '打开侧边栏' : '收起侧边栏'}
+            aria-label={collapsed ? ui("ui.ef97660135") : ui("dyn.364ffce5a1")}
             aria-expanded={!collapsed}
-            title={collapsed ? '打开侧边栏（Ctrl+B）' : '收起侧边栏（Ctrl+B）'}
+            title={collapsed ? ui("ui.589a159954") : ui("dyn.405d8088bb")}
             onClick={props.onToggleCollapsed}
           >
             <span aria-hidden="true">{collapsed ? '»' : '«'}</span>
@@ -140,11 +153,11 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <div className="nav-actions">
-        <button type="button" className="nav-action nav-new" title="新会话（Alt+N）" onClick={props.onNew}>
+        <button type="button" className="nav-action nav-new" title={ui('ui.b144069960')} onClick={props.onNew}>
           <span className="nav-glyph" aria-hidden="true">
             +
           </span>
-          <span className="nav-action-text">新会话</span>
+          <span className="nav-action-text">{ui('ui.db44360cd0')}</span>
           <span className="nav-action-hint" aria-hidden="true">
             Alt+N
           </span>
@@ -153,31 +166,26 @@ export function Sidebar(props: SidebarProps) {
 
       <div className="nav-scroll">
         {loading && (
-          <p className="nav-note" role="status">
-            正在读取会话…
-          </p>
+          <p className="nav-note" role="status">{ui('ui.7831691938')}</p>
         )}
 
         {error !== null && (
           <div className="nav-error" role="alert">
-            <p className="nav-note">读不到会话列表</p>
+            <p className="nav-note">{ui('ui.3cb84813b3')}</p>
             <p className="nav-error-detail">{error}</p>
-            <button type="button" className="nav-retry" onClick={props.onRetry}>
-              重试
-            </button>
+            <button type="button" className="nav-retry" onClick={props.onRetry}>{ui('ui.e2d53a6d3a')}</button>
           </div>
         )}
 
         {/* Loading and error each own the column: a retry button above a stale
             list would have the reader guess which list they are looking at. */}
         {!loading && error === null && empty && (
-          <p className="nav-note">还没有会话。点「新会话」开始第一个。</p>
+          <p className="nav-note">{ui('ui.64b2e8ca5d')}</p>
         )}
 
         {!loading && error === null && waiting.length > 0 && (
-          <section className="nav-group nav-group-waiting" aria-label="等待审批">
-            <h2 className="nav-group-title">
-              等待审批 <span className="nav-count">{String(waiting.length)}</span>
+          <section className="nav-group nav-group-waiting" aria-label={ui('ui.db94267569')}>
+            <h2 className="nav-group-title">{ui('ui.db94267569')}<span className="nav-count">{String(waiting.length)}</span>
             </h2>
             <ul className="nav-list">{waiting.map(renderRow)}</ul>
           </section>
@@ -191,7 +199,7 @@ export function Sidebar(props: SidebarProps) {
                 {/* 文件夹是个纯 CSS 画的线框图标：emoji 在深色底上是彩色的，
                     和这一列的线条图标不是一套。 */}
                 <span className="nav-folder" aria-hidden="true" />
-                <span className="nav-group-name">{workspaceName(group.workspace) || '（未记录工作区）'}</span>
+                <span className="nav-group-name">{workspaceName(group.workspace) || ui("dyn.2a5a3f2383")}</span>
               </h2>
               <ul className="nav-list">{group.sessions.map(renderRow)}</ul>
             </section>
@@ -199,13 +207,13 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <div className="nav-foot">
-        <button type="button" className="nav-action" title="设置" onClick={props.onSettings}>
+        <button type="button" className="nav-action" title={ui('ui.7debf9cb03')} onClick={props.onSettings}>
           <span className="nav-glyph" aria-hidden="true">
             ⚙
           </span>
-          <span className="nav-action-text">设置</span>
+          <span className="nav-action-text">{ui('ui.7debf9cb03')}</span>
         </button>
-        <span className="nav-version" title={`版本 ${version}`}>
+        <span className="nav-version" title={ui("dyn.372fd13547", { v1: version })}>
           {version === '' ? '—' : `v${version.replace(/^v/, '')}`}
         </span>
       </div>

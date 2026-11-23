@@ -152,6 +152,7 @@ the Rust signatures live in the crates' README.md files.
 | 23 | `GET` | `/api/sessions/{id}/terminal` | WebSocket：跑一行命令，把它的输出实时回传 | `101` |
 | 24 | `GET` | `/api/workbenches` | 本进程能让会话跑在哪些能力包下 | `200` |
 | 25 | `POST` | `/api/sessions/{id}/workbench` | 换下一轮要跑的能力包 | `201` |
+| 26 | `POST` | `/api/sessions/{id}/fork` | 把已完成回合的前缀复制成新会话 | `201` |
 
 ### 4.1 `GET /healthz`
 
@@ -1120,6 +1121,33 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
   提示词。在 `hearth web` 里，常驻 host 按会话**且按 slug** 缓存，所以一次切换会
   丢掉旧 host（连带关掉它的 MCP 与插件子进程），而不是继续端出旧工具集。
 - 包只减工具，从不授权。`--sandbox` 与 `--approve` 仍是进程级的，切换两者都不改。
+
+### 4.26 `POST /api/sessions/{id}/fork`
+
+把父日志复制到一个新会话，切点必须落在已完成回合的边界上。父日志不被修改；
+子日志是真实、可重放的日志，它的 `session/start` 记录 `forkedFrom`、`forkedAtSeq`
+和 `forkedAt`。
+
+```json
+{"atSeq":35}
+```
+
+`atSeq` 可选，默认 `0`：在最后一个已完成回合之后切。`201` 返回新会话摘要和它的
+最后 seq，形状与 `POST /api/sessions` 相同：
+
+```json
+{"session":{"id":"8b771c84321f284a713839f8a85a33f3","lastSeq":35,"turns":2,"status":"idle","workspace":"…","model":"…"},"lastSeq":35}
+```
+
+- 切点必须正好是 `turn/end` 的 seq（或 `0`）；日志里没有这个 seq 时返回
+  `400 bad_request "session: fork point is not a seq in the parent log"`，
+  切点落在回合内部时返回 `400 "session: fork point falls inside a turn"`。
+- 父日志不存在时 `404`；父日志没有已完成回合时 `400`
+  （`session: fork needs a completed turn to cut at`）。
+- 没有 `Idempotency-Key`：这条路由每次调用都会生成新的子会话 id。重试一次按钮
+  就会创建第二个子会话；界面在 fork 进行中会禁用按钮。
+- `prepare_post` 仍然生效：回环 `Origin` 必须与服务端口一致，JSON 请求体必须是
+  `application/json`。
 
 ## 5. 错误信封
 

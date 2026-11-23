@@ -17,7 +17,8 @@
 //    write count is kept so the row does not look like a single edit.
 
 import { eventAs } from '../api/events';
-import type { Event, JsonValue } from '../api/events';
+import type { Event, JsonValue } from '../api/events';import { t as tx } from '../i18n';
+
 
 /** One run of changed lines in the file as it stands: 1-based, closed. */
 export interface TurnChangeRange {
@@ -171,6 +172,6 @@ export function latestWrite(events: readonly Event[]): { seq: number; path: stri
 
 /** "第 3 行" / "第 3–7 行" / "第 3 行起 4 行" — one label per run. */
 export function rangeLabel(range: TurnChangeRange): string {
-  if (range.to <= range.from) return `第 ${String(range.from)} 行`;
-  return `第 ${String(range.from)}–${String(range.to)} 行`;
+  if (range.to <= range.from) return tx("dyn.c383d9157c", { v1: String(range.from) });
+  return tx("dyn.655b2f08b3", { v1: String(range.from), v2: String(range.to) });
 }

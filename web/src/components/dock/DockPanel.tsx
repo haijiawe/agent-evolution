@@ -10,6 +10,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import type { DockTab } from '../../state/dock';
 import '../../styles/dock.css';
+import { t as ui } from '../../i18n';
+
 
 export type { DockTab } from '../../state/dock';
 
@@ -24,6 +26,14 @@ export interface DockPanelProps {
   files: ReactNode;
   terminal?: ReactNode;
   manuscript?: ReactNode;
+  plan?: ReactNode;
+  browser?: ReactNode;
+  /**
+   * A compact, always-on strip above the panel stage. The plan summary belongs
+   * here: it should stay visible while the reader is on the work area or terminal,
+   * and give way to the full page when the plan tab itself is active.
+   */
+  planSummary?: ReactNode;
 }
 
 interface TabMeta {
@@ -33,13 +43,15 @@ interface TabMeta {
 
 /** 每个 tab 的中文名 + 一个字形。字形只是路标，真正的名字永远是中文。 */
 const META: Record<DockTab, TabMeta> = {
-  files: { label: '文件', glyph: '▤' },
-  terminal: { label: '终端', glyph: '❯' },
-  manuscript: { label: '手稿', glyph: '✎' },
+  files: { label: 'ui.a1ff8da47d', glyph: '▤' },
+  terminal: { label: 'settings.font.terminal', glyph: '❯' },
+  manuscript: { label: 'dyn.3c35e03be7', glyph: '✎' },
+  plan: { label: 'ui.c17bb5de3f', glyph: '☑' },
+  browser: { label: 'dyn.88d650dd4f', glyph: '◫' },
 };
 
 /** 内容节点是 null/undefined 时说的话：诚实地承认没接上，而不是画一片空白。 */
-const NOT_WIRED = '这个面板还没接上';
+const NOT_WIRED = 'dyn.8b879ce497';
 
 export function DockPanel(props: DockPanelProps): React.JSX.Element {
   const {
@@ -53,6 +65,9 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
     files,
     terminal,
     manuscript,
+    plan,
+    browser,
+    planSummary,
   } = props;
 
   // tabs 是数组，父组件每次渲染都可能是新引用；用拼接出的键当稳定依赖。
@@ -118,6 +133,10 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
         return terminal;
       case 'manuscript':
         return manuscript;
+      case 'plan':
+        return plan;
+      case 'browser':
+        return browser;
     }
   }
 
@@ -127,7 +146,7 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
         <div
           className="dock-tablist"
           role="tablist"
-          aria-label="停靠面板"
+          aria-label={ui('ui.3ffda8fe1d')}
           onKeyDown={handleKeyDown}
         >
           {tabs.map((tab, index) => {
@@ -154,7 +173,7 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
                 <span className="dock-tab-glyph" aria-hidden="true">
                   {meta.glyph}
                 </span>
-                <span className="dock-tab-label">{meta.label}</span>
+                <span className="dock-tab-label">{ui(meta.label)}</span>
               </button>
             );
           })}
@@ -165,8 +184,8 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
             className="dock-icon-button"
             data-testid="dock-fullscreen"
             aria-pressed={fullscreen}
-            aria-label={fullscreen ? '退出全屏' : '全屏'}
-            title={fullscreen ? '退出全屏' : '全屏'}
+            aria-label={fullscreen ? ui("dyn.a170c537d0") : ui("dyn.93c44f6b1b")}
+            title={fullscreen ? ui("dyn.a170c537d0") : ui("dyn.93c44f6b1b")}
             onClick={() => {
               onFullscreenChange(!fullscreen);
             }}
@@ -177,8 +196,8 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
             type="button"
             className="dock-icon-button"
             data-testid="dock-close"
-            aria-label="收起右栏"
-            title="收起右栏"
+            aria-label={ui('ui.d4c32a8d9f')}
+            title={ui('ui.d4c32a8d9f')}
             onClick={onClose}
           >
             <span aria-hidden="true">✕</span>
@@ -186,9 +205,13 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
         </div>
       </div>
 
+      {effective !== 'plan' && planSummary !== null && planSummary !== undefined && (
+        <div className="dock-plan-summary">{planSummary}</div>
+      )}
+
       {tabs.length === 0 ? (
         <div className="dock-body">
-          <p className="dock-note">这个工作台没有声明可用的面板</p>
+          <p className="dock-note">{ui('ui.fdc34e027b')}</p>
         </div>
       ) : (
         <div className="dock-body">
@@ -209,7 +232,7 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
                 tabIndex={0}
               >
                 {content === null || content === undefined ? (
-                  <p className="dock-note">{NOT_WIRED}</p>
+                  <p className="dock-note">{ui(NOT_WIRED)}</p>
                 ) : (
                   content
                 )}

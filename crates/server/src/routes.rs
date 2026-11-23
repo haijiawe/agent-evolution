@@ -75,6 +75,11 @@ pub const ROUTES: &[Route] = &[
         purpose: "从某个序号开始读事件",
     },
     Route {
+        method: "POST",
+        path: "/api/sessions/{id}/fork",
+        purpose: "从一条已完成回合的消息分叉出一个新会话",
+    },
+    Route {
         method: "GET",
         path: "/api/sessions/{id}/stream",
         purpose: "WebSocket 升级：订阅新事件（需要子协议或协议头）",
@@ -103,6 +108,11 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/sessions/{id}/workbench",
         purpose: "换这个会话的工作台（需要 Idempotency-Key；有一轮在跑时拒绝）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/command",
+        purpose: "记录一条界面斜杠命令（`/plan`、`/help`；需要 Idempotency-Key）",
     },
     Route {
         method: "POST",

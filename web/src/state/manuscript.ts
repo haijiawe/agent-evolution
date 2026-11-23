@@ -14,7 +14,8 @@
 
 import { ApiError, isTransientFailure } from '../api/client';
 import { listDir, readFile, writeFile } from '../api/workbench';
-import type { DirListing, FileEntry, FileText, SaveResult } from '../api/workbench';
+import type { DirListing, FileEntry, FileText, SaveResult } from '../api/workbench';import { t as tx } from '../i18n';
+
 
 /**
  * 手稿页用的窄接口：只读工作区、读一章、存一章。默认实现走 api/workbench.ts
@@ -228,8 +229,8 @@ export class ManuscriptStore {
     if (doc.file.truncated || doc.file.binary) {
       this.publish({
         saveError: doc.file.binary
-          ? '这是二进制文件，不能在文本编辑器里保存。'
-          : '这个文件只读到了前 1 MiB，保存会覆盖没看过的字节，所以不允许保存。',
+          ? tx("dyn.d65c7eb0bc")
+          : tx("dyn.e0b655c998"),
       });
       return;
     }
@@ -277,19 +278,19 @@ export class ManuscriptStore {
   async create(): Promise<void> {
     const raw = this.state.newPath.trim();
     if (raw === '') {
-      this.publish({ newError: '请先填一个相对路径，例如 chapters/第一章.md' });
+      this.publish({ newError: tx("dyn.1c55fe3f21") });
       return;
     }
     // 统一斜杠，去掉开头的 ./ 与 /，避免同一文件出现两种写法。
     const path = raw.replace(/\\/g, '/').replace(/^\.?\//, '');
     if (!isManuscriptPath(path)) {
-      this.publish({ newError: '只允许新建 .md、.markdown 或 .txt 文件。' });
+      this.publish({ newError: tx("dyn.0f47a91b6b") });
       return;
     }
     const exists =
       this.state.tree !== null && this.state.tree.files.some((file) => file.path === path);
     if (exists) {
-      this.publish({ newError: `${path} 已经存在，不覆盖。换个名字，或打开它编辑。` });
+      this.publish({ newError: tx("dyn.a8e8c35b9b", { v1: path }) });
       return;
     }
     this.publish({ newError: null });
@@ -411,8 +412,8 @@ function createErrorMessage(path: string, error: unknown): string {
   const raw = errorMessage(error);
   if (error instanceof ApiError && error.status === 404) {
     const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-    const where = dir === '' ? '工作区根目录' : `${dir}/`;
-    return `目标目录不存在（${where}）。服务器不会替新文件建目录：先去「文件」页把目录建好，或换一个已有的目录。（${raw}）`;
+    const where = dir === '' ? tx("dyn.074b8e63e9") : `${dir}/`;
+    return tx("dyn.99ff3bcdf6", { v1: where, v2: raw });
   }
   return raw;
 }

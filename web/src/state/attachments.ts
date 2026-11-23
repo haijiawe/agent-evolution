@@ -19,7 +19,8 @@
 // Nothing here touches the DOM: the input type is the structural
 // PickableFile, which `File` satisfies, so the tests build plain objects.
 import type { AttachmentKind } from '../api/types';
-import type { OutgoingAttachment } from '../api/client';
+import type { OutgoingAttachment } from '../api/client';import { t as tx } from '../i18n';
+
 
 /** The largest file one attachment may carry, in bytes. */
 export const MAX_ATTACHMENT_BYTES = 768 * 1024;
@@ -249,14 +250,14 @@ function newAttachmentId(): string {
 function tooLarge(name: string, bytes: number, limit: number): AttachmentRefusal {
   return {
     name,
-    reason: `太大："${name}" 有 ${formatBytes(bytes)}；每个附件的上限是 ${formatBytes(limit)}。`,
+    reason: tx("dyn.e08e908911", { v1: name, v2: formatBytes(bytes), v3: formatBytes(limit) }),
   };
 }
 
 function tooMuchTogether(name: string, total: number, limit: number): AttachmentRefusal {
   return {
     name,
-    reason: `合计太大："${name}" 会让附件总量达到 ${formatBytes(total)}；总量上限是 ${formatBytes(limit)}。`,
+    reason: tx("dyn.85a428b99a", { v1: name, v2: formatBytes(total), v3: formatBytes(limit) }),
   };
 }
 
@@ -279,7 +280,7 @@ export async function addFiles(
   if (files.length === 0) {
     return {
       added: [],
-      refused: [{ name: null, reason: '没有选择任何文件，所以没有附件被添加。' }],
+      refused: [{ name: null, reason: tx("dyn.54718c1bd3") }],
       totalBytes: totalBytesOf(existing),
     };
   }
@@ -292,7 +293,7 @@ export async function addFiles(
     if (existing.length + added.length >= limits.count) {
       refused.push({
         name: file.name,
-        reason: `附件太多：一条消息最多携带 ${String(limits.count)} 个；"${file.name}" 会是第 ${String(existing.length + added.length + 1)} 个。`,
+        reason: tx("dyn.eabed069d1", { v1: String(limits.count), v2: file.name, v3: String(existing.length + added.length + 1) }),
       });
       continue;
     }
@@ -302,15 +303,15 @@ export async function addFiles(
       continue;
     }
     if (file.size === 0) {
-      refused.push({ name: file.name, reason: `空文件："${file.name}" 里没有任何字节可以附加。` });
+      refused.push({ name: file.name, reason: tx("dyn.67545b24a4", { v1: file.name }) });
       continue;
     }
     const kind = classifyAttachment(file.type, file.name);
     if (kind === null) {
-      const described = file.type.trim() === '' ? '既不是图片也不是 diff' : `类型 ${file.type}`;
+      const described = file.type.trim() === '' ? tx("dyn.955bfed90a") : tx("dyn.c594f6a390", { v1: file.type });
       refused.push({
         name: file.name,
-        reason: `不支持的文件："${file.name}" ${described}。请附加图片或 .diff/.patch 文件；普通文件必须用工作区内的路径来指名，而用户挑选的文件带不了路径。`,
+        reason: tx("dyn.5e9be9cb3f", { v1: file.name, v2: described }),
       });
       continue;
     }
@@ -326,7 +327,7 @@ export async function addFiles(
       const detail = error instanceof Error ? error.message : String(error);
       refused.push({
         name: file.name,
-        reason: `无法读取 "${file.name}"：${detail}。它没有被附加。`,
+        reason: tx("dyn.fd0bebb382", { v1: file.name, v2: detail }),
       });
       continue;
     }

@@ -128,3 +128,11 @@
   pointer-events: none;
 }
 
+/* The system-prompt disclosure is clipped at the write cap; the note says so
+ * instead of letting the visible body pass for the whole prompt. */
+.row-context-note {
+  margin: 4px 0 0 22px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+

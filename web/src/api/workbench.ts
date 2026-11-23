@@ -29,7 +29,8 @@
 // nothing at all, which leaves the HttpOnly cookie to authenticate, exactly as
 // the shell's own client does); tests point it at a fake fetch.
 
-import { captureToken, HearthClient } from './client';
+import { captureToken, HearthClient } from './client';import { t as tx } from '../i18n';
+
 
 export interface FileEntry {
   name: string;
@@ -255,7 +256,7 @@ export function parseListing(value: unknown, requested = ''): DirListing {
 export function parseFile(value: unknown, requested = ''): FileText {
   const body = asRecord(value);
   if (body === null || typeof body.text !== 'string') {
-    throw new Error(`服务端没有为 ${requested === '' ? '该路径' : requested} 返回任何文本`);
+    throw new Error(tx("dyn.d6bcd97524", { v1: requested === '' ? tx('common.thisPath') : requested }));
   }
   const echo = text(body.path);
   return {
@@ -282,7 +283,7 @@ export function parseSave(value: unknown, requested = ''): SaveResult {
   const body = asRecord(value);
   const sha256 = text(body?.sha256);
   if (sha256 === '') {
-    throw new Error(`服务端保存了 ${requested === '' ? '该文件' : requested}，但没有给出摘要值`);
+    throw new Error(tx("dyn.815b051805", { v1: requested === '' ? tx('common.thisFile') : requested }));
   }
   const echo = text(body?.path);
   return { path: echo === '' ? requested : echo, bytes: count(body?.bytes), sha256 };
@@ -299,7 +300,7 @@ export function parseSave(value: unknown, requested = ''): SaveResult {
 export function parseFileDiff(value: unknown, requested = ''): FileDiff {
   const body = asRecord(value);
   if (body === null || typeof body.text !== 'string') {
-    throw new Error(`服务端没有为 ${requested === '' ? '该路径' : requested} 返回任何改动内容`);
+    throw new Error(tx("dyn.8b59862709", { v1: requested === '' ? tx('common.thisPath') : requested }));
   }
   const echo = text(body.path);
   return {

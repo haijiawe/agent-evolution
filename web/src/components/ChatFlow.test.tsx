@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { ChatFlow, turnTailText } from './ChatFlow';
+import { describe, expect, it, vi } from 'vitest';
+import { ChatFlow, ChatFlowEntry, turnTailText } from './ChatFlow';
 import { chatFlow } from '../state/chatEntries';
 import type { Row } from '../state/rows';
 import type { ProcessDetail } from '../state/preferences';
+import type { TurnChangeTurn } from '../state/turnChanges';
 import { interact, mount } from '../test/render';
 
 let seq = 0;
@@ -36,6 +37,22 @@ const headOf = (container: HTMLElement): HTMLButtonElement | null =>
   container.querySelector<HTMLButtonElement>('[data-step-process] button[aria-expanded]');
 
 describe('ChatFlow', () => {
+  it('助手气泡可以从该轮结束处分叉', () => {
+    const rows = [turn(1, 'start'), assistant('这轮答案'), turn(1, 'end')];
+    const { entries } = chatFlow(rows, 'standard');
+    const assistantEntry = entries.find((entry) => entry.kind === 'row' && entry.row.kind === 'assistant');
+    if (assistantEntry === undefined) throw new Error('expected an assistant entry');
+    const onFork = vi.fn();
+    const view = mount(
+      <ChatFlowEntry entry={assistantEntry} detail="standard" entries={entries} onForkAt={onFork} />,
+    );
+    const branch = view.container.querySelector<HTMLButtonElement>('button[aria-label="从这里分支"]');
+    expect(branch).not.toBeNull();
+    interact(() => { branch?.click(); });
+    expect(onFork).toHaveBeenCalledWith(assistantEntry.tail?.endSeq ?? rows[2]?.seq);
+    view.unmount();
+  });
+
   it('回合尾用 DSH 的 TurnTailNodeView 原件：带 data-turn-tail 与复制动作', () => {
     const rows = [turn(1, 'start'), tool('read'), assistant('好了'), assistant('第二句'), turn(1, 'end')];
     const { mounted, container } = render(rows, 'standard');
@@ -48,6 +65,38 @@ describe('ChatFlow', () => {
     mounted.unmount();
   });
 
+
+  it('回合尾画出本轮改动，点击把轮号交给右栏', () => {
+    const rows = [turn(1, 'start'), tool('edit'), assistant('好了'), turn(1, 'end')];
+    const { entries } = chatFlow(rows, 'standard');
+    const changes: TurnChangeTurn[] = [
+      {
+        turn: 1,
+        added: 12,
+        removed: 4,
+        files: [
+          { path: 'web/src/App.tsx', added: 9, removed: 2, ranges: [{ from: 3, to: 7 }], coarse: false, cut: false, writes: 1 },
+          { path: 'web/src/styles/chat.css', added: 3, removed: 2, ranges: [{ from: 9, to: 10 }], coarse: false, cut: false, writes: 1 },
+        ],
+      },
+    ];
+    const onOpen = vi.fn();
+    const view = mount(
+      <ChatFlow entries={entries} detail="standard" turnChanges={changes} onOpenChanges={onOpen} />,
+    );
+    const bar = view.container.querySelector('.chat-turn-change') as HTMLButtonElement;
+    expect(bar).not.toBeNull();
+    expect(bar.textContent).toContain('第 1 轮改动');
+    expect(bar.textContent).toContain('2 个文件');
+    expect(bar.textContent).toContain('+12');
+    expect(bar.textContent).toContain('−4');
+    expect(bar.textContent).toContain('web/src/App.tsx');
+    interact(() => {
+      bar.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(1);
+    view.unmount();
+  });
 
   it('标准档把工具折进 DSH 过程组：头收起，点开展开', () => {
     const rows = [turn(1, 'start'), tool('read'), tool('edit'), assistant('好了'), turn(1, 'end')];

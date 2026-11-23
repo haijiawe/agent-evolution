@@ -31,10 +31,12 @@ import type { Row } from '../state/rows';
 import { chatFlow, entryFirstRow, entryLastRow, railItemsOf } from '../state/chatEntries';
 import { Virtualizer } from '../virtual/virtualizer';
 import { ChatFlowEntry } from './ChatFlow';
+import type { TurnChangeTurn } from '../state/turnChanges';
 import { t } from './chatSeats';
 import { TurnNavigator } from '../vendor/chat/chat/TurnNavigator';
 import type { TurnRailItem } from '../vendor/chat/chat/turn-rail-items';
-import '../styles/transcript.css';
+import '../styles/transcript.css';import { collapsedProcessText, t as tx } from '../i18n';
+
 
 export interface TranscriptProps {
   rows: Row[];
@@ -50,20 +52,24 @@ export interface TranscriptProps {
    * 时自然没有差别，接线时若不希望出现这个差别，就不要传固定值。
    */
   detail?: ProcessDetail;
+  /** Per-turn writes; the fallback container draws the same turn-footer row. */
+  turnChanges?: readonly TurnChangeTurn[];
+  /** Open the dock's per-turn list; omitted when there is no dock or no room. */
+  onOpenChanges?: (turn: number) => void;
 }
 
 /** 三个档位在控件上的中文名。放这里而不是 preferences.ts：那是持久化层，不配拥有文案。 */
 const DETAIL_LABEL: Record<ProcessDetail, string> = {
-  brief: '精简',
-  standard: '标准',
-  verbose: '详细',
+  brief: 'settings.process.brief.title',
+  standard: 'settings.process.standard.title',
+  verbose: 'settings.process.verbose.title',
 };
 
 /** 悬停时说明这一档收起了什么——用户不该靠点一遍才知道。 */
 const DETAIL_HINT: Record<ProcessDetail, string> = {
-  brief: '只留对话正文，以及需要你动手的审批、错误与压缩提示',
-  standard: '对话正文、工具卡与轮结束页脚；步骤与请求事件收起',
-  verbose: '全部事件，包括步骤开始、模型调用与未知类型',
+  brief: 'dyn.25a5e476e9',
+  standard: 'dyn.ee4c6c750c',
+  verbose: 'dyn.f07cae70ad',
 };
 
 /**
@@ -115,7 +121,7 @@ export function flowGapBefore(prev: Row | undefined, cur: Row): number {
   return Math.max(gapWeight(prev), gapWeight(cur));
 }
 
-export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps) {
+export function Transcript({ rows, rowKeys, emptyHint, detail, turnChanges, onOpenChanges }: TranscriptProps) {
   // 行的 key 不再直接喂给虚拟化器：分组后虚拟化的单位是条目，key 由 chatFlow
   // 生成（过程条目的 key 由本轮第一条工具决定，追加工具不换 key）。但 rowKeys
   // 仍然被用着——它是上面那个 memo 的新鲜度信号。
@@ -136,6 +142,10 @@ export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps
   // 发生变化都会重建（push/setDeltas 清掉 composedKeys），所以它的身份恰好就是
   // 「行集变过一次」的计数器；漏掉它，直播中的会话就永远画不出第一条消息。
   const flow = useMemo(() => chatFlow(rows, effective), [rows, rowKeys, effective]);
+  const changeByTurn = useMemo(
+    () => new Map((turnChanges ?? []).map((turn) => [turn.turn, turn] as const)),
+    [turnChanges],
+  );
   const entryKeys = useMemo(() => flow.entries.map((entry) => entry.key), [flow]);
   const hidden = flow.hidden;
 
@@ -303,10 +313,10 @@ export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps
     // 调用 id 标记靠 chat.css 按这个属性隐藏，而不是改它的 JSX。
     <div className="transcript-shell" data-detail={effective}>
       <div className="transcript-detail-bar">
-        <span className="transcript-detail-label">过程</span>
+        <span className="transcript-detail-label">{t('ui.842cce9148')}</span>
         {/* 用一组 aria-pressed 按钮而不是 radiogroup：三段是同一种动作（改偏好），
             不是表单里的互斥选项，按钮的 Tab/Enter/空格行为也不需要自己实现。 */}
-        <div className="transcript-detail" role="group" aria-label="过程可见性">
+        <div className="transcript-detail" role="group" aria-label={t('ui.8bfc07941b')}>
           {PROCESS_DETAILS.map((option) => (
             <button
               key={option}
@@ -314,18 +324,18 @@ export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps
               className="transcript-detail-option"
               aria-pressed={option === effective}
               data-testid={`transcript-detail-${option}`}
-              title={DETAIL_HINT[option]}
+              title={tx(DETAIL_HINT[option])}
               onClick={() => {
                 store.setProcess(option);
               }}
             >
-              {DETAIL_LABEL[option]}
+              {tx(DETAIL_LABEL[option])}
             </button>
           ))}
         </div>
         {/* 收起了多少行要说出来：不然 standard 看起来像是"本来就没有这些过程"，
             而事实是日志里有、只是这一档不画。 */}
-        {hidden > 0 && <span className="transcript-detail-hidden">已收起 {hidden} 行过程记录</span>}
+        {hidden > 0 && <span className="transcript-detail-hidden">{collapsedProcessText(hidden)}</span>}
       </div>
 
       {/* 轨道要贴着滚动区定位，但不能是它的后代（后代会被一起滚走）。这一层
@@ -365,13 +375,19 @@ export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps
                   }}
                   {...(foldedBy === undefined
                     ? {}
-                    : { title: `该行被块 ${foldedBy} 从模型中隐藏`, 'data-folded-by': foldedBy })}
+                    : { title: tx("dyn.7145caa6c1", { v1: foldedBy }), 'data-folded-by': foldedBy })}
                   ref={(node) => {
                     if (node === null) nodesRef.current.delete(entry.key);
                     else nodesRef.current.set(entry.key, node);
                   }}
                 >
-                  <ChatFlowEntry entry={entry} detail={effective} entries={flow.entries} />
+                  <ChatFlowEntry
+                    entry={entry}
+                    detail={effective}
+                    entries={flow.entries}
+                    change={entry.turn === null ? null : (changeByTurn.get(entry.turn) ?? null)}
+                    onOpenChanges={onOpenChanges}
+                  />
                 </div>
               );
             })}
@@ -380,16 +396,12 @@ export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps
           {/* 三种空是三种不同的事实，所以是三句话（emptyStateOf）：日志没有事件、
               有事件但还没有消息、有消息但这一档全收起了。合成一句「没有内容」会让
               用户以为会话坏了；把「还没人说话」说成「档位藏了内容」更是误导。 */}
-          {empty === 'no-events' && <p className="transcript-empty">{emptyHint ?? '还没有事件'}</p>}
+          {empty === 'no-events' && <p className="transcript-empty">{emptyHint ?? tx("dyn.7459e4e9de")}</p>}
           {empty === 'no-messages' && (
-            <p className="transcript-empty" data-testid="transcript-no-messages">
-              这个会话还没有消息。在下面发一条开始。
-            </p>
+            <p className="transcript-empty" data-testid="transcript-no-messages">{t('ui.a916fd2dba')}</p>
           )}
           {empty === 'detail-hidden' && (
-            <p className="transcript-empty" data-testid="transcript-detail-empty">
-              这个过程档位下没有可显示的内容——共 {rows.length} 行事件都收在更细的档位里，切到「详细」可以看到。
-            </p>
+            <p className="transcript-empty" data-testid="transcript-detail-empty">{t('ui.61b38770a5')}{rows.length}{t('ui.f234233bb4')}</p>
           )}
 
           {!stuck && flow.entries.length > 0 && (
@@ -403,9 +415,7 @@ export function Transcript({ rows, rowKeys, emptyHint, detail }: TranscriptProps
                 virtualizer.setScrollTop(element.scrollTop);
                 setStuck(true);
               }}
-            >
-              ↓ 最新
-            </button>
+            >{t('ui.89a6b364a7')}</button>
           )}
         </div>
 

@@ -306,6 +306,11 @@ pub struct Agent {
     /// "these two requests carried the same prompt" without spending eight
     /// kilobytes per step to say it.
     system_fingerprint: String,
+    /// Whether this process already looked for a logged system body. A CLI log
+    /// carries it in `session/start`; an HTTP-created log does not, and writes
+    /// `session/system` on the first turn. The flag keeps that lookup off every
+    /// later turn while still re-checking after a restart.
+    system_checked: AtomicBool,
 }
 
 impl Agent {
@@ -336,6 +341,7 @@ impl Agent {
             phase: AtomicU8::new(PHASE_IDLE),
             folded: Mutex::new(None),
             system_fingerprint,
+            system_checked: AtomicBool::new(false),
         })
     }
 
@@ -616,7 +622,7 @@ impl Agent {
 
     fn ensure_session(&self) -> Result<()> {
         if self.opt.log.last_seq() > 0 {
-            return Ok(());
+            return self.ensure_system_logged();
         }
         let mut m = Map::new();
         m.insert("workspace".into(), json!(self.opt.workspace));
@@ -634,6 +640,53 @@ impl Agent {
             m.insert("workbench".into(), json!(self.opt.workbench));
         }
         self.emit(0, 0, (EventType::SESSION_START, Value::Object(m)))?;
+        self.system_checked.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// An HTTP-created session already has `session/start` at seq 1, but the
+    /// HTTP layer does not know the pack prompt the resident loop will use. The
+    /// prompt is a fact, not a per-request copy: record it once, before the first
+    /// `request/context`, so a restart can show the body the model actually got.
+    /// CLI sessions already carry it in `session/start` and skip this row.
+    fn ensure_system_logged(&self) -> Result<()> {
+        if self.opt.system.is_empty() || self.system_checked.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let already = self.opt.log.read_all()?.iter().any(|event| {
+            if event.typ != EventType::SESSION_START.as_str()
+                && event.typ != EventType::SESSION_SYSTEM.as_str()
+            {
+                return false;
+            }
+            event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("system"))
+                .and_then(Value::as_str)
+                .is_some_and(|system| !system.is_empty())
+        });
+        if !already {
+            let (kept, truncated) = clip_system(&self.opt.system, MAX_SYSTEM_BYTES);
+            let mut payload = Map::new();
+            payload.insert("system".into(), json!(kept));
+            payload.insert("systemBytes".into(), json!(self.opt.system.len()));
+            payload.insert(
+                "systemFingerprint".into(),
+                json!(self.system_fingerprint.clone()),
+            );
+            payload.insert("systemTruncated".into(), json!(truncated));
+            if !self.opt.workbench.is_empty() {
+                payload.insert("workbench".into(), json!(self.opt.workbench));
+            }
+            let event = Event::new(
+                self.opt.session_id.clone(),
+                EventType::SESSION_SYSTEM,
+                Some(Value::Object(payload)),
+            );
+            self.opt.log.append(&event)?;
+        }
+        self.system_checked.store(true, Ordering::SeqCst);
         Ok(())
     }
 

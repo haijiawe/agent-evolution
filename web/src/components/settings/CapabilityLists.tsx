@@ -8,6 +8,8 @@
 //   * 读不到 — 请求失败了，给消息和重试按钮，绝不当成「没有」；
 //   * 读到了但没有记录 — 才说「未记录」。
 import type { CapabilityEntry, CapabilityReport } from '../../api/capabilities';
+import { t as ui } from '../../i18n';
+
 
 export interface CapabilityListsProps {
   report: CapabilityReport | null;
@@ -18,7 +20,7 @@ export interface CapabilityListsProps {
 
 function EntryList({ entries }: { entries: readonly CapabilityEntry[] }) {
   if (entries.length === 0) {
-    return <p className="settings-note">未记录：报告里这一组是空的。</p>;
+    return <p className="settings-note">{ui('ui.2ea57272c2')}</p>;
   }
   return (
     <ul className="settings-list">
@@ -29,7 +31,7 @@ function EntryList({ entries }: { entries: readonly CapabilityEntry[] }) {
             className={entry.active ? 'settings-badge settings-badge-accent' : 'settings-badge'}
             data-active={entry.active}
           >
-            {entry.active ? '已提供' : '未提供'}
+            {entry.active ? ui("dyn.df657e950a") : ui("dyn.071fb244ea")}
           </span>
           {entry.detail === '' ? null : <span className="settings-list-detail">{entry.detail}</span>}
         </li>
@@ -41,19 +43,15 @@ function EntryList({ entries }: { entries: readonly CapabilityEntry[] }) {
 export function CapabilityLists({ report, loading, error, onRetry }: CapabilityListsProps) {
   if (loading && report === null) {
     return (
-      <p className="settings-note" data-testid="settings-capabilities-loading">
-        读取中…
-      </p>
+      <p className="settings-note" data-testid="settings-capabilities-loading">{ui('ui.f950213ab7')}</p>
     );
   }
   if (report === null) {
     return (
       <div className="settings-readonly" role="alert" data-testid="settings-capabilities-error">
-        <p className="settings-note">读不到能力报告：{error ?? '原因未知'}</p>
+        <p className="settings-note">{ui('ui.decfa89a44')}{error ?? ui("dyn.1a3f23c84b")}</p>
         <div>
-          <button type="button" className="button" data-testid="settings-capabilities-retry" onClick={onRetry}>
-            重试
-          </button>
+          <button type="button" className="button" data-testid="settings-capabilities-retry" onClick={onRetry}>{ui('ui.e2d53a6d3a')}</button>
         </div>
       </div>
     );
@@ -61,20 +59,19 @@ export function CapabilityLists({ report, loading, error, onRetry }: CapabilityL
   return (
     <div className="settings-lists" data-testid="settings-capabilities">
       <section className="settings-list-group" data-testid="settings-skills">
-        <h3>技能</h3>
+        <h3>{ui('ui.53da139b6a')}</h3>
         <EntryList entries={report.skills} />
       </section>
       <section className="settings-list-group" data-testid="settings-experts">
-        <h3>专家</h3>
+        <h3>{ui('ui.87c5b89d74')}</h3>
         <EntryList entries={report.experts} />
       </section>
       <section className="settings-list-group" data-testid="settings-teams">
-        <h3>团队</h3>
+        <h3>{ui('ui.21d7042ff0')}</h3>
         <EntryList entries={report.teams} />
       </section>
       {error === null ? null : (
-        <p className="settings-note" role="status">
-          刷新失败，下面仍是上一次读到的报告：{error}
+        <p className="settings-note" role="status">{ui('ui.9f2acf383a')}{error}
         </p>
       )}
     </div>

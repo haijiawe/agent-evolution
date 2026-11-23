@@ -19,6 +19,8 @@
 import { useState } from 'react';
 import { configuredGroups, inactiveCount, type CapabilityReport } from '../api/capabilities';
 import { sectionsFor, type CapabilitySection } from '../state/capabilities';
+import { t as ui } from '../i18n';
+
 
 export interface CapabilityPanelProps {
   /** Names from the newest `llm/call` event; empty before the first request. */
@@ -36,56 +38,45 @@ function PlatformNote({ sections }: { sections: readonly CapabilitySection[] }) 
     // two P3 tools simply were not among them.
     return (
       <p className="muted capability-note">
-        <code>expert</code> 和 <code>team</code> 都没有出现在这次请求里，
-        所以本次会话访问不到专家名册和团队任务板。
-      </p>
+        <code>expert</code>{ui('ui.9a3eb34097')}<code>team</code>{ui('ui.d5476169b2')}</p>
     );
   }
   return (
     <p className="muted capability-note">
-      <code>expert</code> 的用途就是召唤名册里的专家；<code>team</code> 的用途则是维护一块
-      任务板。下面列出的已配置条目说明了有哪些专家和团队。
-    </p>
+      <code>expert</code>{ui('ui.37764cc522')}<code>team</code>{ui('ui.076bbd7e4b')}</p>
   );
 }
 
 function Configured({ report, error }: { report: CapabilityReport | null; error: string | null }) {
   if (error !== null) {
     return (
-      <p className="muted capability-note">
-        无法读取已配置的集合：<code>{error}</code>。本面板只列出上次请求携带的内容；
-        <code>hearth plugin list</code>、<code>hearth expert list</code> 和{' '}
-        <code>hearth team list</code> 可以从命令行读取它。
-      </p>
+      <p className="muted capability-note">{ui('ui.805366a673')}<code>{error}</code>{ui('ui.fe96442643')}<code>hearth plugin list</code>、<code>hearth expert list</code>{ui('ui.9a3eb34097')}{' '}
+        <code>hearth team list</code>{ui('ui.1074b9d712')}</p>
     );
   }
   if (report === null) {
-    return <p className="muted capability-note">正在读取已配置的集合…</p>;
+    return <p className="muted capability-note">{ui('ui.139eb33c64')}</p>;
   }
   const groups = configuredGroups(report);
   if (groups.length === 0) {
     return (
-      <p className="muted capability-note">
-        没有任何已配置但未被使用的项：这个进程在磁盘上没有插件、名册、插件包、MCP 服务器或
-        技能。这是一种配置状态，不是故障。
-      </p>
+      <p className="muted capability-note">{ui('ui.467b51f61c')}</p>
     );
   }
   const off = inactiveCount(report);
   return (
     <div className="capability-configured">
-      <h3 className="capability-title">
-        已配置{' '}
+      <h3 className="capability-title">{ui('ui.dc7cd22f34')}{' '}
         <span className="muted">
-          {off === 0 ? '全部已提供' : `${String(off)} 项未提供`}
+          {off === 0 ? ui("dyn.9e8efda4a6") : ui("dyn.73018dba12", { v1: String(off) })}
         </span>
       </h3>
       {groups.map((group) => (
         <div className="capability-section" key={group.group}>
           <h3 className="capability-title">
-            {group.title} <span className="muted">{String(group.entries.length)}</span>
+            {ui(group.title)} <span className="muted">{String(group.entries.length)}</span>
           </h3>
-          <p className="muted capability-detail">{group.detail}</p>
+          <p className="muted capability-detail">{ui(group.detail)}</p>
           <ul className="capability-tools">
             {group.entries.map((entry) => (
               <li
@@ -98,7 +89,7 @@ function Configured({ report, error }: { report: CapabilityReport | null; error:
                 title={entry.detail}
               >
                 {entry.name}
-                {entry.active ? null : <span className="capability-off">（未提供）</span>}
+                {entry.active ? null : <span className="capability-off">{ui('ui.cd427acfab')}</span>}
               </li>
             ))}
           </ul>
@@ -121,7 +112,7 @@ export function CapabilityPanel({ names, report = null, reportError = null }: Ca
   const total = sections.reduce((count, section) => count + section.tools.length, 0);
 
   return (
-    <section className="capabilities" aria-label="能力">
+    <section className="capabilities" aria-label={ui('ui.eb9d53ce7f')}>
       <details className="capability-disclosure" open={open}>
         <summary
           className="capability-summary"
@@ -129,26 +120,22 @@ export function CapabilityPanel({ names, report = null, reportError = null }: Ca
             event.preventDefault();
             setOpen((value) => !value);
           }}
-        >
-          工具{' '}
+        >{ui('ui.a72ef18d9a')}{' '}
           <span className="muted capability-summary-count">
-            · {total === 0 ? '还没有发起请求' : `${String(total)} 个`}
+            · {total === 0 ? ui("dyn.0347ab43a6") : ui("dyn.20265b0458", { v1: String(total) })}
           </span>
         </summary>
         {total === 0 ? (
-          <p className="muted capabilities-empty">
-            本次会话还没有 <code>llm/call</code> 事件，因此那条会列出工具的请求尚未写入。
-            这里不做任何猜测：空列表意味着“还没有发起请求”，而不是“没有安装工具”。
-          </p>
+          <p className="muted capabilities-empty">{ui('ui.cd5b518091')}<code>llm/call</code>{ui('ui.f83aaba675')}</p>
         ) : (
           <>
-            <h2 className="capabilities-head">上次请求共 {String(total)} 个</h2>
+            <h2 className="capabilities-head">{ui('ui.df1662073a')}{String(total)}{ui('ui.f7b2a6ee68')}</h2>
             {sections.map((section) => (
               <div className="capability-section" key={section.group}>
                 <h3 className="capability-title">
-                  {section.title} <span className="muted">{String(section.tools.length)}</span>
+                  {ui(section.title)} <span className="muted">{String(section.tools.length)}</span>
                 </h3>
-                <p className="muted capability-detail">{section.detail}</p>
+                <p className="muted capability-detail">{ui(section.detail)}</p>
                 <ul className="capability-tools">
                   {section.tools.map((tool) => (
                     <li className="mono capability-tool" key={tool.name} title={tool.group}>

@@ -35,6 +35,8 @@ import {
   computeColumns,
 } from './columns';
 import './frame.css';
+import { t as ui } from '../../i18n';
+
 
 /** Drag-handle keyboard step, in px (one arrow press). */
 const KEYBOARD_STEP = 24;
@@ -256,9 +258,9 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
           type="button"
           className="frame-drawer-open"
           data-testid="frame-drawer-open"
-          aria-label="打开侧边栏"
+          aria-label={ui('ui.ef97660135')}
           aria-expanded={false}
-          title="打开侧边栏（Ctrl+B）"
+          title={ui('ui.589a159954')}
           onClick={() => onCollapsedChangeRef.current?.(false)}
         >
           <span aria-hidden="true">☰</span>
@@ -280,7 +282,7 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
           className="frame-grip frame-grip-right"
           data-testid="frame-grip-right"
           role="separator"
-          aria-label="调整右栏宽度"
+          aria-label={ui('ui.ef28072894')}
           aria-orientation="vertical"
           tabIndex={0}
           style={{ right: viewport - rightTrack - HANDLE_EDGE }}

@@ -22,7 +22,8 @@ import type {
   CreateSessionResponse,
   SwitchWorkbenchResponse,
   WorkbenchInfo,
-} from '../api/types';
+} from '../api/types';import { t as tx } from '../i18n';
+
 
 /** The three routes this store needs, injectable so tests need no server. */
 export interface WorkbenchesApi {
@@ -74,7 +75,7 @@ export function failureMessage(error: unknown): string {
     const known = error.details?.known;
     if (Array.isArray(known)) {
       const slugs = known.filter((entry): entry is string => typeof entry === 'string');
-      if (slugs.length > 0) return error.message + '（这个服务器提供：' + slugs.join('、') + '）';
+      if (slugs.length > 0) return error.message + tx("dyn.f5f6fcd707") + slugs.join('、') + '）';
     }
     return error.message;
   }
@@ -141,7 +142,7 @@ export class WorkbenchesStore {
     try {
       const answer = await this.api.createSession(request);
       if (answer === null) {
-        this.publish({ creating: false, createError: '创建会话的应答里没有会话 id，没有跳转。' });
+        this.publish({ creating: false, createError: tx("dyn.8ad8fe040f") });
         return null;
       }
       this.publish({ creating: false });
@@ -163,7 +164,7 @@ export class WorkbenchesStore {
     try {
       const answer = await this.api.switchWorkbench(sessionId, slug);
       if (answer === null) {
-        this.publish({ switching: false, switchError: '切换工作台的应答读不出来，日志里可能没有这一行。' });
+        this.publish({ switching: false, switchError: tx("dyn.e4a7b5a468") });
         return null;
       }
       this.publish({ switching: false, lastSwitch: answer });

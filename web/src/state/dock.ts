@@ -1,12 +1,22 @@
 // 每会话的停靠面板状态（阶段二核心）。
 //
-// 为什么放内存而不是 localStorage：刷新重置是可接受的，DSH 也是这样；持久化会把
-// 一个会话的选择漏进另一个会话，还要处理版本迁移，得不偿失。
+// 开 / 关、当前页存在 localStorage：刷新页面后读者回到同一个文档，而不是被能力包
+// 的第一个 tab 重新带走。全屏不持久化——一次刷新把整个窗口让给右栏是惊吓，不是
+// 记忆。宽度也不在这里：它是窗口偏好，放在 state/frame.ts。
 //
 // 为什么快照身份要稳定：useSyncExternalStore 用 Object.is 比对快照，没变就返回同一个
 // 对象，否则每次读取都会触发一次无意义的渲染。
 
-export type DockTab = 'files' | 'terminal' | 'manuscript';
+export type DockTab = 'files' | 'terminal' | 'manuscript' | 'plan' | 'browser';
+
+/** 界面真有的停靠页闭集；包里的字符串先过这一关。 */
+export const KNOWN_DOCK_TABS: readonly DockTab[] = [
+  'files',
+  'terminal',
+  'manuscript',
+  'plan',
+  'browser',
+];
 
 export interface DockState {
   open: boolean;
@@ -20,10 +30,56 @@ export interface DockPack {
   tabs: readonly string[];
 }
 
-const DOCK_TABS: readonly DockTab[] = ['files', 'terminal', 'manuscript'];
+/** The tiny part of localStorage this store needs; injectable for tests. */
+export interface DockStorage {
+  read(key: string): string | null;
+  write(key: string, value: string): void;
+}
 
-function isDockTab(value: string): value is DockTab {
-  return (DOCK_TABS as readonly string[]).includes(value);
+const DOCK_TABS = KNOWN_DOCK_TABS;
+const DOCK_KEY_PREFIX = 'hearth.dock.';
+const SAVED_VERSION = 1;
+
+function isDockTab(value: unknown): value is DockTab {
+  return typeof value === 'string' && (DOCK_TABS as readonly string[]).includes(value);
+}
+
+function storageKey(sessionId: string): string {
+  return DOCK_KEY_PREFIX + encodeURIComponent(sessionId);
+}
+
+function browserStorage(): DockStorage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const local = window.localStorage;
+    return {
+      read: (key) => local.getItem(key),
+      write: (key, value) => local.setItem(key, value),
+    };
+  } catch {
+    // Private mode / disabled storage: the in-memory state still works.
+    return null;
+  }
+}
+
+/** Read a saved open/active pair; an unknown shape is treated as no memory. */
+function parseSaved(raw: string): DockState | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof data !== 'object' || data === null) return null;
+  const record = data as Record<string, unknown>;
+  if (record['v'] !== SAVED_VERSION) return null;
+  if (typeof record['open'] !== 'boolean' || !isDockTab(record['active'])) return null;
+  return {
+    open: record['open'],
+    active: record['active'],
+    // Fullscreen is deliberately transient; a reload starts in the normal grid.
+    fullscreen: false,
+  };
 }
 
 /** 未初始化的会话读到的常量。冻结保证所有调用拿到的是同一个对象。 */
@@ -49,12 +105,16 @@ export function defaultDockForPack(pack: DockPack): DockState {
  * 每会话一份停靠状态。subscribe/getSnapshot 的身份稳定，直接喂给 useSyncExternalStore。
  *
  * applyPack 与手动 setter 共用同一个「已初始化」集合：一个会话只要被碰过（无论是包开页
- * 还是用户先动手），包就再也盖不回去。这正是「用户的开关不能被包反复覆盖」那条要求。
+ * 还是用户先动手），包就再也盖不回去。持久化恢复的会话同样算已初始化——刷新后包不能
+ * 把读者刚选的页签盖回默认页。
  */
 export class DockStore {
   private readonly states = new Map<string, DockState>();
   private readonly initialized = new Set<string>();
+  private readonly hydrated = new Set<string>();
   private readonly listeners = new Set<() => void>();
+
+  constructor(private readonly storage: DockStorage | null = browserStorage()) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -63,9 +123,10 @@ export class DockStore {
     };
   };
 
-  getSnapshot = (sessionId: string): DockState => this.states.get(sessionId) ?? IDLE_DOCK;
+  getSnapshot = (sessionId: string): DockState => this.hydrate(sessionId);
 
   setActive(sessionId: string, tab: DockTab): void {
+    this.hydrate(sessionId);
     this.markInitialized(sessionId);
     const current = this.getSnapshot(sessionId);
     if (current.active === tab) return;
@@ -73,6 +134,7 @@ export class DockStore {
   }
 
   setFullscreen(sessionId: string, next: boolean): void {
+    this.hydrate(sessionId);
     this.markInitialized(sessionId);
     const current = this.getSnapshot(sessionId);
     if (current.fullscreen === next) return;
@@ -80,6 +142,7 @@ export class DockStore {
   }
 
   setOpen(sessionId: string, next: boolean): void {
+    this.hydrate(sessionId);
     this.markInitialized(sessionId);
     const current = this.getSnapshot(sessionId);
     if (current.open === next) return;
@@ -87,20 +150,41 @@ export class DockStore {
   }
 
   /**
-   * 只在第一次见到这个会话时按包开页；之后绝不覆盖用户的手动选择。
+   * 只在第一次见到这个会话时按包开页；之后绝不覆盖用户的手动选择或刷新回来的状态。
    *
    * 手动 setActive/setFullscreen/setOpen 也会把这个会话记成已初始化，所以即使用户
    * 抢在 applyPack 之前操作，包也不会把他们的选择盖回去。
    */
   applyPack(sessionId: string, pack: DockPack): void {
+    this.hydrate(sessionId);
     if (this.initialized.has(sessionId)) return;
     this.initialized.add(sessionId);
     this.commit(sessionId, defaultDockForPack(pack));
   }
 
-  /** 这个会话是否已经被初始化过（包开页或手动操作都算）。测试与调试用。 */
+  /** 这个会话是否已经被初始化过（包开页、手动操作或持久化恢复都算）。 */
   isInitialized(sessionId: string): boolean {
+    this.hydrate(sessionId);
     return this.initialized.has(sessionId);
+  }
+
+  private hydrate(sessionId: string): DockState {
+    if (this.hydrated.has(sessionId)) {
+      return this.states.get(sessionId) ?? IDLE_DOCK;
+    }
+    this.hydrated.add(sessionId);
+    let raw: string | null = null;
+    try {
+      raw = this.storage?.read(storageKey(sessionId)) ?? null;
+    } catch {
+      return IDLE_DOCK;
+    }
+    if (raw === null) return IDLE_DOCK;
+    const saved = parseSaved(raw);
+    if (saved === null) return IDLE_DOCK;
+    this.states.set(sessionId, saved);
+    this.initialized.add(sessionId);
+    return saved;
   }
 
   private markInitialized(sessionId: string): void {
@@ -109,10 +193,37 @@ export class DockStore {
 
   private commit(sessionId: string, next: DockState): void {
     this.states.set(sessionId, next);
+    this.persist(sessionId, next);
     // 复制一份再遍历：监听器里若取消订阅，不会打乱本次通知。
     for (const listener of [...this.listeners]) listener();
+  }
+
+  private persist(sessionId: string, state: DockState): void {
+    if (this.storage === null) return;
+    try {
+      this.storage.write(
+        storageKey(sessionId),
+        JSON.stringify({ v: SAVED_VERSION, open: state.open, active: state.active }),
+      );
+    } catch {
+      // Storage is an enhancement; an in-memory state must still be usable.
+    }
   }
 }
 
 /** 一个进程内共享的实例；lead 想自己 new 一个也完全可以。 */
 export const dockStore = new DockStore();
+
+/**
+ * 把包声明的页排在前面，再把两个「所有工作台共有」的页补进去。
+ *
+ * 计划属于会话日志，浏览器属于读者的预览需求；两者都不该要求写作包在
+ * `tabs` 里声明。计划放在第一页之后（工作区是主视图），浏览器放最后，
+ * 不抢工作区与终端的主位。已经声明过的页不重复添加。
+ */
+export function withGlobalDockTabs(declared: readonly DockTab[]): DockTab[] {
+  const ordered = [...declared];
+  if (!ordered.includes('plan')) ordered.splice(1, 0, 'plan');
+  if (!ordered.includes('browser')) ordered.push('browser');
+  return ordered;
+}

@@ -27,7 +27,7 @@
   --chat-composer-side-clearance: 0px;
   --alias-button-floating-fill: var(--alias-bg-layer-2);
   --alias-button-floating-hover: var(--alias-bg-layer-1);
-  --ui-elevation-panel: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
+  --ui-elevation-panel: var(--shadow-pop);
   --ui-focus-ring-color: var(--alias-link);
   --ui-font-markdown-code-block-small: 12px;
   --ui-specific-input-major: 14px;

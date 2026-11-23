@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 // The subagent tree of one session, as `GET /api/sessions/{id}/subagents` serves it.
 //
 // Two projections are joined on the server: the parent's `subagent/catalog`
@@ -160,7 +161,7 @@ export function describeState(row: SubagentRow): string {
     return `${row.diagnostic.kind}${row.diagnostic.detail === '' ? '' : `: ${row.diagnostic.detail}`}`;
   }
   const timing = row.timing;
-  if (timing === undefined) return '还没有日志';
-  if (timing.active) return '正在工作';
-  return `已在 ${formatSettled(timing.settledMs)} 内结束，共 ${String(timing.turns)} 轮`;
+  if (timing === undefined) return tx("dyn.6ef4f1027e");
+  if (timing.active) return tx("dyn.1a4ee2913c");
+  return tx("dyn.91c6a0a5cd", { v1: formatSettled(timing.settledMs), v2: String(timing.turns) });
 }

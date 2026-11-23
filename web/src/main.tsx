@@ -15,6 +15,9 @@ import './styles/composer.css';
 import './styles/chat.css';
 // DSH 切片令牌桥：必须在 tokens.css 之后、且晚于 chat.css，覆盖才生效。
 import './styles/chat-bridge.css';
+// 方案 C「双区工坊」：最后加载，统一纸面、窄对话列、右栏画布与新会话/设置页。
+// 只覆盖视觉与版式，不改事件协议、停靠语义与审批逻辑。
+import './styles/studio.css';
 
 // 首帧之前把亮/暗与字号落到 <html>，避免先闪一帧错误的主题。
 themeStore();

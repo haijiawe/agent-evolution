@@ -9,6 +9,7 @@
 // so /s/<id> would need a fallback route on the server; '#/s/<id>' does not.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { HearthClient, captureToken } from './api/client';
+import { fetchHealth } from './api/health';
 import type { SessionSummary } from './api/protocol';
 import { setWorkbenchesClient } from './api/workbenches';
 import { AppFrame } from './components/frame/AppFrame';
@@ -19,6 +20,7 @@ import {
   SIDEBAR_DEFAULT,
 } from './components/frame/columns';
 import { DockPanel, type DockTab } from './components/dock/DockPanel';
+import { BrowserPanel } from './components/dock/BrowserPanel';
 import { TerminalPanel } from './components/ide/TerminalPanel';
 import { useWideLayout } from './components/ide/Workbench';
 import { ManuscriptPage } from './components/manuscript/ManuscriptPage';
@@ -26,12 +28,16 @@ import { NewSessionPage, type CreateRequest } from './components/nav/NewSessionP
 import { Sidebar } from './components/nav/Sidebar';
 import { SessionView } from './components/SessionView';
 import { SettingsPage } from './components/SettingsPage';
-import { DockStore } from './state/dock';
+import { DockStore, KNOWN_DOCK_TABS, withGlobalDockTabs } from './state/dock';
+import { readRightWidth, writeRightWidth } from './state/frame';
+import { TerminalStore } from './state/terminal';
 import { WorkbenchesStore } from './state/workbenches';
+import { dismissNotice, keepNoticeOpen, noteApiFailure, useQuotaNotice } from './state/notice';
+import { QuotaNoticeHost } from './vendor/chat/chat/QuotaNoticeHost';
+import { t, useLocale } from './i18n';
 
-// 停靠页的闭集。包里的 tabs 是字符串数组（数据），这里把它收敛成界面真有的三页；
-// 认不出来的名字丢掉而不是画一个空面板。
-const DOCK_TABS: readonly DockTab[] = ['files', 'terminal', 'manuscript'];
+// 停靠页的闭集在 state/dock.ts：包里声明的是数据，界面自己收敛成真有的页；
+// 认不出来的名字丢掉而不是画一个空面板。`plan` 与 `browser` 不走包声明。
 
 interface NewRoute {
   name: 'new';
@@ -69,6 +75,21 @@ export function App({ baseUrl }: AppProps) {
   // it never lingers in the address bar, history or a screenshot.
   const [token] = useState(() => captureToken());
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.hash));
+  const locale = useLocale();
+
+  // 设置是窗口级 dialog，不是一条把主内容换成设置页的路由：打开时底下的会话
+  // 必须留在原地。这里记住最后一个非设置路由，设置覆盖层下面的 AppFrame 继续
+  // 按它渲染；关闭时再回到打开设置前的 hash。
+  const lastRoute = useRef<AppRoute>(route.name === 'settings' ? { name: 'new' } : route);
+  const settingsReturnHash = useRef<string | null>(null);
+  useEffect(() => {
+    if (route.name !== 'settings') lastRoute.current = route;
+  }, [route]);
+  const viewRoute = route.name === 'settings' ? lastRoute.current : route;
+
+  useEffect(() => {
+    document.title = t('app.title');
+  }, [locale]);
 
   useEffect(() => {
     const onHashChange = (): void => setRoute(parseRoute(window.location.hash));
@@ -79,9 +100,46 @@ export function App({ baseUrl }: AppProps) {
   }, []);
 
   const api = useMemo(
-    () => new HearthClient(baseUrl === undefined ? { token } : { token, baseUrl }),
+    () =>
+      new HearthClient(
+        baseUrl === undefined
+          ? { token, onError: noteApiFailure }
+          : { token, baseUrl, onError: noteApiFailure },
+      ),
     [token, baseUrl],
   );
+
+  // 左栏版本号与设置页「关于」读的是同一条 /healthz。读不到就保持空串，Sidebar
+  // 会画「—」；这里不编版本，也不阻塞任何路由。
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    let live = true;
+    fetchHealth(api.baseUrl).then(
+      (health) => {
+        if (live) setVersion(health.version);
+      },
+      () => {
+        if (live) setVersion('');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api]);
+
+  // One terminal per session, owned here: the terminal tab and the compact
+  // drawer under the diff must share one socket and one log.
+  const routeSessionId = viewRoute.name === 'session' ? viewRoute.id : null;
+  const terminalStore = useMemo(
+    () => (routeSessionId === null ? null : new TerminalStore({ sessionId: routeSessionId })),
+    [routeSessionId],
+  );
+  useEffect(() => {
+    if (terminalStore === null) return;
+    return () => {
+      terminalStore.stop();
+    };
+  }, [terminalStore]);
 
   // One catalog store for the whole app: the cards on the new-session page and
   // the picker in a session header have to agree about what this server offers,
@@ -136,7 +194,14 @@ export function App({ baseUrl }: AppProps) {
     window.location.hash = '#/';
   }, []);
   const settings = useCallback(() => {
+    const here = window.location.hash;
+    settingsReturnHash.current = here === '#/settings' ? null : here;
     window.location.hash = '#/settings';
+  }, []);
+  const closeSettings = useCallback(() => {
+    const previous = settingsReturnHash.current;
+    settingsReturnHash.current = null;
+    window.location.hash = previous ?? '#/';
   }, []);
 
   // Alt+N starts a new session. Not Ctrl+N: Chrome and Edge reserve that for a
@@ -187,9 +252,18 @@ export function App({ baseUrl }: AppProps) {
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < SIDEBAR_AUTO_COLLAPSE);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT);
   const [rightWidth, setRightWidth] = useState(() =>
-    Math.max(RIGHTBAR_MIN, Math.round(window.innerWidth * RIGHTBAR_DEFAULT_RATIO)),
+    readRightWidth(Math.max(RIGHTBAR_MIN, Math.round(window.innerWidth * RIGHTBAR_DEFAULT_RATIO))),
   );
+  // 拖拽会连续发出几十个 width；等它停 250ms 再写一次，避免每个像素都落盘。
+  useEffect(() => {
+    const timer = window.setTimeout(() => writeRightWidth(rightWidth), 250);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [rightWidth]);
   const [filesSlot, setFilesSlot] = useState<HTMLElement | null>(null);
+  const [planSlot, setPlanSlot] = useState<HTMLElement | null>(null);
+  const [planSummarySlot, setPlanSummarySlot] = useState<HTMLElement | null>(null);
   const wide = useWideLayout();
 
   // Auto-collapse is applied when the window crosses the breakpoint, not on
@@ -218,7 +292,7 @@ export function App({ baseUrl }: AppProps) {
   // 按包开页，而「第一次」是按调用顺序算的：如果详情还没读回来人就先点了开关，
   // 那次点击就已经是选择了，包不该再把它盖回去。所以这里自己记住谁被碰过。
   const dockTouched = useRef<Set<string>>(new Set());
-  const sessionId = route.name === 'session' ? route.id : '';
+  const sessionId = viewRoute.name === 'session' ? viewRoute.id : '';
   const subscribeDock = useCallback((listener: () => void) => docks.subscribe(listener), [docks]);
   const readDock = useCallback(() => docks.getSnapshot(sessionId), [docks, sessionId]);
   const dock = useSyncExternalStore(subscribeDock, readDock, readDock);
@@ -226,14 +300,28 @@ export function App({ baseUrl }: AppProps) {
   // 会话列表里没有 workbench 字段，详情读回来才知道它跑在哪个包下，所以由 SessionView 报上来。
   // 报上来之后才按包的 dock 自动开页——这是「声明」而不是「猜测」：general 的 dock 是 none，
   // 它就不该一进来就弹出一个文件树。
-  const [allowedTabs, setAllowedTabs] = useState<readonly DockTab[]>(['files', 'terminal']);
+  const [allowedTabs, setAllowedTabs] = useState<readonly DockTab[]>([
+    'files',
+    'plan',
+    'terminal',
+    'browser',
+  ]);
+  // 包详情回来之前，持久化恢复的页签可能不在上面那组默认页里（写作包的「手稿」）。
+  // 先把当前页临时放回列表，等包真正报上来再按它收敛；否则 DockPanel 的纠偏会
+  // 在包到达前把读者存的页签改成「工作区」，持久化等于没做。
+  const [knownSession, setKnownSession] = useState<string | null>(null);
   const onWorkbenchKnown = useCallback(
     (slug: string | null) => {
       if (sessionId === '' || slug === null) return;
       const pack = workbenches.bySlug(slug);
       if (pack === null || pack === undefined) return;
-      const tabs = pack.tabs.filter((tab): tab is DockTab => DOCK_TABS.includes(tab as DockTab));
-      setAllowedTabs(tabs.length > 0 ? tabs : ['files']);
+      setKnownSession(sessionId);
+      const tabs = pack.tabs.filter((tab): tab is DockTab =>
+        KNOWN_DOCK_TABS.includes(tab as DockTab),
+      );
+      const declared = tabs.length > 0 ? tabs : (['files'] as const);
+      // 计划与浏览器不依赖包声明：计划读会话日志，浏览器是读者的预览面。
+      setAllowedTabs(withGlobalDockTabs(declared));
       if (!dockTouched.current.has(sessionId)) {
         docks.applyPack(sessionId, { dock: pack.dock, tabs: pack.tabs });
       }
@@ -241,15 +329,28 @@ export function App({ baseUrl }: AppProps) {
     [sessionId, workbenches, docks],
   );
 
+  // 包到达前，把持久化恢复的当前页临时并入可见集合；包一到就回到它声明的顺序，
+  // 此时若当前页仍不在声明里，DockPanel 的纠偏才会生效。knownSession 按会话 id
+  // 比较，换会话时立即回到「未知道」，不需要额外的 reset effect。
+  const tabsForPanel = useMemo(() => {
+    if (sessionId === '' || knownSession === sessionId) return allowedTabs;
+    if (allowedTabs.includes(dock.active)) return allowedTabs;
+    return [...allowedTabs, dock.active];
+  }, [allowedTabs, dock.active, knownSession, sessionId]);
+
   // 右列是一条轨道不是一个盒子：会话路由下它一直渲染，轨道 0px 宽时里面的 portal 目标
   // 也还挂着。卸载它会把每个打开的编辑器标签和未保存的草稿一起扔掉。
-  const dockVisible = route.name === 'session' && wide && dock.open;
+  const dockVisible = viewRoute.name === 'session' && wide && dock.open;
   const effectiveRight = dockVisible ? rightWidth : 0;
   const toggleRight = useCallback(() => {
     if (sessionId === '') return;
     dockTouched.current.add(sessionId);
-    docks.setOpen(sessionId, !dock.open);
-  }, [docks, sessionId, dock.open]);
+    const next = !dock.open;
+    // 收起右栏时顺带退出全屏：否则下一次打开会直接占满整个窗口，
+    // 而且持久化只记 open / active，不该让一个瞬态状态活成默认。
+    if (!next && dock.fullscreen) docks.setFullscreen(sessionId, false);
+    docks.setOpen(sessionId, next);
+  }, [docks, sessionId, dock.open, dock.fullscreen]);
 
   const workspaces = useMemo(() => {
     const seen: string[] = [];
@@ -268,25 +369,23 @@ export function App({ baseUrl }: AppProps) {
   return (
     <div className="app">
       {token === '' && (
-        <p className="banner banner-warn" role="status">
-          没有令牌：请先用 <code>?token=&lt;token&gt;</code> 打开本页面一次，或依赖服务端的
-          HttpOnly Cookie。
-        </p>
+        <p className="banner banner-warn" role="status">{t('ui.e4ff85b198')}<code>?token=&lt;token&gt;</code>{t('ui.a607085841')}</p>
       )}
       <div className="app-frame">
         <AppFrame
+          key={locale}
           collapsed={collapsed}
           onCollapsedChange={onCollapsedChange}
           sidebarWidth={sidebarWidth}
           onSidebarWidthChange={setSidebarWidth}
           rightWidth={effectiveRight}
           onRightWidthChange={setRightWidth}
-          rightFullscreen={route.name === 'session' && dock.fullscreen}
+          rightFullscreen={viewRoute.name === 'session' && dock.fullscreen}
           sidebar={
             <Sidebar
               collapsed={collapsed}
               sessions={sessions}
-              activeId={route.name === 'session' ? route.id : null}
+              activeId={viewRoute.name === 'session' ? viewRoute.id : null}
               loading={sessionsLoading}
               error={sessionsError}
               onOpen={open}
@@ -294,58 +393,83 @@ export function App({ baseUrl }: AppProps) {
               onSettings={settings}
               onRetry={reloadSessions}
               onToggleCollapsed={() => onCollapsedChange(!collapsed)}
-              version=""
+              version={version}
             />
           }
           right={
-            route.name === 'session' ? (
+            viewRoute.name === 'session' ? (
               <DockPanel
-                sessionId={route.id}
-                tabs={allowedTabs}
+                sessionId={viewRoute.id}
+                tabs={tabsForPanel}
                 active={dock.active}
                 onActiveChange={(next) => {
-                  dockTouched.current.add(route.id);
-                  docks.setActive(route.id, next);
+                  dockTouched.current.add(viewRoute.id);
+                  docks.setActive(viewRoute.id, next);
                 }}
                 fullscreen={dock.fullscreen}
                 onFullscreenChange={(next) => {
-                  dockTouched.current.add(route.id);
-                  docks.setFullscreen(route.id, next);
+                  dockTouched.current.add(viewRoute.id);
+                  docks.setFullscreen(viewRoute.id, next);
                 }}
                 onClose={() => {
-                  dockTouched.current.add(route.id);
-                  docks.setOpen(route.id, false);
+                  dockTouched.current.add(viewRoute.id);
+                  if (dock.fullscreen) docks.setFullscreen(viewRoute.id, false);
+                  docks.setOpen(viewRoute.id, false);
                 }}
                 files={<div className="dock-files-slot" ref={setFilesSlot} />}
+                plan={<div className="dock-plan-slot" ref={setPlanSlot} />}
+                planSummary={<div className="dock-plan-summary-slot" ref={setPlanSummarySlot} />}
                 // 两个都按会话 id 加 key：它们各自持有 WS 连接与 store，换会话必须重挂载，
                 // 否则新会话会接着用上一个会话的终端和手稿目录。
-                terminal={<TerminalPanel key={route.id} sessionId={route.id} />}
-                manuscript={<ManuscriptPage key={route.id} sessionId={route.id} />}
+                terminal={
+                  <TerminalPanel
+                    key={viewRoute.id}
+                    sessionId={viewRoute.id}
+                    {...(terminalStore === null ? {} : { store: terminalStore })}
+                  />
+                }
+                manuscript={<ManuscriptPage key={viewRoute.id} sessionId={viewRoute.id} />}
+                browser={<BrowserPanel key={viewRoute.id} sessionId={viewRoute.id} />}
               />
             ) : null
           }
         >
-          {route.name === 'session' ? (
+          {viewRoute.name === 'session' ? (
             <SessionView
-              key={route.id}
+              key={viewRoute.id}
               api={api}
-              sessionId={route.id}
+              sessionId={viewRoute.id}
               token={token}
               {...(baseUrl === undefined ? {} : { baseUrl })}
               onBack={back}
+              onForked={open}
               workbenches={workbenches}
               rightOpen={dockVisible}
               onToggleRight={toggleRight}
               filesSlot={filesSlot}
+              {...(terminalStore === null ? {} : { terminalStore })}
+              planSlot={planSlot}
+              planSummarySlot={planSummarySlot}
+              onOpenPlan={() => {
+                dockTouched.current.add(viewRoute.id);
+                docks.setActive(viewRoute.id, 'plan');
+                // The strip disappears with the switch; put focus on the tab it
+                // opened instead of dropping it on <body>.
+                window.setTimeout(() => {
+                  document.getElementById('dock-tab-plan')?.focus();
+                }, 0);
+              }}
+              onOpenChanges={() => {
+                // The reader asked for the per-turn list from the chat footer:
+                // open the track if it was closed and make sure the files page
+                // is the one that will carry it. Workbench itself switches the
+                // centre pane to the per-turn view on the request counter.
+                dockTouched.current.add(viewRoute.id);
+                docks.setOpen(viewRoute.id, true);
+                docks.setActive(viewRoute.id, 'files');
+              }}
               onWorkbenchKnown={onWorkbenchKnown}
             />
-          ) : route.name === 'settings' ? (
-            <SettingsPage
-                packs={wb.packs}
-                packsError={wb.loaded ? null : wb.error}
-                onRetryPacks={() => workbenches.refresh()}
-                onBack={back}
-              />
           ) : (
             <NewSessionPage
               packs={wb.packs}
@@ -361,6 +485,21 @@ export function App({ baseUrl }: AppProps) {
           )}
         </AppFrame>
       </div>
+      {route.name === 'settings' ? (
+        <SettingsPage
+          packs={wb.packs}
+          packsError={wb.loaded ? null : wb.error}
+          onRetryPacks={() => workbenches.refresh()}
+          onBack={closeSettings}
+        />
+      ) : null}
+      <QuotaNoticeHost
+        useNotice={useQuotaNotice}
+        dismissNotice={dismissNotice}
+        keepNoticeOpen={keepNoticeOpen}
+        renderSlotChain={(_key, _owner, options) => options.fallback}
+        t={t}
+      />
     </div>
   );
 }

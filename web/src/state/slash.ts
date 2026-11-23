@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 // Slash commands typed into the composer.
 //
 // They are commands *of the surface*, not messages: a recognised command never
@@ -10,34 +11,44 @@
 // a sentence saying which commands exist. A message that really has to start
 // with a slash can be written with a leading space (see LITERAL_PREFIX_HINT).
 
+export type SlashCommand = 'plan' | 'help';
+
 export interface SlashOutcome {
   /** True when the text was a command and must not be sent as a message. */
   handled: boolean;
+  /** The recognized command, when the surface should record it. */
+  command?: SlashCommand;
   /** The plan flag after the command, when the command changes it. */
   plan?: boolean;
   /** One sentence for the user, shown in the composer strip. */
   message?: string;
 }
 
-export const SLASH_HELP = '可用命令：/plan 切换计划模式（这一回合只看不改）；/help 列出它们。';
+export function slashHelp(): string {
+  return tx('dyn.74b3916a79');
+}
 
-const LITERAL_PREFIX_HINT = '要以 / 开头的消息原样发出，前面加一个空格。';
+function literalPrefixHint(): string {
+  return tx('dyn.f909da644b');
+}
 
 export function runSlash(text: string, plan: boolean): SlashOutcome {
   // Leading whitespace is the escape hatch, so the test is on the raw text.
   if (!text.startsWith('/')) return { handled: false };
   const word = text.trim().toLowerCase();
+  const help = slashHelp();
   if (word === '/plan') {
     const next = !plan;
     return {
       handled: true,
+      command: 'plan',
       plan: next,
-      message: next ? '计划模式：开。这一回合只有读取、搜索与抓取。' : '计划模式：关。',
+      message: next ? tx("dyn.18d8b1a3f7") : tx("dyn.a79998f4e9"),
     };
   }
-  if (word === '/help') return { handled: true, message: SLASH_HELP };
+  if (word === '/help') return { handled: true, command: 'help', message: help };
   return {
     handled: true,
-    message: `没有这个命令：${text.trim()}。${SLASH_HELP}${LITERAL_PREFIX_HINT}`,
+    message: tx("dyn.7623b6702b", { v1: text.trim(), v2: help, v3: literalPrefixHint() }),
   };
 }

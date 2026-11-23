@@ -39,10 +39,46 @@
   padding-left: 11px;
 }
 
+.approval-command {
+  margin: 4px 0 0;
+  padding: 5px 8px;
+  border-radius: var(--ui-radius-sm, 8px);
+  background: var(--surface-sunken, var(--bg-subtle));
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--font-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* 压缩提示是个底纹卡片：补回内边距与圆角（行 padding 已清零）。 */
 .row-compressed {
   padding: 8px 11px;
   border-radius: var(--ui-radius-sm, 8px);
+}
+
+/* 终端命令卡是带底纹的动作行，输出尾巴单独一层等宽文本；上下文与压缩
+   事务行沿用同一竖向节奏，避免两张披露条贴在一起。 */
+.row-terminal-tail {
+  margin: 4px 0 0;
+  padding: 6px 9px;
+  max-height: 160px;
+  overflow: auto;
+  border-radius: var(--ui-radius-sm, 8px);
+  background: var(--surface-sunken, var(--bg-subtle));
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-code);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.row-context,
+.row-compaction {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 /* 调试标记（工具调用 id）只在详细档画。档位由 Transcript 写在
@@ -86,6 +122,100 @@
   font-size: 12px;
   line-height: 18px;
   color: var(--muted);
+}
+
+/* 回合尾里的改动摘要：与尾注同一条阅读列，不另起卡片、不另开浮层。
+ * 一轮写过文件才出现；点击把右栏切到「本轮改动」的逐文件列表。 */
+.chat-turn-foot {
+  max-width: var(--chat-content-width);
+  margin: 2px auto 0;
+}
+
+.chat-turn-foot .chat-turn-tail {
+  max-width: none;
+  margin: 0;
+}
+
+.chat-turn-change {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  margin-top: 5px;
+  padding: 5px 0 1px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-turn-change:hover {
+  background: var(--bg-raised);
+}
+
+.chat-turn-change:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.chat-turn-change-kicker {
+  color: var(--accent);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.chat-turn-change-count {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.chat-turn-change-count b {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chat-turn-change-add,
+.chat-turn-change-del {
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chat-turn-change-add {
+  color: var(--good);
+}
+
+.chat-turn-change-del {
+  color: var(--bad);
+}
+
+.chat-turn-change-paths {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-turn-change-open {
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.chat-turn-change:hover .chat-turn-change-open {
+  color: var(--accent);
 }
 
 /* 非详细档的用户附件名（详细档里它在 row-meta 内）。 */

@@ -6,6 +6,8 @@
 // than state, because two clicks can be dispatched before React re-renders.
 import { useMemo, useRef, useState } from 'react';
 import type { ApprovalDecision, PendingApproval } from '../api/types';
+import { t as ui } from '../i18n';
+
 
 export interface ApprovalDialogProps {
   pending: PendingApproval;
@@ -39,7 +41,7 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
     // An answered question with no words is not an answer. Checked before the
     // in-flight guard so the guard never has to be reset on this path.
     if (question && decision === 'allow' && note.trim() === '') {
-      setError('请先写下回答，再提交。');
+      setError(ui("dyn.547bb9376a"));
       return;
     }
     // Synchronous guard: a second click in the same tick never gets past this.
@@ -60,13 +62,13 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
   return (
     <div className="approval-backdrop" role="presentation">
       <div className="approval-dialog" role="dialog" aria-modal="true" aria-labelledby="approval-title">
-        <h2 id="approval-title">{question ? '代理在问你' : '需要审批'}</h2>
+        <h2 id="approval-title">{question ? ui("dyn.490fe2010f") : ui("dyn.36dcca9ad5")}</h2>
         <p className="approval-reason">
-          {pending.reason ?? (question ? '代理需要你的一个回答。' : '有工具请求执行。')}
+          {pending.reason ?? (question ? ui("dyn.7dfbeaa387") : ui("dyn.b54fa80460"))}
         </p>
 
         <dl className="approval-meta">
-          <dt>工具</dt>
+          <dt>{ui('ui.a72ef18d9a')}</dt>
           <dd className="mono">{pending.tool}</dd>
           <dt>callId</dt>
           <dd className="mono">{pending.callId}</dd>
@@ -76,13 +78,13 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
 
         {args !== '' && (
           <details className="tool-section" open>
-            <summary>参数</summary>
+            <summary>{ui('ui.749d765242')}</summary>
             <pre className="mono tool-args">{args}</pre>
           </details>
         )}
 
         <label className="approval-note">
-          <span>{question ? '回答（必填）' : '备注（可选）'}</span>
+          <span>{question ? ui("dyn.9e1698892a") : ui("dyn.dde95eb32f")}</span>
           <textarea
             className="mono"
             value={note}
@@ -96,10 +98,10 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
 
         <div className="approval-actions">
           <button type="button" className="button button-danger" disabled={disabled} onClick={() => void submit('deny')}>
-            {submitting ? '正在提交…' : question ? '不回答' : '拒绝'}
+            {submitting ? ui("dyn.10b2dbd578") : question ? ui("dyn.747ef7c51d") : ui("dyn.03e210a66d")}
           </button>
           <button type="button" className="button button-primary" disabled={disabled} onClick={() => void submit('allow')}>
-            {submitting ? '正在提交…' : question ? '回答' : '允许'}
+            {submitting ? ui("dyn.10b2dbd578") : question ? ui("dyn.065b457050") : ui("dyn.4c0c0aed67")}
           </button>
         </div>
       </div>

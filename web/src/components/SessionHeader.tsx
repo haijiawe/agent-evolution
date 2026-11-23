@@ -14,6 +14,8 @@
 import type { WorkbenchInfo } from '../api/protocol';
 import { WorkbenchPicker } from './WorkbenchPicker';
 import '../styles/header.css';
+import { t as ui } from '../i18n';
+
 
 /** 会话头的连接状态。四个词各对应一句中文，见 STATUS_WORDS。 */
 export type SessionHeaderStatus = 'connecting' | 'live' | 'resync' | 'ended';
@@ -21,10 +23,10 @@ export type SessionHeaderStatus = 'connecting' | 'live' | 'resync' | 'ended';
 // 状态词与 StatusBar 里那两个词（连接中／重新同步中）共用一套说法，读者在页头
 // 和页脚看到的是同一件事。'ended' 不是错误：会话结束了，日志还在。
 const STATUS_WORDS: Record<SessionHeaderStatus, string> = {
-  connecting: '连接中',
-  live: '在线',
-  resync: '重新同步中',
-  ended: '已结束',
+  connecting: 'status.connecting',
+  live: 'status.live',
+  resync: 'status.resync',
+  ended: 'status.ended',
 };
 
 export interface SessionHeaderProps {
@@ -70,25 +72,23 @@ export function SessionHeader({
   onSwitch,
   onBack,
 }: SessionHeaderProps) {
-  const word = STATUS_WORDS[status];
-  const rightLabel = rightOpen ? '收起右栏' : '展开右栏';
+  const word = ui(STATUS_WORDS[status]);
+  const rightLabel = rightOpen ? ui('header.collapseRight') : ui('header.expandRight');
   return (
     <header className="hs-head" data-testid="session-header">
       <button
         type="button"
         className="button button-ghost hs-back"
-        title="返回会话列表"
+        title={ui('ui.dcdc8dd239')}
         onClick={onBack}
-      >
-        ← 会话列表
-      </button>
+      >{ui('ui.f9031edeed')}</button>
 
       {/* 状态：点是装饰，词才是标签。四种状态各有自己的中文，屏幕阅读器读到的
           与眼睛看到的同一个词。 */}
       <span
         className={`hs-status hs-status-${status}`}
         data-testid="session-status"
-        title={`连接状态：${word}`}
+        title={ui("dyn.bebfc5bfbf", { v1: word })}
       >
         <span className={`hs-dot hs-dot-${status}`} aria-hidden="true" />
         <span className="hs-status-word">{word}</span>
@@ -112,9 +112,9 @@ export function SessionHeader({
       <span
         className="hs-model"
         data-testid="session-header-model"
-        title={loading ? '正在读这份日志' : model === '' ? '模型未记录' : `模型：${model}`}
+        title={loading ? ui("dyn.98dd3c1978") : model === '' ? ui("dyn.812b79c048") : ui("dyn.602bf38357", { v1: model })}
       >
-        {loading ? '读取中…' : model === '' ? '未记录' : model}
+        {loading ? ui("ui.f950213ab7") : model === '' ? ui("dyn.f1b46a8c5d") : model}
       </span>
 
       {rightAvailable && (

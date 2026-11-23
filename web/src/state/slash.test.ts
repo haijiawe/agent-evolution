@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runSlash, SLASH_HELP } from './slash';
+import { runSlash, slashHelp } from './slash';
 
 describe('runSlash', () => {
   it('leaves an ordinary message alone', () => {
@@ -9,6 +9,7 @@ describe('runSlash', () => {
   it('toggles plan mode and does not send anything', () => {
     const on = runSlash('/plan', false);
     expect(on.handled).toBe(true);
+    expect(on.command).toBe('plan');
     expect(on.plan).toBe(true);
     expect(on.message).toContain('计划模式：开');
     const off = runSlash('/plan', true);
@@ -18,7 +19,7 @@ describe('runSlash', () => {
 
   it('is case-insensitive and tolerates surrounding spaces on the command word', () => {
     expect(runSlash('/PLAN', false).plan).toBe(true);
-    expect(runSlash('/help ', false).message).toBe(SLASH_HELP);
+    expect(runSlash('/help ', false).message).toBe(slashHelp());
   });
 
   it('lists the commands for /help', () => {

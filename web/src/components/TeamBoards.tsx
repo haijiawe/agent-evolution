@@ -28,6 +28,8 @@ import {
   type TeamWorker,
   type WorkerState,
 } from '../api/teams';
+import { t as ui } from '../i18n';
+
 
 export interface TeamBoardsProps {
   /**
@@ -47,16 +49,16 @@ export interface TeamBoardsProps {
 /** The three states, with the evidence each one stands on. */
 const STATE_TEXT: Record<WorkerState, { label: string; hint: string }> = {
   finished: {
-    label: '已完成',
-    hint: '对话记录里有 worker/end 行，且其 ok 标志为 true',
+    label: 'row.terminal.ok',
+    hint: 'dyn.af1cfdd04f',
   },
   failed: {
-    label: '失败',
-    hint: '对话记录里有 worker/end 行，且其 ok 标志为 false',
+    label: 'row.failed',
+    hint: 'dyn.591a4d6efa',
   },
   unknown: {
-    label: '未知',
-    hint: '没有 worker/end 行：本构建无法判断它是否已完成',
+    label: 'ui.d9c32a4c3d',
+    hint: 'dyn.172a89e064',
   },
 };
 
@@ -67,7 +69,7 @@ function statusClass(status: string): string {
 }
 
 function statusLabel(status: string): string {
-  return status === '' ? '状态未记录' : status;
+  return status === '' ? ui("dyn.3aa9c9a305") : status;
 }
 
 /** `n task(s)`, so a count of one does not read as a plural. */
@@ -84,15 +86,11 @@ function describeError(cause: unknown): string {
 function TaskCounts({ counts, total }: { counts: readonly TaskStatusCount[]; total: number }) {
   if (total === 0) {
     return (
-      <p className="team-board-tasks team-board-tasks-empty">
-        这块任务板上没有任务 — 其 <code>board.json</code> 没有列出任何任务，或读取失败；
-        诊断信息会说明是哪一种。
-      </p>
+      <p className="team-board-tasks team-board-tasks-empty">{ui('ui.f274bf1fbb')}<code>board.json</code>{ui('ui.d3add5adeb')}</p>
     );
   }
   return (
-    <p className="team-board-tasks">
-      任务 <span className="team-board-total">{String(total)}</span>
+    <p className="team-board-tasks">{ui('ui.3172b317f9')}<span className="team-board-total">{String(total)}</span>
       <span className="muted"> — </span>
       {counts.map((entry, index) => (
         <Fragment key={`${entry.status}:${String(index)}`}>
@@ -110,14 +108,13 @@ function StateCounts({ workers }: { workers: readonly TeamWorker[] }) {
   const counts = workerStateCounts(workers);
   const states: readonly WorkerState[] = ['finished', 'failed', 'unknown'];
   return (
-    <p className="team-board-workers">
-      工作者 <span className="team-board-total">{String(workers.length)}</span>
+    <p className="team-board-workers">{ui('ui.40531bf0a9')}<span className="team-board-total">{String(workers.length)}</span>
       <span className="muted"> — </span>
       {states.map((state, index) => (
         <Fragment key={state}>
           {index === 0 ? null : <span className="muted"> · </span>}
           <span className={`team-worker-count team-worker-count-${state}`}>
-            {STATE_TEXT[state].label} {String(counts[state])}
+            {ui(STATE_TEXT[state].label)} {String(counts[state])}
           </span>
         </Fragment>
       ))}
@@ -127,23 +124,23 @@ function StateCounts({ workers }: { workers: readonly TeamWorker[] }) {
 
 function TaskTable({ tasks }: { tasks: readonly TeamTask[] }) {
   if (tasks.length === 0) {
-    return <p className="muted team-board-note">没有可显示的任务行</p>;
+    return <p className="muted team-board-note">{ui('ui.4ae2a51314')}</p>;
   }
   return (
     <table className="team-board-table">
       <thead>
         <tr>
-          <th scope="col">标识</th>
-          <th scope="col">任务</th>
-          <th scope="col">状态</th>
-          <th scope="col">负责人</th>
+          <th scope="col">{ui('ui.3537d5ef90')}</th>
+          <th scope="col">{ui('ui.3172b317f9')}</th>
+          <th scope="col">{ui('ui.62e951a692')}</th>
+          <th scope="col">{ui('ui.974d383f36')}</th>
         </tr>
       </thead>
       <tbody>
         {tasks.map((task, index) => (
           <tr key={`${task.id}:${String(index)}`}>
             <td className="mono">{task.id === '' ? '—' : task.id}</td>
-            <td>{task.subject === '' ? <span className="muted">无标题</span> : task.subject}</td>
+            <td>{task.subject === '' ? <span className="muted">{ui('ui.5ad970235a')}</span> : task.subject}</td>
             <td
               className={`team-task-status team-task-status-${statusClass(task.status)}`}
               title={statusLabel(task.status)}
@@ -152,7 +149,7 @@ function TaskTable({ tasks }: { tasks: readonly TeamTask[] }) {
             </td>
             <td className="team-task-owner">
               {task.owner === null ? (
-                <span className="muted">未分配</span>
+                <span className="muted">{ui('ui.3bb92e6efc')}</span>
               ) : (
                 <span className="mono">{task.owner}</span>
               )}
@@ -166,16 +163,16 @@ function TaskTable({ tasks }: { tasks: readonly TeamTask[] }) {
 
 function WorkerTable({ workers }: { workers: readonly TeamWorker[] }) {
   if (workers.length === 0) {
-    return <p className="muted team-board-note">没有可显示的工作者记录</p>;
+    return <p className="muted team-board-note">{ui('ui.5a064e38b6')}</p>;
   }
   return (
     <table className="team-board-table">
       <thead>
         <tr>
-          <th scope="col">工作者</th>
-          <th scope="col">状态</th>
-          <th scope="col">事件数</th>
-          <th scope="col">备注</th>
+          <th scope="col">{ui('ui.40531bf0a9')}</th>
+          <th scope="col">{ui('ui.62e951a692')}</th>
+          <th scope="col">{ui('ui.64af0fd0ca')}</th>
+          <th scope="col">{ui('ui.e0361480e3')}</th>
         </tr>
       </thead>
       <tbody>
@@ -190,14 +187,14 @@ function WorkerTable({ workers }: { workers: readonly TeamWorker[] }) {
                     why in its title instead of guessing. */}
                 <span
                   className={`pill team-worker-state team-worker-state-${state}`}
-                  title={STATE_TEXT[state].hint}
+                  title={ui(STATE_TEXT[state].hint)}
                 >
-                  {STATE_TEXT[state].label}
+                  {ui(STATE_TEXT[state].label)}
                 </span>
               </td>
               <td className="mono team-worker-events">
                 {worker.events === null ? (
-                  <span className="muted">未报告</span>
+                  <span className="muted">{ui('ui.32833c73bd')}</span>
                 ) : (
                   String(worker.events)
                 )}
@@ -205,7 +202,7 @@ function WorkerTable({ workers }: { workers: readonly TeamWorker[] }) {
               <td className="team-worker-note">
                 {worker.note === '' ? (
                   <span className="muted">
-                    {state === 'unknown' ? '未写入 worker/end 行' : '无备注'}
+                    {state === 'unknown' ? ui("dyn.28f655cc6b") : ui("dyn.4823293f83")}
                   </span>
                 ) : (
                   worker.note
@@ -235,9 +232,7 @@ function BoardItem({
   const counts = taskStatusCounts(board.tasks);
   const parallel =
     board.parallel === null ? (
-      <span className="team-board-parallel team-board-parallel-unknown" title="目前还没有地方持久化并行度">
-        未知
-      </span>
+      <span className="team-board-parallel team-board-parallel-unknown" title={ui('ui.edaebf2ded')}>{ui('ui.d9c32a4c3d')}</span>
     ) : (
       <span className="team-board-parallel mono">{String(board.parallel)}</span>
     );
@@ -247,14 +242,13 @@ function BoardItem({
       <div className="team-board-summary">
         <h3 className="team-board-title">
           <span className="mono team-board-team">
-            {board.team === '' ? '团队未记录' : board.team}
+            {board.team === '' ? ui("dyn.b9bb29dde1") : board.team}
           </span>{' '}
           <span className="muted team-board-id">{board.board}</span>
         </h3>
-        <p className="team-board-meta">
-          运行于{' '}
+        <p className="team-board-meta">{ui('ui.849bb8bd8e')}{' '}
           {board.createdAt === null ? (
-            <span className="muted team-board-when">时间未知</span>
+            <span className="muted team-board-when">{ui('ui.6478dde454')}</span>
           ) : (
             // The server stamps UTC and says so; the raw string is shown rather
             // than a localised one, because a board's clock is the server's.
@@ -262,15 +256,14 @@ function BoardItem({
               {board.createdAt}
             </time>
           )}
-          <span className="muted"> · </span>
-          并行度 {parallel}
+          <span className="muted"> · </span>{ui('ui.bc2cf92d02')}{parallel}
         </p>
         <TaskCounts counts={counts} total={board.tasks.length} />
         <StateCounts workers={board.workers} />
         {board.diagnostics.length > 0 && (
           <p className="team-board-diagnostic-badge">
-            <span className="pill pill-warn" title="这些字符串是给人看的；面板只显示它们，并不解析它们">
-              {plural(board.diagnostics.length, '条诊断', '条诊断')}
+            <span className="pill pill-warn" title={ui('ui.13b5d95051')}>
+              {plural(board.diagnostics.length, ui("dyn.a7ab191393"), ui("dyn.a7ab191393"))}
             </span>
           </p>
         )}
@@ -279,19 +272,19 @@ function BoardItem({
           className="button team-board-toggle"
           aria-expanded={open}
           aria-controls={detailId}
-          aria-label={`${open ? '隐藏' : '显示'} ${board.board} 的详情`}
+          aria-label={ui("dyn.6ac6c52ae4", { v1: open ? ui('common.hide') : ui('common.show'), v2: board.board })}
           onClick={() => {
             onToggle(board.board);
           }}
         >
-          {open ? '隐藏详情' : '显示详情'}
+          {open ? ui("dyn.8584921b6d") : ui("dyn.a674cb6988")}
         </button>
       </div>
       {open && (
         <div className="team-board-detail" id={detailId}>
           {board.diagnostics.length > 0 && (
             <>
-              <h4 className="team-board-detail-head">诊断</h4>
+              <h4 className="team-board-detail-head">{ui('ui.e0b4789417')}</h4>
               <ul className="team-board-diagnostics">
                 {board.diagnostics.map((line, index) => (
                   <li key={`${String(index)}:${line}`}>{line}</li>
@@ -299,9 +292,9 @@ function BoardItem({
               </ul>
             </>
           )}
-          <h4 className="team-board-detail-head">任务</h4>
+          <h4 className="team-board-detail-head">{ui('ui.3172b317f9')}</h4>
           <TaskTable tasks={board.tasks} />
-          <h4 className="team-board-detail-head">工作者</h4>
+          <h4 className="team-board-detail-head">{ui('ui.40531bf0a9')}</h4>
           <WorkerTable workers={board.workers} />
         </div>
       )}
@@ -360,9 +353,9 @@ export function TeamBoards({ load }: TeamBoardsProps) {
   const boards = report?.boards ?? [];
 
   return (
-    <section className="teams" aria-label="团队任务板">
+    <section className="teams" aria-label={ui('ui.3d9e5b1255')}>
       <div className="teams-head">
-        <h2 className="teams-title">团队任务板</h2>
+        <h2 className="teams-title">{ui('ui.3d9e5b1255')}</h2>
         <button
           type="button"
           className="button teams-retry"
@@ -371,29 +364,21 @@ export function TeamBoards({ load }: TeamBoardsProps) {
           }}
           disabled={reading}
         >
-          {reading && report === null ? '正在读取…' : '重新读取'}
+          {reading && report === null ? ui("dyn.fcabadb2a7") : ui("dyn.7784972fc8")}
         </button>
       </div>
-      <p className="muted teams-note">
-        本机上的任务板，来自 <code>hearth team run</code>；按服务端排列的顺序，最新的在前。
-      </p>
+      <p className="muted teams-note">{ui('ui.f31bae8ea0')}<code>hearth team run</code>{ui('ui.dcd4550f8e')}</p>
 
-      {reading && <p className="muted teams-note team-reading">正在读取团队任务板…</p>}
+      {reading && <p className="muted teams-note team-reading">{ui('ui.bb18bc1af4')}</p>}
 
       {error !== null && (
-        <p className="banner banner-error" role="alert">
-          无法读取团队任务板：<code>{error}</code>。这里没有显示任何任务板，因此不能据此判断
-          是否有团队运行过。命令行仍可回答：{' '}
+        <p className="banner banner-error" role="alert">{ui('ui.52b5931e9a')}<code>{error}</code>{ui('ui.f4a0f9b982')}{' '}
           <code>hearth team list</code>。
         </p>
       )}
 
       {!reading && error === null && boards.length === 0 && (
-        <p className="empty teams-empty">
-          这个数据目录里还没有团队运行过，所以没有任务板可显示。这不是故障：该路由不会创建
-          这个目录，而 <code>hearth team list</code>{' '}
-          读到的也是同一个答案。
-        </p>
+        <p className="empty teams-empty">{ui('ui.9ee3bf127f')}<code>hearth team list</code>{' '}{ui('ui.e9ea260e34')}</p>
       )}
 
       {boards.length > 0 && (

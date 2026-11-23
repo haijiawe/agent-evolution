@@ -11,44 +11,48 @@
  * 组件 CSS 只引用 --bg / --accent / --on-accent 这样的应用层变量。品牌资产
  * （Montserrat 字体、鲸鱼图、DSH 名称与徽标）按任务书一律不带。 */
 
-/* ---------- 第一层：静态色板（只取别名实际用到的档位） ---------- */
+/* ---------- 第一层：静态色板（只取别名实际用到的档位） ----------
+ *
+ * 命名沿用 DSH 的 bluish-*，但值已经换成「双区工坊」的暖纸/深林体系：
+ * 画布是偏暖的纸白，导航面低一档，文字是带绿味的深墨，强调色是陶土红。
+ * 保留旧变量名是为了让 25 个 crate 里已有的 DSH 令牌消费方无需改一行；
+ * 语义层（--alias-*）不动，只换托盘。 */
 :root {
-  --static-neutral-bluish-00: rgb(255, 255, 255);
-  --static-neutral-bluish-50: rgb(249, 250, 251);
-  --static-neutral-bluish-100: rgb(235, 238, 242);
-  --static-neutral-bluish-200: rgb(225, 229, 238);
-  --static-neutral-bluish-300: rgb(207, 211, 214);
-  --static-neutral-bluish-700: rgb(97, 102, 107);
-  --static-neutral-bluish-800: rgb(53, 54, 56);
-  --static-neutral-bluish-850: rgb(44, 44, 46);
-  --static-neutral-bluish-875: rgb(35, 35, 36);
-  /* DSH 被实测出来的另一档：侧栏与窗口底色。取像素得到 rgb(27,27,28)，
-     它比 layer-1(35) 深、比 base(21) 浅，正是「应用底色」，对话列是浮在
-     它上面的一张更暗的卡片。862 与 875 之间这一档在旧色板里不存在，所以
-     侧栏一直是 35，比 DSH 亮一档——见 docs/16-chat-ui-port.md 的实测表。 */
-  --static-neutral-bluish-900: rgb(27, 27, 28);
-  --static-neutral-bluish-950: rgb(21, 21, 23);
-  --static-neutral-bluish-1000: rgb(15, 17, 21);
+  --static-neutral-bluish-00: rgb(251, 251, 247);
+  --static-neutral-bluish-50: rgb(244, 244, 239);
+  --static-neutral-bluish-100: rgb(238, 239, 233);
+  --static-neutral-bluish-200: rgb(227, 230, 220);
+  --static-neutral-bluish-300: rgb(207, 212, 200);
+  --static-neutral-bluish-700: rgb(100, 105, 97);
+  --static-neutral-bluish-800: rgb(76, 83, 73);
+  --static-neutral-bluish-850: rgb(55, 61, 52);
+  --static-neutral-bluish-875: rgb(43, 49, 42);
+  --static-neutral-bluish-900: rgb(32, 36, 31);
+  --static-neutral-bluish-925: rgb(17, 21, 17);
+  --static-neutral-bluish-950: rgb(24, 28, 24);
+  --static-neutral-bluish-1000: rgb(18, 21, 15);
 
-  --static-green-500: rgb(34, 197, 94);
-  --static-amber-100: rgb(254, 245, 231);
-  --static-amber-500: rgb(245, 158, 11);
-  --static-amber-900: rgb(39, 36, 31);
-  --static-red-400: rgb(242, 90, 90);
-  --static-red-600: rgb(236, 19, 19);
-  --static-blue-75: rgb(229, 240, 255);
-  --static-blue-500: rgb(59, 130, 246);
-  /* DSH 的链接蓝（design-platform.css 的 --alias-link 就指这两档）。
-     brand-primary 是近黑/近白的高对比中性色，拿它当强调色会把链接与命中高亮
-     变成单色，所以强调色走 link 这一支。 */
-  --static-deepseek-400: rgb(122, 170, 255);
-  --static-deepseek-500: rgb(65, 118, 230);
+  --static-green-500: rgb(61, 108, 88);
+  --static-amber-100: rgb(246, 237, 220);
+  --static-amber-500: rgb(135, 88, 29);
+  --static-amber-900: rgb(73, 55, 30);
+  --static-red-400: rgb(220, 130, 116);
+  --static-red-600: rgb(181, 71, 58);
+  --static-blue-75: rgb(229, 238, 231);
+  --static-blue-500: rgb(61, 108, 88);
+  /* 强调色：陶土红。深色主题换成更亮的陶土，保证在深林底上仍能读。 */
+  --static-deepseek-400: rgb(224, 122, 90);
+  --static-deepseek-500: rgb(177, 60, 29);
+
+  /* 双区工坊的两种动作色：主按钮用深林，危险/焦点用陶土。 */
+  --static-forest-900: rgb(30, 59, 51);
+  --static-forest-700: rgb(61, 108, 88);
 
   /* ---------- base.css 的基础标量（字体 / 圆角 / 动效） ---------- */
   --ui-font-family-text: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
   /* 代码字体族刻意不以裸 monospace 收尾：Windows 的 CJK 回退会变成宋体。 */
-  --ui-font-family-code: 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas,
+  --ui-font-family-code: 'Cascadia Code', 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas,
     'Liberation Mono', Menlo, Courier, 'PingFang SC', 'Microsoft YaHei';
 
   --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
@@ -57,11 +61,11 @@
   --ds-transition-duration-slow: 0.3s;
 
   --ui-radius-xs: 4px;
-  --ui-radius-sm: 8px;
-  --ui-radius-md: 12px;
-  --ui-radius-lg: 16px;
-  --ui-radius-xl: 20px;
-  --ui-radius-panel: 28px;
+  --ui-radius-sm: 6px;
+  --ui-radius-md: 8px;
+  --ui-radius-lg: 12px;
+  --ui-radius-xl: 16px;
+  --ui-radius-panel: 20px;
 }
 
 /* ---------- 亮色（也是无 data-theme 时的默认值） ---------- */
@@ -85,6 +89,12 @@ html[data-theme='light'] {
   --alias-state-success-primary: var(--static-green-500);
   --alias-state-warn-primary: var(--static-amber-500);
   --alias-state-error-primary: var(--static-red-600);
+
+  /* 「双区工坊」的动作色：主按钮不是强调红，强调红只留给当前焦点与危险。 */
+  --action-primary: var(--static-forest-900);
+  --action-primary-hover: var(--static-forest-700);
+  --action-primary-text: rgb(247, 247, 242);
+  --paper-rule: rgba(32, 36, 31, 0.08);
 
   /* 本界面的语义扩展（不属于 DSH 别名层）：把 styles.css 里原来的 14 处
      硬编码颜色收编成变量。亮色下橙/蓝/绿底换成浅色调，遮罩与阴影减弱。 */
@@ -112,7 +122,7 @@ html[data-theme='dark'] {
   color-scheme: dark;
 
   --alias-bg-base: var(--static-neutral-bluish-950);
-  --alias-bg-nav: var(--static-neutral-bluish-900);
+  --alias-bg-nav: var(--static-neutral-bluish-925);
   --alias-bg-layer-1: var(--static-neutral-bluish-875);
   --alias-bg-layer-2: var(--static-neutral-bluish-850);
   --alias-bg-layer-3: var(--static-neutral-bluish-800);
@@ -122,10 +132,15 @@ html[data-theme='dark'] {
   --alias-label-secondary: var(--static-neutral-bluish-300);
   --alias-label-primary-foreground: var(--static-neutral-bluish-1000);
   --alias-brand-primary: var(--static-neutral-bluish-50);
-  --alias-link: var(--static-deepseek-400);
-  --alias-state-success-primary: var(--static-green-500);
-  --alias-state-warn-primary: var(--static-amber-500);
-  --alias-state-error-primary: var(--static-red-400);
+  --alias-link: rgb(246, 165, 138);
+  --alias-state-success-primary: rgb(137, 196, 164);
+  --alias-state-warn-primary: rgb(224, 169, 88);
+  --alias-state-error-primary: rgb(242, 166, 152);
+
+  --action-primary: var(--static-forest-700);
+  --action-primary-hover: rgb(83, 132, 111);
+  --action-primary-text: rgb(244, 247, 241);
+  --paper-rule: rgba(236, 239, 231, 0.1);
 
   --on-accent: var(--static-neutral-bluish-00);
   --scrim: rgba(0, 0, 0, 0.55);
@@ -150,6 +165,7 @@ html[data-theme='dark'] {
     color-scheme: dark;
 
     --alias-bg-base: var(--static-neutral-bluish-950);
+    --alias-bg-nav: var(--static-neutral-bluish-925);
     --alias-bg-layer-1: var(--static-neutral-bluish-875);
     --alias-bg-layer-2: var(--static-neutral-bluish-850);
     --alias-bg-layer-3: var(--static-neutral-bluish-800);
@@ -159,10 +175,15 @@ html[data-theme='dark'] {
     --alias-label-secondary: var(--static-neutral-bluish-300);
     --alias-label-primary-foreground: var(--static-neutral-bluish-1000);
     --alias-brand-primary: var(--static-neutral-bluish-50);
-    --alias-link: var(--static-deepseek-400);
-    --alias-state-success-primary: var(--static-green-500);
-    --alias-state-warn-primary: var(--static-amber-500);
-    --alias-state-error-primary: var(--static-red-400);
+    --alias-link: rgb(246, 165, 138);
+    --alias-state-success-primary: rgb(137, 196, 164);
+    --alias-state-warn-primary: rgb(224, 169, 88);
+    --alias-state-error-primary: rgb(242, 166, 152);
+
+    --action-primary: var(--static-forest-700);
+    --action-primary-hover: rgb(83, 132, 111);
+    --action-primary-text: rgb(244, 247, 241);
+    --paper-rule: rgba(236, 239, 231, 0.1);
 
     --on-accent: var(--static-neutral-bluish-00);
     --scrim: rgba(0, 0, 0, 0.55);

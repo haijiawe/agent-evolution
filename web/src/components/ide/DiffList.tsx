@@ -16,6 +16,8 @@ import type { ReactElement } from 'react';
 import type { DiffEntry, FileDiff } from '../../api/workbench';
 import type { FileDiffState } from '../../state/workbench';
 import { sideBySide } from '../../state/diff';
+import { fileUnit, t as ui } from '../../i18n';
+
 
 export interface DiffListProps {
   files: readonly DiffEntry[] | null;
@@ -73,8 +75,8 @@ function DiffText({ body }: { body: FileDiff }): ReactElement {
     return (
       <p className="wb-empty">
         {body.status === 'unchanged'
-          ? '这个文件与提交的版本逐字节相同，没有可看的行。'
-          : '服务端对这个文件返回了空的改动。'}
+          ? ui("dyn.83d2f609a6")
+          : ui("dyn.448ed23528")}
       </p>
     );
   }
@@ -91,7 +93,7 @@ function DiffText({ body }: { body: FileDiff }): ReactElement {
         ))}
       </pre>
       {body.truncated && (
-        <p className="wb-muted wb-diff-note">服务端截断了这份改动；这里只显示前 1 MiB。</p>
+        <p className="wb-muted wb-diff-note">{ui('ui.31226852dc')}</p>
       )}
     </div>
   );
@@ -110,8 +112,8 @@ function SideText({ body }: { body: FileDiff }): ReactElement {
     return (
       <p className="wb-empty">
         {body.status === 'unchanged'
-          ? '这个文件与提交的版本逐字节相同，没有可看的行。'
-          : '服务端对这个文件返回了空的改动。'}
+          ? ui("dyn.83d2f609a6")
+          : ui("dyn.448ed23528")}
       </p>
     );
   }
@@ -145,7 +147,7 @@ function SideText({ body }: { body: FileDiff }): ReactElement {
         </tbody>
       </table>
       {body.truncated && (
-        <p className="wb-muted wb-diff-note">服务端截断了这份改动；这里只显示前 1 MiB。</p>
+        <p className="wb-muted wb-diff-note">{ui('ui.31226852dc')}</p>
       )}
     </div>
   );
@@ -171,26 +173,21 @@ export function DiffList({
   return (
     <div className="wb-diff">
       <div className="wb-diff-head">
-        <span>工作区</span>
-        {files !== null && <span className="wb-muted">{files.length} 个文件</span>}
+        <span>{ui('ui.a1ff8da47d')}</span>
+        {files !== null && <span className="wb-muted">{files.length}{fileUnit(files.length)}</span>}
       </div>
-      {loading && <p className="wb-empty">正在读取改动…</p>}
+      {loading && <p className="wb-empty">{ui('ui.b51e53042d')}</p>}
       {error !== null && (
         <div className="wb-empty wb-error">
           <p>{error}</p>
-          <button type="button" className="button button-ghost" onClick={onRetry}>
-            重试
-          </button>
+          <button type="button" className="button button-ghost" onClick={onRetry}>{ui('ui.e2d53a6d3a')}</button>
         </div>
       )}
       {!loading && error === null && files === null && (
-        <p className="wb-empty">还没有读取改动。</p>
+        <p className="wb-empty">{ui('ui.35a4984644')}</p>
       )}
       {!loading && error === null && files !== null && files.length === 0 && (
-        <p className="wb-empty">
-          该会话报告没有改动的文件。这个答案意味着：要么工作区不是 git
-          仓库，要么它的工作树是干净的 — 该端点不区分这两种情况，所以这个列表也不区分。
-        </p>
+        <p className="wb-empty">{ui('ui.846b97429f')}</p>
       )}
       {!loading && error === null && files !== null && files.length > 0 && (
         <ul className="wb-diff-list">
@@ -203,8 +200,8 @@ export function DiffList({
                     type="button"
                     className="wb-diff-toggle"
                     aria-expanded={expanded}
-                    aria-label={expanded ? `收起 ${entry.path} 的改动行` : `展开 ${entry.path} 的改动行`}
-                    title={expanded ? '收起改动行' : '展开改动行'}
+                    aria-label={expanded ? ui("dyn.f90b46834d", { v1: entry.path }) : ui("dyn.351f4690a7", { v1: entry.path })}
+                    title={expanded ? ui("dyn.a7c92a92a4") : ui("dyn.695737f01e")}
                     onClick={() => {
                       onToggleLines(entry.path);
                     }}
@@ -214,7 +211,7 @@ export function DiffList({
                   <button
                     type="button"
                     className="wb-diff-row"
-                    title={`${entry.path} — 点击打开这个文件`}
+                    title={ui("dyn.5b7f3e8914", { v1: entry.path })}
                     onClick={() => {
                       onOpenFile(entry.path);
                     }}
@@ -229,7 +226,7 @@ export function DiffList({
                 </div>
                 {expanded && fileDiff !== null && (
                   <div className="wb-diff-expand">
-                    {fileDiff.loading && <p className="wb-empty">正在读取 {entry.path} 的改动行…</p>}
+                    {fileDiff.loading && <p className="wb-empty">{ui('ui.62e5156191')}{entry.path}{ui('ui.4e05542d79')}</p>}
                     {!fileDiff.loading && fileDiff.error !== null && (
                       <div className="wb-empty wb-error">
                         <p>{fileDiff.error}</p>
@@ -239,12 +236,8 @@ export function DiffList({
                           onClick={() => {
                             onRetryLines(entry.path);
                           }}
-                        >
-                          重试
-                        </button>
-                        <button type="button" className="button button-ghost" onClick={onHideLines}>
-                          收起
-                        </button>
+                        >{ui('ui.e2d53a6d3a')}</button>
+                        <button type="button" className="button button-ghost" onClick={onHideLines}>{ui('ui.5d5815647c')}</button>
                       </div>
                     )}
                     {!fileDiff.loading && fileDiff.error === null && fileDiff.body !== null && (
@@ -255,28 +248,26 @@ export function DiffList({
                             type="button"
                             className="button button-ghost"
                             aria-pressed={side}
-                            title="把这段改动摆成左右两列（左是磁盘，右是提交）"
+                            title={ui('ui.5f96e53458')}
                             onClick={() => {
                               setSide((on) => !on);
                             }}
                           >
-                            {side ? '统一格式' : '并排显示'}
+                            {side ? ui("dyn.bdf98f599c") : ui("dyn.e4fc6a7a5d")}
                           </button>
                           <button
                             type="button"
                             className="button button-ghost"
                             disabled={revertingPath === entry.path}
-                            title="把这一行改动的文件恢复到上次提交的版本"
+                            title={ui('ui.f7331a3238')}
                             onClick={() => {
                               onRevert(entry.path);
                             }}
                           >
-                            {revertingPath === entry.path ? '正在还原…' : '还原到上次提交'}
+                            {revertingPath === entry.path ? ui("dyn.98c0ba048d") : ui("dyn.afcfe76938")}
                           </button>
                           {entry.status === 'untracked' && (
-                            <span className="wb-muted">
-                              这个文件还没有被提交过，还原会删掉它，所以服务端会拒绝。
-                            </span>
+                            <span className="wb-muted">{ui('ui.f08c4a9343')}</span>
                           )}
                         </div>
                         {revertError !== null && revertingPath === null && (

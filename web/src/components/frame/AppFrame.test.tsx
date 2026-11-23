@@ -186,7 +186,7 @@ describe('AppFrame', () => {
       </AppFrame>,
     );
     const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
-    expect(frame.style.gridTemplateColumns).toBe('280px 0px minmax(0px, 1160px)');
+    expect(frame.style.gridTemplateColumns).toBe('248px 0px minmax(0px, 1192px)');
     expect(view.container.querySelector('[data-testid="frame-centre"]')?.textContent).toContain('中列');
     const right = view.container.querySelector('[data-testid="frame-right"]') as HTMLElement;
     expect(right.getAttribute('data-fullscreen')).toBe('true');

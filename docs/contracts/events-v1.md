@@ -164,11 +164,12 @@ the condition, and the substring above is what the conformance suite asserts.
 
 ## 4. Event types
 
-The v1 type catalogue is **open**. These thirty six types have producers in `hearth` today:
+The v1 type catalogue is **open**. These thirty eight types have producers in `hearth` today:
 
 | `type` | Emitted when | Payload members in current producers |
 |     |     |     |
 | `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `workbench` (the capability pack in force, §4.0.14), optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 8 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
+| `session/system` | a resident loop records the pack prompt an HTTP-created `session/start` could not know | `system` (clipped body), `systemBytes` (full length), `systemFingerprint`, `systemTruncated`, optional `workbench` (§4.0.17) |
 | `session/end` | a **terminal** session finishes (a child session has one; a resumable one does not — see below) | `reason` (`completed` \| `aborted`), `turns` |
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
 | `turn/start` | a user turn begins | `number` (the 1 based turn number; absent in older logs, where a reader falls back to arrival order) |
@@ -204,6 +205,7 @@ The v1 type catalogue is **open**. These thirty six types have producers in `hea
 | `terminal/run` | a person ran a shell command from the IDE terminal (§4.0.12) | `command`, `cwd` (workspace relative) |
 | `terminal/end` | a command from `terminal/run` ended, was cancelled, or never reaped a status (§4.0.12) | `command`, `cwd`, `exitCode`, `durationMs`, `cancelled`, `stdoutTail`, `stderrTail`, optional `message` |
 | `workbench/switch` | the session changed which capability pack it runs (§4.0.14) | `workbench` (slug now in force), optional `from` (the slug before it) |
+| `command/run` | a slash command of the surface was accepted and recorded (§4.0.16) | `command` (canonical text), `name` (bare command name), `outcome` (`handled`) |
 
 The optional `revision` on the three `goal/*` payloads is the version a
 multi writer continuation uses to decide, *before it writes*, whether it is still
@@ -871,6 +873,65 @@ Three rules follow:
 3. **It is a split of `inputTokens`, not a bill.** `usage.total()` remains a
    rough upper bound (it can count cache hits twice); a number that has to add up
    uses `uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`.
+
+### 4.0.16 `command/run`
+
+A slash command is a command **of the surface**, not a message: no model reads
+it, and the composer applies its effect locally. That is exactly why the act
+needs a row here. Without one, a reader after a restart would see the effect
+(plan mode on the next message, or a help card) and no record of what asked for
+it; with one, the transcript can render a command node that came from the log
+instead of a process-local notice.
+
+| member | type | when |
+|     |     |     |
+| `command` | string | canonical text, `/plan` or `/help`; non empty and at most 64 bytes |
+| `name` | string | the bare command name, `plan` or `help` |
+| `outcome` | string | `handled`; the vocabulary is open for a future refusal row |
+| `idempotencyKey` | string | optional; the key that made the append replayable |
+
+Three rules:
+
+1. **Only recognized commands become rows.** An unknown slash word is refused
+   in the composer and appends **nothing**: it did not become a command, so it
+   may not borrow the type's name. The same rule applies to a command whose row
+   cannot be appended — the surface keeps the draft rather than applying an act
+   the log never saw.
+2. **The row is log-only.** Like `file/write` and `terminal/run`, it never enters
+   model history. The model must not receive `/plan` as an instruction, and a
+   replay that put it there would change what the next turn is asked to do.
+3. **A replayed key appends once.** The HTTP door answers the replay from the
+   row it already wrote. Reusing a key that named a different act is refused,
+   because one key returning two bodies makes neither trustworthy.
+
+### 4.0.17 `session/system`
+
+`session/start` may carry the initial system prompt, but an HTTP-created session
+does not: the server writes the head before a resident loop exists, and it does
+not know which capability pack the next turn will use. The loop therefore appends
+this one row before its first `request/context`, so the body the model actually
+received is on the log instead of only its size and fingerprint.
+
+| member | type | when |
+|     |     |     |
+| `system` | string | the body after the same 8 KiB clipping `session/start` uses; non-empty |
+| `systemBytes` | number | byte length of the **full** prompt, before clipping |
+| `systemFingerprint` | string | FNV-1a of the full prompt, the same value `request/context` reports |
+| `systemTruncated` | boolean | whether `system` is a clipped prefix |
+| `workbench` | string | optional; the capability pack in force when the prompt was built |
+
+Rules:
+
+1. **At most one per prompt.** A reader takes the last `session/system` (or
+   `session/start.system`) before a `request/context` row. A CLI log that already
+   has `session/start.system` must not get a duplicate row for the same prompt.
+2. **A workbench switch starts a new prompt.** The new loop writes a fresh
+   `session/system` before its first request; a reader must not pair the old body
+   with the new fingerprint, and should fall back to "body not logged" only until
+   that new row arrives.
+3. **Log-only.** It is setup metadata, not a message: it never enters model
+   history, and it is not a replacement for `request/context`'s per-request
+   provider/model/tool facts.
 
 ## 5. Append only, never rewrite
 

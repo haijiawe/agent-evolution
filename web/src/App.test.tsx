@@ -48,6 +48,9 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes('/healthz')) {
+        return jsonResponse({ status: 'ok', protocol: 1, version: '0.4.0', uptimeMs: 1 });
+      }
       if (url.includes('/api/workbenches')) {
         return jsonResponse({
           workbenches: [pack('general', '通用', 'none'), pack('coding', '编程', 'files'), pack('writing', '写作', 'manuscript')],
@@ -81,11 +84,14 @@ describe('App', () => {
   it('renders the sidebar and the new-session page from the API', async () => {
     const view = mount(<App baseUrl="" />);
     const rendered = () => view.container.textContent ?? '';
-    await waitFor(() => rendered().includes('sess-1') && rendered().includes('编程'));
+    await waitFor(() => rendered().includes('未命名会话') && rendered().includes('编程'));
     const text = rendered();
-    // The sidebar replaced the old list screen: same rows, new column.
+    // The sidebar replaced the old list screen: same rows, new column. A row
+    // without a title says so in words; the log id stays in the data attribute
+    // and the tooltip instead of becoming the visible headline.
     expect(text).toContain('新会话');
-    expect(text).toContain('sess-1');
+    expect(text).toContain('未命名会话');
+    expect(view.container.querySelector('[data-session-id="sess-1"]')).not.toBeNull();
     // 分组标题现在只写项目名（最后一段）；完整路径退到 title 属性里，因为
     // 一列会话要回答的是「哪个项目」，不是「哪条盘符路径」。
     expect(text).toContain('repo');
@@ -95,6 +101,15 @@ describe('App', () => {
     expect(text).toContain('写作');
     expect(view.container.querySelector('[data-testid="frame-sidebar"]')).not.toBeNull();
     expect(view.container.querySelector('[data-testid="frame-centre"]')).not.toBeNull();
+    view.unmount();
+  });
+
+  it('shows the version /healthz reported in the sidebar', async () => {
+    const view = mount(<App baseUrl="" />);
+    await waitFor(
+      () => view.container.querySelector('.nav-version')?.textContent === 'v0.4.0',
+    );
+    expect(view.container.querySelector('.nav-version')?.getAttribute('title')).toBe('版本 0.4.0');
     view.unmount();
   });
 
@@ -123,6 +138,33 @@ describe('App', () => {
     const text = view.container.textContent ?? '';
     expect(text).toContain('外观');
     expect(text).toContain('跟随系统');
+    view.unmount();
+  });
+
+  it('opens settings over the current session and returns to that session', async () => {
+    window.location.hash = '#/s/sess-1';
+    const view = mount(<App baseUrl="" />);
+    const rendered = () => view.container.textContent ?? '';
+    await waitFor(() => rendered().includes('hello'));
+
+    const settingsButton = view.container.querySelector<HTMLButtonElement>('button.nav-action[title="设置"]');
+    if (settingsButton === null) throw new Error('missing settings button');
+    interact(() => {
+      settingsButton.click();
+    });
+    await waitFor(() => window.location.hash === '#/settings' && view.container.querySelector('[data-testid="settings-page"]') !== null);
+    // The dialog is an overlay: the session behind it is still mounted, not
+    // replaced by a blank settings route.
+    expect(rendered()).toContain('hello');
+
+    interact(() => {
+      const done = view.container.querySelector<HTMLButtonElement>('[data-testid="settings-done"]');
+      if (done === null) throw new Error('missing done button');
+      done.click();
+    });
+    await waitFor(() => window.location.hash === '#/s/sess-1');
+    expect(view.container.querySelector('[data-testid="settings-page"]')).toBeNull();
+    expect(rendered()).toContain('hello');
     view.unmount();
   });
 

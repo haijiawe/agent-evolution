@@ -2,14 +2,15 @@
  * Column geometry for the three-column shell.
  *
  * Ported from dsh-client-ui-layout 0.2.2-rc.5 (MIT), src/client/columns.ts.
- * The constants and the two function signatures are kept byte-for-byte so the
- * behaviour (and every caller's expectation of it) survives the move.
+ * The two function signatures and the letting-go order are kept so every caller
+ * keeps its expectation: the right column shrinks to RIGHTBAR_MIN first, then
+ * the occupant closes it (rightbar becomes 0 on its own), and only once the right
+ * track is gone may the centre drop below CENTER_MIN.
  *
- * Letting-go order: the right column shrinks to RIGHTBAR_MIN first, then the
- * occupant closes it (rightbar becomes 0 on its own), and only once the right
- * track is gone may the centre drop below CENTER_MIN. The sidebar never
- * concedes here; AppFrame supplies its effective preference after responsive
- * collapse.
+ * The default widths are no longer byte-for-byte DSH. 方案 C「双区工坊」把默认构图
+ * 改成 248 / 约 0.50 / 余下：左栏是会话导航，中列只放对话，右栏是常驻画布。
+ * 在 1600px 的窗口上这正好落到 248 + 552 + 800，和设计稿一致；窄窗仍按上面的
+ * 让位顺序先收右栏，不牺牲对话的可读宽度。
  */
 
 /** Resolved widths for one frame. */
@@ -22,11 +23,11 @@ export interface Columns {
 /** Center width protected while the normal right column is open. */
 export const CENTER_MIN = 400;
 /** Sidebar drag clamp floor. */
-export const SIDEBAR_MIN = 264;
+export const SIDEBAR_MIN = 240;
 /** Sidebar drag clamp ceiling. */
-export const SIDEBAR_MAX = 420;
+export const SIDEBAR_MAX = 360;
 /** Sidebar width before any user drag. */
-export const SIDEBAR_DEFAULT = 280;
+export const SIDEBAR_DEFAULT = 248;
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56;
 /** Frame width below which the sidebar overlays the main content without a rail. */
@@ -39,7 +40,7 @@ export const RIGHTBAR_MIN = 300;
 /** Maximum normal right panel width as a fraction of the frame. */
 export const RIGHTBAR_MAX_RATIO = 0.7;
 /** First-open right panel preference as a fraction of the frame. */
-export const RIGHTBAR_DEFAULT_RATIO = 0.45;
+export const RIGHTBAR_DEFAULT_RATIO = 0.50;
 
 /**
  * Clamp a panel width into its contract range.

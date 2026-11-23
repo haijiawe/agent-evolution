@@ -6,8 +6,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TerminalClientFrame, TerminalServerFrame } from '../../api/types';
 import { interact, mount, typeInto } from '../../test/render';
-import { TerminalPanel } from './TerminalPanel';
+import { TerminalPanel, TerminalDock } from './TerminalPanel';
 import type { TerminalLink } from './TerminalPanel';
+import { TerminalStore } from '../../state/terminal';
 
 interface FakeLink {
   link: TerminalLink;
@@ -227,5 +228,31 @@ describe('TerminalPanel', () => {
     expect(input(view.container).placeholder).toContain('刷新页面');
 
     view.unmount();
+  });
+
+  it('draws the full tab and the compact dock from one socket and one log', () => {
+    const fake = fakeLink();
+    const connect = vi.fn(() => fake.link);
+    const store = new TerminalStore({ sessionId: 's1', connect });
+    const view = mount(
+      <div>
+        <TerminalPanel sessionId="s1" store={store} />
+        <TerminalDock store={store} />
+      </div>,
+    );
+
+    // Both effects ask to start; the store is idempotent.
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    fake.emit(startFrame('cargo test'));
+    fake.emit(outputFrame('stdout', 'shared output\n'));
+
+    const full = view.container.querySelector('.wb-term:not(.wb-term-dock)') as HTMLElement;
+    const compact = view.container.querySelector('.wb-term-dock') as HTMLElement;
+    expect(full.textContent).toContain('shared output');
+    expect(compact.textContent).toContain('shared output');
+
+    view.unmount();
+    store.stop();
   });
 });

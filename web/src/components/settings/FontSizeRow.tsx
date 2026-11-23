@@ -4,6 +4,8 @@
 // 途中可能是空串或少一位数字，这里回落到当前值再交给 store，不能让一次回车把
 // 字号改成 NaN——store 自己也会夹紧，但界面不该先跳一下再被拉回来。
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../state/theme';
+import { t as ui } from '../../i18n';
+
 
 export interface FontSizeRowProps {
   /** 角色键，用作 data-testid 与 label 的绑定名。 */
@@ -37,15 +39,13 @@ export function FontSizeRow({ role, label, hint, sample, value, defaultValue, on
             {sample}
           </span>
         </div>
-        <p className="settings-note">
-          作用于{hint}。现在是 <strong data-testid={`font-value-${role}`}>{value}</strong>px，默认 {defaultValue}px。
-        </p>
+        <p className="settings-note">{ui('ui.ed845b6a32')}{hint}{ui('settings.font.currentBefore')}<strong data-testid={`font-value-${role}`}>{value}</strong>{ui('settings.font.currentAfter', { defaultValue })}</p>
       </div>
       <div className="settings-font-controls">
         <input
           className="settings-font-slider"
           type="range"
-          aria-label={`${label}滑杆`}
+          aria-label={ui("dyn.127aa1ed5b", { v1: label })}
           min={FONT_SIZE_MIN}
           max={FONT_SIZE_MAX}
           step={1}
@@ -79,9 +79,7 @@ export function FontSizeRow({ role, label, hint, sample, value, defaultValue, on
           data-testid={`font-reset-${role}`}
           disabled={value === defaultValue}
           onClick={onReset}
-        >
-          恢复默认
-        </button>
+        >{ui('ui.a191935bc6')}</button>
       </div>
     </div>
   );

@@ -10,6 +10,8 @@
 // contract says so; re-sorting here would hide a server that got it wrong.
 import type { DirListing, FileEntry } from '../../api/workbench';
 import type { DirState } from '../../state/workbench';
+import { t as ui } from '../../i18n';
+
 
 export interface FileTreeProps {
   dirs: Readonly<Record<string, DirState>>;
@@ -40,9 +42,7 @@ function Level({
   if (listing === null) return null;
   if (listing.entries.length === 0) {
     return (
-      <p className="wb-empty wb-empty-nested" style={{ paddingLeft: `${String(8 + depth * INDENT_PX)}px` }}>
-        这个目录是空的
-      </p>
+      <p className="wb-empty wb-empty-nested" style={{ paddingLeft: `${String(8 + depth * INDENT_PX)}px` }}>{ui('ui.f118e256df')}</p>
     );
   }
   return (
@@ -70,8 +70,7 @@ function Level({
                 <span className="wb-name">{entry.name}</span>
               </button>
               {isOpen && child?.loading === true && (
-                <p className="wb-empty wb-empty-nested" style={{ paddingLeft: `${String(8 + (depth + 1) * INDENT_PX)}px` }}>
-                  正在读取 {path}…
+                <p className="wb-empty wb-empty-nested" style={{ paddingLeft: `${String(8 + (depth + 1) * INDENT_PX)}px` }}>{ui('ui.62e5156191')}{path}…
                 </p>
               )}
               {isOpen && child?.error != null && (
@@ -103,7 +102,7 @@ function Level({
               type="button"
               className={active ? 'wb-row wb-row-file wb-row-active' : 'wb-row wb-row-file'}
               aria-current={active ? 'true' : undefined}
-              title={entry.size === undefined ? path : `${path} · ${String(entry.size)} 字节`}
+              title={entry.size === undefined ? path : ui("dyn.c3ca2bf4d5", { v1: path, v2: String(entry.size) })}
               style={{ paddingLeft: `${String(6 + depth * INDENT_PX + INDENT_PX)}px` }}
               onClick={() => {
                 onOpenFile(path);
@@ -122,16 +121,13 @@ export function FileTree({ dirs, expanded, activePath, onToggleDir, onOpenFile }
   const root = dirs[''];
   const empty = root?.listing != null && root.listing.entries.length === 0;
   return (
-    <nav className="wb-tree" aria-label="工作区文件">
-      <h2 className="wb-pane-head">文件</h2>
-      {root === undefined && <p className="wb-empty">工作区列表还没有被请求过。</p>}
-      {root?.loading === true && <p className="wb-empty">正在读取工作区…</p>}
+    <nav className="wb-tree" aria-label={ui('ui.9af6ab8e7e')}>
+      <h2 className="wb-pane-head">{ui('ui.49deaf7da2')}</h2>
+      {root === undefined && <p className="wb-empty">{ui('ui.d132274d3d')}</p>}
+      {root?.loading === true && <p className="wb-empty">{ui('ui.5d885f0bd4')}</p>}
       {root?.error != null && <p className="wb-empty wb-error">{root.error}</p>}
       {empty && (
-        <p className="wb-empty">
-          该会话的工作区根目录没有列出任何条目。这个桥接只列出工作区之内的文件，
-          所以根目录为空就意味着目录确实是空的 — 如果是读取失败，这里显示的会是错误信息。
-        </p>
+        <p className="wb-empty">{ui('ui.00bbaf66cd')}</p>
       )}
       {root?.listing != null && !empty && (
         <Level

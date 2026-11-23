@@ -6,6 +6,9 @@
 //   * 切换在会话头部做，这里是清单不是开关——选中一个包是 POST /api/sessions/{id}/workbench，
 //     那是某个会话的事；设置页没有会话，所以这里一个开关都不放。
 import type { WorkbenchInfo } from '../../api/types';
+import { packGlyph } from '../PackGlyph';
+import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
+
 
 export interface PacksListProps {
   packs: readonly WorkbenchInfo[];
@@ -19,41 +22,49 @@ export interface PacksListProps {
 
 /** 工具范围的一行话。单个 "*" 是协议里的「这个构建提供的全部工具」，不能打印成通配符。 */
 function toolsText(tools: readonly string[]): string {
-  if (tools.length === 1 && tools[0] === '*') return '全部内置工具（*）';
-  if (tools.length === 0) return '未记录';
-  return `${String(tools.length)} 个：${tools.join('、')}`;
+  if (tools.length === 1 && tools[0] === '*') return ui("dyn.a3ebf739e0");
+  if (tools.length === 0) return ui("dyn.f1b46a8c5d");
+  return ui("dyn.8372027df4", { v1: String(tools.length), v2: tools.join('、') });
 }
 
 function namesText(values: readonly string[]): string {
-  return values.length === 0 ? '无' : values.join('、');
+  return values.length === 0 ? ui("dyn.72077749f7") : values.join('、');
 }
 
 function PackCard({ pack }: { pack: WorkbenchInfo }) {
   return (
     <article className="settings-card" data-testid="settings-pack" data-slug={pack.slug}>
       <div className="settings-card-title">
-        <span aria-hidden="true">{pack.emoji === '' ? '▫' : pack.emoji}</span>
-        <span data-testid="settings-pack-name">{pack.name}</span>
+        <span aria-hidden="true">{packGlyph(pack)}</span>
+        <span data-testid="settings-pack-name">
+          {pack.builtin ? workbenchName(pack.slug, pack.name) : pack.name}
+        </span>
         <span
           className={pack.builtin ? 'settings-badge' : 'settings-badge settings-badge-accent'}
           data-testid="settings-pack-kind"
         >
-          {pack.builtin ? '内置' : '自定义'}
+          {pack.builtin ? ui("ui.09ceea7644") : ui("ui.c493338e8c")}
         </span>
       </div>
-      <p className="settings-card-text">{pack.description === '' ? '未记录描述' : pack.description}</p>
+      <p className="settings-card-text">
+        {pack.description === ''
+          ? ui("dyn.db54a9f303")
+          : pack.builtin
+            ? workbenchDescription(pack.slug, pack.description)
+            : pack.description}
+      </p>
       <p className="settings-pack-facts">
         <span>
           slug <code className="settings-pack-code">{pack.slug}</code>
         </span>
-        <span>坞 {pack.dock === '' ? '未记录' : pack.dock}</span>
-        <span>标签 {pack.tabs.length === 0 ? '无' : pack.tabs.join('、')}</span>
+        <span>{ui('ui.b3a44a668a')}{pack.dock === '' ? ui("dyn.f1b46a8c5d") : pack.dock}</span>
+        <span>{ui('ui.ae0a7afece')}{pack.tabs.length === 0 ? ui("dyn.72077749f7") : pack.tabs.join('、')}</span>
       </p>
       <p className="settings-pack-facts">
-        <span>工具 {toolsText(pack.tools)}</span>
+        <span>{ui('ui.a72ef18d9a')}{toolsText(pack.tools)}</span>
       </p>
       <p className="settings-pack-facts">
-        <span>禁止 {namesText(pack.deny)}</span>
+        <span>{ui('ui.c5a804b2c0')}{namesText(pack.deny)}</span>
       </p>
     </article>
   );
@@ -62,8 +73,7 @@ function PackCard({ pack }: { pack: WorkbenchInfo }) {
 export function PacksList({ packs, source }: PacksListProps) {
   const sourceNote =
     source === undefined ? null : (
-      <p className="settings-note" data-testid="settings-packs-source">
-        来源：{source}。
+      <p className="settings-note" data-testid="settings-packs-source">{ui('ui.64b3b59a15')}{source}。
       </p>
     );
   if (packs.length === 0) {
@@ -73,9 +83,7 @@ export function PacksList({ packs, source }: PacksListProps) {
     return (
       <div>
         {sourceNote}
-        <p className="settings-note" data-testid="settings-packs-empty">
-          还没读到清单。
-        </p>
+        <p className="settings-note" data-testid="settings-packs-empty">{ui('ui.0dbe9a2fc8')}</p>
       </div>
     );
   }
@@ -84,9 +92,9 @@ export function PacksList({ packs, source }: PacksListProps) {
   return (
     <div className="settings-packs" data-testid="settings-packs">
       {sourceNote}
-      <div className="settings-group-title">内置（随构建发布，{builtin.length} 个）</div>
+      <div className="settings-group-title">{ui('ui.25a2334f16')}{builtin.length}{ui('ui.21c203e47d')}</div>
       {builtin.length === 0 ? (
-        <p className="settings-note">这个服务器没有内置工作台。</p>
+        <p className="settings-note">{ui('ui.c4a112a07f')}</p>
       ) : (
         <div className="settings-cards">
           {builtin.map((pack) => (
@@ -94,9 +102,9 @@ export function PacksList({ packs, source }: PacksListProps) {
           ))}
         </div>
       )}
-      <div className="settings-group-title">自定义（从工作区读到的，{custom.length} 个）</div>
+      <div className="settings-group-title">{ui('ui.a195d3e036')}{custom.length}{ui('ui.21c203e47d')}</div>
       {custom.length === 0 ? (
-        <p className="settings-note">这个服务器没有自定义工作台。</p>
+        <p className="settings-note">{ui('ui.37e68ac1ea')}</p>
       ) : (
         <div className="settings-cards">
           {custom.map((pack) => (

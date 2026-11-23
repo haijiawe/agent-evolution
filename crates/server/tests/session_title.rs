@@ -322,6 +322,80 @@ fn a_cjk_title_is_cut_by_characters_not_bytes() {
 }
 
 #[test]
+fn events_can_be_read_backwards_for_a_bounded_first_screen() {
+    let fixture = Fixture::start("backwards", options(unique_dir("backwards")));
+    let (status, created) = fixture.create();
+    assert_eq!(status, 201, "create: {created}");
+    let session = created["session"]["id"].as_str().expect("id").to_string();
+    for text in ["one", "two", "three", "four"] {
+        fixture
+            .server
+            .append_event(&session, &user_message(&session, text))
+            .expect("append");
+    }
+
+    let (status, tail) = fixture.api(
+        "GET",
+        &format!("/api/sessions/{session}/events?after=0&limit=2&before=6"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "tail: {tail}");
+    assert_eq!(tail["from"], 4);
+    assert_eq!(tail["to"], 5);
+    assert_eq!(tail["events"].as_array().expect("events").len(), 2);
+
+    let (status, older) = fixture.api(
+        "GET",
+        &format!("/api/sessions/{session}/events?after=0&limit=2&before=4"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "older: {older}");
+    assert_eq!(older["from"], 2);
+    assert_eq!(older["to"], 3);
+    assert_eq!(older["events"][0]["payload"]["text"], "one");
+}
+
+#[test]
+fn the_fork_route_copies_a_completed_turn_into_a_new_session() {
+    let fixture = Fixture::start("fork", options(unique_dir("fork")));
+    let (status, created) = fixture.create();
+    assert_eq!(status, 201, "create: {created}");
+    let session = created["session"]["id"].as_str().expect("id").to_string();
+
+    let mut start = Event::new(
+        &session,
+        EventType::TURN_START,
+        Some(json!({ "number": 1 })),
+    );
+    start.turn = 1;
+    fixture
+        .server
+        .append_event(&session, &start)
+        .expect("turn start");
+    let mut end = Event::new(&session, EventType::TURN_END, Some(json!({})));
+    end.turn = 1;
+    fixture
+        .server
+        .append_event(&session, &end)
+        .expect("turn end");
+
+    let (status, child) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/fork"),
+        Some(&json!({ "atSeq": 3 })),
+        &[],
+    );
+    assert_eq!(status, 201, "fork: {child}");
+    let child_id = child["session"]["id"].as_str().expect("child id");
+    assert_eq!(child["lastSeq"], 3);
+    assert_eq!(child["session"]["turns"], 1);
+    assert_eq!(fixture.detail(child_id)["lastSeq"], 3);
+    fixture.server.shutdown().expect("shutdown");
+}
+
+#[test]
 fn a_restart_refolds_the_same_title_from_the_log_alone() {
     let data_dir = unique_dir("restart");
     let _temp = TempGuard(data_dir.clone());

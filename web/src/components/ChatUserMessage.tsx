@@ -15,11 +15,34 @@ import { UserMessageNodeView } from '../vendor/chat/chat/MessageItem';
 import {
   loadImage, renderFactorySlot, t, useDisclosure, useGroupAction, usePresentation,
 } from './chatSeats';
+import '../styles/chat-user-images.css';import { t as tx } from '../i18n';
 
-/** 附件事实目前只有标签（投影层折过）；等投影保留结构化附件时在这里换。 */
+
+/** 附件不再只剩标签：图片有 blob id 时走真的图片块，其余仍画文件卡。 */
 function blocksOf(row: UserRow): UserMessageBlock[] {
   const blocks: UserMessageBlock[] = [];
   if (row.text !== '') blocks.push({ type: 'text', text: row.text });
+  for (const item of row.attachmentItems ?? []) {
+    if (item.kind === 'image' && (item.id !== undefined || item.mediaType?.startsWith('image/') === true)) {
+      blocks.push({
+        type: 'image',
+        attachment: {
+          ...(item.id === undefined ? {} : { id: item.id }),
+          mimeType: item.mediaType ?? 'application/octet-stream',
+          ...(item.name === undefined ? {} : { name: item.name }),
+          size: item.bytes,
+        },
+      });
+      continue;
+    }
+    blocks.push({
+      type: 'file',
+      attachment: {
+        name: item.name ?? item.path ?? (item.kind === 'diff' ? tx("dyn.b10dd9d9b2") : tx("dyn.99f6fe6c41")),
+        bytes: item.bytes,
+      },
+    });
+  }
   return blocks;
 }
 

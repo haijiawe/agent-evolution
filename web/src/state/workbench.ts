@@ -30,7 +30,8 @@ import type {
   SearchAnswer,
 } from '../api/workbench';
 import { parseChanged } from './changed';
-import type { ChangedLines } from './changed';
+import type { ChangedLines } from './changed';import { t as tx } from '../i18n';
+
 
 /** The reads and the one write the workbench performs, faked whole in tests. */
 export interface WorkbenchApi {
@@ -413,9 +414,9 @@ export class WorkbenchStore {
    */
   async revertToCommitted(path: string): Promise<string | null> {
     const tab = this.state.open.find((entry) => entry.path === path);
-    if (tab !== undefined && tab.saving) return '这个文件正在保存，等它结束再还原。';
+    if (tab !== undefined && tab.saving) return tx("dyn.6de831268b");
     if (tab !== undefined && tab.draft !== null) {
-      const refusal = '这个标签有未保存的改动：先保存或丢弃，再还原到上次提交。';
+      const refusal = tx("dyn.feb00090c5");
       this.patchTab(path, { saveError: refusal });
       return refusal;
     }
@@ -641,6 +642,12 @@ export class WorkbenchStore {
   toggleTurns(): void {
     const showTurns = !this.state.showTurns;
     this.publish({ showTurns, showDiff: showTurns ? false : this.state.showDiff });
+  }
+
+  /** Show the per-turn list without toggling it off when it is already open. */
+  openTurns(): void {
+    if (this.state.showTurns) return;
+    this.publish({ showTurns: true, showDiff: false });
   }
 
   /** Re-read the diff list after a failure (the pane's retry button). */

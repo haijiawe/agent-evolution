@@ -19,7 +19,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { WorkbenchInfo } from '../api/protocol';
+import { packGlyph } from './PackGlyph';
 import '../styles/header.css';
+import { t as ui, workbenchDescription, workbenchName } from '../i18n';
+
 
 export interface WorkbenchPickerProps {
   /** 日志里记录的包 slug；null 表示这份日志没写过这个字段。 */
@@ -41,7 +44,7 @@ export interface WorkbenchPickerProps {
 }
 
 /** 未记录的标签。抽出来是为了让「不猜」这件事在代码里只有一处。 */
-const UNRECORDED = '未记录';
+const UNRECORDED = 'dyn.f1b46a8c5d';
 
 export function WorkbenchPicker({ value, packs, disabled, loading = false, error, onPick }: WorkbenchPickerProps) {
   const [open, setOpen] = useState(false);
@@ -58,7 +61,12 @@ export function WorkbenchPicker({ value, packs, disabled, loading = false, error
   // 只有「还在读、而且手上确实没有值」时才说读取中：切换的 201 已经给了事实，
   // 那就照实显示，不许用一句读取中把已知的事实盖回去。
   const pending = loading && !recorded;
-  const label = pending ? '读取中…' : recorded ? (current?.name ?? value) : UNRECORDED;
+  const currentLabel = current === null
+    ? value ?? ''
+    : current.builtin
+      ? workbenchName(current.slug, current.name)
+      : current.name;
+  const label = pending ? ui("ui.f950213ab7") : recorded ? currentLabel : ui(UNRECORDED);
   const inert = disabled || pending;
 
   // 一次切换失败后禁用会解除，但列表不该自己弹回来。
@@ -170,14 +178,14 @@ export function WorkbenchPicker({ value, packs, disabled, loading = false, error
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        aria-label={`工作台：${label}`}
-        title={pending ? '正在读这份日志，还不知道它跑在哪个工作台下' : recorded ? `工作台：${label}` : '这份日志没有记录工作台'}
+        aria-label={ui("dyn.0b0a3804a9", { v1: label })}
+        title={pending ? ui("dyn.91791b2e24") : recorded ? ui("dyn.0b0a3804a9", { v1: label }) : ui("dyn.c68eba8f36")}
         disabled={inert}
         onClick={toggle}
         onKeyDown={onButtonKeyDown}
       >
         <span className="hs-picker-emoji" aria-hidden="true">
-          {current?.emoji ?? '▧'}
+          {current === null ? '▧' : packGlyph(current)}
         </span>
         <span className="hs-picker-name">{label}</span>
         <span className="hs-picker-caret" aria-hidden="true">
@@ -198,7 +206,7 @@ export function WorkbenchPicker({ value, packs, disabled, loading = false, error
               ref={listRef}
               className="hs-picker-list"
               role="listbox"
-              aria-label="工作台"
+              aria-label={ui('ui.8483cd2b08')}
               data-testid="workbench-picker-list"
               onKeyDown={onListKeyDown}
             >
@@ -221,16 +229,20 @@ export function WorkbenchPicker({ value, packs, disabled, loading = false, error
                       {selected ? '✓' : ''}
                     </span>
                     <span className="hs-pick-emoji" aria-hidden="true">
-                      {pack.emoji}
+                      {packGlyph(pack)}
                     </span>
                     <span className="hs-pick-body">
-                      <span className="hs-pick-name">{pack.name}</span>
-                      <span className="hs-pick-desc">{pack.description}</span>
+                      <span className="hs-pick-name">
+                        {pack.builtin ? workbenchName(pack.slug, pack.name) : pack.name}
+                      </span>
+                      <span className="hs-pick-desc">
+                        {pack.builtin ? workbenchDescription(pack.slug, pack.description) : pack.description}
+                      </span>
                     </span>
                   </li>
                 );
               })}
-              {packs.length === 0 && <li className="hs-pick-empty">没有可用的工作台</li>}
+              {packs.length === 0 && <li className="hs-pick-empty">{ui('ui.2a9204087e')}</li>}
             </ul>
           )}
         </div>

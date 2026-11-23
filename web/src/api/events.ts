@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 // Event envelope and payload types.
 //
 // HAND-WRITTEN from docs/contracts/events-v1.md §2 (the envelope) and §4 (the
@@ -73,6 +74,23 @@ export interface SessionStartPayload {
   system?: string;
   systemBytes?: number;
   systemTruncated?: boolean;
+}
+
+/** A slash command the surface accepted; the log has one row per command. */
+export interface CommandRunPayload {
+  command?: string;
+  name?: string;
+  outcome?: 'handled' | string;
+  idempotencyKey?: string;
+}
+
+/** The pack prompt a resident loop uses, written once after an HTTP-created start. */
+export interface SessionSystemPayload {
+  system?: string;
+  systemBytes?: number;
+  systemFingerprint?: string;
+  systemTruncated?: boolean;
+  workbench?: string;
 }
 
 export interface SessionEndPayload {
@@ -198,6 +216,59 @@ export interface CompactionPayload {
   replaces?: { from?: number; to?: number };
 }
 
+/** One compaction transaction opened before the summarizer runs. */
+export interface CompactionStartPayload {
+  from?: number;
+  to?: number;
+}
+
+/** One compaction transaction closed, with the outcome the writer knows. */
+export interface CompactionEndPayload {
+  ok?: boolean;
+  reason?: string;
+}
+
+/** A compaction that could not produce a summary; the history stays visible. */
+export interface CompactionSummaryErrorPayload {
+  reason?: string;
+  message?: string;
+}
+
+/** What one request actually carried, without copying message bodies. */
+export interface RequestContextPayload {
+  provider?: string;
+  model?: string;
+  messages?: number;
+  tools?: number;
+  temperature?: number;
+  maxTokens?: number;
+  stop?: string[];
+  /** Bytes in the complete model-facing system prompt. */
+  systemBytes?: number;
+  /** Stable fingerprint of the system prompt; not a checksum of trust. */
+  systemFingerprint?: string;
+}
+
+/** One command a person ran in the IDE terminal, written before it starts. */
+export interface TerminalRunPayload {
+  command?: string;
+  cwd?: string;
+  decision?: 'allow' | 'deny' | string;
+  reason?: string;
+}
+
+/** One finished terminal command, including its bounded output tails. */
+export interface TerminalEndPayload {
+  command?: string;
+  cwd?: string;
+  exitCode?: number;
+  durationMs?: number;
+  cancelled?: boolean;
+  stdoutTail?: string;
+  stderrTail?: string;
+  message?: string;
+}
+
 /**
  * §4.0.3: the records in seq `from..to` inclusive were replaced, for this window
  * only, by `summary`. Every member stays optional here even though the writer
@@ -226,6 +297,7 @@ export interface ErrorPayload {
 /** The closed set of event types this build renders specially. */
 export interface KnownEventPayloads {
   'session/start': SessionStartPayload;
+  'session/system': SessionSystemPayload;
   'session/end': SessionEndPayload;
   'turn/start': TurnStartPayload;
   'turn/end': TurnEndPayload;
@@ -238,8 +310,15 @@ export interface KnownEventPayloads {
   'tool/result': ToolResultPayload;
   'approval/request': ApprovalRequestPayload;
   'approval/decision': ApprovalDecisionPayload;
+  'compaction/start': CompactionStartPayload;
   'compaction/summary': CompactionPayload;
+  'compaction/summary-error': CompactionSummaryErrorPayload;
+  'compaction/end': CompactionEndPayload;
+  'request/context': RequestContextPayload;
+  'terminal/run': TerminalRunPayload;
+  'terminal/end': TerminalEndPayload;
   'context/compressed': ContextCompressedPayload;
+  'command/run': CommandRunPayload;
   error: ErrorPayload;
 }
 
@@ -282,7 +361,13 @@ export const KNOWN_EVENT_TYPES: readonly KnownEventType[] = [
   'tool/result',
   'approval/request',
   'approval/decision',
+  'compaction/start',
   'compaction/summary',
+  'compaction/summary-error',
+  'compaction/end',
+  'request/context',
+  'terminal/run',
+  'terminal/end',
   'context/compressed',
   'error',
 ] as const;
@@ -337,7 +422,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  */
 export function decodeSeq(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new ProtocolError(`序号不是非负整数：${String(value)}`);
+    throw new ProtocolError(tx("dyn.1b1237c78e", { v1: String(value) }));
   }
   if (!Number.isSafeInteger(value)) {
     throw new ProtocolError(
@@ -354,22 +439,22 @@ export function decodeSeq(value: unknown): number {
  */
 export function decodeEvent(raw: unknown): Event {
   const obj = asRecord(raw);
-  if (obj === null) throw new ProtocolError('事件不是 JSON 对象');
+  if (obj === null) throw new ProtocolError(tx("dyn.7d6d0855e7"));
   const version = obj['v'];
   if (version !== 1) {
-    throw new ProtocolError(`不支持的事件版本 ${String(version)}（需要 1）`);
+    throw new ProtocolError(tx("dyn.a892737d2e", { v1: String(version) }));
   }
   const id = obj['id'];
   const session = obj['session'];
   const type = obj['type'];
   const ts = obj['ts'];
-  if (typeof id !== 'string' || id === '') throw new ProtocolError('事件的 id 为空');
+  if (typeof id !== 'string' || id === '') throw new ProtocolError(tx("dyn.a99d1dbfa5"));
   if (typeof session !== 'string' || session === '') {
-    throw new ProtocolError('事件的 session 为空');
+    throw new ProtocolError(tx("dyn.1146c7f37d"));
   }
-  if (typeof type !== 'string' || type === '') throw new ProtocolError('事件的 type 为空');
+  if (typeof type !== 'string' || type === '') throw new ProtocolError(tx("dyn.880580ff00"));
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) {
-    throw new ProtocolError('事件的 ts 为空');
+    throw new ProtocolError(tx("dyn.c6b19cd6bd"));
   }
   const seq = decodeSeq(obj['seq']);
   const event: EventEnvelope = {

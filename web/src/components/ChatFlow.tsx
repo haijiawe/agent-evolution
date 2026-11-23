@@ -7,18 +7,21 @@
 import { memo, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import type { ChatEntry, TurnTail } from '../state/chatEntries';
+import type { TurnChangeTurn } from '../state/turnChanges';
 import type { ProcessDetail } from '../state/preferences';
 import { TranscriptRow } from './TranscriptRow';
 import { ChatProcessGroup } from './ChatProcessGroup';
 import { ChatTurnTail } from './ChatTurnTail';
+import { ChatTurnChange } from './ChatTurnChange';import { replyText, t as tx } from '../i18n';
+
 
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return `${String(Math.round(ms))} 毫秒`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} 秒`;
+  if (ms < 1000) return tx("dyn.d08767061a", { v1: String(Math.round(ms)) });
+  if (ms < 60_000) return tx("dyn.124723f0e0", { v1: (ms / 1000).toFixed(1) });
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1000);
-  return seconds === 0 ? `${String(minutes)} 分` : `${String(minutes)} 分 ${String(seconds)} 秒`;
+  return seconds === 0 ? tx("dyn.1eff700939", { v1: String(minutes) }) : tx("dyn.090a37fc22", { v1: String(minutes), v2: String(seconds) });
 }
 
 export function formatTokens(count: number): string {
@@ -36,8 +39,8 @@ export function formatTokens(count: number): string {
  */
 export function turnTailText(tail: TurnTail): string {
   const parts: string[] = [];
-  if (tail.replies > 0) parts.push(`${String(tail.replies)} 条回复`);
-  if (tail.toolCalls > 0) parts.push(`${String(tail.toolCalls)} 次工具调用`);
+  if (tail.replies > 0) parts.push(replyText(tail.replies));
+  if (tail.toolCalls > 0) parts.push(tx("dyn.9a45881ea4", { v1: String(tail.toolCalls) }));
   if (tail.durationMs !== undefined) {
     const duration = formatDuration(tail.durationMs);
     if (duration !== '') parts.push(duration);
@@ -63,16 +66,42 @@ export const ChatFlowEntry = memo(function ChatFlowEntry({
   entry,
   detail,
   entries,
+  change,
+  onOpenChanges,
+  onForkAt,
 }: {
   entry: ChatEntry;
   detail: ProcessDetail;
   /** 整条聊天流：回合尾的原件要据此判断「这一轮后面还有没有内容」。 */
   entries: readonly ChatEntry[];
+  /** 这一轮实际写过的文件与行数；没有就是 null。 */
+  change?: TurnChangeTurn | null;
+  /** 打开右栏的逐文件改动；没给就只读不点。 */
+  onOpenChanges?: (turn: number) => void;
+  /** 从本轮结束处分叉；未给时分支动作隐藏。 */
+  onForkAt?: (seq: number) => void;
 }) {
   const tail = tailOf(entry, detail);
+  const branchSeq =
+    entry.kind === 'row'
+    && entry.row.kind === 'assistant'
+    && !entry.row.streaming
+    && entry.turn !== null
+      ? entries.find((candidate) => candidate.turn === entry.turn && candidate.tail?.endSeq !== undefined)?.tail?.endSeq
+      : undefined;
+  const changeRow = change !== undefined && change !== null && onOpenChanges !== undefined
+    ? <ChatTurnChange turn={change} onOpen={onOpenChanges} />
+    : null;
   let body: ReactNode;
   if (entry.kind === 'row') {
-    body = <TranscriptRow row={entry.row} detail={detail} />;
+    body = (
+      <TranscriptRow
+        row={entry.row}
+        detail={detail}
+        {...(branchSeq === undefined ? {} : { branchSeq })}
+        {...(onForkAt === undefined ? {} : { onForkAt })}
+      />
+    );
   } else if (detail !== 'verbose' && entry.rows.some((row) => row.kind === 'tool')) {
     // 过程组用 DSH 的 ChatGroupSeat 原件（头、图标、展开体都是它的），
     // 折叠状态也归它；这里的 CSS 只补一条它缺的 motion 替身。
@@ -87,8 +116,11 @@ export const ChatFlowEntry = memo(function ChatFlowEntry({
     <>
       {body}
       {tail !== '' && (
-        <ChatTurnTail entry={entry} entries={entries} detail={detail}>
-          <div className="chat-turn-tail">{tail}</div>
+        <ChatTurnTail entry={entry} entries={entries} detail={detail} {...(onForkAt === undefined ? {} : { onForkAt })}>
+          <div className="chat-turn-foot">
+            <div className="chat-turn-tail">{tail}</div>
+            {changeRow}
+          </div>
         </ChatTurnTail>
       )}
     </>
@@ -96,12 +128,34 @@ export const ChatFlowEntry = memo(function ChatFlowEntry({
 });
 
 /** 渲染整条聊天流。给测试与将来的只读回放用；Transcript 自己按虚拟化窗口切片。 */
-export function ChatFlow({ entries, detail }: { entries: readonly ChatEntry[]; detail: ProcessDetail }) {
+export function ChatFlow({
+  entries,
+  detail,
+  turnChanges,
+  onOpenChanges,
+}: {
+  entries: readonly ChatEntry[];
+  detail: ProcessDetail;
+  /** 每轮写过的文件；按轮号取用，空轮不画改动行。 */
+  turnChanges?: readonly TurnChangeTurn[];
+  onOpenChanges?: (turn: number) => void;
+}) {
+  const changes = useMemo(
+    () => new Map((turnChanges ?? []).map((turn) => [turn.turn, turn] as const)),
+    [turnChanges],
+  );
   const rendered = useMemo(
     () => entries.map((entry) => (
-      <ChatFlowEntry key={entry.key} entry={entry} detail={detail} entries={entries} />
+      <ChatFlowEntry
+        key={entry.key}
+        entry={entry}
+        detail={detail}
+        entries={entries}
+        change={entry.turn === null ? null : (changes.get(entry.turn) ?? null)}
+        onOpenChanges={onOpenChanges}
+      />
     )),
-    [entries, detail],
+    [entries, detail, changes, onOpenChanges],
   );
   return <>{rendered}</>;
 }

@@ -12,7 +12,10 @@
 // exactly as the owner reports them.
 import { useState } from 'react';
 import type { WorkbenchInfo } from '../../api/protocol';
+import { packGlyph } from '../PackGlyph';
 import '../../styles/nav.css';
+import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
+
 
 export interface CreateRequest {
   workspace: string;
@@ -53,7 +56,12 @@ function PackCard(props: {
   onSelect: (slug: string) => void;
 }) {
   const { pack, selected, isDefault } = props;
-  const description = pack.description.trim() === '' ? '（没有描述）' : pack.description;
+  const name = pack.builtin ? workbenchName(pack.slug, pack.name) : pack.name;
+  const description = pack.description.trim() === ''
+    ? ui("dyn.1d6c210a59")
+    : pack.builtin
+      ? workbenchDescription(pack.slug, pack.description)
+      : pack.description;
   return (
     <button
       type="button"
@@ -65,10 +73,10 @@ function PackCard(props: {
     >
       <span className="nav-card-head">
         <span className="nav-card-emoji" aria-hidden="true">
-          {pack.emoji === '' ? '▧' : pack.emoji}
+          {packGlyph(pack)}
         </span>
-        <span className="nav-card-name">{pack.name}</span>
-        {isDefault && <span className="nav-card-badge">默认</span>}
+        <span className="nav-card-name">{name}</span>
+        {isDefault && <span className="nav-card-badge">{ui('ui.c8d09cf955')}</span>}
         <span className="nav-card-slug mono muted">{pack.slug}</span>
       </span>
       <span className="nav-card-desc">{description}</span>
@@ -106,39 +114,34 @@ export function NewSessionPage(props: NewSessionPageProps) {
   };
 
   return (
-    <section className="nav-new-page" aria-label="新会话">
+    <section className="nav-new-page" aria-label={ui('ui.db44360cd0')}>
       <header className="nav-new-head">
-        <h1>新会话</h1>
-        <p className="muted">选一个工作台能力包，指定工作区。会话的每一步都会写进日志，之后可以随时重启接上。</p>
+        <span className="nav-new-kicker">{ui('ui.db44360cd0')}</span>
+        <h1>{ui('ui.be9ac94083')}</h1>
+        <p className="muted">{ui('ui.c04aa98588')}</p>
       </header>
 
       {loading && (
-        <p className="nav-note" role="status">
-          正在读取工作台能力包…
-        </p>
+        <p className="nav-note" role="status">{ui('ui.52797eab69')}</p>
       )}
 
       {error !== null && (
         <div className="nav-error" role="alert">
-          <p className="nav-note">读不到工作台能力包</p>
+          <p className="nav-note">{ui('ui.f0303266ab')}</p>
           <p className="nav-error-detail">{error}</p>
-          <button type="button" className="nav-retry" onClick={props.onRetry}>
-            重试
-          </button>
+          <button type="button" className="nav-retry" onClick={props.onRetry}>{ui('ui.e2d53a6d3a')}</button>
         </div>
       )}
 
       {emptyCatalog && (
-        <p className="nav-note nav-note-standalone">
-          这个服务器没有提供工作台能力包。现在创建会话会被服务端按名字拒绝，所以这里不给一个假的创建按钮。
-        </p>
+        <p className="nav-note nav-note-standalone">{ui('ui.e9b74d4761')}</p>
       )}
 
       {!loading && error === null && packs.length > 0 && (
         <>
           {builtin.length > 0 && (
             <fieldset className="nav-pack-group">
-              <legend>内置</legend>
+              <legend>{ui('ui.09ceea7644')}</legend>
               <div className="nav-cards">
                 {builtin.map((pack) => (
                   <PackCard
@@ -155,7 +158,7 @@ export function NewSessionPage(props: NewSessionPageProps) {
 
           {custom.length > 0 && (
             <fieldset className="nav-pack-group">
-              <legend>自定义</legend>
+              <legend>{ui('ui.c493338e8c')}</legend>
               <div className="nav-cards">
                 {custom.map((pack) => (
                   <PackCard
@@ -172,12 +175,12 @@ export function NewSessionPage(props: NewSessionPageProps) {
 
           <div className="nav-form">
             <label className="nav-field">
-              <span className="nav-field-label">工作区</span>
+              <span className="nav-field-label">{ui('ui.a1ff8da47d')}</span>
               <input
                 type="text"
                 className="nav-input mono"
                 list={workspaces.length > 0 ? LIST_ID : undefined}
-                placeholder="必须是已存在的绝对路径，例如 D:\\hearth"
+                placeholder={ui('ui.aecbe52138')}
                 value={workspace}
                 onChange={(event) => setWorkspace(event.currentTarget.value)}
               />
@@ -191,11 +194,11 @@ export function NewSessionPage(props: NewSessionPageProps) {
             )}
 
             <label className="nav-field">
-              <span className="nav-field-label">模型</span>
+              <span className="nav-field-label">{ui('ui.98fd0cbd9c')}</span>
               <input
                 type="text"
                 className="nav-input mono"
-                placeholder="留空用默认模型"
+                placeholder={ui('ui.2778f5c81f')}
                 value={model}
                 onChange={(event) => setModel(event.currentTarget.value)}
               />
@@ -203,14 +206,14 @@ export function NewSessionPage(props: NewSessionPageProps) {
 
             <div className="nav-form-foot">
               <button type="button" className="nav-create" disabled={!canSubmit} onClick={submit}>
-                {creating ? '正在创建…' : '创建会话'}
+                {creating ? ui("dyn.f5fd2680d8") : ui("dyn.69feaeaa1c")}
               </button>
               <span className="muted nav-form-hint">
                 {selected === undefined
-                  ? '没有可用的工作台能力包'
+                  ? ui("dyn.3b4cf62a24")
                   : trimmed === ''
-                    ? '先填工作区'
-                    : `用 ${selected.name} 在这条路径下开会话`}
+                    ? ui("dyn.b7b2e99bcf")
+                    : ui("dyn.d842788e41", { v1: selected.name })}
               </span>
             </div>
 

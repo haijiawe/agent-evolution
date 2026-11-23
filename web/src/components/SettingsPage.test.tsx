@@ -20,6 +20,7 @@ import {
   themeStore,
 } from '../state/theme';
 import { PREFERENCES_STORAGE_KEY, preferencesStore } from '../state/preferences';
+import { setLocale } from '../i18n';
 import type { WorkbenchInfo } from '../api/types';
 import { interact, mount, waitFor, type Mounted } from '../test/render';
 
@@ -41,6 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   themeStore().reset();
   preferencesStore().reset();
+  setLocale('zh');
   localStorage.clear();
 });
 
@@ -153,6 +155,19 @@ describe('SettingsPage appearance', () => {
     expect(container.textContent ?? '').not.toContain('字号还没接进组件');
   });
 
+  it('the English font rows end with an English period, not a Chinese full stop', async () => {
+    setLocale('en');
+    stubServer();
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    const row = container.querySelector('[data-testid="font-row-text"]');
+    expect(row?.textContent ?? '').toContain('Currently 14px, default 14px.');
+    // 「default 14px。」是这轮真机截图抓到的：句子由中文词条拼成，句号却是
+    // 组件里写死的全角字符，英文界面也会带上它。
+    expect(row?.textContent ?? '').not.toContain('。');
+  });
+
   it('typing a new size calls setFontSize, persists it, and reaches the <html> variable', async () => {
     stubServer();
     applyTheme(themeStore().get(), { document });
@@ -250,6 +265,121 @@ describe('SettingsPage appearance', () => {
     expect(button(container, 'theme-system').getAttribute('aria-checked')).toBe('true');
     const input = container.querySelector<HTMLInputElement>('[data-testid="font-text"]');
     expect(input?.value).toBe(String(DEFAULT_FONT_SIZE));
+  });
+});
+
+describe('SettingsPage section tabs', () => {
+  it('shows only the selected panel and keeps the tab state in sync', async () => {
+    stubServer();
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    const nav = container.querySelector<HTMLElement>('[data-testid="settings-nav"]');
+    expect(nav?.getAttribute('role')).toBe('tablist');
+    const appearanceTab = button(container, 'settings-nav-appearance');
+    const processTab = button(container, 'settings-nav-process');
+    expect(appearanceTab.getAttribute('aria-selected')).toBe('true');
+    expect(processTab.getAttribute('aria-selected')).toBe('false');
+    expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(false);
+    expect(container.querySelector('#settings-process')?.hasAttribute('hidden')).toBe(true);
+
+    interact(() => {
+      processTab.click();
+    });
+
+    expect(processTab.getAttribute('aria-selected')).toBe('true');
+    expect(appearanceTab.getAttribute('aria-selected')).toBe('false');
+    expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(true);
+    expect(container.querySelector('#settings-process')?.hasAttribute('hidden')).toBe(false);
+  });
+
+  it('moves with arrow keys, Home and End, and keeps focus on the tab', async () => {
+    stubServer();
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    const nav = container.querySelector<HTMLElement>('[data-testid="settings-nav"]');
+    if (nav === null) throw new Error('missing settings nav');
+
+    interact(() => {
+      nav.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    expect(button(container, 'settings-nav-process').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement?.id).toBe('settings-tab-process');
+
+    interact(() => {
+      nav.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    expect(button(container, 'settings-nav-about').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#settings-about')?.hasAttribute('hidden')).toBe(false);
+
+    interact(() => {
+      nav.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    });
+    expect(button(container, 'settings-nav-appearance').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(false);
+  });
+});
+
+describe('SettingsPage dialog', () => {
+  it('renders a modal dialog with close and done actions', async () => {
+    stubServer();
+    const onBack = vi.fn();
+    const trigger = document.createElement('button');
+    trigger.textContent = 'open settings';
+    document.body.append(trigger);
+    trigger.focus();
+    live = mount(<SettingsPage onBack={onBack} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
+    expect(dialog?.getAttribute('aria-labelledby')).toBe('settings-dialog-title');
+    expect(container.querySelector('#settings-dialog-title')?.textContent).toBe('设置');
+    expect(button(container, 'settings-close').getAttribute('aria-label')).toBe('关闭');
+    expect(document.activeElement?.id).toBe('settings-tab-appearance');
+
+    interact(() => {
+      button(container, 'settings-close').click();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    interact(() => {
+      button(container, 'settings-done').click();
+    });
+    expect(onBack).toHaveBeenCalledTimes(2);
+
+    live.unmount();
+    live = null;
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it('closes on Escape and on the backdrop, but not on a click inside the dialog', async () => {
+    stubServer();
+    const onBack = vi.fn();
+    live = mount(<SettingsPage onBack={onBack} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+
+    const layer = container.querySelector<HTMLElement>('[data-testid="settings-page"]');
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    if (layer === null || dialog === null) throw new Error('missing settings dialog');
+    interact(() => {
+      dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    interact(() => {
+      layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    interact(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(onBack).toHaveBeenCalledTimes(2);
   });
 });
 

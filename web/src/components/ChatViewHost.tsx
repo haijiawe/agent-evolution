@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import type { ReactNode } from 'react';
 import type { Row } from '../state/rows';
 import type { ProcessDetail } from '../state/preferences';
+import type { TurnChangeTurn } from '../state/turnChanges';
 import { PROCESS_DETAILS, preferencesStore } from '../state/preferences';
 import { chatFlow } from '../state/chatEntries';
 import { openInWorkbench } from '../state/openInWorkbench';
@@ -33,18 +34,19 @@ import { emptyStateOf } from './Transcript';
 import { loadImage, renderFactorySlot, t, useGroupAction, usePresentation } from './chatSeats';
 import { Markdown, setFileLinkOpener } from './Markdown';
 import '../styles/transcript.css';
-import '../styles/chat.css';
+import '../styles/chat.css';import { collapsedProcessText, t as tx } from '../i18n';
+
 
 const DETAIL_LABEL: Record<ProcessDetail, string> = {
-  brief: '精简',
-  standard: '标准',
-  verbose: '详细',
+  brief: 'settings.process.brief.title',
+  standard: 'settings.process.standard.title',
+  verbose: 'settings.process.verbose.title',
 };
 
 const DETAIL_HINT: Record<ProcessDetail, string> = {
-  brief: '只留对话正文，以及需要你动手的审批、错误与压缩提示',
-  standard: '对话正文、工具卡与轮结束页脚；步骤与请求事件收起',
-  verbose: '全部事件，包括步骤开始、模型调用与未知类型',
+  brief: 'dyn.25a5e476e9',
+  standard: 'dyn.ee4c6c750c',
+  verbose: 'dyn.f07cae70ad',
 };
 
 // 折叠状态：我们没有接整回合折叠，给一份恒空的 store 与恒真的 policy。
@@ -65,10 +67,23 @@ export interface ChatViewHostProps {
   connecting: boolean;
   /** 会话工作区：原件用它把相对路径解析成绝对路径。 */
   cwd?: string;
+  /** 每轮写过的文件；回合尾据此画「第 N 轮改动」。 */
+  turnChanges?: readonly TurnChangeTurn[];
+  /** 打开右栏的逐文件改动；没给时回合尾只画统计，不画可点的改动行。 */
+  onOpenChanges?: (turn: number) => void;
+  /** 服务端还有更早一页；顶部会出现「加载更早」。 */
+  hasOlder?: boolean;
+  loadingOlder?: boolean;
+  /** 更早一页失败；按钮变成「重试」。 */
+  historyError?: string | null;
+  onLoadOlder?: () => void;
+  /** 从某条消息所在回合分叉；未接线时按钮隐藏为不可用。 */
+  onForkAt?: (seq: number) => void;
 }
 
 export function ChatViewHost({
-  sessionId, rows, rowKeys, emptyHint, detail, running, connecting, cwd,
+  sessionId, rows, rowKeys, emptyHint, detail, running, connecting, cwd, turnChanges, onOpenChanges,
+  hasOlder = false, loadingOlder = false, historyError = null, onLoadOlder, onForkAt,
 }: ChatViewHostProps) {
   const store = preferencesStore();
   const preferred = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot).process;
@@ -77,6 +92,10 @@ export function ChatViewHost({
   // rowKeys 是新鲜度信号（rows 身份不变、内容是 push 进去的），与 Transcript 同理。
   const flow = useMemo(() => chatFlow(rows, effective), [rows, rowKeys, effective]);
   const entries = flow.entries;
+  const changeByTurn = useMemo(
+    () => new Map((turnChanges ?? []).map((turn) => [turn.turn, turn] as const)),
+    [turnChanges],
+  );
   // 三种空是三种事实（日志没事件 / 有事件没消息 / 档位藏了消息），容器换了
   // 判据也不能丢：合成一句「没有内容」会让人以为会话坏了。
   const empty = emptyStateOf(rows, entries.length);
@@ -86,12 +105,12 @@ export function ChatViewHost({
     running,
     openState: 'open',
     openError: null,
-    hasMore: false,
-    loadingOlder: false,
-    historyLoadStatus: 'complete',
-    historyWasPartial: false,
+    hasMore: hasOlder,
+    loadingOlder,
+    historyLoadStatus: historyError === null ? (hasOlder ? 'idle' : 'complete') : 'error',
+    historyWasPartial: hasOlder,
     pendingSubmissions: [],
-  }), [running]);
+  }), [running, hasOlder, loadingOlder, historyError]);
 
   const sourceRef = useRef<ChatSnapshotSource | null>(null);
   if (sourceRef.current === null) sourceRef.current = new ChatSnapshotSource(bundle.snapshot, sessionSnapshot);
@@ -127,7 +146,7 @@ export function ChatViewHost({
   const openFile = useCallback((path: string, options?: { line?: number }): Promise<void> => {
     const opened = openInWorkbench({ sessionId, path, line: options?.line });
     if (opened) return Promise.resolve();
-    return Promise.reject(new Error('右栏的文件面板没打开，跳不过去。'));
+    return Promise.reject(new Error(tx("dyn.48e05fdf78")));
   }, [sessionId]);
   const useConnectionState: ChatFlowSlotProps['useConnectionState'] = (selector) =>
     selector(connecting ? 'connecting' : 'connected');
@@ -177,7 +196,14 @@ export function ChatViewHost({
       if (entry === undefined) return options?.fallback ?? null;
       return (
         <div data-slot="conversation.chat.node" style={{ display: 'contents' }}>
-          <ChatFlowEntry entry={entry} detail={effective} entries={entries} />
+          <ChatFlowEntry
+            entry={entry}
+            detail={effective}
+            entries={entries}
+            change={entry.turn === null ? null : (changeByTurn.get(entry.turn) ?? null)}
+            onOpenChanges={onOpenChanges}
+            {...(onForkAt === undefined ? {} : { onForkAt })}
+          />
         </div>
       );
     }
@@ -193,8 +219,8 @@ export function ChatViewHost({
   return (
     <div className="chatview-host" data-chatview-host>
       <div className="transcript-detail-bar">
-        <span className="transcript-detail-label">过程</span>
-        <div className="transcript-detail" role="group" aria-label="过程可见性">
+        <span className="transcript-detail-label">{t('ui.842cce9148')}</span>
+        <div className="transcript-detail" role="group" aria-label={t('ui.8bfc07941b')}>
           {PROCESS_DETAILS.map((option) => (
             <button
               key={option}
@@ -202,14 +228,14 @@ export function ChatViewHost({
               className="transcript-detail-option"
               aria-pressed={option === effective}
               data-testid={`transcript-detail-${option}`}
-              title={DETAIL_HINT[option]}
+              title={tx(DETAIL_HINT[option])}
               onClick={() => { store.setProcess(option); }}
             >
-              {DETAIL_LABEL[option]}
+              {tx(DETAIL_LABEL[option])}
             </button>
           ))}
         </div>
-        {flow.hidden > 0 && <span className="transcript-detail-hidden">已收起 {flow.hidden} 行过程记录</span>}
+        {flow.hidden > 0 && <span className="transcript-detail-hidden">{collapsedProcessText(flow.hidden)}</span>}
       </div>
       <div className="chatview-stage" data-chat-stage>
         {/* 有内容才挂 ChatView。它第一次打开时会 restore() 存下的阅读位置；如果那一
@@ -226,13 +252,13 @@ export function ChatViewHost({
           openExternalLink={(url) => { window.open(url, '_blank', 'noopener'); }}
           resolveFilePath={(path) => path}
           useContextMenu={() => ({ getTriggerProps: () => ({}) })}
-          loadOlder={noop}
+          loadOlder={onLoadOlder ?? noop}
           consumeOlder={() => false}
           loadThrough={() => Promise.resolve()}
           loadImage={loadImage}
           inspectCall={noop}
           chatScroll={scroll}
-          forkAt={noop}
+          forkAt={onForkAt ?? noop}
           usePresentation={usePresentation}
           useProjection={() => undefined}
           useInteractionIds={(selector) => selector([])}
@@ -241,17 +267,13 @@ export function ChatViewHost({
           fileDrag={{}}
         />}
         {empty === 'no-events' && (
-          <p className="transcript-empty chatview-empty">{emptyHint ?? '还没有事件'}</p>
+          <p className="transcript-empty chatview-empty">{emptyHint ?? tx("dyn.7459e4e9de")}</p>
         )}
         {empty === 'no-messages' && (
-          <p className="transcript-empty chatview-empty" data-testid="chatview-no-messages">
-            这个会话还没有消息。在下面发一条开始。
-          </p>
+          <p className="transcript-empty chatview-empty" data-testid="chatview-no-messages">{t('ui.a916fd2dba')}</p>
         )}
         {empty === 'detail-hidden' && (
-          <p className="transcript-empty chatview-empty" data-testid="chatview-detail-empty">
-            这个过程档位下没有可显示的内容——共 {rows.length} 行事件都收在更细的档位里，切到「详细」可以看到。
-          </p>
+          <p className="transcript-empty chatview-empty" data-testid="chatview-detail-empty">{t('ui.61b38770a5')}{rows.length}{t('ui.f234233bb4')}</p>
         )}
       </div>
     </div>

@@ -73,6 +73,8 @@ export type StreamInput =
   | { kind: 'event'; frame: EventFrame }
   | { kind: 'delta'; frame: DeltaFrame }
   | { kind: 'page'; page: EventsPage }
+  | { kind: 'initial-page'; page: EventsPage }
+  | { kind: 'older-page'; page: EventsPage }
   | { kind: 'stream-error'; frame: ErrorFrame }
   | { kind: 'reset' };
 
@@ -159,6 +161,10 @@ export class StreamMachine {
         return this.applyDelta(input.frame);
       case 'page':
         return this.applyPage(input.page);
+      case 'initial-page':
+        return this.applyInitialPage(input.page);
+      case 'older-page':
+        return this.applyOlderPage(input.page);
       case 'stream-error':
         return this.applyStreamError(input.frame);
       case 'reset': {
@@ -278,6 +284,71 @@ export class StreamMachine {
       existing.text = text;
     }
     return [];
+  }
+
+  /**
+   * First REST page after detail. It is the *tail* of the log, not seq 1: a
+   * long session should not pay for its whole history before the first frame.
+   * A page that starts above 1 is a partial window; older pages prepend.
+   */
+  private applyInitialPage(page: EventsPage): StreamEffect[] {
+    const decoded = this.decodeHistory(page);
+    if (typeof decoded === 'string') {
+      this.state.needsResync = true;
+      this.state.streamError = decoded;
+      return [{ kind: 'resync', after: this.state.lastSeq, reason: 'protocol' }];
+    }
+    this.state.events = decoded;
+    this.state.lastSeq = decoded.length === 0 ? 0 : (decoded[decoded.length - 1]?.seq ?? 0);
+    this.state.headSeq = Math.max(page.lastSeq, this.state.lastSeq);
+    this.state.deltas = [];
+    this.state.needsResync = this.state.lastSeq < this.state.headSeq;
+    this.state.streamError = null;
+    // The detail's status can be older than the tail page we just read; fold
+    // the page in order so a running turn is not shown as idle until the
+    // WebSocket snapshot lands.
+    let status = this.state.session?.status ?? this.state.status;
+    for (const event of decoded) status = deriveStatus(event, status);
+    this.state.status = status;
+    return [];
+  }
+
+  /** Prepend one older page; the live cursor and head stay where they were. */
+  private applyOlderPage(page: EventsPage): StreamEffect[] {
+    const decoded = this.decodeHistory(page);
+    if (typeof decoded === 'string') {
+      this.state.streamError = decoded;
+      return [];
+    }
+    if (decoded.length === 0) return [];
+    const currentFirst = this.state.events[0]?.seq;
+    const lastOlder = decoded[decoded.length - 1]?.seq ?? 0;
+    if (currentFirst === undefined || lastOlder + 1 !== currentFirst) {
+      this.state.streamError = `history page ends at seq ${lastOlder}, but the transcript starts at ${
+        currentFirst ?? 0
+      }`;
+      return [];
+    }
+    this.state.events = [...decoded, ...this.state.events];
+    this.state.streamError = null;
+    return [];
+  }
+
+  /** Decode a history page, returning an error string instead of throwing. */
+  private decodeHistory(page: EventsPage): Event[] | string {
+    const events: Event[] = [];
+    for (const raw of page.events ?? []) {
+      try {
+        const event = decodeEvent(raw);
+        if (events.length > 0 && event.seq <= (events[events.length - 1]?.seq ?? 0)) {
+          return `history page is not in ascending seq order at ${event.seq}`;
+        }
+        events.push(event);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }
+    return events;
   }
 
   /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COLLAPSED_LINES, argHint, collapseOutput } from './ToolCard';
+import { COLLAPSED_LINES, argHint, collapseOutput, toolLabel } from './ToolCard';
 import { ToolCard } from './ToolCard';
 import type { ToolRow } from '../state/rows';
 import { interact, mount } from '../test/render';
@@ -43,6 +43,30 @@ describe('collapseOutput', () => {
 });
 
 describe('ToolCard', () => {
+  it('names a known tool in user language and keeps the internal name secondary', () => {
+    const view = mount(<ToolCard row={toolRow()} />);
+    expect(view.container.querySelector('.tool-label')?.textContent).toBe('运行命令');
+    expect(view.container.querySelector('.tool-name')?.textContent).toBe('shell');
+    view.unmount();
+  });
+
+  it('keeps internal names out of the standard reading unless the reader asks for detail', () => {
+    const standard = mount(<ToolCard row={toolRow({ tool: 'fs_write' })} detail="standard" />);
+    expect(standard.container.querySelector('.tool-label')?.textContent).toBe('写入文件');
+    expect(standard.container.querySelector('.tool-name')).toBeNull();
+    expect(standard.container.querySelector('.tool-call-id')).toBeNull();
+    standard.unmount();
+
+    const verbose = mount(<ToolCard row={toolRow({ tool: 'fs_write' })} detail="verbose" />);
+    expect(verbose.container.querySelector('.tool-name')?.textContent).toBe('fs_write');
+    expect(verbose.container.querySelector('.tool-call-id')?.textContent).toBe('call-1');
+    verbose.unmount();
+  });
+
+  it('leaves an unknown tool named as itself rather than inventing a label', () => {
+    expect(toolLabel('acme__deploy')).toBe('acme__deploy');
+  });
+
   it('renders the truncation marker the server set', () => {
     const view = mount(<ToolCard row={toolRow({ output: 'a\nb', truncated: true })} />);
     expect(view.container.textContent).toContain('已在 64 KiB 处截断');

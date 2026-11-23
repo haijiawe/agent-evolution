@@ -184,6 +184,78 @@ fn one_step_event_order_and_payloads() {
     assert_eq!(payload["stopReason"], json!("end_turn"));
 }
 
+/// An HTTP-created head has no system body; the loop records the prompt it
+/// actually uses before the first request, and only once.
+#[test]
+fn http_start_without_system_gets_one_session_system_row() {
+    let path = temp_log("http-system-row");
+    let store = open_store(&path);
+    // The HTTP layer writes session/start and the prompt before the resident
+    // loop exists, so the head has no system body.
+    {
+        let ev = hearth_core::Event::new(
+            SESSION,
+            hearth_core::EventType::SESSION_START,
+            Some(json!({
+                "workspace": WORKSPACE,
+                "model": MODEL,
+                "startedBy": "api",
+            })),
+        );
+        store.append(&ev).expect("append session/start");
+        let mut ts = hearth_core::Event::new(
+            SESSION,
+            hearth_core::EventType::TURN_START,
+            Some(json!({"number": 1})),
+        );
+        ts.turn = 1;
+        store.append(&ts).expect("append turn/start");
+        let mut um = hearth_core::Event::new(
+            SESSION,
+            hearth_core::EventType::USER_MESSAGE,
+            Some(json!({"text": "already written"})),
+        );
+        um.turn = 1;
+        store.append(&um).expect("append user/message");
+    }
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
+        Delta {
+            text: "ok".into(),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("stop".into()),
+            ..Default::default()
+        },
+    ])]));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.prompt_recorded = true;
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("already written");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.text, "ok");
+
+    let events = read_all(&open_store(&path));
+    let system_rows: Vec<_> = events
+        .iter()
+        .filter(|e| e.typ == hearth_core::EventType::SESSION_SYSTEM.as_str())
+        .collect();
+    assert_eq!(system_rows.len(), 1, "the prompt must be recorded once");
+    let payload = system_rows[0].payload.as_ref().expect("payload");
+    assert_eq!(payload.get("system").and_then(|v| v.as_str()), Some(SYSTEM));
+    assert_eq!(
+        payload.get("systemBytes").and_then(|v| v.as_u64()),
+        Some(SYSTEM.len() as u64)
+    );
+    assert_eq!(
+        payload.get("systemTruncated").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+}
+
 /// PromptRecorded: when the HTTP layer already wrote turn/start and
 /// user/message, the loop adopts the open turn and never writes the prompt a
 /// second time.

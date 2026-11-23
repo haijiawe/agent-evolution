@@ -172,6 +172,7 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 23 | `GET` | `/api/sessions/{id}/terminal` | WebSocket: run one command line, stream its output back | `101` |
 | 24 | `GET` | `/api/workbenches` | The capability packs this process can run a session under | `200` |
 | 25 | `POST` | `/api/sessions/{id}/workbench` | Switch the pack the next turn runs under | `201` |
+| 26 | `POST` | `/api/sessions/{id}/fork` | Copy a completed-turn prefix into a new session | `201` |
 
 ### 4.1 `GET /healthz`
 
@@ -298,7 +299,13 @@ means *not recorded*, not `general` — a reader must not invent a default.
 
 ### 4.5 `GET /api/sessions/{id}/events`
 
-Query: `after` (exclusive `seq`, default `0`), `limit` (default 100, max 1000).
+Query: `after` (exclusive `seq`, default `0`), `limit` (default 100, max 1000),
+`before` (exclusive `seq`, optional; must be `0`/absent when `after > 0`).
+
+Forward and backward are the same route: without `before` it reads from `after`
+upward (the resync path); with `before` it reads the last `limit` events below
+that seq, still ascending, so a reader can prepend an older page. `from > 1`
+means an older page exists.
 
 ```json
 {
@@ -318,9 +325,11 @@ Query: `after` (exclusive `seq`, default `0`), `limit` (default 100, max 1000).
   empty. `nextAfter` is what the client passes as `after` to continue; it equals
   `to` (or `after`, unchanged, for an empty page).
 - `limit` above the maximum is clamped, not rejected. A `limit` that is not a
-  positive integer, or an `after` that is not a non-negative integer, is
-  `400 bad_request` (`"limit must be a positive integer"` /
-  `"after must be a non-negative integer"`).
+  positive integer, an `after` or `before` that is not a non-negative integer,
+  or `after > 0` combined with `before`, is `400 bad_request` (`"limit must be a
+  positive integer"` / `"after must be a non-negative integer"` /
+  `"before must be a non-negative integer"` / `"after and before cannot be
+  combined"`).
 - Events of unknown types are returned unchanged (forward compatibility).
 
 ### 4.6 `POST /api/sessions/{id}/messages`
@@ -1309,6 +1318,34 @@ Header: `Idempotency-Key` required, same rule as §4.6.
   serving the old tool set.
 - A pack subtracts tools; it never grants permission. `--sandbox` and
   `--approve` stay process-wide, and a switch changes neither.
+
+### 4.26 `POST /api/sessions/{id}/fork`
+
+Copy the parent log through a completed-turn boundary into a new session. The
+parent is not modified; the child is a real, replayable log whose `session/start`
+records `forkedFrom`, `forkedAtSeq` and `forkedAt`.
+
+```json
+{"atSeq":35}
+```
+
+`atSeq` is optional and defaults to `0`: cut after the last completed turn.
+`201` answers with the new session summary and its last seq, the same shape as
+`POST /api/sessions`:
+
+```json
+{"session":{"id":"8b771c84321f284a713839f8a85a33f3","lastSeq":35,"turns":2,"status":"idle","workspace":"…","model":"…"},"lastSeq":35}
+```
+
+- The cut must be exactly a `turn/end` seq (or `0`); a missing seq is
+  `400 bad_request "session: fork point is not a seq in the parent log"`, and a
+  seq inside a turn is `400 "session: fork point falls inside a turn"`.
+- `404` when the parent log is absent; `400` when the parent has no completed
+  turn (`session: fork needs a completed turn to cut at`).
+- No `Idempotency-Key`: the route mints a new child id per call. A retried
+  button press creates a second child; the UI disables while a fork is in flight.
+- `prepare_post` still applies: loopback `Origin` must match the serving port,
+  and a JSON body must be `application/json`.
 
 ## 5. Error envelope
 

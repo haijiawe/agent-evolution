@@ -19,8 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hearth_core::{Error, ErrorKind, Event, EventType, Result};
+use hearth_core::{new_id, Error, ErrorKind, Event, EventType, Result};
 use hearth_protocol::*;
+use hearth_session::fork::{fork, ForkOptions};
 use hearth_session::projection::is_abort_reason;
 use hearth_session::{Blobs, Store};
 use serde::de::DeserializeOwned;
@@ -60,6 +61,7 @@ const MAX_ATTACHMENT_DATA: usize = 1 << 20;
 /// a mistake worth reporting rather than a turn to run.
 const MAX_ATTACHMENTS_TOTAL: usize = 8 << 20;
 const MAX_KEY: usize = 200;
+const MAX_COMMAND: usize = 64;
 const MAX_CURSOR: usize = 512;
 const MAX_HEADER_BYTES: usize = 64 << 10;
 const MAX_CLIENT_FRAME: usize = 64 << 10;
@@ -1278,6 +1280,22 @@ fn fold_failure(error: FoldError) -> ApiFailure {
     }
 }
 
+fn fork_failure(error: Error) -> ApiFailure {
+    let status = match error.kind() {
+        ErrorKind::Invalid => 400,
+        ErrorKind::NotFound => 404,
+        ErrorKind::Conflict => 409,
+        _ => 500,
+    };
+    let code = match status {
+        400 => code::BAD_REQUEST,
+        404 => code::NOT_FOUND,
+        409 => code::CONFLICT,
+        _ => code::INTERNAL,
+    };
+    ApiFailure::new(status, code, error.to_string())
+}
+
 fn payload_str(payload: Option<&Value>, keys: &[&str]) -> String {
     keys.iter()
         .find_map(|key| {
@@ -1439,6 +1457,15 @@ impl SessionState {
                 self.ended = true;
                 self.end_reason = payload_str(payload, &["reason"]);
                 self.turn_open = false;
+            }
+            "command/run" => {
+                // A surface command is idempotent like a message or a switch:
+                // a replayed key answers from the row it already wrote instead
+                // of recording the same command twice.
+                let key = payload_str(payload, &["idempotencyKey"]);
+                if !key.is_empty() {
+                    self.idem.entry(key).or_insert(event.seq);
+                }
             }
             "turn/start" => {
                 self.turn_open = true;
@@ -1706,6 +1733,7 @@ impl Server {
             },
             3 => match segments[2] {
                 "events" if request.method == "GET" => self.handle_events(request, segments[1]),
+                "fork" if request.method == "POST" => self.handle_fork(request, segments[1]),
                 "messages" if request.method == "POST" => {
                     self.handle_post_message(request, segments[1])
                 }
@@ -1714,6 +1742,7 @@ impl Server {
                 "workbench" if request.method == "POST" => {
                     self.handle_switch_workbench(request, segments[1])
                 }
+                "command" if request.method == "POST" => self.handle_command(request, segments[1]),
                 "goal" if request.method == "GET" => self.handle_goal(segments[1]),
                 "subagents" if request.method == "GET" => self.handle_subagents(segments[1]),
                 "files" if request.method == "GET" => {
@@ -1736,10 +1765,12 @@ impl Server {
                 }
                 "stream" => Err(method_not_allowed("GET")),
                 "events" => Err(method_not_allowed("GET")),
+                "fork" => Err(method_not_allowed("POST")),
                 "messages" => Err(method_not_allowed("POST")),
                 "cancel" => Err(method_not_allowed("POST")),
                 "steer" => Err(method_not_allowed("POST")),
                 "workbench" => Err(method_not_allowed("POST")),
+                "command" => Err(method_not_allowed("POST")),
                 "goal" => Err(method_not_allowed("GET")),
                 "subagents" => Err(method_not_allowed("GET")),
                 "files" => Err(method_not_allowed("GET")),
@@ -2215,6 +2246,17 @@ impl Server {
                 .parse::<u64>()
                 .map_err(|_| ApiFailure::bad("after must be a non-negative integer"))?,
         };
+        let before = match request.query("before") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| ApiFailure::bad("before must be a non-negative integer"))?,
+            ),
+        };
+        if before.is_some() && after > 0 {
+            return Err(ApiFailure::bad("after and before cannot be combined"));
+        }
         let limit = parse_positive(
             request.query("limit"),
             100,
@@ -2229,6 +2271,21 @@ impl Server {
             events: Vec::new(),
             next_after: after,
         };
+        if let Some(before) = before {
+            // 向前读：取 before 之前最后 limit 条，按 seq 升序，让客户端能
+            // prepend 到已有事件前面。`from > 1` 就是还有更早一页的判据。
+            let records = read_raw_events_before(&state.path, before, limit)
+                .map_err(|_| fold_failure(FoldError::Read))?;
+            if records.is_empty() {
+                page.next_after = state.last_seq;
+                return Ok(Response::json(200, &page));
+            }
+            page.from = records.first().map(|record| record.0).unwrap_or(0);
+            page.to = records.last().map(|record| record.0).unwrap_or(0);
+            page.next_after = page.to;
+            page.events = records.into_iter().map(|(_, value)| value).collect();
+            return Ok(Response::json(200, &page));
+        }
         if after >= state.last_seq {
             return Ok(Response::json(200, &page));
         }
@@ -2301,6 +2358,26 @@ fn read_raw_events(path: &Path, after: u64, limit: usize) -> Result<Vec<(u64, Va
         if seq > after {
             out.push((seq, value));
         }
+    }
+    Ok(out)
+}
+
+fn read_raw_events_before(path: &Path, before: u64, limit: usize) -> Result<Vec<(u64, Value)>> {
+    let content = fs::read_to_string(path)?;
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let Some(seq) = value.get("seq").and_then(Value::as_u64) else {
+            continue;
+        };
+        if seq < before {
+            out.push((seq, value));
+        }
+    }
+    if out.len() > limit {
+        out = out.split_off(out.len() - limit);
     }
     Ok(out)
 }
@@ -2476,6 +2553,33 @@ impl Server {
                 CreateProblem::Internal(message) => ApiFailure::new(500, code::INTERNAL, message),
             })
             .map(|created| Response::json(201, &created))
+    }
+
+    fn handle_fork(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: ForkSessionRequest = self
+            .parse_json(request)?
+            .unwrap_or(ForkSessionRequest { at_seq: 0 });
+        let parent = self.fold_session(id).map_err(fold_failure)?;
+        let target_id = new_id().map_err(fork_failure)?;
+        let target_path = self.session_path(&target_id);
+        let result = fork(ForkOptions {
+            parent_path: parent.path.clone(),
+            target_path,
+            target_id: target_id.clone(),
+            at: body.at_seq,
+        })
+        .map_err(fork_failure)?;
+        let child = self
+            .fold_session(&result.session_id)
+            .map_err(fold_failure)?;
+        Ok(Response::json(
+            201,
+            &CreateSessionResponse {
+                session: child.summary(),
+                last_seq: child.last_seq,
+            },
+        ))
     }
 
     fn handle_post_message(&self, request: &Request, id: &str) -> ApiResult<Response> {
@@ -2960,6 +3064,138 @@ impl Server {
                 session_id: id.to_string(),
                 workbench: slug.to_string(),
                 from,
+                seq,
+            },
+        ))
+    }
+
+    /// Record a slash command the surface accepted.
+    ///
+    /// The command is a fact about the surface, not a message, so it takes its
+    /// own narrow route instead of borrowing `/messages`. Only the two commands
+    /// this build knows are accepted: a route that stored arbitrary text under
+    /// `command/run` would turn the log into a place for a client to write
+    /// whatever it liked. The row is appended before the reply, and a replay
+    /// with the same key answers from the row it already wrote.
+    fn handle_command(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: CommandRequest = self.parse_json(request)?.unwrap_or(CommandRequest {
+            command: String::new(),
+        });
+        let typed = body.command.trim();
+        if typed.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "command is required",
+            ));
+        }
+        if typed.len() > MAX_COMMAND {
+            return Err(ApiFailure::bad(format!(
+                "command exceeds {MAX_COMMAND} bytes"
+            )));
+        }
+        let (name, command) = match typed.to_ascii_lowercase().as_str() {
+            "/plan" => ("plan", "/plan"),
+            "/help" => ("help", "/help"),
+            _ => {
+                return Err(ApiFailure::new(422, code::UNPROCESSABLE, "unknown command")
+                    .with_details(json!({
+                        "command": typed,
+                        "known": ["/plan", "/help"]
+                    })))
+            }
+        };
+
+        let _guard = lock_append(&self.shared.append_lock);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(&key) {
+            // The key space is per session, and a message or a switch may have
+            // used it first. Reusing it for a different verb is refused rather
+            // than answered with a body that names the wrong act.
+            let seq = *seq;
+            let unreadable = || {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded command",
+                )
+            };
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| unreadable())?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(unreadable)?;
+            if row.get("type").and_then(Value::as_str) != Some("command/run") {
+                return Err(ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "this idempotency key already names another act",
+                )
+                .with_details(json!({ "seq": seq })));
+            }
+            let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+            let recorded = payload
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or(command);
+            let recorded_name = payload.get("name").and_then(Value::as_str).unwrap_or(name);
+            return Ok(Response::json(
+                200,
+                &hearth_protocol::CommandResponse {
+                    session_id: id.to_string(),
+                    command: recorded.to_string(),
+                    name: recorded_name.to_string(),
+                    seq,
+                },
+            ));
+        }
+        if state.ended {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the session has ended",
+            ));
+        }
+        let event = Event::new(
+            id,
+            EventType::COMMAND_RUN,
+            Some(json!({
+                "command": command,
+                "name": name,
+                "outcome": "handled",
+                "idempotencyKey": key,
+            })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the command: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &hearth_protocol::CommandResponse {
+                session_id: id.to_string(),
+                command: command.to_string(),
+                name: name.to_string(),
                 seq,
             },
         ))

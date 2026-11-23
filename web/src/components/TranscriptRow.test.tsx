@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EventEnvelope } from '../api/events';
 import { rowFromEvent } from '../state/rows';
-import type { ApprovalRow, CompressedRow } from '../state/rows';
+import type { ApprovalRow, CompressedRow, SummaryRow } from '../state/rows';
 import { TranscriptRow } from './TranscriptRow';
 import { interact, mount } from '../test/render';
 
@@ -78,6 +78,22 @@ describe('TranscriptRow debug markers by detail', () => {
     expect(view.container.textContent).toContain('缺少摘要（29 条记录）');
     expect(view.container.textContent).not.toContain('序号');
     expect(view.container.textContent).toContain('不完整');
+    view.unmount();
+  });
+
+  it('compaction/summary 走 CompactionItem：默认收起，点开才读摘要', () => {
+    const row = rowFromEvent(
+      envelope('compaction/summary', { summary: '旧对话的摘要', replaces: { from: 2, to: 9 } }),
+    );
+    if (row === null || row.kind !== 'summary') throw new Error('expected a summary row');
+    const summary: SummaryRow = row;
+    const view = mount(<TranscriptRow row={summary} />);
+    expect(view.container.textContent).toContain('上下文压缩');
+    expect(view.container.textContent).not.toContain('旧对话的摘要');
+    const button = view.container.querySelector('[class*="compactionButton"]');
+    if (button === null) throw new Error('expected the compaction card');
+    interact(() => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(view.container.textContent).toContain('旧对话的摘要');
     view.unmount();
   });
 });

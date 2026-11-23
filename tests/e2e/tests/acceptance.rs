@@ -1273,6 +1273,11 @@ fn http_surface_matches_oracle_protocol_and_event_contract() {
             "session/start",
             "turn/start",
             "user/message",
+            // HTTP-created `session/start` cannot know the workbench prompt, so
+            // the resident loop records it once as `session/system` before the
+            // first request. CLI-created logs still carry it on `session/start`
+            // and never get this row.
+            "session/system",
             "step/start",
             "request/header",
             "request/context",

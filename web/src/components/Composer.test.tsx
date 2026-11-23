@@ -603,4 +603,37 @@ describe('Composer · 斜杠命令', () => {
     expect(onSend).toHaveBeenCalledWith(' /nope 是真实存在的一个路径吗', [], false);
     view.unmount();
   });
+
+  it('records a known command before applying it, and does not send it', async () => {
+    const onSend = vi.fn(async () => true);
+    const onCommand = vi.fn(async () => true);
+    const view = mount(<Composer disabled={false} onSend={onSend} onCommand={onCommand} />);
+    const textarea = textareaOf(view.container);
+    const chip = view.container.querySelector('.composer-plan');
+    if (!(chip instanceof HTMLButtonElement)) throw new Error('no plan button');
+    typeInto(textarea, '/plan');
+    keydown(textarea);
+    await waitFor(() => onCommand.mock.calls.length === 1);
+    expect(onCommand).toHaveBeenCalledWith('plan');
+    expect(textarea.value).toBe('');
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    expect(onSend).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('keeps the draft and the plan flag when the log refuses the command', async () => {
+    const onSend = vi.fn(async () => true);
+    const onCommand = vi.fn(async () => false);
+    const view = mount(<Composer disabled={false} onSend={onSend} onCommand={onCommand} />);
+    const textarea = textareaOf(view.container);
+    const chip = view.container.querySelector('.composer-plan');
+    if (!(chip instanceof HTMLButtonElement)) throw new Error('no plan button');
+    typeInto(textarea, '/plan');
+    keydown(textarea);
+    await waitFor(() => onCommand.mock.calls.length === 1);
+    expect(textarea.value).toBe('/plan');
+    expect(chip.getAttribute('aria-pressed')).toBe('false');
+    expect(onSend).not.toHaveBeenCalled();
+    view.unmount();
+  });
 });

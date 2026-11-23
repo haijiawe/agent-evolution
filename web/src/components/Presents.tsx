@@ -23,6 +23,8 @@ import {
   type Present,
   type PresentReport,
 } from '../api/presents';
+import { t as ui } from '../i18n';
+
 
 export interface PresentsProps {
   /**
@@ -38,7 +40,7 @@ export interface PresentsProps {
 }
 
 function describeError(cause: unknown): string {
-  return cause instanceof Error ? cause.message : '无法读取响应';
+  return cause instanceof Error ? cause.message : ui("dyn.61b0382ae1");
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -52,7 +54,7 @@ function HandoffRow({ handoff }: { handoff: Present }) {
         <span className="mono present-name" title={handoff.path}>
           {baseName(handoff.path)}
         </span>
-        <span className="muted present-size" title="这个文件在交付时的大小">
+        <span className="muted present-size" title={ui('ui.67a35a63ba')}>
           {formatBytes(handoff.size)}
         </span>
         <time className="muted mono present-when" dateTime={handoff.ts > 0 ? new Date(handoff.ts).toISOString() : undefined}>
@@ -110,9 +112,9 @@ export function Presents({ load }: PresentsProps) {
   const handoffs = report?.presents ?? [];
 
   return (
-    <section className="presents" aria-label="已交付文件">
+    <section className="presents" aria-label={ui('ui.3973ef8efa')}>
       <div className="presents-head">
-        <h2 className="presents-title">已交付文件</h2>
+        <h2 className="presents-title">{ui('ui.3973ef8efa')}</h2>
         <button
           type="button"
           className="button presents-retry"
@@ -121,28 +123,19 @@ export function Presents({ load }: PresentsProps) {
           }}
           disabled={reading}
         >
-          {reading && report === null ? '正在读取…' : '重新读取'}
+          {reading && report === null ? ui("dyn.fcabadb2a7") : ui("dyn.7784972fc8")}
         </button>
       </div>
-      <p className="muted presents-note">
-        模型用 <code>present</code> 交接的文件，最新的在前。交接只是一个指针：
-        文件在磁盘上，并不在这个页面里。
-      </p>
+      <p className="muted presents-note">{ui('ui.af0a9df8b1')}<code>present</code>{ui('ui.b6deab2e1a')}</p>
 
-      {reading && <p className="muted presents-note presents-reading">正在读取清单…</p>}
+      {reading && <p className="muted presents-note presents-reading">{ui('ui.cd178d24a2')}</p>}
 
       {error !== null && (
-        <p className="banner banner-error" role="alert">
-          无法读取清单：<code>{error}</code>。这里没有显示任何内容，因此不能说明是否有文件被
-          交付过；文件本身不受影响。
-        </p>
+        <p className="banner banner-error" role="alert">{ui('ui.fcd413c723')}<code>{error}</code>{ui('ui.28493aed3c')}</p>
       )}
 
       {!reading && error === null && handoffs.length === 0 && (
-        <p className="empty presents-empty">
-          这个数据目录里还没有交付过任何文件。这不是故障：该路由不会创建清单，
-          而某个回合交接文件时会写下第一行。
-        </p>
+        <p className="empty presents-empty">{ui('ui.ec6c63c704')}</p>
       )}
 
       {handoffs.length > 0 && report !== null && (
@@ -154,11 +147,9 @@ export function Presents({ load }: PresentsProps) {
           </ul>
           {(report.skipped > 0 || report.truncated || report.note !== null) && (
             <p className="muted presents-partial">
-              {report.skipped > 0 && <>{plural(report.skipped, '行', '行')}无法读取。</>}
-              {report.truncated && <>列表被截断了，清单里还有更多内容。</>}
-              {report.note !== null && <>{report.note} </>}
-              上面这些文件名仍然是模型交接过来的内容。
-            </p>
+              {report.skipped > 0 && <>{plural(report.skipped, ui('presents.lines'), ui('presents.lines'))}{ui('ui.05c9d08227')}</>}
+              {report.truncated && <>{ui('ui.3c6e0a815e')}</>}
+              {report.note !== null && <>{report.note} </>}{ui('ui.2507ccdd6b')}</p>
           )}
         </>
       )}

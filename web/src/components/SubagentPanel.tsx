@@ -14,6 +14,8 @@
 // - a child whose log is unreadable keeps its row with the diagnostic, since
 //   hiding it would make it look like a child that never existed.
 import { describeState, flatten, type SubagentRow, type SubagentTree } from '../api/subagents';
+import { t as ui } from '../i18n';
+
 
 export interface SubagentPanelProps {
   tree: SubagentTree | null;
@@ -29,9 +31,8 @@ function title(row: SubagentRow): string {
 export function SubagentPanel({ tree, error }: SubagentPanelProps) {
   if (error !== undefined && error !== null) {
     return (
-      <section className="subagents" aria-label="子代理">
-        <p className="subagents-empty">
-          无法读取子代理树：<code>{error}</code> — 可以试试 <code>hearth subagent tree</code>
+      <section className="subagents" aria-label={ui('ui.232d2c850c')}>
+        <p className="subagents-empty">{ui('ui.f00bacdc9f')}<code>{error}</code>{ui('ui.c781cb5122')}<code>hearth subagent tree</code>
         </p>
       </section>
     );
@@ -40,10 +41,8 @@ export function SubagentPanel({ tree, error }: SubagentPanelProps) {
   const rows = flatten(tree.subagents);
   if (rows.length === 0) return null;
   return (
-    <section className="subagents" aria-label="子代理">
-      <h3 className="subagents-title">
-        本会话下有 {String(tree.count)} 个子代理
-      </h3>
+    <section className="subagents" aria-label={ui('ui.232d2c850c')}>
+      <h3 className="subagents-title">{ui('ui.2ab95ca68a')}{String(tree.count)}{ui('ui.640606938e')}</h3>
       <ul className="subagent-list">
         {rows.map((row) => (
           <li
@@ -52,7 +51,7 @@ export function SubagentPanel({ tree, error }: SubagentPanelProps) {
             style={{ marginLeft: `${String((row.depth - 1) * 12)}px` }}
             title={title(row)}
           >
-            <span className="mono subagent-name">{row.name ?? '（未命名）'}</span>
+            <span className="mono subagent-name">{row.name ?? ui("dyn.3670405e6d")}</span>
             <span className="mono subagent-mode">{row.mode}</span>
             <span
               className={

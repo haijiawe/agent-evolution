@@ -245,12 +245,41 @@ pub struct SwitchWorkbenchResponse {
     pub seq: u64,
 }
 
+/// `POST /api/sessions/{id}/command`. Requires `Idempotency-Key`.
+///
+/// The body is the surface command as the composer saw it, but only the two
+/// canonical commands this build knows are accepted: a command is not a place
+/// to smuggle arbitrary text into the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRequest {
+    pub command: String,
+}
+
+/// 201 from the command route: the `command/run` row is already in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub command: String,
+    pub name: String,
+    /// The seq of the appended `command/run` row.
+    pub seq: u64,
+}
+
 /// 201 from `POST /api/sessions`: the new log already has `session/start` at 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSessionResponse {
     pub session: SessionSummary,
     #[serde(rename = "lastSeq")]
     pub last_seq: u64,
+}
+
+/// `POST /api/sessions/{id}/fork`: copy the parent through the event with
+/// `atSeq` into a new session. `0` means "after the last completed turn".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkSessionRequest {
+    #[serde(default, rename = "atSeq")]
+    pub at_seq: u64,
 }
 
 /// `GET /api/sessions/{id}/events`. Events are verbatim log values so the

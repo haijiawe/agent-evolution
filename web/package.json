@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "audit:i18n": "node scripts/audit-i18n.cjs && node scripts/audit-strings2.mjs && node scripts/audit-module-t.mjs",
+    "audit:light": "node scripts/audit-light-css.mjs",
     "budget": "node scripts/bundle-budget.cjs"
   },
   "dependencies": {

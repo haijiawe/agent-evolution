@@ -23,6 +23,10 @@ export interface NodeReference {
 
 /** 图片附件引用：hearth 的日志里还没有图片块，先按 DSH 的形状声明，供插槽类型收敛。 */
 export interface ImageAttachment {
+  /** Blob id in the session log; the loader fetches it from the attachment route. */
+  readonly id?: string;
+  /** Already-resolved URL, when a host has one (not written by this log). */
+  readonly url?: string;
   readonly mimeType: string;
   readonly name?: string;
   readonly size?: number;

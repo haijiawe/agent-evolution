@@ -1,3 +1,4 @@
+// (no i18n import: this API module returns keys, and the rendering layer translates them)
 // `GET /api/capabilities`: what this process was configured with.
 //
 // The tools-in-the-last-request panel reads the session's own event log and so
@@ -46,28 +47,28 @@ const GROUP_ORDER: readonly ConfiguredGroup['group'][] = [
 
 const GROUP_TEXT: Record<ConfiguredGroup['group'], { title: string; detail: string }> = {
   plugins: {
-    title: '插件',
-    detail: '用插件协议通信的子进程；只有已启用的才会被提供',
+    title: 'cap.plugins',
+    detail: 'dyn.dfed5a179f',
   },
   experts: {
-    title: '专家',
-    detail: '除非被禁用，`expert` 工具可以召唤的名册条目',
+    title: 'ui.87c5b89d74',
+    detail: 'dyn.13afecddb8',
   },
   teams: {
-    title: '团队',
-    detail: '并行度大于零时，`team` 工具可以运行的名册团队',
+    title: 'ui.21d7042ff0',
+    detail: 'dyn.ed14915217',
   },
   bundles: {
-    title: '市场插件包',
-    detail: '从市场安装的；插件包本身就是插件，所以它会故意出现两次',
+    title: 'dyn.1ee334b1f1',
+    detail: 'dyn.7ddb76d08a',
   },
   mcp: {
-    title: 'MCP 服务器',
-    detail: '在配置里登记的名字；每一个是否应答过，写在命令行说明里',
+    title: 'cap.servers',
+    detail: 'dyn.60296c389b',
   },
   skills: {
-    title: '技能',
-    detail: '在已配置的根目录下找到的；`skill` 工具会按需读取它们',
+    title: 'cap.skills',
+    detail: 'dyn.be77073fdb',
   },
 };
 

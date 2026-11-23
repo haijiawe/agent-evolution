@@ -27,6 +27,7 @@ import type {
   Attachment,
   CancelResponse,
   EventsPage,
+  ForkSessionRequest,
   PingFrame,
   PostMessageResponse,
   ServerFrame,
@@ -37,8 +38,11 @@ import type {
   CreateSessionResponse,
   SwitchWorkbenchRequest,
   SwitchWorkbenchResponse,
+  CommandRequest,
+  CommandResponse,
   WorkbenchCatalog,
-} from './types';
+} from './types';import { t as tx } from '../i18n';
+
 
 /** The error envelope's machine-readable half, surfaced as a throwable. */
 export class ApiError extends Error {
@@ -77,6 +81,8 @@ export interface ClientOptions {
   token: string;
   protocolVersion?: number;
   fetchImpl?: typeof fetch;
+  /** Frame-wide sink for failed API calls; quota codes raise one notice. */
+  onError?: (error: ApiError) => void;
 }
 
 export interface ListSessionsOptions {
@@ -102,7 +108,7 @@ export type OutgoingAttachment = Attachment & { name?: string; mediaType?: strin
 export interface HearthApi {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
   getSession(id: string): Promise<SessionDetail>;
-  events(id: string, after: number, limit?: number): Promise<EventsPage>;
+  events(id: string, after: number, limit?: number, before?: number): Promise<EventsPage>;
   postMessage(
     id: string,
     text: string,
@@ -113,6 +119,8 @@ export interface HearthApi {
   cancel(id: string): Promise<CancelResponse>;
   /** Inject text into the running turn (§4.10); 409 when nothing is running. */
   steer(id: string, text: string): Promise<SteerResponse>;
+  /** Record a slash command the surface accepted; one row per command. */
+  runCommand(id: string, command: string): Promise<CommandResponse>;
   decide(
     id: string,
     approvalId: string,
@@ -137,6 +145,8 @@ export interface HearthApi {
    * promise a deduplication the route does not implement.
    */
   createSession(request: CreateSessionRequest): Promise<CreateSessionResponse>;
+  /** Copy this session through `atSeq` into a new one; 0 cuts after the last turn. */
+  forkSession?(id: string, atSeq?: number): Promise<CreateSessionResponse>;
   /** Change the pack a session runs under. A running turn refuses with 409. */
   switchWorkbench(id: string, workbench: string): Promise<SwitchWorkbenchResponse>;
 }
@@ -157,12 +167,14 @@ export class HearthClient implements HearthApi {
   readonly token: string;
   readonly protocolVersion: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly onError: ((error: ApiError) => void) | undefined;
 
   constructor(options: ClientOptions) {
     this.baseUrl = trimTrailingSlash(options.baseUrl ?? '');
     this.token = options.token;
     this.protocolVersion = options.protocolVersion ?? Version;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.onError = options.onError;
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -187,7 +199,7 @@ export class HearthClient implements HearthApi {
       // The envelope is {"error":{"code","message","details"?}}; a proxy or a
       // crashed server may return something else, which must not crash the UI.
       let code = `http_${String(response.status)}`;
-      let message = response.statusText === '' ? '请求失败' : response.statusText;
+      let message = response.statusText === '' ? tx("dyn.8fdc4112a4") : response.statusText;
       let details: Record<string, unknown> | undefined;
       try {
         const body: unknown = await response.json();
@@ -205,14 +217,16 @@ export class HearthClient implements HearthApi {
       } catch {
         // Keep the synthetic code from the status line.
       }
-      throw new ApiError(code, message, response.status, details);
+      const error = new ApiError(code, message, response.status, details);
+      this.onError?.(error);
+      throw error;
     }
 
     const echoed = response.headers.get(HeaderVersion);
     if (echoed !== null && echoed !== String(this.protocolVersion)) {
       throw new ApiError(
         'protocol_mismatch',
-        `服务端应答的协议版本是 ${echoed}，而本客户端说的是 ${String(this.protocolVersion)}`,
+        tx("dyn.af23430c34", { v1: echoed, v2: String(this.protocolVersion) }),
         response.status,
       );
     }
@@ -231,8 +245,9 @@ export class HearthClient implements HearthApi {
     return this.request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`);
   }
 
-  events(id: string, after: number, limit = 200): Promise<EventsPage> {
+  events(id: string, after: number, limit = 200, before?: number): Promise<EventsPage> {
     const query = new URLSearchParams({ after: String(after), limit: String(limit) });
+    if (before !== undefined) query.set('before', String(before));
     return this.request<EventsPage>(`/api/sessions/${encodeURIComponent(id)}/events?${query.toString()}`);
   }
 
@@ -381,10 +396,30 @@ export class HearthClient implements HearthApi {
     });
   }
 
+  forkSession(id: string, atSeq = 0): Promise<CreateSessionResponse> {
+    const body: ForkSessionRequest = atSeq === 0 ? {} : { atSeq };
+    return this.request<CreateSessionResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/fork',
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
   switchWorkbench(id: string, workbench: string): Promise<SwitchWorkbenchResponse> {
     const body: SwitchWorkbenchRequest = { workbench };
     return this.request<SwitchWorkbenchResponse>(
       '/api/sessions/' + encodeURIComponent(id) + '/workbench',
+      {
+        method: 'POST',
+        headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  runCommand(id: string, command: string): Promise<CommandResponse> {
+    const body: CommandRequest = { command };
+    return this.request<CommandResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/command',
       {
         method: 'POST',
         headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },

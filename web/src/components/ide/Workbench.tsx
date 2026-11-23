@@ -23,10 +23,13 @@ import { EditorPane } from './EditorPane';
 import { FileTree } from './FileTree';
 import { SearchPanel } from './SearchPanel';
 import { Tabs } from './Tabs';
-import { TerminalPanel } from './TerminalPanel';
+import { TerminalDock, TerminalPanel } from './TerminalPanel';
 import type { TerminalConnect } from './TerminalPanel';
+import type { TerminalStore } from '../../state/terminal';
 import { TurnChanges } from './TurnChanges';
 import type { TurnChangeTurn } from '../../state/turnChanges';
+import { t as ui } from '../../i18n';
+
 
 /** Below this the three columns stop being usable; SessionView falls back. */
 export const WIDE_QUERY = '(min-width: 900px)';
@@ -79,16 +82,16 @@ function editorNotice(tab: FileTab): string | null {
     // `conflict` is the one the operator can fix, and the fix is not obvious
     // from the word: it means the file moved under the buffer.
     return tab.saveError.startsWith('conflict:')
-      ? `${tab.saveError} — 这个标签页读取之后，文件在磁盘上被改动过。关闭该标签页再重新打开，就能看到当前的内容。`
+      ? ui("dyn.b4e0c98beb", { v1: tab.saveError })
       : tab.saveError;
   }
   if (tab.file === null) return null;
-  if (tab.file.binary) return '这个文件不是文本 — 服务端没有为它返回任何字符';
+  if (tab.file.binary) return ui("dyn.2ed2a20b36");
   if (tab.file.truncated) {
-    return '服务端截断了这个文件；这里只显示前 1 MiB，保存前必须先把文件重新读取一遍';
+    return ui("dyn.6574cae398");
   }
-  if (tab.saving) return '正在保存…';
-  if (tab.draft !== null) return '有未保存的改动 — Ctrl+S 保存（macOS 上是 Cmd+S）';
+  if (tab.saving) return ui("dyn.9ca32f988d");
+  if (tab.draft !== null) return ui("dyn.3107fb6886");
   return null;
 }
 
@@ -114,6 +117,23 @@ export interface WorkbenchProps {
   api?: WorkbenchApi;
   /** Injectable for tests; production leaves it out and the drawer dials itself. */
   terminalConnect?: TerminalConnect;
+  /**
+   * The session's one terminal, owned by App. In docked change mode this is the
+   * compact drawer under the diff; the terminal tab draws the same store.
+   */
+  terminal?: TerminalStore;
+  /**
+   * A monotonically increasing signal from the chat's turn footer: open the
+   * per-turn changes view. The workbench may mount after the signal (the dock
+   * was closed when the reader clicked), so a non-zero value opens on mount.
+   */
+  changesRequest?: number;
+  /**
+   * The turn the footer named along with `changesRequest`. A request can point
+   * at an older turn while the list is already open, so this is separate from
+   * the counter and is only read when the counter is non-zero.
+   */
+  changesTurn?: number | null;
   /**
    * What each turn wrote, folded by the session store.
    *
@@ -143,6 +163,9 @@ export function Workbench({
   needsResync,
   api,
   terminalConnect,
+  terminal,
+  changesRequest,
+  changesTurn,
   turnChanges = [],
   agentWrite = null,
 }: WorkbenchProps) {
@@ -150,10 +173,21 @@ export function Workbench({
     const options = api === undefined ? { sessionId } : { sessionId, api };
     return new WorkbenchStore(options);
   }, [sessionId, api]);
+  const [focusTurn, setFocusTurn] = useState<number | null>(null);
 
   useEffect(() => {
     store.start();
   }, [store]);
+
+  // A click in the chat's turn footer is a request to show the per-turn list.
+  // The value is a counter, not a boolean: clicking twice for two different
+  // turns must open twice, and a remount after a closed dock must still open.
+  useEffect(() => {
+    if (changesRequest !== undefined && changesRequest > 0) {
+      store.openTurns();
+      setFocusTurn(changesTurn ?? null);
+    }
+  }, [changesRequest, changesTurn, store]);
 
   // 聊天列里的文件引用：这一列是唯一知道「怎么打开一个文件」的地方。请求带着
   // 行号时走 openHit（它会收起差异列表并把编辑器滚到那一行），否则只是开标签。
@@ -172,7 +206,9 @@ export function Workbench({
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
-  const [treeOpen, setTreeOpen] = useState(true);
+  // 停靠模式下默认收起文件树：右栏的产品角色是「工作现场」，不是第二个 IDE。
+  // 文件仍然在，点一下「文件树」就回来；收起只是默认视线，不是删掉能力。
+  const [treeOpen, setTreeOpen] = useState(!dock);
   const [rightWidth, setRightWidth] = useState(420);
   const [dragging, setDragging] = useState(false);
   // Restoring is a click, not a state of the session: which row is waiting and
@@ -226,6 +262,57 @@ export function Workbench({
   // zero: a permanent "save all" next to one clean tab is a button that teaches
   // the operator to ignore buttons.
   const dirtyCount = state.open.filter((entry) => entry.draft !== null).length;
+
+  // The two change modes share one node so the docked split can wrap either
+  // without repeating the diff's callbacks twice.
+  const changePane: ReactNode =
+    state.showTurns ? (
+      <TurnChanges
+        turns={turnChanges}
+        targetTurn={focusTurn}
+        focusKey={changesRequest}
+        onOpen={(path, line) => {
+          store.openHit(path, line);
+        }}
+      />
+    ) : state.showDiff ? (
+      <DiffList
+        files={state.diff}
+        loading={state.diffLoading}
+        error={state.diffError}
+        fileDiff={state.fileDiff}
+        onOpenFile={(path) => {
+          store.openFromDiff(path);
+        }}
+        onRetry={() => {
+          store.refreshDiff();
+        }}
+        onToggleLines={(path) => {
+          store.toggleFileDiff(path);
+        }}
+        onHideLines={() => {
+          store.hideFileDiff();
+        }}
+        onRetryLines={(path) => {
+          store.retryFileDiff(path);
+        }}
+        revertingPath={reverting}
+        revertError={revertError}
+        onRevert={(path) => {
+          // The progress and the refusal live here rather than in the
+          // store: they are about one click, and the row that asked is
+          // often not an open tab, so a message parked on a tab would be
+          // a message nobody sees.
+          setReverting(path);
+          setRevertError(null);
+          void store.revertToCommitted(path).then((refusal) => {
+            setReverting(null);
+            setRevertError(refusal);
+          });
+        }}
+      />
+    ) : null;
+
   // The track count has to follow the children: a collapsed tree is not a
   // zero-width column, it is a column that is not rendered, or the grid would
   // place the centre pane in the 0px track.
@@ -245,68 +332,65 @@ export function Workbench({
   return (
     <div className={shellClass}>
       <div className="wb-toolbar">
-        {head}
+        {dock && head !== null && <div className="wb-canvas-head">{head}</div>}
+        {!dock && head}
         <div className="wb-tools">
           <button
             type="button"
             className="button button-ghost"
             aria-expanded={treeOpen}
-            title={treeOpen ? '隐藏文件树' : '显示文件树'}
+            title={treeOpen ? ui("dyn.4ef805e9f9") : ui("dyn.45ec32aeec")}
             onClick={() => {
               setTreeOpen((open) => !open);
             }}
           >
-            {treeOpen ? '◀ 文件' : '▶ 文件'}
+            {treeOpen ? ui("dyn.5fad9463b8") : ui("dyn.4f99b824f8")}
           </button>
           <button
             type="button"
             className={state.showTurns ? 'button button-primary' : 'button button-ghost'}
             aria-pressed={state.showTurns}
-            title="按轮列出 agent 写过的文件与行，点一条跳到那一行"
+            title={ui('ui.791f80e3f2')}
             onClick={() => {
               store.toggleTurns();
             }}
-          >
-            本轮改动
-          </button>
+          >{ui('ui.3d32e0a3a6')}</button>
           <button
             type="button"
             className={state.showDiff ? 'button button-primary' : 'button button-ghost'}
             aria-pressed={state.showDiff}
-            title="显示工作区改动，而不是编辑器"
+            title={ui('ui.4f43c7e692')}
             onClick={() => {
               store.toggleDiff();
             }}
-          >
-            改动
-          </button>
-          <button
-            type="button"
-            className={terminalOpen ? 'button button-primary' : 'button button-ghost'}
-            aria-pressed={terminalOpen}
-            title="在底部打开终端：一次跑一条命令，输出实时回传"
-            onClick={() => {
-              setTerminalOpen((open) => !open);
-            }}
-          >
-            终端
-          </button>
+          >{ui('ui.aaef5de1ad')}</button>
+          {/* 停靠时终端由外层停靠页签承载；这里再放一个入口会让右栏出现两个「终端」。 */}
+          {!dock && (
+            <button
+              type="button"
+              className={terminalOpen ? 'button button-primary' : 'button button-ghost'}
+              aria-pressed={terminalOpen}
+              title={ui('ui.4487ef9657')}
+              onClick={() => {
+                setTerminalOpen((open) => !open);
+              }}
+            >{ui('ui.7f55a26d7d')}</button>
+          )}
           {dirtyCount > 0 && (
             <button
               type="button"
               className="button button-ghost"
-              title="保存所有有改动的标签，一个接一个"
+              title={ui('ui.8a73bfc29e')}
               onClick={() => {
                 void store.saveAll();
               }}
-            >
-              保存全部（{dirtyCount}）
+            >{ui('ui.bcbdc0c95e')}{dirtyCount}）
             </button>
           )}
-          <span className="wb-link-state" title="会话事件流">
-            {connecting ? '连接中' : '在线'}
+          <span className="wb-link-state" title={ui('ui.4e64bea7d0')}>
+            {connecting ? ui("status.connecting") : ui("status.live")}
           </span>
-          {needsResync && <span className="wb-link-state wb-warn">重新同步中</span>}
+          {needsResync && <span className="wb-link-state wb-warn">{ui('ui.2183406a56')}</span>}
         </div>
       </div>
 
@@ -341,50 +425,16 @@ export function Workbench({
           </aside>
         )}
 
-        <section className="wb-pane wb-centre" aria-label="编辑器">
-          {state.showTurns ? (
-            <TurnChanges
-              turns={turnChanges}
-              onOpen={(path, line) => {
-                store.openHit(path, line);
-              }}
-            />
-          ) : state.showDiff ? (
-            <DiffList
-              files={state.diff}
-              loading={state.diffLoading}
-              error={state.diffError}
-              fileDiff={state.fileDiff}
-              onOpenFile={(path) => {
-                store.openFromDiff(path);
-              }}
-              onRetry={() => {
-                store.refreshDiff();
-              }}
-              onToggleLines={(path) => {
-                store.toggleFileDiff(path);
-              }}
-              onHideLines={() => {
-                store.hideFileDiff();
-              }}
-              onRetryLines={(path) => {
-                store.retryFileDiff(path);
-              }}
-              revertingPath={reverting}
-              revertError={revertError}
-              onRevert={(path) => {
-                // The progress and the refusal live here rather than in the
-                // store: they are about one click, and the row that asked is
-                // often not an open tab, so a message parked on a tab would be
-                // a message nobody sees.
-                setReverting(path);
-                setRevertError(null);
-                void store.revertToCommitted(path).then((refusal) => {
-                  setReverting(null);
-                  setRevertError(refusal);
-                });
-              }}
-            />
+        <section className="wb-pane wb-centre" aria-label={ui('ui.86362a82bf')}>
+          {changePane !== null ? (
+            dock && terminal !== undefined ? (
+              <div className="wb-change-split">
+                <div className="wb-change-main">{changePane}</div>
+                <TerminalDock store={terminal} />
+              </div>
+            ) : (
+              changePane
+            )
           ) : (
             <>
               <Tabs
@@ -401,9 +451,7 @@ export function Workbench({
                 {state.pendingClose !== null && (
                   <div className="wb-confirm" role="alert">
                     <p>
-                      <span className="mono">{state.pendingClose}</span> 有未保存的改动。关掉就会丢掉它们，
-                      磁盘上的文件保持原样，日志里也不会留下任何记录。
-                    </p>
+                      <span className="mono">{state.pendingClose}</span>{ui('ui.56375bafee')}</p>
                     <div className="wb-confirm-actions">
                       <button
                         type="button"
@@ -411,18 +459,14 @@ export function Workbench({
                         onClick={() => {
                           store.cancelClose();
                         }}
-                      >
-                        继续编辑
-                      </button>
+                      >{ui('ui.3a481bc764')}</button>
                       <button
                         type="button"
                         className="button button-primary"
                         onClick={() => {
                           store.confirmClose();
                         }}
-                      >
-                        丢弃并关闭
-                      </button>
+                      >{ui('ui.c0ab553800')}</button>
                     </div>
                   </div>
                 )}
@@ -431,18 +475,19 @@ export function Workbench({
                     一页说明书——所以收进 details，默认折起。 */}
                 {tab === null && (
                   <div className="wb-empty">
-                    <p>还没有打开任何文件。在左边的文件面板里挑一个。</p>
+                    {dock && <p className="wb-empty-title">{ui('ui.80a697fce7')}</p>}
+                    <p>
+                      {dock
+                        ? ui("dyn.c69a604dc6")
+                        : ui("dyn.f1c183cef0")}
+                    </p>
                     <details className="wb-empty-more">
-                      <summary>保存与改动是怎么回事</summary>
-                      <p>
-                        中间这一栏一次只显示一个文件。改动用 Ctrl+S 保存（macOS 上是
-                        Cmd+S），并会作为 `file/write` 单独记录在会话日志里，与代理做的事
-                        互不相干。上面的“改动”按钮会把编辑器换成已改动文件的列表。
-                      </p>
+                      <summary>{ui('ui.1b8f67dcd9')}</summary>
+                      <p>{ui('ui.d58a11af0e')}</p>
                     </details>
                   </div>
                 )}
-                {tab !== null && tab.loading && <p className="wb-empty">正在读取 {tab.path}…</p>}
+                {tab !== null && tab.loading && <p className="wb-empty">{ui('ui.62e5156191')}{tab.path}…</p>}
                 {tab !== null && tab.error !== null && (
                   <div className="wb-empty wb-error">
                     <p>{tab.error}</p>
@@ -452,9 +497,7 @@ export function Workbench({
                       onClick={() => {
                         store.openFile(tab.path);
                       }}
-                    >
-                      重试
-                    </button>
+                    >{ui('ui.e2d53a6d3a')}</button>
                   </div>
                 )}
                 {tab !== null && tab.file !== null && (
@@ -498,7 +541,7 @@ export function Workbench({
               className="wb-grip"
               role="separator"
               aria-orientation="vertical"
-              aria-label="调整代理面板宽度"
+              aria-label={ui('ui.56b2bec14e')}
               tabIndex={0}
               onPointerDown={grab}
               onKeyDown={nudge}
@@ -509,8 +552,10 @@ export function Workbench({
         )}
       </div>
 
-      {terminalOpen && (
-        <section className="wb-drawer" aria-label="终端">
+      {/* 停靠模式的终端是外层 DockPanel 的 terminal 页；这里只在非停靠布局里
+          画 Workbench 自己的底部抽屉，免得同一会话里出现两个终端入口。 */}
+      {!dock && terminalOpen && (
+        <section className="wb-drawer" aria-label={ui('ui.7f55a26d7d')}>
           <TerminalPanel sessionId={sessionId} connect={terminalConnect} />
         </section>
       )}

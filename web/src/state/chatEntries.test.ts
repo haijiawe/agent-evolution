@@ -43,6 +43,7 @@ describe('chatFlow', () => {
     ];
     const { entries } = chatFlow(rows, 'standard');
     expect(entries.map((entry) => entry.kind)).toEqual(['row', 'process', 'row']);
+    expect(entries[2]?.tail?.endSeq).toBe(6);
     const process = entries[1];
     if (process === undefined || process.kind !== 'process') throw new Error('expected process');
     expect(process.rows).toHaveLength(2);

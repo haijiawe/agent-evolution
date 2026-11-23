@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 // `GET /api/sessions/{id}/goal`: the goal a session is working toward.
 //
 // The goal is not server state; it is three `goal/*` lines in the session log,
@@ -120,10 +121,10 @@ export function currentRound(goal: Goal): number {
 
 /** One line for a tooltip or aria-label. */
 export function describeGoal(goal: Goal): string {
-  const round = `第 ${String(currentRound(goal))} 轮，共 ${String(goal.maxRounds)} 轮`;
+  const round = tx("dyn.43f7f8cc90", { v1: String(currentRound(goal)), v2: String(goal.maxRounds) });
   const head = goal.text === '' ? `${round}，${goal.status}` : `${goal.text} — ${round}，${goal.status}`;
   // Silence about the next round when the server sent none: that is the case
   // where the budget is spent and the loop will stop, whatever `status` says.
   if (goal.nextRound === undefined) return head;
-  return `${head}，下一轮 ${String(goal.nextRound)}`;
+  return tx("dyn.53acd5fd07", { v1: head, v2: String(goal.nextRound) });
 }

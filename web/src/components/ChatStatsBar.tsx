@@ -12,6 +12,7 @@ import type { PerformanceUsageMode } from '../vendor/chat/contract/slots';
 import type { UseProjection } from '../vendor/chat/shims/session-controller';
 import { statsNodesOf, tokenUsageOf } from '../state/sessionStats';
 import type { Row } from '../state/rows';
+import { statsCountText } from '../i18n';
 import { t } from './chatSeats';
 
 export interface ChatStatsBarProps {
@@ -47,9 +48,17 @@ export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
   // 原件的座位签名是选择器钩子；这里它就是「对这份快照取值」，不需要订阅。
   const useChat = <U,>(selector: (value: ChatSnapshot) => U): U => selector(snapshot);
   if (nodes.length === 0) return null;
+  // The vendored pill asks for one template with two counts. Give it units that
+  // already agree with their count, so English does not say "1 turns · 1 steps".
+  const statsT: typeof t = (key, params) => {
+    if (key === 'stats.counts') {
+      return statsCountText(Number(params?.['turns'] ?? 0), Number(params?.['steps'] ?? 0));
+    }
+    return t(key, params);
+  };
   return (
     <div className="chat-stats" data-chat-stats>
-      <ActivityPill useChat={useChat} useProjection={NO_PROJECTION} usePerformanceUsage={USE_PERFORMANCE_USAGE} t={t} />
+      <ActivityPill useChat={useChat} useProjection={NO_PROJECTION} usePerformanceUsage={USE_PERFORMANCE_USAGE} t={statsT} />
       <UsagePill useChat={useChat} useProjection={useProjection} usePerformanceUsage={USE_PERFORMANCE_USAGE} t={t} />
     </div>
   );

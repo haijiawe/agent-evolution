@@ -5,6 +5,8 @@
 // tab that failed to read still appears here — with its name — and the pane
 // below says what went wrong. Dropping the tab would hide the failure.
 import type { FileTab } from '../../state/workbench';
+import { t as ui } from '../../i18n';
+
 
 export interface TabsProps {
   open: readonly FileTab[];
@@ -17,12 +19,12 @@ export function Tabs({ open, activePath, onSelect, onClose }: TabsProps) {
   if (open.length === 0) {
     return (
       <div className="wb-tabs wb-tabs-empty">
-        <span className="wb-muted">没有打开的文件</span>
+        <span className="wb-muted">{ui('ui.157a5d65e6')}</span>
       </div>
     );
   }
   return (
-    <div className="wb-tabs" role="tablist" aria-label="已打开的文件">
+    <div className="wb-tabs" role="tablist" aria-label={ui('ui.9da95ff99c')}>
       {open.map((tab) => {
         const active = tab.path === activePath;
         const name = tab.path.slice(tab.path.lastIndexOf('/') + 1);
@@ -41,7 +43,7 @@ export function Tabs({ open, activePath, onSelect, onClose }: TabsProps) {
               {name}
               {tab.loading && <span className="wb-tab-flag"> …</span>}
               {tab.error != null && (
-                <span className="wb-tab-flag wb-error" aria-label="读取失败">
+                <span className="wb-tab-flag wb-error" aria-label={ui('ui.d9f607a200')}>
                   {' '}
                   !
                 </span>
@@ -50,7 +52,7 @@ export function Tabs({ open, activePath, onSelect, onClose }: TabsProps) {
             <button
               type="button"
               className="wb-tab-close"
-              aria-label={`关闭 ${tab.path}`}
+              aria-label={ui("dyn.ebadb1c58c", { v1: tab.path })}
               onClick={() => {
                 onClose(tab.path);
               }}

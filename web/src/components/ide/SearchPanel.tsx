@@ -13,6 +13,8 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 
 import type { SearchState } from '../../state/workbench';
+import { fileUnit, t as ui } from '../../i18n';
+
 
 export interface SearchPanelProps {
   search: SearchState | null;
@@ -41,16 +43,14 @@ export function SearchPanel({ search, onSearch, onClear, onOpenHit }: SearchPane
           className="wb-search-input"
           type="search"
           value={draft}
-          placeholder="在工作区里搜索"
-          aria-label="在工作区里搜索"
+          placeholder={ui('ui.2b01bb6291')}
+          aria-label={ui('ui.2b01bb6291')}
           spellCheck={false}
           onChange={(event) => {
             setDraft(event.target.value);
           }}
         />
-        <button type="submit" className="wb-search-go">
-          搜索
-        </button>
+        <button type="submit" className="wb-search-go">{ui('ui.f04090805c')}</button>
         {search !== null && (
           <button
             type="button"
@@ -59,9 +59,7 @@ export function SearchPanel({ search, onSearch, onClear, onOpenHit }: SearchPane
               setDraft('');
               onClear();
             }}
-          >
-            清除
-          </button>
+          >{ui('ui.7b15e5e8e7')}</button>
         )}
       </form>
       {search !== null && <SearchResults search={search} onOpenHit={onOpenHit} />}
@@ -77,7 +75,7 @@ function SearchResults({
   onOpenHit: (path: string, line: number) => void;
 }) {
   if (search.loading) {
-    return <p className="wb-empty">正在搜索 {search.query} …</p>;
+    return <p className="wb-empty">{ui('ui.c80b60a84b')}{search.query} …</p>;
   }
   if (search.error !== null) {
     return <p className="wb-empty wb-error">{search.error}</p>;
@@ -86,17 +84,14 @@ function SearchResults({
   if (answer === null) return null;
   if (answer.hits.length === 0) {
     return (
-      <p className="wb-empty">
-        没有匹配「{answer.query}」，扫过 {answer.files} 个文件。
-        {answer.truncated ? '结果不完整：搜索在读完整个工作区之前就到达了上限。' : ''}
+      <p className="wb-empty">{ui('ui.864a22b49a')}{answer.query}{ui('ui.c5edc0143b')}{answer.files}{ui('ui.2bbc300bf4')}{answer.truncated ? ui("dyn.c4d2778b7a") : ''}
       </p>
     );
   }
   return (
     <div className="wb-search-results">
       <p className="wb-search-count">
-        {answer.hits.length} 条匹配，扫过 {answer.files} 个文件
-        {answer.truncated ? '（结果不完整：已到上限）' : ''}
+        {answer.hits.length}{ui('ui.adcb431939')}{answer.files}{fileUnit(answer.files)}{answer.truncated ? ui("dyn.fbd6c9e901") : ''}
       </p>
       <ul className="wb-search-list">
         {answer.hits.map((hit) => (

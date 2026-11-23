@@ -48,6 +48,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     workbenches: vi.fn(async () => ({ workbenches: [] })),
     createSession: vi.fn(async () => ({ session: sessionDetail, lastSeq: 1 })),
     switchWorkbench: vi.fn(async () => ({ sessionId: 'sess-1', workbench: 'general', seq: 2 })),
+    runCommand: vi.fn(async () => ({ sessionId: 'sess-1', command: '/plan', name: 'plan', seq: 3 })),
     capabilities: vi.fn(async () => ({
       mode: 'workspace-write',
       workspace: 'C:/work',
@@ -381,6 +382,62 @@ describe('SessionStore — 首屏读取失败', () => {
       store.reload();
       await until(() => store.getSnapshot().session !== null);
       expect(store.getSnapshot().loadError).toBeNull();
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('SessionStore 长会话分页', () => {
+  function pagingStore(api: HearthApi): SessionStore {
+    return new SessionStore({
+      api,
+      sessionId: 'sess-1',
+      token: 'tok',
+      pageSize: 3,
+      scheduleFrame: (callback) => setTimeout(callback, 0),
+      retry: { delaysMs: [1, 1, 1], wait: async () => undefined },
+    });
+  }
+
+  it('首屏只读最后一页，加载更早时向前 prepend', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      const detail = { ...sessionDetail, lastSeq: 5 };
+      const tail: EventsPage = {
+        sessionId: 'sess-1', from: 3, to: 5, lastSeq: 5, nextAfter: 5,
+        events: [
+          envelope(3, 'user/message', { text: 'third' }),
+          envelope(4, 'user/message', { text: 'fourth' }),
+          envelope(5, 'user/message', { text: 'fifth' }),
+        ],
+      };
+      const older: EventsPage = {
+        sessionId: 'sess-1', from: 1, to: 2, lastSeq: 5, nextAfter: 2,
+        events: [
+          envelope(1, 'user/message', { text: 'first' }),
+          envelope(2, 'user/message', { text: 'second' }),
+        ],
+      };
+      const api = fakeApi({
+        getSession: vi.fn(async () => detail),
+        events: vi.fn(async (_id, _after, _limit, before) => before === 6 ? tail : older),
+      });
+      const store = pagingStore(api);
+      store.start();
+      await until(() => store.getSnapshot().rowKeys.length >= 3);
+
+      expect(api.events).toHaveBeenCalledWith('sess-1', 0, 3, 6);
+      expect(store.getSnapshot().hasOlder).toBe(true);
+      expect(store.getSnapshot().rowKeys[0]).toContain(':3');
+
+      await store.loadOlder();
+      await until(() => store.getSnapshot().rowKeys.length >= 5);
+
+      expect(api.events).toHaveBeenLastCalledWith('sess-1', 0, 3, 3);
+      expect(store.getSnapshot().hasOlder).toBe(false);
+      expect(store.getSnapshot().rowKeys[0]).toContain(':1');
       store.stop();
     } finally {
       vi.unstubAllGlobals();

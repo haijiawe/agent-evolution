@@ -1,3 +1,4 @@
+import { t as tx } from '../../i18n';
 // Display helpers shared by the navigation column and the new-session page.
 //
 // Both are pure functions over numbers and strings: no clock is read unless the
@@ -13,14 +14,14 @@
 export function formatRelative(ms: number, now: number = Date.now()): string {
   if (!Number.isFinite(ms) || ms <= 0) return '—';
   const diff = now - ms;
-  if (!Number.isFinite(diff) || diff < 45_000) return '刚刚';
+  if (!Number.isFinite(diff) || diff < 45_000) return tx("dyn.9e636642d6");
   const minutes = Math.floor(diff / 60_000);
-  if (minutes < 60) return `${String(minutes)} 分钟前`;
+  if (minutes < 60) return tx("dyn.de4029e2bb", { v1: String(minutes) });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${String(hours)} 小时前`;
+  if (hours < 24) return tx("dyn.be20b361e4", { v1: String(hours) });
   const days = Math.floor(hours / 24);
-  if (days === 1) return '昨天';
-  if (days < 7) return `${String(days)} 天前`;
+  if (days === 1) return tx("dyn.59c4fcb09e");
+  if (days < 7) return tx("dyn.1b8cfaef56", { v1: String(days) });
   const date = new Date(ms);
   const pad = (value: number): string => String(value).padStart(2, '0');
   return `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;

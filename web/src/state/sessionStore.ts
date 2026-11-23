@@ -15,6 +15,7 @@ import { latestWrite, turnChangesFrom, type TurnChangeTurn } from './turnChanges
 import { StreamMachine, type StreamInput, type StreamState } from '../api/stream';
 import { SessionStream, type StreamEvent } from '../api/transport';
 import type { ApprovalDecision, EventFrame, PendingApproval, ServerFrame, SessionDetail } from '../api/types';
+import type { SlashCommand } from './slash';
 import {
   RowAccumulator,
   blocksFromScan,
@@ -22,7 +23,8 @@ import {
   emptyBlockScan,
   type CompressedBlock,
   type Row,
-} from './rows';
+} from './rows';import { t as tx } from '../i18n';
+
 
 export interface SessionViewState {
   /** Monotonic; useSyncExternalStore subscribers diff on this. */
@@ -61,6 +63,12 @@ export interface SessionViewState {
   streamError: string | null;
   connecting: boolean;
   needsResync: boolean;
+  /** Older events exist on the server, before the first event in `rows`. */
+  hasOlder: boolean;
+  /** An older page is in flight. */
+  loadingOlder: boolean;
+  /** The last older-page read failed; the button stays as a retry. */
+  historyError: string | null;
   /** User-facing error from a failed mutation (send/decide). */
   actionError: string | null;
   /**
@@ -85,6 +93,10 @@ export interface SessionStoreOptions {
   cancelFrame?: (handle: number) => void;
   /** Initial page size for the REST transcript load and resyncs. */
   pageSize?: number;
+  /** `tail` (default) reads only the newest page; `all` restores the old full read. */
+  initialHistory?: 'tail' | 'all';
+  /** Called with the new id after a fork succeeds; the app navigates there. */
+  onForked?: (sessionId: string) => void;
   /**
    * Retry schedule for the reads that build the screen. Transient failures
    * (nothing reached the server, 5xx, 429) are tried again this many times,
@@ -96,12 +108,16 @@ export interface SessionStoreOptions {
 }
 
 function defaultScheduleFrame(callback: () => void): number {
-  if (typeof requestAnimationFrame === 'function') return requestAnimationFrame(callback);
+  // Publish on a timer, not on requestAnimationFrame. Embedded/occluded
+  // webviews can leave rAF pending indefinitely while REST reads have already
+  // finished, which strands a fully-read session on 「连接中」. A 16ms timer
+  // keeps the same batching cadence and still works when the frame loop is
+  // throttled; tests inject their own scheduler when they need determinism.
   return setTimeout(callback, 16) as unknown as number;
 }
 
 function defaultCancelFrame(handle: number): void {
-  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);
+  clearTimeout(handle);
 }
 
 function errorMessage(error: unknown): string {
@@ -113,7 +129,7 @@ function errorMessage(error: unknown): string {
 export class SessionStore {
   private readonly options: SessionStoreOptions;
   private readonly machine: StreamMachine;
-  private readonly accumulator = new RowAccumulator();
+  private accumulator = new RowAccumulator();
   private readonly listeners = new Set<() => void>();
   private stream: SessionStream | null = null;
   private state: SessionViewState;
@@ -147,6 +163,9 @@ export class SessionStore {
       streamError: null,
       connecting: false,
       needsResync: false,
+      hasOlder: false,
+      loadingOlder: false,
+      historyError: null,
       actionError: null,
       loadError: null,
     };
@@ -209,9 +228,25 @@ export class SessionStore {
       const session = await this.attempt(() => api.getSession(sessionId));
       if (this.disposing) return;
       this.machine.state.session = session;
-      // The first page is a resync page: the machine requires it to start at
-      // seq 1 and to be dense, which GET /events guarantees.
-      await this.pullPages();
+      if (this.options.initialHistory === 'all') {
+        // The old Transcript has no older-page affordance; keep its full read.
+        await this.pullPages();
+      } else {
+        // First screen reads the tail, not seq 1..head: a 10k-event log should
+        // show its newest page at once and fetch older pages only when asked.
+        // `before = lastSeq + 1` is exclusive, so this includes the last event.
+        const first = await this.attempt(() =>
+          api.events(sessionId, 0, this.options.pageSize ?? 500, session.lastSeq + 1),
+        );
+        if (this.disposing) return;
+        this.enqueue({ kind: 'initial-page', page: first });
+        this.state = {
+          ...this.state,
+          hasOlder: first.from > 1,
+          loadingOlder: false,
+          historyError: null,
+        };
+      }
       if (this.state.loadError !== null) {
         this.state = { ...this.state, loadError: null };
         this.schedule();
@@ -225,6 +260,59 @@ export class SessionStore {
     // opened by the first attempt is still live and still carrying the cursor.
     if (this.stream === null) this.openStream();
     this.schedule();
+  }
+
+  /** Fetch the page just before the first event currently in memory. */
+  async loadOlder(): Promise<void> {
+    if (this.disposing || this.resyncing || this.state.loadingOlder || !this.state.hasOlder) return;
+    const first = this.machine.state.events[0]?.seq;
+    if (first === undefined) return;
+    this.state = { ...this.state, loadingOlder: true, historyError: null };
+    this.schedule();
+    try {
+      const page = await this.attempt(() =>
+        this.options.api.events(this.options.sessionId, 0, this.options.pageSize ?? 500, first),
+      );
+      if (this.disposing) return;
+      this.enqueue({ kind: 'older-page', page });
+      // The row accumulator is append-only by design; an older page changes the
+      // head, so replay the now-larger event list once instead of teaching every
+      // row walker how to prepend.
+      this.accumulator = new RowAccumulator();
+      this.projectedSeq = 0;
+      this.blockScan = emptyBlockScan();
+      this.state = {
+        ...this.state,
+        hasOlder: page.from > 1,
+        loadingOlder: false,
+        historyError: null,
+      };
+      this.schedule();
+    } catch (error) {
+      if (this.disposing) return;
+      this.state = {
+        ...this.state,
+        loadingOlder: false,
+        historyError: errorMessage(error),
+      };
+      this.schedule();
+    }
+  }
+
+  /** Copy this session through `seq` into a new one, then let the app navigate. */
+  async forkAt(seq: number): Promise<void> {
+    const fork = this.options.api.forkSession;
+    if (typeof fork !== 'function') {
+      this.setActionError(tx("dyn.31d5b842dd"));
+      return;
+    }
+    try {
+      const created = await fork.call(this.options.api, this.options.sessionId, seq);
+      if (this.disposing) return;
+      this.options.onForked?.(created.session.id);
+    } catch (error) {
+      if (!this.disposing) this.setActionError(errorMessage(error));
+    }
   }
 
   /**
@@ -425,6 +513,9 @@ export class SessionStore {
       streamError: machineState.streamError,
       connecting: this.state.connecting,
       needsResync: machineState.needsResync,
+      hasOlder: this.state.hasOlder,
+      loadingOlder: this.state.loadingOlder,
+      historyError: this.state.historyError,
       actionError: this.state.actionError,
       loadError: this.state.loadError,
     };
@@ -465,6 +556,17 @@ export class SessionStore {
       } else {
         await this.options.api.postMessage(this.options.sessionId, trimmed, attachments);
       }
+      return true;
+    } catch (error) {
+      this.setActionError(errorMessage(error));
+      return false;
+    }
+  }
+
+  /** Record a slash command. The row arrives on the stream; nothing is applied here. */
+  async runCommand(command: SlashCommand): Promise<boolean> {
+    try {
+      await this.options.api.runCommand(this.options.sessionId, `/${command}`);
       return true;
     } catch (error) {
       this.setActionError(errorMessage(error));

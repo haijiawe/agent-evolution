@@ -5,172 +5,16 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Markdown } from './Markdown';
 import { UserContent } from '../vendor/chat/chat/UserContent';
+import { ReasoningContent } from '../vendor/chat/chat/ReasoningContent';
+import type { ImageAttachment } from '../vendor/chat/contract/conversation';
 import type {
   FactoryCall,
-  ChatTranslate, LoadImage, PresentationPolicy, RenderFactorySlot, RenderSlot, SlotCall, UseDisclosure,
+  LoadImage, PresentationPolicy, RenderFactorySlot, RenderSlot, SlotCall, UseDisclosure,
   UseGroupAction, UsePresentation,
 } from '../vendor/chat/contract/slots';
 
-const STRINGS: Record<string, string> = {
-  copy: '复制',
-  copied: '已复制',
-  'codeBlock.title': '代码块',
-  'codeBlock.wrap': '换行',
-  'codeBlock.unwrap': '不换行',
-  'markdown.footnotes': '脚注',
-  'message.think': '思考过程',
-  'row.running': '正在思考',
-  'message.stopped': '已停止',
-  'message.unknownBlock': '未知块',
-  'json.truncated': '已截断（共 {total} 字符）',
-  'message.extraBlock': '附加块',
-  'message.referenceSummary': '引用：{labels}',
-  'message.referenceSeparator': '、',
-  'clock.md': '{m}月{d}日',
-  'clock.ymd': '{y}年{m}月{d}日',
-  'duration.secondUnit': '秒',
-  'duration.minuteUnit': '分',
-  'duration.hourUnit': '小时',
-  'chat.deepDiving': '正在思考',
-  'chat.deepDivingFor': '正在思考 {duration}',
-  'message.compaction': '上下文压缩',
-  'message.compaction.completed': '已压缩 {items} 条消息、{tokens} tokens',
-  'message.compaction.expand': '展开摘要',
-  'message.compaction.unavailable': '摘要不可用',
-  'message.branch': '从这里分支',
-  'message.branchUnavailable': '这条消息还没落定，不能分支',
-  // 过程组（ChatGroupSeat）：收起后按分类拼标题，跑着时按当前活动说正在做什么。
-  'message.stepProcess.done.thinking': '思考',
-  'message.stepProcess.done.read': '读取文件',
-  'message.stepProcess.done.readImage': '查看图片',
-  'message.stepProcess.done.search': '搜索',
-  'message.stepProcess.done.write': '写入文件',
-  'message.stepProcess.done.edit': '编辑文件',
-  'message.stepProcess.done.commands': '运行命令',
-  'message.stepProcess.done.code': '写代码',
-  'message.stepProcess.done.webSearch': '联网搜索',
-  'message.stepProcess.done.webFetch': '抓取网页',
-  'message.stepProcess.done.subagents': '派子代理',
-  'message.stepProcess.done.plan': '整理计划',
-  'message.stepProcess.done.questions': '提问',
-  'message.stepProcess.done.tools': '调用工具',
-  'message.stepProcess.done.context': '读上下文',
-  'message.stepProcess.thinking': '正在思考',
-  'message.stepProcess.read': '正在读取文件',
-  'message.stepProcess.readImage': '正在查看图片',
-  'message.stepProcess.search': '正在搜索',
-  'message.stepProcess.write': '正在写入文件',
-  'message.stepProcess.edit': '正在编辑文件',
-  'message.stepProcess.commands': '正在运行命令',
-  'message.stepProcess.code': '正在写代码',
-  'message.stepProcess.webSearch': '正在联网搜索',
-  'message.stepProcess.webFetch': '正在抓取网页',
-  'message.stepProcess.subagents': '正在派子代理',
-  'message.stepProcess.plan': '正在整理计划',
-  'message.stepProcess.questions': '正在提问',
-  'message.stepProcess.tools': '正在调用工具',
-  'message.stepProcess.context': '正在读上下文',
-  'message.stepProcess.prepare.tools': '准备调用工具',
-  'message.stepProcess.sharedPrefix': '',
-  'message.stepProcess.joinTwo': '{first}、{second}',
-  'message.stepProcess.comma': '、',
-  'message.stepProcess.more': '{title} 等',
-  'message.turnProcess.separator': ' · ',
-  // 右侧回合轨（TurnNavigator 原件）：刻度按钮的无障碍名与提示框标题。
-  'chat.turnNavigation.label': '回合导航',
-  'chat.turnNavigation.jump': '跳到第 {turn} 轮',
-  'chat.turnNavigation.jumpLoad': '跳到第 {turn} 轮（需要先载入历史）',
-  'chat.turnNavigation.turn': '第 {turn} 轮',
-  // 会话统计条（StatsPills 原件）：只接活动条，用量条等契约写清 inputTokens
-  // 是否已含缓存读取再接。
-  'stats.counts': '{turns} 轮 · {steps} 步',
-  'stats.dialog.title': '会话活动',
-  'stats.dialog.llmTime': '模型用时',
-  'stats.dialog.toolTime': '工具用时',
-  'stats.dialog.ttft': '首字延迟',
-  'stats.dialog.speed': '解码速度',
-  'stats.dialog.usageTitle': '用量',
-  'stats.cacheHit': '缓存命中 {percent}%',
-  'duration.compactSeconds': '{seconds} 秒',
-  'duration.compactMinutes': '{minutes} 分 {seconds} 秒',
-  'message.tokensPerSecond': '{tps} tokens/秒',
-  // ChatView 外壳自己的句子：贴底按钮、打开文件失败对话框。缺一条界面上就出现
-  // 原始键名（t 的兜底是回键名），所以随宿主一起补齐。
-  'chat.toBottom': '回到最新',
-  'fileOpen.title': '打不开这个文件',
-  'fileOpen.unknown': '原因不明。',
-  close: '关闭',
-  cancel: '取消',
-  retry: '重试',
-
-  // ── 下面这一组是 vendored 组件用到、而字典里一直缺的键 ──────────────────
-  // t 的兜底是「找不到就把键原样返回」，所以缺一条就是界面上出现
-  // `message.turnUsage.title` 这种原始键名。回合尾的用量对话框就这样漏了整整
-  // 一套文案：面板能打开、数字也在，标题与每行标签全是键名。这里补齐渲染路径上
-  // 用到的全部键；参数名照各组件调用点写，改文案不用改组件。
-  'message.turnUsage.title': '本轮用量',
-  'message.turnUsage.model': '模型',
-  'message.turnUsage.consumed': '用量 {total}',
-  'message.turnUsage.count': '{count} tokens',
-  'message.turnUsage.cacheHit': '缓存命中',
-  'message.turnUsage.input': '输入（未命中缓存）',
-  'message.turnUsage.cacheRead': '缓存读取',
-  'message.turnUsage.cacheWrite': '缓存写入',
-  'message.turnUsage.output': '输出',
-  'message.turnUsage.reasoning': '（其中思考 {tokens}）',
-  'number.groupSeparator': ',',
-  'number.thousand': '{value}K',
-  'number.million': '{value}M',
-  'duration.milliseconds': '{milliseconds} 毫秒',
-  'message.turnError': '这一轮失败了',
-  'message.taskStopped': '任务已停止',
-  'message.maxTokens': '达到输出上限',
-  'message.maxTokens.hint': '这一轮写到了模型的输出上限；可以让我接着写。',
-  'message.failure.auth': '认证失败',
-  'message.failure.interrupted': '被中断',
-  'message.failure.quota': '额度用完了',
-  'message.failure.accountSignedOut': '账号已退出登录',
-  'message.failure.accountSignInRequired': '需要先登录',
-  'message.retry.status': '{label}（第 {retry}/{maximum} 次，{seconds} 秒）',
-  'message.retry.active': '正在重试',
-  'message.retry.cancelled': '重试已取消',
-  'message.retry.started': '重试已发出',
-  'message.retry.scheduled': '等待重试',
-  'message.retry.delay': '延迟',
-  'message.retry.failure': '失败原因',
-  'message.turnProcess.worked': '这一轮做了什么',
-  'message.turnProcess.took': '这一轮做了什么',
-  'message.turnProcess.failed': '这一轮失败了',
-  'message.trigger.explanation': '这条消息触发了这一步。',
-  'message.toolsAdded': '新增工具：{names}',
-  'message.toolsRemoved': '移除工具：{names}',
-  'message.toolsChanged': '工具变了：+{added} −{removed}',
-  'message.toolsAddedCount': '新增 {count} 个工具',
-  'message.toolsRemovedCount': '移除 {count} 个工具',
-  'message.context.catalog.more': '还有 {count} 条',
-  'message.context.catalog.replaced': '工具目录已被替换',
-  'message.context.snapshot.supersedes': '这份快照取代了更早的上下文',
-  'message.context.relay.from': '转自 {session}',
-  'message.context.recall.counts': '保留 {retained} 条，省略 {omitted} 条',
-  'message.context.recall.truncated': '（已截断）',
-  'message.compaction.commandTitle': '压缩命令',
-  'message.compaction.running': '正在压缩',
-  'message.unknownSurface': '未知的界面类型：{type}',
-  'command.title': '命令',
-  'command.running': '正在执行',
-  'command.done': '已执行',
-  'command.failed': '执行失败',
-  'row.failed': '失败',
-};
-
-export const t: ChatTranslate = (key, params) => {
-  const template = STRINGS[key] ?? key;
-  if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (whole, name: string) => {
-    const value = params[name];
-    return value === undefined ? whole : String(value);
-  });
-};
+import { t } from '../i18n';
+export { t };
 
 export const useDisclosure: UseDisclosure = () => {
   const [expanded, setExpanded] = useState(false);
@@ -212,9 +56,115 @@ export const useGroupAction: UseGroupAction = (hidden, reveal) => {
   return ref;
 };
 
-// 日志里还没有图片块（events-v1 没有 image 附件事件），图片插槽先不画；
-// 搬 image 组件时在这里接 /api/sessions/{id}/files 通路。
+function unwrapImage(value: unknown): ImageAttachment {
+  if (typeof value === 'object' && value !== null && 'attachment' in value) {
+    const nested = (value as { attachment?: unknown }).attachment;
+    if (typeof nested === 'object' && nested !== null) return nested as ImageAttachment;
+  }
+  return value as ImageAttachment;
+}
+
+// 图片槽：附件 id 由会话级 loader 换成 object URL；没有 id 的旧引用退回空态，
+// 不把「日志里有图片」画成一张永远转圈的图。
+function UserImages({
+  images,
+  loadImage,
+  align,
+  compact,
+}: {
+  images: readonly ImageAttachment[];
+  loadImage: LoadImage;
+  align: 'start' | 'end';
+  compact?: boolean;
+}) {
+  const [urls, setUrls] = useState<readonly (string | null)[]>([]);
+  const [failed, setFailed] = useState<readonly boolean[]>([]);
+  // 附件数组在 UserContent 每次渲染时都是新数组；按 id/name 取签名，避免同一张图
+  // 因为父组件重绘而反复请求。
+  const signature = images.map((image) => image.id ?? image.url ?? image.name ?? '').join('\u0000');
+  useEffect(() => {
+    let alive = true;
+    setUrls(images.map(() => null));
+    setFailed(images.map(() => false));
+    const loadAll = async (): Promise<void> => {
+      const next = await Promise.all(
+        images.map(async (image) => {
+          try {
+            return await loadImage(image);
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (!alive) return;
+      setUrls(next);
+      setFailed(next.map((url) => url === null));
+    };
+    void loadAll();
+    return () => { alive = false; };
+  }, [signature, loadImage]);
+
+  if (images.length === 0) return null;
+  return (
+    <div
+      className={`chat-user-images${compact === true ? ' chat-user-images-compact' : ''}`}
+      data-align={align}
+    >
+      {images.map((image, index) => {
+        const url = urls[index] ?? null;
+        const name = image.name ?? t("dyn.921e2beb30");
+        if (url !== null) {
+          return (
+            <img
+              key={`${image.id ?? image.name ?? 'image'}-${String(index)}`}
+              className="chat-user-image"
+              src={url}
+              alt={name}
+              loading="lazy"
+              decoding="async"
+            />
+          );
+        }
+        return (
+          <div
+            key={`${image.id ?? image.name ?? 'image'}-${String(index)}`}
+            className={`chat-user-image-placeholder${failed[index] === true ? ' is-failed' : ''}`}
+            title={failed[index] === true ? t("dyn.d328616b00", { v1: name }) : name}
+          >
+            <span aria-hidden="true">{failed[index] === true ? '⚠' : '▧'}</span>
+            <span>{failed[index] === true ? t("ui.d9f607a200") : t("ui.f950213ab7")}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// 日志里已经有图片附件（user/message 的 attachments 会带 id），图片槽走会话级
+// loader；还没有 id 的旧引用由 ChatUserMessage 折成文件卡，不会画成图片。
 export const renderSlot: RenderSlot = ((key: string, ...rest: readonly unknown[]) => {
+  if (key === 'conversation.chat.user.images') {
+    const body = rest[0] as Extract<SlotCall, { key: 'conversation.chat.user.images' }>;
+    return (
+      <UserImages
+        images={(body.images as unknown[]).map(unwrapImage)}
+        loadImage={body.loadImage}
+        align={body.align}
+        {...(body.compact === true ? { compact: true } : {})}
+      />
+    );
+  }
+  if (key === 'conversation.chat.message.images') {
+    const body = rest[0] as Extract<SlotCall, { key: 'conversation.chat.message.images' }>;
+    return (
+      <UserImages
+        images={body.images.map((image) => unwrapImage(image.attachment))}
+        loadImage={body.loadImage}
+        align={body.align}
+        {...(body.compact === true ? { compact: true } : {})}
+      />
+    );
+  }
   if (key === 'conversation.chat.reasoning.body') {
     // 泛型 K 与 props 的判别联合在回调参数位置不相关，TS 窄不动；按键取成员。
     const body = rest[0] as Omit<Extract<SlotCall, { key: 'conversation.chat.reasoning.body' }>, 'key'>;
@@ -252,7 +202,16 @@ export const renderFactorySlot: RenderFactorySlot = (key, props) => {
     return <p className="user-text">{text.text}</p>;
   }
   const body = props as Omit<Extract<FactoryCall, { key: 'conversation.chat.reasoning.content' }>, 'key'>;
-  return <p className="user-text">{body.text}</p>;
+  return <ReasoningContent text={body.text} running={body.running} t={t} />;
 };
 
-export const loadImage: LoadImage = () => Promise.reject(new Error('hearth 还没有图片附件通路'));
+// 默认加载器只给单元测试与「没有会话」的静态渲染用；真正的会话由 SessionView
+// 用 createSessionImageLoader 换掉。导出 setter 而不是让每个组件都去拿 store，
+// 是因为 DSH 的插槽是模块级函数，没有可以传 props 的中间层。
+let activeImageLoader: LoadImage = () => Promise.reject(new Error(t("dyn.8bde764350")));
+
+export function setImageLoader(loader: LoadImage | null): void {
+  activeImageLoader = loader ?? (() => Promise.reject(new Error(t("dyn.8bde764350"))));
+}
+
+export const loadImage: LoadImage = (attachment) => activeImageLoader(attachment);

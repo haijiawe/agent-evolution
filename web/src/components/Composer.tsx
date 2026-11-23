@@ -28,7 +28,9 @@ import {
   type DraftAttachment,
 } from '../state/attachments';
 import { onAskRequested, snippetFor } from '../state/ask';
-import { runSlash } from '../state/slash';
+import { runSlash, type SlashCommand } from '../state/slash';
+import { t as ui } from '../i18n';
+
 
 export interface ComposerProps {
   /** True while the composer must not accept input (an approval is pending). */
@@ -45,9 +47,13 @@ export interface ComposerProps {
   onSteer?: (text: string) => Promise<boolean>;
   /** Ask the running turn to stop; absent hides the Stop button. */
   onStop?: () => Promise<boolean>;
+  /**
+   * Record a recognized slash command in the session log. The command still
+   * applies locally; the callback only makes the act durable first, so a
+   * rejected record leaves the draft and the plan flag untouched.
+   */
+  onCommand?: (command: SlashCommand) => Promise<boolean>;
 }
-
-const PICKER_HINT = `图片与 .diff/.patch 文件，每个最大 ${formatBytes(MAX_ATTACHMENT_BYTES)}，每条消息 ${String(MAX_ATTACHMENTS)} 个`;
 
 export function Composer({
   disabled,
@@ -56,7 +62,12 @@ export function Composer({
   running = false,
   onSteer,
   onStop,
+  onCommand,
 }: ComposerProps) {
+  const pickerHint = ui('dyn.765a2fe3dc', {
+    v1: formatBytes(MAX_ATTACHMENT_BYTES),
+    v2: String(MAX_ATTACHMENTS),
+  });
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -66,8 +77,9 @@ export function Composer({
   // 代理这一回合只能看、不能写。它不写进任何地方，所以刷新页面就回到关闭——
   // 一个悄悄留在打开位置的「只读」开关，会让下一条消息莫名其妙地不能改文件。
   const [plan, setPlan] = useState(false);
-  // 一条斜杠命令的回话（切换结果、命令列表、没有这个命令）。它不进会话日志：
-  // 命令是界面的，不是发给模型的话。下一次输入就清掉，免得旧提示当过期的状态读。
+  // 一条斜杠命令的回话（切换结果、命令列表、没有这个命令）。它只是本地的
+  // 提示；命令本身已经由 onCommand 写进日志，刷新后由日志投影成命令节点，
+  // 而不是靠这条提示冒充历史。下一次输入就清掉，免得旧提示当过期的状态读。
   const [notice, setNotice] = useState('');
   const [reading, setReading] = useState(false);
   // The refs, not the state, are the guard. React commits discrete events
@@ -79,6 +91,7 @@ export function Composer({
   // 编辑器把选区交过来时要聚焦到这里，并把光标放到末尾：那段代码是问题前面的
   // 引用，光标必须落在它后面，否则用户一敲字就把引用切断了。
   const area = useRef<HTMLTextAreaElement | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
   const stoppingRef = useRef(false);
   // A pick is read asynchronously, so the handler must append to the list as it
   // is when the read finishes, not as it was when the handler closed over it;
@@ -133,6 +146,26 @@ export function Composer({
     // 免得一份附件跟着一条不发送的命令被静默丢掉。
     const command = runSlash(draft, plan);
     if (command.handled) {
+      if (command.command !== undefined && onCommand !== undefined) {
+        // The log is the only truth: record the command before applying it.
+        // A failed record keeps the draft and the plan flag, so the user can
+        // retry instead of being told a command happened that has no row.
+        sendingRef.current = true;
+        setSending(true);
+        try {
+          const accepted = await onCommand(command.command);
+          if (!accepted) return;
+          setDraft('');
+          setPlan((was) => command.plan ?? was);
+          setNotice(command.message ?? '');
+        } catch {
+          // The store reports the failure in its own banner; keep the draft.
+        } finally {
+          sendingRef.current = false;
+          setSending(false);
+        }
+        return;
+      }
       setDraft('');
       setPlan((was) => command.plan ?? was);
       setNotice(command.message ?? '');
@@ -147,7 +180,7 @@ export function Composer({
         {
           name: null,
           reason:
-            '转交时不能附带文件：正在运行的回合只接受文本。等这一回合结束后，再把它作为消息发送。',
+            ui("dyn.696c76d72c"),
         },
       ]);
       return;
@@ -194,13 +227,13 @@ export function Composer({
   // 窄输入框里会折行，折行的占位文字比没有占位文字更难读。前缀「给代理发
   // 消息」「引导正在运行的回合」被 SessionView.test.tsx 钉住，不能改。
   const placeholder = disabled
-    ? (disabledReason ?? '代理正在运行…')
+    ? (disabledReason ?? ui("dyn.4f5f7a9371"))
     : steering
-      ? '引导正在运行的回合'
-      : '给代理发消息';
+      ? ui("dyn.af60920d5e")
+      : ui("dyn.7390ca76c6");
   const keyboardHint = steering
-    ? 'Enter 在步骤之间插入引导'
-    : 'Enter 发送，Shift+Enter 换行';
+    ? ui("dyn.c959c97b18")
+    : ui("dyn.0e9125bbfb");
 
   return (
     <form
@@ -225,9 +258,7 @@ export function Composer({
             onClick={() => {
               setRefusals([]);
             }}
-          >
-            关闭
-          </button>
+          >{ui('ui.6c14bd7f6f')}</button>
         </div>
       )}
 
@@ -244,14 +275,12 @@ export function Composer({
               <button
                 type="button"
                 className="link-button"
-                aria-label={`移除 ${attachment.name}`}
+                aria-label={ui("dyn.8123d266bf", { v1: attachment.name })}
                 disabled={blocked}
                 onClick={() => {
                   commitAttachments(removeAttachment(attachmentsRef.current, attachment.id));
                 }}
-              >
-                移除
-              </button>
+              >{ui('ui.2f752c005e')}</button>
             </li>
           ))}
         </ul>
@@ -280,17 +309,19 @@ export function Composer({
           自己换行（见 styles/composer.css），输入框不参与挤压。 */}
       <div className="composer-toolbar">
         <div className="composer-toolbar-side composer-toolbar-left">
-          {/* A real file input, not a hidden one behind a styled label: a
-              display:none input cannot be tabbed to, and a mouse-only affordance
-              is the one thing a keyboard user cannot work around. It stays in
-              the tab order and opens with Enter/Space on its own. */}
+          {/* The picker stays a real file input, but the visible affordance is a
+              button: the native control's "Choose file / No file chosen" labels
+              follow the browser's language, not this app's locale. The button
+              keeps the tab stop and opens the input programmatically. */}
           <input
-            className="composer-attach"
+            ref={fileInput}
+            className="composer-attach-input"
             type="file"
             multiple
             accept="image/*,.diff,.patch"
-            aria-label="添加图片或 .diff/.patch 文件"
-            title={PICKER_HINT}
+            aria-label={ui('ui.02dd86fac6')}
+            title={pickerHint}
+            tabIndex={-1}
             disabled={blocked || reading}
             onChange={(event) => {
               void pick(event);
@@ -298,15 +329,26 @@ export function Composer({
           />
           <button
             type="button"
+            className="composer-attach"
+            title={pickerHint}
+            disabled={blocked || reading}
+            onClick={() => {
+              fileInput.current?.click();
+            }}
+          >
+            {ui('composer.attach')}
+          </button>
+          <button
+            type="button"
             className="composer-plan"
             aria-pressed={plan}
-            title="这一回合只看不改：只提供读取、搜索与抓取，写文件与跑命令会被拒绝"
+            title={ui('ui.067ff24200')}
             disabled={blocked || steering}
             onClick={() => {
               setPlan((was) => !was);
             }}
           >
-            {plan ? '计划模式：开' : '计划模式'}
+            {plan ? ui("dyn.274a5d29aa") : ui("dyn.73ebb54e92")}
           </button>
           <span className="composer-hint" role="status">
             {notice === '' ? keyboardHint : notice}
@@ -322,11 +364,11 @@ export function Composer({
                 void stop();
               }}
             >
-              {stopping ? '正在停止…' : '停止'}
+              {stopping ? ui("dyn.a6dd18c3f2") : ui("dyn.a17f70a8d3")}
             </button>
           )}
           <button type="submit" className="button button-primary" disabled={blocked || draft.trim() === ''}>
-            {sending ? '正在发送…' : steering ? '引导' : '发送'}
+            {sending ? ui("dyn.a822c08742") : steering ? ui("dyn.e3b92fe972") : ui("dyn.1214d633a4")}
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 // 从编辑器选区到输入框的那条线。
 //
 // 两侧隔着一层组件：编辑器在 Workbench 的中间栏，Composer 由 SessionView 生成后
@@ -27,7 +28,7 @@ const FENCE = '```';
 export function rangeLabel(fromLine: number, toLine: number): string {
   const from = Math.max(1, Math.trunc(fromLine));
   const to = Math.max(from, Math.trunc(toLine));
-  return from === to ? `第 ${String(from)} 行` : `第 ${String(from)}–${String(to)} 行`;
+  return from === to ? tx("dyn.c383d9157c", { v1: String(from) }) : tx("dyn.655b2f08b3", { v1: String(from), v2: String(to) });
 }
 
 /**
@@ -47,9 +48,9 @@ export function snippetFor(ask: SelectionAsk): string {
   const dropped = lines.length - body.split('\n').length;
   // 少了行就报行数（哪怕同时被字符上限切过）；只切了字符没有少行时说明是切了。
   let note = '';
-  if (dropped > 0) note = `\n（选区还有 ${String(dropped)} 行没有附上）`;
-  else if (cutByChars) note = '\n（选区太长，只附上了前一部分）';
-  return `文件 ${ask.path}，${rangeLabel(ask.fromLine, ask.toLine)}：\n${FENCE}\n${body}\n${FENCE}${note}\n\n`;
+  if (dropped > 0) note = tx("dyn.c93f8aaf58", { v1: String(dropped) });
+  else if (cutByChars) note = tx("dyn.a710153acd");
+  return tx("dyn.9d91836abc", { v1: ask.path, v2: rangeLabel(ask.fromLine, ask.toLine), v3: FENCE, v4: body, v5: FENCE, v6: note });
 }
 
 type Listener = (ask: SelectionAsk) => void;

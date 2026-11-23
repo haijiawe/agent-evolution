@@ -1,11 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
-import { DockStore, defaultDockForPack } from './dock';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DockStore, defaultDockForPack, withGlobalDockTabs, type DockStorage } from './dock';
+
+beforeEach(() => {
+  // Legacy tests use the real storage-backed constructor and reuse session ids.
+  // A previous test's saved dock must not be read as this test's first state.
+  window.localStorage.clear();
+});
+
+function memoryStorage(): DockStorage {
+  const values = new Map<string, string>();
+  return {
+    read: (key) => values.get(key) ?? null,
+    write: (key, value) => {
+      values.set(key, value);
+    },
+  };
+}
 
 describe('defaultDockForPack', () => {
   it('opens the declared dock when it is one of the tabs', () => {
     expect(defaultDockForPack({ dock: 'terminal', tabs: ['files', 'terminal'] })).toEqual({
       open: true,
       active: 'terminal',
+      fullscreen: false,
+    });
+  });
+
+  it('can open the plan panel when the pack lists it', () => {
+    expect(defaultDockForPack({ dock: 'plan', tabs: ['files', 'plan'] })).toEqual({
+      open: true,
+      active: 'plan',
       fullscreen: false,
     });
   });
@@ -39,6 +63,29 @@ describe('defaultDockForPack', () => {
     const b = defaultDockForPack({ dock: 'files', tabs: ['files'] });
     expect(a).not.toBe(b);
     expect(a).toEqual(b);
+  });
+});
+
+describe('withGlobalDockTabs', () => {
+  it('puts the plan after the first page and the browser last, without duplicating them', () => {
+    expect(withGlobalDockTabs(['files', 'terminal'])).toEqual([
+      'files',
+      'plan',
+      'terminal',
+      'browser',
+    ]);
+    expect(withGlobalDockTabs(['manuscript', 'files'])).toEqual([
+      'manuscript',
+      'plan',
+      'files',
+      'browser',
+    ]);
+    expect(withGlobalDockTabs(['files', 'browser', 'plan', 'terminal'])).toEqual([
+      'files',
+      'browser',
+      'plan',
+      'terminal',
+    ]);
   });
 });
 
@@ -109,5 +156,41 @@ describe('DockStore', () => {
     store.setFullscreen('s1', true);
     store.setOpen('s1', false);
     expect(store.getSnapshot('s1')).toEqual({ open: false, active: 'files', fullscreen: true });
+  });
+
+  it('restores open and active from storage, and the pack cannot take them back', () => {
+    const storage = memoryStorage();
+    const first = new DockStore(storage);
+    first.setActive('s1', 'terminal');
+    first.setOpen('s1', true);
+
+    const reopened = new DockStore(storage);
+    expect(reopened.isInitialized('s1')).toBe(true);
+    expect(reopened.getSnapshot('s1')).toEqual({
+      open: true,
+      active: 'terminal',
+      fullscreen: false,
+    });
+
+    reopened.applyPack('s1', { dock: 'files', tabs: ['files', 'terminal'] });
+    expect(reopened.getSnapshot('s1').active).toBe('terminal');
+  });
+
+  it('keeps fullscreen transient across a reload', () => {
+    const storage = memoryStorage();
+    const first = new DockStore(storage);
+    first.setFullscreen('s1', true);
+    expect(first.getSnapshot('s1').fullscreen).toBe(true);
+
+    const reopened = new DockStore(storage);
+    expect(reopened.getSnapshot('s1').fullscreen).toBe(false);
+  });
+
+  it('ignores a malformed saved payload and lets the pack initialize the session', () => {
+    const storage = memoryStorage();
+    storage.write('hearth.dock.s1', '{not json');
+    const store = new DockStore(storage);
+    store.applyPack('s1', { dock: 'terminal', tabs: ['files', 'terminal'] });
+    expect(store.getSnapshot('s1')).toEqual({ open: true, active: 'terminal', fullscreen: false });
   });
 });

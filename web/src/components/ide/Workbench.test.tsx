@@ -13,6 +13,8 @@ import { interact, mount, waitFor } from '../../test/render';
 import { Workbench, WIDE_QUERY, useWideLayout } from './Workbench';
 import { openInWorkbench } from '../../state/openInWorkbench';
 import type { WorkbenchApi } from '../../state/workbench';
+import type { TurnChangeTurn } from '../../state/turnChanges';
+import { TerminalStore } from '../../state/terminal';
 
 const SESSION = 's1';
 
@@ -302,6 +304,91 @@ describe('Workbench', () => {
     view.unmount();
   });
 
+  it('opens the per-turn changes when the chat footer asks', async () => {
+    const view = mount(
+      <Workbench
+        dock
+        changesRequest={1}
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.wb-turn-pane') !== null);
+    expect(view.container.querySelector('.wb-turn')).toBeNull();
+    view.unmount();
+  });
+
+
+  it('opens the per-turn changes at the turn the footer named', async () => {
+    const turns: TurnChangeTurn[] = [
+      {
+        turn: 1, added: 2, removed: 0,
+        files: [{ path: 'readme.md', added: 2, removed: 0, ranges: [{ from: 1, to: 2 }], coarse: false, cut: false, writes: 1 }],
+      },
+      {
+        turn: 2, added: 5, removed: 1,
+        files: [{ path: 'src/main.ts', added: 5, removed: 1, ranges: [{ from: 3, to: 7 }], coarse: false, cut: false, writes: 1 }],
+      },
+    ];
+    const view = mount(
+      <Workbench
+        dock
+        changesRequest={2}
+        changesTurn={1}
+        turnChanges={turns}
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('[data-turn="1"]') !== null);
+    expect(view.container.querySelector('[data-turn="1"]')?.classList.contains('wb-turn-target')).toBe(true);
+    expect(view.container.querySelector('[data-turn="2"]')?.classList.contains('wb-turn-target')).toBe(false);
+    view.unmount();
+  });
+
+
+  it('docks the compact terminal under the diff without a second socket', async () => {
+    const connect = vi.fn(() => ({
+      send: vi.fn(),
+      close: vi.fn(),
+      onFrame: vi.fn(),
+      onClose: vi.fn(),
+    }));
+    const store = new TerminalStore({ sessionId: SESSION, connect });
+    const view = mount(
+      <Workbench
+        dock
+        terminal={store}
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.wb-empty-title') !== null);
+
+    click(buttonByText(view.container, '改动'));
+
+    await waitFor(() => view.container.querySelector('.wb-change-split') !== null);
+    // The diff keeps the top of the pane; the terminal is the bottom drawer.
+    expect(view.container.querySelector('.wb-diff')).not.toBeNull();
+    expect(view.container.querySelector('.wb-term-dock')).not.toBeNull();
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    store.stop();
+  });
+
   it('lists a changed file with its counts and opens it from the row', async () => {
     const changed: DiffEntry[] = [
       { path: 'src/main.ts', status: 'modified', additions: 3, deletions: 1 },
@@ -352,7 +439,7 @@ describe('Workbench', () => {
     // to `minmax(0px,…)`, and the point of the assertion is the lead track.
     expect(body()?.style.gridTemplateColumns.startsWith('240px minmax(')).toBe(true);
 
-    click(buttonByText(view.container, '◀ 文件'));
+    click(buttonByText(view.container, '◀ 文件树'));
     expect(view.container.querySelector('.wb-tree')).toBeNull();
     // Three, once the tree is gone: a collapsed tree is an absent column, not a
     // 0px track that would swallow the flexible one.

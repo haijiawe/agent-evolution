@@ -35,6 +35,28 @@ describe('rowFromEvent', () => {
     expect(row).toMatchObject({ kind: 'user', seq: 3, text: 'hello' });
   });
 
+  it('keeps the structured attachment refs, not just their labels', () => {
+    const row = rowFromEvent(
+      envelope({
+        type: 'user/message',
+        seq: 4,
+        payload: {
+          text: 'see screenshots',
+          attachments: [
+            { kind: 'image', id: 'a'.repeat(32), name: 'shot.png', bytes: 2048, mediaType: 'image/png' },
+            { kind: 'file', path: 'src/app.ts', bytes: 12 },
+          ],
+        },
+      }),
+    );
+    if (row === null || row.kind !== 'user') throw new Error('expected a user row');
+    expect(row.attachmentItems).toEqual([
+      { kind: 'image', id: 'a'.repeat(32), name: 'shot.png', bytes: 2048, mediaType: 'image/png' },
+      { kind: 'file', path: 'src/app.ts', bytes: 12 },
+    ]);
+    expect(row.attachmentLabels).toEqual(['shot.png (2.0 KB)', 'src/app.ts (12 B)']);
+  });
+
   it('turns an assistant message into an assistant row', () => {
     const row = rowFromEvent(
       envelope({ type: 'assistant/message', seq: 4, payload: { text: 'hi there', stopReason: 'end_turn' } }),
@@ -128,6 +150,171 @@ describe('RowAccumulator', () => {
     expect(accumulator.rows.map((row) => row.kind)).toEqual(['assistant', 'assistant']);
     accumulator.setDeltas([]);
     expect(accumulator.rows).toHaveLength(1);
+  });
+
+  it('merges terminal/end into the unfinished run with the same command and cwd', () => {
+    const accumulator = new RowAccumulator();
+    accumulator.push(
+      envelope({ type: 'terminal/run', seq: 1, payload: { command: 'npm test', cwd: 'D:/hearth/web' } }),
+    );
+    accumulator.push(
+      envelope({
+        type: 'terminal/end',
+        seq: 2,
+        payload: {
+          command: 'npm test',
+          cwd: 'D:/hearth/web',
+          exitCode: 0,
+          durationMs: 1200,
+          stdoutTail: '822 passed\n',
+        },
+      }),
+    );
+    expect(accumulator.rows).toHaveLength(1);
+    expect(accumulator.rows[0]).toMatchObject({
+      kind: 'terminal',
+      command: 'npm test',
+      done: true,
+      exitCode: 0,
+      durationMs: 1200,
+      stdoutTail: '822 passed\n',
+    });
+  });
+
+  it('does not merge a terminal/end into an already finished command', () => {
+    const accumulator = new RowAccumulator();
+    accumulator.push(
+      envelope({ type: 'terminal/run', seq: 1, payload: { command: 'pwd', cwd: 'D:/hearth' } }),
+    );
+    accumulator.push(
+      envelope({ type: 'terminal/end', seq: 2, payload: { command: 'pwd', cwd: 'D:/hearth', exitCode: 0 } }),
+    );
+    accumulator.push(
+      envelope({ type: 'terminal/end', seq: 3, payload: { command: 'pwd', cwd: 'D:/hearth', exitCode: 1 } }),
+    );
+    expect(accumulator.rows.map((row) => (row.kind === 'terminal' ? row.exitCode : undefined))).toEqual([0, 1]);
+  });
+
+  it('projects request/context as metadata, never as a fabricated prompt body', () => {
+    const row = rowFromEvent(
+      envelope({
+        type: 'request/context',
+        seq: 7,
+        payload: {
+          provider: 'openai-compatible',
+          model: 'demo-model',
+          messages: 12,
+          tools: 7,
+          systemBytes: 4096,
+          systemFingerprint: 'abcdef0123456789',
+        },
+      }),
+    );
+    expect(row).toMatchObject({
+      kind: 'context',
+      provider: 'openai-compatible',
+      model: 'demo-model',
+      messages: 12,
+      tools: 7,
+      systemBytes: 4096,
+      systemFingerprint: 'abcdef0123456789',
+    });
+    expect(row).not.toHaveProperty('text');
+  });
+
+  it('joins session/start.system into later request/context rows instead of inventing a body', () => {
+    const accumulator = new RowAccumulator();
+    accumulator.push(envelope({
+      type: 'session/start',
+      seq: 1,
+      payload: {
+        system: 'You are Hearth.',
+        systemTruncated: true,
+      },
+    }));
+    accumulator.push(envelope({
+      type: 'request/context',
+      seq: 2,
+      payload: { model: 'demo-model', systemBytes: 14, systemFingerprint: 'f' },
+    }));
+    const context = accumulator.rows.find((row) => row.kind === 'context');
+    expect(context).toMatchObject({
+      kind: 'context',
+      systemText: 'You are Hearth.',
+      systemTruncated: true,
+    });
+  });
+
+  it('joins session/system into later request/context rows when HTTP created the start row', () => {
+    const accumulator = new RowAccumulator();
+    accumulator.push(envelope({ type: 'session/start', seq: 1, payload: { startedBy: 'api' } }));
+    accumulator.push(envelope({
+      type: 'session/system',
+      seq: 2,
+      payload: { system: 'You are the resident pack.', systemBytes: 24, systemTruncated: false },
+    }));
+    accumulator.push(envelope({
+      type: 'request/context',
+      seq: 3,
+      payload: { model: 'demo-model', systemBytes: 24, systemFingerprint: 'f' },
+    }));
+    const contexts = accumulator.rows.filter((row) => row.kind === 'context');
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]).toMatchObject({
+      kind: 'context',
+      systemText: 'You are the resident pack.',
+      systemTruncated: false,
+    });
+    expect(accumulator.rows.some((row) => row.kind === 'event' && row.type === 'session/system')).toBe(false);
+  });
+
+  it('projects command/run as a command node, not as a user message', () => {
+    const row = rowFromEvent(envelope({
+      type: 'command/run',
+      seq: 4,
+      payload: { command: '/plan', name: 'plan', outcome: 'handled' },
+    }));
+    if (row === null || row.kind !== 'command') throw new Error('expected a command row');
+    expect(row).toMatchObject({
+      kind: 'command',
+      command: '/plan',
+      name: 'plan',
+      outcome: 'handled',
+    });
+    const view = mount(<TranscriptRow row={row} />);
+    expect(view.container.querySelector('.row-command')).not.toBeNull();
+    expect(view.container.textContent).toContain('/plan');
+    view.unmount();
+  });
+
+  it('folds a compaction error and end into one bracket row', () => {
+    const accumulator = new RowAccumulator();
+    accumulator.push(envelope({ type: 'compaction/start', seq: 10, payload: { from: 3, to: 9 } }));
+    accumulator.push(
+      envelope({ type: 'compaction/summary-error', seq: 11, payload: { reason: 'empty', message: 'no text' } }),
+    );
+    accumulator.push(envelope({ type: 'compaction/end', seq: 12, payload: { ok: false, reason: 'empty' } }));
+    expect(accumulator.rows).toHaveLength(1);
+    expect(accumulator.rows[0]).toMatchObject({
+      kind: 'compaction',
+      compactionPhase: 'end',
+      ok: false,
+      reason: 'empty',
+      message: 'no text',
+      from: 3,
+      to: 9,
+    });
+  });
+
+  it('keeps failed compaction brackets in standard and hides a successful pair behind its summary', () => {
+    const failed = rowFromEvent(
+      envelope({ type: 'compaction/end', seq: 4, payload: { ok: false, reason: 'error' } }),
+    );
+    const succeeded = rowFromEvent(envelope({ type: 'compaction/end', seq: 5, payload: { ok: true } }));
+    if (failed === null || succeeded === null) throw new Error('expected compaction rows');
+    expect(rowVisibleAtDetail(failed, 'standard')).toBe(true);
+    expect(rowVisibleAtDetail(succeeded, 'standard')).toBe(false);
+    expect(rowVisibleAtDetail(succeeded, 'verbose')).toBe(true);
   });
 });
 

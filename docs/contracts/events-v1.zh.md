@@ -149,11 +149,12 @@ Go 的消息是信息性的，不是规范性的：实现 MUST 把这个条件�
 
 ## 4. 事件类型
 
-v1 的类型目录是**开放的**。今天 `hearth` 里这三十六种类型各有生产者：
+v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各有生产者：
 
 | `type` | 发出时机 | 当前生产者里的载荷成员 |
 |     |     |     |
 | `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `workbench`（生效的能力包，§4.0.14），可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 8 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
+| `session/system` | 常驻循环记录 HTTP 创建的 `session/start` 无法知道的包提示词 | `system`（截断后的正文）、`systemBytes`（完整长度）、`systemFingerprint`、`systemTruncated`、可选的 `workbench`（§4.0.17） |
 | `session/end` | 一个**终结性**会话结束时（子会话有；可续的会话没有——见下文） | `reason`（`completed` \| `aborted`）、`turns` |
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
 | `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序） |
@@ -189,6 +190,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十六种类型各
 | `terminal/run` | 一个人在 IDE 终端里跑了一条 shell 命令（§4.0.12） | `command`、`cwd`（工作区相对路径） |
 | `terminal/end` | `terminal/run` 的那条命令结束、被取消，或者根本没拿到退出码（§4.0.12） | `command`、`cwd`、`exitCode`、`durationMs`、`cancelled`、`stdoutTail`、`stderrTail`、可选 `message` |
 | `workbench/switch` | 会话换了它正在跑的能力包（§4.0.14） | `workbench`（现在生效的 slug）、可选 `from`（它之前的那个 slug） |
+| `command/run` | 界面接受并记录了一条斜杠命令（§4.0.16） | `command`（规范文本）、`name`（不带斜杠的命令名）、`outcome`（`handled`） |
 
 三个 `goal/*` 载荷上可选的 `revision` 是多写者续作用来在**写入之前**判断自己是否
 仍然是推进该目标的那个写者的版本号：写者读取日志里最新的 `revision`，仅当自己的
@@ -767,6 +769,55 @@ chat-completions 方言把 `prompt_tokens` 定义为命中加未命中，而 Mes
 3. **它是对 `inputTokens` 的拆分，不是账单。** `usage.total()` 仍然是粗略上界（可能
    把命中重复计入）；要对得上的数字用
    `uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`。
+
+### 4.0.16 `command/run`
+
+一条斜杠命令是**界面的**命令，不是一条消息：没有模型读它，Composer 在本地应用它的
+效果。正因如此，这个动作需要一行记录。没有它，重启后的读者会看到效果（下一条消息的
+计划模式，或一张帮助卡）却看不到是什么要求了它；有了它，转录可以把命令节点画成从
+日志里来的东西，而不是一个只活在进程里的提示。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `command` | 字符串 | 规范文本，`/plan` 或 `/help`；非空且不超过 64 字节 |
+| `name` | 字符串 | 不带斜杠的命令名，`plan` 或 `help` |
+| `outcome` | 字符串 | `handled`；这个词表对未来的拒绝行保持开放 |
+| `idempotencyKey` | 字符串 | 可选；让这次追加可重放的键 |
+
+三条规则：
+
+1. **只有被认出的命令才成为行。** 未知的斜杠词在 Composer 里被拒绝，**什么也不追加**：
+   它没有成为命令，就不能借用这个类型的名字。命令行无法追加时同理——界面保留草稿，
+   而不是应用一个日志从未见过的动作。
+2. **这一行只在日志里。** 与 `file/write`、`terminal/run` 一样，它从不进入模型历史。
+   模型不能把 `/plan` 当指令收到；一次把它放回去的重放会改变下一轮被要求做什么。
+3. **重放的键只追加一次。** HTTP 门会用它已经写下的那行回答重放。把一个已经命名了
+   另一个动作的键拿来复用会被拒绝，因为一个键返回两个正文会让两个都不可信。
+
+### 4.0.17 `session/system`
+
+`session/start` 可以携带初始系统提示词，但 HTTP 创建的会话不行：服务器在常驻循环
+存在之前就写了头部，也不知道下一轮会用哪个能力包。于是循环在自己的第一条
+`request/context` 之前追加这一行，让模型真正收到的正文进入日志，而不只是长度和指纹。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `system` | 字符串 | 按 `session/start` 同样的 8 KiB 规则截断后的正文；非空 |
+| `systemBytes` | 数字 | **完整**提示词在截断前的字节长度 |
+| `systemFingerprint` | 字符串 | 完整提示词的 FNV-1a，与 `request/context` 报的是同一个值 |
+| `systemTruncated` | 布尔 | `system` 是否是截断后的前缀 |
+| `workbench` | 字符串 | 可选；构造提示词时生效的能力包 |
+
+规则：
+
+1. **同一份提示词至多一行。** 读者在一条 `request/context` 之前取最后一条
+   `session/system`（或 `session/start.system`）。CLI 日志已经在
+   `session/start.system` 里有时，不能再为同一份提示词写重复行。
+2. **切换能力包就是换一份提示词。** 新的循环在自己的第一条请求之前写一条新的
+   `session/system`；读者不能把旧正文配到新指纹上，在新行到达之前只能退回
+   「正文未写入日志」。
+3. **只在日志里。** 它是建立会话的元数据，不是消息：它从不进入模型历史，也不替代
+   `request/context` 里逐次请求的 provider/model/tools 事实。
 
 ## 5. 只追加，永不重写
 

@@ -17,6 +17,9 @@ interface HarnessProps {
   files?: ReactNode;
   terminal?: ReactNode;
   manuscript?: ReactNode;
+  plan?: ReactNode;
+  browser?: ReactNode;
+  planSummary?: ReactNode;
   onClose?: () => void;
   onActiveChange?: (next: DockTab) => void;
   onFullscreenChange?: (next: boolean) => void;
@@ -45,6 +48,9 @@ function Harness(props: HarnessProps) {
       files={props.files ?? <div>文件页</div>}
       terminal={props.terminal}
       manuscript={props.manuscript}
+      plan={props.plan}
+      browser={props.browser}
+      planSummary={props.planSummary}
     />
   );
 }
@@ -72,7 +78,7 @@ describe('DockPanel', () => {
       'dock-tab-manuscript',
     ]);
     const labels = tabs.map((tab) => tab.querySelector('.dock-tab-label')?.textContent);
-    expect(labels).toEqual(['文件', '终端', '手稿']);
+    expect(labels).toEqual(['工作区', '终端', '手稿']);
 
     const activeTab = container.querySelector('[data-testid="dock-tab-terminal"]') as HTMLElement;
     expect(activeTab.getAttribute('aria-selected')).toBe('true');
@@ -81,6 +87,71 @@ describe('DockPanel', () => {
     const panel = container.querySelector('[data-testid="dock-tabpanel-terminal"]') as HTMLElement;
     expect(panel.getAttribute('role')).toBe('tabpanel');
     expect(panel.getAttribute('aria-labelledby')).toBe('dock-tab-terminal');
+  });
+
+  it('carries a plan tab next to the work area and terminal', () => {
+    live = mount(
+      <Harness
+        tabs={['files', 'plan', 'terminal']}
+        initialActive="files"
+        files={<div>工作区</div>}
+        plan={<div data-testid="plan-body">计划页</div>}
+        terminal={<div>终端</div>}
+      />,
+    );
+    const container = live.container;
+    expect(container.querySelector('[data-testid="dock-tab-plan"] .dock-tab-label')?.textContent).toBe('计划');
+
+    interact(() => (container.querySelector('[data-testid="dock-tab-plan"]') as HTMLElement).click());
+    expect(container.querySelector('[data-testid="dock-tab-plan"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-testid="plan-body"]')).not.toBeNull();
+  });
+
+  it('carries a browser tab after the declared panels', () => {
+    live = mount(
+      <Harness
+        tabs={['files', 'plan', 'browser', 'terminal']}
+        initialActive="files"
+        files={<div>工作区</div>}
+        browser={<div data-testid="browser-body">浏览器页</div>}
+        terminal={<div>终端</div>}
+      />,
+    );
+    const container = live.container;
+    expect(container.querySelector('[data-testid="dock-tab-browser"] .dock-tab-label')?.textContent).toBe(
+      '浏览器',
+    );
+
+    interact(() => (container.querySelector('[data-testid="dock-tab-browser"]') as HTMLElement).click());
+    expect(container.querySelector('[data-testid="dock-tab-browser"]')?.getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    expect(container.querySelector('[data-testid="browser-body"]')).not.toBeNull();
+  });
+
+  it('carries a plan summary above the other tabs and yields it to the full plan page', () => {
+    live = mount(
+      <Harness
+        tabs={['files', 'plan', 'terminal']}
+        initialActive="files"
+        files={<div>工作区</div>}
+        terminal={<div>终端</div>}
+        plan={<div data-testid="plan-body">计划页</div>}
+        planSummary={<div data-testid="plan-summary">1 / 3 · 规划中</div>}
+      />,
+    );
+    const container = live.container;
+    expect(container.querySelector('[data-testid="plan-summary"]')).not.toBeNull();
+
+    interact(() => (container.querySelector('[data-testid="dock-tab-terminal"]') as HTMLElement).click());
+    expect(container.querySelector('[data-testid="plan-summary"]')).not.toBeNull();
+
+    interact(() => (container.querySelector('[data-testid="dock-tab-plan"]') as HTMLElement).click());
+    expect(container.querySelector('[data-testid="plan-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="plan-body"]')).not.toBeNull();
+
+    interact(() => (container.querySelector('[data-testid="dock-tab-files"]') as HTMLElement).click());
+    expect(container.querySelector('[data-testid="plan-summary"]')).not.toBeNull();
   });
 
   it('moves focus and selection with Arrow/Home/End (roving tabindex, wrapping)', () => {

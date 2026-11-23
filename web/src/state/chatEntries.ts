@@ -34,6 +34,8 @@ export interface TurnTail {
   readonly durationMs?: number;
   /** turn/end 的 reason。 */
   readonly reason?: string;
+  /** turn/end 的 seq；分叉必须切在完整回合之后。 */
+  readonly endSeq?: number;
 }
 
 /** 一条可展开的过程：本轮的工具卡与步进事件。 */
@@ -87,6 +89,7 @@ interface TurnStats {
   firstTs: number;
   lastTs: number;
   reason?: string;
+  endSeq?: number;
   ended: boolean;
 }
 
@@ -138,6 +141,7 @@ function tailOf(stats: TurnStats | undefined): TurnTail | undefined {
     ...(!stats.splitUnknown && stats.sawCacheWrite ? { cacheWriteTokens: stats.cacheWriteTokens } : {}),
     ...(durationMs === undefined ? {} : { durationMs }),
     ...(stats.reason === undefined ? {} : { reason: stats.reason }),
+    ...(stats.endSeq === undefined ? {} : { endSeq: stats.endSeq }),
   };
 }
 
@@ -206,6 +210,7 @@ export function chatFlow(rows: readonly Row[], detail: ProcessDetail): ChatFlowR
         openTurns.delete(row.turn);
         const current = statsOf(stats, row.turn, row.ts);
         current.ended = true;
+        current.endSeq = row.seq;
         if (row.reason !== undefined) current.reason = row.reason;
       }
       if (detail === 'verbose') {

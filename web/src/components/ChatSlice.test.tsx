@@ -7,7 +7,7 @@ import { ReasoningRow } from '../vendor/chat/chat/ReasoningRow';
 import { UserContent } from '../vendor/chat/chat/UserContent';
 import { TranscriptRow } from './TranscriptRow';
 import { RunningStatus } from '../vendor/chat/chat/RunningStatus';
-import { loadImage, renderFactorySlot, renderSlot, t, useDisclosure, useGroupAction, usePresentation } from './chatSeats';
+import { loadImage, renderFactorySlot, renderSlot, setImageLoader, t, useDisclosure, useGroupAction, usePresentation } from './chatSeats';
 import { rowFromEvent } from '../state/rows';
 import type { EventEnvelope } from '../api/events';
 import { interact, mount, waitFor } from '../test/render';
@@ -151,6 +151,25 @@ describe('DSH 切片二 — 消息动作 / 压缩标记 / 运行时钟', () => {
     await waitFor(() => written === '把 README 改一行');
     await waitFor(() => [...view.container.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === '已复制'));
     view.unmount();
+  });
+
+  it('用户行里的图片附件真的从 loader 取图，而不是只画一条附件名', async () => {
+    setImageLoader(() => Promise.resolve('blob:hearth-shot'));
+    const row = rowFromEvent(envelope('user/message', {
+      text: '看这张',
+      attachments: [{ kind: 'image', id: 'a'.repeat(32), name: ' shot.png', bytes: 2048, mediaType: 'image/png' }],
+    }));
+    if (row === null || row.kind !== 'user') throw new Error('expected user row');
+    const view = mount(<TranscriptRow row={row} />);
+    try {
+      await waitFor(() => view.container.querySelector('.chat-user-image') !== null);
+      const image = view.container.querySelector<HTMLImageElement>('.chat-user-image');
+      expect(image?.getAttribute('src')).toBe('blob:hearth-shot');
+      expect(image?.getAttribute('alt')).toBe(' shot.png');
+    } finally {
+      view.unmount();
+      setImageLoader(null);
+    }
   });
 
   it('助手行也有复制动作，且不额外画第二个时钟', () => {

@@ -119,14 +119,14 @@ describe('Sidebar', () => {
     const { container } = live;
 
     const rows = [...container.querySelectorAll('.nav-session')];
-    const ids = rows.map((row) => row.querySelector('.nav-session-title')?.textContent);
+    const ids = rows.map((row) => row.getAttribute('data-session-id'));
     expect(ids[0]).toBe('s-waiting');
     expect(ids.slice(1).sort()).toEqual(['s-old-running', 's-recent-idle']);
 
     // It lives in its own labelled section, not inside a workspace group.
     const waiting = container.querySelector('.nav-group-waiting');
     expect(waiting).not.toBeNull();
-    expect(waiting?.querySelector('.nav-session')?.textContent).toContain('s-waiting');
+    expect(waiting?.querySelector('.nav-session')?.getAttribute('data-session-id')).toBe('s-waiting');
     // Inside a group the render order is the props order, which the server
     // already sorted by updatedAt: page order is kept, never re-sorted here.
     expect(ids[1]).toBe('s-recent-idle');
@@ -164,10 +164,10 @@ describe('Sidebar', () => {
     expect(groups.length).toBe(2);
     const active = container.querySelector('.nav-session-active');
     expect(active?.getAttribute('aria-current')).toBe('page');
-    expect(active?.querySelector('.nav-session-title')?.textContent).toBe('s-b');
+    expect(active?.getAttribute('data-session-id')).toBe('s-b');
   });
 
-  it('draws the folded title and falls back to the id when it is missing or empty', () => {
+  it('draws the folded title and names an untitled session without exposing the log id as the label', () => {
     const sessions = [
       summary({ id: 's-titled', title: 'Fix the login redirect' }),
       summary({ id: 's-untitled' }),
@@ -179,9 +179,10 @@ describe('Sidebar', () => {
     const rows = [...container.querySelectorAll('.nav-session')];
     expect(rows.length).toBe(3);
     const labels = rows.map((row) => row.querySelector('.nav-session-title')?.textContent);
-    expect(labels).toEqual(['Fix the login redirect', 's-untitled', 's-empty-title']);
-    // No blank rows and no invented label: a session without a user message is
-    // still identified by the id that actually exists in the log.
+    expect(labels).toEqual(['Fix the login redirect', '未命名会话', '未命名会话']);
+    expect(rows[1]?.querySelector('.nav-session-title')?.classList.contains('nav-session-untitled')).toBe(true);
+    // No blank rows and no invented content; an untitled session is still
+    // identified by the id in the tooltip, which is the only place it belongs.
     for (const label of labels) {
       expect((label ?? '').length).toBeGreaterThan(0);
     }
@@ -205,9 +206,11 @@ describe('Sidebar', () => {
 
     live = mount(<Sidebar {...props({ collapsed: true, sessions })} />);
     // The rail hides the label with CSS but keeps it in the DOM, so the same
-    // markup serves both widths; the tooltip must still carry the id.
+    // markup serves both widths; the tooltip must still carry the title and the id.
     expect(live.container.querySelector('.nav-session-title')?.textContent).toBe(title);
-    expect(live.container.querySelector('.nav-session')?.getAttribute('title') ?? '').toContain('s-cjk');
+    const railTitle = live.container.querySelector('.nav-session')?.getAttribute('title') ?? '';
+    expect(railTitle).toContain(title);
+    expect(railTitle).toContain('s-cjk');
   });
 
   it('opens a session through onOpen and fires onNew / onSettings', () => {

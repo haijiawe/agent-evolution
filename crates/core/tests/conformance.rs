@@ -102,11 +102,13 @@ fn every_case_file_is_present() {
     // the thirteenth: the switchable workbench added `workbench/switch` and an
     // optional `session/start.workbench`, and it pins the shape that makes a
     // mid-session switch readable at all — a second row, not an edit of the first.
+    // The command case is the fourteenth: the UI's slash commands added
+    // `command/run`, a row for an act by the person that never reaches the model.
     let found = cases();
     assert_eq!(
         found.len(),
-        36,
-        "expected 36 conformance cases, found {}: {:?}",
+        38,
+        "expected 38 conformance cases, found {}: {:?}",
         found.len(),
         found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
     );

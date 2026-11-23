@@ -9,7 +9,8 @@
 // 它也是 MAX_LINE = 2 加一个可展开的栈。只抄骨架——外壳仍是我们自己的 .banner，
 // 因为这里的样式是手写 CSS，没有 Tailwind。
 import { useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement } from 'react';import { t as tx } from '../i18n';
+
 
 /** How many lines a reader sees before asking for the rest. */
 const COLLAPSED_LINES = 2;
@@ -46,7 +47,7 @@ export function ErrorBanner({ title, detail, action }: ErrorBannerProps): ReactE
               setOpen((on) => !on);
             }}
           >
-            {open ? '收起' : `展开其余 ${lines.length - COLLAPSED_LINES} 行`}
+            {open ? tx("ui.5d5815647c") : tx("dyn.6633845861", { v1: lines.length - COLLAPSED_LINES })}
           </button>
         )}
         {action !== undefined && (

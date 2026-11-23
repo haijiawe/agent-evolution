@@ -14,6 +14,8 @@ import {
   type ManuscriptApi,
 } from '../../state/manuscript';
 import '../../styles/manuscript.css';
+import { t as ui } from '../../i18n';
+
 
 /** 手稿页的 props：sessionId 必填，api 可注入（缺省走真实 HTTP 实现）。 */
 export interface ManuscriptPageProps {
@@ -76,15 +78,15 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
   // 保存按钮的禁用理由，按优先级：没可保存的内容 / 保存中 / truncated / binary。
   const saveDisabledReason: string | null =
     doc === null || doc.file === null
-      ? '还没有打开可以保存的章节。'
+      ? ui("dyn.b78370d645")
       : binary
-        ? '二进制文件不能保存。'
+        ? ui("dyn.1376c32e08")
         : truncated
-          ? '只读到了前 1 MiB，保存会覆盖没看过的字节。'
+          ? ui("dyn.a8d346fc1a")
           : state.saving
-            ? '正在保存…'
+            ? ui("dyn.9ca32f988d")
             : !dirty
-              ? '没有未保存的改动。'
+              ? ui("dyn.cdb90fc678")
               : null;
   const canSave = saveDisabledReason === null;
 
@@ -96,21 +98,19 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
       {/* ---- 左：章节目录 ---- */}
       <aside className="manuscript-sidebar">
         <div className="manuscript-sidebar-head">
-          <span className="manuscript-sidebar-title">章节</span>
+          <span className="manuscript-sidebar-title">{ui('ui.e54d3bce2a')}</span>
           <button
             type="button"
             className="manuscript-refresh"
             data-testid="manuscript-refresh"
             onClick={() => store.refresh()}
-            title="重新读取章节目录"
-          >
-            刷新
-          </button>
+            title={ui('ui.a73643f77b')}
+          >{ui('ui.38108eaa1d')}</button>
         </div>
 
         <div className="manuscript-list" data-testid="manuscript-list">
           {state.treeLoading && state.tree === null ? (
-            <p className="manuscript-note muted">读取中…</p>
+            <p className="manuscript-note muted">{ui('ui.f950213ab7')}</p>
           ) : state.treeError !== null ? (
             <div className="manuscript-error" data-testid="manuscript-error" role="alert">
               <p>{state.treeError}</p>
@@ -118,14 +118,12 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
                 type="button"
                 className="manuscript-retry"
                 onClick={() => store.refresh()}
-              >
-                重试
-              </button>
+              >{ui('ui.e2d53a6d3a')}</button>
             </div>
           ) : state.tree !== null && state.tree.files.length === 0 ? (
             <div className="manuscript-empty">
-              <p className="manuscript-note">这个工作区还没有 .md/.txt 手稿</p>
-              <p className="manuscript-note muted">在下面新建一章开始写。</p>
+              <p className="manuscript-note">{ui('ui.e21107ac0b')}</p>
+              <p className="manuscript-note muted">{ui('ui.e792646291')}</p>
             </div>
           ) : (
             <ul className="manuscript-files">
@@ -146,9 +144,7 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
                     >
                       <span className="manuscript-file-name">{file.path}</span>
                       {unsaved ? (
-                        <span className="manuscript-file-dirty" title="有未保存的草稿">
-                          未保存
-                        </span>
+                        <span className="manuscript-file-dirty" title={ui('ui.14a5d1900c')}>{ui('ui.4123f1faaa')}</span>
                       ) : null}
                     </button>
                   </li>
@@ -157,9 +153,7 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
             </ul>
           )}
           {state.tree !== null && state.tree.truncated ? (
-            <p className="manuscript-note muted">
-              只列了前 {state.tree.files.length} 个（目录过大，已到上限）。
-            </p>
+            <p className="manuscript-note muted">{ui('ui.1fb2b1660e')}{state.tree.files.length}{ui('ui.0580822589')}</p>
           ) : null}
         </div>
 
@@ -170,8 +164,8 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
             className="manuscript-new-input"
             type="text"
             value={state.newPath}
-            placeholder="例如 chapters/第一章.md"
-            aria-label="新建章节的相对路径"
+            placeholder={ui('ui.426e11ddad')}
+            aria-label={ui('ui.a369bf24df')}
             onChange={(event) => store.setNewPath(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
@@ -180,9 +174,7 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
               }
             }}
           />
-          <button type="button" className="manuscript-new-btn" onClick={() => void store.create()}>
-            新建
-          </button>
+          <button type="button" className="manuscript-new-btn" onClick={() => void store.create()}>{ui('ui.0cda8d1c71')}</button>
           {state.newError !== null ? (
             <p className="manuscript-new-error" role="alert">
               {state.newError}
@@ -194,22 +186,16 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
       {/* ---- 右：正文 ---- */}
       <section className="manuscript-main">
         {doc === null ? (
-          <div className="manuscript-placeholder muted">
-            从左边选一章开始写，或在下面新建一章。
-          </div>
+          <div className="manuscript-placeholder muted">{ui('ui.edf40f32b3')}</div>
         ) : doc.loading ? (
-          <div className="manuscript-placeholder muted">读取中…</div>
+          <div className="manuscript-placeholder muted">{ui('ui.f950213ab7')}</div>
         ) : doc.error !== null ? (
           <div className="manuscript-error" data-testid="manuscript-error" role="alert">
             <p>{doc.error}</p>
-            <button type="button" className="manuscript-retry" onClick={() => store.open(doc.path)}>
-              重试
-            </button>
+            <button type="button" className="manuscript-retry" onClick={() => store.open(doc.path)}>{ui('ui.e2d53a6d3a')}</button>
           </div>
         ) : binary ? (
-          <div className="manuscript-placeholder" data-testid="manuscript-error" role="alert">
-            这是二进制文件，不能在文本编辑器里编辑。
-          </div>
+          <div className="manuscript-placeholder" data-testid="manuscript-error" role="alert">{ui('ui.fa623435e9')}</div>
         ) : (
           <>
             <div className="manuscript-header">
@@ -218,9 +204,7 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
               </span>
             </div>
             {truncated ? (
-              <p className="manuscript-warning" data-testid="manuscript-error" role="alert">
-                这个文件只读到了前 1 MiB，保存会覆盖没看过的字节，所以禁止保存。
-              </p>
+              <p className="manuscript-warning" data-testid="manuscript-error" role="alert">{ui('ui.ec47ef6e84')}</p>
             ) : null}
             {state.saveError !== null ? (
               <p className="manuscript-save-error" data-testid="manuscript-error" role="alert">
@@ -240,18 +224,17 @@ export function ManuscriptPage({ sessionId, api }: ManuscriptPageProps): ReactEl
             </div>
             <div className="manuscript-footer">
               <span className="manuscript-count" data-testid="manuscript-count">
-                {chars} 字 · {lines} 行
-              </span>
-              {dirty ? <span className="manuscript-dirty-mark">未保存</span> : null}
+                {chars}{ui('ui.1fae00f520')}{lines}{ui('ui.2a2b777ae4')}</span>
+              {dirty ? <span className="manuscript-dirty-mark">{ui('ui.4123f1faaa')}</span> : null}
               <button
                 type="button"
                 className="manuscript-save"
                 data-testid="manuscript-save"
                 disabled={!canSave}
-                title={saveDisabledReason ?? '保存（Ctrl+S）'}
+                title={saveDisabledReason ?? ui("dyn.34e9a1a30f")}
                 onClick={() => void store.save()}
               >
-                {state.saving ? '保存中…' : '保存'}
+                {state.saving ? ui("dyn.6644f06197") : ui("dyn.fadf24dbc5")}
               </button>
             </div>
           </>

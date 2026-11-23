@@ -81,6 +81,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     workbenches: vi.fn(async () => ({ workbenches: [] })),
     createSession: vi.fn(async () => ({ session: sessionDetail, lastSeq: 1 })),
     switchWorkbench: vi.fn(async () => ({ sessionId: 'sess-1', workbench: 'general', seq: 2 })),
+    runCommand: vi.fn(async () => ({ sessionId: 'sess-1', command: '/plan', name: 'plan', seq: 3 })),
     capabilities: vi.fn(async () => ({
       mode: 'workspace-write',
       workspace: 'C:/work',
@@ -116,6 +117,9 @@ function mountView(api: HearthApi) {
       rightOpen={false}
       onToggleRight={() => undefined}
       filesSlot={null}
+      planSlot={null}
+      planSummarySlot={null}
+      onOpenPlan={() => undefined}
     />,
   );
 }
@@ -355,6 +359,9 @@ describe('正文里的文件链接要落在看得见的地方', () => {
         rightOpen={rightOpen}
         onToggleRight={onToggleRight}
         filesSlot={slot}
+        planSlot={null}
+        planSummarySlot={null}
+        onOpenPlan={() => undefined}
       />,
     );
     return { view, slot };

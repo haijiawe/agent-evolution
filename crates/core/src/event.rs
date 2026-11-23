@@ -30,6 +30,11 @@ pub struct EventType(pub &'static str);
 
 impl EventType {
     pub const SESSION_START: EventType = EventType("session/start");
+    /// The system prompt a resident loop actually uses, written once when the
+    /// HTTP layer already created `session/start` without the body. See
+    /// §4.0.17: the prompt is a fact about the session, and a size plus a
+    /// fingerprint is not enough for a reader to show it.
+    pub const SESSION_SYSTEM: EventType = EventType("session/system");
     pub const SESSION_END: EventType = EventType("session/end");
     /// The session was archived: whoever owns it has decided no more turns should
     /// start in it, and no child of it should start either.
@@ -192,10 +197,28 @@ impl EventType {
     /// fingerprint `request/context` already carries.
     pub const WORKBENCH_SWITCH: EventType = EventType("workbench/switch");
 
+    /// One row per slash command the surface accepted.
+    ///
+    /// A slash command is a command *of the surface*, not a message: no model
+    /// reads it, and the composer applies its effect locally. That is exactly why
+    /// it needs a row here — the effect is a fact the user asked for, and a
+    /// restart that found no trace of it would make the transcript claim the
+    /// command was never typed. Payload: `{command, name, outcome}`; `command`
+    /// is the canonical text (`/plan`, `/help`), `name` the bare command name,
+    /// and `outcome` is `handled` today. A refused or unknown command writes
+    /// nothing: it did not become a command, so it may not borrow the row.
+    ///
+    /// Log-only, like `file/write` and `terminal/run`: the model never sees it
+    /// and model history never contains it. The projection renders it as a
+    /// command node so the operator can see what was done without trusting a
+    /// process-local notice.
+    pub const COMMAND_RUN: EventType = EventType("command/run");
+
     /// Every type this build knows. A test asserts it matches the contract
     /// document, and the reader uses it to decide what it can fold.
     pub const ALL: &'static [EventType] = &[
         EventType::SESSION_START,
+        EventType::SESSION_SYSTEM,
         EventType::SESSION_END,
         EventType::SESSION_ARCHIVED,
         EventType::TURN_START,
@@ -231,6 +254,7 @@ impl EventType {
         EventType::TERMINAL_RUN,
         EventType::TERMINAL_END,
         EventType::WORKBENCH_SWITCH,
+        EventType::COMMAND_RUN,
     ];
 
     pub fn as_str(self) -> &'static str {

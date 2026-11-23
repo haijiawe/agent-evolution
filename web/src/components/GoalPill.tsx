@@ -12,7 +12,8 @@
 //   * a round is promised only when the server promised it. `nextRound` is
 //     absent when the budget is spent, so nothing here derives a round from
 //     `rounds` to fill the gap.
-import { currentRound, describeGoal, type Goal } from '../api/goal';
+import { currentRound, describeGoal, type Goal } from '../api/goal';import { t as tx } from '../i18n';
+
 
 export interface GoalPillProps {
   /** The decoded goal; `null` when this session pursues none. */
@@ -28,7 +29,7 @@ export function GoalPill({ goal, error = null }: GoalPillProps) {
     // trust a number this render could not confirm.
     return (
       <span className="goal-error" data-testid="goal-error">
-        {`目标无法读取：${error}`}
+        {tx("dyn.db04998272", { v1: error })}
       </span>
     );
   }
@@ -43,7 +44,7 @@ export function GoalPill({ goal, error = null }: GoalPillProps) {
     >
       <span className="goal-pill-status">{goal.status}</span>
       <span className="goal-pill-round">
-        {`第 ${String(currentRound(goal))} 轮，共 ${String(goal.maxRounds)} 轮`}
+        {tx("dyn.43f7f8cc90", { v1: String(currentRound(goal)), v2: String(goal.maxRounds) })}
       </span>
       {/* The text stays a text node so the chip is still labelled when the
           stylesheet truncates it; colour alone is not a label. */}

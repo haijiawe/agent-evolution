@@ -21,6 +21,9 @@
 *.pdb
 *.dSYM
 
+# Reference checkout used for structure only; never part of Hearth.
+/Morrow-master/
+
 # Scratch space for probes and local experiments.
 /.cache
 

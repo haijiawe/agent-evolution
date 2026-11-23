@@ -1,6 +1,6 @@
 # 16 —— 从 DSH 搬过来的界面
 
-**状态：** 部分交付（阶段一：三列外壳、设计令牌与亮色、左栏导航、新建会话页、会话头部与工作台切换器、外观设置页。右栏停靠 chrome、手稿页、完整设置页、词条收编未做）
+**状态：** 已交付（三列外壳、设计令牌与亮暗主题、左栏导航、新建会话页、会话头部与工作台切换器、外观设置页、右栏停靠 chrome、文件/终端/手稿三条包声明页、跨包计划页与计划摘要条、改动页的 diff + 终端双区、回合尾的本轮改动摘要与精准定位、旧 Transcript 回退路径的改动行、停靠状态与右栏宽度的本地记忆、左栏版本号、自建右栏浏览器页签、工具卡档位收敛、结构化附件与图片通路、长会话有界首屏与向前分页、回合尾真实分叉、助手消息级分叉、压缩摘要卡与渲染路径词条补齐）。
 **决策人：** 用户（「通用的话就做成 dsh 的 UI 吧，他那边你可以拿去用了」）
 **不取代：** [15-workbenches.md](15-workbenches.md) 定义能力包与后端；本文只讲界面从哪来、搬了什么、刻意没搬什么、以及归属。
 
@@ -23,7 +23,7 @@
 | `web/src/state/theme.ts` | dsh-client-ui-theme 的 theme-settings.ts（179 行） | light/dark/system 默认 system、字号 10..22 默认 14、三角色 text/code/terminal | DSH 走带 schema 校验的偏好传输（namespace ui-theme），hearth 没有插件偏好层，存 localStorage 键 `hearth.ui-theme`；单例 `themeStore()` 让启动与设置页共用一个实例——两个实例会在系统亮暗变化时按各自旧状态覆盖 DOM |
 | `web/src/components/nav/Sidebar.tsx`、`web/src/components/nav/NewSessionPage.tsx`、`web/src/styles/nav.css` | dsh-client-ui-sidebar 的 README 与 locales.ts 键集 | 品牌 + 新建会话 + 工作区/会话分组 + 底部固定设置与版本号；zh 键集是真相 | 没有 seats（功能插件位）、没有 pin/unpin、没有会话搜索框（hearth 的搜索在工作区文件层） |
 | `web/src/components/SessionHeader.tsx`、`web/src/components/WorkbenchPicker.tsx`、`web/src/styles/header.css` | dsh-client-ui-agent-preset 的选择语义 + dsh-client-ui-sidebar-right 的「展开按钮放在会话头部」 | 头部 44px：状态点与词、标题、包切换器、模型、右栏开关；listbox 键盘导航（上下环形、Home/End、Enter/Space、Escape 还焦点） | hearth 的包是 Markdown 能力包，不是 Cordis YAML 子插件；没有「查看配置」的插件清单页；**日志没记录工作台时显示「未记录」，即使清单里有 general 也不选**——缺失不是默认值 |
-| `web/src/components/SettingsPage.tsx`、`web/src/styles/settings.css` | dsh-client-ui-settings 的分节形状 | 外观节：主题三选 + 三角色字号 + 恢复默认 | DSH 的 settings 包只管偏好传输与扩展点、自己不渲染界面；hearth 没有插件层，所以这一页自己渲染，且字号三行禁用（见 §5） |
+| `web/src/components/SettingsPage.tsx`、`web/src/components/settings/SectionShell.tsx`、`web/src/styles/settings.css` | dsh-client-ui-settings 的分节形状；Morrow `SettingsModal` 的窗口级 dialog 组件壳（只借 DOM 结构与交互，不借命名与视觉） | 设置是覆盖在当前路由上的 dialog：1080×820 窗口壳、标题栏 + 关闭、184px 图标分类栏、单滚动面板、面板页头、设置卡、底栏说明 + 完成。六节仍是 Hearth 的外观/过程/工作台/能力/沙箱/关于；`App` 保留最后一个非设置路由，所以底下会话继续挂着，关闭回到打开前的 hash | DSH 的 settings 包只管偏好传输与扩展点、自己不渲染界面；hearth 没有插件层，所以这一页自己渲染，且字号三行禁用（见 §5）。不引入 Morrow 的 21 个 tab、`st-*` 类名、黑金配色、serif 标题、lucide 图标、Zustand/Electron 依赖；左栏字形用 Hearth 自己的单字符线标 |
 
 常量表（`web/src/components/frame/columns.ts`，与 DSH 同值）：CENTER_MIN 400、SIDEBAR_MIN 264、SIDEBAR_MAX 420、SIDEBAR_DEFAULT 280、SIDEBAR_COLLAPSED 56、SIDEBAR_DRAWER_BREAKPOINT 768、SIDEBAR_AUTO_COLLAPSE 1024、RIGHTBAR_MIN 300、RIGHTBAR_MAX_RATIO 0.7、RIGHTBAR_DEFAULT_RATIO 0.45。
 
@@ -450,21 +450,121 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 改完的读数（Edge headless + CDP，`D:\tmp-shots\shot-chat-v2.mjs`，端口 9571，1936×1048）：`nav` 的背景 `rgb(27, 27, 28)`、composer 盒 `rgb(44, 44, 46)` 且 `{x:729, y:903, w:748, h:102}`、`.hs-head` `{x:280, y:8, w:1646, h:44}`、工具面板宽 748。分组标题文本 `hearth-ui-link`、`title` 属性仍是完整路径、`.nav-folder` 在 DOM 里但不是文字。
 
+### 4.20 停靠状态持久化与左栏版本号（已修）
+
+刷新原本会把右栏的开合、页签和宽度一起丢掉，左栏版本号也一直画 `—`；这两件事都属于「每次回来都要重新找位置」，不是功能本身。
+
+- `web/src/state/dock.ts` 的 `DockStore` 新增可选 `DockStorage`（默认真实 `localStorage`，测试可注入内存实现）。每个会话一个 `hearth.dock.<sessionId>`，存 `{v:1, open, active}`；读回后把该会话记成已初始化，能力包不能再把它盖回默认页。全屏**不持久化**：刷新后回到普通网格，避免一次刷新把整窗让给右栏；收起右栏时也会显式退出全屏，否则下一次打开会直接占满窗口。包详情还没回来时，App 会把恢复出来的当前页临时并进可见页签；否则写作包的手稿会在包到达前被 DockPanel 的纠偏改成工作区，刷新一次就丢掉。
+- `web/src/state/frame.ts` 存右栏宽度 `hearth.frame.rightWidth`。App 初始化时读一次，拖拽期间不落盘，停 250ms 再写；读回只按右栏下限和一个硬上限收窄，实际轨道仍由 `AppFrame` 按视口封顶——不能在窄窗口打开一次就把 800 的偏好改写成 717 并保存。这个宽度是窗口偏好，不分会话；开合和页签才分会话。
+- `web/src/api/health.ts` 把 `/healthz` 的收窄逻辑从设置页抽出来，App 启动时读一次版本，传给左栏；设置页继续共用同一个 `readHealth`。读不到时保持空串，Sidebar 仍画 `—`，不编版本，也不阻塞路由。
+- 验证：右栏切到「终端」、宽度从 800 调到 776、刷新后仍是终端且 776；再收起右栏、刷新后仍关着；左栏版本从 `v0.0.0-dev` 显示，和 `/healthz` 一致。
+
+### 4.21 自建浏览器页签、工具卡档位与附件图片（已修）
+
+这一轮没有搬 DSH 的 `@deepseek-ai/dsh-client-ui-sidebar-browser`。那个包的产品行为可以保留，代码不必成为我们的依赖：右栏网页的核心是 iframe、应用自己记的历史、地址归一化与「站点拒绝嵌入时在系统浏览器打开」，这些在本树都能独立实现；搬一个带插件运行时假设的包反而要多解释一层。
+
+- `web/src/state/browser.ts` 只认 `http(s)`。裸地址按本机/局域网站点补 `http://`（`localhost`、`127.*`、`10.*`、`192.168.*`、`172.16..31.*`、`[::1]`、`.local`），其余补 `https://`；`javascript:`、`data:`、`file:`、`blob:`、`about:`、`mailto:`、`tel:` 以及带用户名/密码的 URL 一律拒绝。历史最多 40 条，每会话一个 `hearth.browser.<encoded sessionId>`；地址栏只显示最后一次由本页提交的地址，不假装知道跨源页面内部的重定向。
+- `web/src/components/dock/BrowserPanel.tsx` 默认 `sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox"`、`referrerPolicy="no-referrer"`。关沙箱只对当前页临时生效并显示警告；刷新时用 `key={current + reloadKey}` 重新挂载 iframe，因为跨源后读不到 iframe 的 location。站点返回 `X-Frame-Options` / CSP 拒绝嵌入时，界面说「用『在浏览器打开』」而不是假装加载成功。
+- 浏览器是**全局页签**，不来自能力包声明：`withGlobalDockTabs` 把跨包的计划插在工作区之后、把浏览器追加在最后；后端 pack 的 `tabs` 白名单仍只允许 files / terminal / manuscript，界面不因为加了一个页签去放宽它。
+- `ToolCard` 不再在标准/精简档露内部工具名与调用 id：`toolLabel` 仍把 `fs_write` 说成「写入文件」，`tool-name` 与 `tool-call-id` 只在 `detail='verbose'` 出现。展开参数与输出不受档位影响。
+- `state/rows.ts` 把 `user/message.attachments` 保留成 `attachmentItems`（`kind/file|image|diff`、`id`、`name`、`path`、`bytes`、`mediaType`），不再只折成标签。`ChatUserMessage` 用这份结构把图片交给 `conversation.chat.user.images`，文件/ diff 仍走文件卡。
+- 图片不是拿一个公开 URL 直链：`state/imageLoader.ts` 每会话建一个 loader，用带 `Authorization` 的 fetch 读 `/api/sessions/{id}/attachments/{id}`，把响应当 blob 包成 object URL 再交给 `<img>`；token 不进图片 URL，`Content-Disposition: attachment` 与 `nosniff` 仍在服务端生效。loader 按 id 缓存、在换会话/卸载时撤销 object URL；读取失败显示「读取失败」，不画一张永远转圈的图。
+- 验证：`npx tsc --noEmit` exit 0；`npx vitest run` **77 files / 817 passed**（上一轮 74 / 796；新增 browser 8、BrowserPanel 5、工具卡档位 1、`attachmentItems` 1、图片 loader 3、用户图片端到端 1，DockPanel 与 dock 各 1）。
+
+### 4.22 长会话分页与回合尾分叉（已修）
+
+这两件原来被写进诚实清单的缺口，现在都接上了；没有另起一套服务，改的是 `hearth web` 这个本地进程自己的 HTTP 面。
+
+- **首屏不再读完整日志**。`GET /api/sessions/{id}/events?after=0&limit=N&before=lastSeq+1` 取最后 N 条，`EventsPage.from > 1` 就是「还有更早」。`web/src/state/sessionStore.ts` 用 `initialHistory: 'tail'` 走这条；老 `Transcript` 回退路径（`hearth.chatView='off'`）仍用 `initialHistory: 'all'`，因为它没有「加载更早」的入口，不能只给它一截。
+- **向前翻页是契约的一部分，不是前端假按钮**。`crates/server/src/server.rs::handle_events` 增加 `before`（与 `after>0` 互斥），`read_raw_events_before` 取 `seq < before` 的最后 `limit` 条；客户端 `events(id, after, limit, before)` 只在这一个参数存在时拼进查询。新页 `from/to` 保持升序，`before` 用当前第一条的 seq 自然接着往前翻。
+- **投影层能 prepend**。`web/src/api/stream.ts` 新增 `initial-page` / `older-page`：首屏替换事件并把游标落在尾页，旧页只在 `page.to + 1 === 当前第一条` 时前插；不满足就报 `streamError`，不硬拼一份时间线。`SessionStore.loadOlder()` 成功后重建 `RowAccumulator` / `blockScan` 重放一次，这是为了不让每个行遍历器都学「前插」；代价是加载那一页时整列重投影一次。
+- **UI 用的是 DSH 原件自己的翻页口**。`ChatViewHost` 把 `hasOlder/loadingOlder/historyError` 映射成 `SessionSnapshot.hasMore/loadingOlder/historyLoadStatus`，`onLoadOlder` 接到 `ChatView` 的 `loadOlder`；`historyLoadStatus` 只有 `idle|complete|error` 三态，所以「还有更早」是 `idle + hasMore`，不是编一个不存在的 `more` 枚举。
+- **回合尾的分叉按钮真的有路由**。`POST /api/sessions/{id}/fork` 接收 `{atSeq}`，调用已有的 `hearth_session::fork::fork`，返回 201 和新会话；`atSeq=0` 表示最后一个完整回合。`ChatTurnTail` 原来把 `data.seq` 填成时间戳、把 `branchUnavailable` 恒 true，所以按钮要么不在、要么切在日志里不存在的 seq；现在 `state/chatEntries.ts` 的 `TurnTail.endSeq` 来自 `turn/end`，`ChatTurnTail` 用它做切点，`useAccess('session/fork')` 只在 `onForkAt` 存在时放行。
+- **分叉后由 App 换路由**：`SessionStore.forkAt(seq)` 调 `api.forkSession`，成功后 `SessionView` 的 `onForked` 调 App 的 `open`，地址切到 `#/s/<child>`；失败走既有 `actionError`，不吞。
+- 验证：`npx tsc --noEmit` exit 0；`npx vitest run` **77 files / 820 passed**（本刀新增 3 条：`client` 的 `before`/fork 请求 2 条、`sessionStore` 的尾页 + prepend 1 条；`chatEntries` 补了 `endSeq` 断言）；`cargo test -p hearth-server --test session_title` 6/6（含新加的向后读页与 fork 路由）；`npm run build` 1385 modules；`cargo build --bin hearth` 通过。真机 560 事件会话首屏 500 条、第一条是 `history message 61`，点「加载更早」后变成 559 条用户消息、第一条变成 `history message 2`；真机点回合尾分支后地址从父会话切到子会话，子会话只保留被点的完整回合。
+
+### 4.23 助手消息级分叉、压缩摘要卡与词条补齐（已修）
+
+- **分叉不再只在回合尾**：`ChatFlowEntry` 拿到本轮最后一个完整 `turn/end` 的 `endSeq` 后传给 `TranscriptRow`；`AssistantRowView` 的 `MessageIconActions` 多一颗「从这里分支」，点击走同一个 `onForkAt`。流式中的助手行没有切点，不画这颗按钮；没有 `onForkAt` 的旧回退路径仍只画复制。
+- **压缩摘要有自己的卡**：`compaction/summary` 的 `SummaryRowView` 改成 `CompactionItem`，默认收起，点开才读摘要；`context/compressed` 继续用同一张卡，两种压缩事件现在共享同一种披露形态。标题写「上下文压缩」，不把旧式摘要假装成新的 `context/compressed` 块。
+- **词条**：渲染路径里 `t('…')` 用到的 117 个键全部能在 `web/src/components/chatSeats.tsx` 找到；补上原先漏掉的 `chat.loadingHistory`、`chat.loadError`、`chat.loadOlder`、`chat.loadingOlder`、`chat.processingOlder`、`chat.retryOlder`、`chat.historyStart`、`image.open/loading/failed/dialog/close`。审计脚本 `D:\tmp-shots\audit-i18n.mjs` 输出 `missing: []`。
+- 验证：`npx tsc --noEmit` exit 0；`npx vitest run` **77 files / 822 passed**（本刀新增 `ChatFlow` 助手分叉 1 条、`TranscriptRow` 压缩卡 1 条）；真机暗色点第一颗助手分叉，父会话 `s_7e6…` 切到子会话 `fb1c…`，子会话 1 个助手、1 个回合尾；亮色同一会话 4 颗分叉按钮（2 助手 + 2 回合尾），截图 `studio-message-fork-light-1600.png`。测试子会话日志已从 `C:\Users\Administrator\.hearth\sessions` 删除。
+
+### 4.24 命令与上下文八件接真实事件面（不再只是能编译）
+
+- **终端命令有真实行**：`web/src/api/events.ts` 新增 `terminal/run`、`terminal/end` 的 payload 与 `KNOWN_EVENT_TYPES`；`web/src/state/rows.ts` 生成 `TerminalRow`。`terminal/end` 没有 commandId，按「同一 command + cwd 的最后一条未完成终端行」合并；空 cwd 归一成 `undefined`，不把 `""` 当成一个真实目录。
+- **压缩事务有真实行**：`compaction/start`、`compaction/summary-error`、`compaction/end` 按最后一条未结束的 compaction 行合并成 `CompactionTxnRow`；成功态的 `compaction/end` 让位给已有的 `CompactionItem` 摘要行，只有失败或进行中才画事务卡，避免同一件事画两遍。
+- **请求上下文只报日志里有的事实，正文另有真实来源**：`request/context` 的 payload 只有 `provider/model/messages/tools/temperature/maxTokens/stop/systemBytes/systemFingerprint`，正文不进每条请求；HTTP 创建的 `session/start` 也不知道下一轮用哪个能力包，所以 resident loop 在首条 `request/context` 前写一次 `session/system`（`system`、完整字节数、指纹、截断标记）。`ContextInjectionRow` 报 provider/model/messages/tools/bytes/fingerprint；`SystemPromptRow` 展开的是 `session/system.system` 或 CLI 日志 `session/start.system` 的真实正文，两者都没有时才写「正文未写入日志」，不伪造正文。
+- **命令节点来自命令日志**：`command/run` 的 payload 是 `{command,name,outcome,idempotencyKey}`，只接受 `/plan`、`/help`，`outcome` 为 `handled`，只进日志、不进模型历史。`POST /api/sessions/{id}/command` 要求 `Idempotency-Key`（201 新建、200 重放、422 未知命令、428 缺键），Composer 先等日志写入成功再清草稿；`CommandRunRow` 只渲染真实 `command/run`。
+- **审批行用真实工具参数**：审批卡的命令从 `tool args` 的 `commandOf` 提取，不再从摘要或标题猜。
+- **QuotaNoticeHost 接到帧级**：`web/src/state/notice.ts` 是全局一份通知；`HearthClient` 的 `onError` 只在 429/402 或错误码含 `QUOTA` 时抬提示，其他失败仍归调用点。`App.tsx` 根节点渲染宿主，离开聊天页不会丢掉这条账号级事实。
+- 真机：IDE 终端在 `s_2jnxzc5fzym8xc6mb4pesdwasw` 执行 `echo hearth-terminal-probe`，日志写入 `terminal/run` seq 45、`terminal/end` seq 46，界面显示回显与退出码 0（`D:\tmp-shots\studio-terminal-run-light-1600.png`）。现有日志没有 compaction 事务与真实 429/402，因此这两条只有组件/投影测试，没有假装有真机截图。
+
+### 4.25 全站文案外置与中英双语（源码级，不是只补渲染词条）
+
+- `web/src/i18n.ts` 成为唯一文案表：ZH **857 键**、其中 **807 个含 CJK 的唯一值**；`EN_BY_ZH` **825 条**；渲染路径实际用到 **720 个键**，`missingEn` 与 `unknown` 都为空。两轮 OXC AST/字符串 codemod 处理了 35 个 TSX 的 379 处 JSX 文案与 57 个文件的 337 处字符串/模板，组件里不再有中文字面量（`web/scripts/audit-strings2.mjs` 输出 0；临时 codemod 脚本已移出仓库）。
+- **运行时语法也有测试**：`web/src/i18n.test.ts` 断言中英 key 集合一致、所有含 CJK 的中文值都有英文值、非空 key 都有英文 label；`statsCountText` 的单复数用例钉住 `1 turn · 1 step` / `2 turns · 3 steps`，不再出现 `1 turns · 1 steps`；回合尾的 `row.turn.number` / `row.turn.reason` 也进词条表，英文为 `Turn {turn}` / ` ({reason})`，真机不再把中文全角括号漏进英文界面（实测 `turn 1 ended (error)`，首字母小写来自既有 `text-transform: lowercase` 版式）。
+- **模块级 `t()` 冻结语言已清**：设置页主题/字号/过程档位/节导航、计划与状态词、工具标签、能力分组、附件提示、停靠页签、斜杠命令帮助等都改成「存 key，渲染时 `t(key)`」或函数；`web/scripts/audit-module-t.mjs` 结果为空，不存在“切了语言但某些标签还停在旧语言”的假双语。
+- **英文不是中文的逐字影子**：`t` 支持插值；计数词按语法数分 singular/plural（`1 file` / `3 files`、`1 reply` / `3 replies`、`32 process rows collapsed`），回合尾写 `Turn 3 · Changes`，不出现 `1 replies` / `Turn 3 changes` 这种拼接病。内置三个包的名字与说明也按 slug 翻译，自定义包仍显示服务端原文，界面不改写用户数据。
+- **语言开关**：设置页「界面语言」有中文/English 两档，写 `hearth.ui-locale`；`App.tsx` 用 `useLocale()` 并在 `<AppFrame key={locale}>` 上强制换语言重挂载，已存的中文界面在同一页点回中文立即恢复，不需要刷新。`document.title` 也跟随语言（`hearth local UI` / `hearth 本地界面`）。
+- **原生文件控件的语言洞补掉**：原生 `<input type=file>` 的「选择文件 / 未选择文件」跟浏览器语言走，不跟界面语言走；现在可见入口是应用自己的「选择文件 / Attach」按钮，原生 input 只留在 DOM 里接收 `change`，按钮保留 tab 序与键盘可达性。
+
+### 4.26 亮色与暗色的全页对比度审计（修复后复跑为 0）
+
+- 审计脚本遍历六个真实页面（新会话、标准会话、详细会话、终端、浏览器、设置），逐层合成背景色，按 WCAG 大/小字阈值报低于 4.5/3.0 的可见文本；同时报亮色下的大面积深底块。
+- 修复前亮色问题数 **87 / 27 / 71 / 64 / 82 / 86**，集中在 `rgb(114,120,111)` 的 muted 与 `rgb(197,77,45)` 的链接/小字。已把亮色 muted 改为 `rgb(100,105,97)`、亮色链接/强调改为 `rgb(177,60,29)`，并把选中包卡的 emoji 从强调红改为 `--action-primary-text`。
+- 选中包卡在亮色下原是一整块深林底；现改为纸面浅绿底 + 森林边框/勾选，深底块归零，选中态仍清楚，暗色保持原来的深绿卡。
+- 暗色复验抓到绿色状态字/“+N”、陶土色 `工作现场`、错误红在深底上的低对比；在 `html[data-theme='dark']` 与 `prefers-color-scheme: dark` 两处都换成语义更亮的成功/警告/错误/链接色，避免 `@media` 块覆盖显式主题的老问题。
+- 最终：**亮色 6 面 0 问题、0 个亮色深底块；暗色 6 面 0 问题**。这一轮又把审计从运行时抽样推到**静态声明级**：`web/scripts/audit-light-css.mjs` 解析 16 个样式文件、**1035 条颜色声明**，检查 token→token、`var()`、`color-mix()` 的真实合成结果与文本对比度，并扫非 token 颜色字面量；修复后 `lowContrast: []`、`hardcoded: []`、`hardcodedCount: 0`。`web/src/styles.css` 当前 **2647 行**，不是 2552 行。这仍不等于逐条阅读每一条布局规则；隐藏态、未截图错误态、极端窄屏与 reduced-motion 仍需按需补，不能拿「0 条颜色问题」代替它们。
+
+### 4.27 `session/system`：HTTP 会话的上下文正文有真实来源
+
+- **问题不是投影，是日志缺字段**：HTTP 层创建 `session/start` 时 resident loop 还没出现，它不知道下一轮会用哪个能力包，所以 seq 1 只有 `workspace/model/startedBy/workbench`，没有 `system`；`Agent::ensure_session` 看到 `last_seq > 0` 又直接返回，Web 路径永远拿不到 CLI 路径才有的 `session/start.system`。原来的上下文节点只能一直显示「系统提示正文未写入日志」——真实，但空。
+- **新增一次性事件 `session/system`**：`EventType::SESSION_SYSTEM = "session/system"`，payload `{system, systemBytes, systemFingerprint, systemTruncated, workbench?}`。`ensure_system_logged()` 对已有 `session/start` 的日志先扫是否已有 `session/start.system` 或 `session/system`；没有就用与 `session/start` 相同的 8 KiB 裁剪规则写一条，`systemBytes` 是完整长度，`system` 是裁剪后的正文。CLI 日志已有 `system` 时绝不重复写；`workbench/switch` 后的新 Agent 会重新写，投影遇切换先清旧正文再等新事件，避免旧正文配新指纹。
+- **不改 `request/context` 的既有契约**：每条请求仍然只记 `systemBytes/systemFingerprint`，不复制整段提示词进历史；正文由 `session/system` 提供。`web/src/state/rows.ts` 的 `RowAccumulator` 捕获 `session/start` 与 `session/system` 的 `system`，填给后续 `request/context`；`session/system` 自身返回 `null`，不在转录里重复显示整段提示词。
+- **真机顺序（新会话 `s_e0xyej3z0bepcjgknf4w3yhwmg`）**：`1 session/start → 2 turn/start → 3 user/message → 4 session/system → 5 command/run → 6 step/start → 7 request/header → 8 request/context → 9 llm/call → ...`。seq 4 的 `system` 以 `<!-- workbench:general -->` 开头，`systemBytes=1635`，`systemFingerprint=7926158c3820e68b`；seq 8 的 `request/context` 报同一组字节与指纹。浏览器详细档展开 `System prompt` 后显示这段真实中文提示词，不是 UI 拼出来的。
+- **验收截图**：`D:\tmp-shots\audit-context-live-en-final.png`（1280×960 英文亮色详细档，同一屏可见 `/plan Done` 命令节点、Context injection 的 1635 bytes / 指纹、System prompt 的真实正文、统计条 `1 turn · 1 step`、`Sequence 14 Online`）；`D:\tmp-shots\audit-turn-tail-en-final.png` 滚到回合尾，证明英文标点为 `turn 1 ended (error)` 而不是中文全角括号。`D:\tmp-shots\audit-command-live-en.png` 是标点修复前的对照图。
+- **测试**：`crates/agent/tests/agent.rs` 的 `http_start_without_system_gets_one_session_system_row` 从真实 HTTP 入口断言只写一次；`tests/e2e/tests/acceptance.rs` 的 HTTP 面契约把 `session/system` 放进合法顺序，同时保留 CLI 路径的 `assert_plain_turn` 不含该行，证明两条路径没有互相污染。
+
+### 4.28 细节打磨：窄屏设置导航、卡片网格、占位色与英文标点
+
+- **900px 以下设置导航不再占掉首屏**：`studio.css` 把 `.settings-nav` 改为 static + 横向 wrap chips，选中态只留底色和边框、去掉左侧 inset 强调线。768px 下原来是 660px 宽、约 250px 高的竖列；现在一行六个节名，正文从首屏开始。560px 自动换成两行，链接仍可点。
+- **卡片宽度按内容而不是空轨道**：`nav-cards` / `settings-cards` 从 `auto-fill minmax(225/220px, 1fr)` 改为 `auto-fit minmax(200px, 1fr)`。768px 下三张包卡和三档过程卡都是整齐三列；1280px 下 `auto-fit` 把空轨折掉，三张卡铺满内容宽，而不是三张窄卡加一条空列。≤720px 两处都改成单列，避免 560–720px 出现 2+1 的孤儿行。
+- **字号行在 560px 不再被挤成 7 个字宽**：`.settings-font-row` 在 ≤720px 变单列，滑块换到说明下方并吃掉剩余宽度。这里修的是一个真实的层叠错误：响应式块原来写在 `.settings-font-row` 基础规则之前，同特异性被后面的基础声明覆盖，浏览器仍算两列；把整块移到 `settings.css` 末尾后才生效。560px 真机复验 `.settings-font-row` 单列 465px，说明和滑块都完整。
+- **英文句号回到英文**：`FontSizeRow.tsx` 里写死的 `。` 拆成 `settings.font.currentBefore` / `currentAfter` 两个 i18n 键；英文实测 `Currently 14px, default 14px.`，中文仍是 `。当前 14px，默认 14px。`。新增 `SettingsPage` 用例断言英文不含全角句号，并在 `afterEach` 恢复中文，避免英文测试污染其他用例。
+- **占位文字不再用浏览器默认灰**：`.nav-input::placeholder` 明确使用 `--text-muted`；composer 占位也从 78% 混合改为完整 muted。1280 实测两者均为 `rgb(100, 105, 97)`，在 `rgb(244, 244, 239)` 上对比度 5.10:1；11.5px 的输入提示也过 4.5:1。
+- **侧栏 tooltip 先给完整标题**：折叠轨道和宽栏都把标题放第一行；折叠态第二行是相对时间与状态，第三行保留 id；宽栏第二行是工作区，第三行 id。1280/768 下被省略号截断的会话名现在 hover 能看全，id 仍可追溯。`Sidebar.test.tsx` 保留「id 仍可达」的断言，并新增折叠态 tooltip 必须含完整标题。
+- **验收截图**：`polish-final-settings-1280.png`、`polish-final-new-1280.png`、`polish-final-session-1280.png`、`polish-final-settings-768.png`、`polish-final-new-768.png`、`polish-final-session-768.png`、`polish-final-session-768-collapsed.png`、`polish-final-settings-560-stacked2.png`、`polish-final-settings-560-process2.png`、`polish-final-new-560.png`。560px 的字号行与过程卡另有 DevTools 注入预览图，作为改源码前的对照。
+
+### 4.29 设置页改成 Morrow 式 Modal 组件壳：结构照搬，命名与视觉换回 Hearth
+
+- **为什么重做**：上一版只借了 Morrow 的「左栏 + 单面板 + tablist」信息架构，仍然把设置做成 `#/settings` 全页表单，标题、关闭、图标分类、底栏与覆盖层都没了；用户对着 560px 截图指出「没用到这个组件 UI」。这一版把 `SettingsModal` 的壳真正落成 Hearth 的 `settings-dialog`：窗口级 `settings-layer` + `role="dialog"` 面板，标题栏（设置 + 关闭）、左侧分类栏（图标 + 名称）、右侧唯一滚动面板、面板页头、设置卡、底栏说明 + 「完成」。桌面 1080×820；900px 以下整屏，不把 1080 的固定宽塞进 560。
+- **打开与关闭**：设置不再是替换主内容的路由。`App` 记录最后一个非设置路由 `viewRoute`；`#/settings` 只负责挂覆盖层，`AppFrame` 继续按 `viewRoute` 渲染会话或新会话页，因此底下的会话不会被卸载、右栏与终端不会被掐断。关闭（X / 完成 / Escape / 点遮罩）回到打开设置前的 hash；直接以 `#/settings` 冷启动时背景回落到新会话页。`SettingsPage` 的 `role="dialog"`、`aria-modal`、`aria-labelledby` 与打开时焦点落在当前 tab 都已接上；关闭后焦点回到打开它的那个按钮，Tab 被圈在 dialog 内，四个关闭入口走同一个 `onBack`。
+- **组件层级**：`SectionShell` 现在把页头（h2 + 说明）放在卡外，内容放进 `.settings-section-card`。这是 Morrow 设置中心与普通表单最明显的差别：读者先看见「这一节是什么」，再看见「这一节能改什么」，不会每节都变成一张从头包到尾的大白纸。每个节仍是 `role="tabpanel"`、`hidden={!active}`、`tabIndex={active ? 0 : -1}`；tab 按钮带 `aria-selected`、`aria-controls`、`tabIndex`，方向键（上下左右）、Home、End 会同步切换面板并把焦点放到新 tab。
+- **视觉边界**：只使用 Hearth 的类名与令牌：`settings-dialog`、`settings-nav`、`settings-panel`、`settings-section`、`settings-section-card`、`settings-row`、`settings-choice`；选中项是 2px `--accent` 左线 + `--bg-raised` 底，面板头与卡是 `--bg` / `--bg-raised` 两层纸；图标是 Hearth 的单字符线标（`◐ ≡ ▦ ✦ ⚿ ⓘ`），不是 Morrow 的 lucide。没有 `st-*`、黑金、serif、Zustand 或 Electron 依赖。
+- **层叠与窄屏**：设置层 `z-index: 80`，高于 AppFrame 的移动抽屉（sidebar 71、mask 70），否则 560px 打开侧栏时设置会被抽屉切成左右两半。`settings-panel` 在移动端 `flex: 1 1 auto` 填满剩余高度，短节不会把底栏顶到中间。900px 以下左栏变横向分类条；≤620px 让分类条换行，英文的六项不再被横向滚动条藏掉最后两节。`scrollbar-gutter: stable` 仍保留，从高的「外观」切到矮的「关于」时卡片不横跳。
+- **一处真实的层叠缺陷（保留）**：`studio.css` 里曾留着一整段旧设置页样式，与 `settings.css` 抢同一批选择器。第一次 768px 截图因此左栏消失、卡片占满整行；已从 `studio.css` 删掉整段设置样式与 1100/900px 下的设置规则，设置页布局只由 `settings.css` 定义。
+- **选中 chip 的 hover 层叠（保留）**：主题/语言按钮同时是 `.button`、`.button-ghost` 与 `.settings-choice`；`.button-ghost:hover:not(:disabled)` 的特异性高于 `.settings-choice[aria-checked='true']`，鼠标停在选中项上时会把选中边框改成透明。现在选中规则提到 `.button.settings-choice[aria-checked='true']` 并显式覆盖 `:hover` 的边框、底色与文字色，选中态在 hover 下仍然可见。
+- **真机读数**：1280×960 亮色下 dialog 1080×820（x=100、y=70），左栏 184×693，面板 client 879，外观卡 819×486，底栏 1078×59；六节 `scrollWidth ≤ clientWidth + 2`。768×900 整屏，左栏一行 49px，面板 client 753、外观卡 729，面板 `scrollHeight 770 > clientHeight 746` 可滚；560×900 整屏，左栏中文 49px、英文 83px 两行，面板 client 545、外观卡 521，底栏 51px。560px 下恢复按钮仍是内容宽，不铺满整行。
+- **验收截图**：`settings-dialog-1280-zh-final.png`（1280×960 亮色中文，dialog + 会话背景）、`settings-dialog-1280-light-v2.png`（1280×960 亮色中文，冷启动新会话背景）、`settings-dialog-560-zh-v2.png`（560×900 亮色中文，整屏、左栏一行）、`settings-dialog-560-en-v4.png`（560×900 亮色英文，左栏两行）、`settings-dialog-768-light-v1.png`（768×900 亮色中文，整屏）、`settings-dialog-1280-dark-final.png`（1280×960 暗色中文）、`settings-dialog-1280-process-v1.png`（过程节）、`settings-dialog-1280-workbenches-v1.png`（工作台节）。这些截图来自 5173 上的新前端源码，不是 9400 里的旧二进制。
+
 ## 5. 与 DSH 的行为差异（诚实清单）
 
-- 布局状态刷新即重置（DSH 相同）。
+- 停靠的开合、页签和右栏宽度会存在本机浏览器里，刷新后恢复；DSH 刷新重置。全屏仍是一次性的，不恢复。
 - **左栏的分组标题只写项目名**（路径最后一段），完整路径在 title 属性上；`D:` 这种只有盘符的情况退回 shortWorkspace 的「…/前一段/末段」。DSH 的分组是用户可命名的工作区，hearth 的工作区是启动参数里的一个路径，所以这一格只能是推导出来的名字，不是读者自己起的。
-- **颜色是照 DSH 实测值对上的，不是照设计规范推的**：侧栏 rgb(27, 27, 28)、卡片 rgb(21, 21, 23)、composer rgb(44, 44, 46) 三个值来自 DSH 真窗口的像素取样。DSH 换主题时这三个值不必跟着变——hearth 有自己的三层令牌，--bg-nav 在亮色主题下走 bluish-100。web/src/styles.css 里既有的 2552 行没有逐条重审，这一轮只动了这些表面的入口。
-- 左栏版本号显示 `—`：HearthApi 没有 health 方法（`web/src/api/protocol.ts` 的 Health 有 version，但客户端没接）。
+- **颜色是照 DSH 实测值对上的，不是照设计规范推的**：侧栏 rgb(27, 27, 28)、卡片 rgb(21, 21, 23)、composer rgb(44, 44, 46) 三个值来自 DSH 真窗口的像素取样。DSH 换主题时这三个值不必跟着变——hearth 有自己的三层令牌，--bg-nav 在亮色主题下走 bluish-100。`web/src/styles.css` 当前 2647 行，没有逐行读完；这一轮做的是静态声明级颜色审计（16 个文件 / 1038 条声明，`lowContrast` 与 `hardcoded` 都为空，§4.26），加上运行时六面可见文本对比度审计。静态审计覆盖 token 与真实 tint，但不等于逐条阅读布局规则：隐藏态、未进入截图的错误态与极端窄屏仍需后续按需补。
+- 左栏版本号现在和设置页共用 `/healthz` 的 `version`；读不到仍画 `—`，不按协议版本编一个。它显示的是构建版本（本机为 `v0.0.0-dev`），不用于开关特性。
 - 字号已接线，但**只覆盖主要文字表面**：`web/src/styles/typography.css` 让正文、composer、工具参数与输出、代码块、编辑器文本、终端与错误码跟着 `--hearth-font-size-*` 变（真机实测设为 18 后 `body` 与 `.composer-input` 的计算字号都是 18px）。侧栏的 13/12/11px、状态栏、设置页自身、按钮与头部标题仍写死 px——它们是次要标签，不是读书的地方；文件头列明了这张清单，没有假装全站都跟着变。
 - 新建会话快捷键是 **Alt+N** 不是 Ctrl+N：Chrome/Edge 保留 Ctrl+N，页面抢不回来；DSH 是桌面壳所以能用 Mod+N。左栏提示与 App 的 keydown 都已按 Alt+N 落实。
 - 沙箱与审批在设置页只读：它们由启动参数决定，界面上能放宽沙箱的开关是后门。
-- **dock 与 tabs 现在生效，但只有三个占用者**：`dock` 决定进会话时右栏默认开哪一页（none 不开、files、terminal、manuscript），`tabs` 决定 tab 条上有哪些页。文件、终端、手稿三页已接；DSH 的 `sidebar-browser` 没有搬，所以包里写第三个以外的东西会被过滤掉，tab 条退回「至少文件」而不是画一个点不开的页。停靠状态（开合、当前页、全屏）**只活在内存里**，刷新即重置——DSH 也是这样（`web/src/state/dock.ts` 文件头写了为什么不做 localStorage）。`skills` 与 `experts` 字段仍然只解析、不强制。
+- **dock 与 tabs 现在生效；三个包声明页之外另有跨包计划页与全局浏览器页**：`dock` 决定进会话时右栏默认开哪一页（none 不开、files、terminal、manuscript），`tabs` 决定 tab 条上有哪些包声明页。文件、终端、手稿三页已接；包里写这三个以外的东西仍会被过滤掉，tab 条退回「至少文件」而不是画一个点不开的页。「计划」不来自包声明：它读会话日志里最新一次成功的 `todo_write`，任何工作台都能看到；页签由前端插在工作区之后，空计划也如实写「还没有计划」。浏览器页同样不来自包声明，`withGlobalDockTabs` 把它追加在所有包页签之后，任何会话都能用；它不改变后端的 `tabs` 白名单。工作区与终端页上方另有一条计划摘要：完成数 / 总数、当前步和进度，换页签时不消失；点它打开整页计划，计划页自己激活时摘要让位，不重复两块同样的数字。停靠状态的开合与当前页按会话存在本机浏览器里，右栏宽度按窗口存在本机浏览器里；刷新后恢复。全屏仍是瞬态，刷新回到普通网格——把整窗让给右栏不该成为默认。`skills` 与 `experts` 字段仍然只解析、不强制。
+- **改动模式现在是双区**：工作区的「改动」或「本轮改动」打开时，上方是 diff / 按轮改动，下方是 212px 的同会话终端。终端不再由面板自己持有一条 socket：App 每会话创建一份 `TerminalStore`，整页「终端」页签和双区底部的 `TerminalDock` 读同一份日志、同一条连接；切到编辑器只是收起底部视图，不重开连接。没有打开改动或终端时，不会为一次会话预先连一条终端 socket。双区里的终端输入仍是逐条命令，一次一条，与整页终端一致。
+- **回合尾接上本轮改动**：每轮结束时，`ChatTurnTail` 的宿主槽除了回复 / 工具 / 耗时，还多一行「第 N 轮改动 · N 个文件 · +A −B · 文件预览 · 查看改动」。数据只来自 `turnChanges` 里已报告行号的写入；点击由 App 打开右栏并切到文件页，`Workbench` 收到 `changesRequest` 后切到「本轮改动」，不先闪一下编辑器。请求带着被点那一行的轮号，右侧列表会把对应一轮滚进视野并短暂标出，多轮会话里不会只看得到最新一轮；老 `Transcript` 回退路径也接了同一行。窗口太窄或没有右栏时不画这一行，避免放一个点不开的按钮。
 - 头部模型可能显示「未记录」：新建会话时模型留空，`session/start` 里就没有模型（进程的 `--model` 默认值不写进日志），实测 `detail.model` 是空串。要显示这一轮真正用的模型，得从 `request/header` 事件折出来，属后续。
 - 可自愈的读失败现在先自己重试三次（约 4.6s）才把消息落到面板上：一次连接重置不该留下一块死面板。404 这类不会自愈的失败立刻报，不等阶梯。
 - 过程可见性三档（精简/标准/详细）接上了，默认**标准**：精简只留你、助手、审批、错误、压缩提示；标准的边界是「工具调用与一轮结束」；详细画日志里真实存在的每一行（包括未知事件）。切到详细时多出来的行会立刻出现——虚拟化器原本要等下一次事件才重排，一个实测到的真 bug，已修。
-- **reasoning 接上了，图片/文件插槽还没有**：`assistant/message.reasoning`（§4.0.15）已从 SSE 一路落到 ReasoningRow，真机上能展开看到（§4.17）；`UserContent` 的附件卡仍只折成 label，因为投影不保留 name/bytes，`renderSlot` 的 images 分支返回 null 而不是画一个取不到的图。
-- **消息动作条目前只有「复制」**：`MessageIconActions` 的分支按钮在没传 `onBranch` 时根本不该渲染，而 hearth 客户端没有「从这条消息分叉」的通路（服务端有 fork，界面没接），所以实机只看到一颗复制；压缩标记也一样，只有日志里真有压缩事件才出现。
+- **reasoning 与图片/文件插槽都已接上，边界不同**：`assistant/message.reasoning`（§4.0.15）已从 SSE 一路落到 ReasoningRow，真机上能展开看到（§4.17）；`user/message.attachments` 现在保留 `id/name/path/bytes/mediaType`，文件附件画真文件卡、图片附件经会话级 loader 读 `/api/sessions/{id}/attachments/{id}` 后画图（§4.21）。仍然只有日志里写明的附件：本地工作区路径 `fileMediaUrl` 对没有 blob id 的引用返回 undefined，这种引用不会画成图片，而是退回文件卡。
+- **消息动作条现在有「复制」与「从这里分支」**：回合尾的 `MessageIconActions` 接上了真实 `forkAt`，切点来自 `turn/end` 的 `endSeq`，不是时间戳；压缩标记也只在日志里真有压缩事件时出现。压缩事件本身还没有单独的事件卡，`context/compressed` 仍走既有的 `CompactionItem`。
 - **运行时钟不是日志里的一行**：它由 `state.rows` 里最后一个 turn/start 折出 `startTime`，渲染在虚拟化列表之外，所以不参与「第 n 行 = 第 n 条记录」的对应，也不进滚动锚定的行索引；会话断开时`paused` 让读数停住。
 - **过程折叠的三条取舍**：`turn/start`、`turn/end` 在精简/标准档只算结构（计入「已收起 N 行过程记录」，不画行），详细档照画；没有工具行的过程组不折，事件行直接铺开（否则 `session/start` 会得到一个只有一行的折叠头）；回合尾只在**非精简档**出现，且只报有根据的字段——provider 没给用量就不写 token。
 - **过程组的活动词表是本地维护的**：过程头由 DSH 的 `processTitle` 生成，词表在 `web/src/components/ChatProcessGroup.tsx` 的 `TOOL_ACTIVITY`，收 `fs_*` 与 DSH 风格别名，未收录的工具归到 `tools`（显示「调用工具」）而不是露出 `fs_xxx`。它不会自动跟着新工具走：加内置工具时顺手补一行，否则读者看到的是「调用工具」。
@@ -472,7 +572,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 - **标准档的过程头不带次数**：DSH 只报活动（「写入文件」），§4.8 里那个「· 1 次」是自己加的，已去掉。
 - **整回合折叠没有接**：`foldCompletedTurns` 与 hearth 自己的三档是两套机制，同时生效会打架；适配层让 `useChatNodeProcess` 恒返回 `undefined`，`ChatNodeSeat` 因此永远渲染成员。
 - **过程组没有 DSH 的展开动画**：`flow-motion.ts`（22.9KB）与 `use-chat-viewport.ts`（51KB）没有搬，展开是瞬时的高度变化；虚拟化仍按条目算，滚动锚定沿用原有实现。
-- **容器换成了 DSH 的，长会话的代价也说清楚**：默认路径现在是 `ChatView`（§4.18），它按 DSH 的假设工作——服务端有 older 分页、滚动位置可持久化、划词交互有 `dispatchInteraction`。分页在 hearth 里不存在（`hasMore` 恒 false），划词面板也不会弹（没有 `dispatchInteraction` 的接收方）；滚动位置已经改成按会话存浏览器本地存储（§4.18 第 5 条），但**它记的是锚点行 + 偏移，不是像素**：锚点行不在（被压缩挡住、换了档位）时会重锚到第一行并如实改写存档，而不是假装回到原处。换来的是 DSH 的贴底跟随、反向滚动、回合轨与「回到最新」。老的虚拟化转录留在 `localStorage['hearth.chatView']='off'`，长会话撑不住时一个键退回去。
+- **容器换成了 DSH 的，长会话的代价也说清楚**：默认路径现在是 `ChatView`（§4.18），它按 DSH 的假设工作——服务端有 older 分页、滚动位置可持久化、划词交互有 `dispatchInteraction`。分页现在接上了（§4.22：首屏只读尾页、`before` 向前翻、旧页 prepend），但老 `Transcript` 仍全量读取；划词面板也不会弹（没有 `dispatchInteraction` 的接收方）。滚动位置已经改成按会话存浏览器本地存储（§4.18 第 5 条），但**它记的是锚点行 + 偏移，不是像素**：锚点行不在（被压缩挡住、换了档位）时会重锚到第一行并如实改写存档，而不是假装回到原处。换来的是 DSH 的贴底跟随、反向滚动、回合轨与「回到最新」。老的虚拟化转录留在 `localStorage['hearth.chatView']='off'`，长会话撑不住时一个键退回去。
 - **新容器的文件通路依赖「右栏能展开」这一个前提**：助手正文里像路径的片段现在是可点的（`a.md-file-link`），点了会开右栏的文件面板并跳到那一行（给了 `line` 时）。窄窗口（`< 900px`，没有右栏）里这条通路如实失败并说「右栏的文件面板没打开，跳不过去。」——不是静默什么都没发生。老的 `Transcript` 路径里没有这条通路（它不经过 ChatViewHost 的 `openFile`），也不经过 Markdown 的 opener 注册。
 - **WS 快照与 HTTP detail 是两种形状（刻意）**：快照 session 是 protocol-1 冻结的八键 `StreamSession`，不带 title/workbench/pendingApproval；客户端把快照合并进 HTTP detail 而不是替换，首条用户消息后补读一次 detail 取标题。判据与理由见 §4.5 与契约 §4.8。
 
@@ -705,19 +805,157 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 一个必须写下来的判据：**「看起来像」要用颜色值和盒子量出来，不能用形容词**。这一轮的四处修法全部来自两边的实测读数差；凭印象调色只会把 35 改成另一个猜的数。
 
+### 6.16 停靠持久化与左栏版本号这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0（`D:\tmp-shots\web-tsc-frame-final.log`） |
+| `npx vitest run` | **74 files / 796 passed**（上一轮 73 / 789；新增 `state/frame.test.ts` 3 条、`DockStore` 持久化 4 条、App 版本 1 条） |
+| `npm run build` | exit 0，**1380 modules**，`D:\tmp-shots\web-build-frame2.log` |
+| `cargo build --bin hearth` | exit 0，`D:\tmp-shots\hearth-build-frame2.log` |
+| 编程包持久化 | 初始 `files / 800`；切终端并把宽度调到 `776` 后刷新，仍是 `terminal / 776`；再收起右栏刷新，仍关着（`open:false`） |
+| 写作包刷新 | 手稿页在包详情回来前不被纠偏成工作区；刷新后仍是「手稿」激活、`open:true` |
+| 左栏版本 | `/healthz` 的 `0.0.0-dev` 显示为 `v0.0.0-dev`，与设置页同源 |
+
+本轮真机脚本：`D:\tmp-shots\verify-frame.mjs`（端口 9659，编程包）与 `D:\tmp-shots\verify-frame-writing.mjs`（端口 9660，写作包）。截图 `studio-frame-persist-1600.png`、`studio-frame-reload-1600.png`、`studio-frame-closed-1600.png`、`studio-frame-writing-reload-1600.png`。两次刷新后的开合/页签/宽度读数一致；未测亮色主题。
+
+### 6.17 浏览器页签、工具卡档位与附件图片这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0（`D:\tmp-shots\web-tsc-all2.log`） |
+| `npx vitest run` | **77 files / 817 passed**（`D:\tmp-shots\web-vitest-all2.log`） |
+| `npm run build` | exit 0，**1385 modules**（`D:\tmp-shots\web-build-all1.log`） |
+| `cargo build --bin hearth` | exit 0（`D:\tmp-shots\hearth-build-all1.log`） |
+| 浏览器页签 | 编程包下 `dock-tab-browser` 可点；地址 `127.0.0.1:9711/browser-a.html` 打开后 iframe `src` 为该地址；再开 `browser-b.html`，后退回 A、前进回 B |
+| 刷新恢复 | 刷新后仍是 `dock-tab-browser`，地址与 iframe 仍是 `browser-b.html`；说明页签与地址记忆都按会话生效 |
+| 亮色 | `hearth.ui-theme` 设为 `light` 后重绘为白底；浏览器工具栏、iframe 边框与警告/状态行没有出现暗底残留 |
+| 工具卡档位 | 标准档真机 DOM 中 `.tool-name` 与 `.tool-call-id` 计数都是 `0`；内部工具名只留给详细档 |
+| 写作包 | 写作会话的 tab 条是 `手稿 / 计划 / 工作区 / 浏览器`，默认仍激活「手稿」；浏览器作为全局页出现，没有被包声明过滤 |
+| 附件图片 | 向 `s_7e6ypp2r4qy744vjb8eyvkawrr` 发一张 26,566B 的 PNG，日志记录 `id=35eb40ce72431621023af5611045739c`；界面里 `.chat-user-image` 的 `src` 是 `blob:http://127.0.0.1:9642/…`，`naturalWidth=420`，同一条消息的文字气泡在图片下方 |
+| 附件路由 | `GET /api/sessions/{id}/attachments/{id}` 返回 `Content-Type: image/png`、`X-Content-Type-Options: nosniff`、`Content-Disposition: attachment`、`Cache-Control: private, max-age=31536000, immutable` |
+
+本轮真机脚本 `D:\tmp-shots\verify-browser.mjs`（端口 9661，profile `D:\tmp-shots\edge-browser-check`）与 `check-extra.mjs`（复用 9661 查标准档与写作包），截图 `studio-browser-a-1600.png`、`studio-browser-b-1600.png`、`studio-browser-light-1600.png`、`studio-browser-writing-1600.png`、`studio-attachment-light-1600.png`。工具卡的档位又用真机 DOM 对数（标准档 `.tool-name`/`.tool-call-id` 均为 0），不再只靠单测。
+
+### 6.18 长会话分页与回合尾分叉这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0 |
+| `npx vitest run` | **77 files / 820 passed**（上一轮 77 / 817；新增 `client` 2 条、`sessionStore` 1 条，`chatEntries` 补 `endSeq` 断言） |
+| `npm run build` | exit 0，**1385 modules** |
+| `cargo build --bin hearth` | exit 0 |
+| `cargo test -p hearth-server --test session_title` | **6 passed**（新增向后读页与 fork 路由两条） |
+| 向后读页 | 会话 `s_7e6ypp2r4qy744vjb8eyvkawrr`：`after=0&limit=10&before=36` 返回 `from=26,to=35`、10 条；再 `before=26` 返回 `from=16,to=25`，顺序升序 |
+| 560 事件会话首屏 | 真机首屏 500 条，第一条 `history message 61`；`[data-chat-history]` 可用，按钮可点 |
+| 加载更早 | 点一次后变成 559 条用户消息，第一条 `history message 2`；`[data-chat-history]` 消失（`from=1`），没有错误横幅 |
+| 回合尾分叉 | 真机点第一颗「从这里分支」后地址从 `#/s/s_7e…` 切到 `#/s/3dd…`，子会话只剩被点的那一轮，无错误横幅；服务端 `POST /fork` 真机返回 `201`、`lastSeq=35`、`turns=2` |
+
+真机脚本 `D:\tmp-shots\verify-fork.mjs`（端口 9662）与 `verify-paging.mjs`（端口 9663）；截图 `studio-fork-before-1600.png`、`studio-fork-after-1600.png`、`studio-paging-tail-1400.png`、`studio-paging-loaded-1400.png`。560 事件会话与分叉子会话是临时验证数据，验证完已从 `C:\Users\Administrator\.hearth\sessions` 删除。
+
+### 6.19 消息级分叉、压缩卡与词条这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0 |
+| `npx vitest run` | **77 files / 822 passed**（上一轮 77 / 820；新增 `ChatFlow` 助手分叉与 `TranscriptRow` 压缩卡各 1 条） |
+| `npm run build` | exit 0，**1385 modules** |
+| `cargo build --bin hearth` | exit 0（只改前端后重建，确保内嵌资源更新） |
+| 暗色助手分叉 | 会话 `s_7e6ypp2r4qy744vjb8eyvkawrr` 的 2 个助手行各有 1 颗可用分支按钮，另 2 颗在回合尾；点第一颗助手按钮后地址切到 `#/s/fb1cba5b01b77d730ed6702f8d315082`，子会话 `assistantRows=1`、`turnTails=1`、无错误横幅 |
+| 亮色分叉 | `hearth.ui-theme` 设为 `light` 后同一路径 `branchButtons=4`、`assistantRows=2`、`turnTails=2`；按钮与复制图标没有暗底残留 |
+| 词条审计 | `node D:\tmp-shots\audit-i18n.mjs` 输出 `known=149, used=117, missing=[]` |
+
+真机脚本 `D:\tmp-shots\verify-message-fork.mjs`（端口 9664）与 `verify-message-fork-light.mjs`（端口 9665）；截图 `studio-message-fork-before-1600.png`、`studio-message-fork-after-1600.png`、`studio-message-fork-light-1600.png`。临时子会话与 560 事件会话均已从 `C:\Users\Administrator\.hearth\sessions` 删除。
+
+### 6.20 命令与上下文、全站双语、双主题审计这一轮（本机实测）
+
+| 检查 | 结果 |
+| --- | --- |
+| `npx tsc --noEmit`（workdir `web`） | exit 0 |
+| `npx vitest run` | **77 files / 827 passed**（新增 rows 的 terminal 合并、拒绝二次合并、request/context 不伪造正文、compaction 合并与可见性） |
+| `npm run build` | exit 0（约 0.7s，1385 modules） |
+| `cargo build --bin hearth` | exit 0，服务重启后 `/healthz` 200（当前 PID 51892） |
+| 终端真机 | 会话 `s_2jnxzc5fzym8xc6mb4pesdwasw` 跑 `echo hearth-terminal-probe`，日志 `terminal/run` seq 45、`terminal/end` seq 46；界面显示命令、耗时 253ms、回显、`Done`，退出码 0 |
+| 请求上下文 / 详细档 | 详细档出现 `Context injection` 与 `System prompt` 行；没有正文，只报字节与指纹，没有编正文；`request/header` 等过程行按详细档展开 |
+| 英文界面 | `verify-i18n3.mjs`（端口 9676）强制 `hearth.ui-locale=en` 后逐页截图；页面标题为 `hearth local UI`，设置/新会话/标准会话/详细会话/终端/浏览器六面除会话标题、消息正文等用户数据外，界面文案无 CJK 残留 |
+| 中文切回 | 设置页点「中文」后 `locale=zh`、标题回 `hearth 本地界面`，同一页立即重挂载，不刷新 |
+| 英文语法 | 回合尾为 `1 reply` / `1 file` / `Turn 3 · Changes`，过程行为 `32 process rows collapsed`；不再出现 `1 replies` / `1 files` |
+| 附件入口 | 英文 composer 的按钮为 `Attach`，原生 file input 的「选择文件 / 未选择文件」不再显示；中文为「选择文件」 |
+| 亮色审计 | 六面 `issueCount` 全 0，`darkBlocks` 全空；选中包卡改为浅绿纸面 + 森林边框 |
+| 暗色审计 | 六面 `issueCount` 全 0；状态绿、增行绿、错误红、链接陶土色在深底上均过 4.5 |
+| 词条审计 | `node scripts/audit-i18n.cjs`（workdir `web`）输出 `zhKeys=852, enValues=824, missingEn=[], unknown=[]`；`audit-strings2.mjs` 源码中文字面量 0 |
+
+截图：`D:\tmp-shots\i18n-settings-en.png`、`i18n-settings-zh.png`、`i18n-new-en.png`、`i18n-session-en.png`、`i18n-session-verbose-en.png`、`i18n-terminal-en.png`、`i18n-browser-en.png`；亮色 `audit-light2-*.png`，暗色 `audit-dark4-*.png`。亮色审计脚本 `audit-light2-theme.mjs`（端口 9675）、暗色 `audit-dark4-theme.mjs`（端口 9677）；两者都强制主题并禁缓存。校准口径：运行时可见文本逐层合成背景审计，不是静态 CSS 逐行审计。
+
+### 6.21 命令节点、上下文正文、双语与静态颜色审计收口（本机实测）
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Rust 全量 | `cargo test --offline` | **1688 passed / 0 failed**（含 `--test contract`、`--test conformance`、`routes_table`、`server_features`、`acceptance`） |
+| 架构门禁 | `cargo run -q -p archcheck --` | `archcheck: ok (.)` |
+| Clippy | `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| 文档链接 | `node scripts/check-links.cjs` | 325 相对链接 + 705 反引号路径 / 113 文件，全部解析 |
+| 译文结构 | `node scripts/check-translations.cjs` | 3 对，`translations match the originals` |
+| 前端类型 | `npx tsc --noEmit` | exit 0 |
+| 前端全量 | `npx vitest run` | **78 files / 837 passed**（含 `sessionStore` 定时器发布与 `i18n` 回合尾标点修复后的全量复跑） |
+| 前端构建 | `npx vite build` | exit 0（684ms；最终复跑） |
+| 词条审计 | `node scripts/audit-i18n.cjs` | `zhKeys 857 / cjkValues 807 / enValues 825 / missingEn [] / usedKeys 720 / unknown []` |
+| 源码中文字面量 | `node scripts/audit-strings2.mjs` | `count 0 / unique 0` |
+| 模块级 t() 冻结 | `node scripts/audit-module-t.mjs` | `[]` |
+| 亮色静态声明审计 | `node scripts/audit-light-css.mjs` | `declarations 1035 / files 16 / lowContrast [] / hardcoded [] / hardcodedCount 0` |
+| 真机事件 | 会话 `s_e0xyej3z0bepcjgknf4w3yhwmg` | seq 4 `session/system`（1635 bytes / `7926158c3820e68b`）、seq 5 `command/run /plan`、seq 8 `request/context` 同指纹；详细档展开显示真实系统提示词 |
+| 英文复数 | 同一真机页 | 统计条 `1 turn · 1 step`；单测覆盖 `2 turns · 3 steps` |
+| 英文标点 | 同一真机页 DOM | 回合尾 `turn 1 ended (error)`，不再是中文全角括号 |
+| 会话首屏 | 端口 9400 全新页面 | 修复前后台 webview 的 rAF 不触发会永远停在 `Connecting / Sequence 0`；改用 `setTimeout(16)` 发布快照后，打开会话即加载到 `Sequence 14 Online` |
+
+截图：`D:\tmp-shots\audit-context-live-en-final.png`（1280×960 英文亮色详细档，命令节点 + 上下文 1635 bytes/指纹 + 真实系统提示词 + `1 turn · 1 step` + `Sequence 14 Online` 同屏）、`audit-turn-tail-en-final.png`（同一页滚到回合尾，`turn 1 ended (error)` 标点可见）、`audit-command-live-en.png`（标点修复前对照）、`audit-command-light-en.png`（旧标准档对照）。限制：这些都是 1280×960 的英文亮色会话页；设置页、新会话页的英文截图沿用 §6.20，未重拍；未知 slash 命令拒绝态没有日志节点。
+
+### 6.22 UI 细节打磨这一轮（本机实测）
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 前端类型 | `npx tsc --noEmit` | exit 0 |
+| 前端全量 | `npx vitest run` | **78 files / 838 passed**（新增 `SettingsPage` 英文标点与 `Sidebar` 折叠 tooltip 断言） |
+| 词条审计 | `node scripts/audit-i18n.cjs` | `zhKeys 861 / cjkValues 809 / enValues 826 / missingEn [] / usedKeys 722 / unknown []` |
+| 亮色静态声明审计 | `node scripts/audit-light-css.mjs` | `declarations 1038 / files 16 / lowContrast [] / hardcoded [] / hardcodedCount 0` |
+| 前端构建 | `npx vite build` | exit 0，686ms（最终构建） |
+| 二进制 | `cargo build --bin hearth --offline` | exit 0，3.12s；由最终构建重启 9400 服务 |
+| 真机 1280×960 | 英文亮色，实际 9400 页面 | 设置导航竖列、包卡三列 271px、过程卡三列 240px；composer 占位 `rgb(100,105,97)` / 13px；正文 `1 turn · 1 step` |
+| 真机 768×900 | 同一页面 | 设置导航横向 chips、正文从首屏开始；包卡三列 222px；过程卡三列 217px；字号行仍两列且文字列 335px |
+| 真机 560×900 | 同一页面 | 设置字号行单列 465px，说明不再竖排成 7 字宽；过程卡单列；包卡单列；设置导航两行 chips |
+| 侧栏 tooltip | 实际 DOM 读数 | 宽栏 `标题\n工作区\nid`；折叠态 `标题\n相对时间 · 状态\nid`，14 条未命名会话仍靠时间与 id 区分 |
+
+截图：`polish-final-settings-1280.png`、`polish-final-new-1280.png`、`polish-final-session-1280.png`、`polish-final-settings-768.png`、`polish-final-new-768.png`、`polish-final-session-768.png`、`polish-final-session-768-collapsed.png`、`polish-final-settings-560-stacked2.png`、`polish-final-settings-560-process2.png`、`polish-final-new-560.png`。限制：本轮只改了 web 层与文档，没有改 Rust；Rust 聚合测试未重跑。560px 的 DevTools 预览图只用于改源码前的对照，最终读数以上面的正式构建截图与 computed style 为准。
+
+### 6.23 设置页 Modal 组件化这一轮（本机实测）
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 前端类型 | `npx tsc --noEmit` | exit 0 |
+| 前端全量 | `npx vitest run` | **78 files / 843 passed**（新增 2 条 `SettingsPage dialog`：dialog 结构 + 关闭/完成；Esc/遮罩/内部点击；另加 1 条 `App` 覆盖当前会话并返回原 hash） |
+| 词条审计 | `node web/scripts/audit-i18n.cjs` | `zhKeys 863 / cjkValues 810 / enValues 827 / missingEn [] / usedKeys 724 / unknown []` |
+| 亮色静态声明审计 | `node web/scripts/audit-light-css.mjs` | `declarations 1041 / files 16 / lowContrast [] / hardcoded [] / hardcodedCount 0` |
+| 前端构建 | `npx vite build` | exit 0，683ms；`index-*.css 141.12 kB`、`index-*.js 733.51 kB` |
+| 二进制 | `cargo build --bin hearth --offline` | **未完成**：正在运行的 9400 进程锁住 `D:\hearth\target\debug\hearth.exe`，cargo 报 `拒绝访问。 (os error 5)`。没有为了重编去杀进程或换 token。 |
+| 文档链接 | `node scripts/check-links.cjs` | 325 相对链接 / 712 反引号路径 / 113 文件，全部解析 |
+| 契约译文 | `node scripts/check-translations.cjs` | 3 组，结构一致 |
+| 真机 1280×960 | 亮色中文，5173 新前端 | dialog `1080×820`（x=100、y=70）；左栏 `184×693` 竖排；面板 client 879；外观卡 `819×486`；底栏 `1078×59`；六节 `scrollWidth ≤ clientWidth + 2` |
+| 真机 768×900 | 同一页面 | 整屏 `768×900`；左栏一行 49px；面板 client 753、外观卡 729；面板 `scrollHeight 770 > clientHeight 746`，可滚 |
+| 真机 560×900 | 同一页面 | 整屏 `560×900`；左栏中文一行 49px、英文两行 83px；面板 client 545、外观卡 521；底栏 51px（英文 54px），说明与「完成」均在视口内；恢复按钮保持内容宽 |
+| 覆盖层 | 从会话打开设置 | `AppFrame` 继续渲染 `viewRoute` 的会话，dialog 之上压暗；关闭回到打开前的 `#/sessions/<id>`，会话没有被卸载 |
+
+截图：`settings-dialog-1280-zh-final.png`（1280×960 亮色中文，dialog 覆盖当前会话）、`settings-dialog-1280-dark-final.png`（1280×960 暗色中文）、`settings-dialog-768-light-final.png`（768×900 亮色中文，整屏）、`settings-dialog-560-zh-final.png`（560×900 亮色中文，整屏、左栏一行）、`settings-dialog-560-en-final.png`（560×900 亮色英文，左栏两行）、`settings-dialog-1280-process-v1.png`（过程节）、`settings-dialog-1280-workbenches-v1.png`（工作台节）、`settings-dialog-560-process-v1.png`（560 英文过程节，面板填满）、`settings-dialog-over-session-v1.png`（从真实会话打开）。限制：最终验收在 5173 的 Vite dev server 上完成，9400 里的二进制仍是旧 build；因此这些截图只能证明前端源码，不代表已嵌入发布二进制。Rust 未改；`cargo build` 尝试过，但被运行中的 9400 锁住 `hearth.exe`。
+
 ## 7. 还没做
 
-- **i18n**：界面文字仍是直接写在组件里的中文（DSH 是 zh 键集为真相、其余语言对照检查完整性）。这是阶段四唯一没做的部分，也最需要单独的提交：它要动每一个组件的字符串，混在功能改动里无法复核。
-- 亮色只在新搬进来的组件上审过一遍（`nav.css`、`header.css`、`settings.css`、`dock.css`、`manuscript.css`、`transcript.css` 零硬编码颜色；`frame.css` 两处已收编），`web/src/styles.css` 里既有的 2552 行没有逐条在亮色下看过。
-- 停靠状态不持久化（见 §5），浏览器页签（DSH 的 `sidebar-browser`）没有搬。
-- 左栏版本号仍是 `—`：客户端没有接 `/healthz` 的 version；设置页的「关于」节已经会显示它，左栏要共用那条读。
-- 包里的 `skills`、`experts` 字段只解析、不强制（服务端不接受任何由界面改写沙箱或审批的东西，这条是刻意的）。
-- **容器已整搬（§4.18），代价是分页与虚拟化**：`ChatView` + 五个滚动/划词控制器现在是默认容器，之前「六块数据面」的判断靠我们自己补了 snapshot 生产者与 23 个宿主 props 兑现；真实缺口（`hasMore=false`、无 older 分页；持久滚动位置与 `openFile` 已在 §4.18 第 5 条接上，但只到「浏览器本地存储」与「有右栏才生效」这一步）在 §4.18 与 §5 里逐条写着。老容器留在 `hearth.chatView=off` 后面。`StatsPills` 已搬并接线（见 §4.16）：活动条用日志里的 `turn/start`、`assistant/message.durationMs`、`tool/result.meta.durationMs` 算，首 token 时刻没记就留空；**用量条**已接（§4.17）：契约新增 `uncachedInputTokens`，拆分不了的旧日志整份不画，而不是猜一个命中率。`TurnNavigator` 已搬并接线，见 §4.14。`@tanstack/react-virtual@3.14.28` 已装（理由与取舍同上节末尾）。
-- **已搬但还没接线的只剩命令与上下文那一族**：命令线八件（`ApprovalCommand`/`GenericCommandCard`/`CompactionCommandCard`/`CommandNodeView`/`ContextInjectionRow`/`SystemPromptRow`/`QuotaNoticeHost`/`ReasoningContent`）。它们能编译，但 hearth 的事件投影不产生对应的节点：日志里没有 DSH 那种 slash 命令节点与上下文注入节点（hearth 的 `terminal/command` 是 IDE 终端策略，不是一回事）。接线等于给投影层加新语义，这不是搬组件能顺带做完的。`ChatFlow`（流程容器）与 `ChatNodeSeat` 本轮已经真的在渲染，不再属于这一栏。
-- **ToolCard 仍是本树自己的**：DSH 的工具卡没有搬，所以展开过程组后卡里露出的仍是 `fs_write` 这类工具原名。
-- **结构化附件**：投影保留 name/bytes 之后，`UserContent` 的附件卡才有真机挂点；图片通路还要服务端给一条可取的媒体 URL（现在 `fileMediaUrl` 对本地路径返回 undefined）。
-
-- **压缩标记与分支动作的真机挂点**：`CompactionItem` 与 `MessageIconActions` 的分支按钮都在树里、都有单测直渲，但要一台真的产生过压缩事件的会话（`context/compact` 之类）才能真机看到前者，要客户端接上「从这条消息分叉」才能看到后者。本轮不编造这两条。
+- **i18n 已做到源码级外置与中英双语**：组件里不再有中文字面量，ZH 861 键 / 其中 809 个含 CJK 的唯一值 / EN 826 条；`audit-i18n.cjs` 的 `missingEn` 与 `unknown` 为空，`i18n.test.ts` 再多一道 key 集合与 CJK 覆盖断言。语言开关与 `document.title` 都跟随；内置包名与说明已翻译，自定义包保留服务端原文。仍未拍板的是「英文是否唯一目标语言」：若还要第三种语言，`i18n.ts` 要再加一张完整表，不能靠英文回退。原生文件控件已换成自己的按钮，不再露出浏览器语言。
+- **亮色与暗色已做运行时全页可见文本审计，并补了静态声明级颜色审计**：六面复跑均为 0 问题，亮色深底块归零（§4.26）；静态审计 16 个文件 / 1038 条声明，`lowContrast` 与 `hardcoded` 都为空。这不是把 `styles.css` 2647 行逐条读完；隐藏态、未截图的错误态、极端窄屏以及 reduced-motion 仍需后续按需补。
+- **命令与上下文八件已接真实事件面**：终端命令、请求上下文、压缩事务、审批命令、QuotaNoticeHost、推理正文都在真实投影/渲染路径上（§4.24）；slash 的 `/plan`、`/help` 有 `command/run` 日志与幂等路由，上下文正文有 `session/system` 的真实来源（§4.27）。诚实的限制是：现有日志没有 compaction 事务与真实 429/402，因此这两条只有组件/投影测试，没有真机截图；未知 slash 命令仍在 Composer 拒绝、不写日志，不伪造一个「拒绝节点」。
+- **容器已整搬（§4.18），代价是分页与虚拟化**：`ChatView` + 五个滚动/划词控制器现在是默认容器；older 分页已接（§4.22），滚动位置只到「浏览器本地存储」，`openFile` 只到「有右栏才生效」；老 `Transcript` 回退仍全量读日志。`@tanstack/react-virtual@3.14.28` 已装。
+- 包里的 `skills`、`experts` 字段只解析、不强制；服务端不接受任何由界面改写沙箱或审批的东西，这条是刻意的。
+- **工具卡是本树自己的，但不再露内部名**：DSH 的工具卡没有搬；本树的 `ToolCard` 已把 `fs_write` 这类内部工具名与 call id 收进详细档，标准/精简档只说「写入文件」（§4.21）。如果以后要求逐像素对齐 DSH 的工具卡，那是另一件搬用工作，不是当前的口径缺口。
+- **浏览器页签是本树自己写的，不是 DSH 的 sidebar-browser**：地址归一化、应用历史、iframe 沙箱、每会话地址记忆与「在系统浏览器打开」已接（§4.21）。诚实的限制是：跨源页面的内部跳转读不到、站点拒绝嵌入时只能外开、关沙箱是当前页临时状态。
+- **压缩事务现在有卡，但没有真机数据**：`compaction/start|end|summary-error` 已按最后一条未结束事务合并，成功态让位给摘要行，失败/进行中才画事务卡（§4.24）。现有会话没有 compaction 事件，真机只验过摘要卡的组件路径；助手消息级分叉已在暗色与亮色真机各走一遍（§6.19）。
 ```text
 MIT License
 

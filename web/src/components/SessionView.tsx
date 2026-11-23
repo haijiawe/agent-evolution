@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import type { HearthApi, OutgoingAttachment } from '../api/client';
 import type { CapabilityReport } from '../api/capabilities';
 import type { Goal } from '../api/goal';
+import { currentRound } from '../api/goal';
 import type { ApprovalDecision } from '../api/types';
 import type { SubagentTree } from '../api/subagents';
 import { SessionStore } from '../state/sessionStore';
@@ -17,6 +18,7 @@ import { CapabilityPanel } from './CapabilityPanel';
 import { Composer } from './Composer';
 import { ErrorBanner } from './ErrorBanner';
 import { GoalPill } from './GoalPill';
+import { PlanPanel, PlanStrip } from './PlanPanel';
 import { SessionHeader, type SessionHeaderStatus } from './SessionHeader';
 import { workspaceName } from './nav/format';
 import { StatusBar } from './StatusBar';
@@ -40,9 +42,14 @@ function chatViewEnabled(): boolean {
 }
 import { RunningStatus } from '../vendor/chat/chat/RunningStatus';
 import { ChatStatsBar } from './ChatStatsBar';
-import { t as chatT } from './chatSeats';
+import { t as chatT, setImageLoader } from './chatSeats';
+import { createSessionImageLoader } from '../state/imageLoader';
 import { Workbench, useWideLayout } from './ide/Workbench';
 import { subscribeOpenInWorkbench } from '../state/openInWorkbench';
+import type { TerminalStore } from '../state/terminal';
+import { latestPlan } from '../state/plan';
+import { fileUnit, t as ui, workbenchName as localizedWorkbenchName } from '../i18n';
+
 
 export interface SessionViewProps {
   api: HearthApi;
@@ -61,6 +68,18 @@ export interface SessionViewProps {
    * 标签页与草稿都还在。它由 App 拥有，所以换会话时这个容器不会跟着重挂载。
    */
   filesSlot: HTMLElement | null;
+  /** 本会话唯一的终端；工作区的改动双区和终端页共用这一份。 */
+  terminalStore?: TerminalStore;
+  /** 停靠套件里「计划」页的容器；计划来自本会话日志里的 `todo_write` 调用。 */
+  planSlot: HTMLElement | null;
+  /** 停靠套件里计划摘要条的容器；它在工作区/终端页上方常驻。 */
+  planSummarySlot: HTMLElement | null;
+  /** 点计划摘要条时打开整页计划；由 App 改停靠页签并回收焦点。 */
+  onOpenPlan(): void;
+  /** 点回合尾的「本轮改动」时打开右栏的逐文件改动；由 App 改停靠页签。 */
+  onOpenChanges?: () => void;
+  /** 从某条消息分叉成功后，由 App 把路由切到新会话。 */
+  onForked?: (sessionId: string) => void;
   /**
    * 详情读回来后把「这个会话跑在哪个包下」报给 App。
    *
@@ -88,17 +107,48 @@ export function SessionView({
   rightOpen,
   onToggleRight,
   filesSlot,
+  terminalStore,
+  planSlot,
+  planSummarySlot,
+  onOpenPlan,
+  onOpenChanges,
+  onForked,
   onWorkbenchKnown,
 }: SessionViewProps) {
+  // 只读一次：开关不是响应式的，改完要刷新页面（真机探针就是这么用的）。
+  const [chatView] = useState(chatViewEnabled);
   const store = useMemo(() => {
     const options = {
       api,
       sessionId,
       token,
       ...(baseUrl === undefined ? {} : { baseUrl }),
+      initialHistory: chatView ? ('tail' as const) : ('all' as const),
+      ...(onForked === undefined ? {} : { onForked }),
     };
     return new SessionStore(options);
-  }, [api, sessionId, token, baseUrl]);
+  }, [api, sessionId, token, baseUrl, onForked, chatView]);
+
+  // 图片插槽是模块级函数（DSH 的形状），没有 props 可以传 loader。这里在渲染期
+  // 就把本会话的 loader 装上，保证子组件第一次 passive effect 时已经能取图；
+  // 真正的清理在下面的 effect 里做，换会话/卸载时撤销 object URL。
+  const imageLoader = useMemo(() => {
+    const created = createSessionImageLoader({
+      sessionId,
+      token,
+      ...(baseUrl === undefined ? {} : { baseUrl }),
+    });
+    setImageLoader(created.load);
+    return created;
+  }, [sessionId, token, baseUrl]);
+
+  useEffect(() => {
+    setImageLoader(imageLoader.load);
+    return () => {
+      setImageLoader(null);
+      imageLoader.dispose();
+    };
+  }, [imageLoader]);
 
   useEffect(() => {
     store.start();
@@ -134,7 +184,7 @@ export function SessionView({
       },
       (error: unknown) => {
         if (!live) return;
-        setReportError(error instanceof Error ? error.message : '能力信息不可用');
+        setReportError(error instanceof Error ? error.message : ui("dyn.21f7e17dc9"));
       },
     );
     return () => {
@@ -170,7 +220,7 @@ export function SessionView({
       (error: unknown) => {
         if (!live) return;
         setSubagentError(
-          error instanceof Error ? error.message : '子代理信息不可用',
+          error instanceof Error ? error.message : ui("dyn.944418c580"),
         );
       },
     );
@@ -205,7 +255,7 @@ export function SessionView({
             }, 400);
             return;
           }
-          setGoalError(error instanceof Error ? error.message : '目标信息不可用');
+          setGoalError(error instanceof Error ? error.message : ui("dyn.3744a9a833"));
         },
       );
     };
@@ -223,6 +273,10 @@ export function SessionView({
   );
   const steer = useCallback((text: string) => store.steerTurn(text), [store]);
   const stop = useCallback(() => store.cancelTurn(), [store]);
+  const runCommand = useCallback(
+    (command: Parameters<typeof store.runCommand>[0]) => store.runCommand(command),
+    [store],
+  );
   const decide = useCallback(
     async (decision: ApprovalDecision, note?: string): Promise<void> => {
       await store.decide(decision, note);
@@ -235,8 +289,6 @@ export function SessionView({
   // The turn is open while it waits for an approval too, so stopping stays
   // available there; only input closes, because the dialog owns the decision.
   const turnActive = running || state.status === 'awaiting_approval';
-  // 只读一次：开关不是响应式的，改完要刷新页面（真机探针就是这么用的）。
-  const [chatView] = useState(chatViewEnabled);
   // 运行时钟的起点取自投影里最后一个 turn/start，不另存一份状态；
   // 连接断开时 paused，时钟冻住而不是假装还在走。
   const runStart = useMemo(() => {
@@ -249,7 +301,7 @@ export function SessionView({
   }, [turnActive, state.rows]);
   // Counted from the projection, not stored twice: `blocks` is what the log
   // wrote, and the marks in `rows` are what those blocks hid.
-  const blocksLabel = `${String(state.blocks.length)} 个块已从模型中隐藏`;
+  const blocksLabel = ui("dyn.6860e3146f", { v1: String(state.blocks.length) });
 
   // The centre column is always this one column. The IDE used to wrap the
   // transcript on a wide window; it is now the frame's right-hand dock, so the
@@ -257,6 +309,17 @@ export function SessionView({
   // answers false where matchMedia does not exist, so a window that cannot be
   // measured never gets a dock it has no room for.
   const wide = useWideLayout();
+  // 回合尾的改动行只负责「把右栏切到逐文件列表」；具体打开哪一页由 App 决定。
+  // request 是本地递增信号：Workbench 可能还没挂载（右栏刚被打开），它一挂上就
+  // 读到这个非零值并切到「本轮改动」，而不是先闪一下编辑器。
+  const [changesRequest, setChangesRequest] = useState(0);
+  const [changesTurn, setChangesTurn] = useState<number | null>(null);
+  const openChanges = useCallback((turn: number) => {
+    onOpenChanges?.();
+    setChangesTurn(turn);
+    setChangesRequest((current) => current + 1);
+  }, [onOpenChanges]);
+  const changeOpener = wide && filesSlot !== null && onOpenChanges !== undefined ? openChanges : undefined;
 
   // 聊天正文里点一个路径，要真的看得见它。右栏是一条 0px 宽的轨道：文件面板
   // 一直挂在里面（标签与草稿不能因为收起而丢掉），所以「打开文件」在收起状态
@@ -285,6 +348,78 @@ export function SessionView({
   // 读失败时不写读取中：错误横幅已经把理由说清楚了，再写读取中是第二句谎。
   const detailLoading = state.session === null && state.loadError === null;
 
+  // 画布抬头只复述日志已经写下的事实：哪个工作台、目标是什么、上一轮写了几个文件。
+  // 不在这里新算「计划完成度」——那会把任务的进展说成一个界面猜出来的数字。
+  const canvasPack = workbench === null ? null : (wb.packs.find((pack) => pack.slug === workbench) ?? null);
+  const workbenchLabel = canvasPack === null
+    ? (workbench === '' || workbench === null ? ui("dyn.62a11f7e31") : workbench)
+    : canvasPack.builtin
+      ? localizedWorkbenchName(canvasPack.slug, canvasPack.name)
+      : canvasPack.name;
+  const lastTurn = state.turnChanges[state.turnChanges.length - 1];
+  const changedFiles = lastTurn?.files.length ?? 0;
+  const addedLines = lastTurn?.added ?? 0;
+  const removedLines = lastTurn?.removed ?? 0;
+  const plan = useMemo(() => latestPlan(state.rows), [state.rows]);
+  const goalText = goal?.text.trim() ?? '';
+  const stateWord = state.connecting
+    ? ui("status.connecting")
+    : state.needsResync
+      ? ui("status.resync")
+      : state.status === 'awaiting_approval'
+        ? ui("dyn.1d4631e011")
+        : state.status === 'running'
+          ? ui("status.running")
+          : state.status === 'ended'
+            ? ui("status.ended")
+            : state.status === 'aborted'
+              ? ui("status.aborted")
+              : ui("status.live");
+  const stateTone = state.connecting || state.needsResync
+    ? 'muted'
+    : state.status === 'awaiting_approval'
+      ? 'wait'
+      : state.status === 'running'
+        ? 'busy'
+        : state.status === 'ended' || state.status === 'aborted'
+          ? 'muted'
+          : 'good';
+  const headerTitle = detailLoading
+    ? ui("ui.f950213ab7")
+    : state.session === null || (state.session.title ?? '').trim() === ''
+      ? ui("dyn.16abc19987")
+      : (state.session.title ?? '');
+  const canvasHead = (
+    <header className="cv-head" data-testid="workbench-canvas-head">
+      <div className="cv-head-top">
+        <span className="cv-kicker">{ui('ui.1569160c6e')}</span>
+        <span className="cv-workbench" title={workbench ?? undefined}>
+          {workbenchLabel}
+        </span>
+        <span className="cv-state">
+          <span className={`cv-state-dot cv-state-dot-${stateTone}`} aria-hidden="true" />
+          {stateWord}
+        </span>
+      </div>
+      <p className={`cv-goal${goalText === '' ? ' cv-goal-empty' : ''}`} title={goal?.text}>
+        {goalText === '' ? ui("dyn.b44953089c") : goalText}
+      </p>
+      <div className="cv-metrics">
+        <span className="cv-metrics-label">{ui('ui.3d32e0a3a6')}</span>
+        <span>
+          <b>{String(changedFiles)}</b>{fileUnit(changedFiles)}</span>
+        <span className="cv-add">{`+${String(addedLines)}`}</span>
+        <span className="cv-del">{`−${String(removedLines)}`}</span>
+        {goal !== null && (
+          <span>{ui("dyn.8df4dd3b28", { v1: String(currentRound(goal)), v2: String(goal.maxRounds) })}</span>
+        )}
+        {state.session?.model !== undefined && state.session.model !== '' && (
+          <span>{state.session.model}</span>
+        )}
+      </div>
+    </header>
+  );
+
   // 包一旦确定就报上去（详情落地、或切换拿到 201）。App 拿它决定右栏开哪一页。
   useEffect(() => {
     onWorkbenchKnown?.(workbench);
@@ -294,18 +429,18 @@ export function SessionView({
     <>
       {state.loadError !== null && (
         <ErrorBanner
-          title="读取这个会话失败："
+          title={ui('ui.971868dbae')}
           detail={state.loadError}
-          action={{ label: '重试', onClick: () => store.reload() }}
+          action={{ label: ui("retry"), onClick: () => store.reload() }}
         />
       )}
 
       {state.actionError !== null && (
-        <ErrorBanner detail={state.actionError} action={{ label: '关闭', onClick: dismiss }} />
+        <ErrorBanner detail={state.actionError} action={{ label: ui("close"), onClick: dismiss }} />
       )}
 
       {state.needsResync && (
-        <p className="banner banner-warn">正在从事件日志重新同步对话记录…</p>
+        <p className="banner banner-warn">{ui('ui.c4865f4478')}</p>
       )}
 
       {chatView ? (
@@ -315,14 +450,27 @@ export function SessionView({
           sessionId={sessionId}
           rows={state.rows}
           rowKeys={state.rowKeys}
-          emptyHint="正在等待第一个事件…"
+          emptyHint={ui('ui.5e236e8a56')}
           running={state.status === 'running'}
           connecting={state.connecting}
           cwd={state.session?.workspace ?? undefined}
+          turnChanges={state.turnChanges}
+          hasOlder={state.hasOlder}
+          loadingOlder={state.loadingOlder}
+          historyError={state.historyError}
+          onLoadOlder={() => void store.loadOlder()}
+          onForkAt={(seq) => void store.forkAt(seq)}
+          {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
         />
       ) : (
         <>
-          <Transcript rows={state.rows} rowKeys={state.rowKeys} emptyHint="正在等待第一个事件…" />
+          <Transcript
+            rows={state.rows}
+            rowKeys={state.rowKeys}
+            emptyHint={ui('ui.5e236e8a56')}
+            turnChanges={state.turnChanges}
+            {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
+          />
 
           {/* 运行时钟放在虚拟化列表之外：它不是日志里的一行，不该进高度缓存。 */}
           {turnActive && <RunningStatus startTime={runStart} paused={state.connecting} t={chatT} />}
@@ -342,11 +490,12 @@ export function SessionView({
 
       <Composer
         disabled={state.status === 'awaiting_approval'}
-        disabledReason="正在等待审批…"
+        disabledReason={ui('ui.3b475c8a63')}
         onSend={send}
         running={turnActive}
         onSteer={steer}
         onStop={stop}
+        onCommand={runCommand}
       />
 
       <StatusBar
@@ -366,22 +515,40 @@ export function SessionView({
       ? createPortal(
           <Workbench
             dock
+            head={canvasHead}
             sessionId={sessionId}
             connecting={state.connecting}
             needsResync={state.needsResync}
             turnChanges={state.turnChanges}
             agentWrite={state.agentWrite}
+            terminal={terminalStore}
+            changesRequest={changesRequest}
+            changesTurn={changesTurn}
           />,
           filesSlot,
         )
       : null;
 
+  // 计划页与工作区页一样用 portal 进 App 拥有的槽位：切换页签或收起右栏都不
+  // 重挂载，读者滚到哪、面板读到哪，再打开时还在。
+  const planDock =
+    wide && planSlot !== null
+      ? createPortal(<PlanPanel plan={plan} />, planSlot)
+      : null;
+
+  // 摘要条和整页计划用不同的槽：摘要常驻在工作区/终端页上方，只有打开计划页
+  // 才让位。没有计划时不画空条，而不是留一块等着未来填。
+  const planSummary =
+    wide && planSummarySlot !== null && plan !== null
+      ? createPortal(<PlanStrip plan={plan} onOpen={onOpenPlan} />, planSummarySlot)
+      : null;
+
   return (
     <main className="screen screen-session">
       {/* 标题是会话的第一句话，不是它的编号。还没发过消息的会话没有标题，
-          那时才退回 id——画一个空标题会让人以为页面没加载出来。 */}
+          写「未命名会话」，不把内部 id 抬到标题位置。 */}
       <SessionHeader
-        title={state.session?.title || state.session?.id || sessionId}
+        title={headerTitle}
         status={headerStatus(state)}
         workbench={workbench}
         packs={wb.packs}
@@ -408,7 +575,7 @@ export function SessionView({
         {state.blocks.length > 0 && (
           <span
             className="session-compressed"
-            title={`块 id：${state.blocks.map((block) => block.blockId).join(', ')}`}
+            title={ui("dyn.429c843950", { v1: state.blocks.map((block) => block.blockId).join(', ') })}
           >
             {blocksLabel}
           </span>
@@ -416,6 +583,8 @@ export function SessionView({
       </div>
       {agent}
       {dock}
+      {planSummary}
+      {planDock}
     </main>
   );
 }

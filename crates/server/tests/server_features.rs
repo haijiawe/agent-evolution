@@ -1765,3 +1765,71 @@ fn plan_mode_is_per_message_and_defaults_to_off() {
         "the first message asked for plan mode, the second did not"
     );
 }
+
+#[test]
+fn command_route_records_one_row_and_refuses_unknown_or_replayed_keys() {
+    let fixture = Fixture::default();
+    let workspace = fixture.data_dir().join("command-ws");
+    let session = fixture.create_session(&workspace);
+    let path = format!("/api/sessions/{session}/command");
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "command": "/plan" })),
+        &[("Idempotency-Key", "command-1")],
+    );
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+    let answer: Value = serde_json::from_slice(&bytes).expect("command response");
+    assert_eq!(answer["command"], "/plan");
+    assert_eq!(answer["name"], "plan");
+    let seq = answer["seq"].as_u64().expect("seq");
+
+    let rows: Vec<Value> = fs::read_to_string(fixture.server.path(&session))
+        .expect("session log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("log row"))
+        .collect();
+    let recorded: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["type"] == "command/run")
+        .collect();
+    assert_eq!(recorded.len(), 1, "one accepted command is one row");
+    assert_eq!(recorded[0]["seq"], seq);
+    assert_eq!(recorded[0]["payload"]["command"], "/plan");
+    assert_eq!(recorded[0]["payload"]["name"], "plan");
+    assert_eq!(recorded[0]["payload"]["outcome"], "handled");
+
+    // A replay answers from the row it already wrote and appends nothing.
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "command": "/plan" })),
+        &[("Idempotency-Key", "command-1")],
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let replay: Value = serde_json::from_slice(&bytes).expect("replay response");
+    assert_eq!(replay["seq"], seq);
+    assert_eq!(
+        fs::read_to_string(fixture.server.path(&session))
+            .expect("session log")
+            .lines()
+            .filter(|line| line.contains("\"command/run\""))
+            .count(),
+        1,
+        "a replay may not append a second command row"
+    );
+
+    // Unknown commands are refused before any append, and a missing key is a
+    // precondition failure, not a silent write.
+    let (status, _, _) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "command": "/nope" })),
+        &[("Idempotency-Key", "command-2")],
+    );
+    assert_eq!(status, 422);
+    let (status, _, _) = fixture.api("POST", &path, Some(&json!({ "command": "/plan" })), &[]);
+    assert_eq!(status, 428);
+}

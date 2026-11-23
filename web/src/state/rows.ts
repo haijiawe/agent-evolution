@@ -34,12 +34,29 @@ export interface RowBase {
   foldedBy?: string;
 }
 
+export interface UserAttachment {
+  /** Blob id for an uploaded image/diff; absent for a workspace file. */
+  id?: string;
+  /** The wire kind, kept so an image does not get drawn as a file card. */
+  kind: 'file' | 'image' | 'diff';
+  name?: string;
+  /** Workspace-relative path for `file` references. */
+  path?: string;
+  bytes: number;
+  mediaType?: string;
+}
+
 export interface UserRow extends RowBase {
   kind: 'user';
   text: string;
   attachments: number;
   /** What the operator attached, as the log recorded it: a name and a size. */
   attachmentLabels: string[];
+  /**
+   * The same references with enough structure to draw an image. Older rows and
+   * test fixtures may omit it; a message without this stays text-only.
+   */
+  attachmentItems?: UserAttachment[];
 }
 
 /**
@@ -103,6 +120,63 @@ export interface ApprovalRow extends RowBase {
   reason?: string;
   decision?: ApprovalDecision;
   note?: string;
+}
+
+/** One command a person ran in the IDE terminal, before the model ever sees it. */
+export interface TerminalRow extends RowBase {
+  kind: 'terminal';
+  command: string;
+  cwd?: string;
+  decision?: string;
+  denyReason?: string;
+  done: boolean;
+  exitCode?: number;
+  durationMs?: number;
+  cancelled?: boolean;
+  stdoutTail?: string;
+  stderrTail?: string;
+  message?: string;
+}
+
+/**
+ * What one request actually carried. The system prompt itself is not copied
+ * per request; `systemText` is filled from `session/system` (written by a
+ * resident loop whose HTTP-created `session/start` could not know the pack
+ * prompt) or from `session/start.system` on CLI-created logs. `systemBytes`/
+ * `systemFingerprint` stay here so a reader can tell two requests apart without
+ * paying for the prompt twice.
+ */
+export interface RequestContextRow extends RowBase {
+  kind: 'context';
+  provider?: string;
+  model?: string;
+  messages?: number;
+  tools?: number;
+  temperature?: number;
+  maxTokens?: number;
+  systemBytes?: number;
+  systemFingerprint?: string;
+  systemText?: string;
+  systemTruncated?: boolean;
+}
+
+/** One slash command the surface accepted; rendered as a command node. */
+export interface CommandRunRow extends RowBase {
+  kind: 'command';
+  command: string;
+  name: string;
+  outcome: string;
+}
+
+/** A compaction transaction bracket; summary/error rows remain their own notes. */
+export interface CompactionTxnRow extends RowBase {
+  kind: 'compaction';
+  compactionPhase: 'start' | 'error' | 'end';
+  from?: number;
+  to?: number;
+  ok?: boolean;
+  reason?: string;
+  message?: string;
 }
 
 export interface SummaryRow extends RowBase {
@@ -183,9 +257,13 @@ export interface EventRow extends RowBase {
 export type Row =
   | UserRow
   | AssistantRow
+  | TerminalRow
+  | RequestContextRow
+  | CommandRunRow
   | ToolRow
   | ApprovalRow
   | SummaryRow
+  | CompactionTxnRow
   | CompressedRow
   | ErrorRow
   | TurnRow
@@ -222,13 +300,32 @@ function seqNumber(value: unknown): number | undefined {
 
 /** `name (12 KB)`, or `image (12 KB)` when the client sent no name. */
 function attachmentLabel(entry: unknown): string {
-  if (typeof entry !== 'object' || entry === null) {
-    return 'attachment';
-  }
+  const item = attachmentOf(entry);
+  if (item === null) return 'attachment';
+  const name = item.name ?? item.path ?? item.kind;
+  return item.bytes === 0 ? name : `${name} (${formatBytes(item.bytes)})`;
+}
+
+/** A log attachment reference, with every member optional except kind. */
+function attachmentOf(entry: unknown): UserAttachment | null {
+  if (typeof entry !== 'object' || entry === null) return null;
   const record = entry as Record<string, unknown>;
-  const name = str(record['name']) ?? str(record['path']) ?? str(record['kind']) ?? 'attachment';
+  const kind = record['kind'];
+  if (kind !== 'file' && kind !== 'image' && kind !== 'diff') return null;
   const bytes = num(record['bytes']);
-  return bytes === undefined ? name : `${name} (${formatBytes(bytes)})`;
+  if (bytes === undefined || bytes < 0) return null;
+  const id = str(record['id']);
+  const name = str(record['name']);
+  const path = str(record['path']);
+  const mediaType = str(record['mediaType']);
+  return {
+    kind,
+    bytes,
+    ...(id === undefined ? {} : { id }),
+    ...(name === undefined ? {} : { name }),
+    ...(path === undefined ? {} : { path }),
+    ...(mediaType === undefined ? {} : { mediaType }),
+  };
 }
 
 function formatBytes(bytes: number): string {
@@ -278,7 +375,11 @@ function usageOf(value: unknown): AssistantUsage | undefined {
   return saw ? usage : undefined;
 }
 
-export function rowFromEvent(event: EventEnvelope, options: ProjectionOptions = {}): Row | null {
+export function rowFromEvent(
+  event: EventEnvelope,
+  options: ProjectionOptions = {},
+  sessionSystem?: { text: string; truncated: boolean },
+): Row | null {
   const payload = payloadOf(event);
   const base = {
     key: `evt:${String(seqOf(event))}`,
@@ -288,12 +389,17 @@ export function rowFromEvent(event: EventEnvelope, options: ProjectionOptions = 
   const verbose = options.verbose === true;
 
   switch (event.type) {
+    case 'session/system':
+      // The body is attached to the request rows that follow; showing it as a
+      // standalone step would duplicate the same prompt in the transcript.
+      return null;
     case 'user/message': {
       // The log records metadata, not bodies: `id` names a file in the data
       // directory's blob store. A row therefore shows what was attached, never
       // the bytes themselves — those would be a base64 copy of every upload in
       // every reader's memory.
       const refs = Array.isArray(payload['attachments']) ? (payload['attachments'] as unknown[]) : [];
+      const items = refs.map((entry) => attachmentOf(entry)).filter((item): item is UserAttachment => item !== null);
       const labels = refs.map((entry) => attachmentLabel(entry));
       return {
         ...base,
@@ -301,6 +407,7 @@ export function rowFromEvent(event: EventEnvelope, options: ProjectionOptions = 
         text: str(payload['text']) ?? '',
         attachments: refs.length,
         attachmentLabels: labels,
+        attachmentItems: items,
       };
     }
     case 'assistant/message': {
@@ -320,6 +427,102 @@ export function rowFromEvent(event: EventEnvelope, options: ProjectionOptions = 
         ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {}),
       };
     }
+    case 'terminal/run': {
+      const command = str(payload['command']) ?? '';
+      const cwd = str(payload['cwd']) || undefined;
+      return {
+        ...base,
+        kind: 'terminal',
+        command,
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(str(payload['decision']) === undefined ? {} : { decision: str(payload['decision']) }),
+        ...(str(payload['reason']) === undefined ? {} : { denyReason: str(payload['reason']) }),
+        done: false,
+      };
+    }
+    case 'terminal/end': {
+      const command = str(payload['command']) ?? '';
+      const cwd = str(payload['cwd']) || undefined;
+      const exitCode = num(payload['exitCode']);
+      const durationMs = num(payload['durationMs']);
+      return {
+        ...base,
+        key: `terminal:end:${String(seqOf(event))}`,
+        kind: 'terminal',
+        command,
+        ...(cwd === undefined ? {} : { cwd }),
+        done: true,
+        ...(exitCode === undefined ? {} : { exitCode }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(payload['cancelled'] === true ? { cancelled: true } : {}),
+        ...(str(payload['stdoutTail']) === undefined ? {} : { stdoutTail: str(payload['stdoutTail']) }),
+        ...(str(payload['stderrTail']) === undefined ? {} : { stderrTail: str(payload['stderrTail']) }),
+        ...(str(payload['message']) === undefined ? {} : { message: str(payload['message']) }),
+      };
+    }
+    case 'command/run': {
+      const command = str(payload['command']) ?? '';
+      const name = str(payload['name']) ?? command.replace(/^\//, '');
+      if (command === '' || name === '') return genericRow(event, verbose);
+      return {
+        ...base,
+        kind: 'command',
+        command,
+        name,
+        outcome: str(payload['outcome']) ?? 'handled',
+      };
+    }
+    case 'request/context': {
+      const messages = num(payload['messages']);
+      const tools = num(payload['tools']);
+      const temperature = num(payload['temperature']);
+      const maxTokens = num(payload['maxTokens']);
+      const systemBytes = num(payload['systemBytes']);
+      return {
+        ...base,
+        kind: 'context',
+        ...(str(payload['provider']) === undefined ? {} : { provider: str(payload['provider']) }),
+        ...(str(payload['model']) === undefined ? {} : { model: str(payload['model']) }),
+        ...(messages === undefined ? {} : { messages }),
+        ...(tools === undefined ? {} : { tools }),
+        ...(temperature === undefined ? {} : { temperature }),
+        ...(maxTokens === undefined ? {} : { maxTokens }),
+        ...(systemBytes === undefined ? {} : { systemBytes }),
+        ...(str(payload['systemFingerprint']) === undefined
+          ? {}
+          : { systemFingerprint: str(payload['systemFingerprint']) }),
+        ...(sessionSystem === undefined
+          ? {}
+          : { systemText: sessionSystem.text, systemTruncated: sessionSystem.truncated }),
+      };
+    }
+    case 'compaction/start': {
+      const from = seqNumber(payload['from']);
+      const to = seqNumber(payload['to']);
+      return {
+        ...base,
+        kind: 'compaction',
+        compactionPhase: 'start',
+        ...(from === undefined ? {} : { from }),
+        ...(to === undefined ? {} : { to }),
+      };
+    }
+    case 'compaction/summary-error':
+      return {
+        ...base,
+        kind: 'compaction',
+        compactionPhase: 'error',
+        ...(str(payload['reason']) === undefined ? {} : { reason: str(payload['reason']) }),
+        ...(str(payload['message']) === undefined ? {} : { message: str(payload['message']) }),
+      };
+    case 'compaction/end':
+      return {
+        ...base,
+        kind: 'compaction',
+        compactionPhase: 'end',
+        ...(typeof payload['ok'] === 'boolean' ? { ok: payload['ok'] } : {}),
+        ...(str(payload['reason']) === undefined ? {} : { reason: str(payload['reason']) }),
+      };
     case 'tool/call':
       return {
         ...base,
@@ -457,9 +660,39 @@ function mergeKey(row: Row): string | null {
   return null;
 }
 
+/** Merge a `terminal/end` into the unfinished `terminal/run` it closes. */
+function mergeTerminal(existing: TerminalRow, incoming: TerminalRow): TerminalRow {
+  return {
+    ...existing,
+    done: true,
+    ...(incoming.exitCode === undefined ? {} : { exitCode: incoming.exitCode }),
+    ...(incoming.durationMs === undefined ? {} : { durationMs: incoming.durationMs }),
+    ...(incoming.cancelled === true ? { cancelled: true } : {}),
+    ...(incoming.stdoutTail === undefined ? {} : { stdoutTail: incoming.stdoutTail }),
+    ...(incoming.stderrTail === undefined ? {} : { stderrTail: incoming.stderrTail }),
+    ...(incoming.message === undefined ? {} : { message: incoming.message }),
+  };
+}
+
+/** Fold a compaction error/end into the open start row; one transaction, one row. */
+function mergeCompaction(existing: CompactionTxnRow, incoming: CompactionTxnRow): CompactionTxnRow {
+  return {
+    ...existing,
+    compactionPhase: incoming.compactionPhase === 'end' ? 'end' : 'error',
+    ...(incoming.reason === undefined ? {} : { reason: incoming.reason }),
+    ...(incoming.message === undefined ? {} : { message: incoming.message }),
+    ...(incoming.ok === undefined ? {} : { ok: incoming.ok }),
+  };
+}
+
+/** True when an end row names the same command and working directory. */
+function sameTerminal(existing: TerminalRow, incoming: TerminalRow): boolean {
+  if (existing.command !== incoming.command) return false;
+  return existing.cwd === undefined || incoming.cwd === undefined || existing.cwd === incoming.cwd;
+}
+
 function mergeRows(existing: Row, incoming: Row): Row {
-  if (existing.kind === 'tool' && incoming.kind === 'tool') {
-    const merged: ToolRow = {
+  if (existing.kind === 'tool' && incoming.kind === 'tool') {    const merged: ToolRow = {
       ...existing,
       // A result row carries the authoritative output; a late call row must
       // not erase it, so only fill the fields the result brought.
@@ -663,6 +896,7 @@ export class RowAccumulator {
   private position = new Map<string, number>();
   private blocks: readonly CompressedBlock[] = [];
   private blockSignature = '';
+  private sessionSystem: { text: string; truncated: boolean } | undefined;
 
   constructor(options: ProjectionOptions = {}) {
     this.options = options;
@@ -682,6 +916,7 @@ export class RowAccumulator {
     this.composed = null;
     this.composedKeys = null;
     this.blockSignature = '';
+    this.sessionSystem = undefined;
     for (const event of events) this.push(event);
     this.setBlocks(this.blocks);
   }
@@ -718,10 +953,47 @@ export class RowAccumulator {
 
   /** Apply one event; returns the event-row index that changed (new or merged). */
   push(event: Event): number {
-    const row = rowFromEvent(event, this.options);
+    // `session/start` carries the prompt on CLI-created logs; an HTTP-created
+    // log gets `session/system` from the resident loop before its first request.
+    // Keep it beside the projector so request rows can show the real body without
+    // copying it into every request event.
+    if (event.type === 'session/start' || event.type === 'session/system') {
+      const payload = payloadOf(event);
+      const text = str(payload['system']);
+      this.sessionSystem = text === undefined || text === ''
+        ? undefined
+        : { text, truncated: payload['systemTruncated'] === true };
+    } else if (event.type === 'workbench/switch') {
+      // A switch rebuilds the host with a new pack prompt, and the log records
+      // only the slug, not the new body. Keeping the old prompt beside a new
+      // fingerprint would show text the model no longer receives; drop it and
+      // let the request row say the body is not on the log.
+      this.sessionSystem = undefined;
+    }
+    const row = rowFromEvent(event, this.options, this.sessionSystem);
     if (row === null) return -1;
     this.composed = null;
     this.composedKeys = null;
+    if (row.kind === 'terminal' && row.done) {
+      for (let at = this.eventRows.length - 1; at >= 0; at -= 1) {
+        const existing = this.eventRows[at];
+        if (existing === undefined || existing.kind !== 'terminal' || existing.done) continue;
+        if (!sameTerminal(existing, row)) continue;
+        this.eventRows[at] = mergeTerminal(existing, row);
+        this.markRow(at);
+        return at;
+      }
+    }
+    if (row.kind === 'compaction' && row.compactionPhase !== 'start') {
+      for (let at = this.eventRows.length - 1; at >= 0; at -= 1) {
+        const existing = this.eventRows[at];
+        if (existing === undefined || existing.kind !== 'compaction') continue;
+        if (existing.compactionPhase === 'end') continue;
+        this.eventRows[at] = mergeCompaction(existing, row);
+        this.markRow(at);
+        return at;
+      }
+    }
     const identity = mergeKey(row);
     if (identity !== null) {
       const at = this.position.get(identity);
@@ -820,10 +1092,15 @@ export function rowVisibleAtDetail(row: Row, detail: ProcessDetail): boolean {
     row.kind === 'assistant' ||
     row.kind === 'approval' ||
     row.kind === 'error' ||
+    row.kind === 'command' ||
     row.kind === 'compressed';
   if (detail === 'brief') return body;
   if (row.kind === 'turn') return row.phase === 'end';
-  return body || row.kind === 'tool';
+  // A successful compaction is represented by its summary row; showing the
+  // start/end bracket too would draw the same transaction twice. A failed or
+  // in-flight one has no summary, so the bracket is the only honest row.
+  if (row.kind === 'compaction') return row.compactionPhase !== 'end' || row.ok !== true;
+  return body || row.kind === 'tool' || row.kind === 'terminal';
 }
 
 /** {@link rowsForDetail} 的返回值：rows 与 rowKeys 等长且一一对应。 */

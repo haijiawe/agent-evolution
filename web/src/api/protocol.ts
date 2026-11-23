@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 // The protocol shapes the browser speaks, mirroring `crates/protocol/src/protocol.rs`.
 // Protocol version: 1.
 //
@@ -273,6 +274,23 @@ export interface SwitchWorkbenchResponse {
   seq: number;
 }
 
+/** CommandRequest is POST /api/sessions/{id}/command. */
+export interface CommandRequest {
+  command: string;
+}
+
+/**
+ * CommandResponse is 201 from the command route, or 200 for a replayed
+ * Idempotency-Key (which appended nothing).
+ */
+export interface CommandResponse {
+  sessionId: string;
+  command: string;
+  name: string;
+  /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  seq: number;
+}
+
 /**
  * CreateSessionResponse is 201 from POST /api/sessions. The new session already
  * has one event (session/start), so LastSeq is 1 and the summary says so.
@@ -281,6 +299,15 @@ export interface CreateSessionResponse {
   session: SessionSummary;
   /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
   lastSeq: number;
+}
+
+/**
+ * ForkSessionRequest is POST /api/sessions/{id}/fork. AtSeq is the last event
+ * copied into the child; 0 means "after the last completed turn".
+ */
+export interface ForkSessionRequest {
+  /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  atSeq?: number;
 }
 
 /**
@@ -613,7 +640,7 @@ export function decodeFrame(raw: string): ServerFrame {
     case "pong":
       return parsed as PongFrame;
     default:
-      throw new Error(`未知的帧类型：${kind}`);
+      throw new Error(tx("dyn.62d267d4c6", { v1: kind }));
   }
 }
 
@@ -649,6 +676,6 @@ export function decodeTerminalFrame(raw: string): TerminalServerFrame {
     case "denied":
       return parsed as TerminalDeniedFrame;
     default:
-      throw new Error("未知的终端帧类型：" + kind);
+      throw new Error(tx("dyn.fcc5a09f89") + kind);
   }
 }

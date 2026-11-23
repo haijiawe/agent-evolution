@@ -39,12 +39,15 @@ export const ChatTurnTail = memo(function ChatTurnTail({
   entries,
   detail,
   children,
+  onForkAt,
 }: {
   entry: ChatEntry;
   /** 整条聊天流；原件需要的只有本轮那几条，这里自己筛。 */
   entries: readonly ChatEntry[];
   detail: ProcessDetail;
   children: ReactNode;
+  /** 从本轮结束处分叉；未给时分支动作隐藏。 */
+  onForkAt?: (seq: number) => void;
 }) {
   const tail = entry.tail;
   const built = useMemo(() => {
@@ -81,6 +84,7 @@ export const ChatTurnTail = memo(function ChatTurnTail({
     }
     const startedAt = rows.length > 0 ? (rows[0]?.ts ?? 0) : 0;
     const lastTs = rows.length > 0 ? (rows[rows.length - 1]?.ts ?? startedAt) : startedAt;
+    const branchSeq = tail.endSeq ?? (rows.length > 0 ? rows[rows.length - 1]?.seq : undefined);
     const conversationTurn = {
       turn,
       status: 'closed' as const,
@@ -92,15 +96,15 @@ export const ChatTurnTail = memo(function ChatTurnTail({
       key: `turn-tail:${String(turn)}`,
       kind: 'turn-tail',
       target: 'chat',
-      anchorSeq: lastTs,
+      anchorSeq: branchSeq,
       visibility: 'visible',
       location: { kind: 'turn', turn: conversationTurn },
       data: {
         turn,
-        seq: lastTs,
+        seq: branchSeq,
         time: lastTs,
         closing,
-        branchUnavailable: true,
+        branchUnavailable: onForkAt === undefined || branchSeq === undefined,
         // 只有本轮每条报了用量的消息都能拆开时才给：把「含命中的输入」当成
         // 「未命中」会同时说错两个数（缓存命中率、计费输入）。拆不开就整份不给，
         // TurnTailNodeView 会因为缺 tokenUsage 而不画用量对话框。
@@ -122,16 +126,16 @@ export const ChatTurnTail = memo(function ChatTurnTail({
       },
     } as unknown as ChatNode;
     return { node, snapshot: snapshotOf(turn, nodes) };
-  }, [entries, entry.turn, tail]);
+  }, [entries, entry.turn, tail, onForkAt]);
 
   if (built === null) return <>{children}</>;
   const props = {
     node: built.node,
     openFile: () => {},
-    forkAt: () => {},
+    forkAt: (seq: number) => { onForkAt?.(seq); },
     renderSlot: (key: string) => (key === 'conversation.chat.turnTail' ? children : null),
     t: translate,
-    useAccess: () => false,
+    useAccess: () => onForkAt !== undefined,
     useChat: (selector: (snapshot: ChatSnapshot) => unknown) => selector(built.snapshot),
     usePerformanceUsage: (selector: (mode: 'compact' | 'detailed') => unknown) =>
       selector(detail === 'verbose' ? 'detailed' : 'compact'),

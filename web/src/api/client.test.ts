@@ -31,6 +31,40 @@ function jsonResponse(body: unknown, init: { status?: number; headers?: Record<s
   });
 }
 
+describe('client events and fork', () => {
+  it('adds before to the events query only when given', async () => {
+    const page = { sessionId: 's', from: 1, to: 2, lastSeq: 5, events: [], nextAfter: 2 };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(page));
+    const client = new HearthClient({ token: 'tok', fetchImpl });
+
+    await client.events('s', 0, 3, 6);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      '/api/sessions/s/events?after=0&limit=3&before=6',
+    );
+  });
+
+  it('fork posts an empty body for the last-turn cut and atSeq for a message cut', async () => {
+    const created = {
+      session: {
+        id: 'child', createdAt: 1, updatedAt: 1, status: 'idle', lastSeq: 4,
+        turns: 1, workspace: 'C:/w', model: 'm',
+      },
+      lastSeq: 4,
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(created, { status: 201 }));
+    const client = new HearthClient({ token: 'tok', fetchImpl });
+
+    await client.forkSession('s');
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/sessions/s/fork');
+    expect(fetchImpl.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe('{}');
+
+    await client.forkSession('s', 7);
+    expect(fetchImpl.mock.calls[1]?.[1]?.body).toBe('{"atSeq":7}');
+  });
+});
+
 describe('captureToken', () => {
   it('stores the URL token for this tab and strips it from the address bar', () => {
     const storage = new MemoryStorage();

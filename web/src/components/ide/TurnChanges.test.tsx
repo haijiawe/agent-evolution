@@ -49,6 +49,29 @@ describe('TurnChanges', () => {
     expect(view.container.querySelector('.wb-turn-count')?.textContent).toContain('+5 −0');
   });
 
+  it('被回合尾点名时只标出那一轮，并把它滚进视野', () => {
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      const view = mount(
+        <TurnChanges
+          turns={[turn({ turn: 1 }), turn({ turn: 2, added: 5, removed: 0 })]}
+          targetTurn={1}
+          focusKey={4}
+          onOpen={vi.fn()}
+        />,
+      );
+      expect(view.container.querySelector('[data-turn="1"]')?.classList.contains('wb-turn-target')).toBe(true);
+      expect(view.container.querySelector('[data-turn="2"]')?.classList.contains('wb-turn-target')).toBe(false);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.calls[0]?.[0]).toEqual({ block: 'nearest' });
+      view.unmount();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
   it('点文件名跳到第一处改动，点范围跳到那一处', () => {
     const onOpen = vi.fn();
     const view = mount(<TurnChanges turns={[turn()]} onOpen={onOpen} />);

@@ -1,12 +1,13 @@
 // ChatViewHost：DSH 的容器能不能真的把我们的一行行画出来，并且跟着新事件更新。
 // 这两件事在真机上分别是「消息不显示」和「流式不动」，都是致命回归，所以钉住。
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mount } from '../test/render';
 import { ChatViewHost } from './ChatViewHost';
 import { Markdown } from './Markdown';
 import { subscribeOpenInWorkbench } from '../state/openInWorkbench';
 import { readChatScroll, writeChatScroll } from '../state/chatScroll';
 import type { Row } from '../state/rows';
+import type { TurnChangeTurn } from '../state/turnChanges';
 
 function userRow(seq: number, text: string): Row {
   // 只喂渲染链路真正读的字段；UserRow 的附件两张表这里用不上，用 unknown 过桥。
@@ -17,6 +18,10 @@ function assistantRow(seq: number, text: string): Row {
   return {
     kind: 'assistant', key: `assistant:${String(seq)}`, seq, ts: seq, turn: 1, text, streaming: false,
   } as unknown as Row;
+}
+
+function turnRow(seq: number, phase: 'start' | 'end'): Row {
+  return { kind: 'turn', key: `turn:${String(seq)}`, seq, ts: seq, turn: 1, phase } as unknown as Row;
 }
 
 function host(rows: Row[], emptyHint?: string) {
@@ -44,6 +49,33 @@ describe('ChatViewHost', () => {
     expect(view.container.querySelector('[data-slot="conversation.chat.flow"]')).not.toBeNull();
     expect(view.container.querySelector('[data-chat-flow]')).not.toBeNull();
     expect(view.container.querySelectorAll('[data-chat-flow-key]').length).toBe(2);
+    view.unmount();
+  });
+
+  it('把回合尾的改动摘要接到 DSH 的 TurnTail 宿主槽里', () => {
+    const rows = [turnRow(1, 'start'), userRow(2, '改一下'), assistantRow(3, '好了'), turnRow(4, 'end')];
+    const changes: TurnChangeTurn[] = [{
+      turn: 1, added: 4, removed: 1,
+      files: [{ path: 'src/main.ts', added: 4, removed: 1, ranges: [{ from: 1, to: 4 }], coarse: false, cut: false, writes: 1 }],
+    }];
+    const onOpen = vi.fn();
+    const view = mount(
+      <ChatViewHost
+        sessionId="s_test"
+        rows={rows}
+        rowKeys={rows.map((row) => row.key)}
+        running={false}
+        connecting={false}
+        cwd="D:/demo"
+        turnChanges={changes}
+        onOpenChanges={onOpen}
+      />,
+    );
+    const bar = view.container.querySelector('.chat-turn-change') as HTMLButtonElement;
+    expect(bar).not.toBeNull();
+    expect(bar.textContent).toContain('第 1 轮改动');
+    bar.click();
+    expect(onOpen).toHaveBeenCalledWith(1);
     view.unmount();
   });
 
