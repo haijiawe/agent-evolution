@@ -16,7 +16,7 @@ Hearth 不创建、不挂载、不同步这棵树。操作者用共享挂载（S
 
 在 ADR-0006 写下时，`fs_*`、`read_image`、`worktree` 和 `hearth web` 的文件面板仍然调用本地文件系统。如果只把其中一两个工具改成远端代理，另外几个仍是本地，那么一次会话里“模型读到的是远端、编辑器看到的是本地、`fs_write` 写回本地”会比现在的分叉更隐蔽。要做远端 FS，必须一次把整套文件工具换到一个工作区后端，并同时处理二进制、glob/grep、spill、图片和 Web 编辑器；那是另一个决定，不是远端 shell 的补丁。
 
-ADR-0007 后来做了这个决定：`--ssh-fs` 把五个 `fs_*` 工具整体换成远端后端，并让 `read_image`、`environment`、`present` 与 `worktree` 走远端实现；`browser_check` 在远端模式下缺席，避免同名工具混用；`hearth web --ssh-fs` 的文件树、打开/保存/还原、diff、搜索与终端也走同一棵远端树。它没有实现远端 `browser_check`，因此默认 `--ssh` 共享树仍然是那项缺席能力的可用模式。显式 `--ssh-fs` 不要求共享树，但也不假装自己支持它。
+ADR-0007 后来做了这个决定：`--ssh-fs` 把五个 `fs_*` 工具整体换成远端后端，并让 `read_image`、`environment`、`present`、`worktree` 与远端运行时可用时的 `browser_check` 走远端实现；`hearth web --ssh-fs` 的文件树、打开/保存/还原、diff、搜索、终端也走同一棵远端树，交付面板还能借它直接打开远端 `present` 的文件。显式 `--ssh-fs` 不要求共享树，但也不假装自己支持它。`--ssh-sandbox` 是独立的显式远端写/超时约束，默认模式仍以远端账户为边界。
 
 ## 3. 操作者怎么接这棵树
 
@@ -48,9 +48,9 @@ remote workspace is not writable: ...; --ssh needs a writable shared tree on bot
 because fs_* tools still write through the local tree; a read-only remote tree is unsupported
 ```
 
-理由不是“探测想写东西”，而是默认模式的本地 `fs_*` 仍然会写本地树；如果远端是只读的，模型的一次 `fs_write` 会在本地成功、远端看不到，下一次 `shell` 又读到旧内容。当前默认远端模式只接受 `--sandbox full-access`，也没有远端写限制，所以不能把“只读”当成一个安全承诺。
+理由不是“探测想写东西”，而是默认模式的本地 `fs_*` 仍然会写本地树；如果远端是只读的，模型的一次 `fs_write` 会在本地成功、远端看不到，下一次 `shell` 又读到旧内容。当前默认远端模式只接受 `--sandbox full-access`；`--ssh-sandbox` 的写限制只覆盖 `shell`，不改变 `fs_*` 的远端后端，所以不能把“只读”当成一个安全承诺。
 
-`--ssh-fs` 的五个文件工具直接写远端，不需要本地共享树；它的启动探测仍然要求远端 workspace 可写，所以只读远端树对它同样退 `1`。只读浏览应使用本地工作区，或等真正的 remote sandbox 另立 ADR；不要用 `--ssh`/`--ssh-fs` 加一个只读挂载来假装它。
+`--ssh-fs` 的五个文件工具直接写远端，不需要本地共享树；它的启动探测仍然要求远端 workspace 可写，所以只读远端树对它同样退 `1`。只读浏览应使用本地工作区；`--ssh-sandbox` 的 `workspace-write` 是命令级约束，不是只读远端树的替代品。不要用 `--ssh`/`--ssh-fs` 加一个只读挂载来假装它。
 
 ## 5. 这个决定买到什么，不买什么
 
@@ -62,7 +62,7 @@ because fs_* tools still write through the local tree; a read-only remote tree i
 
 **不买：**
 
-- 不是 remote sandbox：远端账户就是边界；Hearth 不代理远端文件系统（默认 `--ssh` 如此；`--ssh-fs` 只代理五个文本文件工具，见 ADR-0007），不限制远端写，也不枚举/杀远端进程树。超时只结束本地 `ssh` 客户端。
+- 默认不是 remote sandbox：远端账户就是边界；`--ssh-sandbox` 是一个显式 opt-in，用远端 `bubblewrap` 把 `shell` 约束为 workspace-write 并加远端 `timeout`，探测失败就拒绝执行；它不隔离网络，也不管理浏览器终端（终端仍是远端账户边界）。没有这个旗标时，超时只结束本地 `ssh` 客户端。
 - 不自动挂载、不自动同步、不检测挂载延迟或缓存一致性。共享挂载的语义由提供方决定。
 - 不把一次性的 clone 或单向同步变成合法拓扑；它们会在探测时被拒绝。
 

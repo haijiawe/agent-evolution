@@ -64,6 +64,14 @@ pub const MAX_ENTRIES: usize = 200;
 /// tail, where the newest lines are, and reported `truncated`.
 pub const MAX_BYTES: u64 = 8 << 20;
 
+/// The host and workspace a `--ssh-fs` handoff belongs to, copied from the
+/// manifest's own `remote` object. Local handoffs omit it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remote {
+    pub target: String,
+    pub workspace: String,
+}
+
 /// One handoff, as the browser sees it. The member names are the manifest's own
 /// words: all four are single words, so there is no camelCase to add.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +99,11 @@ pub struct Entry {
     /// The one line the model wrote about the file; `""` when it wrote none.
     #[serde(default)]
     pub description: String,
+    /// Present only for a remote handoff. The path is still `host:/workspace/...`;
+    /// this is what lets the browser turn it into a workspace-relative path for
+    /// the session's file route without guessing where the workspace ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
 }
 
 /// The answer: `{"presents":[...],"skipped":0,"truncated":false}`.
@@ -247,6 +260,20 @@ fn entry_in(line: &str) -> Option<Entry> {
     if path.trim().is_empty() {
         return None;
     }
+    let remote = record
+        .get("remote")
+        .and_then(Value::as_object)
+        .and_then(|remote| {
+            let target = remote.get("target").and_then(Value::as_str)?;
+            let workspace = remote.get("workspace").and_then(Value::as_str)?;
+            if target.trim().is_empty() || workspace.trim().is_empty() {
+                return None;
+            }
+            Some(Remote {
+                target: target.to_string(),
+                workspace: workspace.to_string(),
+            })
+        });
     Some(Entry {
         // `as_u64` is `None` for a negative number and for a float, and a
         // negative millisecond stamp is not a time any clock produced; `0` is
@@ -259,6 +286,7 @@ fn entry_in(line: &str) -> Option<Entry> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        remote,
     })
 }
 
@@ -339,6 +367,22 @@ mod tests {
         assert_eq!(entry.path, "reports/q3.xlsx");
         assert_eq!(entry.size, 20_480);
         assert_eq!(entry.description, "the numbers you asked for");
+        assert_eq!(entry.remote, None);
+    }
+
+    #[test]
+    fn a_remote_line_carries_the_host_and_workspace_it_belongs_to() {
+        let entry = entry_in(
+            r#"{"ts":1,"path":"hearth@127.0.0.1:/workspace/q3.md","size":17,"description":"remote","remote":{"target":"hearth@127.0.0.1","workspace":"/workspace"}}"#,
+        )
+        .expect("one entry");
+        assert_eq!(
+            entry.remote,
+            Some(Remote {
+                target: "hearth@127.0.0.1".into(),
+                workspace: "/workspace".into(),
+            })
+        );
     }
 
     #[test]

@@ -457,6 +457,8 @@ const EN_BY_ZH: Record<string, string> = {
   "来自本轮的待办记录，不是界面推算。": "From this turn's todo record, not inferred by the UI.",
   "这个文件在交付时的大小": "Size of this file when delivered",
   "已交付文件": "Delivered files",
+  "交付": "Delivered",
+  "没有打开这个交付文件：右栏工作台没有接收 ": "This handoff was not opened: the right-pane workbench did not receive ",
   "模型用": "Model ",
   "交接的文件，最新的在前。交接只是一个指针：\n        文件在磁盘上，并不在这个页面里。": "Files handed off, newest first. A handoff is only a pointer:\n        the file lives on disk, not inside this page.",
   "正在读取清单…": "Reading manifest…",

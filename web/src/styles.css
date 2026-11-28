@@ -1233,8 +1233,8 @@ body {
   font-size: 12px;
 }
 
-/* Selectable, not clickable: the browser cannot open a path on the operator's
-   disk, and a link that does nothing is worse than text that says so. */
+/* Selectable when no workspace opener exists; a remote handoff with a recorded
+   host/workspace gets a real button instead. */
 .present-path {
   display: block;
   margin-top: 5px;
@@ -1251,6 +1251,10 @@ body {
 .present-path:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.present-open {
+  margin-top: 6px;
 }
 
 .presents-partial {

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::builtin::danger::dangerous;
 use crate::contract::{decode_args, Call, Result, CODE_CANCELLED, CODE_TIMEOUT};
-use crate::remote::{RemoteShell, ERR_REMOTE_ESCALATION};
+use crate::remote::{RemoteSandbox, RemoteShell, ERR_REMOTE_ESCALATION};
 use crate::truncate::{truncate, Limits};
 use crate::Tool;
 
@@ -196,6 +196,15 @@ impl Tool for ShellTool {
                     "remote shell: a remote command is already outside Hearth's local sandbox; escalate has no meaning here",
                 );
             }
+            if let Some(RemoteSandbox::Unavailable { reason }) = remote.sandbox() {
+                return Result::error(
+                    "remote_sandbox_unavailable",
+                    format!(
+                        "remote sandbox was requested but cannot be installed on {}: {reason}; refusing to run without it",
+                        remote.target()
+                    ),
+                );
+            }
             remote.command(&command, Duration::from_millis(timeout_ms as u64))
         } else {
             let dir = if call.workspace.is_empty() {
@@ -254,6 +263,14 @@ impl Tool for ShellTool {
             meta.push(("sandbox", json!("ssh")));
             meta.push(("remoteTarget", json!(remote.target())));
             meta.push(("remoteWorkspace", json!(remote.workspace())));
+            if let Some(sandbox) = remote.sandbox() {
+                meta.push(("remoteSandbox", json!(sandbox.name())));
+                meta.push(("remoteSandboxFilesystem", json!(sandbox.is_available())));
+                meta.push(("remoteSandboxProcessTree", json!(sandbox.is_available())));
+                if let Some(reason) = sandbox.reason() {
+                    meta.push(("remoteSandboxReason", json!(reason)));
+                }
+            }
         } else if let Some(sandbox) = &self.sandbox {
             meta.push(("sandbox", json!(sandbox.name())));
         }
@@ -279,7 +296,7 @@ impl Tool for ShellTool {
         }
         if let Some(remote) = &self.remote {
             notes.push(format!(
-                "[ssh] this command ran on {} at {}; the fs.* tools still read the local workspace, so both sides must share the same tree.",
+                "[ssh] this command ran on {} at {}.",
                 remote.target(),
                 remote.workspace()
             ));
@@ -711,6 +728,49 @@ mod tests {
             "the enforcer would constrain only the local ssh client"
         );
         assert_eq!(result.meta.get("sandbox"), Some(&json!("ssh")));
+    }
+
+    #[test]
+    fn a_remote_sandbox_is_named_in_meta_after_it_is_installed() {
+        let runner = Arc::new(FakeRunner::default());
+        let remote = RemoteShell::new("deploy@example.com", "/srv/repo")
+            .expect("remote")
+            .with_sandbox(RemoteSandbox::Bubblewrap {
+                workspace: "/srv/repo".into(),
+                home: "/srv/repo/.hearth/sandbox-home".into(),
+            });
+        let tool = ShellTool::new(Limits::default())
+            .with_runner(runner)
+            .with_remote(remote);
+        let result = tool.call(call("true"));
+        assert!(result.is_ok(), "{}", result.output);
+        assert_eq!(result.meta.get("remoteSandbox"), Some(&json!("bubblewrap")));
+        assert_eq!(
+            result.meta.get("remoteSandboxFilesystem"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            result.meta.get("remoteSandboxProcessTree"),
+            Some(&json!(true))
+        );
+    }
+
+    #[test]
+    fn an_unavailable_remote_sandbox_refuses_before_spawning() {
+        let runner = Arc::new(FakeRunner::default());
+        let remote = RemoteShell::new("deploy@example.com", "/srv/repo")
+            .expect("remote")
+            .with_sandbox(RemoteSandbox::Unavailable {
+                reason: "bubblewrap is not installed".into(),
+            });
+        let tool = ShellTool::new(Limits::default())
+            .with_runner(runner.clone())
+            .with_remote(remote);
+        let result = tool.call(call("true"));
+        assert!(result.is_error, "{}", result.output);
+        assert_eq!(result.code, "remote_sandbox_unavailable");
+        assert!(result.output.contains("bubblewrap is not installed"));
+        assert!(runner.last_args.lock().expect("args").is_empty());
     }
 
     #[test]

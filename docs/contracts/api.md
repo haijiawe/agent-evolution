@@ -826,6 +826,13 @@ is the read side of that manifest, and the only reader of it.
   "presents": [
     {
       "ts": 1732000000000,
+      "path": "hearth@127.0.0.1:/workspace/reports/q3.md",
+      "size": 17,
+      "description": "remote report",
+      "remote": { "target": "hearth@127.0.0.1", "workspace": "/workspace" }
+    },
+    {
+      "ts": 1731990000000,
       "path": "reports/q3.xlsx",
       "size": 20480,
       "description": "the numbers you asked for"
@@ -844,6 +851,12 @@ is the read side of that manifest, and the only reader of it.
   defines: `ts` (unix milliseconds), `path` (an absolute local path, or
   `host:/workspace/...` when the handoff came from `--ssh-fs`), `size` (bytes at
   the time of the handoff), `description` (one line, possibly empty).
+- `remote` is present only for a `--ssh-fs` handoff whose manifest line carried
+  it: `{ "target": "<user@host>", "workspace": "<absolute remote dir>" }`. It is
+  omitted, not `null`, for a local path and for an old manifest line. The browser
+  uses the exact `host:/workspace/` prefix to derive the workspace-relative path
+  and open the file through the same remote file surface; a malformed or absent
+  `remote` leaves the entry as text rather than guessing a host.
 - A missing `ts`, `size` or `description` is a default, not damage: `0`, `0`,
   `""`. The same defaults apply to a member of the wrong type and to a negative
   number, and the entry is still returned: a handoff the operator can open is

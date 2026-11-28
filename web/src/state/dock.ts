@@ -7,7 +7,7 @@
 // 为什么快照身份要稳定：useSyncExternalStore 用 Object.is 比对快照，没变就返回同一个
 // 对象，否则每次读取都会触发一次无意义的渲染。
 
-export type DockTab = 'files' | 'terminal' | 'manuscript' | 'plan' | 'browser';
+export type DockTab = 'files' | 'terminal' | 'manuscript' | 'plan' | 'presents' | 'browser';
 
 /** 界面真有的停靠页闭集；包里的字符串先过这一关。 */
 export const KNOWN_DOCK_TABS: readonly DockTab[] = [
@@ -15,6 +15,7 @@ export const KNOWN_DOCK_TABS: readonly DockTab[] = [
   'terminal',
   'manuscript',
   'plan',
+  'presents',
   'browser',
 ];
 
@@ -215,12 +216,16 @@ export class DockStore {
  * 把包声明的页排在前面，再把两个「所有工作台共有」的页补进去。
  *
  * 计划属于会话日志，浏览器属于读者的预览需求；两者都不该要求写作包在
- * `tabs` 里声明。计划放在第一页之后（工作区是主视图），浏览器放最后，
- * 不抢工作区与终端的主位。已经声明过的页不重复添加。
+ * `tabs` 里声明。计划放在第一页之后（工作区是主视图），交付清单跟着计划，
+ * 浏览器放最后，不抢工作区与终端的主位。已经声明过的页不重复添加。
  */
 export function withGlobalDockTabs(declared: readonly DockTab[]): DockTab[] {
   const ordered = [...declared];
   if (!ordered.includes('plan')) ordered.splice(1, 0, 'plan');
+  if (!ordered.includes('presents')) {
+    const afterPlan = ordered.indexOf('plan');
+    ordered.splice(afterPlan < 0 ? ordered.length : afterPlan + 1, 0, 'presents');
+  }
   if (!ordered.includes('browser')) ordered.push('browser');
   return ordered;
 }

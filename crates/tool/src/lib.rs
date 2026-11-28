@@ -26,11 +26,11 @@ pub use batch::{BatchCall, BATCH_MAX_CALLS, BATCH_TOOL, CODE_BATCH_NESTED, DEFAU
 pub use builtin::{
     all, dangerous, names, AskUserTool, Dangerous, EnvironmentLoad, EnvironmentManifest,
     EnvironmentTool, FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, Options, PresentTool,
-    ReadImageTool, SearchConfig, ShellTool, TodoWriteTool, WebFetchTool, WebSearchTool,
-    WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED, CODE_AMBIGUOUS, CODE_BAD_ENVIRONMENT,
-    CODE_BINARY, CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH, GOAL_META_KEY, MAX_IMAGE_BYTES,
-    SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
-    WEB_CODE_BAD_CONTENT,
+    ReadImageTool, RemoteBrowserCheck, SearchConfig, ShellTool, TodoWriteTool, WebFetchTool,
+    WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED, CODE_AMBIGUOUS,
+    CODE_BAD_ENVIRONMENT, CODE_BINARY, CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH,
+    GOAL_META_KEY, MAX_IMAGE_BYTES, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND,
+    SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX, WEB_CODE_BAD_CONTENT,
 };
 pub use contract::{
     decode_args, Call, Meta, Result, Tool, CODE_CANCELLED, CODE_DENIED, CODE_IO_ERROR,
@@ -45,7 +45,7 @@ pub use policy::{
     approval_request, default_rules, merge, Rule, Rules, ACTION_ALLOW, ACTION_ASK, ACTION_DENY,
 };
 pub use registry::Registry;
-pub use remote::{RemoteShell, ERR_REMOTE_ESCALATION, ERR_REMOTE_INVALID};
+pub use remote::{RemoteSandbox, RemoteShell, ERR_REMOTE_ESCALATION, ERR_REMOTE_INVALID};
 pub use truncate::{
     effective_limits, truncate, DefaultLimits, Limits, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES,
 };
@@ -131,6 +131,20 @@ mod tests {
                 "worktree"
             ]
         );
+    }
+
+    #[test]
+    fn a_probed_remote_browser_adds_a_twelfth_tool_without_a_local_one() {
+        let remote = RemoteShell::new("deploy@host", "/srv/repo").expect("valid remote");
+        let options = Options {
+            limits: DefaultLimits,
+            remote_fs: Some(remote),
+            remote_browser: true,
+            ..Default::default()
+        };
+        let names = names(&options);
+        assert!(names.contains(&"browser_check".to_string()), "{names:?}");
+        assert_eq!(names.len(), 12, "{names:?}");
     }
 
     #[test]

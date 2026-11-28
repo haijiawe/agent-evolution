@@ -27,7 +27,12 @@ use hearth_exec::{Command, Pipe, Result as ExecResult, Runner};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::contract::{Call, Result, CODE_IO_ERROR, ERR_BAD_ARGS};
+use crate::builtin::remote_fs::{normalize_relative, RemoteFs, RemoteFsError};
+use crate::contract::{
+    decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
+    ERR_BAD_ARGS,
+};
+use crate::remote::shell_quote;
 use crate::Tool;
 
 pub const CODE_BAD_URL: &str = "browser_url_refused";
@@ -453,6 +458,379 @@ impl Tool for BrowserCheck {
             )
     }
 }
+
+/// `browser_check` for a `--ssh-fs` session.
+///
+/// The Node helper and its request are written into the remote workspace and
+/// executed there with `node`; screenshots stay on the remote host. This is
+/// deliberately a separate tool rather than a flag on the local one: the
+/// browser executable, filesystem and URL rules all belong to the SSH host,
+/// not to this process.
+pub struct RemoteBrowserCheck {
+    fs: RemoteFs,
+}
+
+impl RemoteBrowserCheck {
+    pub fn new(fs: RemoteFs) -> Self {
+        Self { fs }
+    }
+
+    /// Probe the host before advertising the tool. A missing Node 22 or
+    /// browser means the tool is absent from the model's list rather than
+    /// present and always-failing.
+    pub fn available(fs: &RemoteFs) -> bool {
+        const PROBE: &str = r#"command -v node >/dev/null 2>&1 || exit 1
+major=$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)
+[ -n "$major" ] && [ "$major" -ge 22 ] || exit 1
+for browser in /usr/bin/microsoft-edge /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /snap/bin/chromium; do
+  [ -x "$browser" ] && exit 0
+done
+exit 1
+"#;
+        fs.run_raw(PROBE, None, Duration::from_secs(8), 32 * 1024)
+            .map(|result| result.exit_code == 0)
+            .unwrap_or(false)
+    }
+
+    fn remote_error(op: &str, error: RemoteFsError) -> Result {
+        let code = match error {
+            RemoteFsError::Invalid(_) => ERR_BAD_ARGS,
+            RemoteFsError::Outside(_) => CODE_OUTSIDE_WORKSPACE,
+            RemoteFsError::NotFound(_) | RemoteFsError::NotAFile(_) => CODE_NOT_FOUND,
+            RemoteFsError::Denied(_) => CODE_DENIED,
+            RemoteFsError::Unsupported(_) | RemoteFsError::Connection(_) | RemoteFsError::Io(_) => {
+                CODE_IO_ERROR
+            }
+        };
+        Result::error(code, format!("browser_check: {op}: {error}"))
+    }
+}
+
+impl Tool for RemoteBrowserCheck {
+    fn spec(&self) -> hearth_llm::ToolSpec {
+        let mut spec = BrowserCheck::new().spec();
+        spec.description = format!(
+            "Run a browser check on the SSH host {} in its workspace {}. The check, its screenshots and every file URL are remote: the Node 22 helper is written into the remote workspace, launched with `node`, and the page is loaded there. Only loopback HTTP(S), ordinary HTTP(S) when allowRemote is true, and file:/// URLs under the remote workspace are accepted. Hearth does not run a local browser for this call, does not download the page, and does not fetch or inspect the remote screenshot; it reports the helper's JSON, including screenshot bytes and path. If the remote helper cannot start, the call says so instead of falling back to this machine.",
+            self.fs.target(),
+            self.fs.workspace()
+        );
+        spec
+    }
+
+    fn call(&self, call: Call) -> Result {
+        let args: Args = match decode_args(&call) {
+            Ok(args) => args,
+            Err(result) => return result,
+        };
+        if !(1_000..=60_000).contains(&args.timeout_ms) {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "browser_check: timeoutMs must be between 1000 and 60000",
+            );
+        }
+        if args.width < 320 || args.width > 4096 || args.height < 320 || args.height > 4096 {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "browser_check: width and height must be between 320 and 4096",
+            );
+        }
+        if args.selectors.len() > MAX_SELECTORS || args.text.len() > MAX_TEXT_CHECKS {
+            return Result::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "browser_check: at most {} selectors and {} text checks",
+                    MAX_SELECTORS, MAX_TEXT_CHECKS
+                ),
+            );
+        }
+        if args
+            .selectors
+            .iter()
+            .any(|selector| selector.trim().is_empty())
+            || args.text.iter().any(|text| text.is_empty())
+        {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "browser_check: selectors and text checks must be non-empty",
+            );
+        }
+        if args
+            .screenshot
+            .as_deref()
+            .is_some_and(|path| path.trim().is_empty())
+        {
+            return Result::error(ERR_BAD_ARGS, "browser_check: screenshot path is empty");
+        }
+        if args.actions.len() > MAX_ACTIONS {
+            return Result::error(
+                ERR_BAD_ARGS,
+                format!("browser_check: at most {MAX_ACTIONS} actions"),
+            );
+        }
+        if args.url.len() > MAX_URL_BYTES {
+            return Result::error(ERR_BAD_ARGS, "browser_check: url is too long");
+        }
+        if let Err(message) = self.validate_remote_url(&args.url, args.allow_remote) {
+            return Result::error(CODE_BAD_URL, message);
+        }
+
+        let screenshot = match args.screenshot.as_deref() {
+            Some(raw) => {
+                let relative =
+                    match normalize_relative(raw) {
+                        Ok(relative) if relative != "." => relative,
+                        Ok(_) => return Result::error(
+                            ERR_BAD_ARGS,
+                            "browser_check: screenshot must be a file path, not the workspace root",
+                        ),
+                        Err(err) => return Self::remote_error("screenshot", err),
+                    };
+                // Create the parent directory and prove the target stays in
+                // the workspace before the helper starts. Do not truncate: the
+                // helper writes only when the check succeeds, and a failed
+                // check must not destroy a file that was already there.
+                if let Err(err) = self.fs.prepare_write(&relative) {
+                    return Self::remote_error("screenshot", err);
+                }
+                Some(relative)
+            }
+            None => None,
+        };
+
+        let index = REMOTE_NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = format!(
+            ".hearth/browser-checks/{}-{}-{}",
+            std::process::id(),
+            index,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let helper = format!("{dir}/helper.mjs");
+        let request = format!("{dir}/request.json");
+        if let Err(err) = self.fs.write(&helper, HELPER.as_bytes()) {
+            return Self::remote_error("write helper", err);
+        }
+
+        let workspace = self.fs.workspace();
+        let root = workspace.trim_end_matches('/');
+        let root = if root.is_empty() { "" } else { root };
+        let screenshot = screenshot.map(|relative| {
+            let absolute = format!("{root}/{relative}");
+            (relative, absolute)
+        });
+        let timeout_ms = args.timeout_ms;
+        let spec = json!({
+            "url": args.url,
+            "allowRemote": args.allow_remote,
+            "workspace": workspace,
+            "selectors": args.selectors,
+            "text": args.text,
+            "actions": args.actions,
+            "screenshot": screenshot.as_ref().map(|(_, absolute)| absolute.clone()),
+            "width": args.width,
+            "height": args.height,
+            "timeoutMs": timeout_ms,
+            "failOnConsoleError": args.fail_on_console_error.unwrap_or(true),
+            "allowConsole": args.allow_console,
+        });
+        let payload = match serde_json::to_vec(&spec) {
+            Ok(payload) => payload,
+            Err(err) => {
+                let _ = self.fs.run_raw(
+                    &format!("rm -rf -- {}", shell_quote(&dir)),
+                    None,
+                    Duration::from_secs(5),
+                    64 * 1024,
+                );
+                return Result::error(
+                    ERR_BAD_ARGS,
+                    format!("browser_check: encode request: {err}"),
+                );
+            }
+        };
+        if let Err(err) = self.fs.write(&request, &payload) {
+            let _ = self.fs.run_raw(
+                &format!("rm -rf -- {}", shell_quote(&dir)),
+                None,
+                Duration::from_secs(5),
+                64 * 1024,
+            );
+            return Self::remote_error("write request", err);
+        }
+
+        let command = format!("node {} < {}", shell_quote(&helper), shell_quote(&request));
+        let execution = self.fs.run_raw(
+            &command,
+            None,
+            Duration::from_millis(u64::from(timeout_ms) + 10_000),
+            MAX_HELPER_BYTES,
+        );
+        let execution = match execution {
+            Ok(execution) => execution,
+            Err(err) => {
+                let _ = self.fs.run_raw(
+                    &format!("rm -rf -- {}", shell_quote(&dir)),
+                    None,
+                    Duration::from_secs(5),
+                    64 * 1024,
+                );
+                return Self::remote_error("run Node 22 helper", err);
+            }
+        };
+        let _ = self.fs.run_raw(
+            &format!("rm -rf -- {}", shell_quote(&dir)),
+            None,
+            Duration::from_secs(5),
+            64 * 1024,
+        );
+
+        let stdout = String::from_utf8_lossy(&execution.stdout);
+        let stderr = String::from_utf8_lossy(&execution.stderr);
+        let report: Value = match serde_json::from_str(stdout.trim()) {
+            Ok(value) => value,
+            Err(_) => {
+                let tail = stderr.trim();
+                let tail = if tail.len() > 800 {
+                    &tail[tail.len() - 800..]
+                } else {
+                    tail
+                };
+                return Result::error(
+                    CODE_RUNTIME_MISSING,
+                    format!(
+                        "browser_check: remote Node helper did not return JSON (exit {}): {}{}",
+                        execution.exit_code,
+                        tail,
+                        if execution.truncated {
+                            " [truncated]"
+                        } else {
+                            ""
+                        }
+                    ),
+                )
+                .with_meta("remoteTarget", json!(self.fs.target()))
+                .with_meta("remoteWorkspace", json!(self.fs.workspace()));
+            }
+        };
+
+        let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if !ok {
+            let code = report
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or(CODE_CHECK_FAILED)
+                .to_string();
+            let message = report
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("browser check failed")
+                .to_string();
+            return Result::error(code, format!("browser_check: {message}"))
+                .with_meta("browserReport", report)
+                .with_meta("remoteTarget", json!(self.fs.target()))
+                .with_meta("remoteWorkspace", json!(self.fs.workspace()));
+        }
+
+        let title = report.get("title").and_then(Value::as_str).unwrap_or("");
+        let mut lines = vec![format!(
+            "browser_check: ok title={:?} url={:?} [remote {}]",
+            title,
+            args.url,
+            self.fs.target()
+        )];
+        if let Some(selectors) = report.get("selectors").and_then(Value::as_array) {
+            for selector in selectors {
+                if let Some(name) = selector.get("selector").and_then(Value::as_str) {
+                    lines.push(format!("visible: {name}"));
+                }
+            }
+        }
+        if let Some(texts) = report.get("text").and_then(Value::as_array) {
+            for text in texts {
+                if let Some(needle) = text.get("text").and_then(Value::as_str) {
+                    lines.push(format!("text: {needle:?}"));
+                }
+            }
+        }
+        if let Some(actions) = report.get("actions").and_then(Value::as_array) {
+            for action in actions {
+                if let Some(kind) = action.get("action").and_then(Value::as_str) {
+                    lines.push(format!("action: {kind}"));
+                }
+            }
+        }
+        if let Some((relative, absolute)) = &screenshot {
+            let bytes = report
+                .get("screenshot")
+                .and_then(|shot| shot.get("bytes"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            lines.push(format!(
+                "screenshot: {relative} ({bytes} bytes) [remote: {absolute}]"
+            ));
+        }
+        if let Some(console) = report.get("console").and_then(Value::as_array) {
+            lines.push(format!("consoleErrors: {}", console.len()));
+        }
+        Result::ok(lines.join("\n"))
+            .with_meta("browserReport", report)
+            .with_meta(
+                "screenshotPath",
+                screenshot
+                    .as_ref()
+                    .map(|(relative, _)| json!(relative))
+                    .unwrap_or(Value::Null),
+            )
+            .with_meta(
+                "screenshotRemotePath",
+                screenshot
+                    .as_ref()
+                    .map(|(_, absolute)| json!(absolute))
+                    .unwrap_or(Value::Null),
+            )
+            .with_meta("remoteTarget", json!(self.fs.target()))
+            .with_meta("remoteWorkspace", json!(self.fs.workspace()))
+    }
+}
+
+impl RemoteBrowserCheck {
+    fn validate_remote_url(
+        &self,
+        url: &str,
+        allow_remote: bool,
+    ) -> std::result::Result<(), String> {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("file://") {
+            return validate_url(trimmed, self.fs.workspace(), allow_remote);
+        }
+        let rest = trimmed
+            .strip_prefix("file://")
+            .expect("file:// prefix checked");
+        if !rest.starts_with('/') || rest.contains('?') || rest.contains('#') {
+            return Err("browser_check: file URL must be an absolute file:/// path".into());
+        }
+        let decoded = percent_decode(rest);
+        let workspace = self.fs.workspace().trim_end_matches('/');
+        let workspace = if workspace.is_empty() { "/" } else { workspace };
+        let relative = if decoded == workspace {
+            ".".to_string()
+        } else if let Some(relative) = decoded.strip_prefix(&format!("{workspace}/")) {
+            relative.to_string()
+        } else {
+            return Err(format!(
+                "browser_check: file URL is outside the remote workspace {workspace:?}"
+            ));
+        };
+        self.fs
+            .stat(&relative)
+            .map(|_| ())
+            .map_err(|err| format!("browser_check: file URL: {err}"))
+    }
+}
+
+static REMOTE_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn helper_path() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);

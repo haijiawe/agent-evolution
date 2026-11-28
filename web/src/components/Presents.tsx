@@ -6,9 +6,11 @@
 //
 // What it refuses to pretend:
 //
-//   * It cannot open the file. The browser has no access to the operator's disk,
-//     so the path is shown as selectable text with the CLI command that opens
-//     it, not as a button that would do nothing.
+//   * A remote handoff can be opened only when the manifest recorded the host
+//     and workspace (the `remote` object) and the caller supplied a workspace
+//     opener. A local absolute path is still shown as text: the browser's file
+//     routes take workspace-relative paths, and inventing one from an absolute
+//     path would be a guess.
 //   * It cannot tell whether the file still exists. The manifest records the
 //     size the file had when it was presented, and the pane labels it that way.
 //   * It does not hide the fact that the list is partial. `skipped` and
@@ -19,6 +21,7 @@ import {
   baseName,
   formatBytes,
   formatWhen,
+  openablePath,
   parseReport,
   type Present,
   type PresentReport,
@@ -37,6 +40,13 @@ export interface PresentsProps {
    * each render is tolerated (it is held in a ref) but will not re-read.
    */
   load: () => Promise<unknown>;
+  /**
+   * Ask the host to open a remote handoff. The argument is workspace-relative,
+   * already derived from the manifest's `remote` pair. Returning false means
+   * the host has no workbench to receive it, and the pane says so rather than
+   * pretending the click opened something.
+   */
+  onOpen?: (path: string) => boolean;
 }
 
 function describeError(cause: unknown): string {
@@ -47,7 +57,14 @@ function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
-function HandoffRow({ handoff }: { handoff: Present }) {
+function HandoffRow({
+  handoff,
+  onOpen,
+}: {
+  handoff: Present;
+  onOpen: ((path: string) => boolean) | undefined;
+}) {
+  const openPath = openablePath(handoff);
   return (
     <li className="present-row">
       <div className="present-head">
@@ -62,18 +79,32 @@ function HandoffRow({ handoff }: { handoff: Present }) {
         </time>
       </div>
       {handoff.description !== '' && <p className="present-description">{handoff.description}</p>}
-      {/* Selectable rather than a link: a `file:` link is blocked by the browser
-          and a `#` link would be a lie about doing something. */}
-      <code className="present-path" tabIndex={0}>
-        {handoff.path}
-      </code>
+      {onOpen !== undefined && openPath !== null ? (
+        <button
+          type="button"
+          className="button button-ghost present-open"
+          title={handoff.path}
+          onClick={() => {
+            onOpen(openPath);
+          }}
+        >
+          {ui('ui.presents.open')}
+        </button>
+      ) : (
+        /* Selectable rather than a link: a `file:` link is blocked by the browser
+           and a `#` link would be a lie about doing something. */
+        <code className="present-path" tabIndex={0}>
+          {handoff.path}
+        </code>
+      )}
     </li>
   );
 }
 
-export function Presents({ load }: PresentsProps) {
+export function Presents({ load, onOpen }: PresentsProps) {
   const [report, setReport] = useState<PresentReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
   const [reading, setReading] = useState(true);
   const [attempt, setAttempt] = useState(0);
 
@@ -110,6 +141,14 @@ export function Presents({ load }: PresentsProps) {
   }, [attempt]);
 
   const handoffs = report?.presents ?? [];
+  const open = onOpen === undefined
+    ? undefined
+    : (path: string): boolean => {
+        setOpenError(null);
+        const sent = onOpen(path);
+        if (!sent) setOpenError(path);
+        return sent;
+      };
 
   return (
     <section className="presents" aria-label={ui('ui.3973ef8efa')}>
@@ -134,6 +173,12 @@ export function Presents({ load }: PresentsProps) {
         <p className="banner banner-error" role="alert">{ui('ui.fcd413c723')}<code>{error}</code>{ui('ui.28493aed3c')}</p>
       )}
 
+      {openError !== null && (
+        <p className="banner banner-error" role="alert">
+          {ui('ui.presents.openFailed')}<code>{openError}</code>{ui('ui.presents.openFailedHint')}
+        </p>
+      )}
+
       {!reading && error === null && handoffs.length === 0 && (
         <p className="empty presents-empty">{ui('ui.ec6c63c704')}</p>
       )}
@@ -142,7 +187,11 @@ export function Presents({ load }: PresentsProps) {
         <>
           <ul className="presents-list">
             {handoffs.map((handoff) => (
-              <HandoffRow key={`${String(handoff.ts)}:${handoff.path}`} handoff={handoff} />
+              <HandoffRow
+                key={`${String(handoff.ts)}:${handoff.path}`}
+                handoff={handoff}
+                onOpen={open}
+              />
             ))}
           </ul>
           {(report.skipped > 0 || report.truncated || report.note !== null) && (

@@ -119,6 +119,23 @@ impl RemoteFs {
             .map_err(|error| RemoteFsError::Connection(error.message().to_string()))
     }
 
+    /// Run one already-built remote shell script and return its result without
+    /// turning a non-zero exit into an error.
+    ///
+    /// `browser_check` needs the helper's JSON even when the check failed (the
+    /// report explains why), so this is deliberately the raw seam. File
+    /// operations should keep using `execute`/their typed wrappers, which do
+    /// classify non-zero exits.
+    pub fn run_raw(
+        &self,
+        script: &str,
+        stdin: Option<Vec<u8>>,
+        timeout: Duration,
+        max_output: usize,
+    ) -> std::result::Result<ExecResult, RemoteFsError> {
+        self.run(script, stdin, timeout, max_output)
+    }
+
     /// The common preamble: resolve the workspace, resolve the requested path
     /// on the remote host, and prove the result is under the workspace before
     /// any operation touches it.
@@ -466,6 +483,20 @@ fi
         let data = strip_marker(&result.stdout, &marker)
             .ok_or_else(|| RemoteFsError::Io("remote read returned no data marker".into()))?;
         Ok(data)
+    }
+
+    /// Prove that a later writer may create this path, without touching the
+    /// current file.
+    ///
+    /// `write_atomic` would replace the target with the caller's bytes, which is
+    /// wrong for a helper that writes only on success. This creates the missing
+    /// parents, canonicalises every existing component and refuses a symlink
+    /// that leaves the workspace; it deliberately writes no bytes.
+    pub fn prepare_write(&self, rel: &str) -> std::result::Result<(), RemoteFsError> {
+        let rel = normalize_relative(rel)?;
+        let script = self.write_prelude(&rel);
+        self.execute(&script, None, FS_PROBE_BUDGET)?;
+        Ok(())
     }
 
     /// Replace one file with exactly these bytes. Parent directories are

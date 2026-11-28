@@ -21,6 +21,8 @@ import {
 } from './components/frame/columns';
 import { DockPanel, type DockTab } from './components/dock/DockPanel';
 import { BrowserPanel } from './components/dock/BrowserPanel';
+import { Presents } from './components/Presents';
+import { openInWorkbench } from './state/openInWorkbench';
 import { TerminalPanel } from './components/ide/TerminalPanel';
 // The width decision, not the workbench: importing the hook from Workbench.tsx
 // dragged the editor, the diff list and the file tree into the first-screen
@@ -469,6 +471,17 @@ export function App({ baseUrl }: AppProps) {
                 }}
                 files={<div className="dock-files-slot" ref={setFilesSlot} />}
                 plan={<div className="dock-plan-slot" ref={setPlanSlot} />}
+                presents={
+                  <Presents
+                    load={() => api.presents()}
+                    onOpen={(path) => {
+                      dockTouched.current.add(viewRoute.id);
+                      docks.setOpen(viewRoute.id, true);
+                      docks.setActive(viewRoute.id, 'files');
+                      return openInWorkbench({ sessionId: viewRoute.id, path });
+                    }}
+                  />
+                }
                 planSummary={<div className="dock-plan-summary-slot" ref={setPlanSummarySlot} />}
                 // 两个都按会话 id 加 key：它们各自持有 WS 连接与 store，换会话必须重挂载，
                 // 否则新会话会接着用上一个会话的终端和手稿目录。

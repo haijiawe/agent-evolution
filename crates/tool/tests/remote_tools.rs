@@ -11,10 +11,11 @@ use hearth_exec::{Command as ExecCommand, Result as ExecResult, Runner};
 use hearth_tool::builtin::environment::RemoteEnvironmentTool;
 use hearth_tool::builtin::present::RemotePresentTool;
 use hearth_tool::builtin::remote_fs::{RemoteFs, RemoteFsReadImage};
+use hearth_tool::builtin::RemoteBrowserCheck;
 use hearth_tool::truncate::DefaultLimits;
 use hearth_tool::{Call, Tool};
 use regex::Regex;
-use serde_json::json;
+use serde_json::{json, Value};
 
 struct Reply {
     body: Vec<u8>,
@@ -156,4 +157,114 @@ fn a_remote_handoff_records_a_remote_path_in_the_local_manifest() {
     assert_eq!(line["remote"]["target"], json!("deploy@host"));
     assert_eq!(line["remote"]["workspace"], json!("/srv/repo"));
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A remote shell that answers the write protocol with its own marker and
+/// answers the browser helper with a fixed JSON report. This keeps the
+/// remote-browser test independent of a live Chromium install while still
+/// exercising the real `RemoteFs` write/read protocol.
+struct BrowserRunner {
+    report: Value,
+}
+
+impl Runner for BrowserRunner {
+    fn run(&self, command: ExecCommand) -> hearth_core::Result<ExecResult> {
+        let joined = command.args.join(" ");
+        let stdout = if joined.contains("node ") {
+            serde_json::to_vec(&self.report).expect("report json")
+        } else if let Some(marker) = Regex::new(r"__HEARTH_FS_[0-9]+_[0-9]+__")
+            .expect("marker regex")
+            .find(&joined)
+        {
+            format!("{}\n", marker.as_str()).into_bytes()
+        } else {
+            Vec::new()
+        };
+        Ok(ExecResult {
+            exit_code: 0,
+            stdout,
+            stderr: Vec::new(),
+            duration: Duration::ZERO,
+            truncated: false,
+            cancelled: false,
+        })
+    }
+}
+
+fn browser_tool(report: Value) -> RemoteBrowserCheck {
+    let shell = hearth_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote shell");
+    let fs = RemoteFs::new(shell).with_runner(Arc::new(BrowserRunner { report }));
+    RemoteBrowserCheck::new(fs)
+}
+
+#[test]
+fn a_remote_browser_check_returns_the_remote_report_and_meta() {
+    let tool = browser_tool(json!({
+        "ok": true,
+        "title": "Remote page",
+        "selectors": [{"selector": "body", "visible": true}],
+        "text": [],
+        "actions": [],
+        "console": []
+    }));
+    let result = tool.call(Call::new(
+        "c1",
+        "browser_check",
+        json!({"url":"http://127.0.0.1:9/"}),
+        ".",
+    ));
+    assert!(!result.is_error, "{}", result.output);
+    assert!(result.output.contains("Remote page"), "{}", result.output);
+    assert_eq!(result.meta.get("remoteTarget"), Some(&json!("deploy@host")));
+    assert_eq!(
+        result.meta.get("remoteWorkspace"),
+        Some(&json!("/srv/repo"))
+    );
+    assert_eq!(
+        result.meta.get("screenshotPath"),
+        Some(&serde_json::Value::Null)
+    );
+}
+
+#[test]
+fn a_remote_browser_screenshot_is_reported_as_both_relative_and_remote() {
+    let tool = browser_tool(json!({
+        "ok": true,
+        "title": "Remote page",
+        "selectors": [],
+        "text": [],
+        "actions": [],
+        "console": [],
+        "screenshot": {"bytes": 123}
+    }));
+    let result = tool.call(Call::new(
+        "c1",
+        "browser_check",
+        json!({"url":"http://127.0.0.1:9/","screenshot":"reports/shot.png"}),
+        ".",
+    ));
+    assert!(!result.is_error, "{}", result.output);
+    assert_eq!(
+        result.meta.get("screenshotPath"),
+        Some(&json!("reports/shot.png"))
+    );
+    assert_eq!(
+        result.meta.get("screenshotRemotePath"),
+        Some(&json!("/srv/repo/reports/shot.png"))
+    );
+    assert!(result.output.contains("remote: /srv/repo/reports/shot.png"));
+}
+
+#[test]
+fn a_remote_browser_check_refuses_an_outside_file_url_before_ssh() {
+    let tool = browser_tool(json!({"ok": true}));
+    let result = tool.call(Call::new(
+        "c1",
+        "browser_check",
+        json!({"url":"file:///etc/passwd"}),
+        ".",
+    ));
+    assert!(result.is_error);
+    assert_eq!(result.code, hearth_tool::builtin::CODE_BAD_URL);
+    assert!(result.output.contains("outside the remote workspace"));
 }

@@ -69,6 +69,7 @@ fn entry(ts: u64, path: &str, size: u64, description: &str) -> Entry {
         path: path.to_string(),
         size,
         description: description.to_string(),
+        remote: None,
     }
 }
 

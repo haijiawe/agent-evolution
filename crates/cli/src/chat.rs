@@ -52,6 +52,7 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --ssh-port <n>     non-default OpenSSH port (with --ssh; otherwise uses ~/.ssh/config)\n\
   --ssh-identity <path> identity file passed to OpenSSH as -i (with --ssh)\n\
   --ssh-fs           run fs_*, read_image, environment, present and worktree against the remote workspace\n\
+  --ssh-sandbox      confine remote shell commands with bubblewrap on the SSH host (workspace-write only)\n\
   --json             emit one JSON report instead of the answer\n\
   --no-compact       do not compact the log at 200 events\n\
   --goal <text>      pursue a goal: keep opening turns until it ends\n\
@@ -114,6 +115,7 @@ struct ChatOptions {
     ssh_port: Option<u16>,
     ssh_identity: String,
     ssh_fs: bool,
+    ssh_sandbox: bool,
     goal: String,
     max_rounds: String,
     no_tools: bool,
@@ -205,6 +207,7 @@ fn parse_chat_flags(
             }
             "no-tools" => opts.no_tools = true,
             "ssh-fs" => opts.ssh_fs = true,
+            "ssh-sandbox" => opts.ssh_sandbox = true,
             "json" => opts.json = true,
             "no-compact" => opts.no_compact = true,
             _ => {
@@ -380,6 +383,12 @@ fn run_inner(
         return Err(usage_error_str(
             stderr,
             "--ssh-fs needs --ssh <target> and --ssh-workspace <dir>: it moves the file and reader tools onto that host",
+        ));
+    }
+    if opts.ssh_sandbox && remote.is_none() {
+        return Err(usage_error_str(
+            stderr,
+            "--ssh-sandbox needs --ssh <target> and --ssh-workspace <dir>: it confines the remote shell with bubblewrap there",
         ));
     }
     let model = resolve_model(&opts.model, &cfg)?;
@@ -1260,6 +1269,30 @@ fn execute_turn(
             }
         );
     }
+    let remote_sandbox = if opts.ssh_sandbox {
+        remote.as_ref().map(|remote| {
+            let sandbox = remote.probe_sandbox();
+            match &sandbox {
+                hearth_tool::RemoteSandbox::Bubblewrap { .. } => {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth chat: remote sandbox on {}: bubblewrap, workspace-write",
+                        remote.target()
+                    );
+                }
+                hearth_tool::RemoteSandbox::Unavailable { reason } => {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth chat: remote sandbox unavailable on {}: {reason}; shell will refuse to run",
+                        remote.target()
+                    );
+                }
+            }
+            sandbox
+        })
+    } else {
+        None
+    };
 
     let client = LlmClient::new(LlmOptions::default())
         .map_err(|e| runtime_error_str(stderr, &format!("no LLM provider: {}", e.message())))?;
@@ -1465,6 +1498,7 @@ fn execute_turn(
         workspace: workspace.to_string(),
         sandbox: sandbox.as_str().to_string(),
         remote: remote.clone(),
+        remote_sandbox: remote_sandbox.clone(),
         remote_fs: if opts.ssh_fs { remote.clone() } else { None },
         exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
         approver,
@@ -1782,6 +1816,25 @@ mod tests {
         .collect();
         let opts = parse_chat_flags(&args, &mut err).expect("the extended pair parses");
         assert!(opts.ssh_fs);
+        assert_eq!(opts.positionals, vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn ssh_sandbox_is_a_boolean_flag_next_to_the_remote_pair() {
+        let mut err = Vec::new();
+        let args: Vec<String> = [
+            "--ssh",
+            "deploy@host",
+            "--ssh-workspace",
+            "/srv/repo",
+            "--ssh-sandbox",
+            "hi",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("the extended pair parses");
+        assert!(opts.ssh_sandbox);
         assert_eq!(opts.positionals, vec!["hi".to_string()]);
     }
 

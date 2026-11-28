@@ -58,7 +58,7 @@ hearth <command> [flags]
 | --- | --- | --- |
 | `0` | 成功 | 命令完成。包括 `--version`、`help`、没有任何检查状态为 `fail` 的 `doctor`，以及以 `completed` 结束的一轮 `chat`。 |
 | `1` | 失败 | `doctor` 跑完了，但至少一项检查报告 `fail`；配置路径无法确定时也用它。对 `chat` 而言：这一轮跑不起来或以 `error` 结束（§2.3），再加上 `--resume`/`--fork` 可能被拒绝的三种情形——会话 id 不存在、日志里有一轮在等待审批、或者另一个进程正持有这个会话（§2.3“恢复与 fork”）。它不是崩溃。 |
-| `2` | 用法错误 | 未知命令、未知 flag、flag 解析失败、非法的 `--session`、`--resume` 或 `--fork`、`--resume` 与 `--fork` 同时给出、`--resume` 与 `--session` 同时给出、空的 prompt、未知的 `--approve` 值、`--no-tools` 与非默认的 `--approve` 同时给出、`--approve=prompt` 配一个不是终端的 stdin、未知的 `--sandbox` 值、未知的 `--workbench` 值、`--ssh` 缺少 `--ssh-workspace`（或反过来）、`--ssh` 搭配 `full-access` 以外的 `--sandbox`、非法的 SSH 目标或远端工作区、`--ssh-port` 不在 `1..65535` 或缺少 `--ssh`、`--ssh-identity` 缺少 `--ssh`、`--ssh-fs` 缺少 `--ssh`/`--ssh-workspace`、一个不在记录边界上或落在打开轮次内部的 fork 切点，以及 `hearth web --approve=prompt`（web 的审批者是 `web`，不是终端）。总会伴随一条打到 stderr 的消息。 |
+| `2` | 用法错误 | 未知命令、未知 flag、flag 解析失败、非法的 `--session`、`--resume` 或 `--fork`、`--resume` 与 `--fork` 同时给出、`--resume` 与 `--session` 同时给出、空的 prompt、未知的 `--approve` 值、`--no-tools` 与非默认的 `--approve` 同时给出、`--approve=prompt` 配一个不是终端的 stdin、未知的 `--sandbox` 值、未知的 `--workbench` 值、`--ssh` 缺少 `--ssh-workspace`（或反过来）、`--ssh` 搭配 `full-access` 以外的 `--sandbox`、非法的 SSH 目标或远端工作区、`--ssh-port` 不在 `1..65535` 或缺少 `--ssh`、`--ssh-identity` 缺少 `--ssh`、`--ssh-fs` 缺少 `--ssh`/`--ssh-workspace`、`--ssh-sandbox` 缺少 `--ssh`/`--ssh-workspace`、一个不在记录边界上或落在打开轮次内部的 fork 切点，以及 `hearth web --approve=prompt`（web 的审批者是 `web`，不是终端）。总会伴随一条打到 stderr 的消息。 |
 | `130` | 已取消 | `hearth chat` 被 Ctrl+C 中断。在进程退出之前，日志里这一轮以原因 `cancelled` 关闭（§2.3）。 |
 
 本表之外的任何退出码（包括运行时因 Go panic 产生的 `2`）都是 bug，不是契约。`hearth` 不会
@@ -225,7 +225,8 @@ stdout/stderr 的分工是契约：
 | `--ssh-workspace <dir>` | string | — | SSH 主机上运行每条命令的绝对 POSIX 目录（`cd <dir> && /bin/sh -lc <command>`）。必须与 `--ssh` 同时给出；没有 `--ssh-fs` 时，远端树必须通过共享挂载或操作者管理的双向同步与本地工作区是同一棵活的可写树。一次性克隆或单向同步不够。 |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh` 与 `--ssh-workspace`。OpenSSH 收到 `-p <n>`。 |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | OpenSSH 的身份文件（`-i <path>`）；需要 `--ssh` 与 `--ssh-workspace`。该路径由 OpenSSH 读取，Hearth 不读。 |
-| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索与终端移到同一棵远端树。远端集合还包括 `read_image`（8 MiB、返回 image part、下一轮经 SSH 重读）、`environment`（读远端 `.hearth/environment.json`）、`present`（校验远端常规文件后把 `host:/workspace/...` 记进本地 manifest）与 `worktree`（远端 `git worktree add/list/remove`；checkout 要用 `shell` 进入，因为 `fs_*` 仍固定在远端工作区）。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*`、`read_image`、`environment`、`present` 不注册；`browser_check` 仍缺席，因为它需要本机浏览器并写本地截图；`shell` 是远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
+| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索、终端与交付面板的“打开”动作移到同一棵远端树。远端集合还包括 `read_image`（8 MiB、返回 image part、下一轮经 SSH 重读）、`environment`（读远端 `.hearth/environment.json`）、`present`（校验远端常规文件后把 `host:/workspace/...` 与 `remote {target, workspace}` 记进本地 manifest）、`worktree`（远端 `git worktree add/list/remove`；checkout 要用 `shell` 进入，因为 `fs_*` 仍固定在远端工作区），以及远端主机有 Node 22 + Chromium 时的 `browser_check`：helper、请求与截图都留在远端，报告带 `remoteTarget`/`screenshotRemotePath`；否则该工具缺席，启动说明会写明原因。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*`、`read_image`、`environment`、`present` 不注册；`shell` 是远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
+| `--ssh-sandbox` | bool | `false` | 要求一个真正的远端命令沙箱，与 `--sandbox` 分开（后者仍必须是 `full-access`，因为它管的是本地工具）。探测 SSH 主机上的 `bubblewrap`，把每条 `shell` 命令放进 `bwrap --ro-bind / / --bind <workspace> <workspace> --tmpfs /tmp --dev /dev --proc /proc --unshare-pid --die-with-parent --new-session`，`HOME=<workspace>/.hearth/sandbox-home`、`TMPDIR=/tmp`。命令的 deadline 变成远端 `/usr/bin/timeout -k 2 <seconds>`；本地 SSH 的 deadline 晚三秒，只作为客户端断线的兜底。工具 meta 记 `remoteSandbox:"bubblewrap"` 与 `remoteSandboxFilesystem`/`remoteSandboxProcessTree`。探测失败时 `shell` 返回 `remote_sandbox_unavailable`，不启动命令；绝不静默退回无约束的远端账户。需要 `--ssh` 与 `--ssh-workspace`。它不隔离网络，也不约束浏览器终端或 `fs_*` 的路径检查。 |
 | `--no-compact` | bool | `false` | 跳过这一轮开始前跑的那一趟压缩（§2.3“压缩”）。 |
 
 `-flag` 与 `--flag` 两种拼写都被接受（`flag` 包）。未定义的 flag 会把 `flag` 包的错误和一段
@@ -301,10 +302,10 @@ stdout/stderr 的分工是契约：
 退出 `1`，而不是回退到一个空路径。同一个值被传给 agent（记录在 `session/start` 里）和工具
 执行器。
 
-十一个工具是无条件注册的：七个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
-`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree`、`environment` 和 `present`。`--ssh-fs` 下无条件集合成员不同：五个远端 `fs_*`、远端 `read_image`、`environment`、`present`、`worktree`，以及 `shell` 与 `todo_write`；本地 `browser_check` 不广告，因为它需要本机浏览器并写本地截图。远端 `worktree` 的 checkout 在远端 `.hearth/worktrees/<name>`，但 `fs_*` 的活动根不变，模型要用 `shell` 进入它。远端 `present` 仍把记录追加到本地 data directory 的 manifest，记录路径是 `host:/workspace/...`，不是本地路径。流水线随后再加上
+`browser_check` 在主机有 Node 22 + Chromium 时，十二个工具是无条件注册的：七个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
+`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree`、`environment`、`present` 与 `browser_check`；没有那套浏览器时，前十一个就是集合，`browser_check` 缺席。`--ssh-fs` 下无条件集合成员不同：五个远端 `fs_*`、远端 `read_image`、`environment`、`present`、`worktree`，以及 `shell` 与 `todo_write`；只有 SSH 主机探测到 Node 22 与 `/usr/bin/google-chrome` 时，`browser_check` 才作为第十二个加入，否则启动说明会写明原因。远端 `worktree` 的 checkout 在远端 `.hearth/worktrees/<name>`，但 `fs_*` 的活动根不变，模型要用 `shell` 进入它。远端 `present` 仍把记录追加到本地 data directory 的 manifest，记录路径是 `host:/workspace/...`，并带 `remote {target, workspace}`，交付面板据此通过同一条远端文件面打开它。流水线随后再加上
 M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `tools={n}`——注册表里一切东西的
-计数——本地至少是十一、`--ssh-fs` 下至少是十，并随配置增长：
+计数——本地至少是十二（没有 `browser_check` 时十一）、`--ssh-fs` 下至少是十一（远端浏览器探测通过时十二），并随配置增长：
 
 - 任何会写会话日志的面上再加三个——也就是 `hearth chat` 与 `hearth web`，所以一段对话宣告
   十四个（`browser_check` 可用时十五个）：`compress`、`decompress` 和 `search_context` 回答关于正在被写的那份日志的问题，且
@@ -723,7 +724,7 @@ archived 20260101-120000-a1b2c3 (already archived)
 hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
           [--approve web|never|always] [--sandbox <mode>]
           [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>]
-          [--ssh-fs] [--no-browser]
+          [--ssh-fs] [--ssh-sandbox] [--no-browser]
 ```
 
 | flag | 类型 | 默认值 | 含义 |
@@ -737,7 +738,8 @@ hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
 | `--ssh-workspace <dir>` | string | — | SSH 主机上的绝对 POSIX 目录；必须与 `--ssh` 同时给出。 |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh`。 |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | 传给 OpenSSH 的身份文件（`-i`）；需要 `--ssh`。 |
-| `--ssh-fs` | bool | `false` | 把浏览器文件树、打开/保存/还原、diff、搜索与终端移到 `--ssh-workspace` 主机，走模型 `fs_*` 工具使用的同一条远端文件系统。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；缺对是退出 `2`。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。没有这个旗标时，`--ssh` 仍是 ADR-0006 的共享树行为，所有浏览器文件操作留在本地。 |
+| `--ssh-fs` | bool | `false` | 把浏览器文件树、打开/保存/还原、diff、搜索、终端与交付面板的“打开”动作移到 `--ssh-workspace` 主机，走模型 `fs_*` 工具使用的同一条远端文件系统。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；缺对是退出 `2`。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。没有这个旗标时，`--ssh` 仍是 ADR-0006 的共享树行为，所有浏览器文件操作留在本地。 |
+| `--ssh-sandbox` | bool | `false` | 同 `chat`（§2.3）：为服务器里面向模型的 `shell` 要求远端 `bubblewrap`，只有 workspace 可写，并用远端 `timeout`；需要 `--ssh` 与 `--ssh-workspace`，探测失败时拒绝执行而不是退回无约束。浏览器终端是另一个面，仍以远端账户为边界。 |
 | `--no-browser` | bool | `false` | 打印 URL 而不是打开浏览器。 |
 | `-h`, `--help` | flag | — | 把用法打到 stdout，退出 `0`。 |
 

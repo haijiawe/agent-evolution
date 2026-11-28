@@ -45,6 +45,7 @@ Serve the browser UI on loopback (default 127.0.0.1:8420).\n\n\
   --ssh <target>      run shell commands on an OpenSSH host (requires --sandbox full-access and --ssh-workspace)\n\
   --ssh-workspace <dir> absolute remote directory commands run in\n\
   --ssh-fs            make the browser files, editor, diff, search and terminal use --ssh-workspace\n\
+  --ssh-sandbox       confine remote shell commands with bubblewrap on the SSH host (workspace-write only)\n\
   --ssh-port <n>      non-default OpenSSH port (with --ssh; otherwise uses ~/.ssh/config)\n\
   --ssh-identity <path> identity file passed to OpenSSH as -i (with --ssh)\n\
   --approve <mode>    web, never or always (default web)\n\
@@ -82,6 +83,7 @@ struct WebOptions {
     ssh: String,
     ssh_workspace: String,
     ssh_fs: bool,
+    ssh_sandbox: bool,
     ssh_port: Option<u16>,
     ssh_identity: String,
     approve: String,
@@ -178,6 +180,7 @@ fn parse_web_flags(
             }
             "no-browser" => opts.no_browser = true,
             "ssh-fs" => opts.ssh_fs = true,
+            "ssh-sandbox" => opts.ssh_sandbox = true,
             _ => {
                 let _ = writeln!(stderr, "hearth web: unknown flag -{name}");
                 let _ = write!(stderr, "{WEB_USAGE}");
@@ -413,6 +416,9 @@ struct WebRunner {
     /// When set, `shell` commands go to this SSH host. File tools remain local
     /// unless `remote_fs` is also set.
     remote: Option<hearth_tool::RemoteShell>,
+    /// A probed remote sandbox applied to `remote`; `None` keeps the remote
+    /// account as the only boundary.
+    remote_sandbox: Option<hearth_tool::RemoteSandbox>,
     /// When set, the model's `fs_*` tools operate on this SSH host too. This is
     /// the same value the server's file backend uses, so the panel and the
     /// agent cannot drift onto different trees.
@@ -459,6 +465,7 @@ impl WebRunner {
             sandbox,
             exec_sandbox: None,
             remote: None,
+            remote_sandbox: None,
             remote_fs: None,
             approve,
             env,
@@ -482,6 +489,14 @@ impl WebRunner {
     /// Only `hearth web` calls this; tests keep commands local.
     fn with_remote(mut self, remote: Option<hearth_tool::RemoteShell>) -> Self {
         self.remote = remote;
+        self
+    }
+
+    /// Apply the probed remote sandbox to the shell surface. The file backend
+    /// stays unsandboxed because it already confines every path to the
+    /// workspace and has to stage files outside the sandbox.
+    fn with_remote_sandbox(mut self, sandbox: Option<hearth_tool::RemoteSandbox>) -> Self {
+        self.remote_sandbox = sandbox;
         self
     }
 
@@ -702,6 +717,7 @@ impl WebRunner {
             workspace: self.workspace.clone(),
             sandbox: self.sandbox.as_str().to_string(),
             remote: self.remote.clone(),
+            remote_sandbox: self.remote_sandbox.clone(),
             remote_fs: self.remote_fs.clone(),
             exec_sandbox: self.exec_sandbox.clone(),
             approver,
@@ -1015,6 +1031,12 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
             "--ssh-fs requires --ssh <target> and --ssh-workspace <dir>",
         );
     }
+    if opts.ssh_sandbox && remote.is_none() {
+        return usage_error(
+            stderr,
+            "--ssh-sandbox requires --ssh <target> and --ssh-workspace <dir>",
+        );
+    }
     if let Some(remote) = &remote {
         if opts.ssh_fs {
             let _ = writeln!(
@@ -1063,6 +1085,30 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         PathBuf::from(cfg.data_dir.trim())
     };
     let ssh_fs = opts.ssh_fs;
+    let remote_sandbox = if opts.ssh_sandbox {
+        remote.as_ref().map(|remote| {
+            let sandbox = remote.probe_sandbox();
+            match &sandbox {
+                hearth_tool::RemoteSandbox::Bubblewrap { .. } => {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth web: remote sandbox on {}: bubblewrap, workspace-write",
+                        remote.target()
+                    );
+                }
+                hearth_tool::RemoteSandbox::Unavailable { reason } => {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth web: remote sandbox unavailable on {}: {reason}; shell will refuse to run",
+                        remote.target()
+                    );
+                }
+            }
+            sandbox
+        })
+    } else {
+        None
+    };
     // The panel, the editor and the model's `fs_*` tools must be the same tree.
     // Both are built from this one value; `None` keeps the ADR-0006 shared-tree
     // behaviour and therefore the local backend.
@@ -1166,6 +1212,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                 )
                 .with_exec_sandbox(exec_sandbox.clone())
                 .with_remote(remote.clone())
+                .with_remote_sandbox(remote_sandbox.clone())
                 .with_remote_fs(remote_fs.clone()),
             ) as Arc<dyn TurnRunner>
         }));

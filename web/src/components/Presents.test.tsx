@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Presents } from './Presents';
 import { interact, mount, waitFor } from '../test/render';
 
-async function renderLoad(load: () => Promise<unknown>) {
-  const view = mount(<Presents load={load} />);
+async function renderLoad(load: () => Promise<unknown>, onOpen?: (path: string) => boolean) {
+  const view = mount(<Presents load={load} onOpen={onOpen} />);
   await waitFor(() => !(view.container.textContent ?? '').includes('正在读取清单…'));
   return view;
 }
@@ -59,6 +59,56 @@ describe('Presents', () => {
     const view = await renderLoad(() => Promise.resolve(ROWS));
     const partial = view.container.querySelector('.presents-partial');
     expect(partial?.textContent).toContain('1 行无法读取');
+    view.unmount();
+  });
+
+  it('opens a remote handoff through the workspace-relative path', async () => {
+    const open = vi.fn(() => true);
+    const remote = {
+      presents: [
+        {
+          ts: 1,
+          path: 'deploy@host:/workspace/reports/q3.md',
+          size: 17,
+          description: 'remote report',
+          remote: { target: 'deploy@host', workspace: '/workspace' },
+        },
+      ],
+      skipped: 0,
+      truncated: false,
+      note: null,
+    };
+    const view = await renderLoad(() => Promise.resolve(remote), open);
+    const button = view.container.querySelector('.present-open');
+    expect(button?.textContent).toBe('打开');
+    interact(() => {
+      (button as HTMLElement).click();
+    });
+    expect(open).toHaveBeenCalledWith('reports/q3.md');
+    expect(view.container.querySelector('.present-path')).toBeNull();
+    view.unmount();
+  });
+
+  it('says a click was not taken instead of pretending it opened', async () => {
+    const remote = {
+      presents: [
+        {
+          ts: 1,
+          path: 'deploy@host:/workspace/reports/q3.md',
+          size: 17,
+          description: '',
+          remote: { target: 'deploy@host', workspace: '/workspace' },
+        },
+      ],
+      skipped: 0,
+      truncated: false,
+      note: null,
+    };
+    const view = await renderLoad(() => Promise.resolve(remote), () => false);
+    interact(() => {
+      (view.container.querySelector('.present-open') as HTMLElement).click();
+    });
+    expect(view.container.textContent).toContain('右栏工作台没有接收');
     view.unmount();
   });
 

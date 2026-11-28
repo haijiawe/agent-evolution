@@ -64,7 +64,7 @@ hearth <command> [flags]
 | --- | --- | --- |
 | `0` | success | Command completed. Includes `--version`, `help`, `doctor` where no check has status `fail`, and a `chat` turn that ended `completed`. |
 | `1` | failure | `doctor` completed but at least one check reported `fail`; also used when the config path cannot be determined. For `chat`: the turn could not run or ended in `error` (§2.3), plus the three ways a `--resume`/`--fork` can be refused — the session id does not exist, the log has a turn waiting for an approval, or another process holds the session (§2.3 "Resume and fork"). Not a crash. |
-| `2` | usage error | Unknown command, unknown flag, flag parse failure, invalid `--session`, `--resume` or `--fork`, `--resume` together with `--fork`, `--resume` together with `--session`, empty prompt, unknown `--approve` value, `--no-tools` together with a non-default `--approve`, `--approve=prompt` with a stdin that is not a terminal, an unknown `--sandbox` value, an unknown `--workbench` value, `--ssh` without `--ssh-workspace` (or the reverse), `--ssh` with a `--sandbox` other than `full-access`, an invalid SSH target or remote workspace, `--ssh-port` outside `1..65535` or without `--ssh`, `--ssh-identity` without `--ssh`, `--ssh-fs` without `--ssh`/`--ssh-workspace`, a fork cut that is not on a record boundary or lands inside an open turn, and `hearth web --approve=prompt` (the web approver is `web`, not a terminal). Always accompanied by a message on stderr. |
+| `2` | usage error | Unknown command, unknown flag, flag parse failure, invalid `--session`, `--resume` or `--fork`, `--resume` together with `--fork`, `--resume` together with `--session`, empty prompt, unknown `--approve` value, `--no-tools` together with a non-default `--approve`, `--approve=prompt` with a stdin that is not a terminal, an unknown `--sandbox` value, an unknown `--workbench` value, `--ssh` without `--ssh-workspace` (or the reverse), `--ssh` with a `--sandbox` other than `full-access`, an invalid SSH target or remote workspace, `--ssh-port` outside `1..65535` or without `--ssh`, `--ssh-identity` without `--ssh`, `--ssh-fs` without `--ssh`/`--ssh-workspace`, `--ssh-sandbox` without `--ssh`/`--ssh-workspace`, a fork cut that is not on a record boundary or lands inside an open turn, and `hearth web --approve=prompt` (the web approver is `web`, not a terminal). Always accompanied by a message on stderr. |
 | `130` | cancelled | `hearth chat` interrupted by Ctrl+C. The turn is closed in the log with reason `cancelled` before the process exits (§2.3). |
 
 Any exit code outside this table (including a Go panic's `2` from the runtime) is
@@ -247,7 +247,8 @@ completion tokens, `total` is their sum (cache tokens are not included).
 | `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host where each command runs (`cd <dir> && /bin/sh -lc <command>`). Must be given together with `--ssh`; without `--ssh-fs`, the remote tree must be the same live, writable tree as the local workspace by a shared mount or an operator-managed bidirectional sync. A one-time clone or a one-way sync is not enough. |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh` and `--ssh-workspace`. OpenSSH receives `-p <n>`. |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file for OpenSSH (`-i <path>`); requires `--ssh` and `--ssh-workspace`. The path is read by OpenSSH, not by Hearth. |
-| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search and terminal onto the same remote tree. The remote set also includes `read_image` (8 MiB, image parts, history re-read over SSH), `environment` (reads the remote `.hearth/environment.json`), `present` (checks a remote regular file and records `host:/workspace/...` in the local manifest) and `worktree` (remote `git worktree add/list/remove`; the checkout is entered with `shell`, because `fs_*` stay rooted at the remote workspace). Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*`, `read_image`, `environment` and `present` are not registered for `chat`, and `browser_check` stays absent because it needs a local browser and writes a local screenshot; `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
+| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search, terminal and the delivered-files panel's open action onto the same remote tree. The remote set also includes `read_image` (8 MiB, image parts, history re-read over SSH), `environment` (reads the remote `.hearth/environment.json`), `present` (checks a remote regular file and records `host:/workspace/...` plus `remote {target, workspace}` in the local manifest), `worktree` (remote `git worktree add/list/remove`; the checkout is entered with `shell`, because `fs_*` stay rooted at the remote workspace), and `browser_check` when the host has Node 22 plus Chromium: the helper, request and screenshot stay on the remote host and the report carries `remoteTarget`/`screenshotRemotePath`; otherwise the tool is absent and the startup notes say why. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*`, `read_image`, `environment` and `present` are not registered for `chat`; `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
+| `--ssh-sandbox` | bool | `false` | Ask for a real remote command sandbox, separate from `--sandbox` (which must still be `full-access` because it governs local tools). Probes the SSH host for `bubblewrap` and runs each `shell` command under `bwrap --ro-bind / / --bind <workspace> <workspace> --tmpfs /tmp --dev /dev --proc /proc --unshare-pid --die-with-parent --new-session`, with `HOME=<workspace>/.hearth/sandbox-home` and `TMPDIR=/tmp`. A command deadline becomes a remote `/usr/bin/timeout -k 2 <seconds>`; the local SSH deadline is three seconds later only as a disconnected-client backstop. `remoteSandbox:"bubblewrap"` and `remoteSandboxFilesystem`/`remoteSandboxProcessTree` are recorded in tool meta. If the probe fails, `shell` returns `remote_sandbox_unavailable` and does not start the command; it never silently falls back to the unconfined remote account. Requires `--ssh` and `--ssh-workspace`. It does not isolate the network and does not constrain the browser terminal or the `fs_*` path checks. |
 | `--no-compact` | bool | `false` | Skip the compaction pass that runs before the turn (§2.3 "Compaction"). |
 
 Both `-flag` and `--flag` spellings are accepted (`flag` package). An undefined
@@ -342,21 +343,27 @@ the session log is opened; if that fails the command exits `1` with
 The same value is passed to the agent (recorded in `session/start`) and to the
 tool executor.
 
-Eleven tools are registered unconditionally: the seven file/process tools
-(`fs_read`, `fs_write`, `fs_edit`, `fs_glob`, `fs_grep`, `shell`, `todo_write`),
-`read_image`, `worktree`, `environment`, and `present`. Under `--ssh-fs` the
+Twelve tools are registered unconditionally when the host has Node 22 plus
+Chromium: the seven file/process tools (`fs_read`, `fs_write`, `fs_edit`,
+`fs_glob`, `fs_grep`, `shell`, `todo_write`), `read_image`, `worktree`,
+`environment`, `present` and `browser_check`; without that browser stack the
+first eleven are the set and `browser_check` is absent. Under `--ssh-fs` the
 unconditional set has different membership: the five remote `fs_*` tools,
 remote `read_image`, `environment`, `present`, `worktree`, and `shell` plus
-`todo_write`. Local `browser_check` is not advertised because it needs a local
-browser and writes a local screenshot. The remote `worktree` creates a checkout
-under the remote `.hearth/worktrees/<name>`; `fs_*` stay rooted at the remote
-workspace, so the model enters the checkout with `shell`. The remote `present`
-still appends to the local data directory's manifest; its recorded path is
-`host:/workspace/...`, not a local path.
+`todo_write`; `browser_check` joins as the twelfth only when the SSH host
+probes positive for Node 22 and `/usr/bin/google-chrome`, and the startup notes
+say why when it does not. The remote `worktree` creates a checkout under the
+remote `.hearth/worktrees/<name>`; `fs_*` stay rooted at the remote workspace,
+so the model enters the checkout with `shell`. The remote `present` still
+appends to the local data directory's manifest; its recorded path is
+`host:/workspace/...`, with `remote {target, workspace}` so the delivered-files
+panel can open it through the same remote file surface.
 
 The pipeline then adds whatever the M5 bridges and the configured platform capabilities contribute, so
 `tools={n}` on stderr — the count of everything in the registry — is at least
-eleven locally and at least ten under `--ssh-fs`, and grows with configuration:
+twelve locally when `browser_check` is advertised (eleven without it) and at
+least eleven under `--ssh-fs` (twelve when the remote host passes the browser
+probe), and grows with configuration:
 
 - three more on any surface that writes a session log — which is `hearth chat`
   and `hearth web`, so a conversation advertises fourteen (fifteen when
@@ -831,7 +838,7 @@ until Ctrl+C and then shuts down with a 5 s grace period for in-flight work.
 hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
           [--approve web|never|always] [--sandbox <mode>]
           [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>]
-          [--ssh-fs] [--no-browser]
+          [--ssh-fs] [--ssh-sandbox] [--no-browser]
 ```
 
 | Flag | Type | Default | Meaning |
@@ -845,7 +852,8 @@ hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
 | `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host; must be given with `--ssh`. |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh`. |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file passed to OpenSSH as `-i`; requires `--ssh`. |
-| `--ssh-fs` | bool | `false` | Move the browser file tree, open/save/revert, diff, search and terminal onto the `--ssh-workspace` host, through the same remote filesystem the model's `fs_*` tools use. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`; a missing pair is exit `2`. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. Without this flag, `--ssh` keeps ADR-0006's shared-tree behaviour and all browser file operations stay local. |
+| `--ssh-fs` | bool | `false` | Move the browser file tree, open/save/revert, diff, search, terminal and the delivered-files panel's open action onto the `--ssh-workspace` host, through the same remote filesystem the model's `fs_*` tools use. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`; a missing pair is exit `2`. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. Without this flag, `--ssh` keeps ADR-0006's shared-tree behaviour and all browser file operations stay local. |
+| `--ssh-sandbox` | bool | `false` | As for `chat` (§2.3): require a remote `bubblewrap` for the server's model-facing `shell`, with workspace-only writes and a remote `timeout`; requires `--ssh` and `--ssh-workspace`, probe failure refuses execution rather than falling back. The browser terminal is a separate surface and remains bounded by the remote account. |
 | `--no-browser` | bool | `false` | Print the URL instead of opening a browser. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 

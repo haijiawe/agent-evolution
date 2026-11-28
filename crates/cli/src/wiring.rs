@@ -89,9 +89,13 @@ pub struct BuildOptions<'a> {
     pub workspace: String,
     pub sandbox: String,
     /// Remote shell commands, if the operator chose an SSH execution surface.
-    /// `None` keeps every command local. The file tools are never remote: they
-    /// always resolve paths against the local workspace.
+    /// `None` keeps every command local. File tools are remote only when
+    /// `remote_fs` is also set; `remote` by itself is the remote shell surface.
     pub remote: Option<hearth_tool::RemoteShell>,
+    /// A probed remote sandbox for `remote`. `None` leaves the remote account as
+    /// the only boundary; `Some(Unavailable)` still registers `shell` but every
+    /// call refuses, which is what "fail closed" means here.
+    pub remote_sandbox: Option<hearth_tool::RemoteSandbox>,
     /// When set, the file tools run against this SSH host rather than the
     /// local workspace. `remote` still controls `shell`; both normally carry the
     /// same destination, but keeping them separate makes the two decisions
@@ -827,8 +831,26 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     // Remote shell is an execution surface: only `shell` talks to it. The file
     // tools keep the local workspace, which is why the remote directory must
     // already be the same tree.
-    tool_options.remote = options.remote.clone();
+    tool_options.remote = match (&options.remote, &options.remote_sandbox) {
+        (Some(remote), Some(sandbox)) => Some(remote.clone().with_sandbox(sandbox.clone())),
+        (Some(remote), None) => Some(remote.clone()),
+        (None, _) => None,
+    };
     tool_options.remote_fs = options.remote_fs.clone();
+    // The remote browser is a separate capability from the local one: the SSH
+    // host must have Node 22 and a Chromium browser in its own PATH. Probe it
+    // here so a host without either gets no tool instead of a failing one.
+    if let Some(remote) = &options.remote_fs {
+        let remote_fs = hearth_tool::builtin::RemoteFs::new(remote.clone());
+        tool_options.remote_browser =
+            hearth_tool::builtin::RemoteBrowserCheck::available(&remote_fs);
+        if !tool_options.remote_browser {
+            notes.push(format!(
+                "remote browser_check disabled on {}: Node 22 and Edge/Chrome/Chromium are required there",
+                remote.target()
+            ));
+        }
+    }
     // Browser verification is a platform capability: Node 22 supplies the CDP
     // client, a local Edge/Chrome supplies the browser. Detection happens once
     // here so an absent pair is a missing tool, not a call that always fails.
@@ -1819,6 +1841,7 @@ mod tests {
             workspace: workspace.to_string(),
             sandbox: SANDBOX_WORKSPACE_WRITE.to_string(),
             remote: None,
+            remote_sandbox: None,
             remote_fs: None,
             // The bridge tests build a registry; they start no process, so there
             // is nothing for an enforcer to confine.

@@ -33,7 +33,8 @@ use crate::Tool;
 
 pub use ask::{AskUserTool, ASK_CODE_UNANSWERED};
 pub use browser::{
-    BrowserCheck, CODE_BAD_URL, CODE_BROWSER_MISSING, CODE_CHECK_FAILED, CODE_RUNTIME_MISSING,
+    BrowserCheck, RemoteBrowserCheck, CODE_BAD_URL, CODE_BROWSER_MISSING, CODE_CHECK_FAILED,
+    CODE_RUNTIME_MISSING,
 };
 pub use danger::{dangerous, Dangerous};
 pub use environment::{
@@ -83,9 +84,15 @@ pub struct Options {
     /// SSH host's workspace. `present` records a remote path in the local
     /// manifest the interface watches; `worktree` runs remote git and leaves the
     /// checkout for `shell` because `fs_*` cannot re-root. The local variants are
-    /// not registered in that mode. `browser_check` stays absent because it
-    /// writes a local screenshot. `shell` remains the remote escape hatch.
+    /// not registered in that mode. `browser_check` is also remote when
+    /// [`Options::remote_browser`] says the host has Node 22 and a browser;
+    /// otherwise it is absent rather than silently local. `shell` remains the
+    /// remote escape hatch.
     pub remote_fs: Option<RemoteShell>,
+    /// When set, `browser_check` runs on this SSH host instead of this machine.
+    /// Only meaningful together with `remote_fs`; the CLI probes the host before
+    /// setting it, so a host without Node 22 and a browser simply has no tool.
+    pub remote_browser: bool,
     /// Whether this turn belongs to an open goal. `goal_end` exists only then:
     /// a tool whose only effect is to be read by the loop that opened the round
     /// has nothing to say in a turn nobody is looping over, and offering it
@@ -126,7 +133,7 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     }
     let mut tools: Vec<Arc<dyn Tool>> = if let Some(remote) = &options.remote_fs {
         let fs = RemoteFs::new(remote.clone());
-        vec![
+        let mut remote_tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(RemoteFsRead::new(fs.clone())),
             Arc::new(RemoteFsWrite::new(fs.clone())),
             Arc::new(RemoteFsEdit::new(fs.clone())),
@@ -139,10 +146,14 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
                 options.data_dir.clone(),
                 fs.clone(),
             )),
-            Arc::new(RemoteWorktreeTool::new(limits, fs)),
+            Arc::new(RemoteWorktreeTool::new(limits, fs.clone())),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
-        ]
+        ];
+        if options.remote_browser {
+            remote_tools.push(Arc::new(RemoteBrowserCheck::new(fs)));
+        }
+        remote_tools
     } else {
         vec![
             Arc::new(FsRead),

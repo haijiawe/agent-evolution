@@ -18,11 +18,11 @@ use std::time::Duration;
 
 use hearth_exec::Pipe;
 use hearth_tool::builtin::{
-    RemoteEnvironmentTool, RemoteFs, RemoteFsEdit, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
-    RemoteFsReadImage, RemoteFsWrite, RemotePresentTool, RemoteWorktreeTool,
+    RemoteBrowserCheck, RemoteEnvironmentTool, RemoteFs, RemoteFsEdit, RemoteFsGlob, RemoteFsGrep,
+    RemoteFsRead, RemoteFsReadImage, RemoteFsWrite, RemotePresentTool, RemoteWorktreeTool,
 };
 use hearth_tool::truncate::DefaultLimits;
-use hearth_tool::{Call, RemoteShell, Tool};
+use hearth_tool::{Call, RemoteSandbox, RemoteShell, Tool};
 use serde_json::json;
 
 fn remote() -> (RemoteShell, String) {
@@ -282,4 +282,113 @@ fn remote_worktree_create_list_remove_runs_on_the_ssh_host() {
         Duration::from_secs(10),
     );
     let _ = Pipe.run(cleanup);
+}
+
+#[test]
+#[ignore = "requires a remote host with Node 22 and Chrome/Chromium"]
+fn remote_browser_check_runs_the_helper_and_screenshot_on_the_ssh_host() {
+    let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
+    let (shell, workspace) = remote();
+    reset(&shell);
+    let fs = RemoteFs::new(shell.clone());
+    assert!(
+        RemoteBrowserCheck::available(&fs),
+        "the test host must expose Node 22 and a Chromium browser"
+    );
+
+    let page = RemoteFsWrite::new(fs.clone()).call(call(
+        "fs_write",
+        json!({
+            "path": "page.html",
+            "content": "<!doctype html><title>Remote Gate</title><body><h1 id=\"ok\">REMOTE BROWSER OK</h1></body>"
+        }),
+    ));
+    assert!(!page.is_error, "{}", page.output);
+
+    let tool = RemoteBrowserCheck::new(fs.clone());
+    let checked = tool.call(call(
+        "browser_check",
+        json!({
+            "url": format!("file://{workspace}/page.html"),
+            "selectors": ["#ok"],
+            "text": ["REMOTE BROWSER OK"],
+            "screenshot": "artifacts/remote-browser.png",
+            "timeoutMs": 30000
+        }),
+    ));
+    assert!(!checked.is_error, "{}", checked.output);
+    assert!(checked.output.contains("Remote Gate"), "{}", checked.output);
+    assert_eq!(
+        checked.meta.get("screenshotPath").unwrap(),
+        &json!("artifacts/remote-browser.png")
+    );
+    assert_eq!(
+        checked.meta.get("screenshotRemotePath").unwrap(),
+        &json!(format!("{workspace}/artifacts/remote-browser.png"))
+    );
+    let shot = fs.read("artifacts/remote-browser.png").expect("remote png");
+    assert!(
+        shot.starts_with(&[0x89, b'P', b'N', b'G']),
+        "{:?}",
+        &shot[..4]
+    );
+
+    let cleanup = shell.command(
+        "rm -rf ./* ./.[!.]* 2>/dev/null || true",
+        Duration::from_secs(10),
+    );
+    let _ = Pipe.run(cleanup);
+}
+
+#[test]
+#[ignore = "requires a remote host with bubblewrap and a writable workspace"]
+fn remote_sandbox_makes_the_host_read_only_and_bounds_the_command() {
+    let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
+    let (shell, _workspace) = remote();
+    let sandbox = shell.probe_sandbox();
+    assert!(
+        sandbox.is_available(),
+        "the test host must have bubblewrap: {sandbox:?}"
+    );
+    let sandbox = match sandbox {
+        RemoteSandbox::Bubblewrap { .. } => sandbox,
+        RemoteSandbox::Unavailable { .. } => unreachable!(),
+    };
+    let shell = shell.with_sandbox(sandbox);
+
+    // The workspace is writable, and the rest of the account is not: `/home`
+    // is writable without bubblewrap, so a failure there is a real mount,
+    // not the ordinary UNIX permission check.
+    let run = |command: &str, seconds: u64| {
+        Pipe.run(shell.command(command, Duration::from_secs(seconds)))
+            .expect("ssh")
+    };
+    let write_inside = run(
+        "printf 'sandboxed\\n' > .hearth-sandbox-check && cat .hearth-sandbox-check",
+        10,
+    );
+    assert_eq!(write_inside.exit_code, 0, "{:?}", write_inside.stderr);
+    assert!(
+        write_inside.stdout.starts_with(b"sandboxed"),
+        "{:?}",
+        write_inside.stdout
+    );
+
+    let write_home = run("printf blocked > /home/hearth/outside-sandbox", 10);
+    assert_ne!(write_home.exit_code, 0, "HOME parent must be read-only");
+    let stderr = String::from_utf8_lossy(&write_home.stderr).to_ascii_lowercase();
+    assert!(
+        stderr.contains("read-only") || stderr.contains("permission denied"),
+        "{:?}",
+        write_home.stderr
+    );
+
+    // The remote `timeout` is the real deadline even if the SSH client lives.
+    let timed = run("sleep 5", 2);
+    assert_eq!(timed.exit_code, 124, "{:?}", timed.stderr);
+    assert!(
+        timed.duration < Duration::from_secs(5),
+        "remote timeout should fire before sleep ends: {:?}",
+        timed.duration
+    );
 }

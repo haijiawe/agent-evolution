@@ -27,6 +27,7 @@ export interface DockPanelProps {
   terminal?: ReactNode;
   manuscript?: ReactNode;
   plan?: ReactNode;
+  presents?: ReactNode;
   browser?: ReactNode;
   /**
    * A compact, always-on strip above the panel stage. The plan summary belongs
@@ -47,6 +48,7 @@ const META: Record<DockTab, TabMeta> = {
   terminal: { label: 'settings.font.terminal', glyph: '❯' },
   manuscript: { label: 'dyn.3c35e03be7', glyph: '✎' },
   plan: { label: 'ui.c17bb5de3f', glyph: '☑' },
+  presents: { label: 'ui.presents.tab', glyph: '◈' },
   browser: { label: 'dyn.88d650dd4f', glyph: '◫' },
 };
 
@@ -66,6 +68,7 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
     terminal,
     manuscript,
     plan,
+    presents,
     browser,
     planSummary,
   } = props;
@@ -135,6 +138,8 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
         return manuscript;
       case 'plan':
         return plan;
+      case 'presents':
+        return presents;
       case 'browser':
         return browser;
     }

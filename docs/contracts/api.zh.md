@@ -714,6 +714,13 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
   "presents": [
     {
       "ts": 1732000000000,
+      "path": "hearth@127.0.0.1:/workspace/reports/q3.md",
+      "size": 17,
+      "description": "remote report",
+      "remote": { "target": "hearth@127.0.0.1", "workspace": "/workspace" }
+    },
+    {
+      "ts": 1731990000000,
       "path": "reports/q3.xlsx",
       "size": 20480,
       "description": "the numbers you asked for"
@@ -728,6 +735,7 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
   元素。路由把文件倒过来，而不是按写入顺序返回：打开这份列表的操作者想看到模型刚产出的那个
   文件在最上面，而不是在 200 项深处。
 - 一个条目携带清单自己的成员，其形状由工具的写者定义：`ts`（unix 毫秒）、`path`（本地绝对路径；`--ssh-fs` 下的交接是 `host:/workspace/...`）、`size`（交接那一刻的字节数）、`description`（一行，可能为空）。
+- `remote` 只在 `--ssh-fs` 交接且清单行携带它时出现：`{ "target": "<user@host>", "workspace": "<远端绝对目录>" }`。本地路径与旧清单行没有它，并且是缺席而不是 `null`。浏览器用精确的 `host:/workspace/` 前缀算出工作区相对路径，再通过同一条远端文件面打开；`remote` 缺失或格式不对时条目保持为文本，不会猜一个主机。
 - 缺失的 `ts`、`size` 或 `description` 是一个默认值，不是损坏：`0`、`0`、`""`。同样的默认值
   也适用于类型错误的成员和负数，而条目仍然被返回：一个操作者能打开的交接，比一个严格的
   读者更有价值。`size` 是文件在被呈现时量出的值，不是它现在的值，所以一个此后被删除的文件

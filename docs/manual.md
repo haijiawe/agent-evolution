@@ -98,7 +98,8 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   打开之后 token 被应用收进内存，地址栏里就看不到了。
 - 其它旗标：`--addr`、`--workbench`、`--no-browser`。`--ssh <target> --ssh-workspace <dir>
   --sandbox full-access` 把 `shell` 与终端发到远端；再加 `--ssh-fs` 会把文件树、编辑器保存/
-  还原、diff、搜索与终端一起接到同一棵远端树（见 §5）。
+  还原、diff、搜索与终端一起接到同一棵远端树（见 §5）；`--ssh-sandbox` 再加一层远端
+  `bubblewrap` 的 workspace-write 约束与远端超时（见 §5）。
 
 ### 2.5 配置与数据目录
 
@@ -303,14 +304,17 @@ diff、搜索与浏览器终端接到同一棵远端树，所以面板里看到�
 `.hearth/worktrees/<name>` 建 checkout，模型要用 `shell` `cd` 进去（`fs_*` 的活动根不变）。它要求
 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；启动时只检查远端目录可写
 （`check_remote_workspace`），失败退 `1`。远端模式的工具集不注册本地 `fs_*`、`read_image`、
-`environment`、`present`，也不注册 `browser_check`（它需要本机浏览器并写本地截图）；这项工作要用
-`shell` 在远端做，或者回到默认共享树模式。远端路径脚本会用 `realpath` 检查 workspace 边界，并逐段创建
-父目录；具体边界与非目标见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md)。
-`web` 保存的乐观并发用远端读返回的 `expectedSha256` 做比较，不匹配返回 `409`。超时或终端的
-`cancel` 只会结束本地 `ssh` 客户端，Hearth 不枚举也不杀远端的进程树，所以一条在会话结束后仍
-活着的远端命令可能继续跑。
-**默认 `--ssh` 不是 remote sandbox**：Hearth 不替远端文件系统做代理；`--ssh-fs` 也只代理五个
-文本文件工具、远端图片/环境/产物读者与浏览器文件面，不承诺远端的写限制。
+`environment`、`present`；它会在远端具备 Node 22 + Chromium 时注册远端 `browser_check`，
+helper、浏览器和截图都留在远端，否则这个工具缺席并在启动时说明。远端路径脚本会用 `realpath`
+检查 workspace 边界，并逐段创建父目录；具体边界与非目标见
+[20-adr-remote-filesystem.md](20-adr-remote-filesystem.md)。`present` 把
+`host:/workspace/...` 与 `remote {target, workspace}` 记进本地 manifest，交付面板据此把条目变成
+workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存的乐观并发用远端读返回的
+`expectedSha256` 做比较，不匹配返回 `409`。
+**默认不是 remote sandbox**：远端账户是边界，超时只结束本地 `ssh` 客户端。显式加
+`--ssh-sandbox` 后，远端 `bubblewrap` 把 `shell` 约束为 workspace-write（只有 workspace 可写，
+`HOME`/`/tmp` 私有），远端 `timeout` 是真正的截止点；探测失败时 `shell` 拒绝执行，不会静默退回
+无约束。它不隔离网络，也不约束浏览器终端。
 
 `shell` 的输出不是把字节直接当 UTF-8：纯 ASCII 与合法 UTF-8 原样通过，只有不可能为 UTF-8
 的流才按控制台代码页解码。Windows 上会依次尝试控制台输出页、ANSI 页和 OEM 页，双字节页先于

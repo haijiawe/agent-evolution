@@ -20,6 +20,12 @@ import { t as tx } from '../i18n';
 //     `formatBytes` is exact arithmetic on the recorded number; `formatWhen`
 //     renders the recorded stamp, and says so when there is none.
 
+/** The host and workspace a `--ssh-fs` handoff belongs to. */
+export interface PresentRemote {
+  target: string;
+  workspace: string;
+}
+
 /** One handoff, as `presented.jsonl` records it and the route returns it. */
 export interface Present {
   /** Unix milliseconds recorded at the handoff; `0` when the line had none. */
@@ -30,6 +36,8 @@ export interface Present {
   size: number;
   /** The model's one-line note; `''` when it wrote none. */
   description: string;
+  /** Present only for a remote handoff. */
+  remote?: PresentRemote;
 }
 
 /**
@@ -76,12 +84,39 @@ export function parsePresent(value: unknown): Present | null {
   if (row === null) return null;
   const path = asString(row.path);
   if (path === '') return null;
+  const remote = asRecord(row.remote);
+  const target = remote === null ? '' : asString(remote.target);
+  const workspace = remote === null ? '' : asString(remote.workspace);
   return {
     ts: asCount(row.ts),
     path,
     size: asCount(row.size),
     description: asString(row.description),
+    ...(target !== '' && workspace !== ''
+      ? { remote: { target, workspace } }
+      : {}),
   };
+}
+
+/**
+ * The workspace-relative path for a remote handoff, or `null` when the row
+ * cannot be opened by this client.
+ *
+ * A remote path is `host:/workspace/relative`; the two halves are recorded in
+ * the manifest's `remote` object, so the split is exact rather than a guess
+ * from the last slash. A local absolute path has no such pair and is
+ * deliberately not converted: the browser's file routes only take paths
+ * relative to the session workspace.
+ */
+export function openablePath(handoff: Present): string | null {
+  const remote = handoff.remote;
+  if (remote === undefined) return null;
+  const root = `${remote.target}:${remote.workspace.replace(/\/+$/, '')}`;
+  if (handoff.path === root) return '.';
+  if (handoff.path.startsWith(`${root}/`)) {
+    return handoff.path.slice(root.length + 1);
+  }
+  return null;
 }
 
 /** The whole answer, accepting either the wrapper or a bare list. */
