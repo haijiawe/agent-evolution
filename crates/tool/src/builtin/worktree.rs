@@ -24,7 +24,11 @@ use hearth_llm::ToolSpec;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::contract::{decode_args, Call, Result, CODE_IO_ERROR, CODE_TIMEOUT, ERR_BAD_ARGS};
+use crate::builtin::remote_fs::{RemoteFs, RemoteFsError, RemoteGit, RemoteKind};
+use crate::contract::{
+    decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
+    CODE_TIMEOUT, ERR_BAD_ARGS,
+};
 use crate::truncate::{truncate, Limits};
 use crate::Tool;
 
@@ -420,6 +424,466 @@ impl WorktreeTool {
             output.push('\n');
         }
         self.bounded(false, "", output, vec![("path", json!(path_text))])
+    }
+}
+
+/// The same `worktree` tool, with git and the checkout on the `--ssh-fs` host.
+///
+/// The remote filesystem has no way to re-root `fs_*` at a subdirectory, so a
+/// worktree created here is meant to be used through `shell` (`cd` into the
+/// printed path). It is still a real git worktree on the remote repository:
+/// `create`, `list` and `remove` all run the remote `git`, and the tool never
+/// touches the local checkout.
+pub struct RemoteWorktreeTool {
+    limits: Limits,
+    fs: RemoteFs,
+}
+
+impl RemoteWorktreeTool {
+    pub fn new(limits: Limits, fs: RemoteFs) -> Self {
+        Self { limits, fs }
+    }
+
+    fn effective_limits(&self) -> Limits {
+        if self.limits.max_bytes <= 0 && self.limits.max_lines <= 0 {
+            Limits::default()
+        } else {
+            self.limits
+        }
+    }
+
+    fn bounded(
+        &self,
+        is_error: bool,
+        code: &str,
+        output: String,
+        meta: Vec<(&'static str, Value)>,
+    ) -> Result {
+        let (text, truncated) = truncate(&output, self.effective_limits());
+        let mut result = if is_error {
+            Result::error(code, text)
+        } else {
+            Result::ok(text)
+        };
+        result.truncated = truncated;
+        if truncated {
+            result = result.with_meta("truncated", json!(true));
+        }
+        for (key, value) in meta {
+            result = result.with_meta(key, value);
+        }
+        result
+    }
+
+    fn root(&self) -> String {
+        remote_worktree_root(self.fs.workspace())
+    }
+
+    fn path(&self, name: &str) -> String {
+        format!("{}/{}", self.root(), name)
+    }
+
+    fn rel(&self, name: &str) -> String {
+        format!(".hearth/worktrees/{name}")
+    }
+
+    fn relative_error(&self, action: &str, error: RemoteFsError) -> Result {
+        let (code, hint) = match &error {
+            RemoteFsError::Invalid(_) => (
+                ERR_BAD_ARGS,
+                "the remote path was refused before anything ran",
+            ),
+            RemoteFsError::Outside(_) => (
+                CODE_OUTSIDE_WORKSPACE,
+                "the remote path was outside the workspace; nothing ran",
+            ),
+            RemoteFsError::NotFound(_) | RemoteFsError::NotAFile(_) => (
+                CODE_NOT_FOUND,
+                "the remote path was not found; nothing was created or removed",
+            ),
+            RemoteFsError::Denied(_) => (
+                CODE_DENIED,
+                "the remote host refused access; nothing was created or removed",
+            ),
+            RemoteFsError::Unsupported(_)
+            | RemoteFsError::Connection(_)
+            | RemoteFsError::Io(_) => (
+                CODE_IO_ERROR,
+                "the remote host could not be reached or did not answer; the worktree action did not complete",
+            ),
+        };
+        self.bounded(
+            true,
+            code,
+            format!(
+                "worktree: {action} could not use the remote filesystem: {error}\n[hint] {hint}\n"
+            ),
+            Vec::new(),
+        )
+    }
+
+    fn run_git(&self, action: &str, argv: &[&str]) -> std::result::Result<RemoteGit, Result> {
+        self.fs
+            .git(argv)
+            .map_err(|error| self.relative_error(action, error))
+    }
+
+    fn git_failure(
+        &self,
+        action: &str,
+        argv: &[&str],
+        executed: &RemoteGit,
+        extra: &str,
+    ) -> Result {
+        let code = classify_remote_git_failure(&executed.stdout, &executed.stderr);
+        let mut output = format!(
+            "worktree: {action} failed: git exited with code {}\ncommand: git {}\n",
+            executed.exit_code,
+            argv.join(" ")
+        );
+        let details = remote_git_output_text(executed);
+        if details.is_empty() {
+            output.push_str("[git] git printed nothing\n");
+        } else {
+            output.push_str("[git]\n");
+            output.push_str(&details);
+            output.push('\n');
+        }
+        if !extra.is_empty() {
+            output.push_str(extra);
+            output.push('\n');
+        }
+        output.push_str(failure_hint(action, code));
+        self.bounded(
+            true,
+            code,
+            output,
+            vec![("exitCode", json!(executed.exit_code))],
+        )
+    }
+
+    fn create(&self, name: &str) -> Result {
+        let rel = self.rel(name);
+        let path = self.path(name);
+        match self.fs.stat(&rel) {
+            Ok(_) => {
+                return self.bounded(
+                    true,
+                    WORKTREE_CODE_NAME_EXISTS,
+                    format!(
+                        "worktree: {name:?} already exists at {path}; nothing was created.\n[hint] use that directory through shell, run {{\"action\":\"list\"}} to see the registered worktrees, or pick another name\n"
+                    ),
+                    vec![("path", json!(path))],
+                );
+            }
+            Err(RemoteFsError::NotFound(_)) => {}
+            Err(error) => return self.relative_error("create", error),
+        }
+
+        let relative = format!(".hearth/worktrees/{name}");
+        let argv = ["worktree", "add", relative.as_str(), "-b", name];
+        let executed = match self.run_git("create", &argv) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if executed.exit_code != 0 {
+            return self.git_failure(
+                "create",
+                &argv,
+                &executed,
+                &format!("[state] {path} was not created by git"),
+            );
+        }
+
+        match self.fs.stat(&rel) {
+            Ok(stat) if stat.kind == RemoteKind::Dir => {}
+            Ok(_) => {
+                return self.bounded(
+                    true,
+                    WORKTREE_CODE_GIT_FAILED,
+                    format!(
+                        "worktree: git reported success for {name:?} but {path} is not a directory.\n[hint] run {{\"action\":\"list\"}} to see where git actually put it\n"
+                    ),
+                    vec![("path", json!(path))],
+                );
+            }
+            Err(_) => {
+                return self.bounded(
+                    true,
+                    WORKTREE_CODE_GIT_FAILED,
+                    format!(
+                        "worktree: git reported success for {name:?} but {path} does not exist.\n[hint] run {{\"action\":\"list\"}} to see where git actually put it\n"
+                    ),
+                    vec![("path", json!(path))],
+                );
+            }
+        }
+
+        let mut output = format!("created worktree {name:?}\npath: {path}\nbranch: {name}\n");
+        let details = remote_git_output_text(&executed);
+        if !details.is_empty() {
+            output.push('\n');
+            output.push_str("[git]\n");
+            output.push_str(&details);
+            output.push('\n');
+        }
+        output.push_str(&format!(
+            "[hint] this checkout is on {}; use shell with `cd {path}` to work in it. The fs_* tools stay rooted at {}, so they cannot enter this worktree. Remove it with {{\"action\":\"remove\",\"name\":{name:?}}} when done\n",
+            self.fs.target(),
+            self.fs.workspace()
+        ));
+        self.bounded(
+            false,
+            "",
+            output,
+            vec![
+                ("name", json!(name)),
+                ("path", json!(path)),
+                ("branch", json!(name)),
+                ("remote", json!(true)),
+            ],
+        )
+    }
+
+    fn list(&self) -> Result {
+        let argv = ["worktree", "list", "--porcelain"];
+        let executed = match self.run_git("list", &argv) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if executed.exit_code != 0 {
+            return self.git_failure("list", &argv, &executed, "");
+        }
+
+        let text = String::from_utf8_lossy(&executed.stdout).into_owned();
+        let entries = match parse_worktree_list(&text) {
+            Ok(entries) => entries,
+            Err(message) => return self.bad_content(&message, &text),
+        };
+        let roots = vec![trim_path_text(&self.root())];
+        let total = entries.len();
+        let mut lines: Vec<String> = Vec::new();
+        for entry in &entries {
+            let Some(name) = remote_name_under(&entry.path, &roots) else {
+                continue;
+            };
+            let branch = match &entry.branch {
+                Some(branch) => branch
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(branch)
+                    .to_string(),
+                None if entry.detached => "(detached)".to_string(),
+                None => "(no branch)".to_string(),
+            };
+            lines.push(format!("{name}\t{}\t{branch}", trim_path_text(&entry.path)));
+        }
+        lines.sort();
+
+        let count = lines.len();
+        let root = self.root();
+        let output = if lines.is_empty() {
+            let mut output = format!("no worktrees under {root}\n");
+            if total > 0 {
+                output.push_str(&format!(
+                    "(git reports {total} worktree(s) elsewhere; only this directory is listed)\n"
+                ));
+            }
+            output
+        } else {
+            let mut output = lines.join("\n");
+            output.push('\n');
+            output
+        };
+        self.bounded(
+            false,
+            "",
+            output,
+            vec![("count", json!(count)), ("remote", json!(true))],
+        )
+    }
+
+    fn remove(&self, name: &str) -> Result {
+        let rel = self.rel(name);
+        let path = self.path(name);
+        let argv = ["worktree", "remove", "--force", path.as_str()];
+        let executed = match self.run_git("remove", &argv) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if executed.exit_code != 0 {
+            let extra = match self.fs.stat(&rel) {
+                Ok(_) => format!("[state] {path} still exists; this call did not delete it"),
+                Err(_) => format!("[state] {path} does not exist on the remote host"),
+            };
+            return self.git_failure("remove", &argv, &executed, &extra);
+        }
+
+        match self.fs.stat(&rel) {
+            Ok(_) => self.bounded(
+                true,
+                WORKTREE_CODE_GIT_FAILED,
+                format!(
+                    "worktree: git reported {name:?} removed, but {path} still exists on the remote host.\n[hint] something in the directory is probably locked; inspect it through shell before deleting it by hand\n"
+                ),
+                vec![("path", json!(path))],
+            ),
+            Err(RemoteFsError::NotFound(_)) => {
+                let mut output = format!("removed worktree {name:?}\npath: {path}\n");
+                let details = remote_git_output_text(&executed);
+                if !details.is_empty() {
+                    output.push('\n');
+                    output.push_str("[git]\n");
+                    output.push_str(&details);
+                    output.push('\n');
+                }
+                self.bounded(
+                    false,
+                    "",
+                    output,
+                    vec![("path", json!(path)), ("remote", json!(true))],
+                )
+            }
+            Err(error) => self.relative_error("remove", error),
+        }
+    }
+
+    fn bad_content(&self, message: &str, text: &str) -> Result {
+        let head: String = text.chars().take(OUTPUT_HEAD_CHARS).collect();
+        self.bounded(
+            true,
+            WORKTREE_CODE_BAD_CONTENT,
+            format!(
+                "worktree: cannot read the output of `git worktree list --porcelain` on the remote host: {message}\nfirst {OUTPUT_HEAD_CHARS} characters:\n{head}\n"
+            ),
+            Vec::new(),
+        )
+    }
+}
+
+impl Tool for RemoteWorktreeTool {
+    fn spec(&self) -> ToolSpec {
+        let containment = format!(
+            "Process: git runs on {} through OpenSSH in the remote workspace; Hearth installs no local sandbox on that process, so the remote host and its account are the boundary. A timeout stops the local ssh client, not a git process that may survive its session.",
+            self.fs.target()
+        );
+        let description = format!(
+            "Create, list and remove isolated copies of the remote workspace, one git worktree per turn.\n\n\
+When to use: a turn needs to edit, build or experiment on the --ssh-fs host without dirtying its main checkout, or two remote jobs must not see each other's uncommitted changes. The copy is a git worktree of the remote repository on its own branch, at <remote-workspace>/.hearth/worktrees/<name>. It carries committed content only: untracked files are not there, nothing is stashed, and results are not merged back.\n\n\
+How to use the checkout: the remote `fs_*` tools stay rooted at the --ssh-workspace directory, so they cannot enter a worktree. Use the `shell` tool with `cd <path>` to run commands there. The printed path is the remote absolute path.\n\n\
+Actions: create (needs name) runs `git worktree add .hearth/worktrees/<name> -b <name>` in the remote workspace and returns the absolute path and branch. list runs `git worktree list --porcelain` and prints only worktrees under that directory, one line each: name<TAB>path<TAB>branch. remove (needs name) runs `git worktree remove --force <path>`, which discards uncommitted changes there.\n\n\
+Name: required for create and remove, at most 64 characters from A-Z a-z 0-9 . _ - ; it becomes both a directory name and a branch name, so \".\" and \"..\" and anything with a path separator are rejected before git runs.\n\n\
+Failures: every failure is is_error, including a missing remote git, a workspace that is not a repository, a taken name and any non-zero git exit. The message includes the remote git output.\n\n\
+{containment}\n\n\
+Example arguments:\n{{\"action\":\"create\",\"name\":\"turn-1\"}}\n{{\"action\":\"list\"}}\n{{\"action\":\"remove\",\"name\":\"turn-1\"}}"
+        );
+        ToolSpec {
+            name: "worktree".to_string(),
+            description,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "list", "remove"],
+                        "description": "What to do: create a remote worktree, list the ones under <remote-workspace>/.hearth/worktrees/, or remove one."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Worktree name for create and remove: 1-64 characters from A-Z a-z 0-9 . _ - , not \".\" or \"..\". It is both the directory name and the branch name."
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn call(&self, call: Call) -> Result {
+        let args: WorktreeArgs = match decode_args(&call) {
+            Ok(args) => args,
+            Err(result) => return result,
+        };
+        match args.action.trim().to_ascii_lowercase().as_str() {
+            "create" | "remove" => {
+                if let Err(reason) = validate_name(&args.name) {
+                    return Result::error(
+                        ERR_BAD_ARGS,
+                        format!(
+                            "worktree: {reason}; nothing was run. A name is one path component and one branch name: up to {MAX_NAME_LEN} characters from A-Z a-z 0-9 . _ - , for example \"turn-1\""
+                        ),
+                    );
+                }
+                if args.action.trim().eq_ignore_ascii_case("create") {
+                    self.create(&args.name)
+                } else {
+                    self.remove(&args.name)
+                }
+            }
+            "list" => self.list(),
+            other => Result::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "worktree: unknown action {other:?}; use \"create\", \"list\" or \"remove\" (for example {{\"action\":\"list\"}})"
+                ),
+            ),
+        }
+    }
+}
+
+/// The remote half of `<workspace>/.hearth/worktrees`, without a local
+/// `PathBuf`: the string is a POSIX path on the SSH host.
+fn remote_worktree_root(workspace: &str) -> String {
+    format!("{}/.hearth/worktrees", workspace.trim_end_matches('/'))
+}
+
+/// Exact spelling comparison for remote POSIX paths. `name_under` folds case on
+/// Windows, which would accept the wrong spelling for a remote checkout.
+fn remote_name_under(path: &str, roots: &[String]) -> Option<String> {
+    let raw = trim_path_text(path);
+    let name = raw.rsplit('/').next()?;
+    if name.is_empty() {
+        return None;
+    }
+    for root in roots {
+        if raw == format!("{root}/{name}") {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+fn remote_git_output_text(executed: &RemoteGit) -> String {
+    let mut out = String::new();
+    let stdout = String::from_utf8_lossy(&executed.stdout);
+    let stdout = stdout.trim();
+    if !stdout.is_empty() {
+        out.push_str(stdout);
+    }
+    let stderr = executed.stderr.trim();
+    if !stderr.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(STDERR_MARKER);
+        out.push('\n');
+        out.push_str(stderr);
+    }
+    out
+}
+
+fn classify_remote_git_failure(stdout: &[u8], stderr: &str) -> &'static str {
+    let mut text = stderr.to_string();
+    text.push_str(&String::from_utf8_lossy(stdout));
+    let lower = text.to_lowercase();
+    if lower.contains("not a git repository") {
+        WORKTREE_CODE_NOT_A_REPO
+    } else if lower.contains("git: not found")
+        || lower.contains("git: command not found")
+        || lower.contains("git: not recognized")
+    {
+        WORKTREE_CODE_GIT_MISSING
+    } else {
+        WORKTREE_CODE_GIT_FAILED
     }
 }
 
@@ -1120,5 +1584,52 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn remote_paths_are_exact_posix_names_under_the_worktree_root() {
+        assert_eq!(
+            remote_worktree_root("/srv/repo"),
+            "/srv/repo/.hearth/worktrees"
+        );
+        assert_eq!(
+            remote_worktree_root("/srv/repo/"),
+            "/srv/repo/.hearth/worktrees"
+        );
+        assert_eq!(
+            remote_worktree_root("/"),
+            "/.hearth/worktrees",
+            "the root must not become an empty prefix"
+        );
+
+        let roots = vec!["/srv/repo/.hearth/worktrees".to_string()];
+        assert_eq!(
+            remote_name_under("/srv/repo/.hearth/worktrees/turn-1", &roots),
+            Some("turn-1".to_string())
+        );
+        assert_eq!(
+            remote_name_under("/srv/repo/.hearth/worktrees/turn-1/", &roots),
+            Some("turn-1".to_string())
+        );
+        assert_eq!(
+            remote_name_under("/srv/repo/.hearth/worktrees/TURN-1", &roots),
+            Some("TURN-1".to_string()),
+            "the entry keeps the name the remote filesystem actually has"
+        );
+        assert_eq!(
+            remote_name_under("/srv/repo/.HEARTH/worktrees/turn-1", &roots),
+            None,
+            "a differently-cased root is not this worktree root on a POSIX host"
+        );
+        assert_eq!(
+            remote_name_under("/srv/repo/.hearth/worktrees/../escape", &roots),
+            None,
+            "only a direct child of the root is a worktree name"
+        );
+        assert_eq!(
+            remote_name_under("/srv/repo/.hearth/worktrees/turn/child", &roots),
+            None,
+            "nested paths are not worktree names"
+        );
     }
 }

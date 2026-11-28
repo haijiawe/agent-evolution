@@ -16,7 +16,7 @@ Hearth 不创建、不挂载、不同步这棵树。操作者用共享挂载（S
 
 在 ADR-0006 写下时，`fs_*`、`read_image`、`worktree` 和 `hearth web` 的文件面板仍然调用本地文件系统。如果只把其中一两个工具改成远端代理，另外几个仍是本地，那么一次会话里“模型读到的是远端、编辑器看到的是本地、`fs_write` 写回本地”会比现在的分叉更隐蔽。要做远端 FS，必须一次把整套文件工具换到一个工作区后端，并同时处理二进制、glob/grep、spill、图片和 Web 编辑器；那是另一个决定，不是远端 shell 的补丁。
 
-ADR-0007 后来做了这个决定：`--ssh-fs` 把五个 `fs_*` 工具整体换成远端后端，并让 `read_image`、`worktree`、`environment`、`present`、`browser_check` 在远端模式下缺席，避免同名工具混用；`hearth web --ssh-fs` 的文件树、打开/保存/还原、diff、搜索与终端也走同一棵远端树。它没有实现远端图片、worktree 或 `present`，因此默认 `--ssh` 共享树仍然是那些缺席能力的可用模式。显式 `--ssh-fs` 不要求共享树，但也不假装自己支持它们。
+ADR-0007 后来做了这个决定：`--ssh-fs` 把五个 `fs_*` 工具整体换成远端后端，并让 `read_image`、`environment`、`present` 与 `worktree` 走远端实现；`browser_check` 在远端模式下缺席，避免同名工具混用；`hearth web --ssh-fs` 的文件树、打开/保存/还原、diff、搜索与终端也走同一棵远端树。它没有实现远端 `browser_check`，因此默认 `--ssh` 共享树仍然是那项缺席能力的可用模式。显式 `--ssh-fs` 不要求共享树，但也不假装自己支持它。
 
 ## 3. 操作者怎么接这棵树
 

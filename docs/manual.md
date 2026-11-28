@@ -295,15 +295,16 @@ bind）或正在运行的双向同步，一次性 clone 不算。启动时（`ve
 [19-adr-remote-workspace.md](19-adr-remote-workspace.md)。
 
 `hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一种模式：`chat` 把 `fs_read`、`fs_write`、
-`fs_edit`、`fs_glob`、`fs_grep` 五个工具换成远端后端，并补上远端 `read_image`、`environment`
-与 `present`，直接读写 `--ssh-workspace`，不再要求本地共享树；`web` 还把文件树、打开/保存/还原、
+`fs_edit`、`fs_glob`、`fs_grep` 五个工具换成远端后端，并补上远端 `read_image`、`environment`、
+`present` 与 `worktree`，直接读写 `--ssh-workspace`，不再要求本地共享树；`web` 还把文件树、打开/保存/还原、
 diff、搜索与浏览器终端接到同一棵远端树，所以面板里看到的文件就是模型 `fs_*` 改的文件。远端
 `read_image` 读 8 MiB 内的图片，下一轮仍从远端按相对路径重读；`present` 记录
-`host:/workspace/...` 到本地 manifest，不复制字节。它要求 `--ssh`、`--ssh-workspace` 与
-`--sandbox full-access`；启动时只检查远端目录可写（`check_remote_workspace`），失败退 `1`。
-远端模式的工具集不注册本地 `fs_*`、`read_image`、`environment`、`present`，也不注册
-`worktree` 与 `browser_check`（它们管理本地 checkout 或写本地截图）；这些工作要用 `shell` 在
-远端做，或者回到默认共享树模式。远端路径脚本会用 `realpath` 检查 workspace 边界，并逐段创建
+`host:/workspace/...` 到本地 manifest，不复制字节；`worktree` 用远端 `git` 在
+`.hearth/worktrees/<name>` 建 checkout，模型要用 `shell` `cd` 进去（`fs_*` 的活动根不变）。它要求
+`--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；启动时只检查远端目录可写
+（`check_remote_workspace`），失败退 `1`。远端模式的工具集不注册本地 `fs_*`、`read_image`、
+`environment`、`present`，也不注册 `browser_check`（它需要本机浏览器并写本地截图）；这项工作要用
+`shell` 在远端做，或者回到默认共享树模式。远端路径脚本会用 `realpath` 检查 workspace 边界，并逐段创建
 父目录；具体边界与非目标见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md)。
 `web` 保存的乐观并发用远端读返回的 `expectedSha256` 做比较，不匹配返回 `409`。超时或终端的
 `cancel` 只会结束本地 `ssh` 客户端，Hearth 不枚举也不杀远端的进程树，所以一条在会话结束后仍

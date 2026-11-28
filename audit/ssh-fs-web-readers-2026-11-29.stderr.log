@@ -1,0 +1,4 @@
+hearth web: remote workspace on hearth@127.0.0.1 at /workspace; the file panel, editor, diff, search, terminal and fs.* tools use it
+hearth web: serving http://127.0.0.1:8433
+hearth web: session=s_ktpqr61t9n48dr83s5qzhdved4 model=remote-readers workspace=E:\GitHub\我的项目\hearth-master sandbox=full-access approve=web workbench=general
+hearth web: open http://127.0.0.1:8433/?token=<redacted>#/s/s_ktpqr61t9n48dr83s5qzhdved4

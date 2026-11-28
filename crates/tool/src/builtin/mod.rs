@@ -55,7 +55,7 @@ pub use shell::{
 };
 pub use todo::TodoWriteTool;
 pub use web::{SearchConfig, WebFetchTool, WebSearchTool, WEB_CODE_BAD_CONTENT};
-pub use worktree::WorktreeTool;
+pub use worktree::{RemoteWorktreeTool, WorktreeTool};
 
 /// Everything the builtin set needs that is not a limit.
 ///
@@ -79,12 +79,12 @@ pub struct Options {
     /// workspace.
     pub remote: Option<RemoteShell>,
     /// When set, `fs_read`, `fs_write`, `fs_edit`, `fs_glob`, `fs_grep`,
-    /// `read_image` and `environment` operate on this SSH host's workshop.
-    /// `present` records a remote path in the local manifest the interface
-    /// watches. The local variants are not registered in that mode, and
-    /// `worktree`/`browser_check` stay absent because they manage a local
-    /// checkout or write a local screenshot. `shell` remains the remote escape
-    /// hatch.
+    /// `read_image`, `environment`, `present` and `worktree` operate on this
+    /// SSH host's workspace. `present` records a remote path in the local
+    /// manifest the interface watches; `worktree` runs remote git and leaves the
+    /// checkout for `shell` because `fs_*` cannot re-root. The local variants are
+    /// not registered in that mode. `browser_check` stays absent because it
+    /// writes a local screenshot. `shell` remains the remote escape hatch.
     pub remote_fs: Option<RemoteShell>,
     /// Whether this turn belongs to an open goal. `goal_end` exists only then:
     /// a tool whose only effect is to be read by the loop that opened the round
@@ -134,7 +134,12 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(RemoteFsGrep::new(fs.clone())),
             Arc::new(RemoteFsReadImage::new(fs.clone())),
             Arc::new(RemoteEnvironmentTool::new(fs.clone())),
-            Arc::new(RemotePresentTool::new(limits, options.data_dir.clone(), fs)),
+            Arc::new(RemotePresentTool::new(
+                limits,
+                options.data_dir.clone(),
+                fs.clone(),
+            )),
+            Arc::new(RemoteWorktreeTool::new(limits, fs)),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
         ]

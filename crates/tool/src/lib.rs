@@ -127,7 +127,8 @@ mod tests {
                 "present",
                 "read_image",
                 "shell",
-                "todo_write"
+                "todo_write",
+                "worktree"
             ]
         );
     }

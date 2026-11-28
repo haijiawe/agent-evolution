@@ -51,7 +51,7 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --ssh-workspace <dir> absolute remote directory commands run in; must be the same writable tree as the local workspace\n\
   --ssh-port <n>     non-default OpenSSH port (with --ssh; otherwise uses ~/.ssh/config)\n\
   --ssh-identity <path> identity file passed to OpenSSH as -i (with --ssh)\n\
-  --ssh-fs           run fs_*, read_image, environment and present against the remote workspace instead of the local one\n\
+  --ssh-fs           run fs_*, read_image, environment, present and worktree against the remote workspace\n\
   --json             emit one JSON report instead of the answer\n\
   --no-compact       do not compact the log at 200 events\n\
   --goal <text>      pursue a goal: keep opening turns until it ends\n\

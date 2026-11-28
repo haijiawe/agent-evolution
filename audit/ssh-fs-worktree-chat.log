@@ -1,0 +1,7 @@
+hearth chat: remote shell on hearth@127.0.0.1 at /workspace; fs_* tools operate on that host
+hearth chat: skill: C:/hearth-target/hearth-worktree-home/skills: root does not exist (yet); skipped
+hearth chat: model=remote-worktree sandbox=full-access tools=16 approve=never
+hearth chat: session=20261128-212314-7cd1c5
+hearth chat: log=C:\hearth-target\hearth-worktree-home\sessions\20261128-212314-7cd1c5.jsonl
+REMOTE WORKTREE OK
+hearth chat: turn=1 steps=4 reason=completed usage in=0 out=0 total=0

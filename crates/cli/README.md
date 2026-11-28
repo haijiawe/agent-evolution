@@ -28,10 +28,10 @@ OpenSSH（`full-access` 才接受，远端账号就是边界）；`--ssh-port`/`
 目录必须是一棵双方都可写的活的共享树（共享挂载或正在运行的双向同步；一次性 clone 不算），启动时（`verify --dry-run` 除外）会在两边 `.hearth` 各写一个标记并互相读回，不一致或只读就退 `1`。
 `hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一个模式：`chat` 把
 `fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep` 整套换成远端后端，并把 `read_image`、
-`environment`、`present` 换成远端读者，直接操作 `--ssh-workspace`，不要求共享树；`web` 还把
+`environment`、`present`、`worktree` 换成远端实现，直接操作 `--ssh-workspace`，不要求共享树；`web` 还把
 文件树、打开/保存/还原、diff、搜索与终端接到同一棵远端树。远端模式下本地 `fs_*`、`read_image`、
-`environment`、`present` 不注册，`worktree` 与 `browser_check` 也不注册（前者管理本地 checkout，
-后者写本地截图）；`shell` 兜底。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以只跑
+`environment`、`present` 不注册，`browser_check` 也不注册（它需要本机浏览器并写本地截图）；远端
+`worktree` 的 checkout 要用 `shell` 进入，因为 `fs_*` 的活动根仍是远端工作区；`shell` 兜底。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以只跑
 共享树探测并退出，不读 environment 清单。默认远端 shell 不是 remote sandbox；`--ssh-fs` 代理五个
 文本文件工具、远端图片/环境/产物读者与浏览器文件面，不承诺远端写限制。边界见 ADR-0006 与
 ADR-0007。

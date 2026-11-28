@@ -19,7 +19,7 @@ use std::time::Duration;
 use hearth_exec::Pipe;
 use hearth_tool::builtin::{
     RemoteEnvironmentTool, RemoteFs, RemoteFsEdit, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
-    RemoteFsReadImage, RemoteFsWrite, RemotePresentTool,
+    RemoteFsReadImage, RemoteFsWrite, RemotePresentTool, RemoteWorktreeTool,
 };
 use hearth_tool::truncate::DefaultLimits;
 use hearth_tool::{Call, RemoteShell, Tool};
@@ -228,6 +228,54 @@ fn remote_image_environment_and_present_use_the_same_workspace() {
     let line: serde_json::Value = serde_json::from_str(manifest.trim()).expect("json line");
     assert_eq!(line["remote"]["workspace"], json!(workspace));
     let _ = std::fs::remove_dir_all(&data);
+
+    let cleanup = shell.command(
+        "rm -rf ./* ./.[!.]* 2>/dev/null || true",
+        Duration::from_secs(10),
+    );
+    let _ = Pipe.run(cleanup);
+}
+
+#[test]
+#[ignore = "requires HEARTH_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
+fn remote_worktree_create_list_remove_runs_on_the_ssh_host() {
+    let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
+    let (shell, workspace) = remote();
+    reset(&shell);
+
+    let init = shell.command(
+        "git init -q -b main && \
+         git config user.email worktree@example.invalid && \
+         git config user.name 'remote worktree test' && \
+         printf 'remote seed\n' > README.md && \
+         git add README.md && git commit -qm init",
+        Duration::from_secs(20),
+    );
+    let result = Pipe.run(init).expect("ssh");
+    assert_eq!(result.exit_code, 0, "{:?}", result.stderr);
+
+    let tool = RemoteWorktreeTool::new(DefaultLimits, RemoteFs::new(shell.clone()));
+    let created = tool.call(call("worktree", json!({"action":"create","name":"turn-1"})));
+    assert!(!created.is_error, "{}", created.output);
+    assert_eq!(
+        created.meta.get("path").unwrap(),
+        &json!(format!("{workspace}/.hearth/worktrees/turn-1"))
+    );
+    assert_eq!(created.meta.get("remote").unwrap(), &json!(true));
+
+    let listed = tool.call(call("worktree", json!({"action":"list"})));
+    assert!(!listed.is_error, "{}", listed.output);
+    assert!(listed.output.contains("turn-1\t"), "{}", listed.output);
+    assert!(listed.output.contains("\tturn-1"), "{}", listed.output);
+
+    let removed = tool.call(call("worktree", json!({"action":"remove","name":"turn-1"})));
+    assert!(!removed.is_error, "{}", removed.output);
+    let gone = shell.command(
+        "test ! -e .hearth/worktrees/turn-1",
+        Duration::from_secs(10),
+    );
+    let gone = Pipe.run(gone).expect("ssh");
+    assert_eq!(gone.exit_code, 0, "{:?}", gone.stderr);
 
     let cleanup = shell.command(
         "rm -rf ./* ./.[!.]* 2>/dev/null || true",
