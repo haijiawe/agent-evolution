@@ -16,11 +16,10 @@
 //! one flag table for six subcommands rather than one per subcommand.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use hearth_config::Config;
-
+use crate::flags::FlagParser;
 use crate::one_line;
 
 const EXIT_OK: i32 = 0;
@@ -44,7 +43,7 @@ commands:
   doctor               show the plugin root and which runtimes exist
 
 flags:
-  --json               machine-readable output
+  --json               machine-readable output, including tool schemas
   --data-dir <dir>     data directory to read from (default: the hearth home's
                        configured dataDir)
   --dir <dir>          plugin root (default: <dataDir>/plugins)
@@ -122,66 +121,34 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
 
 fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options, i32> {
     let mut opt = Options::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        // Positionals are not this function's business: `parse` only reads flags,
-        // and a bare word here is either the command or a plugin/tool name that the
-        // dispatch arm reads again. Treating them as flags made `hearth plugin start
-        // reference` fail with "unknown flag --reference", which is exactly the
-        // shape of command a user types first.
-        if !arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        let name = arg.trim_start_matches('-');
-        let (name, inline) = match name.split_once('=') {
-            Some((name, value)) => (name.to_string(), Some(value.to_string())),
-            None => (name.to_string(), None),
-        };
-        let mut take = |index: &mut usize| -> std::result::Result<String, i32> {
-            match inline.clone() {
-                Some(value) => Ok(value),
-                None => {
-                    *index += 1;
-                    match args.get(*index) {
-                        Some(value) => Ok(value.clone()),
-                        None => {
-                            let _ = writeln!(stderr, "hearth plugin: --{name} needs a value");
-                            Err(EXIT_USAGE)
-                        }
-                    }
-                }
-            }
-        };
-        match name.as_str() {
-            "json" if inline.is_none() => opt.json = true,
-            "data-dir" => opt.data_dir = take(&mut i)?,
-            "dir" => opt.dir = take(&mut i)?,
-            "args" => opt.args = take(&mut i)?,
-            "runtime" => opt.runtime = take(&mut i)?,
-            "description" => opt.description = take(&mut i)?,
-            "force" if inline.is_none() => opt.force = true,
+    let mut parser = FlagParser::new(args, "hearth plugin", stderr);
+    while let Some(flag) = parser.next_flag()? {
+        match flag.name.as_str() {
+            "json" if flag.inline.is_none() => opt.json = true,
+            "data-dir" => opt.data_dir = parser.value(&flag)?,
+            "dir" => opt.dir = parser.value(&flag)?,
+            "args" => opt.args = parser.value(&flag)?,
+            "runtime" => opt.runtime = parser.value(&flag)?,
+            "description" => opt.description = parser.value(&flag)?,
+            "force" if flag.inline.is_none() => opt.force = true,
             "timeout" => {
-                let raw = take(&mut i)?;
+                let raw = parser.value(&flag)?;
                 match raw.parse::<u64>() {
                     Ok(value) if value > 0 => opt.timeout = value,
                     _ => {
-                        let _ = writeln!(
-                            stderr,
+                        parser.error(&format!(
                             "hearth plugin: --timeout wants a positive number of milliseconds, got {raw:?}"
-                        );
+                        ));
                         return Err(EXIT_USAGE);
                     }
                 }
             }
             "" => {}
             other => {
-                let _ = writeln!(stderr, "hearth plugin: unknown flag --{other}");
+                parser.unknown(other);
                 return Err(EXIT_USAGE);
             }
         }
-        i += 1;
     }
     Ok(opt)
 }
@@ -423,6 +390,29 @@ fn list(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     EXIT_OK
 }
 
+/// The `start --json` body. Kept separate from the spawn so the schema shape is
+/// testable without a child process: `tools` stays the names a caller already
+/// consumes, while `toolSpecs` carries the full protocol `ToolSpec` (name,
+/// description, input schema) the server deliberately does not serve over HTTP.
+fn start_report(
+    loaded: &hearth_plugin::Loaded,
+    specs: &[hearth_plugin::ToolSpec],
+) -> serde_json::Value {
+    let tools: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    serde_json::json!({
+        "name": loaded.manifest.name.clone(),
+        "version": loaded.manifest.version.clone(),
+        "protocolVersion": loaded.handshake.protocol_version,
+        "capabilities": {
+            "tools": loaded.handshake.capabilities.tools,
+            "prompts": loaded.handshake.capabilities.prompts,
+            "hooks": loaded.handshake.capabilities.hooks.clone(),
+        },
+        "tools": tools,
+        "toolSpecs": specs,
+    })
+}
+
 fn start(opt: &Options, args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let Some(name) = positional(args, "start")
         .first()
@@ -436,28 +426,14 @@ fn start(opt: &Options, args: &[String], stdout: &mut dyn Write, stderr: &mut dy
     };
     match host.load(&name) {
         Ok(loaded) => {
-            let tools: Vec<String> = host
-                .tools(&loaded.manifest.name)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|spec| spec.name)
-                .collect();
+            let specs = host.tools(&loaded.manifest.name).unwrap_or_default();
+            let tools: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
             if opt.json {
                 return crate::write_json(
                     stdout,
                     stderr,
                     "plugin start",
-                    &serde_json::json!({
-                        "name": loaded.manifest.name,
-                        "version": loaded.manifest.version,
-                        "protocolVersion": loaded.handshake.protocol_version,
-                        "capabilities": {
-                            "tools": loaded.handshake.capabilities.tools,
-                            "prompts": loaded.handshake.capabilities.prompts,
-                            "hooks": loaded.handshake.capabilities.hooks,
-                        },
-                        "tools": tools,
-                    }),
+                    &start_report(&loaded, &specs),
                 );
             }
             let _ = writeln!(
@@ -809,16 +785,6 @@ fn fail(stderr: &mut dyn Write, message: &str) -> i32 {
     EXIT_FAILURE
 }
 
-/// The plugin root a turn would use, for callers that already have a config.
-pub fn root_for(cfg: &Config) -> PathBuf {
-    PathBuf::from(cfg.plugin_root())
-}
-
-/// True when a root directory exists. Exposed for tests and for reporting.
-pub fn root_exists(root: &Path) -> bool {
-    root.is_dir()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,6 +849,51 @@ mod tests {
         for flag in ["--runtime", "--description", "--force"] {
             assert!(USAGE.contains(flag), "usage must name {flag}");
         }
+    }
+
+    #[test]
+    fn start_json_carries_the_tool_schema_as_well_as_the_name() {
+        let loaded = hearth_plugin::Loaded {
+            manifest: hearth_plugin::Manifest {
+                name: "hello".to_string(),
+                version: "1.0.0".to_string(),
+                description: "a fixture".to_string(),
+                runtime: hearth_plugin::Runtime::Node,
+                entry: "index.js".to_string(),
+                directory: std::path::PathBuf::from("/plugins/hello"),
+            },
+            handshake: hearth_plugin::Handshake {
+                protocol_version: 1,
+                name: "hello".to_string(),
+                version: "1.0.0".to_string(),
+                capabilities: hearth_plugin::Capabilities {
+                    tools: true,
+                    prompts: false,
+                    hooks: Vec::new(),
+                },
+            },
+        };
+        let specs = vec![hearth_plugin::ToolSpec {
+            name: "hello".to_string(),
+            description: "greets a caller".to_string(),
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"]
+            }),
+        }];
+
+        let report = start_report(&loaded, &specs);
+        // Existing consumers keep the names-only list.
+        assert_eq!(report["tools"], serde_json::json!(["hello"]));
+        // New consumers can see the schema without a plugin protocol round trip.
+        assert_eq!(report["toolSpecs"][0]["description"], "greets a caller");
+        assert_eq!(
+            report["toolSpecs"][0]["schema"]["properties"]["name"]["type"],
+            "string"
+        );
+        assert_eq!(report["toolSpecs"][0]["schema"]["required"][0], "name");
+        assert_eq!(report["capabilities"]["tools"], true);
     }
 
     /// A scratch plugin root that no other test shares.

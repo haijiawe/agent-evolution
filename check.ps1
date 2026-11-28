@@ -7,9 +7,14 @@
 #
 # Usage:  pwsh -File check.ps1
 #         pwsh -File check.ps1 -SkipLint      (during a rename refactor)
+#         pwsh -File check.ps1 -Browser       (also run the real-browser gate)
+#
+# -Browser is opt-in because it needs Edge/Chrome. A missing browser is a
+# failure, not a skip; see tests/browser/README.md.
 
 param(
-    [switch]$SkipLint
+    [switch]$SkipLint,
+    [switch]$Browser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,9 +60,25 @@ if (-not $SkipLint) {
     Step 'lint' { cargo clippy --workspace --all-targets --offline -- -D warnings }
 }
 Step 'links' { node scripts/check-links.cjs }
+Step 'doc-counts' { node scripts/check-doc-counts.cjs }
+Step 'protocol' { node scripts/check-protocol.cjs }
 Step 'translations' { node scripts/check-translations.cjs }
 Step 'arch' { cargo run -q -p archcheck --offline -- }
 Step 'test' { cargo test --workspace --offline }
+Step 'eval' { cargo run -q -p hearth-cli --offline -- eval }
+Step 'web-typecheck' { Push-Location web; try { npm run typecheck } finally { Pop-Location } }
+Step 'web-test' { Push-Location web; try { npm test } finally { Pop-Location } }
+Step 'web-build' { Push-Location web; try { npm run build } finally { Pop-Location } }
+Step 'web-budget' { Push-Location web; try { npm run budget } finally { Pop-Location } }
+if ($Browser) {
+    Step 'browser' {
+        cargo build -q -p hearth-cli --offline
+        if ($LASTEXITCODE -eq 0) { node tests/browser/check.mjs }
+    }
+    Step 'browser-tool' {
+        cargo run -q -p hearth-tool --offline --example browser_check
+    }
+}
 
 Write-Host ""
 if ($failed.Count -gt 0) {

@@ -1,0 +1,3 @@
+hearth web: serving http://127.0.0.1:8421
+hearth web: session=s_p252tavy3x66t0mhcb30801cw8 model=deepseek-v4.1-flash-1017 workspace=\\?\E:\GitHub\我的项目\hearth-master sandbox=workspace-write approve=web workbench=general
+hearth web: open http://127.0.0.1:8421/?token=YQ8CfVeC53Iyx-d3Mc87KjtXf6IExANLzHj5CcblUXg#/s/s_p252tavy3x66t0mhcb30801cw8

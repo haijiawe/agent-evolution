@@ -1,0 +1,14 @@
+bench: baseline recorded rustVersion=rustc 1.96.0 (ac68faa20 2026-05-25), running rustVersion=rustc 1.100.0 (0ef1bc386 2026-11-09); gate still applies.
+bench: platform windows/amd64 rustVersion=rustc 1.100.0 (0ef1bc386 2026-11-09) timestamp=2026-11-27T13:41:05Z
+bench: version_startup        5.03 ms  p50=5.94 p95=6.96 samples=20 tol=10%  ok (better)
+bench:   version_startup: 6.37 ms -> 5.03 ms (-20.95%, worse -20.95%, tol 10%)
+bench: session_append_fsync   4349 events/sec  p50=3774 p95=4325 samples=20 tol=35%  ok
+bench:   session_append_fsync: 4354 events/sec -> 4349 events/sec (-0.10%, worse +0.10%, tol 35%)
+bench: session_append_batch   48725 events/sec  p50=43694 p95=47373 samples=20 tol=35%  REGRESSED
+bench:   session_append_batch: 89477 events/sec -> 48725 events/sec (-45.54%, worse +45.54%, tol 35%)
+bench: session_replay_10k     157535 events/sec  p50=149760 p95=156591 samples=20 tol=10%  ok (better)
+bench:   session_replay_10k: 148230 events/sec -> 157535 events/sec (+6.28%, worse -6.28%, tol 10%)
+bench: session_projection_10k 85121 events/sec  p50=77988 p95=83243 samples=20 tol=10%  ok (better)
+bench:   session_projection_10k: 84630 events/sec -> 85121 events/sec (+0.58%, worse -0.58%, tol 10%)
+bench: event_roundtrip        2750 ns/op  p50=2784 p95=3625 samples=5 tol=10%  ok (better)
+bench:   event_roundtrip: 2849 ns/op -> 2750 ns/op (-3.48%, worse -3.48%, tol 10%)

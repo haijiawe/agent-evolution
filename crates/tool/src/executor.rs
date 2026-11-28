@@ -28,6 +28,26 @@ pub const CODE_NO_APPROVER: &str = "no_approver";
 /// reference the model cannot follow is not a reference.
 pub const SPILL_PREVIEW_BYTES: usize = 4096;
 
+/// Tools whose path arguments are resolved by the shared containment check.
+///
+/// In `full-access` the shell already runs without a sandbox, so leaving the
+/// file tools contained would make the same path legal through `shell` and
+/// illegal through `fs_write`. The executor grants these tools the same
+/// unconfined proof it grants an approved escalation; it is not a model
+/// argument and it is set only after policy allowed the call.
+const PATH_TOOLS: &[&str] = &[
+    "fs_read",
+    "fs_write",
+    "fs_edit",
+    "fs_glob",
+    "fs_grep",
+    "read_image",
+];
+
+fn is_path_tool(name: &str) -> bool {
+    PATH_TOOLS.contains(&name)
+}
+
 /// Where spilled outputs go, relative to the workspace root.
 pub const SPILL_DIR: &str = ".hearth/spill";
 
@@ -173,6 +193,23 @@ impl Executor {
 
         let mut policy_ran = false;
         let mut policy_reason = String::new();
+        // In a mode that already runs every command without a sandbox, asking
+        // to escalate cannot move any boundary. Strip the request before policy
+        // sees it: otherwise it becomes a question with no consequence, and a
+        // tool that is correctly strict about its approval proof would refuse
+        // the call after the operator said yes.
+        if call.name == "shell"
+            && call.requests_escalation()
+            && self
+                .options
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.escalation_is_redundant())
+        {
+            if let serde_json::Value::Object(args) = &mut call.args {
+                args.remove("escalate");
+            }
+        }
         let mut result = self.admit_and_run(&call, limits, &mut policy_ran, &mut policy_reason);
 
         // Spill before truncating: truncation throws the rest away, and the point
@@ -300,6 +337,19 @@ impl Executor {
             }
         };
 
+        let mut escalation_approved = false;
+        // A full-access policy already removed the sandbox boundary. Its file
+        // tools must not keep a second, quieter boundary: the same path is
+        // writable through `shell`, so refusing it through `fs_write` only
+        // teaches the model to route around the auditable tool. This proof is
+        // derived from the policy, after it allowed the call, never from args.
+        let unconfined_paths = decision == crate::Decision::Allow
+            && is_path_tool(&call.name)
+            && self
+                .options
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.escalation_is_redundant());
         match decision {
             crate::Decision::Allow => {}
             crate::Decision::Deny => {
@@ -327,7 +377,7 @@ impl Executor {
                     reason: policy_reason.clone(),
                 };
                 match approver.approve(request) {
-                    Ok(true) => {}
+                    Ok(true) => escalation_approved = call.requests_escalation(),
                     Ok(false) => {
                         return Result::error(
                             CODE_DENIED_REFUSED,
@@ -353,6 +403,12 @@ impl Executor {
         // cut off work nobody told to hurry, and the deadline would then only be
         // decorative.
         let mut bounded = call.clone();
+        // This flag is the proof of an approval, not another argument the model
+        // can spell. It is set only here, after the approver said yes or after a
+        // full-access policy allowed the call.
+        if escalation_approved || unconfined_paths {
+            bounded.approved_escalation = true;
+        }
         if let Some(budget) = tool.timeout() {
             bounded.deadline = Some(Instant::now() + budget);
         }
@@ -394,5 +450,247 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
         text.clone()
     } else {
         "<non-string panic>".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ApprovalRequest, Approver, Call, Result, Tool};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Probe {
+        approved: Arc<AtomicBool>,
+        saw_escalation: Arc<AtomicBool>,
+    }
+
+    impl Tool for Probe {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "shell".into(),
+                description: "probe".into(),
+                schema: json!({"type":"object"}),
+            }
+        }
+
+        fn call(&self, call: Call) -> Result {
+            self.approved
+                .store(call.approved_escalation, Ordering::SeqCst);
+            self.saw_escalation
+                .store(call.requests_escalation(), Ordering::SeqCst);
+            Result::ok("ran")
+        }
+    }
+
+    struct NamedProbe {
+        name: &'static str,
+        approved: Arc<AtomicBool>,
+    }
+
+    impl Tool for NamedProbe {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "probe".into(),
+                schema: json!({"type":"object"}),
+            }
+        }
+
+        fn call(&self, call: Call) -> Result {
+            self.approved
+                .store(call.approved_escalation, Ordering::SeqCst);
+            Result::ok("ran")
+        }
+    }
+
+    struct Yes;
+    impl Approver for Yes {
+        fn approve(&self, _request: ApprovalRequest) -> std::result::Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    struct No;
+    impl Approver for No {
+        fn approve(&self, _request: ApprovalRequest) -> std::result::Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn an_approved_escalation_sets_the_proof_only_after_consent() {
+        let tool = Arc::new(Probe {
+            approved: Arc::new(AtomicBool::new(false)),
+            saw_escalation: Arc::new(AtomicBool::new(false)),
+        });
+        let registry = Registry::new(vec![tool.clone() as Arc<dyn Tool>]);
+        let policy = crate::default_rules("workspace-write");
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(policy)),
+                approver: Some(Arc::new(Yes)),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let call = Call::new(
+            "c1",
+            "shell",
+            json!({"command": "echo hi", "escalate": true}),
+            "/ws",
+        );
+        let result = executor.run(call);
+        assert!(result.is_ok(), "{}", result.output);
+        assert!(tool.approved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_refused_escalation_never_reaches_the_tool() {
+        let tool = Arc::new(Probe {
+            approved: Arc::new(AtomicBool::new(false)),
+            saw_escalation: Arc::new(AtomicBool::new(false)),
+        });
+        let registry = Registry::new(vec![tool.clone() as Arc<dyn Tool>]);
+        let policy = crate::default_rules("workspace-write");
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(policy)),
+                approver: Some(Arc::new(No)),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let call = Call::new(
+            "c1",
+            "shell",
+            json!({"command": "echo hi", "escalate": true}),
+            "/ws",
+        );
+        let result = executor.run(call);
+        assert_eq!(result.code, CODE_DENIED_REFUSED);
+        assert!(!tool.approved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_plain_allow_with_escalate_is_still_not_consent() {
+        // A custom policy that forgets to ask must not let the tool grant
+        // itself an unsandboxed run.
+        let tool = Arc::new(Probe {
+            approved: Arc::new(AtomicBool::new(false)),
+            saw_escalation: Arc::new(AtomicBool::new(false)),
+        });
+        let registry = Registry::new(vec![tool.clone() as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(crate::AllowAll)),
+                approver: Some(Arc::new(Yes)),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let call = Call::new(
+            "c1",
+            "shell",
+            json!({"command": "echo hi", "escalate": true}),
+            "/ws",
+        );
+        let result = executor.run(call);
+        assert!(result.is_ok(), "{}", result.output);
+        assert!(!tool.approved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn full_access_drops_escalation_instead_of_asking() {
+        // full-access is already unsandboxed, so escalate cannot change the
+        // boundary. The executor must remove the request before policy sees it;
+        // otherwise an approver that refuses everything turns a valid command
+        // into a refusal, and the shell tool's own proof check refuses it after
+        // a needless "yes".
+        let tool = Arc::new(Probe {
+            approved: Arc::new(AtomicBool::new(false)),
+            saw_escalation: Arc::new(AtomicBool::new(false)),
+        });
+        let registry = Registry::new(vec![tool.clone() as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(crate::default_rules("full-access"))),
+                approver: Some(Arc::new(No)),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let call = Call::new(
+            "c1",
+            "shell",
+            json!({"command": "echo hi", "escalate": true}),
+            "/ws",
+        );
+        let result = executor.run(call);
+        assert!(result.is_ok(), "{}", result.output);
+        assert!(!tool.approved.load(Ordering::SeqCst));
+        assert!(
+            !tool.saw_escalation.load(Ordering::SeqCst),
+            "the tool must not receive a request the mode already satisfies"
+        );
+    }
+
+    #[test]
+    fn full_access_file_tools_get_the_unconfined_proof_without_an_approval() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let tool = Arc::new(NamedProbe {
+            name: "fs_write",
+            approved: Arc::clone(&approved),
+        });
+        let registry = Registry::new(vec![tool as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(crate::default_rules("full-access"))),
+                // A refusing approver proves no prompt was needed: policy
+                // allowed the call and the proof came from the mode itself.
+                approver: Some(Arc::new(No)),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let result = executor.run(Call::new(
+            "c1",
+            "fs_write",
+            json!({"path": "../outside.txt", "content": "x"}),
+            "/ws",
+        ));
+        assert!(result.is_ok(), "{}", result.output);
+        assert!(approved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn confined_file_tools_do_not_get_the_unconfined_proof() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let tool = Arc::new(NamedProbe {
+            name: "fs_write",
+            approved: Arc::clone(&approved),
+        });
+        let registry = Registry::new(vec![tool as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(crate::default_rules("workspace-write"))),
+                approver: Some(Arc::new(Yes)),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let result = executor.run(Call::new(
+            "c1",
+            "fs_write",
+            json!({"path": "a.txt", "content": "x"}),
+            "/ws",
+        ));
+        assert!(result.is_ok(), "{}", result.output);
+        assert!(!approved.load(Ordering::SeqCst));
     }
 }

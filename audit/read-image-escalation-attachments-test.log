@@ -1,0 +1,23 @@
+   Compiling hearth-server v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\server)
+   Compiling hearth-subagent v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\subagent)
+   Compiling hearth-cli v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.26s
+     Running unittests src\lib.rs (C:\hearth-target\hearth\debug\build\hearth-cli/0099eef154f8c253\out\hearth_cli-0099eef154f8c253.exe)
+
+running 1 test
+test attachments::tests::an_approved_outside_tool_image_is_read_again ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 254 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (C:\hearth-target\hearth\debug\build\hearth-cli/a55790321340cb50\out\hearth-a55790321340cb50.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli.rs (C:\hearth-target\hearth\debug\build\hearth-cli/e07b3bc9e9365ec6\out\cli-e07b3bc9e9365ec6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+

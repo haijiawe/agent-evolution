@@ -88,10 +88,7 @@ pub fn clip_system(s: &str, cap: usize) -> (String, bool) {
     if s.len() <= cap {
         return (s.to_string(), false);
     }
-    let mut end = cap;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = hearth_core::text::truncate_utf8(s, cap).len();
     (s[..end].to_string(), true)
 }
 

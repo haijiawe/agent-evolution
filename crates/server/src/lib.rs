@@ -11,12 +11,21 @@
 // style lint at the crate root instead of touching the frozen file.
 #![allow(clippy::type_complexity)]
 
+/// Two folds of one session log for the browser: its current plan and what each
+/// tool call actually did. Both handlers live in `server.rs`; this module owns
+/// only the reading and the folding. Private for the same reason as `goal_route`:
+/// wire shapes for routes, not part of this crate's boundary.
+mod activity_route;
 pub mod api;
 pub mod capabilities;
 /// One session's goal, folded from its log for `GET /api/sessions/{id}/goal`.
 /// Private for the same reason as `teams`: a wire shape for one route, not
 /// part of this crate's boundary.
 mod goal_route;
+/// The cross-session memory store and the two routes over it. Public because
+/// the model-facing `memory` tool in `hearth-cli` must read and append the same
+/// file; a tool with its own copy would be a second source of truth.
+pub mod memory_route;
 /// The files the model handed over with `present`, read from the manifest the
 /// tool appends to. Private for the same reason as `teams` and `goal_route`.
 mod present_route;
@@ -25,6 +34,13 @@ pub mod ratelimit;
 /// walk it. Public: a client that wants to know what this build serves should
 /// not have to read `server.rs`.
 pub mod routes;
+/// Scheduled tasks as a read-only wire value. Private like `teams` and
+/// `present_route`: one route's shape, not part of this crate's boundary.
+mod schedule_route;
+/// Cross-session message search over every `sessions/*.jsonl`. Private for the
+/// same reason as `teams`: it reads a format another crate owns, so the shape
+/// here is one route's answer and not part of this crate's boundary.
+mod search_route;
 pub mod server;
 /// The subagent tree of one session joined with each child's timing. Private:
 /// a wire shape for one route, not part of this crate's boundary.
@@ -32,9 +48,15 @@ mod subagent_route;
 /// Reads the boards `hearth team run` leaves in the data dir. Private: it is
 /// a wire shape for one route, not part of this crate's public boundary.
 mod teams;
-/// The workspace a session was started in, as a read-only tree: list, read,
-/// and the changes git knows about. Private for the same reason as `teams`.
-mod workspace_route;
+/// The workspace a session was started in: list, read, diff, search, save and
+/// revert. Public because `hearth web --ssh-fs` implements
+/// [`workspace_route::WorkspaceBackend`] in the CLI and hands it to
+/// [`api::Options`]; the local functions stay here so a server without that
+/// backend behaves exactly as before.
+pub mod workspace_route;
+/// The hand-written RFC 6455 frame layer. Private: only `server.rs` speaks it,
+/// and the handshake remains with the `Server` state that accepts the socket.
+mod ws;
 
 pub use api::{
     CancelToken, DeltaSink, EventWriter, Options, StaticSource, SteeringSource, TurnContext,

@@ -209,27 +209,6 @@ pub fn fold(events: &[Event]) -> Inbox {
     inbox
 }
 
-/// Fold from a store, for callers that only have the log.
-pub fn fold_store(
-    events: impl IntoIterator<Item = Result<Event>>,
-) -> (Inbox, Option<hearth_core::Error>) {
-    let mut inbox = Inbox::default();
-    for row in events {
-        match row {
-            Ok(ev) => {
-                let one = fold(std::slice::from_ref(&ev));
-                // Merge rather than re-fold: a splice was already validated
-                // against its own queue above, and this keeps the error path
-                // for a torn log separate from the fold itself.
-                inbox.next_turn.extend(one.next_turn);
-                inbox.next_step.extend(one.next_step);
-            }
-            Err(e) => return (inbox, Some(e)),
-        }
-    }
-    (inbox, None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

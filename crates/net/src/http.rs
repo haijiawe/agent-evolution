@@ -32,16 +32,6 @@ impl Head {
             .map(|(_, value)| value.as_str())
     }
 
-    /// Every value for `name`, since `Set-Cookie` repeats.
-    pub fn headers_named(&self, name: &str) -> Vec<&str> {
-        let wanted = name.to_ascii_lowercase();
-        self.headers
-            .iter()
-            .filter(|(key, _)| *key == wanted)
-            .map(|(_, value)| value.as_str())
-            .collect()
-    }
-
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }

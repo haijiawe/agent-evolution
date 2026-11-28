@@ -2,7 +2,8 @@
 
 一个 Tauri 2 窗口。它把 `hearth web` 当子进程起起来，等服务器打印出它正在服务的
 那个 URL，然后在那个 URL 上开一个窗口。窗口里的一切与浏览器看到的是同一份 web
-界面；这个 crate 只多给了一个窗口、一个任务栏条目和一个图标，别的什么都没加。
+界面；它现在还多一个供 web UI 通过 IPC 打开的第二个 WebView 浏览器窗口，但仍然是
+启动器，不拥有沙箱、审批或日志。
 
 ## 为什么它是「启动器」而不是「应用」
 
@@ -82,6 +83,22 @@ Edge 不会在后面再开一个。
 `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:`——因为 Tauri
 自己服务的唯一文档就是 `ui/` 里的兜底页。
 
+## 第二个 WebView 浏览器窗口
+
+web UI 可以调用三个 Tauri command：`browser_open(url)`、`browser_close()` 和
+`browser_navigate(url)`。前者在主线程建一个标签为 `browser` 的真 WebView 窗口；
+窗口已存在时改为聚焦并导航，所以不会堆出多个标签页。它接受绝对的 http/https URL，
+拒绝 file:、data:、javascript: 等 scheme 和无 host 的 URL，并把拒绝原因写到 stderr。
+
+这个浏览器窗口是独立于主窗口的第二个 WebView，可以打开外站。它与主窗口隔离，
+**不共享主窗口的 token 注入与 cookie 注入**；外站页面不能借用主会话的身份。
+用户关掉 browser 不影响主会话，主窗口继续与本地服务器通信；关掉主窗口仍会按退出
+处理停掉服务器子进程。
+
+信任边界因此变了：主窗口仍只服务 `ui/` 的兜底页并受原 CSP 约束；第二个 WebView
+故意不做这些注入，也不获得服务器的任何权限。它唯一被授予的能力是这三个命令本身，
+所以一个恶意外站不能反过来打开更多窗口或读写主会话。
+
 ## 关闭
 
 服务器是子进程，退出处理里会 kill 并 wait 它，所以关掉窗口不会在回环端口上留下
@@ -91,7 +108,8 @@ Edge 不会在后面再开一个。
 ## 这个 crate 不做什么
 
 * 它不打包模型、token 或配置。第一次运行还是需要 `--model` 或一份 `config.json`。
-* 它不开浏览器，也没有自己的「退出」菜单项：关窗就是退出。
+* 它不替用户选要浏览的网站，也没有自己的「退出」菜单项：关主窗就是退出。web UI
+  通过 IPC 请求的第二个 WebView 只做导航，不做标签页、下载管理或凭据共享。
 * 它不在这里构建安装包。`cargo build` 产出
   `target/{debug,release}/hearth-desktop.exe`；`tauri.conf.json` 里有打包元数据，
   但这台机器上没装 `tauri` CLI，构建也不需要它。

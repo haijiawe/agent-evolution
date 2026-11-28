@@ -86,9 +86,6 @@ fn truncate_at_boundary(text: &str, max: usize) -> (&str, usize) {
     if text.len() <= max {
         return (text, 0);
     }
-    let mut end = max.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&text[..end], text.len() - end)
+    let kept = hearth_core::text::truncate_utf8(text, max);
+    (kept, text.len() - kept.len())
 }

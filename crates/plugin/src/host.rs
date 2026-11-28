@@ -102,13 +102,6 @@ impl Host {
         }
     }
 
-    /// Where the child's stderr goes. Default is a logger that drops it; the
-    /// CLI passes one that writes to its own log.
-    pub fn with_logger(mut self, logger: Arc<dyn Logger>) -> Host {
-        self.logger = logger;
-        self
-    }
-
     pub fn timeout(&self) -> Duration {
         self.timeout
     }
@@ -131,13 +124,6 @@ impl Host {
 
     pub fn protocol_version(&self) -> u32 {
         self.protocol_version
-    }
-
-    /// The version announced in `initialize`. Defaults to [`PROTOCOL_VERSION`];
-    /// a caller may lower it to drive a plugin that predates a bump, which is
-    /// the only honest way to find out whether the plugin really checks.
-    pub fn set_protocol_version(&mut self, version: u32) {
-        self.protocol_version = version;
     }
 
     /// Every plugin directory under the root, whether or not it parses.

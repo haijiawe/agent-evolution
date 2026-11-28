@@ -1,0 +1,89 @@
+/* 分片：文件树 —— 项目面板「文件」那一节要可展开的树，不是一层清单。
+ *
+ * 参考实现把行画成 flex + 行内 paddingLeft 缩进（files.tsx 的 .ft-row）；这里沿用同
+ * 一条做法，但缩进交给 CSS 变量 --mft-depth，因为 jsdom 不解释样式，测试要能读到
+ * 「这一行的层级是多少」。变量名与行内 style 的写法在 MorrowFileTree.tsx 里有注释。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 树的容器：只在深度到顶或某一层读失败时放一条说明，所以是个纵向列 */
+.morrow-root .mft-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* 一行：三角（只有目录才有）、名字、右端的事实（目录的斜杠 / 文件的大小）。
+ * 深度用 padding-left 表达层级 —— 缩进是这把树唯一能让眼睛分辨父子关系的东西。 */
+.morrow-root .mft-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 0 3px calc(2px + var(--mft-depth, 0) * 12px);
+}
+
+/* 目录行整行可点：三角太小，点在名字上也该展开。所以目录行是 <button>，
+ * 而按钮在 morrow-tokens.css 里被重置过，这里补回它的排版。 */
+.morrow-root .mft-row.is-dir {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mft-row.is-dir:hover {
+  background: var(--surface-hover);
+}
+
+/* 三角：收起时朝右、展开时转 90°。用旋转而不是换字形，是因为换字形要两份
+ * 正文字符（▸ / ▾ 在等宽字体里的宽度不一致），旋转只动一个 transform。 */
+.morrow-root .mft-caret {
+  flex: 0 0 auto;
+  width: 9px;
+  color: var(--text-3);
+  transition: transform 120ms ease;
+}
+
+.morrow-root .mft-row.is-open .mft-caret {
+  transform: rotate(90deg);
+}
+
+/* 文件行没有三角，但要占住同样的宽度，否则同级的文件和目录会左右错开 */
+.morrow-root .mft-row.is-file .mft-caret {
+  visibility: hidden;
+}
+
+/* 名字与大小的排版由 morrow-projects.css 的 .mo-proj-file-name / -size 提供，
+ * 这里只画树自己的三分：三角、层级、失败。读失败的目录把名字标红 —— 错的是
+ * 这一行，不是整棵树。 */
+.morrow-root .mft-row.is-failed .mo-proj-file-name {
+  color: var(--rust);
+}
+
+/* 某一层自己的说明（空目录、读失败、层级到顶）：挂在那个节点下面，缩进对齐
+ * 它的子级，这样读起来是「这一层的注解」而不是「面板出错了」。 */
+.morrow-root .mft-note {
+  margin: 0 0 3px;
+  padding-left: calc(19px + var(--mft-depth, 0) * 12px);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+/* 读失败要用颜色区分于「空」：空说的是没有，失败说的是没读到 */
+.morrow-root .mft-note.is-error {
+  color: var(--rust);
+}
+
+/* 整棵树的根目录读不到：这是面板级的事实，和项目的其余部分无关，因此不进
+ * .mo-proj-error 那个红框，只写一句话（MorrowProjects 的既有做法）。 */
+.morrow-root .mft-root-note {
+  margin: 8px 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}

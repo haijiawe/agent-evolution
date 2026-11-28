@@ -95,9 +95,6 @@ pub(crate) fn clip_bytes(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);
     }
-    let mut cut = max;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    (text[..cut].to_owned(), true)
+    let cut = hearth_core::text::truncate_utf8(text, max);
+    (cut.to_owned(), true)
 }

@@ -40,7 +40,6 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 /// the message, it does not interpret them.
 pub mod code {
     pub const PARSE_ERROR: i64 = -32700;
-    pub const INVALID_REQUEST: i64 = -32600;
     pub const METHOD_NOT_FOUND: i64 = -32601;
     pub const INVALID_PARAMS: i64 = -32602;
     pub const INTERNAL_ERROR: i64 = -32603;
@@ -252,7 +251,7 @@ pub struct ToolOutput {
 
 /// The hooks the host will call, spelled once so a plugin cannot invent a phase
 /// name and silently never be called.
-pub const HOOK_PHASES: &[&str] = &["before_turn", "after_tool"];
+pub const HOOK_PHASES: &[&str] = &["before_turn", "before_tool", "after_tool"];
 
 pub fn is_hook_phase(phase: &str) -> bool {
     HOOK_PHASES.contains(&phase)
@@ -359,6 +358,7 @@ mod tests {
         // A phase that is not in the closed set is not a hook, whatever the
         // plugin claims.
         assert!(!is_hook_phase("during_breakfast"));
+        assert!(is_hook_phase("before_tool"));
         assert!(is_hook_phase("after_tool"));
     }
 

@@ -64,7 +64,7 @@ hearth <command> [flags]
 | --- | --- | --- |
 | `0` | success | Command completed. Includes `--version`, `help`, `doctor` where no check has status `fail`, and a `chat` turn that ended `completed`. |
 | `1` | failure | `doctor` completed but at least one check reported `fail`; also used when the config path cannot be determined. For `chat`: the turn could not run or ended in `error` (§2.3), plus the three ways a `--resume`/`--fork` can be refused — the session id does not exist, the log has a turn waiting for an approval, or another process holds the session (§2.3 "Resume and fork"). Not a crash. |
-| `2` | usage error | Unknown command, unknown flag, flag parse failure, invalid `--session`, `--resume` or `--fork`, `--resume` together with `--fork`, `--resume` together with `--session`, empty prompt, unknown `--approve` value, `--no-tools` together with a non-default `--approve`, `--approve=prompt` with a stdin that is not a terminal, an unknown `--sandbox` value, an unknown `--workbench` value, a fork cut that is not on a record boundary or lands inside an open turn, and `hearth web --approve=prompt` (the web approver is `web`, not a terminal). Always accompanied by a message on stderr. |
+| `2` | usage error | Unknown command, unknown flag, flag parse failure, invalid `--session`, `--resume` or `--fork`, `--resume` together with `--fork`, `--resume` together with `--session`, empty prompt, unknown `--approve` value, `--no-tools` together with a non-default `--approve`, `--approve=prompt` with a stdin that is not a terminal, an unknown `--sandbox` value, an unknown `--workbench` value, `--ssh` without `--ssh-workspace` (or the reverse), `--ssh` with a `--sandbox` other than `full-access`, an invalid SSH target or remote workspace, `--ssh-port` outside `1..65535` or without `--ssh`, `--ssh-identity` without `--ssh`, `--ssh-fs` without `--ssh`/`--ssh-workspace`, a fork cut that is not on a record boundary or lands inside an open turn, and `hearth web --approve=prompt` (the web approver is `web`, not a terminal). Always accompanied by a message on stderr. |
 | `130` | cancelled | `hearth chat` interrupted by Ctrl+C. The turn is closed in the log with reason `cancelled` before the process exits (§2.3). |
 
 Any exit code outside this table (including a Go panic's `2` from the runtime) is
@@ -81,6 +81,10 @@ a bug, not contract. `hearth` does not use exit code `1` for "unknown command".
 | `hearth web [flags]` | — | three lines on stderr — `serving <baseURL>`, `session=… model=… workspace=… sandbox=… approve=…`, `open <url with token>` — and the UI in the browser it opens | `0`, `1`, `2` or `130` |
 | `hearth session fork <parentId> [flags]` | — | the new session id (or one JSON object) on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `hearth session archive <sessionId> [flags]` | — | one sentence (or one JSON object) on stdout, diagnostics on stderr | `0`, `1` or `2` |
+| `hearth trace <sessionId> [flags]` | — | a summary and timeline (or one JSON object) on stdout | `0`, `1` or `2` |
+| `hearth eval [flags]` | — | one line per task, or one JSON object, on stdout | `0`, `1` or `2` |
+| `hearth verify [flags]` | — | one line per command, or one JSON object, on stdout; diagnostics on stderr | `0`, `1` or `2` |
+| `hearth pr [flags]` | — | a Markdown PR draft or one JSON object on stdout; diagnostics on stderr; `--publish` also pushes a branch and creates the GitHub pull request | `0`, `1` or `2` |
 | `hearth import <old-dir> [flags]` | — | plan or result on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `hearth index [flags]` | — | stats, hits or JSON on stdout | `0`, `1` or `2` |
 | `hearth goal <command>` | — | the goal id, a status block, or JSON on stdout | `0`, `1` or `2` |
@@ -134,6 +138,10 @@ usage:
   hearth "<prompt>"             shorthand for hearth chat
   hearth web [flags]            serve the browser UI on loopback
   hearth session <command>      operate on a session log without running a turn
+  hearth trace <sessionId>      summarize one session log for debugging
+  hearth eval [flags]           run the deterministic agent-loop eval
+  hearth verify [flags]         run the repository's declared verify commands
+  hearth pr [flags]             render a PR draft from a session log
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
@@ -141,6 +149,7 @@ usage:
   hearth plugin <command>       inspect the installed plugin set
   hearth expert <command>       list or show the expert roster
   hearth skill <command>        list or show the skills the model was offered
+  hearth subagent <command>     list, walk, resume, stop, or run a child
   hearth team <command>         list teams, or run one over a shared board
   hearth market <command>       install or remove plugin bundles
   hearth doctor [flags]         check the environment
@@ -150,11 +159,11 @@ docs: docs/README.md
 ```
 
 Exactly: the first line uses an em dash (U+2014), there is a blank line after it,
-sixteen two-space-indented command lines padded so descriptions start in the same
+twenty-one two-space-indented command lines padded so descriptions start in the same
 column, a blank line, then the `docs:` line. The block ends with a single `\n`.
 Nothing is written to stderr, and no config or filesystem access happens.
 
-`cmd/forge/main_test.go` pins this text byte-for-byte against the constant the
+`crates/cli/tests/cli.rs` pins this text byte-for-byte against the constant the
 binary prints, so the two cannot drift: adding a command means editing the
 constant, this block and that test in one change.
 
@@ -184,7 +193,7 @@ The stdout/stderr split is contract:
   `fs_read` result, a `shell` command's stdout and an approval question are
   diagnostics, not answers.
 - **stderr** carries every diagnostic, one line each, all prefixed
-  `hearth chat: `. In order: `model={id} sandbox={mode} tools={n} approve={mode}`,
+  `hearth chat: `. When `--ssh` is given, `remote shell on <target> at <workspace>; the fs.* tools still use the local workspace` comes first (with `--ssh-fs` the sentence ends `fs_* tools operate on that host`). In order: `model={id} sandbox={mode} tools={n} approve={mode}`,
   `session=`, `log=`, then
   `turn={n} steps={n} reason={r} usage in={n} out={n} total={n}`, then a one-line
   failure diagnosis when the turn failed, then — only when a tool call was
@@ -208,7 +217,7 @@ completion tokens, `total` is their sum (cache tokens are not included).
   value-flag next to its value and honouring a `--` terminator (everything after
   `--` stays prompt text, even if it starts with `-`). The value-flags it knows
   are `--model`, `--session`, `--resume`, `--fork`, `--system`, `--workbench`,
-  `--approve` and `--sandbox`; an unknown flag is still an error wherever it
+  `--approve`, `--sandbox`, `--ssh` and `--ssh-workspace`; an unknown flag is still an error wherever it
   appears.
 - With no positional argument, stdin is read to EOF and trailing `\r`/`\n` are
   removed: `echo hi | hearth chat` and `hearth chat < prompt.txt` both work. This
@@ -234,6 +243,11 @@ completion tokens, `total` is their sum (cache tokens are not included).
 | `--resume <id>` | string | — | Continue the existing session `<id>` instead of starting a new one: the next turn number is one greater than the highest turn in the log, and the model sees the prior conversation. Refused (exit `1`) for an unknown id, a log waiting for an approval, or a session another process is writing. Mutually exclusive with `--fork` and `--session`. |
 | `--fork <id>` | string | — | Copy the session `<id>` up to its last `turn/end` into a new session and run the turn there; the parent log is never modified. `--session` names the copy (default: a generated id). Mutually exclusive with `--resume`. |
 | `--sandbox` | string enum | config `sandbox` | Containment mode for this process: `read-only`, `workspace-write` or `full-access`. Any other value is a usage error: exit `2`, `hearth chat: invalid --sandbox "…": use read-only, workspace-write or full-access`, decided before any file access. A mode this host cannot enforce exits `1` before the turn with `sandbox: mode "…" cannot be enforced on this host: …`. A mode that is only partly enforced prints one warning line (§2.8). |
+| `--ssh <target>` | string | — | Send `shell` commands to an OpenSSH destination (`user@host` or an alias from `~/.ssh/config`) instead of starting them locally. Requires `--ssh-workspace` and `--sandbox full-access`: the remote process is outside Hearth's local sandbox, so a contained mode would overstate what is enforced (exit `2`). OpenSSH runs with `BatchMode=yes` and `StrictHostKeyChecking=yes`; a missing host key or key is an error, never a prompt. By default `fs_*` and `read_image` still use the local workspace. Before the first turn, a two-way marker probe under `.hearth` checks that both sides see the same tree; a mismatch exits `1` rather than pretending the trees are shared. Both sides must be writable: a read-only remote tree exits `1` with `remote workspace is not writable` and is not supported. With `--ssh-fs` the five `fs_*` tools operate on the remote host instead; see that row. |
+| `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host where each command runs (`cd <dir> && /bin/sh -lc <command>`). Must be given together with `--ssh`; without `--ssh-fs`, the remote tree must be the same live, writable tree as the local workspace by a shared mount or an operator-managed bidirectional sync. A one-time clone or a one-way sync is not enough. |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh` and `--ssh-workspace`. OpenSSH receives `-p <n>`. |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file for OpenSSH (`-i <path>`); requires `--ssh` and `--ssh-workspace`. The path is read by OpenSSH, not by Hearth. |
+| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search and terminal onto the same remote tree. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*` tools and `read_image`, `worktree`, `environment`, `present` and `browser_check` are not registered for `chat`, so no local path is silently edited; `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
 | `--no-compact` | bool | `false` | Skip the compaction pass that runs before the turn (§2.3 "Compaction"). |
 
 Both `-flag` and `--flag` spellings are accepted (`flag` package). An undefined
@@ -328,19 +342,24 @@ the session log is opened; if that fails the command exits `1` with
 The same value is passed to the agent (recorded in `session/start`) and to the
 tool executor.
 
-Ten tools are registered unconditionally: the seven file/process tools
+Eleven tools are registered unconditionally: the seven file/process tools
 (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`, `fs_grep`, `shell`, `todo_write`),
-`read_image`, `worktree`, and `present`. The pipeline then adds whatever the M5
-bridges and the configured platform capabilities contribute, so `tools={n}` on
-stderr — the count of everything in the registry — is at least ten and grows with
-configuration:
+`read_image`, `worktree`, `environment`, and `present`. The pipeline then adds
+whatever the M5 bridges and the configured platform capabilities contribute, so
+`tools={n}` on stderr — the count of everything in the registry — is at least
+eleven and grows with configuration:
 
 - three more on any surface that writes a session log — which is `hearth chat`
-  and `hearth web`, so a conversation advertises thirteen: `compress`,
+  and `hearth web`, so a conversation advertises fourteen (fifteen when
+  `browser_check` is available): `compress`,
   `decompress`, and `search_context` answer questions about the log being
   written and never edit it (§4.0.3 of [`events-v1`](events-v1.md)). A caller
   that hands wiring no log gets none of them, because a block is an address into
   a specific log and a tool that cannot resolve one is a trap;
+
+- `browser_check` when this machine has Node 22 and Edge/Chrome/Chromium. The
+  tool is absent otherwise: its runtime is a platform capability, and a tool
+  that can only fail would be a trap the model keeps falling into;
 
 - one tool per MCP tool, named `mcp__<server>__<tool>` with `_` escaped to `__`
   and `.` to `_dot_` (§5 of [`m5-surface`](m5-surface.md)), policy `ask` in every
@@ -364,20 +383,57 @@ model reads the tool list and knows what this turn can do. A bad `caFile` costs
 `--json` `tools` is the sorted name list of everything advertised, bridges
 included. A misconfigured MCP server or skill root is never fatal: that bridge
 contributes nothing and writes one warning to stderr. The table below is the
-policy for the ten unconditional tools and the three that ride on a session log.
+policy for the eleven unconditional tools, the three that ride on a session log,
+and the conditional browser check.
 
 | Tool | Sandbox policy `read-only` | `workspace-write` | `full-access` |
 | --- | --- | --- | --- |
 | `fs_read`, `fs_glob`, `fs_grep`, `read_image` | allow | allow | allow |
+| `environment` | allow | allow | allow |
 | `fs_write`, `fs_edit` | deny | allow inside the workspace | allow |
 | `todo_write` | deny | allow | allow |
-| `shell`, `worktree` | deny | **ask** | allow |
+| `shell` | deny | allow inside the workspace | allow |
+| `browser_check` | **ask** | **ask** | allow |
+| `worktree` | deny | **ask** | allow |
 | `present` | allow | allow | allow |
 | `compress`, `decompress`, `search_context` | allow | allow | allow |
 | `web_fetch`, `web_search` | **ask** | **ask** | allow |
 | anything not listed | deny | deny | allow |
 
-An eleventh tool, `goal_end`, is registered only when the turn belongs to a goal
+`workspace-write` either installs real filesystem confinement or refuses to
+start; `shell` is allowed because the enforcer, not the approval prompt, is the
+boundary. `worktree` still asks because it changes repository state outside the
+files the shell can reach.
+
+`shell` also takes `escalate: true`. The argument does not change what the
+sandbox mode allows: under `read-only` the call is still denied, and under
+`workspace-write` an ordinary shell call stays allowed. What it does is turn a
+would-be allow into exactly one `ask` whose reason says the command would run
+outside the sandbox with the operator's privileges. Only an affirmative answer
+sets `Call.approved_escalation` on that one call (the field is `#[serde(skip)]`,
+so no model argument can set it); the tool refuses `escalate` without that proof
+and returns `escalation_requires_approval` without starting a process. An
+approved call skips the sandbox for that command only, reports
+`meta.escalated=true` and `meta.sandbox="none"`, and prefixes its output with
+`[escalated]`. A refusal leaves nothing running; a later call asks again.
+
+The six path-taking file tools (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`,
+`fs_grep`, `read_image`) also accept `escalate: true`, but only for one exact
+path outside the workspace. Under `workspace-write` that path turns the normal
+decision into exactly one `ask`; a path inside the workspace with the flag does
+not ask, and `read-only` keeps its deny. An explicit rule that denies the tool
+still wins over the escalation. On an affirmative answer the executor sets the
+same `Call.approved_escalation` proof, and the tool resolves that one path with
+`path::resolve_unconfined`; without the proof it returns
+`escalation_requires_approval` and reads or writes nothing. An approved
+`read_image` records the absolute `meta.imagePath` and
+`meta.outsideWorkspace=true`; a later turn re-reads that path only when the
+result carries the host-written flag. Under `full-access` the executor grants
+the same unconfined proof to these six path tools whenever policy allows the
+call, without asking; the file tools then follow `shell` instead of keeping a
+second containment boundary.
+
+A twelfth tool, `goal_end`, is registered only when the turn belongs to a goal
 loop (`hearth chat --goal`): it records the verdict the loop reads to decide
 whether to open another round. Its policy is `allow` in every mode, because
 ending a goal touches no file — gating it would make a confined turn unable to
@@ -762,7 +818,9 @@ until Ctrl+C and then shuts down with a 5 s grace period for in-flight work.
 
 ```text
 hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
-          [--approve web|never|always] [--sandbox <mode>] [--no-browser]
+          [--approve web|never|always] [--sandbox <mode>]
+          [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>]
+          [--ssh-fs] [--no-browser]
 ```
 
 | Flag | Type | Default | Meaning |
@@ -772,6 +830,11 @@ hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
 | `--workspace` | string | current directory | Workspace for the session the server opens. Must be an existing directory; otherwise exit `1`. |
 | `--approve` | string enum | `web` | Who answers tool asks: `web` (in the browser, `decidedBy` is `user`), `never` (deny, recorded as `no_approver` on the tool result), `always` (allow, `decidedBy="flag:--approve=always"`). `prompt` is a usage error — exit `2`, `hearth web: --approve=prompt reads stdin, which `hearth web` does not ask on: use --approve=web to answer in the browser`; any other value is exit `2`, `hearth web: unknown --approve value "…": use web, never or always`. |
 | `--sandbox` | string enum | config `sandbox` | As for `chat` (§2.3): `read-only`, `workspace-write` or `full-access`; an unknown value exits `2` and an unenforceable mode exits `1`, both before the listener opens. |
+| `--ssh <target>` | string | — | As for `chat` (§2.3): route `shell` to an OpenSSH host; requires `--ssh-workspace` and `--sandbox full-access`. Without `--ssh-fs`, the browser's file tree, editor, diff, search and terminal remain local and the two-way shared-tree marker probe runs before the listener opens; a mismatch or a non-writable side exits `1`, and a read-only remote tree is unsupported. |
+| `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host; must be given with `--ssh`. |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh`. |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file passed to OpenSSH as `-i`; requires `--ssh`. |
+| `--ssh-fs` | bool | `false` | Move the browser file tree, open/save/revert, diff, search and terminal onto the `--ssh-workspace` host, through the same remote filesystem the model's `fs_*` tools use. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`; a missing pair is exit `2`. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. Without this flag, `--ssh` keeps ADR-0006's shared-tree behaviour and all browser file operations stay local. |
 | `--no-browser` | bool | `false` | Print the URL instead of opening a browser. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 
@@ -786,6 +849,12 @@ exit `2`, `hearth web: unexpected argument "<arg>": the command takes flags only
      parameter in front of the hash route
      (`<baseURL>/?token=<token>#/s/<sessionId>`), so it is a credential and is
      printed once.
+
+  With `--ssh` and without `--ssh-fs`, one `hearth web: remote shell on <target> at
+  <workspace>; the fs.* tools and the browser terminal still use the local
+  workspace` line precedes all three. With `--ssh-fs`, the line is
+  `hearth web: remote workspace on <target> at <workspace>; the file panel, editor,
+  diff, search, terminal and fs.* tools use it`.
 - **stderr**, only on failure: `hearth web: <message>`, single line, prefixed.
 - **Exit `0`**: the listener closed cleanly (one Ctrl+C). **`1`**: the server could
   not start — config, workspace, model, sandbox, token file, bind, or the
@@ -832,6 +901,405 @@ the same reason `file/write` is not one (see §4.0.11 of
 - Saving every dirty buffer at once is a UI convenience with no wire shape of its
   own: it issues one save per tab, in order, and keeps going after a failure so
   that one stale buffer does not strand the rest.
+
+### 2.9 `hearth trace <sessionId> [flags]`
+
+Reads `<dataDir>/sessions/<sessionId>.jsonl` and reports what the log records.
+It is strictly read-only: no event is appended, no lock is taken, and a running
+session may be traced while its writer is still appending.
+
+```text
+hearth trace <sessionId> [--json] [--summary] [--data-dir <dir>]
+```
+
+| Flag | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
+| `--summary` | bool | `false` | Omit the timeline. With `--json` the `timeline` and `events` members are absent rather than empty. |
+| `--data-dir` | string | config `dataDir` | Read `<dir>/sessions/` instead of the configured data directory. |
+| `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
+
+The human report starts with `session <id>` and `log <path>`, then counts events,
+turns, steps, tool calls and tool errors, approvals, `hook/rewrite` records, token
+usage, unknown event types, sequence gaps and a partial tail. A `tools:` block
+lists calls, errors and summed `durationMs`; a `timeline:` block prints one line
+per event. The human layout is for a person, not a parser: field names are
+guaranteed only in `--json`.
+
+The JSON object has `session`, `path`, `summary`, and — unless `--summary` —
+`timeline` and `events`:
+
+- `summary.events`, `firstSeq`, `lastSeq`, `turns`, `steps`, `toolCalls`,
+  `toolErrors`, `errors`, `failedTurns`, `cancelledTurns`, `approvals`,
+  `hookRewrites`, `unknownTypes`, `seqGaps`, `partialTail`.
+- `summary.tokens`: `input`, `output`, `cacheRead`, `cacheWrite`,
+  `uncachedInput` (the sums of every `assistant/message` usage block).
+- `summary.tools`: `[{name, calls, errors, durationMs}]`, sorted by calls then
+  name.
+- `timeline`: `[{seq, turn, step, type, summary}]`, in file order.
+- `events`: the parsed event objects, unknown types included.
+
+Reading rules are the log's rules. Unknown event types are data: they are
+counted, listed in `unknownTypes`, and their own timeline line says
+`unknown event type <type>`. An unknown format version (`v` ≠ 1), a record whose
+`session` is not `<sessionId>`, or a line that is not JSON is an error naming the
+line and the path. A final line without a newline is not interpreted (a live
+writer can be between the record and its terminator); `partialTail` is `true`
+instead.
+
+- **stdout**: the report only.
+- **stderr**: `hearth trace: <message>`, single line, prefixed.
+- **Exit `0`**: report written, including an empty log. **`1`**: the session log
+  is missing or unreadable, or a record is invalid. **`2`**: usage error
+  (missing or invalid session id, unknown flag, missing `--data-dir` value).
+
+### 2.10 `hearth eval [flags]`
+
+Runs the deterministic agent-loop eval. The provider is scripted, not a real
+model: it exercises the real turn loop, append-only session log, tool registry,
+executor, policy, and the event rows a later reader folds. It makes no network
+or model call and reads no config or data directory. It is not a model
+benchmark; the numbers say nothing about a model's planning.
+
+```text
+hearth eval [flags]
+```
+
+| Flag | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
+| `--list` | bool | `false` | List the task names and descriptions; run nothing. |
+| `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. |
+| `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
+| `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
+
+The tasks are:
+`read_one_file` (tool result is fed back), `write_one_file` (the file really
+exists), `tool_error_is_visible` (a missing file is a visible tool error), and
+`answer_without_tool` (a plain final answer).
+
+Without `--json`, each task prints one line:
+
+```text
+PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
+```
+
+followed by an indented `- <failure>` for every failed check, and a final
+`<passed>/<total> tasks passed`. With `--keep`, a task also prints
+`  kept: <path>`; without it, the temporary directory is removed on a best-effort
+basis.
+
+`--list` prints one line per task (`name`, padded, then description).
+`--list --json` is a single object:
+
+```json
+{"tasks": [{"name": "read_one_file", "description": "..."}]}
+```
+
+`--json` (without `--list`) is one object with `passed`, `total`, and `tasks`.
+Each task report has `task`, `passed`, `steps`, `toolCalls`, `toolErrors`,
+`requests`, `inputTokens`, `outputTokens`, `elapsedMs`, `modelMs`, `finalText`,
+`error`, `failures`, and optionally `keptDir` when `--keep` is used. `error` is a
+string or `null`; `failures` is an array (empty on success). `--task` and
+`--list` cannot be combined.
+
+- **stdout**: the human report, the task list, or one JSON document.
+- **stderr**: `hearth eval: <message>`, one line, prefixed.
+- **Exit `0`**: every selected task passed. **`1`**: at least one task failed,
+  including a setup failure. **`2`**: usage error (unknown flag, missing or empty
+  `--task` value, unknown task name, or `--list` together with `--task`).
+
+### 2.11 `hearth verify [flags]`
+
+Reads `.hearth/environment.json` from the workspace and runs the commands under
+`verify.test`, then `verify.lint`, then `verify.build`, in that order. This is
+the executing counterpart of the `environment` tool: the tool reports the
+declarations and starts nothing; this command is the operator's explicit request
+to run them. A missing manifest, or a section with no commands, is exit `1`,
+because "nothing to run" is not "verified".
+
+```text
+hearth verify [--workspace <dir>] [--sandbox <mode>] [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>] [--only <kind>] [--timeout-ms <n>] [--dry-run] [--remote-check] [--json]
+```
+
+| Flag | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `--workspace <dir>` | string | current directory | Workspace root to read the manifest from and run commands in. |
+| `--sandbox <mode>` | string | config `sandbox` | `read-only`, `workspace-write` or `full-access`. Config grants for extra read/write paths and network apply as in `chat`. |
+| `--ssh <target>` | string | — | Run each selected command on an OpenSSH host. Requires `--ssh-workspace` and `--sandbox full-access`; the local workspace is where the manifest and the two-way marker probe run. Both sides must be writable; a read-only remote tree is unsupported. `--dry-run` skips the probe. |
+| `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host where each command runs. Must be given with `--ssh`. |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh`. |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file passed to OpenSSH as `-i`; requires `--ssh`. |
+| `--only <kind>` | string | all | Run only `test`, `lint` or `build`. |
+| `--timeout-ms <n>` | integer | shell default (`120000`) | Per-command timeout, `1..600000`. |
+| `--dry-run` | bool | `false` | Print the selected commands without starting a process. |
+| `--remote-check` | bool | `false` | Run only the shared-tree probe and exit; requires `--ssh` and `--ssh-workspace`, does not read the manifest, and cannot be combined with `--dry-run`. |
+| `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
+| `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
+
+Each command is one `shell` call with `description` `verify.<kind>`, so it uses
+the same `cmd.exe /c` (Windows) or `/bin/sh -c` (elsewhere) invocation, the same
+danger check, and the same sandbox enforcer as the agent's shell. With `--ssh`
+the enforcer is not attached to the remote process; the command reaches
+`cd <remote-workspace> && /bin/sh -lc <command>` through `ssh` instead, and only
+`full-access` is accepted because the remote account is the boundary. A non-zero
+exit status is data and fails that command; a timeout, a sandbox refusal, a
+blocked command, or a shell that cannot start also fails it. Every selected
+command runs even after a failure, so the report covers the whole section rather
+than stopping at the first red line. There is no approval prompt and no
+escalation: the operator typed the command, and `--sandbox` is the boundary.
+Nothing is appended to a session log. With `--ssh`, before the first command
+(and not on `--dry-run`), Hearth writes one marker under `.hearth/` on each
+side and reads it from the other side; if either direction is invisible it
+prints `remote workspace check: …` and exits `1`, because the manifest and the
+commands would otherwise describe different trees. A side that cannot be
+written (a read-only mount or a permission failure) also exits `1` with
+`remote workspace is not writable`; a read-only remote tree is unsupported,
+not treated as read-only mode.
+
+`--remote-check` stops after that probe. It requires `--ssh` and
+`--ssh-workspace`, does not read `.hearth/environment.json`, starts no command, and
+cannot be combined with `--dry-run`. The human form prints one line:
+`remote workspace check: ok (target=<target>, workspace=<remote>, local=<local>)`
+on stdout, or `hearth verify: remote workspace check: <reason>` on stderr and
+exit `1`. With `--json` the object is a single fact rather than a verify report:
+`{"ok": true, "workspace": "...", "remote": {target, workspace, port?}}` on
+success, and the same object with `"ok": false` and `"error"` on failure. A
+missing `--ssh` pair is a usage error (`2`), not a failed check, because no
+remote tree was named.
+
+The human report prints one `PASS` or `FAIL` line per command, then
+`verify: <passed>/<total> passed (sandbox=<mode>)`. A failing command also prints
+`code:` when the failure has one and an indented excerpt of its output, capped at
+4 KiB / 80 lines; `--json` carries the full shell-capped output. With `--dry-run`
+the lines are `DRY`, no process runs, and the summary says how many commands were
+planned.
+
+`--json` is one object:
+
+```json
+{
+  "workspace": "E:\\work",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "workspace-write",
+  "dryRun": false,
+  "passed": 2,
+  "total": 3,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "cargo test --offline",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 1200,
+      "output": "...",
+      "truncated": false
+    }
+  ],
+  "error": null
+}
+```
+
+`status` is `pass`, `fail` or `planned`. A dry run keeps `passed` at `0`, sets
+`exitCode` to `null`, `durationMs` to `0` and `output` to `""`. With `--ssh`
+the object also carries `remote: {target, workspace, port?}`, including on a
+dry run; that field is absent otherwise. `error` is a string
+only when no command could be planned: a missing or invalid manifest, or an
+empty selection. Those cases still produce this object and exit `1`; workspace,
+config and sandbox setup errors are diagnostics on stderr instead, because no
+report can be named yet.
+
+- **stdout**: the human report or one JSON document.
+- **stderr**: `hearth verify: <message>`, single line, prefixed.
+- **Exit `0`**: every selected command passed, `--remote-check` found one writable
+  shared tree, or `--dry-run` planned at least one command. **`1`**: any selected
+  command did not pass, the manifest is missing or invalid, the selection is
+  empty, or `--remote-check` failed. **`2`**: usage error (unknown flag, missing
+  value, invalid `--only`, invalid `--timeout-ms`, invalid `--sandbox`, invalid
+  `--ssh-port`, SSH flags without their pair, `--remote-check` without
+  `--ssh`/`--ssh-workspace`, `--remote-check` with `--dry-run`, or an
+  unexpected positional).
+
+### 2.12 `hearth pr [flags]`
+
+Renders a pull-request draft from one session. It is read-only by default: it
+reads `<dataDir>/sessions/<id>.jsonl`, asks git for the workspace state, and
+prints Markdown. It never creates a branch, commit or pull request, and never
+calls GitHub. `--verify` is the only flag that starts processes; it runs
+the same `.hearth/environment.json` sections and the same sandbox as `hearth
+verify`, or the same OpenSSH path when `--ssh` is given.
+
+`--publish` is the explicit write path. It refuses a dirty working tree, and it
+refuses to continue when `--verify` failed. It may create one local branch at
+`HEAD`, pushes it with `git push --set-upstream` (never force), and then calls
+the GitHub REST API to open the pull request. It never commits, never stages
+anything, and never rewrites an existing branch; an existing `--branch` must
+already point at `HEAD`. `--publish` requires an explicit `--base` branch other
+than `HEAD`.
+
+```text
+hearth pr --session <id> [--data-dir <dir>] [--workspace <dir>] [--base <ref>]
+          [--title <text>] [--verify] [--sandbox <mode>]
+          [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>]
+          [--timeout-ms <n>] [--diff]
+          [--publish] [--repo <owner/name>] [--remote <name>]
+          [--branch <name>] [--api <url>] [--as-draft] [--json]
+```
+
+| Flag | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `--session <id>` | string | required | Session to describe. The log is `<dataDir>/sessions/<id>.jsonl`; empty, `.`, `..`, `/` and `\\` are usage errors. |
+| `--data-dir <dir>` | string | config `dataDir` | Read sessions from this directory instead of the configured one. |
+| `--workspace <dir>` | string | session's recorded workspace, else current directory | Workspace to inspect. It must exist and be a directory; the git root may be a parent. |
+| `--base <ref>` | string | `HEAD` | Commit-ish to diff against. With `--publish` it is the base branch and is required; a value beginning with `-` or `HEAD` is a usage error there. |
+| `--title <text>` | string | session title, then goal text, then `Hearth session <id>` | Override the Markdown title. |
+| `--verify` | bool | `false` | Run `verify.test`, `verify.lint` and `verify.build`, in that order. |
+| `--sandbox <mode>` | string | config `sandbox` | `read-only`, `workspace-write` or `full-access`; only meaningful with `--verify`. |
+| `--ssh <target>` | string | — | Run the verify commands on an OpenSSH host; requires `--verify`, `--ssh-workspace`, and `--sandbox full-access`. Runs the same two-way workspace probe as `verify`; both sides must be writable. |
+| `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host; requires `--verify` and `--ssh`. |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--verify` and `--ssh`. |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file passed to OpenSSH as `-i`; requires `--verify` and `--ssh`. |
+| `--timeout-ms <n>` | integer | shell default (`120000`) | Per-command timeout, `1..600000`; only meaningful with `--verify`. |
+| `--diff` | bool | `false` | Include a unified diff excerpt, capped at 32 KiB. |
+| `--publish` | bool | `false` | Push the branch at `HEAD` and create the GitHub pull request. Requires a clean tree and `--base <branch>`. |
+| `--repo <owner/name>` | string | derived from the remote URL | Repository for the GitHub API. Must be exactly `owner/name` with safe characters. |
+| `--remote <name>` | string | `origin` | Git remote to push to. The remote must exist and be fetchable by `git remote get-url`. |
+| `--branch <name>` | string | current branch | Branch to create at `HEAD` and push. If it already exists, it must point at `HEAD`; the base branch cannot be the head. |
+| `--api <url>` | string | `https://api.github.com` | GitHub REST API base. `http` is accepted only for loopback hosts; fragments and queries are rejected. |
+| `--as-draft` | bool | `false` | Ask GitHub to create the pull request as a draft. Requires `--publish`. |
+| `--json` | bool | `false` | One JSON object on stdout instead of the Markdown draft. |
+| `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
+
+The session log is parsed with the same strict reader as `hearth trace`: records
+are checked against `FORMAT_VERSION` and the requested session id. A final
+record without a newline is reported as `partialTail` and ignored, not repaired.
+An unknown event type is data and does not fail the draft. A missing log, an
+empty log, a malformed record or a version/session mismatch is exit `1`.
+
+Git is read at the repository root, with `--no-optional-locks` and without
+external diff/textconv drivers. `status` lists untracked files; `diff --stat`
+does not include them, so the draft says so. Status and stat are capped at 8 KiB
+each; `--diff` is capped at 32 KiB. Caps are visible in the JSON booleans and as
+a `[truncated at N bytes]` marker in the text. `changedFiles` counts every line
+in `git status --porcelain=v1`, including untracked files.
+
+The Markdown has four sections: **Summary** (session, workspace, goal, request
+and last answer), **Changes** (branch, head, base, status and diff stat),
+**Verification** (not run, passed, failed, or an error) and **Notes** (whether
+the command is a draft or the body for `--publish`, and whether commands ran).
+If verification fails, the draft is still printed and the exit status is `1`;
+the report does not turn "something failed" into "verified". A failed command is
+shown with its exit code, code and an output excerpt (4 KiB / 80 lines); the
+JSON carries the shell-capped output.
+
+Publish preflight is fail closed:
+
+- The token comes from `GITHUB_PAT`, `GITHUB_TOKEN` or `GH_TOKEN`, or from
+  `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN` in the file named by
+  `HEARTH_CREDENTIALS`. The token is sent only in the `Authorization` header and
+  is never printed. For an HTTPS remote, the same token is supplied to the push
+  as a scoped Git `http.extraheader` through the child environment, so it never
+  appears in argv; SSH and local remotes use their own transport.
+- The remote and repository are resolved before any write; `--repo` is
+  mandatory when the remote URL does not name `owner/name`.
+- The branch is created only after the token, remote, API and clean-tree checks
+  pass. A branch that already exists at another commit is refused.
+- A verification failure, a dirty tree, a token error, a body above 65,000
+  bytes or a branch/base collision stops before push.
+- `--publish` is the only path that writes a local branch, pushes, or calls
+  GitHub. The default path remains read-only.
+- If the push succeeds but GitHub returns an error, the branch stays pushed;
+  `publish.pushed` is `true` and `publish.error` says what GitHub said.
+
+An existing pull request is not updated: GitHub's `422` is reported and the
+branch stays pushed. Only the GitHub REST API is supported; GitLab and other
+forges are not.
+
+`--json` is one object, including the Markdown in `markdown`:
+
+```json
+{
+  "title": "Add a greeting",
+  "session": {
+    "id": "20260101-120000-a1b2c3",
+    "title": "Add a greeting",
+    "status": "ended",
+    "model": "gpt-4o-mini",
+    "workspace": "E:\\work",
+    "turns": 1,
+    "steps": 2,
+    "messages": 3,
+    "toolCalls": 1,
+    "events": 7,
+    "firstSeq": 1,
+    "lastSeq": 7,
+    "partialTail": false,
+    "archived": false,
+    "goal": {
+      "id": "g1",
+      "text": "ship the greeting",
+      "status": "active",
+      "rounds": 0,
+      "maxRounds": 3
+    },
+    "request": "Add a greeting",
+    "outcome": "Implemented it."
+  },
+  "git": {
+    "repo": "E:\\work",
+    "branch": "master",
+    "head": "abc1234",
+    "base": "HEAD",
+    "status": " M file.txt\\n?? new.txt\\n",
+    "stat": " file.txt | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n",
+    "diff": null,
+    "clean": false,
+    "changedFiles": 2,
+    "statusTruncated": false,
+    "statTruncated": false,
+    "diffTruncated": false
+  },
+  "verify": null,
+  "publish": null,
+  "markdown": "# Add a greeting\\n...",
+  "error": null
+}
+```
+
+`session.goal` is `null` when no goal was folded. `session.workspace` is the
+workspace recorded in `session/start`; `git.repo` is the repository root git
+actually used. `verify` is `null` when `--verify` was not given. A `verify`
+object has `ran`, `sandbox`, `passed`, `total`, `error` and `commands`; with
+`--ssh` it also has `remote: {target, workspace, port?}`. Each
+command has `kind`, `command`, `status`, `exitCode`, `code`, `durationMs`,
+`output` and `truncated`. `status` is `pass`, `fail` or `planned`.
+
+`publish` is `null` without `--publish`. With it, the object has `requested`,
+`attempted`, `pushed`, `remote`, `branch`, `repo`, `api`, `pullRequest` and
+`error`. `pullRequest` is `null` until GitHub returns one, then has `number`,
+`url`, `state`, `draft` and `title`. `attempted` becomes `true` only after
+preflight and before the first local write; `pushed` becomes `true` after a
+successful `git push`. A publish failure keeps the Markdown and puts the reason
+in `publish.error`; the top-level `error` remains for session/git failures.
+
+On a session or git failure with `--json`, the same object is printed with
+`error` set, `markdown` empty and whatever was read already retained; nothing is
+invented. Usage errors never produce JSON.
+
+- **stdout**: the Markdown draft, or one JSON object. On a successful human
+  `--publish`, stdout is still only the Markdown body.
+- **stderr**: `hearth pr: <message>`, single line, prefixed. A successful human
+  publish adds `hearth pr: published #<n> <url>`; a publish failure adds
+  `hearth pr: publish: <message>`.
+- **Exit `0`**: the draft was written, every selected verification command
+  passed and, with `--publish`, the pull request was created. **`1`**: the
+  session, git, verification or publish failed; the draft is still printed when
+  the body exists. **`2`**: usage error (missing/empty `--session`, invalid id,
+  unknown flag, missing value, invalid `--sandbox`, invalid `--timeout-ms`,
+  invalid `--base`, publish-only flags without `--publish`, `--publish` without
+  a base branch, invalid `--repo`/`--api`, SSH flags without `--verify` or
+  without their pair, an invalid `--ssh-port`, or an unexpected positional).
 
 ---
 

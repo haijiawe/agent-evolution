@@ -45,6 +45,31 @@ interface Group {
 }
 
 /**
+ * A workspace's grouping identity.
+ *
+ * Windows hands out the same directory in more than one spelling: `\\?\E:\x`
+ * is the long-path form of `E:\x`, and `/` and `\` are interchangeable. Grouping
+ * on the raw string splits one project into two identical headers. The key
+ * normalizes those spellings; the header still carries a human-readable path.
+ */
+function workspaceKey(workspace: string): string {
+  let path = workspace.trim();
+  if (path.startsWith('\\\\?\\UNC\\')) path = `\\\\${path.slice(8)}`;
+  else if (path.startsWith('\\\\?\\')) path = path.slice(4);
+  path = path.replace(/[\\/]+/g, '/').replace(/\/$/, '');
+  // Drive-letter paths are case-insensitive on Windows; POSIX paths are not.
+  return /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
+}
+
+/** The path shown in the group's tooltip, without the long-path prefix. */
+function workspaceTitle(workspace: string): string {
+  const path = workspace.trim();
+  if (path.startsWith('\\\\?\\UNC\\')) return `\\\\${path.slice(8)}`;
+  if (path.startsWith('\\\\?\\')) return path.slice(4);
+  return path;
+}
+
+/**
  * groupSessions splits the list per workspace (most recently touched workspace
  * first) and lifts every session that waits for an approval to the very top.
  *
@@ -56,13 +81,17 @@ interface Group {
 export function groupSessions(sessions: SessionSummary[]): { waiting: SessionSummary[]; groups: Group[] } {
   const waiting = sessions.filter((session) => session.status === StatusAwaitingApproval);
   const rest = sessions.filter((session) => session.status !== StatusAwaitingApproval);
-  const byWorkspace = new Map<string, SessionSummary[]>();
+  const byWorkspace = new Map<string, Group>();
   for (const session of rest) {
-    const list = byWorkspace.get(session.workspace);
-    if (list === undefined) byWorkspace.set(session.workspace, [session]);
-    else list.push(session);
+    const key = workspaceKey(session.workspace);
+    const group = byWorkspace.get(key);
+    if (group === undefined) {
+      byWorkspace.set(key, { workspace: workspaceTitle(session.workspace), sessions: [session] });
+    } else {
+      group.sessions.push(session);
+    }
   }
-  const groups = [...byWorkspace.entries()].map(([workspace, list]) => ({ workspace, sessions: list }));
+  const groups = [...byWorkspace.values()];
   return { waiting, groups };
 }
 

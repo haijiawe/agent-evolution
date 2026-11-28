@@ -1,0 +1,16 @@
+{
+  "name": "sessions_todos_empty_200",
+  "description": "A session that never called todo_write answers an empty plan with updatedAtSeq 0 -- a fact, not a 404, and not an error.",
+  "setup": "session",
+  "request": {
+    "method": "GET",
+    "path": "/api/sessions/$SESSION/todos"
+  },
+  "expect": {
+    "status": 200,
+    "jsonExact": {
+      "todos": [],
+      "updatedAtSeq": 0
+    }
+  }
+}

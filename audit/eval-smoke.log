@@ -1,0 +1,8 @@
+   Compiling hearth-cli v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.28s
+     Running `D:\hearth-target\hearth\debug\examples\eval.exe`
+PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=1ms
+PASS write_one_file steps=2 tools=1 errors=0 tokens=20/9 model=1ms wall=1ms
+PASS tool_error_is_visible steps=2 tools=1 errors=1 tokens=19/8 model=1ms wall=1ms
+PASS answer_without_tool steps=1 tools=0 errors=0 tokens=8/2 model=0ms wall=0ms
+4/4 tasks passed

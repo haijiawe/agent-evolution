@@ -10,6 +10,10 @@
 //! a GET that lies about being safe to call.
 
 use hearth_server::api::Options;
+use hearth_server::workspace_route::{
+    Change, DiffBody, Entry, FileBody, Found, Listing, Problem, SharedBackend, WorkspaceBackend,
+    Written,
+};
 use hearth_server::Server;
 use serde_json::{json, Value};
 use std::fs;
@@ -54,9 +58,17 @@ impl Fixture {
         Self::start_with(label, false)
     }
 
+    fn start_with_backend(label: &str, backend: SharedBackend) -> Self {
+        Self::start_full(label, false, Some(backend))
+    }
+
     /// `write` turns on `PUT /file`, the way `hearth web` does for a session
     /// whose sandbox is not read-only.
     fn start_with(label: &str, write: bool) -> Self {
+        Self::start_full(label, write, None)
+    }
+
+    fn start_full(label: &str, write: bool, backend: Option<SharedBackend>) -> Self {
         let data_dir = unique_dir(label);
         let options = Options {
             addr: "127.0.0.1:0".to_string(),
@@ -65,6 +77,7 @@ impl Fixture {
             poll_interval: Duration::from_millis(2),
             delta_interval: Duration::from_millis(2),
             workspace_write: write,
+            workspace_backend: backend,
             ..Options::default()
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -799,4 +812,92 @@ fn a_search_needs_a_query_and_refuses_other_methods() {
     // 一个不存在的会话仍然是 404，而不是空结果。
     let (status, _, _) = fixture.api("GET", "/api/sessions/s_nope/search?q=x", None);
     assert_eq!(status, 404);
+}
+
+/// A backend that proves the routes can be handed a filesystem other than the
+/// one named by `session/start.workspace`.
+struct StubBackend;
+
+impl WorkspaceBackend for StubBackend {
+    fn list(&self, _workspace: &str, _relative: &str) -> Result<Listing, Problem> {
+        Ok(Listing {
+            path: String::new(),
+            entries: vec![Entry {
+                name: "remote.txt".to_string(),
+                kind: "file",
+                size: Some(11),
+            }],
+        })
+    }
+
+    fn read(&self, _workspace: &str, relative: &str) -> Result<FileBody, Problem> {
+        Ok(FileBody {
+            path: relative.to_string(),
+            size: 11,
+            text: "remote body\n".to_string(),
+            truncated: false,
+            binary: false,
+            sha256: String::new(),
+        })
+    }
+
+    fn write(
+        &self,
+        _workspace: &str,
+        _relative: &str,
+        _text: &str,
+        _expected: Option<&str>,
+    ) -> Result<Written, Problem> {
+        Err(Problem::Remote("stub write".to_string()))
+    }
+
+    fn revert(&self, _workspace: &str, _relative: &str) -> Result<Written, Problem> {
+        Err(Problem::Remote("stub revert".to_string()))
+    }
+
+    fn changes(&self, _workspace: &str) -> Result<Vec<Change>, Problem> {
+        Ok(Vec::new())
+    }
+
+    fn diff(&self, _workspace: &str, relative: &str) -> Result<DiffBody, Problem> {
+        Ok(DiffBody {
+            path: relative.to_string(),
+            status: "modified",
+            text: String::new(),
+            truncated: false,
+        })
+    }
+
+    fn search(&self, _workspace: &str, query: &str, _limit: usize) -> Result<Found, Problem> {
+        Ok(Found {
+            query: query.to_string(),
+            files: 1,
+            truncated: false,
+            hits: vec![hearth_server::workspace_route::Hit {
+                path: "remote.txt".to_string(),
+                line: 1,
+                column: 1,
+                text: "remote body".to_string(),
+            }],
+        })
+    }
+}
+
+#[test]
+fn a_configured_backend_answers_instead_of_the_local_tree() {
+    let fixture = Fixture::start_with_backend("backend", Arc::new(StubBackend));
+    fs::create_dir_all(&fixture.workspace).expect("workspace");
+    let session = fixture.create_session();
+
+    let (status, body) = fixture.get(&session, "files");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["entries"][0]["name"], "remote.txt");
+
+    let (status, body) = fixture.get(&session, "file?path=remote.txt");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["text"], "remote body\n");
+
+    let (status, body) = fixture.get(&session, "search?q=body");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["hits"][0]["path"], "remote.txt");
 }

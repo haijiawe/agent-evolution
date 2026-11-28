@@ -26,17 +26,23 @@ pub mod capabilities;
 pub mod chat;
 pub mod context_tools;
 pub mod doctor;
+pub mod evalcmd;
 pub mod exec_sandbox;
 pub mod expertcmd;
+mod flags;
 pub mod goalcmd;
 pub mod goalfence;
 pub mod grants;
 pub mod importcmd;
 pub mod indexcmd;
 pub mod marketcmd;
+pub mod memory_tool;
 pub mod office;
 pub mod plugincmd;
 pub mod pluginscaffold;
+pub mod prcmd;
+pub mod remote;
+pub mod remote_workspace;
 pub mod resident;
 pub mod schedulecmd;
 pub mod sessioncmd;
@@ -44,6 +50,8 @@ pub mod skillcmd;
 pub mod subagentcmd;
 pub mod teamcmd;
 pub mod terminal;
+pub mod tracecmd;
+pub mod verifycmd;
 pub mod web;
 pub mod wiring;
 pub mod workbenches;
@@ -194,6 +202,10 @@ usage:
   hearth \"<prompt>\"             shorthand for hearth chat
   hearth web [flags]            serve the browser UI on loopback
   hearth session <command>      operate on a session log without running a turn
+  hearth trace <sessionId>      summarize one session log for debugging
+  hearth eval [flags]           run the deterministic agent-loop eval
+  hearth verify [flags]         run the repository's declared verify commands
+  hearth pr [flags]             render a PR draft from a session log
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
@@ -285,6 +297,10 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "market" => marketcmd::run(&args[1..], stdout, stderr),
         "import" => importcmd::run(&args[1..], stdout, stderr),
         "session" => sessioncmd::run(&args[1..], stdout, stderr),
+        "trace" => tracecmd::run(&args[1..], stdout, stderr),
+        "eval" => evalcmd::run(&args[1..], stdout, stderr),
+        "verify" => verifycmd::run(&args[1..], stdout, stderr),
+        "pr" => prcmd::run(&args[1..], stdout, stderr),
         other => {
             // Bare `hearth "问题"` is shorthand for `hearth chat`. A lone ASCII
             // word stays an unknown command so a typo fails fast instead of

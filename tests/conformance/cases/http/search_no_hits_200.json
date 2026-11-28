@@ -1,0 +1,15 @@
+{
+  "name": "search_no_hits_200",
+  "description": "A search over an empty data dir answers an empty hit list: no session was scanned, and \"nothing matched\" is a fact rather than a failure.",
+  "setup": "",
+  "request": {
+    "method": "GET",
+    "path": "/api/search?q=a-phrase-that-appears-in-no-log"
+  },
+  "expect": {
+    "status": 200,
+    "jsonContains": {
+      "hits": []
+    }
+  }
+}

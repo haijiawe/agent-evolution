@@ -5,7 +5,6 @@
 //! one transaction and commits only after every log has been folded. A crash
 //! leaves the previous index intact — never a half-built one.
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,13 +12,13 @@ use std::sync::Mutex;
 use std::thread;
 
 use hearth_core::{Error, ErrorKind, Event, Result};
-use hearth_session::Projection;
+use hearth_session::{Projection, SessionView};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Transaction};
 use serde_json::Value as JsonValue;
 
 use crate::schema::{trigger_statements, META_BYTES_KEY};
-use crate::store::{clip_title, err_closed, store_err, Session, Store};
+use crate::store::{err_closed, store_err, Session, Store};
 
 const MAX_SCAN_WORKERS: usize = 8;
 const MESSAGE_BATCH_ROWS: usize = 200;
@@ -82,30 +81,6 @@ fn field_string(payload: Option<&JsonValue>, names: &[&str]) -> String {
     String::new()
 }
 
-fn first_non_empty(values: &[String]) -> String {
-    values
-        .iter()
-        .find(|value| !value.is_empty())
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn is_abort_like(reason: &str) -> bool {
-    matches!(
-        reason.trim().to_ascii_lowercase().as_str(),
-        "abort"
-            | "aborted"
-            | "cancel"
-            | "cancelled"
-            | "canceled"
-            | "error"
-            | "failed"
-            | "timeout"
-            | "interrupt"
-            | "interrupted"
-    )
-}
-
 fn line_number(message: &str) -> Option<usize> {
     let rest = message.strip_prefix("line ")?;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -142,22 +117,17 @@ fn good_prefix(text: &str) -> Result<Vec<Event>> {
 struct FoldState {
     created_at: i64,
     updated_at: i64,
-    first_ts: i64,
     last_seq_seen: u64,
-    workspace: String,
-    turn_open: bool,
-    running: u32,
-    status: String,
-    pending: HashSet<String>,
-    answered: HashSet<String>,
-    title: String,
-    title_seen: bool,
     messages: Vec<MessageRow>,
     saw_event: bool,
 }
 
 impl FoldState {
-    fn apply_extras(&mut self, event: &Event) {
+    /// Collect only what `SessionView` cannot answer for the index: timestamps,
+    /// the last sequence, and the searchable message rows. Title, status,
+    /// workspace, model and turn count come from the shared view, so a rebuild
+    /// and a live server cannot disagree about them.
+    fn apply(&mut self, event: &Event) {
         if event.ts > 0 {
             if self.created_at == 0 || event.ts < self.created_at {
                 self.created_at = event.ts;
@@ -166,66 +136,13 @@ impl FoldState {
                 self.updated_at = event.ts;
             }
         }
-        if self.first_ts == 0 && event.ts > 0 {
-            self.first_ts = event.ts;
-        }
         if event.seq > self.last_seq_seen {
             self.last_seq_seen = event.seq;
         }
         let payload = event.payload.as_ref();
         match event.typ.as_str() {
-            "session/start" => {
-                let workspace = field_string(payload, &["workspace", "cwd"]);
-                if !workspace.is_empty() {
-                    self.workspace = workspace;
-                }
-            }
-            "turn/start" => {
-                self.turn_open = true;
-                self.running = event.turn;
-            }
-            "turn/end" => {
-                if event.turn == self.running || self.running == 0 {
-                    self.turn_open = false;
-                    self.running = 0;
-                }
-            }
-            "session/end" => {
-                let reason = field_string(payload, &["reason"]);
-                self.status = if is_abort_like(&reason) {
-                    hearth_protocol::status::ABORTED
-                } else {
-                    hearth_protocol::status::ENDED
-                }
-                .to_owned();
-            }
-            "user/message" => {
-                let text = message_text(payload);
-                if !self.title_seen {
-                    self.title_seen = true;
-                    self.title = clip_title(&text);
-                }
-                self.add_message(event, text);
-            }
-            "assistant/message" => {
+            "user/message" | "assistant/message" => {
                 self.add_message(event, message_text(payload));
-            }
-            "approval/request" => {
-                let id = first_non_empty(&[
-                    field_string(payload, &["approvalId"]),
-                    field_string(payload, &["id", "approval_id"]),
-                ]);
-                if !id.is_empty() && !self.answered.contains(&id) {
-                    self.pending.insert(id);
-                }
-            }
-            "approval/decision" => {
-                let id =
-                    first_non_empty(&[field_string(payload, &["approvalId", "id", "approval_id"])]);
-                if !id.is_empty() {
-                    self.answered.insert(id.clone());
-                    self.pending.remove(&id);
-                }
             }
             _ => {}
         }
@@ -247,25 +164,6 @@ impl FoldState {
             event_type: event.typ.clone(),
             text,
         });
-    }
-
-    fn final_status(&self, snapshot: &hearth_session::Snapshot) -> String {
-        if snapshot.ended && is_abort_like(&snapshot.end_reason) {
-            return hearth_protocol::status::ABORTED.to_owned();
-        }
-        if snapshot.ended || self.status == hearth_protocol::status::ENDED {
-            return hearth_protocol::status::ENDED.to_owned();
-        }
-        if self.status == hearth_protocol::status::ABORTED {
-            return hearth_protocol::status::ABORTED.to_owned();
-        }
-        if !self.pending.is_empty() {
-            return hearth_protocol::status::AWAITING_APPROVAL.to_owned();
-        }
-        if self.turn_open {
-            return hearth_protocol::status::RUNNING.to_owned();
-        }
-        hearth_protocol::status::IDLE.to_owned()
     }
 }
 
@@ -301,43 +199,29 @@ fn scan_session_log(id: &str, path: &Path) -> std::result::Result<Option<Scanned
             Err(error) => return Err(ScanFailure::Other(error)),
         }
         state.saw_event = true;
-        state.apply_extras(event);
+        state.apply(event);
     }
     if !state.saw_event {
         return Ok(None);
     }
     let snapshot = projection.snapshot();
-    let turns = if snapshot.counters.turns == 0 {
-        snapshot.turns.len()
-    } else {
-        snapshot.counters.turns
-    };
-    let workspace = if state.workspace.is_empty() {
-        snapshot.cwd.clone()
-    } else {
-        state.workspace.clone()
-    };
-    let created_at = if state.created_at == 0 {
-        state.first_ts
-    } else {
-        state.created_at
-    };
+    let created_at = state.created_at;
     let updated_at = if state.updated_at == 0 {
         created_at
     } else {
         state.updated_at
     };
-    let status = state.final_status(&snapshot);
+    let view = SessionView::from_snapshot(&snapshot, created_at, updated_at, false);
     let mut session = Session {
         id: id.to_owned(),
-        workspace,
-        model: snapshot.model,
-        title: state.title,
-        status,
+        workspace: view.workspace,
+        model: view.model,
+        title: view.title,
+        status: view.status,
         created_at,
         updated_at,
-        turns: i64::try_from(turns).unwrap_or(i64::MAX),
-        last_seq: state.last_seq_seen.max(snapshot.last_seq),
+        turns: i64::from(view.turns),
+        last_seq: state.last_seq_seen.max(view.last_seq),
     };
     // Put's normalization rules also apply to Rebuild, so rows are identical
     // whichever path produced them.
@@ -560,9 +444,9 @@ mod tests {
 
     #[test]
     fn abort_reasons_are_case_insensitive() {
-        assert!(is_abort_like("  Cancelled "));
-        assert!(is_abort_like("timeout"));
-        assert!(!is_abort_like("done"));
+        assert!(hearth_session::projection::is_abort_reason("  Cancelled "));
+        assert!(hearth_session::projection::is_abort_reason("timeout"));
+        assert!(!hearth_session::projection::is_abort_reason("done"));
     }
 
     #[test]

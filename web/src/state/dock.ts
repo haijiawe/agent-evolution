@@ -211,9 +211,6 @@ export class DockStore {
   }
 }
 
-/** 一个进程内共享的实例；lead 想自己 new 一个也完全可以。 */
-export const dockStore = new DockStore();
-
 /**
  * 把包声明的页排在前面，再把两个「所有工作台共有」的页补进去。
  *

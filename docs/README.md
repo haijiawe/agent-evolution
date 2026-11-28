@@ -1,12 +1,12 @@
 # docs —— 这里有什么，以及先读哪一篇
 
-这棵树是 `hearth`，一个 Rust 实现：二十五个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：38 个事件用例、34 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
+这棵树是 `hearth`，一个 Rust 实现：二十五个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：38 个事件用例、55 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
 
 下面每一篇文档都属于两类之一，而类别很重要：**决策**（decision）记录某件事为什么是现在这样，并且不该自行改变；**记录**（record）是对已经发生的工作的叙述，带提交和数字，预期是收尾而不是继续延长。一个已经执行完的计划留在树里就是记录，因为它里面的验收标准是那份工作形状唯一的书面出处。
 
 编号从 08 开始，是因为 01–07 写在被本树取代的那棵 Go 树里，并在 2026-11-17 随它一起删除。保留这些编号而不是重新压实，是为了让既有引用（`docs/contracts/` 里、各 crate README 里、提交里的引用）仍能解析；这个目录里没有缺东西——本来就没有过 01 可丢。后面的文档提到某个已退役编号时，会说清楚这一点，并给出它实际指的是哪一节。
 
-`ls docs` 只显示十七个文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
+`ls docs` 会显示 25 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
 
 ## 从这里开始
 
@@ -19,6 +19,7 @@
 | 知道什么被冻结、不许动 | [contracts/README.md](contracts/README.md) |
 | 理解 agent 执行层 | [agent-comparison.md](agent-comparison.md)，然后 [agent-gaps.md](agent-gaps.md) |
 | 规划下一块工作 | [agent-gaps.md](agent-gaps.md)（缺什么的账本） |
+| 搭 SSH 远端工作区 | [19-adr-remote-workspace.md](19-adr-remote-workspace.md)（共享树怎么接、只读树为什么被拒）；远端文件工具与 `web --ssh-fs` 的文件面/终端见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md) |
 | 判断某个文件/功能是被删了，还是从没存在过 | [removals.md](removals.md)（删除与改名台账） |
 
 ## 决策 —— 为什么长成这个样子
@@ -31,6 +32,10 @@
 | [14 终端 ADR](14-adr-terminal.md) | 为什么终端是一条行式命令通路而不是 shell 复用器、为什么不逐命令审批、它的非目标是什么——面板与服务器作者 | 已交付 (ADR-0005) |
 | [15 工作台](15-workbenches.md) | 能力包是什么形状、工具怎么被收窄、会话跑在哪个包下为什么由日志决定、哪些声明还没生效——crate 与前端作者 | 部分交付（后端与阶段一前端已进；停靠 chrome、手稿页、完整设置页未做，见该文 §8） |
 | [16 DSH 界面移植](16-chat-ui-port.md) | 从 DSH 搬了哪些布局规则与令牌、刻意没搬什么、归属与许可、与 DSH 的行为差异——界面作者 | 部分交付（阶段一：外壳/令牌/左栏/新建页/头部切换器/外观） |
+| [17 Morrow 壳移植](17-morrow-shell-port.md) | 把 Morrow 的视觉壳装进 Hearth、保留 React/Vite/Rust、不引入 Electron/Zustand，以及分波实现与验收——界面作者 | 预览壳已接入 `web/src/morrow`（84 文件；默认生产壳仍是 `#/morrow` 预览路由，未提升为生产壳） |
+| [18 Morrow 执行单](18-morrow-shell-execution.md) | 源码已固定到哪个提交、七个波次各改哪些文件、每波的命令与停止条件——实现者开工前读 | 部分执行：19 个模块完成、terminal 部分完成；未移植模块见执行单 §「对照」 |
+| [19 远端工作区](19-adr-remote-workspace.md) | 默认 `--ssh` 为什么只跑在一棵双方可写的活的共享树上、怎么接这棵树、只读远端树为什么被明确拒绝——远端模式操作者与后续实现者 | 已接受 (ADR-0006；共享树探测 `4ff8bd3` 已交付) |
+| [20 远端文件系统](20-adr-remote-filesystem.md) | `chat --ssh-fs`/`web --ssh-fs` 为什么把文件工具与浏览器文件面整体换成远端后端、哪些工具在远端模式缺席、路径边界与它不是什么——远端模式操作者与后续实现者 | 已接受 (ADR-0007；代码、库级 live test、真实 chat 回合与真实 web 文件面/终端/模型工具回合已交付) |
 
 ## 执行记录 —— 造了什么，以及证据
 
@@ -38,7 +43,7 @@
 | --- | --- | --- |
 | [10 agent 对齐](10-agent-parity.md) | 补齐 agent 缺口的波浪计划：范围、契约改动、每波的验收 | 已交付 (W1–W6、S1–S5、A–E、G1–G8、H1–H7) |
 | [12 子代理移植](12-subagent-port.md) | 深度子代理移植 (S1–S5) 交付了什么，含进程外 worker | 已交付 (S1–S5) |
-| [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | 已交付；剩一项刻意的非目标（`archive-admission` 现在是 **done**） |
+| [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | DSH 对标项已交付；编码 Agent 后端已补 environment/escalation/hooks/trace/eval/verify/pr 草稿与 PR 发布，并落地真实浏览器门禁（`tests/browser`）与 Agent 可调用的 `browser_check`（含显式 `allowRemote`）；远端 shell（SSH）、`chat --ssh-fs` 的五个远端文件工具与 `web --ssh-fs` 的远端文件面/终端已落地，仍欠 Firefox/Safari/持久浏览器会话、远端图片/worktree/present 与真正的 remote sandbox（§K） |
 | [13 交接](13-handover.md) | 树现在站在哪、什么刻意没造、哪些坑已经吃掉过几个小时——给下一个接手的人 | 已交付 (状态截至 2026-11-21) |
 | [apps/desktop](../apps/desktop/README.md) | 包住 Web UI 的 Tauri 2 窗口：怎么启动服务、为什么是独立 workspace、为两个窗口创建缺陷付了多少代价——桌面壳负责人 | 已交付 |
 

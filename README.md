@@ -11,7 +11,7 @@ HTTP/WebSocket 服务，以及可选的一层图形外壳。工具跑在沙箱�
 代码注释里出现的 `forge-go/internal/...` 指的是那棵已退役树里的文件，留着是为了说明某段行为的出处；
 `cargo test` 真正比对的是 `docs/contracts/` 里的冻结契约与 `tests/` 下的语料。
 
-工作区由**二十四个产品 crate**组成，一个 crate 对应一条「越界时应该大声报错」的边界，
+工作区由**二十五个产品 crate**组成，一个 crate 对应一条「越界时应该大声报错」的边界，
 外加 `tools/archcheck` 与 `tools/bench` 两个门禁。`architecture.yaml` 写明分层图，
 `tools/archcheck` 在一个 `Cargo.toml` 的依赖指向上层、或某个 crate 没有边界说明书时让构建失败。
 Cargo 已经保证了图能编译；这些门禁保证它**指对了方向**、并且被写下来了。
@@ -29,7 +29,7 @@ dry run 于 2026-11-20 演练过，产出了三个平台的原生产物。`docs/
 
 | 目录 | 放什么 | 说明书 |
 | --- | --- | --- |
-| `crates/` | 二十四个产品 crate，按 L0–L3 分层；每个 crate 一份边界说明书 | [crates/README.md](crates/README.md) |
+| `crates/` | 二十五个产品 crate，按 L0–L3 分层；每个 crate 一份边界说明书 | [crates/README.md](crates/README.md) |
 | `tests/` | 判据：一致性用例、fixture、golden、端到端与 WebSocket 语料 | [tests/README.md](tests/README.md) |
 | `tools/` | 两个不产出功能、只负责「不许退步」的 crate | [tools/README.md](tools/README.md) |
 | `docs/` | 决策、执行记录、对比、运维四类文档 + 七份冻结契约 | [docs/README.md](docs/README.md) |
@@ -375,10 +375,14 @@ lint：否则在 stable 上开发的人可以写出一个钉死版本的工具�
   那些是评审与 `Cargo.toml` 的事。
 
 - `make check` 在作者机器上跑不了，因为没装 GNU make。它的分步命令被直接跑过，并且就是上面那些
-  预期输出的来源；`check.ps1` 在 Windows 上跑同样的五步。
+  预期输出的来源；`check.ps1` 在 Windows 上跑同样的十二步（fmt/lint/links/doc-counts/protocol/
+  translations/arch/test，加 web 的 typecheck / vitest / build / bundle-budget）。CI 仍把
+  `web` 四步放在单独的 job 里，但本地这道门与它同义。
 
 ## 关于参照文档的说明
 
 - 冻结契约（`docs/contracts/`）是在 Go 还是参照物的时候写的，所以里面的代码样例是 Go；
   它们钉住的行为才是 Rust crate 实现的东西，证据是 `tests/conformance/cases/` 下的语料。
-  `src/` 里没有 `unsafe`（每个 crate 都 deny 它）。
+  `unsafe` 不是全树禁止：它集中在平台边界（`sandbox` 的 AppContainer/job object/Landlock、
+  `exec` 的进程树、`mcp` 的 stdio 进程、`cli` 的终端），约 82 处；`core`/`session`/`store` 等
+  纯逻辑 crate 仍各自 `#![forbid(unsafe_code)]`。

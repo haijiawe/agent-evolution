@@ -97,8 +97,43 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     // No goal by default: the pill renders nothing unless a test asks for one,
     // which keeps the transcript assertions in this file independent of it.
     getGoal: vi.fn(async () => null),
-      presents: vi.fn(async () => ({ presents: [], skipped: 0, truncated: false, note: null })),
+    presents: vi.fn(async () => ({ presents: [], skipped: 0, truncated: false, note: null })),
+    schedules: vi.fn(async () => ({ tasks: [], path: '', diagnostics: [] })),
+    searchWorkspace: vi.fn(async () => ({ query: '', files: 0, truncated: false, hits: [] })),
+    searchAll: vi.fn(async () => ({ query: '', sessions: 0, truncated: false, hits: [], diagnostics: [] })),
+    // 计划面板不住在这里，但 HearthApi 是同一张接口：少一个方法 tsc 会红。
+    // updatedAtSeq 为 0 是「从没写过计划」，在测试里也是事实而不是失败。
+    todos: vi.fn(async () => ({ todos: [], updatedAtSeq: 0 })),
+    activity: vi.fn(async () => ({ calls: [] })),
+    renameSession: vi.fn(async (id: string, title: string) => ({ sessionId: id, title, seq: 1 })),
+    archiveSession: vi.fn(async (id: string) => ({ sessionId: id, archived: true, seq: 1 })),
+    deleteSession: vi.fn(async (id: string) => ({ sessionId: id, deleted: true })),
     subagents: vi.fn(async () => ({ session: '', count: 0, subagents: [] })),
+    // 改动面板不在会话视图里，但 HearthApi 是同一个接口：少一个方法，这个假实现
+    // 就通不过类型检查。空列表在这里是事实，不是失败。
+    diff: vi.fn(async () => []),
+    revertFile: vi.fn(async () => ({ path: 'src/main.rs', bytes: 0, sha256: '' })),
+    // 记忆面板不住在会话视图里，但 HearthApi 是同一个接口：少一个方法，
+    // 这个假实现就通不过类型检查。空列表在这里是事实，不是失败。
+    memory: vi.fn(async () => ({ entries: [], path: '' })),
+    remember: vi.fn(async () => ({
+      v: 1,
+      seq: 1,
+      id: 'mem-1',
+      ts: 0,
+      scope: 'global',
+      workspace: '',
+      text: '',
+    })),
+    forget: vi.fn(async () => ({
+      v: 1,
+      seq: 2,
+      id: 'mem-2',
+      ts: 0,
+      scope: 'global',
+      workspace: '',
+      forget: 'mem-1',
+    })),
   };
   return { ...base, ...overrides };
 }
@@ -261,6 +296,39 @@ describe('SessionView turn controls', () => {
     // The draft survives the failure, so the text is not lost with the error.
     expect(textarea().value).toBe('retry with backoff');
     expect(api.postMessage).not.toHaveBeenCalled();
+    view.unmount();
+    await flush();
+  });
+});
+
+describe('SessionView promoted panels', () => {
+  it('opens the search drawer from the header and closes it on the scrim', async () => {
+    const api = fakeApi();
+    const view = mountView(api);
+
+    await waitFor(
+      () => view.container.querySelector('[data-testid="session-open-search"]') !== null,
+    );
+    interact(() => {
+      const button = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="session-open-search"]',
+      );
+      if (button === null) throw new Error('missing search entry');
+      button.click();
+    });
+
+    await waitFor(() => view.container.querySelector('[role="dialog"]') !== null);
+    const dialog = view.container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.getAttribute('aria-label')).toBe('搜索工作区');
+    expect(dialog?.textContent ?? '').toContain('搜索这个工作区');
+
+    interact(() => {
+      const scrim = view.container.querySelector<HTMLButtonElement>('.hs-utility-scrim');
+      if (scrim === null) throw new Error('missing utility scrim');
+      scrim.click();
+    });
+    await waitFor(() => view.container.querySelector('[role="dialog"]') === null);
+    expect(api.searchWorkspace).not.toHaveBeenCalled();
     view.unmount();
     await flush();
   });
@@ -433,4 +501,3 @@ describe('SessionView 首屏读取失败', () => {
     view.unmount();
   });
 });
-

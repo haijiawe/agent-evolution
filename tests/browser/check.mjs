@@ -1,0 +1,1021 @@
+#!/usr/bin/env node
+// Real-browser acceptance for the Hearth web UI.
+//
+// The repository already has Rust end-to-end tests for the HTTP and WebSocket
+// surfaces, but those speak the protocol with a test client. Three defects that
+// shipped in the past were invisible to that suite and only appeared in a real
+// browser: the HTTP-only token query never became a cookie, the WebSocket
+// version header could not be set by a browser, and the padded
+// Sec-WebSocket-Accept was required. This gate drives a real Chromium page over
+// CDP against the real `hearth web` binary, so the browser's own cookie and
+// WebSocket rules are part of the judgement.
+//
+// It is deliberately dependency-free. Node 22 has a global WebSocket, and CDP
+// is JSON over that socket; adding Playwright would add a browser download and
+// a second copy of "how a browser works" to the repository.
+//
+// Usage:
+//   node tests/browser/check.mjs
+//   node tests/browser/check.mjs --binary C:\hearth-target\hearth\debug\hearth.exe
+//   node tests/browser/check.mjs --browser "C:\Program Files\Google\Chrome\Application\chrome.exe"
+//
+// Exit: 0 every assertion passed, 1 a check or the browser/server failed,
+//       2 usage error.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
+const IS_WINDOWS = process.platform === 'win32';
+const EXE = IS_WINDOWS ? 'hearth.exe' : 'hearth';
+
+const USAGE = `usage: node tests/browser/check.mjs [flags]
+
+Starts a real \`hearth web\` process with a temporary home and workspace, opens
+it in a real headless Chromium browser, and checks the browser-only contracts.
+
+Flags:
+  --binary <path>        hearth executable (default: $HEARTH_BIN, then cargo target)
+  --browser <path>       Chromium executable (default: Edge or Chrome on this host)
+  --screenshot-dir <dir> where PNG evidence is written (default: audit/browser-gate)
+  --timeout-ms <n>       per-step timeout, 1000..120000 (default: 15000)
+  --keep                 keep the temporary home, workspace and browser profile
+  --json                 print one JSON object on success instead of the human report
+  -h, --help             print this message
+
+exit: 0 every assertion passed, 1 a check or the browser/server failed,
+      2 usage error
+`;
+
+function fail(message) {
+  throw new Error(message);
+}
+
+class UsageError extends Error {}
+
+function usageFail(message) {
+  throw new UsageError(message);
+}
+
+function redactToken(text) {
+  return String(text).replace(/token=[^&#\s]+/gi, 'token=<redacted>');
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function unquote(value) {
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+function parseArgs(argv) {
+  const opts = {
+    binary: process.env.HEARTH_BIN || '',
+    browser: process.env.HEARTH_BROWSER || '',
+    screenshotDir: path.join(ROOT, 'audit', 'browser-gate'),
+    timeoutMs: 15_000,
+    keep: false,
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const take = () => {
+      if (i + 1 >= argv.length) usageFail(`browser-check: ${arg} needs a value`);
+      i += 1;
+      return unquote(argv[i]);
+    };
+    switch (arg) {
+      case '-h':
+      case '--help':
+        opts.help = true;
+        return opts;
+      case '--binary':
+        opts.binary = take();
+        break;
+      case '--browser':
+        opts.browser = take();
+        break;
+      case '--screenshot-dir':
+        opts.screenshotDir = path.resolve(take());
+        break;
+      case '--timeout-ms': {
+        const raw = take();
+        if (!/^\d+$/.test(raw)) usageFail(`browser-check: invalid --timeout-ms ${JSON.stringify(raw)}`);
+        const value = Number(raw);
+        if (value < 1000 || value > 120_000) {
+          usageFail('browser-check: --timeout-ms must be 1000..120000');
+        }
+        opts.timeoutMs = value;
+        break;
+      }
+      case '--keep':
+        opts.keep = true;
+        break;
+      case '--json':
+        opts.json = true;
+        break;
+      default:
+        usageFail(`browser-check: unknown argument ${JSON.stringify(arg)}\n${USAGE}`);
+    }
+  }
+  return opts;
+}
+
+function hearthBinary(explicit) {
+  if (explicit) {
+    if (!fs.existsSync(explicit)) fail(`browser-check: binary not found: ${explicit}`);
+    return path.resolve(explicit);
+  }
+  const candidates = [];
+  if (process.env.CARGO_TARGET_DIR) {
+    candidates.push(path.join(process.env.CARGO_TARGET_DIR, 'debug', EXE));
+    candidates.push(path.join(process.env.CARGO_TARGET_DIR, 'release', EXE));
+  }
+  candidates.push(path.join(ROOT, 'target', 'debug', EXE));
+  candidates.push(path.join(ROOT, 'target', 'release', EXE));
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  fail(
+    `browser-check: no hearth binary found (looked at ${candidates.join(', ')}); ` +
+      'build it with `cargo build -p hearth-cli` or pass --binary',
+  );
+}
+
+function browserBinary(explicit) {
+  if (explicit) {
+    if (!fs.existsSync(explicit)) fail(`browser-check: browser not found: ${explicit}`);
+    return path.resolve(explicit);
+  }
+  const candidates = [];
+  if (IS_WINDOWS) {
+    for (const base of [
+      process.env['ProgramFiles(x86)'],
+      process.env.ProgramFiles,
+      process.env.LOCALAPPDATA,
+    ]) {
+      if (!base) continue;
+      candidates.push(
+        path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      );
+    }
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    );
+  } else {
+    candidates.push(
+      '/usr/bin/microsoft-edge',
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+    );
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  fail(
+    'browser-check: no Chromium browser found; install Edge/Chrome or pass --browser. ' +
+      'A browser gate that cannot run is a failure, not a pass.',
+  );
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  try {
+    child.kill();
+  } catch {
+    // The process may already be gone.
+  }
+  if (IS_WINDOWS && child.pid) {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CDP client
+// ---------------------------------------------------------------------------
+
+class Cdp {
+  constructor(socket, timeoutMs = 15_000) {
+    this.socket = socket;
+    this.timeoutMs = timeoutMs;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.events = [];
+    socket.addEventListener('message', (event) => {
+      let message;
+      try {
+        message = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8'));
+      } catch {
+        return;
+      }
+      if (message.id !== undefined && this.pending.has(message.id)) {
+        const { resolve, reject, timer } = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        clearTimeout(timer);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result ?? {});
+      } else if (message.method) {
+        this.events.push(message);
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP ${method} timed out after ${this.timeoutMs}ms`));
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate(expression, { awaitPromise = false } = {}) {
+    const result = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise,
+      userGesture: true,
+    });
+    if (result.exceptionDetails) {
+      const text =
+        result.exceptionDetails.exception?.description ||
+        result.exceptionDetails.text ||
+        'evaluation failed';
+      fail(`browser-check: page evaluation failed: ${text}`);
+    }
+    return result.result?.value;
+  }
+
+  takeEvents(method) {
+    const found = [];
+    this.events = this.events.filter((event) => {
+      if (event.method === method) {
+        found.push(event.params);
+        return false;
+      }
+      return true;
+    });
+    return found;
+  }
+
+  async waitEvent(method, timeoutMs) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const found = this.takeEvents(method);
+      if (found.length > 0) return found[0];
+      await sleep(50);
+    }
+    fail(`browser-check: timed out waiting for ${method}`);
+  }
+
+  close() {
+    for (const { timer } of this.pending.values()) clearTimeout(timer);
+    this.pending.clear();
+    try {
+      this.socket.close();
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+async function waitHttpJson(url, timeoutMs) {
+  const started = Date.now();
+  let last = '';
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(url);
+      const text = await response.text();
+      if (response.ok) return JSON.parse(text);
+      last = `${response.status} ${text.slice(0, 200)}`;
+    } catch (error) {
+      last = String(error);
+    }
+    await sleep(100);
+  }
+  fail(`browser-check: ${url} did not answer: ${last}`);
+}
+
+async function waitSelector(cdp, selector, timeoutMs, label = selector) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const found = await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}) !== null`);
+    if (found) return;
+    await sleep(100);
+  }
+  fail(`browser-check: timed out waiting for ${label}`);
+}
+
+async function waitText(cdp, selector, timeoutMs) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const text = await cdp.evaluate(
+      `(document.querySelector(${JSON.stringify(selector)})?.innerText || '').trim()`,
+    );
+    if (text) return text;
+    await sleep(100);
+  }
+  fail(`browser-check: ${selector} stayed empty`);
+}
+
+async function waitVisible(cdp, selector, timeoutMs, label = selector) {
+  const started = Date.now();
+  let last = null;
+  while (Date.now() - started < timeoutMs) {
+    last = await cdp.evaluate(
+      `(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        if (!element) return null;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return { display: style.display, visibility: style.visibility, width: rect.width };
+      })()`,
+    );
+    if (last && last.display !== 'none' && last.visibility !== 'hidden' && last.width >= 1) {
+      return;
+    }
+    await sleep(100);
+  }
+  fail(`browser-check: ${label} is present but not visible: ${JSON.stringify(last)}`);
+}
+
+function headerValue(headers, name) {
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (key.toLowerCase() === name.toLowerCase()) return String(value);
+  }
+  return '';
+}
+
+// ---------------------------------------------------------------------------
+// Server and browser processes
+// ---------------------------------------------------------------------------
+
+function temporaryRoot() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'hearth-browser-gate-'));
+}
+
+// A scripted OpenAI-compatible stream. The gate is not judging a model; it is
+// judging the browser path from the real composer to a logged assistant turn.
+// Keeping the provider in this file means no Playwright, no network, and no
+// chance of a configured provider being called by a UI smoke test.
+const GATE_REPLY = 'BROWSER GATE TURN OK';
+const APPROVAL_PROMPT = 'BROWSER GATE APPROVAL';
+const APPROVAL_REPLY = 'BROWSER GATE APPROVAL OK';
+const GATE_TOOL_CALL = 'call_browser_gate';
+
+function requestHasText(request, text) {
+  return JSON.stringify(request.messages ?? []).includes(text);
+}
+
+function requestHasToolResult(request) {
+  return (request.messages ?? []).some(
+    (message) => message.role === 'tool' || message.role === 'function',
+  );
+}
+
+function startMockProvider() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    if (req.method !== 'POST' || !(req.url || '').endsWith('/chat/completions')) {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 4 << 20) req.destroy();
+    });
+    req.on('end', () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { 'content-type': 'text/plain' });
+        res.end('bad json');
+        return;
+      }
+      requests.push(parsed);
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      const chunk = (delta, finishReason = null) =>
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-browser-gate',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'browser-gate',
+          choices: [{ index: 0, delta, finish_reason: finishReason }],
+        })}\n\n`;
+      const text = (value) => {
+        res.write(chunk({ role: 'assistant', content: '' }));
+        res.write(chunk({ content: value }));
+        res.write(chunk({}, 'stop'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+      };
+      if (requestHasToolResult(parsed)) {
+        text(APPROVAL_REPLY);
+      } else if (requestHasText(parsed, APPROVAL_PROMPT)) {
+        res.write(
+          chunk({
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                index: 0,
+                id: GATE_TOOL_CALL,
+                type: 'function',
+                function: {
+                  name: 'fs_write',
+                  arguments: JSON.stringify({
+                    path: '../outside.txt',
+                    content: 'browser gate\n',
+                    escalate: true,
+                  }),
+                },
+              },
+            ],
+          }),
+        );
+        res.write(chunk({}, 'tool_calls'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } else {
+        text(GATE_REPLY);
+      }
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        url: `http://127.0.0.1:${port}/v1`,
+        requests,
+        close: () =>
+          new Promise((done) => {
+            server.closeAllConnections?.();
+            server.close(done);
+          }),
+      });
+    });
+  });
+}
+
+async function startServer(binary, temp, timeoutMs, provider) {
+  const home = path.join(temp, 'home');
+  const workspace = path.join(temp, 'workspace');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(workspace, { recursive: true });
+  const child = spawn(
+    binary,
+    ['web', '--model', 'fake', '--no-browser', '--addr', '127.0.0.1:0', '--sandbox', 'workspace-write'],
+    {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        HEARTH_HOME: home,
+        // The gate sends a real turn; it goes to the scripted provider above,
+        // never to a configured provider.
+        HEARTH_BASE_URL: provider.url,
+        HEARTH_API_KEY: 'browser-gate',
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    },
+  );
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+    if (stderr.length > 32_000) stderr = stderr.slice(-32_000);
+  });
+
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const match = stderr.match(/hearth web: open (http:\/\/[^\s]+)/);
+    if (match) {
+      const url = match[1];
+      let parsed;
+      try {
+        parsed = new URL(url);
+      } catch {
+        killTree(child);
+        fail(`browser-check: unreadable open URL: ${redactToken(url)}`);
+      }
+      const token = parsed.searchParams.get('token') || '';
+      const hash = parsed.hash.replace(/^#\/s\//, '');
+      if (!token || !hash) {
+        killTree(child);
+        fail(`browser-check: unreadable open URL: ${redactToken(url)}`);
+      }
+      return {
+        child,
+        home,
+        workspace,
+        url,
+        port: Number(parsed.port),
+        token,
+        sessionId: hash,
+        stderr: () => stderr,
+      };
+    }
+    if (child.exitCode !== null) {
+      fail(
+        `browser-check: hearth web exited ${child.exitCode}: ` +
+          `${redactToken(stderr.trim().slice(-2000))}`,
+      );
+    }
+    await sleep(100);
+  }
+  killTree(child);
+  fail(
+    `browser-check: hearth web did not print its open URL: ` +
+      `${redactToken(stderr.trim().slice(-2000))}`,
+  );
+}
+
+async function startBrowser(browser, temp, timeoutMs) {
+  const profile = path.join(temp, 'profile');
+  fs.mkdirSync(profile, { recursive: true });
+  const child = spawn(
+    browser,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-extensions',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profile}`,
+      '--window-size=1440,900',
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
+  );
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+    if (stderr.length > 16_000) stderr = stderr.slice(-16_000);
+  });
+
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (fs.existsSync(portFile)) break;
+    if (child.exitCode !== null) {
+      fail(`browser-check: browser exited ${child.exitCode}: ${stderr.trim().slice(-2000)}`);
+    }
+    await sleep(100);
+  }
+  if (!fs.existsSync(portFile)) {
+    killTree(child);
+    fail(`browser-check: browser did not write DevToolsActivePort: ${stderr.trim().slice(-2000)}`);
+  }
+  const [portLine] = readText(portFile).trim().split(/\r?\n/);
+  const port = Number(portLine);
+  if (!Number.isInteger(port) || port <= 0) {
+    killTree(child);
+    fail(`browser-check: bad DevToolsActivePort: ${JSON.stringify(readText(portFile))}`);
+  }
+  return { child, port, stderr: () => stderr };
+}
+
+async function pageTarget(port, timeoutMs) {
+  const targets = await waitHttpJson(`http://127.0.0.1:${port}/json/list`, timeoutMs);
+  const page = targets.find((target) => target.type === 'page' && target.webSocketDebuggerUrl);
+  if (!page) fail('browser-check: no page target in the browser');
+  return page;
+}
+
+async function connect(wsUrl, timeoutMs) {
+  const socket = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('websocket open timed out')), timeoutMs);
+    socket.addEventListener(
+      'open',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+    socket.addEventListener(
+      'error',
+      () => {
+        clearTimeout(timer);
+        reject(new Error('websocket failed'));
+      },
+      { once: true },
+    );
+  });
+  return new Cdp(socket, timeoutMs);
+}
+
+async function launch(browser, temp, timeoutMs) {
+  const started = await startBrowser(browser, temp, timeoutMs);
+  try {
+    const target = await pageTarget(started.port, timeoutMs);
+    const cdp = await connect(target.webSocketDebuggerUrl, timeoutMs);
+    return { browser: started, cdp };
+  } catch (error) {
+    killTree(started.child);
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Assertions
+// ---------------------------------------------------------------------------
+
+async function assertCookie(cdp, timeoutMs) {
+  const started = Date.now();
+  let cookies = [];
+  while (Date.now() - started < timeoutMs) {
+    const result = await cdp.send('Network.getAllCookies');
+    cookies = result.cookies || [];
+    if (cookies.some((cookie) => cookie.name === 'hearth_token')) break;
+    await sleep(100);
+  }
+  const cookie = cookies.find((entry) => entry.name === 'hearth_token');
+  if (!cookie) fail('browser-check: the shell did not set the hearth_token cookie');
+  if (!cookie.httpOnly) fail('browser-check: hearth_token cookie is not HttpOnly');
+  if (cookie.sameSite !== 'Strict') {
+    fail(`browser-check: hearth_token cookie SameSite is ${cookie.sameSite || '(unset)'}, expected Strict`);
+  }
+  if (cookie.path !== '/') fail(`browser-check: hearth_token cookie path is ${cookie.path}, expected /`);
+  return `cookie hearth_token HttpOnly SameSite=${cookie.sameSite || '(unset)'} path=${cookie.path}`;
+}
+
+async function assertWebSocket(cdp, timeoutMs) {
+  const started = Date.now();
+  let response = null;
+  while (Date.now() - started < timeoutMs) {
+    const created = cdp.takeEvents('Network.webSocketCreated');
+    const responses = cdp.takeEvents('Network.webSocketHandshakeResponseReceived');
+    if (responses.length > 0) {
+      response = responses.find((candidate) => candidate.response?.status === 101) || responses[0];
+      break;
+    }
+    if (created.length > 0) {
+      // Keep the URL associated with the request for the failure message.
+      cdp.events.push(...created.map((params) => ({ method: 'Network.webSocketCreated', params })));
+    }
+    await sleep(50);
+  }
+  if (!response) fail('browser-check: the UI never completed a WebSocket handshake');
+  if (response.response?.status !== 101) {
+    fail(
+      `browser-check: WebSocket handshake answered ${response.response?.status}: ` +
+        `${response.response?.statusText || ''}`,
+    );
+  }
+  const protocol = headerValue(response.response.headers, 'sec-websocket-protocol');
+  if (!protocol.includes('hearth.v1')) {
+    fail(`browser-check: WebSocket subprotocol is ${JSON.stringify(protocol)}, expected hearth.v1`);
+  }
+  return `websocket 101 subprotocol=${protocol.trim()}`;
+}
+
+async function assertUi(cdp, timeoutMs) {
+  const selectors = [
+    ['[data-testid="frame-sidebar"]', 'sidebar'],
+    ['[data-testid="frame-centre"]', 'centre column'],
+    ['[data-testid="frame-right"]', 'right column'],
+    ['[data-testid="session-header"]', 'session header'],
+    ['.composer-input', 'composer input'],
+  ];
+  for (const [selector, label] of selectors) {
+    await waitSelector(cdp, selector, timeoutMs, label);
+    await waitVisible(cdp, selector, timeoutMs, label);
+  }
+  await waitSelector(cdp, '[data-testid="chatview-no-messages"], [data-testid="transcript-no-messages"]', timeoutMs, 'empty transcript');
+  const title = await waitText(cdp, '[data-testid="session-header-title"]', timeoutMs);
+  const status = await cdp.evaluate(
+    `(document.querySelector('[data-testid="session-status"]')?.innerText || '').trim()`,
+  );
+  if (!status) fail('browser-check: session status is empty');
+  const viewport = await cdp.evaluate('({ width: window.innerWidth, height: window.innerHeight })');
+  if (viewport.width !== 1440 || viewport.height !== 900) {
+    fail(
+      `browser-check: viewport is ${viewport.width}x${viewport.height}, expected 1440x900`,
+    );
+  }
+  const frameCount = await cdp.evaluate(
+    'document.querySelectorAll(\'[data-testid="frame-sidebar"]\').length',
+  );
+  if (frameCount !== 1) fail(`browser-check: found ${frameCount} sidebars, expected 1`);
+  return `ui title=${JSON.stringify(title)} status=${JSON.stringify(status)}`;
+}
+
+async function waitForExpression(cdp, expression, timeoutMs, label) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (await cdp.evaluate(expression)) return;
+    await sleep(100);
+  }
+  fail(`browser-check: timed out waiting for ${label}`);
+}
+
+async function submitComposer(cdp, text, timeoutMs) {
+  const input = '.composer-input';
+  await waitSelector(cdp, input, timeoutMs, 'composer input');
+  await waitVisible(cdp, input, timeoutMs, 'composer input');
+  await waitForExpression(
+    cdp,
+    `(() => { const el = document.querySelector('.composer-input'); return el !== null && !el.disabled; })()`,
+    timeoutMs,
+    'an enabled composer',
+  );
+
+  const typed = await cdp.evaluate(`(() => {
+    const input = document.querySelector('.composer-input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  })()`);
+  if (typed !== text) {
+    fail(`browser-check: composer did not accept ${JSON.stringify(text)} (got ${JSON.stringify(typed)})`);
+  }
+
+  const submit = 'form.composer button[type="submit"]';
+  await waitSelector(cdp, submit, timeoutMs, 'send button');
+  await waitForExpression(
+    cdp,
+    `(() => { const el = document.querySelector('form.composer button[type="submit"]'); return el !== null && !el.disabled; })()`,
+    timeoutMs,
+    'an enabled send button',
+  );
+  await cdp.evaluate(`document.querySelector('form.composer button[type="submit"]').click(); true`);
+}
+
+async function assertTurn(cdp, provider, timeoutMs) {
+  await submitComposer(cdp, 'BROWSER GATE TURN', timeoutMs);
+  await waitForExpression(
+    cdp,
+    `document.body.innerText.includes(${JSON.stringify(GATE_REPLY)})`,
+    timeoutMs,
+    'the assistant reply in the transcript',
+  );
+  if (provider.requests.length === 0) {
+    fail('browser-check: the UI sent a turn but the scripted provider received no request');
+  }
+  const request = provider.requests[provider.requests.length - 1];
+  if (!JSON.stringify(request).includes('BROWSER GATE TURN')) {
+    fail('browser-check: the provider request did not carry the composer text');
+  }
+  return `turn reply=${JSON.stringify(GATE_REPLY)} requests=${provider.requests.length}`;
+}
+
+async function assertApprovalTurn(cdp, provider, timeoutMs) {
+  await submitComposer(cdp, APPROVAL_PROMPT, timeoutMs);
+
+  const dialog = '.approval-dialog';
+  await waitSelector(cdp, dialog, timeoutMs, 'approval dialog');
+  await waitVisible(cdp, dialog, timeoutMs, 'approval dialog');
+  const text = await cdp.evaluate(
+    `(document.querySelector(${JSON.stringify(dialog)})?.innerText || '').trim()`,
+  );
+  for (const expected of ['工作区外访问', 'fs_write', GATE_TOOL_CALL]) {
+    if (!text.includes(expected)) {
+      fail(`browser-check: approval dialog did not show ${JSON.stringify(expected)}`);
+    }
+  }
+
+  const allow = '.approval-actions .button-primary';
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(allow)}).click(); true`);
+  await waitForExpression(
+    cdp,
+    `document.body.innerText.includes(${JSON.stringify(APPROVAL_REPLY)})`,
+    timeoutMs,
+    'the reply after the approval',
+  );
+  await waitForExpression(
+    cdp,
+    `document.querySelector(${JSON.stringify(dialog)}) === null`,
+    timeoutMs,
+    'the approval dialog to close',
+  );
+  if (provider.requests.length < 3) {
+    fail(`browser-check: expected a request after the tool result, got ${provider.requests.length}`);
+  }
+  if (!provider.requests.some(requestHasToolResult)) {
+    fail('browser-check: the provider never received the tool result after the approval');
+  }
+  return `approval tool=${GATE_TOOL_CALL} reply=${JSON.stringify(APPROVAL_REPLY)} requests=${provider.requests.length}`;
+}
+
+async function assertNarrow(cdp, timeoutMs) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 700,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await waitSelector(cdp, '[data-testid="frame-drawer-open"]', timeoutMs, 'narrow drawer button');
+  const drawerOpen = await cdp.evaluate(
+    `getComputedStyle(document.querySelector('[data-testid="frame-drawer-open"]')).display !== 'none'`,
+  );
+  if (!drawerOpen) fail('browser-check: the narrow drawer button exists but is not displayed');
+  const sidebarMode = await cdp.evaluate(
+    `document.querySelector('[data-testid="frame-sidebar"]')?.className || ''`,
+  );
+  if (!sidebarMode.includes('frame-sidebar-drawer')) {
+    fail(`browser-check: at 700px the sidebar is not in drawer mode: ${JSON.stringify(sidebarMode)}`);
+  }
+  return 'narrow 700px drawer button visible';
+}
+
+async function capture(cdp, file) {
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  if (!shot.data) fail(`browser-check: screenshot ${file} had no data`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+  return fs.statSync(file).size;
+}
+
+function consoleFailures(cdp, { allowAbortedWebSocket = false } = {}) {
+  const failures = [];
+  for (const event of cdp.events) {
+    if (event.method === 'Runtime.exceptionThrown') {
+      const details = event.params.exceptionDetails || {};
+      failures.push(details.exception?.description || details.text || 'uncaught exception');
+    } else if (event.method === 'Log.entryAdded') {
+      const entry = event.params.entry || {};
+      if (entry.level !== 'error') continue;
+      // React StrictMode mounts an effect, tears it down and mounts it again.
+      // The first session socket is closed before its handshake completes, and
+      // Chromium reports that as a network error. The successful 101 asserted
+      // above is the contract; the aborted twin is a mount artifact.
+      if (
+        allowAbortedWebSocket &&
+        entry.source === 'network' &&
+        entry.text?.includes('ERR_CONNECTION_ABORTED') &&
+        (entry.text.includes('WebSocket connection') || /^wss?:/i.test(entry.url || ''))
+      ) {
+        continue;
+      }
+      failures.push(`${entry.source || 'log'}: ${entry.text || ''}${entry.url ? ` (${entry.url})` : ''}`);
+    }
+  }
+  if (failures.length > 0) {
+    fail(`browser-check: browser console reported: ${failures.slice(0, 5).join(' | ')}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  if (typeof WebSocket !== 'function') {
+    fail('browser-check: Node 22+ is required (global WebSocket is missing)');
+  }
+
+  const binary = hearthBinary(opts.binary);
+  const browser = browserBinary(opts.browser);
+  const temp = temporaryRoot();
+  const evidenceDir = opts.screenshotDir;
+  const checks = [];
+  let provider = null;
+  let server = null;
+  let launched = null;
+  let cdp = null;
+
+  const cleanup = () => {
+    if (cdp) cdp.close();
+    if (launched?.browser?.child) killTree(launched.browser.child);
+    if (server) killTree(server.child);
+    if (provider) void provider.close();
+    if (!opts.keep) {
+      try {
+        fs.rmSync(temp, { recursive: true, force: true });
+      } catch {
+        // Windows may still hold a file; the gate already reported its result.
+      }
+    }
+  };
+
+  try {
+    provider = await startMockProvider();
+    server = await startServer(binary, temp, opts.timeoutMs, provider);
+    launched = await launch(browser, temp, opts.timeoutMs);
+    cdp = launched.cdp;
+
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Log.enable');
+    await cdp.send('Network.enable');
+    // The OS window includes browser chrome, so `--window-size=1440,900`
+    // produces a smaller viewport. Pin the layout size explicitly; the
+    // screenshots then carry the dimensions their names claim.
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
+    const load = cdp.waitEvent('Page.loadEventFired', opts.timeoutMs);
+    const navigation = await cdp.send('Page.navigate', { url: server.url });
+    if (navigation.errorText) fail(`browser-check: navigation failed: ${navigation.errorText}`);
+    await load;
+    await waitSelector(cdp, '[data-testid="frame-centre"]', opts.timeoutMs, 'app shell');
+
+    checks.push(await assertCookie(cdp, opts.timeoutMs));
+    checks.push(await assertWebSocket(cdp, opts.timeoutMs));
+    checks.push(await assertUi(cdp, opts.timeoutMs));
+    checks.push(await assertTurn(cdp, provider, opts.timeoutMs));
+    checks.push(await assertApprovalTurn(cdp, provider, opts.timeoutMs));
+    consoleFailures(cdp, { allowAbortedWebSocket: true });
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');
+    const wideFile = path.join(evidenceDir, `browser-gate-${stamp}-1440.png`);
+    checks.push(`screenshot 1440x900 ${wideFile} (${await capture(cdp, wideFile)} bytes)`);
+
+    checks.push(await assertNarrow(cdp, opts.timeoutMs));
+    const narrowFile = path.join(evidenceDir, `browser-gate-${stamp}-700.png`);
+    checks.push(`screenshot 700x900 ${narrowFile} (${await capture(cdp, narrowFile)} bytes)`);
+    consoleFailures(cdp, { allowAbortedWebSocket: true });
+
+    await cdp.send('Browser.close').catch(() => {});
+    cdp.close();
+    cdp = null;
+
+    if (opts.json) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            ok: true,
+            binary,
+            browser,
+            url: redactToken(server.url),
+            session: server.sessionId,
+            checks,
+            screenshots: [wideFile, narrowFile],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } else {
+      process.stdout.write(`browser-check: binary=${binary}\n`);
+      process.stdout.write(`browser-check: browser=${browser}\n`);
+      for (const check of checks) process.stdout.write(`PASS ${check}\n`);
+      process.stdout.write(`browser-check: ok (${checks.length} checks)\n`);
+    }
+    return 0;
+  } finally {
+    cleanup();
+    if (opts.keep) process.stderr.write(`browser-check: kept ${temp}\n`);
+  }
+}
+
+let exitCode = 0;
+try {
+  exitCode = await main();
+} catch (error) {
+  process.stderr.write(`${error.message}\n`);
+  exitCode = error instanceof UsageError ? 2 : 1;
+}
+process.exit(exitCode);

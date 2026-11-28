@@ -47,9 +47,10 @@ pub const BLOBS_DIR: &str = "blobs";
 
 /// The meta key `read_image` records so a later turn can find its file again.
 pub const IMAGE_PATH_META: &str = "imagePath";
-
-/// The meta key naming the image's type.
-pub const MEDIA_TYPE_META: &str = "mediaType";
+/// Written by `read_image` only when the host approved a path outside the
+/// workspace. It is not a model argument; the history hook refuses an absolute
+/// path unless this result says the approval happened.
+pub const IMAGE_OUTSIDE_META: &str = "outsideWorkspace";
 
 /// Re-read the file a tool pointed at.
 ///
@@ -69,7 +70,22 @@ fn tool_image(workspace: &Path, message: &Message) -> Option<ContentPart> {
     // the workspace, and re-sniff: the file may have been replaced by text
     // since the tool read it, and a wrong media type fails the request rather
     // than degrading.
-    let absolute = hearth_tool::resolve(workspace, relative).ok()?;
+    let outside = meta
+        .get(IMAGE_OUTSIDE_META)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let absolute = if outside {
+        let path = PathBuf::from(relative);
+        if !path.is_absolute() {
+            return None;
+        }
+        path
+    } else {
+        hearth_tool::resolve(workspace, relative).ok()?
+    };
+    if std::fs::metadata(&absolute).ok()?.len() > hearth_tool::MAX_IMAGE_BYTES {
+        return None;
+    }
     let data = std::fs::read(&absolute).ok()?;
     let sniffed = sniff_image(&data)?;
     Some(ContentPart::image(sniffed, data))
@@ -242,12 +258,46 @@ mod tests {
         let workspace = root.join("ws");
         std::fs::create_dir_all(&workspace).expect("workspace");
         // The secret lives beside the workspace, not inside it.
-        std::fs::write(root.join("secret.png"), [0x89, 0x50, 0x4E, 0x47]).expect("secret");
+        let outside = root.join("secret.png");
+        std::fs::write(&outside, [0x89, 0x50, 0x4E, 0x47]).expect("secret");
         let hook = parts_hook(&root, Some(workspace));
         let parts = hook(&tool_message(
             serde_json::json!({"imagePath": "../secret.png"}),
         ));
         assert!(parts.is_empty());
+
+        // An absolute path is not a second way out: without the host-written
+        // approval marker it is refused exactly like a relative escape.
+        let absolute = hook(&tool_message(serde_json::json!({
+            "imagePath": outside.to_string_lossy()
+        })));
+        assert!(absolute.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_approved_outside_tool_image_is_read_again() {
+        let root =
+            std::env::temp_dir().join(format!("hearth-attach-{}-outside-ok", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let outside = root.join("secret.png");
+        std::fs::write(&outside, [0x89, 0x50, 0x4E, 0x47]).expect("image");
+        let hook = parts_hook(&root, Some(workspace));
+        let parts = hook(&tool_message(serde_json::json!({
+            "imagePath": outside.to_string_lossy(),
+            "mediaType": "image/png",
+            "outsideWorkspace": true
+        })));
+        assert_eq!(parts.len(), 1);
+        match &parts[0] {
+            ContentPart::Image { media_type, data } => {
+                assert_eq!(media_type, "image/png");
+                assert_eq!(data, &[0x89, 0x50, 0x4E, 0x47]);
+            }
+            other => panic!("expected an image part, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -14,21 +14,23 @@
 // size caps is decided here — this file only renders what that module decided,
 // so a refusal is always a sentence the user can read rather than a file that
 // vanished.
-import { useEffect, useRef, useState } from 'react';
+//
+// The decisions themselves — draft, files, plan, slash commands, the two
+// re-entrancy guards, submit/stop — live in state/composerDraft.ts so the Morrow
+// shell draws the same composer without a second copy of the send path. This
+// file keeps the DOM: the picker, the caret and every ref to an element.
+import { useEffect, useRef } from 'react';
 import type { ChangeEvent } from 'react';
 import type { OutgoingAttachment } from '../api/client';
 import {
-  addFiles,
   formatBytes,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
-  removeAttachment,
-  toAttachments,
-  type AttachmentRefusal,
   type DraftAttachment,
 } from '../state/attachments';
 import { onAskRequested, snippetFor } from '../state/ask';
-import { runSlash, type SlashCommand } from '../state/slash';
+import { isSubmitKey, useComposerDraft } from '../state/composerDraft';
+import type { SlashCommand } from '../state/slash';
 import { t as ui } from '../i18n';
 
 
@@ -68,39 +70,37 @@ export function Composer({
     v1: formatBytes(MAX_ATTACHMENT_BYTES),
     v2: String(MAX_ATTACHMENTS),
   });
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
-  const [refusals, setRefusals] = useState<AttachmentRefusal[]>([]);
-  // 计划模式不是会话状态，只是这条消息的意图：打开时本条消息带 plan:true，
-  // 代理这一回合只能看、不能写。它不写进任何地方，所以刷新页面就回到关闭——
-  // 一个悄悄留在打开位置的「只读」开关，会让下一条消息莫名其妙地不能改文件。
-  const [plan, setPlan] = useState(false);
-  // 一条斜杠命令的回话（切换结果、命令列表、没有这个命令）。它只是本地的
-  // 提示；命令本身已经由 onCommand 写进日志，刷新后由日志投影成命令节点，
-  // 而不是靠这条提示冒充历史。下一次输入就清掉，免得旧提示当过期的状态读。
-  const [notice, setNotice] = useState('');
-  const [reading, setReading] = useState(false);
-  // The refs, not the state, are the guard. React commits discrete events
-  // between events a browser delivers, so `sending` is enough for real input —
-  // but two dispatches inside one act() (a double click in a test, or any
-  // future caller that batches) both read the old state and both reach the
-  // network. ApprovalDialog learned this first; the composer matches it.
-  const sendingRef = useRef(false);
+  const {
+    draft,
+    setDraft,
+    changeDraft,
+    attachments,
+    remove,
+    refusals,
+    dismissRefusals,
+    reading,
+    addPicked,
+    plan,
+    togglePlan,
+    notice,
+    sending,
+    stopping,
+    steering,
+    blocked,
+    submit,
+    stop,
+  } = useComposerDraft({
+    disabled,
+    running,
+    onSend,
+    onSteer,
+    onStop,
+    onCommand,
+  });
   // 编辑器把选区交过来时要聚焦到这里，并把光标放到末尾：那段代码是问题前面的
   // 引用，光标必须落在它后面，否则用户一敲字就把引用切断了。
   const area = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
-  const stoppingRef = useRef(false);
-  // A pick is read asynchronously, so the handler must append to the list as it
-  // is when the read finishes, not as it was when the handler closed over it;
-  // two fast picks otherwise lose the first file.
-  const attachmentsRef = useRef<DraftAttachment[]>([]);
-  // Steering is a different verb with a different failure mode (409 when the
-  // turn ended meanwhile), so it is only offered when the surface can do it.
-  const steering = running && onSteer !== undefined;
-  const blocked = disabled || sending;
 
   useEffect(() => onAskRequested((ask) => {
     const snippet = snippetFor(ask);
@@ -113,12 +113,7 @@ export function Composer({
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
     }, 0);
-  }), []);
-
-  const commitAttachments = (next: DraftAttachment[]): void => {
-    attachmentsRef.current = next;
-    setAttachments(next);
-  };
+  }), [setDraft]);
 
   const pick = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const input = event.currentTarget;
@@ -126,101 +121,7 @@ export function Composer({
     // Clearing the input is what lets the same file be picked twice: a file
     // input only fires `change` when its value differs from the last one.
     input.value = '';
-    setReading(true);
-    try {
-      const result = await addFiles(picked, attachmentsRef.current);
-      if (result.added.length > 0) {
-        commitAttachments([...attachmentsRef.current, ...result.added]);
-      }
-      // Refusals replace, they do not accumulate: the alert describes the pick
-      // that just happened, and the next pick (or a successful send) clears it.
-      setRefusals(result.refused);
-    } finally {
-      setReading(false);
-    }
-  };
-
-  const submit = async (): Promise<void> => {
-    if (sendingRef.current || blocked || reading || draft.trim() === '') return;
-    // 斜杠命令在附件之前处理：命令没有「附带文件」这回事，先把它挡在门外，
-    // 免得一份附件跟着一条不发送的命令被静默丢掉。
-    const command = runSlash(draft, plan);
-    if (command.handled) {
-      if (command.command !== undefined && onCommand !== undefined) {
-        // The log is the only truth: record the command before applying it.
-        // A failed record keeps the draft and the plan flag, so the user can
-        // retry instead of being told a command happened that has no row.
-        sendingRef.current = true;
-        setSending(true);
-        try {
-          const accepted = await onCommand(command.command);
-          if (!accepted) return;
-          setDraft('');
-          setPlan((was) => command.plan ?? was);
-          setNotice(command.message ?? '');
-        } catch {
-          // The store reports the failure in its own banner; keep the draft.
-        } finally {
-          sendingRef.current = false;
-          setSending(false);
-        }
-        return;
-      }
-      setDraft('');
-      setPlan((was) => command.plan ?? was);
-      setNotice(command.message ?? '');
-      return;
-    }
-    const files = toAttachments(attachmentsRef.current);
-    // A steer has no attachments on the wire (SteerRequest carries only text),
-    // so steering with a file attached would drop it without a word. Refuse
-    // instead: a sentence is recoverable, a lost screenshot is not.
-    if (steering && files.length > 0) {
-      setRefusals([
-        {
-          name: null,
-          reason:
-            ui("dyn.696c76d72c"),
-        },
-      ]);
-      return;
-    }
-    sendingRef.current = true;
-    setSending(true);
-    try {
-      // 引导是往运行中的回合里塞一句话，它没有 plan 这个概念：那一回合的权限
-      // 早已按它自己的消息决定了，所以只有新消息才带这个意图。
-      const accepted = steering ? await onSteer(draft) : await onSend(draft, files, plan);
-      if (accepted) {
-        // Cleared on acceptance only. A failed send keeps the text and the
-        // files: the store reports the failure in its own banner, and a file
-        // the user picked from disk cannot be recovered by retyping.
-        setDraft('');
-        commitAttachments([]);
-        setRefusals([]);
-      }
-    } catch {
-      // A handler that throws instead of resolving false is a bug in the
-      // caller, but swallowing it here keeps the composer usable and the draft
-      // intact; the surface that owns the error banner reports the failure.
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
-    }
-  };
-
-  const stop = async (): Promise<void> => {
-    if (onStop === undefined || stoppingRef.current) return;
-    stoppingRef.current = true;
-    setStopping(true);
-    try {
-      await onStop();
-    } catch {
-      // Same reasoning as submit(): the button must come back.
-    } finally {
-      stoppingRef.current = false;
-      setStopping(false);
-    }
+    await addPicked(picked);
   };
 
   // 占位文字只说「这是什么」，快捷键全文进 title 与工具条小字：占位文字在
@@ -255,16 +156,14 @@ export function Composer({
           <button
             type="button"
             className="link-button"
-            onClick={() => {
-              setRefusals([]);
-            }}
+            onClick={dismissRefusals}
           >{ui('ui.6c14bd7f6f')}</button>
         </div>
       )}
 
       {attachments.length > 0 && (
         <ul className="composer-strip composer-attachments">
-          {attachments.map((attachment) => (
+          {attachments.map((attachment: DraftAttachment) => (
             <li key={attachment.id} className="composer-attachment">
               <span className="mono composer-attachment-name" title={attachment.name}>
                 {attachment.name}
@@ -278,7 +177,7 @@ export function Composer({
                 aria-label={ui("dyn.8123d266bf", { v1: attachment.name })}
                 disabled={blocked}
                 onClick={() => {
-                  commitAttachments(removeAttachment(attachmentsRef.current, attachment.id));
+                  remove(attachment.id);
                 }}
               >{ui('ui.2f752c005e')}</button>
             </li>
@@ -295,11 +194,10 @@ export function Composer({
         title={keyboardHint}
         disabled={blocked}
         onChange={(event) => {
-          setDraft(event.target.value);
-          setNotice('');
+          changeDraft(event.target.value);
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          if (isSubmitKey(event)) {
             event.preventDefault();
             void submit();
           }
@@ -344,9 +242,7 @@ export function Composer({
             aria-pressed={plan}
             title={ui('ui.067ff24200')}
             disabled={blocked || steering}
-            onClick={() => {
-              setPlan((was) => !was);
-            }}
+            onClick={togglePlan}
           >
             {plan ? ui("dyn.274a5d29aa") : ui("dyn.73ebb54e92")}
           </button>

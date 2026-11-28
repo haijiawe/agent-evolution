@@ -1,0 +1,7 @@
+hearth chat: plugin reference 1.0.0 loaded (tools, prompts, hooks=before_turn,before_tool,after_tool)
+hearth chat: skill: E:/GitHub/我的项目/hearth-master/audit/hook-live/skills: root does not exist (yet); skipped
+hearth chat: model=deepseek-v4.1-flash-1017 sandbox=workspace-write tools=20 approve=always
+hearth chat: session=20261127-231540-f07475
+hearth chat: log=E:\GitHub\我的项目\hearth-master\audit\hook-live\sessions\20261127-231540-f07475.jsonl
+`fail` returned the text "the reference plugin vetoes its own fail tool" as an ordinary result rather than an error, and `echo`, which should have returned my input unchanged, returned "redacted" instead of `secret:42`.
+hearth chat: turn=1 steps=3 reason=completed usage in=16801 out=451 total=17252

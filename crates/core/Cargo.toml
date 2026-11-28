@@ -13,3 +13,7 @@ getrandom.workspace = true
 # `sha256_hex`, the content digest that appears in `file/write` and in a market
 # record. ring is already in the binary for rustls, so this adds no new code.
 ring.workspace = true
+
+# base64 is a shared codec now (`core::codec`), not a phone-pairing detail: the
+# server and llm both had hand-written copies that drifted on padding.
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }

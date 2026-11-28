@@ -355,6 +355,25 @@ fn decode_empty_tool_fragment_skipped() {
 }
 
 #[test]
+fn decode_tolerates_null_strings_from_openai_gateways() {
+    // A real gateway sends role-only chunks with `"content": null`, then
+    // repeats a tool call with `"name": null` before the arguments arrive.
+    // Both are valid "no text" spellings; the old decoder rejected the whole
+    // stream at the first one.
+    let role = r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning":null,"reasoning_content":null}}]}"#;
+    assert!(sse::decode_event(role).unwrap().is_empty());
+
+    let repeated = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":null,"function":{"name":null,"arguments":"{}"}}]}}]}"#;
+    let deltas = sse::decode_event(repeated).unwrap();
+    assert_eq!(deltas.len(), 1);
+    let call = deltas[0].tool_call.as_ref().unwrap();
+    assert_eq!(call.index, 0);
+    assert_eq!(call.id, "");
+    assert_eq!(call.name, "");
+    assert_eq!(call.args_fragment, "{}");
+}
+
+#[test]
 fn decode_broken_json_is_bad_event() {
     let payload = "{not json";
     let err = sse::decode_event(payload).unwrap_err();

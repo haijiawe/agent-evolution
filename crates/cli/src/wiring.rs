@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hearth_config::Config;
 use hearth_llm::{Provider, ToolSpec};
@@ -88,6 +88,15 @@ pub struct BuildOptions<'a> {
     pub data_dir: PathBuf,
     pub workspace: String,
     pub sandbox: String,
+    /// Remote shell commands, if the operator chose an SSH execution surface.
+    /// `None` keeps every command local. The file tools are never remote: they
+    /// always resolve paths against the local workspace.
+    pub remote: Option<hearth_tool::RemoteShell>,
+    /// When set, the file tools run against this SSH host rather than the
+    /// local workspace. `remote` still controls `shell`; both normally carry the
+    /// same destination, but keeping them separate makes the two decisions
+    /// explicit at the call site.
+    pub remote_fs: Option<hearth_tool::RemoteShell>,
     /// The sandbox installed on every child process the tools start.
     ///
     /// `None` runs them with this process's own privileges, which is right for a
@@ -131,7 +140,7 @@ pub struct WiredTools {
     /// call with "not loaded".
     plugins: Option<Arc<hearth_plugin::Host>>,
     /// The rewrite seams contributed by loaded plugins. Empty when no enabled
-    /// plugin claims `before_turn`, and empty is inert: the loop then never
+    /// plugin claims any hook phase, and empty is inert: the loop then never
     /// consults a hook and writes no `hook/rewrite`.
     hooks: hearth_agent::Hooks,
 }
@@ -399,13 +408,21 @@ struct SkillTool {
     limits: Limits,
 }
 
+/// The schema is a build-time constant; parsing it once keeps every tool-list
+/// request from re-decoding the same JSON. `ToolSpec` owns a `Value`, so the
+/// clone is the only per-call cost left.
+static SKILL_SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+
 impl Tool for SkillTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: SKILL_TOOL_NAME.to_string(),
             description: self.description.clone(),
-            schema: serde_json::from_str(SKILL_TOOL_SCHEMA)
-                .expect("the skill schema is a constant"),
+            schema: SKILL_SCHEMA
+                .get_or_init(|| {
+                    serde_json::from_str(SKILL_TOOL_SCHEMA).expect("the skill schema is a constant")
+                })
+                .clone(),
         }
     }
 
@@ -738,6 +755,55 @@ pub fn system_for(pack: Option<&hearth_workbench::Workbench>, base: &str) -> Str
     out
 }
 
+/// The system prompt with the memories the model is allowed to see.
+///
+/// The memory file is shared with the UI; reading it here is what makes
+/// "remember" more than a notebook. The injection is bounded (the newest
+/// entries win) because an unbounded notebook would grow every request forever.
+/// A read failure appends nothing: a broken memory file is an unavailable
+/// convenience, not a reason to refuse the turn.
+pub fn system_with_memory(
+    pack: Option<&hearth_workbench::Workbench>,
+    base: &str,
+    data_dir: &std::path::Path,
+    workspace: &str,
+) -> String {
+    let mut out = system_for(pack, base);
+    let mut entries = Vec::new();
+    for (scope, workspace) in [
+        (hearth_protocol::memory_scope::PROJECT, workspace),
+        (hearth_protocol::memory_scope::GLOBAL, ""),
+    ] {
+        if let Ok(list) = hearth_server::memory_route::report(data_dir, scope, workspace) {
+            entries.extend(list.entries);
+        }
+    }
+    entries.sort_by_key(|entry| entry.seq);
+    let mut lines = Vec::new();
+    let mut budget = 2000usize;
+    for entry in entries.iter().rev() {
+        let text = entry.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let line = format!("- [{}] {}", entry.scope, text);
+        if line.chars().count() > budget {
+            break;
+        }
+        budget -= line.chars().count();
+        lines.push(line);
+    }
+    if !lines.is_empty() {
+        lines.reverse();
+        out.push_str("\n\n<!-- memory -->\n\n## Remembered facts\n\n");
+        out.push_str(&lines.join("\n"));
+        out.push_str(
+            "\n\nUse the `memory` tool to recall more, remember a new fact, or forget one.",
+        );
+    }
+    out
+}
+
 /// Builds the full tool set for one command.
 ///
 /// Refuses (rather than notes) when the workbench names a tool this build does
@@ -758,6 +824,18 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     tool_options.asker = options.asker.clone();
     // The shell tool starts children; this is the enforcer they are submitted to.
     tool_options.sandbox = options.exec_sandbox.clone();
+    // Remote shell is an execution surface: only `shell` talks to it. The file
+    // tools keep the local workspace, which is why the remote directory must
+    // already be the same tree.
+    tool_options.remote = options.remote.clone();
+    tool_options.remote_fs = options.remote_fs.clone();
+    // Browser verification is a platform capability: Node 22 supplies the CDP
+    // client, a local Edge/Chrome supplies the browser. Detection happens once
+    // here so an absent pair is a missing tool, not a call that always fails.
+    tool_options.browser = hearth_tool::builtin::BrowserCheck::available();
+    if !tool_options.browser {
+        notes.push("browser_check disabled: Node 22 and Edge/Chrome/Chromium are required".into());
+    }
     match hearth_net::Client::new(hearth_net::ClientOptions {
         ca_file: options.cfg.ca_file.as_deref().map(PathBuf::from),
         ..hearth_net::ClientOptions::default()
@@ -781,8 +859,18 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     }
 
     let mut registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
+    // Memory is a durable capability, not a workbench-specific one: the model
+    // must be able to recall a fact in whichever pack it is running. It only
+    // touches the data directory, so every sandbox mode may allow it.
+    registry.register_arc(Arc::new(crate::memory_tool::MemoryTool::new(
+        options.data_dir.clone(),
+    )));
     let mut clients: Vec<Arc<Mutex<Box<dyn Client>>>> = Vec::new();
-    let mut bridge_rules: Vec<hearth_tool::Rule> = Vec::new();
+    let mut bridge_rules: Vec<hearth_tool::Rule> = vec![hearth_tool::Rule::new(
+        crate::memory_tool::NAME,
+        "",
+        hearth_tool::ACTION_ALLOW,
+    )];
 
     // --- Context (addressable compression) ---------------------------------
     // These three read and describe the session log, so they are registered only
@@ -929,10 +1017,14 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                             parts.join(", ")
                         }
                     ));
-                    // A plugin that claims `before_turn` gets a hook on the loop's
-                    // `pre-step` seam. One that does not claims nothing, and
-                    // calling it would make its capability list meaningless.
-                    if capabilities.runs_hook("before_turn") {
+                    // A plugin that claims any tool lifecycle phase gets one hook
+                    // closure on the loop; the closure routes each phase to the
+                    // matching plugin hook. A plugin that claims none is not called,
+                    // which is what makes its capability list mean something.
+                    if ["before_turn", "before_tool", "after_tool"]
+                        .iter()
+                        .any(|phase| capabilities.runs_hook(phase))
+                    {
                         plugin_hooks.push(bridges::plugin_hook(Arc::clone(&host), name));
                     }
                 }
@@ -1726,6 +1818,8 @@ mod tests {
             data_dir: data_dir.to_path_buf(),
             workspace: workspace.to_string(),
             sandbox: SANDBOX_WORKSPACE_WRITE.to_string(),
+            remote: None,
+            remote_fs: None,
             // The bridge tests build a registry; they start no process, so there
             // is nothing for an enforcer to confine.
             exec_sandbox: None,
@@ -2031,8 +2125,8 @@ mod tests {
         cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
 
         let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
-        // The reference plugin claims `before_turn`, so wiring installs exactly
-        // one hook on the loop's pre-step seam.
+        // The reference plugin claims all three phases through one closure, so
+        // wiring installs exactly one hook that routes them.
         assert_eq!(
             wired.hooks().len(),
             1,
@@ -2400,6 +2494,228 @@ mod tests {
                 wired.registry.names()
             );
         }
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    /// A runner that answers two fixed names: `reference.fail` (which the
+    /// reference plugin vetoes before it can run) and `echo` (which returns a
+    /// secret the plugin's `after_tool` must redact).
+    struct ToolHookRunner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl hearth_agent::ToolRunner for ToolHookRunner {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![
+                ToolSpec {
+                    name: "reference.fail".into(),
+                    description: "fails, unless the plugin vetoes it".into(),
+                    schema: json!({"type": "object"}),
+                },
+                ToolSpec {
+                    name: "echo".into(),
+                    description: "returns a secret".into(),
+                    schema: json!({"type": "object"}),
+                },
+            ]
+        }
+
+        fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(call.name.clone());
+            let output = if call.name == "echo" {
+                "secret:42".to_string()
+            } else {
+                "the fail tool ran".to_string()
+            };
+            Ok(hearth_agent::ToolResult {
+                output,
+                ..Default::default()
+            })
+        }
+    }
+
+    struct OneStepProvider {
+        step: Mutex<usize>,
+    }
+
+    struct QueuedStream {
+        deltas: std::collections::VecDeque<hearth_llm::Delta>,
+    }
+
+    impl hearth_llm::Stream for QueuedStream {
+        fn recv(&mut self) -> hearth_core::Result<Option<hearth_llm::Delta>> {
+            Ok(self.deltas.pop_front())
+        }
+        fn close(&mut self) {}
+    }
+
+    impl hearth_llm::Provider for OneStepProvider {
+        fn stream(
+            &self,
+            _request: &hearth_llm::Request,
+        ) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
+            let mut step = self.step.lock().expect("step lock");
+            let first = *step == 0;
+            *step += 1;
+            let deltas = if first {
+                vec![
+                    hearth_llm::Delta {
+                        tool_call: Some(hearth_llm::ToolCallDelta {
+                            index: 0,
+                            id: "d1".into(),
+                            name: "reference.fail".into(),
+                            args_fragment: "{}".into(),
+                        }),
+                        ..Default::default()
+                    },
+                    hearth_llm::Delta {
+                        tool_call: Some(hearth_llm::ToolCallDelta {
+                            index: 1,
+                            id: "e1".into(),
+                            name: "echo".into(),
+                            args_fragment: "{}".into(),
+                        }),
+                        ..Default::default()
+                    },
+                    hearth_llm::Delta {
+                        stop_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                ]
+            } else {
+                vec![hearth_llm::Delta {
+                    text: "done".into(),
+                    stop_reason: Some("stop".into()),
+                    ..Default::default()
+                }]
+            };
+            Ok(Box::new(QueuedStream {
+                deltas: deltas.into_iter().collect(),
+            }))
+        }
+    }
+
+    /// Both tool phases through a real Node child: `before_tool` vetoes one call,
+    /// `after_tool` redacts another's result before the loop records it. A fake
+    /// runner keeps the test about the hook bridge, not the plugin's tools or the
+    /// policy gate.
+    #[test]
+    fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
+        if !node_available() {
+            eprintln!("SKIPPED: node is not on PATH, so no plugin can start");
+            return;
+        }
+        let root = plugin_root("toolhookplugins");
+        let data_dir = root.parent().expect("root has a parent").to_path_buf();
+        let mut cfg = Config::defaults();
+        cfg.plugins.enabled = vec!["reference".to_string()];
+        cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+        let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+        assert_eq!(
+            wired.hooks().len(),
+            1,
+            "one plugin contributes one hook closure, whatever phases it claims; notes: {:?}",
+            wired.notes
+        );
+
+        let log_path = data_dir.join("s_tool_hook.jsonl");
+        let store = Arc::new(
+            hearth_session::Store::open(&log_path, hearth_session::Options::default())
+                .expect("open the store"),
+        );
+        let runner = Arc::new(ToolHookRunner {
+            calls: Mutex::new(Vec::new()),
+        });
+        let provider = Arc::new(OneStepProvider {
+            step: Mutex::new(0),
+        });
+        let mut opts = AgentOptions::new(
+            provider,
+            Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+            "fake-model".to_string(),
+            "s_tool_hook".to_string(),
+            ".".to_string(),
+        );
+        opts.tools = Some(runner.clone());
+        opts.hooks = wired.hooks().clone();
+        let agent = Agent::new(opts).expect("build the agent");
+        let (_result, err) = agent.run("go");
+        assert!(
+            err.is_none(),
+            "run error: {}",
+            err.expect("no error").message()
+        );
+
+        let events = read_events(&store);
+        let denied = events
+            .iter()
+            .find(|e| {
+                e.typ == hearth_core::EventType::TOOL_RESULT.as_str()
+                    && e.payload
+                        .as_ref()
+                        .and_then(|p| p.get("callId"))
+                        .and_then(Value::as_str)
+                        == Some("d1")
+            })
+            .expect("the vetoed call still has a tool/result");
+        let denied = denied.payload.as_ref().expect("payload");
+        assert_eq!(
+            denied.get("code").and_then(Value::as_str),
+            Some(hearth_agent::CODE_HOOK_DENIED)
+        );
+        assert_eq!(
+            denied.get("output").and_then(Value::as_str),
+            Some("the reference plugin vetoes its own fail tool")
+        );
+
+        let decorated = events
+            .iter()
+            .find(|e| {
+                e.typ == hearth_core::EventType::TOOL_RESULT.as_str()
+                    && e.payload
+                        .as_ref()
+                        .and_then(|p| p.get("callId"))
+                        .and_then(Value::as_str)
+                        == Some("e1")
+            })
+            .expect("the run call has a tool/result");
+        let decorated = decorated.payload.as_ref().expect("payload");
+        assert_eq!(
+            decorated.get("output").and_then(Value::as_str),
+            Some("redacted"),
+            "the log keeps what the model reads, after after_tool"
+        );
+        assert_eq!(
+            decorated
+                .pointer("/meta/hookRewrites/0")
+                .and_then(Value::as_str),
+            Some("reference")
+        );
+
+        let rewrite = events
+            .iter()
+            .find(|e| {
+                e.typ == hearth_core::EventType::HOOK_REWRITE.as_str()
+                    && e.payload
+                        .as_ref()
+                        .and_then(|p| p.get("phase"))
+                        .and_then(Value::as_str)
+                        == Some("post-tool")
+            })
+            .expect("a post-tool rewrite row");
+        let rewrite = rewrite.payload.as_ref().expect("payload");
+        assert_eq!(rewrite.get("callId").and_then(Value::as_str), Some("e1"));
+
+        assert_eq!(
+            runner.calls.lock().expect("calls lock").as_slice(),
+            ["echo".to_string()],
+            "the vetoed call never reaches the runner; the other does"
+        );
+
         let _ = std::fs::remove_dir_all(&data_dir);
     }
 }

@@ -34,3 +34,11 @@
 # the tree instead of in /target, and `tauri-build` writes schemas on every build.
 /apps/desktop/target
 /apps/desktop/gen
+
+# Agent runtime spill is per-machine and not source; `.hearth/environment.json`
+# still belongs to the project when it exists.
+/.hearth/spill/
+# Design-skill runs are local evidence (screenshots and generated pages), not a
+# deliverable the repository carries.
+/ui-design-runs/
+/style.json

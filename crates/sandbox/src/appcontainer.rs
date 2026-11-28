@@ -911,17 +911,16 @@ pub fn run_in_container(
     let writable = spec.mode == "workspace-write";
     let outcome = (|| -> CoreResult<()> {
         debug_log("grant: workspace");
-        // Only the workspace itself: the container already walks the components above
-        // it (that is how the tests' children reach a copy of themselves in %TEMP%),
-        // and granting them would rewrite the DACL of every directory up to the drive
-        // root on every fresh workspace. Extra paths are different: a tool that stats
-        // its way to `~/.gitconfig` needs read attributes on the ancestors too, so
-        // those go through `grant_path`.
-        grant_entry(
+        // The workspace itself gets the package SID, and every ancestor gets a
+        // non-inherited traverse ACE. Granting only the workspace leaf is not
+        // enough: opening `E:\work\repo` still walks `E:\work` and `E:\`, and a
+        // component with no ACE for the container answers "permission denied"
+        // for the whole path. This is the same reason `grant_path` exists for
+        // extra paths; the workspace grant used to skip those ancestors.
+        grant_path(
             workspace,
             sid,
             if writable { ACCESS_WRITE } else { ACCESS_READ },
-            true,
         )?;
         debug_log("grant: extras");
         if writable {

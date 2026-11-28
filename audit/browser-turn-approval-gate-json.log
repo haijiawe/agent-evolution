@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "binary": "C:\\hearth-target\\hearth\\debug\\hearth.exe",
+  "browser": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "url": "http://127.0.0.1:54548/?token=<redacted>#/s/s_003c0cfjdykcvpnz56txs26s98",
+  "session": "s_003c0cfjdykcvpnz56txs26s98",
+  "checks": [
+    "cookie hearth_token HttpOnly SameSite=Strict path=/",
+    "websocket 101 subprotocol=hearth.v1",
+    "ui title=\"未命名会话\" status=\"在线\"",
+    "turn reply=\"BROWSER GATE TURN OK\" requests=1",
+    "approval tool=call_browser_gate reply=\"BROWSER GATE APPROVAL OK\" requests=3",
+    "screenshot 1440x900 E:\\GitHub\\我的项目\\hearth-master\\audit\\browser-gate\\browser-gate-2026-11-28_05-21-36-008-1440.png (136374 bytes)",
+    "narrow 700px drawer button visible",
+    "screenshot 700x900 E:\\GitHub\\我的项目\\hearth-master\\audit\\browser-gate\\browser-gate-2026-11-28_05-21-36-008-700.png (59083 bytes)"
+  ],
+  "screenshots": [
+    "E:\\GitHub\\我的项目\\hearth-master\\audit\\browser-gate\\browser-gate-2026-11-28_05-21-36-008-1440.png",
+    "E:\\GitHub\\我的项目\\hearth-master\\audit\\browser-gate\\browser-gate-2026-11-28_05-21-36-008-700.png"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "sessions_activity_invalid_limit_400",
+  "description": "?limit=0 is refused with 400 rather than silently treated as the default, because a page size of zero means nothing and guessing one would hide the caller's mistake.",
+  "setup": "session",
+  "request": {
+    "method": "GET",
+    "path": "/api/sessions/$SESSION/activity?limit=0"
+  },
+  "expect": {
+    "status": 400
+  }
+}

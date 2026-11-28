@@ -173,31 +173,54 @@ export function languageFor(path: string): string {
 }
 
 /**
- * The editor theme, matching the shell's own palette.
+ * The editor themes, matching the shell's own palette.
  *
  * Defined here rather than in CSS because Monaco draws on a canvas and reads
- * colours from its theme registry. `vs-dark` is close but its background is
- * lighter than this UI's, and a rectangle of somebody else's dark grey inside
- * the pane reads as a rendering bug.
+ * colours from its theme registry. Two themes, not one: a dark editor inside a
+ * light shell reads as somebody else's window pasted into the page. The
+ * light/dark choice follows `<html data-theme>`, the same attribute the rest of
+ * the interface uses, and `EditorPane` re-applies it when that attribute changes.
  */
-const THEME = 'hearth-dark';
+const LIGHT_THEME = 'hearth-light';
+const DARK_THEME = 'hearth-dark';
+
+export function currentTheme(): string {
+  return document.documentElement.dataset['theme'] === 'dark' ? DARK_THEME : LIGHT_THEME;
+}
 
 export function applyTheme(): void {
-  monaco.editor.defineTheme(THEME, {
+  monaco.editor.defineTheme(LIGHT_THEME, {
+    base: 'vs',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#fbfdfd',
+      'editor.foreground': '#07161a',
+      'editorLineNumber.foreground': '#8aa0a4',
+      'editorLineNumber.activeForeground': '#0a4a57',
+      'editor.selectionBackground': '#cfe9ec',
+      'editor.inactiveSelectionBackground': '#e3f2f3',
+      'editor.lineHighlightBackground': '#f2f8f8',
+      'editorCursor.foreground': '#0a4a57',
+      'editorIndentGuide.background1': 'rgba(7, 34, 40, 0.08)',
+      'editorIndentGuide.activeBackground1': 'rgba(7, 34, 40, 0.16)',
+    },
+  });
+  monaco.editor.defineTheme(DARK_THEME, {
     base: 'vs-dark',
     inherit: true,
     rules: [],
     colors: {
-      'editor.background': '#0f1115',
-      'editor.foreground': '#d8dbe2',
-      'editorLineNumber.foreground': '#4a5160',
-      'editorLineNumber.activeForeground': '#9aa3b2',
-      'editor.selectionBackground': '#2d3a52',
-      'editor.lineHighlightBackground': '#171a20',
-      'editorCursor.foreground': '#ff8a3d',
-      'editorIndentGuide.background1': '#20242c',
+      'editor.background': '#0b1d22',
+      'editor.foreground': '#d9e8e9',
+      'editorLineNumber.foreground': '#4f7378',
+      'editorLineNumber.activeForeground': '#9fc3c7',
+      'editor.selectionBackground': '#12414a',
+      'editor.lineHighlightBackground': '#10282e',
+      'editorCursor.foreground': '#67d8e4',
+      'editorIndentGuide.background1': '#1b3a40',
     },
   });
 }
 
-export { monaco, THEME };
+export { monaco };

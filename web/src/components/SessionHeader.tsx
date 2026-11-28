@@ -11,6 +11,7 @@
 //       隐藏的面板损失任何宽度。
 //   @deepseek-ai/dsh-client-ui-chat           src/client/chat/ChatView.module.css
 // 没有搬品牌资产：Montserrat 字体、running-whale 图、DSH 名称与徽标都不在这里。
+import { useEffect, useState } from 'react';
 import type { WorkbenchInfo } from '../api/protocol';
 import { WorkbenchPicker } from './WorkbenchPicker';
 import '../styles/header.css';
@@ -54,6 +55,12 @@ export interface SessionHeaderProps {
   rightAvailable?: boolean;
   onToggleRight(): void;
   onSwitch(slug: string): void;
+  /** Rename the session. Absent when the host has no rename endpoint. */
+  onRename?(title: string): void;
+  /** The three Morrow panels promoted into the production shell. */
+  onOpenSearch?(): void;
+  onOpenMemory?(): void;
+  onOpenSchedules?(): void;
   onBack(): void;
 }
 
@@ -70,10 +77,22 @@ export function SessionHeader({
   rightAvailable = true,
   onToggleRight,
   onSwitch,
+  onRename,
+  onOpenSearch,
+  onOpenMemory,
+  onOpenSchedules,
   onBack,
 }: SessionHeaderProps) {
   const word = ui(STATUS_WORDS[status]);
   const rightLabel = rightOpen ? ui('header.collapseRight') : ui('header.expandRight');
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(title);
+  useEffect(() => setDraft(title), [title]);
+  const commit = (): void => {
+    const next = draft.trim();
+    setRenaming(false);
+    if (next !== '' && next !== title) onRename?.(next);
+  };
   return (
     <header className="hs-head" data-testid="session-header">
       <button
@@ -94,9 +113,41 @@ export function SessionHeader({
         <span className="hs-status-word">{word}</span>
       </span>
 
-      <h1 className="hs-title" data-testid="session-header-title" title={title}>
-        {title}
-      </h1>
+      {renaming && onRename ? (
+        <input
+          className="hs-title-input"
+          data-testid="session-title-input"
+          value={draft}
+          // eslint-disable-next-line jsx-a11y/no-autofocus
+          autoFocus
+          maxLength={60}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') commit();
+            if (event.key === 'Escape') {
+              setDraft(title);
+              setRenaming(false);
+            }
+          }}
+        />
+      ) : (
+        <h1 className="hs-title" data-testid="session-header-title" title={title}>
+          {title}
+        </h1>
+      )}
+      {onRename && !renaming && (
+        <button
+          type="button"
+          className="button button-ghost hs-rename"
+          data-testid="session-rename"
+          title={ui('重命名')}
+          aria-label={ui('重命名')}
+          onClick={() => setRenaming(true)}
+        >
+          ✎
+        </button>
+      )}
 
       <WorkbenchPicker
         value={workbench}
@@ -116,6 +167,49 @@ export function SessionHeader({
       >
         {loading ? ui("ui.f950213ab7") : model === '' ? ui("dyn.f1b46a8c5d") : model}
       </span>
+
+      {(onOpenSearch !== undefined ||
+        onOpenMemory !== undefined ||
+        onOpenSchedules !== undefined) && (
+        <div className="hs-tools" role="group" aria-label={ui('会话工具')}>
+          {onOpenSearch !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-search"
+              title={ui('ui.2b01bb6291')}
+              aria-label={ui('搜索')}
+              onClick={onOpenSearch}
+            >
+              {ui('搜索')}
+            </button>
+          )}
+          {onOpenMemory !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-memory"
+              title={ui('记忆')}
+              aria-label={ui('记忆')}
+              onClick={onOpenMemory}
+            >
+              {ui('记忆')}
+            </button>
+          )}
+          {onOpenSchedules !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-schedules"
+              title={ui('定时')}
+              aria-label={ui('定时')}
+              onClick={onOpenSchedules}
+            >
+              {ui('定时')}
+            </button>
+          )}
+        </div>
+      )}
 
       {rightAvailable && (
         <button

@@ -22,7 +22,6 @@ use crate::schema::{
 
 const DEFAULT_LIMIT: i32 = 50;
 const MAX_LIMIT: i32 = 200;
-pub(crate) const MAX_TITLE_BYTES: usize = 120;
 
 const ERR_CLOSED: &str = "store: closed";
 const ERR_BAD_CURSOR: &str = "store: malformed cursor";
@@ -128,37 +127,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn clip_rune_boundary(value: &str, max_bytes: usize) -> &str {
-    if value.len() <= max_bytes {
-        return value;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
-}
-
-/// First user message is the title: trimmed, whitespace runs collapsed, and
-/// clipped to 120 bytes without cutting a UTF-8 character in half.
-pub(crate) fn clip_title(value: &str) -> String {
-    let trimmed = value.trim();
-    let mut collapsed = String::with_capacity(trimmed.len());
-    let mut in_space = false;
-    for ch in trimmed.chars() {
-        if matches!(ch, '\n' | '\r' | '\t') {
-            if !in_space {
-                collapsed.push(' ');
-                in_space = true;
-            }
-        } else {
-            collapsed.push(ch);
-            in_space = false;
-        }
-    }
-    clip_rune_boundary(&collapsed, MAX_TITLE_BYTES).to_owned()
 }
 
 fn system_now_ms() -> i64 {
@@ -286,7 +254,7 @@ impl Store {
         if value.turns < 0 {
             value.turns = 0;
         }
-        value.title = clip_title(&value.title);
+        value.title = hearth_session::title_from_text(&value.title).unwrap_or_default();
         value
     }
 
@@ -457,15 +425,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clip_title_collapses_newlines_and_runes() {
-        // Go collapses runs of \n\r\t, not ordinary spaces: "a", space,
-        // newline, space, "b", tab, space, "c" keeps the surrounding spaces.
-        assert_eq!(clip_title(" a \n b\t c "), "a   b  c");
-        assert_eq!(clip_title("a\n\nb\tc"), "a b c");
+    fn title_uses_the_session_wide_rule() {
+        assert_eq!(
+            hearth_session::title_from_text(" a \n b\t c ").as_deref(),
+            Some("a b c")
+        );
         let long = "界".repeat(100);
-        let clipped = clip_title(&long);
-        assert_eq!(clipped.len(), 120); // 40 three-byte runes fit in 120 bytes
-        assert!(clipped.chars().all(|c| c == '界'));
+        let clipped = hearth_session::title_from_text(&long).expect("title");
+        assert_eq!(clipped.chars().count(), 61);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clipped.chars().filter(|c| *c == '界').count(), 60);
     }
 
     #[test]

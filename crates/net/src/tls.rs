@@ -120,16 +120,6 @@ enum Inner {
     Tls(Box<TlsStream>),
 }
 
-impl Connection {
-    /// A handle that can break a blocked read from another thread.
-    pub fn abort_handle(&self) -> Option<TcpStream> {
-        match &self.inner {
-            Inner::Plain(stream) => stream.try_clone().ok(),
-            Inner::Tls(stream) => stream.tcp.try_clone().ok(),
-        }
-    }
-}
-
 /// Connect to `url`, performing the TLS handshake when the scheme is https.
 ///
 /// `deadline` bounds the whole exchange: when it passes, reads fail with

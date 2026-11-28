@@ -3,7 +3,12 @@
 // scan (`scripts/audit-strings2.mjs`) proves there is no CJK literal outside
 // this table; this test proves the table itself covers every key.
 import { describe, expect, it } from 'vitest';
-import { getLocale, setLocale, statsCountText, t, tables } from './i18n';
+import { getLocale, loadEnglish, setLocale, statsCountText, t, tables } from './i18n';
+
+// The English table lives in its own chunk, so every test that reads it (or
+// switches to it) has to wait for that chunk once. This is the whole cost of
+// the split: `setLocale` is async now, and nothing else moved.
+await loadEnglish();
 
 const CJK = /[\u4e00-\u9fff]/;
 
@@ -27,28 +32,28 @@ describe('i18n table', () => {
     }
   });
 
-  it('pluralizes both counts in the stats pill', () => {
+  it('pluralizes both counts in the stats pill', async () => {
     const previous = getLocale();
     try {
-      setLocale('en');
+      await setLocale('en');
       expect(statsCountText(1, 1)).toBe('1 turn · 1 step');
       expect(statsCountText(2, 3)).toBe('2 turns · 3 steps');
     } finally {
-      setLocale(previous);
+      await setLocale(previous);
     }
   });
 
-  it('keeps turn-row punctuation in the active language', () => {
+  it('keeps turn-row punctuation in the active language', async () => {
     const previous = getLocale();
     try {
-      setLocale('en');
+      await setLocale('en');
       expect(t('row.turn.number', { turn: 1 })).toBe('Turn 1');
       expect(t('row.turn.reason', { reason: 'error' })).toBe(' (error)');
-      setLocale('zh');
+      await setLocale('zh');
       expect(t('row.turn.number', { turn: 1 })).toBe('第 1 轮');
       expect(t('row.turn.reason', { reason: 'error' })).toBe('（error）');
     } finally {
-      setLocale(previous);
+      await setLocale(previous);
     }
   });
 });

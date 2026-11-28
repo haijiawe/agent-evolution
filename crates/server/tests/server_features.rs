@@ -1833,3 +1833,67 @@ fn command_route_records_one_row_and_refuses_unknown_or_replayed_keys() {
     let (status, _, _) = fixture.api("POST", &path, Some(&json!({ "command": "/plan" })), &[]);
     assert_eq!(status, 428);
 }
+
+#[test]
+fn a_future_version_fails_the_whole_list_instead_of_being_omitted() {
+    let fixture = Fixture::default();
+    let workspace = unique_dir("future-version-workspace");
+    let session = fixture.create_session(&workspace);
+    let log = fixture.server.path(&session);
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .expect("open session log for append");
+    writeln!(
+        file,
+        r#"{{"v":2,"seq":999,"id":"future","ts":1,"session":"{session}","type":"session/start"}}"#
+    )
+    .expect("append future row");
+    drop(file);
+
+    // Law 2: an unknown version is an error for the file, not a row that can
+    // be skipped. A list that quietly drops this session would answer 200 with
+    // a shorter list and no way to tell that it lied.
+    let (status, _, bytes) = fixture.api("GET", "/api/sessions", None, &[]);
+    assert_eq!(
+        status,
+        500,
+        "list must refuse the future log: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body: Value = serde_json::from_slice(&bytes).expect("error body");
+    assert_eq!(body["error"]["code"], "log_read_failed");
+}
+
+#[test]
+fn an_external_rename_invalidates_the_cached_fold() {
+    let fixture = Fixture::default();
+    let workspace = fixture.data_dir().join("cache-workspace");
+    let session = fixture.create_session(&workspace);
+
+    // First read populates the cache.
+    let (status, _, bytes) = fixture.api("GET", &format!("/api/sessions/{session}"), None, &[]);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let before: Value = serde_json::from_slice(&bytes).expect("detail");
+    assert!(before["title"].as_str().unwrap_or_default().is_empty());
+
+    // A different Store handle is the same shape as `hearth goal` appending
+    // behind the server's back. The next read must notice the new length.
+    let path = fixture
+        .data_dir()
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let store = hearth_session::Store::open(&path, hearth_session::store::Options::default())
+        .expect("open second store");
+    let event = Event::new(
+        &session,
+        EventType::SESSION_RENAMED,
+        Some(json!({ "title": "renamed from outside" })),
+    );
+    store.append(&event).expect("external append");
+
+    let (status, _, bytes) = fixture.api("GET", &format!("/api/sessions/{session}"), None, &[]);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let after: Value = serde_json::from_slice(&bytes).expect("detail after rename");
+    assert_eq!(after["title"], "renamed from outside");
+}

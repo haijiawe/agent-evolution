@@ -5,10 +5,12 @@
 //! assignment (dense, one writer at a time) and crash repair (a torn final
 //! line is truncated away before the file is opened for append again).
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hearth_core::event::FORMAT_VERSION;
@@ -29,14 +31,83 @@ struct Inner {
     file: Option<File>,
     path: PathBuf,
     seq: u64,
+    /// Byte offset just past the last complete record this handle has seen.
+    /// `append` compares it with the file length under the sidecar lock, so a
+    /// cached handle notices another process's write without a full scan.
+    known_len: u64,
+    /// The writer state's generation when this handle last saw the file.
+    seen_generation: u64,
     pending: usize,
     options: Options,
+}
+
+/// The cross-process lock handle for one log, shared by every `Store` in this
+/// process that opens the same path.
+///
+/// H-04 used to take and release this file lock on **every** append. That is
+/// correct and costs a Windows lock/unlock syscall per event; the benchmark
+/// measured 89k -> 9k events/s. Holding it for the lifetime of the writer is
+/// what the Go tree did: one process writes a session, readers never lock, and
+/// a second writer gets a clear `Conflict` instead of silently interleaving.
+struct SharedWriter {
+    file: File,
+    state: Mutex<WriterState>,
+}
+
+#[derive(Default)]
+struct WriterState {
+    /// True once this process holds `file`'s lock. The state mutex is held for
+    /// the whole append, so two `Store` handles in one process serialize on it
+    /// instead of fighting over the same file handle.
+    held: bool,
+    /// Bumped after every successful append or exclusive transaction. A `Store`
+    /// whose `seen_generation` is behind must rescan before assigning seq; a
+    /// matching one knows the file has not changed since its last write.
+    generation: u64,
+}
+
+/// `Path -> Weak<SharedWriter>`: a writer is dropped (and its file lock
+/// released) when the last `Store` for that path goes away. A strong map would
+/// keep the lock alive for the life of the process.
+static WRITERS: OnceLock<Mutex<HashMap<PathBuf, Weak<SharedWriter>>>> = OnceLock::new();
+
+/// A short-lived lock used only while `open` scans/repairs. Dropping it
+/// releases the OS lock even when the scan returns an error (`?` unwinds).
+struct SidecarProbe(File);
+
+impl Drop for SidecarProbe {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// An exclusive cross-process write guard for a session log.
+///
+/// The lock lives on a sidecar file (`<log>.lock`), not on the log itself:
+/// Windows file locks are mandatory, and locking the log would deny readers
+/// while an append is in flight. The guard keeps the process-wide writer state
+/// mutex and marks this handle as holding it, so `append` from this handle does
+/// not try to take the state mutex again.
+pub struct StoreLock<'a> {
+    store: &'a Store,
+    _state: MutexGuard<'a, WriterState>,
+}
+
+impl Drop for StoreLock<'_> {
+    fn drop(&mut self) {
+        self.store.external_lock.store(false, Ordering::Release);
+        // Any append performed under this guard changed the log. Bump the
+        // generation so other handles rescan before their next seq.
+        self._state.generation = self._state.generation.wrapping_add(1);
+    }
 }
 
 /// An open session log. All methods take `&self` and serialise on one mutex:
 /// two writers appending at once is the case where "dense seq" is decided.
 pub struct Store {
     inner: Mutex<Inner>,
+    external_lock: AtomicBool,
+    writer: Arc<SharedWriter>,
 }
 
 impl Store {
@@ -45,19 +116,56 @@ impl Store {
     /// The version check happens before any truncation. A v2 log is someone
     /// else's truth; rewriting even its torn tail would destroy data this
     /// build cannot interpret, so refusal must be complete.
+    ///
+    /// Open does **not** acquire the lifetime writer lock: a read-only caller
+    /// (list, search, a CLI inspection) must be able to open while a writer is
+    /// live. It briefly tries the lock only to repair a torn tail, then lets it
+    /// go. The first `append` is what takes the lock for the life of this
+    /// process's writer.
     pub fn open(path: impl AsRef<Path>, options: Options) -> Result<Store> {
         let path = path.as_ref().to_path_buf();
+        let writer = shared_writer(&path)?;
+        let state = writer
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // Repair only if nobody (including this process) holds the writer
+        // lock. The probe is a separate file handle so a failed scan (v2 log)
+        // still releases it on the way out; the shared writer handle is never
+        // borrowed for this.
+        let probe = if state.held {
+            None
+        } else {
+            let file = open_sidecar(&path)?;
+            match file.try_lock() {
+                Ok(()) => Some(SidecarProbe(file)),
+                Err(std::fs::TryLockError::WouldBlock) => None,
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(Error::new(
+                        ErrorKind::Io,
+                        format!(
+                            "store: could not inspect lock {}: {error}",
+                            sidecar_path(&path).display()
+                        ),
+                    ))
+                }
+            }
+        };
         let (seq, good) = scan_log(&path)?;
+        let mut known_len = 0u64;
         if let Some(good) = good {
             let size = std::fs::metadata(&path)?.len();
-            if size > good {
+            if size > good && probe.is_some() {
                 // Windows returns "Access is denied" when `set_len` is called
                 // on a handle opened with O_APPEND. Truncate through a plain
                 // write handle, then drop it before opening the append handle.
-                let truncate = OpenOptions::new().write(true).open(&path)?;
-                truncate.set_len(good)?;
+                truncate_log(&path, good)?;
             }
+            known_len = good;
         }
+        drop(probe); // unlock before anyone can see a half-repaired file
+        let seen_generation = state.generation;
+        drop(state);
         let file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -68,9 +176,13 @@ impl Store {
                 file: Some(file),
                 path,
                 seq,
+                known_len,
+                seen_generation,
                 pending: 0,
                 options,
             }),
+            external_lock: AtomicBool::new(false),
+            writer,
         })
     }
 
@@ -80,10 +192,64 @@ impl Store {
     /// overwritten: the log is the only place identity and order exist, and a
     /// caller that supplies them could supply them wrongly.
     pub fn append(&self, event: &Event) -> Result<u64> {
+        if self.external_lock.load(Ordering::Acquire) {
+            // `lock_exclusive` already holds the process-wide writer state and
+            // the sidecar lock. Re-taking either here would deadlock.
+            let mut inner = self.lock();
+            return self.append_to(&mut inner, event);
+        }
+
+        // Process-wide writer state first, this handle's mutex second. Every
+        // append in the process shares the state mutex, so two `Store` handles
+        // cannot assign the same seq; the OS lock is taken once and held until
+        // the last `Store` for this path drops.
+        let mut state = self
+            .writer
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let mut inner = self.lock();
+        let mut just_acquired = false;
+        if !state.held {
+            self.writer.file.try_lock().map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "store: {} is being written by another process; \
+                         close that writer before appending",
+                        inner.path.display()
+                    ),
+                ),
+                std::fs::TryLockError::Error(error) => Error::new(
+                    ErrorKind::Io,
+                    format!("store: could not acquire write lock: {error}"),
+                ),
+            })?;
+            state.held = true;
+            just_acquired = true;
+        }
+        // While this process holds the OS lock, no other process can have
+        // grown the file. Only a first acquisition or another same-process
+        // handle's append (generation mismatch) needs a rescan. This is what
+        // removes the per-event metadata scan from the batch path.
+        if just_acquired || inner.seen_generation != state.generation {
+            refresh_locked(&mut inner)?;
+        }
+        let result = self.append_to(&mut inner, event);
+        // Bump after *any* attempt that reached the write path. A failed
+        // `sync_data` can leave a complete line on disk while returning an
+        // error, and a failed `write_all` can leave bytes behind; either way
+        // other handles must rescan rather than trust their cached seq.
+        state.generation = state.generation.wrapping_add(1);
+        inner.seen_generation = state.generation;
+        result
+    }
+
+    fn append_to(&self, inner: &mut Inner, event: &Event) -> Result<u64> {
         let Inner {
             file,
             seq,
+            known_len,
             pending,
             options,
             ..
@@ -109,6 +275,7 @@ impl Store {
         // Advance the counter only after the bytes are in the file: a failed
         // write that still bumped `seq` would leave a hole in the log.
         *seq = record.seq;
+        *known_len += line.len() as u64 + 1;
         *pending += 1;
 
         if !options.no_fsync && (options.sync_every <= 1 || *pending >= options.sync_every) {
@@ -134,6 +301,16 @@ impl Store {
         file.seek(SeekFrom::Start(0))?;
         let mut data = Vec::new();
         file.read_to_end(&mut data)?;
+        // A reader can now open while another writer is live (open only takes
+        // the sidecar lock to repair), so the tail may be a half-written line.
+        // A record without its newline is not a record; ignore it rather than
+        // failing the whole read.
+        if data.last() != Some(&b'\n') {
+            match data.iter().rposition(|&byte| byte == b'\n') {
+                Some(last) => data.truncate(last + 1),
+                None => return Ok(()),
+            }
+        }
 
         for chunk in data.split(|&b| b == b'\n') {
             if chunk.iter().all(|b| b.is_ascii_whitespace()) {
@@ -205,6 +382,52 @@ impl Store {
         self.lock().seq
     }
 
+    /// Take the cross-process write lock and refresh this handle's view of the
+    /// log. The returned guard must be held across the whole read-decide-write
+    /// sequence (goal CAS, for example); [`Store::append`] will not try to take
+    /// the same lock again while the guard is alive.
+    ///
+    /// This blocks until another process releases its writer. Use it for a short
+    /// read-decide-write transaction, not for a long-lived writer: a normal
+    /// `Store` holds the lock for its lifetime after its first append.
+    pub fn lock_exclusive(&self) -> Result<StoreLock<'_>> {
+        let mut state = self
+            .writer
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // Writer state first, handle mutex second — the same order `append` uses.
+        if !state.held {
+            self.writer.file.lock().map_err(|error| {
+                Error::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "store: could not lock {}: {error}; another process may be writing this session",
+                        sidecar_path(&self.path()).display()
+                    ),
+                )
+            })?;
+            state.held = true;
+        }
+        let mut inner = self.lock();
+        if self.external_lock.load(Ordering::Acquire) {
+            return Err(Error::new(
+                ErrorKind::Conflict,
+                "store: this handle already holds the exclusive write lock",
+            ));
+        }
+        self.external_lock.store(true, Ordering::Release);
+        if let Err(error) = refresh_locked(&mut inner) {
+            self.external_lock.store(false, Ordering::Release);
+            return Err(error);
+        }
+        drop(inner);
+        Ok(StoreLock {
+            store: self,
+            _state: state,
+        })
+    }
+
     pub fn path(&self) -> PathBuf {
         self.lock().path.clone()
     }
@@ -259,6 +482,149 @@ impl Store {
         self.inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+/// Read every complete record as a JSON value, refusing the whole file when a
+/// record carries a version this build does not understand.
+///
+/// This is the reader the server must use instead of `serde_json::from_str`
+/// per line. Two rules are deliberately different from a plain JSON scan:
+///
+/// - A trailing line without `\n` is torn, not a record. It is ignored so a
+///   reader never applies half an append.
+/// - A syntactically valid object without a recognised `v` is an unknown
+///   version, not "foreign data". The freeze in `docs/contracts/events-v1.md`
+///   says an unknown version is an error and the whole file must be refused.
+///
+/// Malformed JSON (a torn or foreign line) is skipped: the type is data, but a
+/// version is a contract. Payload members are not validated here; callers that
+/// need an [`Event`] use `Event::from_value`.
+pub fn read_values(path: impl AsRef<Path>) -> Result<Vec<serde_json::Value>> {
+    let path = path.as_ref();
+    let content = std::fs::read_to_string(path)?;
+    let mut out = Vec::new();
+    for line in content.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        let text = line.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        match value.get("v").and_then(serde_json::Value::as_u64) {
+            Some(v) if v == FORMAT_VERSION as u64 => {}
+            Some(v) => {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedVersion,
+                    format!(
+                        "store: unsupported event version v{v} in {}; this build reads v{FORMAT_VERSION}",
+                        path.display()
+                    ),
+                ))
+            }
+            None => {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedVersion,
+                    format!(
+                        "store: record without a version in {}; this build reads v{FORMAT_VERSION}",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+        out.push(value);
+    }
+    Ok(out)
+}
+
+/// A cursor over a growing log, for a resident reader such as the WebSocket
+/// tail. Unlike [`read_values`], each call reads only bytes after the last
+/// complete line, so a 25 ms poll does not re-parse the whole session.
+pub struct Tail {
+    file: File,
+    path: PathBuf,
+}
+
+impl Tail {
+    pub fn open(path: impl AsRef<Path>) -> Result<Tail> {
+        let path = path.as_ref().to_path_buf();
+        Ok(Tail {
+            file: File::open(&path)?,
+            path,
+        })
+    }
+
+    /// Read records starting at `offset` and return the offset just past the
+    /// last complete line. A trailing partial line is left for the next call.
+    pub fn read_after(&mut self, offset: u64) -> Result<(Vec<serde_json::Value>, u64)> {
+        let mut end = self.file.metadata()?.len();
+        // A rotated or truncated log is not a tail any more. Start over rather
+        // than seek past EOF and silently stop delivering events.
+        let mut start_offset = offset;
+        if end < start_offset {
+            self.file = File::open(&self.path)?;
+            start_offset = 0;
+            end = self.file.metadata()?.len();
+        }
+        if end <= start_offset {
+            return Ok((Vec::new(), start_offset));
+        }
+        self.file.seek(SeekFrom::Start(start_offset))?;
+        let mut data = Vec::new();
+        std::io::Read::by_ref(&mut self.file)
+            .take(end - start_offset)
+            .read_to_end(&mut data)?;
+
+        let mut values = Vec::new();
+        let mut position = start_offset;
+        let mut start = 0usize;
+        while let Some(relative) = data[start..].iter().position(|&byte| byte == b'\n') {
+            let stop = start + relative;
+            let text = &data[start..stop];
+            start = stop + 1;
+            position = start_offset + start as u64;
+            if text.iter().all(|byte| byte.is_ascii_whitespace()) {
+                continue;
+            }
+            let line = std::str::from_utf8(text).map_err(|error| {
+                Error::new(ErrorKind::Json, format!("store: log is not UTF-8: {error}"))
+            })?;
+            // A syntactically broken line is skipped: it was never a complete
+            // record, and the next full scan will truncate it as a torn tail.
+            // A *version* mismatch is different and must refuse the whole file
+            // (see the `v` match below): skipping a newer record would silently
+            // change what this build believes the session did.
+            let value: serde_json::Value = match serde_json::from_str(line.trim()) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            match value.get("v").and_then(serde_json::Value::as_u64) {
+                Some(v) if v == FORMAT_VERSION as u64 => {}
+                Some(v) => {
+                    return Err(Error::new(
+                        ErrorKind::UnsupportedVersion,
+                        format!(
+                        "store: unsupported event version v{v}; this build reads v{FORMAT_VERSION}"
+                    ),
+                    ))
+                }
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::UnsupportedVersion,
+                        format!(
+                            "store: record without a version; this build reads v{FORMAT_VERSION}"
+                        ),
+                    ))
+                }
+            }
+            values.push(value);
+        }
+        Ok((values, position))
     }
 }
 
@@ -366,4 +732,126 @@ pub(crate) fn now_millis() -> Result<i64> {
     })?;
     i64::try_from(elapsed.as_millis())
         .map_err(|_| Error::new(ErrorKind::Io, "store: system clock is out of range"))
+}
+
+/// The sidecar file every writer locks. It is deliberately not the log: on
+/// Windows a file lock is mandatory, and locking the log would make concurrent
+/// readers fail while an append is in flight.
+fn sidecar_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // `sessions/` is a contract: the server and its tests expect every entry
+    // there to be a `.jsonl` log. Keep locks in `data/locks/` beside it.
+    let lock_dir = if parent.file_name().is_some_and(|name| name == "sessions") {
+        parent.parent().unwrap_or(parent).join("locks")
+    } else {
+        parent.join("locks")
+    };
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".lock");
+    lock_dir.join(name)
+}
+
+fn open_sidecar(path: &Path) -> Result<File> {
+    let lock_path = sidecar_path(path);
+    if let Some(parent) = lock_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?)
+}
+
+fn shared_writer(path: &Path) -> Result<Arc<SharedWriter>> {
+    let registry = WRITERS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = registry.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(existing) = map.get(path).and_then(Weak::upgrade) {
+        return Ok(existing);
+    }
+    // Drop the old weak entry before opening: two threads racing on first open
+    // must end up sharing one handle, not holding two handles locked against
+    // each other.
+    map.remove(path);
+    drop(map);
+
+    let file = open_sidecar(path)?;
+
+    let mut map = registry.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(existing) = map.get(path).and_then(Weak::upgrade) {
+        return Ok(existing);
+    }
+    let writer = Arc::new(SharedWriter {
+        file,
+        state: Mutex::new(WriterState::default()),
+    });
+    map.insert(path.to_path_buf(), Arc::downgrade(&writer));
+    Ok(writer)
+}
+
+fn truncate_log(path: &Path, good: u64) -> Result<()> {
+    let truncate = OpenOptions::new().write(true).open(path)?;
+    truncate.set_len(good)?;
+    Ok(())
+}
+
+/// Bring a cached handle up to date before it assigns the next seq.
+///
+/// The common case is `size == known_len` and this is a metadata call plus a
+/// comparison. A grown or truncated file falls back to the full scan used at
+/// open; that path only runs when another process wrote since our last append.
+fn refresh_locked(inner: &mut Inner) -> Result<()> {
+    let path = inner.path.clone();
+    let size = std::fs::metadata(&path)?.len();
+    if size == inner.known_len {
+        return Ok(());
+    }
+    let (seq, good) = scan_log(&path)?;
+    let good = good.unwrap_or(0);
+    if size > good {
+        truncate_log(&path, good)?;
+    }
+    inner.seq = seq;
+    inner.known_len = good;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_open_releases_its_repair_probe() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-store-probe-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v2.jsonl");
+        std::fs::write(
+            &path,
+            br#"{"v":2,"seq":1,"id":"e1","ts":1,"session":"s","type":"session/start","payload":{}}
+"#,
+        )
+        .unwrap();
+
+        let error = Store::open(&path, Options::default())
+            .err()
+            .expect("v2 must be refused");
+        assert_eq!(error.kind(), ErrorKind::UnsupportedVersion);
+
+        // The failed open held a repair probe. It must have unlocked on the
+        // error path, or every later writer would see a phantom conflict.
+        let probe = open_sidecar(&path).unwrap();
+        probe
+            .try_lock()
+            .expect("the failed open leaked the sidecar lock");
+        let _ = probe.unlock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

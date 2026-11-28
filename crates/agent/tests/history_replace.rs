@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use hearth_agent::history::{to_llm_messages_hiding, to_llm_messages_replacing, SurfaceMode};
-use hearth_llm::Role;
+use hearth_llm::{Request, Role};
 use hearth_session::projection::{AssistantCall, Message as ProjectedMessage};
 use hearth_session::Snapshot;
 
@@ -188,4 +188,31 @@ fn hide_mode_is_unchanged_and_leaves_no_trace() {
         SurfaceMode::Hide,
     );
     assert_eq!(out, explicit);
+}
+
+#[test]
+fn a_failed_assistant_row_does_not_poison_the_next_request() {
+    let snap = snapshot(vec![
+        msg("user", 1, "hello"),
+        // What a provider failure leaves behind: an honest record, but nothing
+        // a provider can accept as an assistant message.
+        msg("assistant", 2, ""),
+        msg("user", 3, "try again"),
+    ]);
+    let hidden = |_: u64| false;
+
+    let out = to_llm_messages_hiding(&snap, "", &no_parts, &hidden);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0].content, "hello");
+    assert_eq!(out[1].content, "try again");
+
+    let req = Request {
+        model: "fake".to_string(),
+        messages: out,
+        ..Request::default()
+    };
+    assert!(
+        req.validate().is_ok(),
+        "a failed turn must be resumable without an empty assistant message"
+    );
 }

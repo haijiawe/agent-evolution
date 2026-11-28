@@ -23,8 +23,11 @@ pub use hearth_core::{Error, ErrorKind};
 
 mod buffer;
 mod cmdline;
+mod encoding;
 mod env;
 mod tree;
+
+pub use encoding::{decode_console_bytes, decode_console_text};
 
 use buffer::CappedBuffer;
 

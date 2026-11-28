@@ -1,0 +1,14 @@
+{
+  "name": "memory_empty_list_200",
+  "description": "No memory file yet is a fact, not an error: the store answers an empty list rather than 404 or 500.",
+  "request": {
+    "method": "GET",
+    "path": "/api/memory?scope=global"
+  },
+  "expect": {
+    "status": 200,
+    "jsonContains": {
+      "entries": []
+    }
+  }
+}

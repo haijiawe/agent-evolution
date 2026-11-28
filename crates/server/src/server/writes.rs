@@ -1,0 +1,1159 @@
+//! Session creation, turn intake, event appends, and the decision routes.
+
+use super::*;
+
+impl Server {
+    /// Mint a session without going through loopback HTTP. Useful for the CLI
+    /// when it is already in the server process.
+    pub fn create_session(&self, request: &CreateSessionRequest) -> Result<CreateSessionResponse> {
+        self.validate_and_create(request)
+            .map_err(|problem| match problem {
+                CreateProblem::Bad(message, _) => Error::new(ErrorKind::Invalid, message),
+                CreateProblem::Conflict(message) => Error::new(ErrorKind::Conflict, message),
+                CreateProblem::Internal(message) => Error::new(ErrorKind::Io, message),
+            })
+    }
+
+    pub(super) fn validate_and_create(
+        &self,
+        request: &CreateSessionRequest,
+    ) -> std::result::Result<CreateSessionResponse, CreateProblem> {
+        let workspace = request.workspace.trim();
+        if workspace.is_empty() {
+            return Err(CreateProblem::Bad("workspace is required".into(), None));
+        }
+        let path = PathBuf::from(workspace);
+        if !path.is_absolute() {
+            return Err(CreateProblem::Bad(
+                "workspace must be an absolute path".into(),
+                Some(json!({ "workspace": workspace })),
+            ));
+        }
+        if let Ok(metadata) = fs::metadata(&path) {
+            if !metadata.is_dir() {
+                return Err(CreateProblem::Bad(
+                    "workspace exists but is not a directory".into(),
+                    Some(json!({ "workspace": workspace })),
+                ));
+            }
+        } else if fs::create_dir_all(&path).is_err() {
+            return Err(CreateProblem::Bad(
+                "workspace could not be created".into(),
+                Some(json!({ "workspace": workspace })),
+            ));
+        }
+
+        let profile = request.profile.as_deref().unwrap_or("").trim();
+        if !profile.is_empty() && profile != "default" {
+            return Err(CreateProblem::Bad(
+                "unknown profile".into(),
+                Some(json!({ "profile": profile, "known": ["default"] })),
+            ));
+        }
+
+        // The pack this session starts in. A named slug must be one this
+        // process can run; an unnamed one takes the process default, and an
+        // empty default records nothing — the log then says "not recorded"
+        // rather than inventing a pack (events-v1 §4.0.14).
+        let workbench = request
+            .workbench
+            .as_deref()
+            .map(str::trim)
+            .filter(|slug| !slug.is_empty())
+            .unwrap_or(self.shared.options.default_workbench.trim());
+        if !workbench.is_empty()
+            && !self
+                .shared
+                .options
+                .workbenches
+                .iter()
+                .any(|pack| pack.slug == workbench)
+        {
+            let known: Vec<&str> = self
+                .shared
+                .options
+                .workbenches
+                .iter()
+                .map(|pack| pack.slug.as_str())
+                .collect();
+            return Err(CreateProblem::Bad(
+                "unknown workbench".into(),
+                Some(json!({ "workbench": workbench, "known": known })),
+            ));
+        }
+
+        for state in self.list_sessions().map_err(|_| {
+            CreateProblem::Internal("the sessions directory could not be read".into())
+        })? {
+            let active = matches!(state.status(), status::RUNNING | status::AWAITING_APPROVAL);
+            if active && same_path(&state.workspace, workspace) {
+                return Err(CreateProblem::Conflict(state.id.clone()));
+            }
+        }
+
+        let id = new_session_id().map_err(|error| CreateProblem::Internal(error.to_string()))?;
+        hearth_core::SessionId::parse(&id)
+            .map_err(|error| CreateProblem::Internal(error.to_string()))?;
+        let mut payload = json!({
+            "workspace": workspace,
+            "cwd": workspace,
+            "startedBy": "api",
+        });
+        if let Some(model) = request
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+        {
+            payload["model"] = json!(model);
+        }
+        if !profile.is_empty() {
+            payload["profile"] = json!(profile);
+        }
+        if !workbench.is_empty() {
+            payload["workbench"] = json!(workbench);
+        }
+        let event = Event::new(&id, EventType::SESSION_START, Some(payload));
+        let log_path = self.session_path(&id);
+        let _slot = self.session_lock(&id);
+        let _guard = lock_slot(&_slot);
+        let store = Store::open(&log_path, hearth_session::store::Options::default())
+            .map_err(|error| CreateProblem::Internal(error.to_string()))?;
+        let seq = store
+            .append(&event)
+            .map_err(|error| CreateProblem::Internal(error.to_string()))?;
+        let _ = store.close();
+        let created = now_millis();
+        Ok(CreateSessionResponse {
+            session: SessionSummary {
+                id,
+                // 刚创建的会话还没有用户消息：标题缺席，而不是编一个。
+                title: String::new(),
+                created_at: created,
+                updated_at: created,
+                status: status::IDLE.to_string(),
+                last_seq: seq,
+                turns: 0,
+                workspace: workspace.to_string(),
+                model: request.model.clone().unwrap_or_default(),
+                // 刚写下的日志里没有 session/archived。
+                archived: false,
+            },
+            last_seq: seq,
+        })
+    }
+
+    pub(super) fn handle_create(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: CreateSessionRequest =
+            self.parse_json(request)?.unwrap_or(CreateSessionRequest {
+                workspace: String::new(),
+                model: None,
+                profile: None,
+                workbench: None,
+            });
+        self.validate_and_create(&body)
+            .map_err(|problem| match problem {
+                CreateProblem::Bad(message, details) => {
+                    ApiFailure::bad(message).with_details(details.unwrap_or(Value::Null))
+                }
+                CreateProblem::Conflict(id) => ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "a session for this workspace is already running",
+                )
+                .with_details(json!({ "sessionId": id })),
+                CreateProblem::Internal(message) => ApiFailure::new(500, code::INTERNAL, message),
+            })
+            .map(|created| Response::json(201, &created))
+    }
+
+    pub(super) fn handle_fork(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: ForkSessionRequest = self
+            .parse_json(request)?
+            .unwrap_or(ForkSessionRequest { at_seq: 0 });
+        let parent = self.fold_session(id).map_err(fold_failure)?;
+        // `new_session_id`, not `new_id`: a session id carries the `s_` prefix, and a
+        // fork is a session like any other. Using the generic id minted a 32-hex
+        // child that every other route still accepted (the id grammar allows it),
+        // so nothing failed — but the child then looked unlike every other session
+        // in the list, and the CLI's own fork mints `s_`-prefixed ids, so the two
+        // implementations disagreed about what a session id looks like.
+        let target_id = new_session_id().map_err(fork_failure)?;
+        let target_path = self.session_path(&target_id);
+        let result = fork(ForkOptions {
+            parent_path: parent.path.clone(),
+            target_path,
+            target_id: target_id.clone(),
+            at: body.at_seq,
+        })
+        .map_err(fork_failure)?;
+        let child = self
+            .fold_session(&result.session_id)
+            .map_err(fold_failure)?;
+        Ok(Response::json(
+            201,
+            &CreateSessionResponse {
+                session: child.summary(),
+                last_seq: child.last_seq,
+            },
+        ))
+    }
+
+    pub(super) fn handle_post_message(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: PostMessageRequest = self.parse_json(request)?.unwrap_or(PostMessageRequest {
+            text: String::new(),
+            attachments: None,
+            plan: false,
+        });
+        validate_text(&body.text)?;
+        if let Some(attachments) = &body.attachments {
+            if attachments.len() > MAX_ATTACHMENTS {
+                return Err(ApiFailure::bad("at most 10 attachments are allowed"));
+            }
+            for attachment in attachments {
+                if !matches!(
+                    attachment.kind.as_str(),
+                    attachment_kind::FILE | attachment_kind::IMAGE | attachment_kind::DIFF
+                ) {
+                    return Err(ApiFailure::bad("unknown attachment kind")
+                        .with_details(json!({ "kind": attachment.kind })));
+                }
+                if attachment.data.as_deref().map(str::len).unwrap_or(0) > MAX_ATTACHMENT_DATA {
+                    return Err(ApiFailure::new(
+                        422,
+                        code::UNPROCESSABLE,
+                        "an attachment is too large",
+                    )
+                    .with_details(json!({ "kind": attachment.kind })));
+                }
+            }
+        }
+
+        let result = self.accept_message(id, &body, &key)?;
+        // A replayed idempotency key changed nothing, so the wire contract
+        // reports 200; a newly accepted turn is 202.
+        let status = if result.deduplicated { 200 } else { 202 };
+        Ok(Response::json(status, &result))
+    }
+
+    /// Decode and store every attachment body, returning what the event records.
+    ///
+    /// The declared `kind` decides what a body may be: an `image` is bytes in
+    /// the request, a `file` names a path in the workspace and carries no
+    /// bytes. A shape that is neither is refused before anything is written,
+    /// so a rejected request leaves the data directory exactly as it was.
+    pub(super) fn prepare_attachments(
+        &self,
+        body: &PostMessageRequest,
+    ) -> ApiResult<Vec<AttachmentRef>> {
+        let Some(attachments) = &body.attachments else {
+            return Ok(Vec::new());
+        };
+        let blobs = Blobs::new(self.blob_dir());
+        let mut refs = Vec::with_capacity(attachments.len());
+        let mut total = 0usize;
+        for attachment in attachments {
+            let bytes = match attachment.kind.as_str() {
+                "image" | "diff" => {
+                    let Some(encoded) = attachment.data.as_deref() else {
+                        return Err(ApiFailure::bad(format!(
+                            "a {} attachment must carry `data`",
+                            attachment.kind
+                        )));
+                    };
+                    let decoded = base64_decode(encoded).ok_or_else(|| {
+                        ApiFailure::bad("an attachment's `data` is not valid base64")
+                            .with_details(json!({ "kind": attachment.kind }))
+                    })?;
+                    total = total.saturating_add(decoded.len());
+                    if total > MAX_ATTACHMENTS_TOTAL {
+                        return Err(ApiFailure::new(
+                            422,
+                            code::UNPROCESSABLE,
+                            "the attachments are too large together",
+                        ));
+                    }
+                    decoded
+                }
+                _ => Vec::new(),
+            };
+            let name = if bytes.is_empty() && attachment.data.is_none() {
+                None
+            } else {
+                Some(blobs.put(&bytes).map_err(internal)?)
+            };
+            refs.push(AttachmentRef {
+                kind: attachment.kind.clone(),
+                id: name,
+                media_type: attachment.media_type.clone(),
+                name: attachment.name.clone(),
+                bytes: bytes.len() as u64,
+                path: attachment.path.clone(),
+            });
+        }
+        Ok(refs)
+    }
+
+    pub(super) fn blob_dir(&self) -> PathBuf {
+        self.shared.options.data_dir.join(BLOB_DIR)
+    }
+
+    pub(super) fn accept_message(
+        &self,
+        id: &str,
+        body: &PostMessageRequest,
+        key: &str,
+    ) -> ApiResult<PostMessageResponse> {
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(key) {
+            return Ok(PostMessageResponse {
+                seq: *seq,
+                accepted: true,
+                deduplicated: true,
+            });
+        }
+        match state.status() {
+            status::ENDED | status::ABORTED => {
+                return Err(
+                    ApiFailure::new(409, code::CONFLICT, "the session has ended")
+                        .with_details(json!({ "status": state.status() })),
+                );
+            }
+            status::AWAITING_APPROVAL => {
+                return Err(ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "the session is waiting for an approval",
+                )
+                .with_details(json!({ "status": state.status() })));
+            }
+            _ => {}
+        }
+        let Some(factory) = self.shared.options.new_runner.as_ref() else {
+            return Err(ApiFailure::new(
+                503,
+                "unavailable",
+                "turn execution is not configured in this process",
+            ));
+        };
+
+        // Charged here, not at the top of the handler: a request that is refused for
+        // its state (`409`) or for a missing runner (`503`) did no work, and making it
+        // spend the caller's budget would turn "stop retrying this broken request" into
+        // "wait a minute before you may even see the error again". Everything below
+        // this point writes events, so the budget is spent exactly once per turn.
+        let limit = self.shared.limiter.limit();
+        if let Some(wait) = self.shared.limiter.attempt(id, Instant::now()) {
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            return Err(ApiFailure::new(
+                429,
+                code::RATE_LIMITED,
+                format!("too many turns for this session; retry in {}s", secs.max(1)),
+            )
+            .retry_after(wait)
+            .with_details(json!({
+                "sessionId": id,
+                "limit": limit.max,
+                "windowSeconds": limit.window.as_secs(),
+                "retryAfterSeconds": secs.max(1),
+            })));
+        }
+
+        // Bodies are stored before the turn is recorded: a log line naming a body
+        // that was never written would be a promise the data directory cannot keep.
+        // Nothing has been appended yet, so a failure here leaves no torn turn.
+        let attachments = self.prepare_attachments(body)?;
+
+        let turn = state.max_turn.max(state.turns) + 1;
+        let mut turn_start = Event::new(id, EventType::TURN_START, Some(json!({ "number": turn })));
+        turn_start.turn = turn;
+        let _ = self.append_locked(id, &turn_start);
+        let mut payload = json!({ "text": body.text, "idempotencyKey": key });
+        if !attachments.is_empty() {
+            // Metadata only: the body is in the blob store, and a log line
+            // every reader pays for is the one thing an append-only log cannot
+            // take back.
+            payload["attachments"] = serde_json::to_value(&attachments).unwrap_or(Value::Null);
+        }
+        let mut prompt = Event::new(id, EventType::USER_MESSAGE, Some(payload));
+        prompt.turn = turn;
+        let seq = match self.append_locked(id, &prompt) {
+            Ok(seq) => seq,
+            Err(error) => {
+                let mut failure = Event::new(
+                    id,
+                    EventType::TURN_END,
+                    Some(json!({ "reason": "error", "steps": 0 })),
+                );
+                failure.turn = turn;
+                let _ = self.append_locked(id, &failure);
+                return Err(ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    format!("could not append the user/message event: {error}"),
+                ));
+            }
+        };
+
+        let runner = factory(id);
+        let cancel = CancelToken::default();
+        let sid = id.to_string();
+        {
+            let mut shared = lock_state(&self.shared.state);
+            shared.cancel.insert(sid.clone(), cancel.clone());
+            shared.runners.insert(sid.clone(), runner.clone());
+            shared.steering.remove(&sid);
+            shared.deltas.remove(&sid);
+        }
+        let worker = self.clone();
+        let text = body.text.clone();
+        let plan = body.plan;
+        thread::spawn(move || {
+            let context = TurnContext {
+                cancel: cancel.clone(),
+                delta: Some(Arc::new(ServerDeltaSink {
+                    state: Arc::clone(&worker.shared.state),
+                    session: sid.clone(),
+                })),
+                steering: Some(Arc::new(ServerSteeringSource {
+                    state: Arc::clone(&worker.shared.state),
+                    session: sid.clone(),
+                })),
+                plan,
+            };
+            let _ = runner.run_turn(&context, &sid, &text);
+            let mut shared = lock_state(&worker.shared.state);
+            shared.runners.remove(&sid);
+            shared.cancel.remove(&sid);
+            shared.steering.remove(&sid);
+        });
+        Ok(PostMessageResponse {
+            seq,
+            accepted: true,
+            deduplicated: false,
+        })
+    }
+
+    pub(super) fn handle_cancel(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if !state.turn_open {
+            return Err(ApiFailure::new(409, code::CONFLICT, "no turn is running"));
+        }
+        let seq = state.last_seq;
+        let (cancel, runner) = {
+            let mut shared = lock_state(&self.shared.state);
+            let cancel = shared.cancel.entry(id.to_string()).or_default().clone();
+            (cancel, shared.runners.get(id).cloned())
+        };
+        if let Some(runner) = runner {
+            let _ = runner.cancel();
+        }
+        cancel.cancel();
+        Ok(Response::json(
+            202,
+            &CancelResponse {
+                cancelled: true,
+                seq,
+            },
+        ))
+    }
+
+    pub(super) fn handle_steer(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        let body: SteerRequest = self.parse_json(request)?.unwrap_or(SteerRequest {
+            text: String::new(),
+        });
+        if body.text.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "text is required",
+            ));
+        }
+        if body.text.len() > MAX_TEXT {
+            return Err(ApiFailure::bad(format!("text exceeds {MAX_TEXT} bytes")));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(&key) {
+            return Ok(Response::json(
+                200,
+                &SteerResponse {
+                    seq: *seq,
+                    accepted: true,
+                    deduplicated: true,
+                },
+            ));
+        }
+        if !state.turn_open {
+            return Err(ApiFailure::new(409, code::CONFLICT, "no turn is running"));
+        }
+        let mut event = Event::new(
+            id,
+            EventType::USER_MESSAGE,
+            Some(json!({
+                "text": body.text,
+                "steering": true,
+                "idempotencyKey": key,
+            })),
+        );
+        event.turn = state.running;
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append steering text: {error}"),
+            )
+        })?;
+        {
+            let mut shared = lock_state(&self.shared.state);
+            shared
+                .steering
+                .entry(id.to_string())
+                .or_default()
+                .push_back(body.text.clone());
+        }
+        Ok(Response::json(
+            202,
+            &SteerResponse {
+                seq,
+                accepted: true,
+                deduplicated: false,
+            },
+        ))
+    }
+
+    /// Change which capability pack a session runs.
+    ///
+    /// The row is appended before the reply (events-v1 §4.0.14): a 201 without
+    /// a row would be lost by a restart between the click and the response.
+    /// Refused while a turn is open, because that turn already holds the old
+    /// registry and the old prompt; the new pack takes effect on the next turn,
+    /// when the runner folds the slug again and rebuilds its host.
+    pub(super) fn handle_switch_workbench(
+        &self,
+        request: &Request,
+        id: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: hearth_protocol::SwitchWorkbenchRequest =
+            self.parse_json(request)?
+                .unwrap_or(hearth_protocol::SwitchWorkbenchRequest {
+                    workbench: String::new(),
+                });
+        let slug = body.workbench.trim();
+        if slug.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "workbench is required",
+            ));
+        }
+        let known: Vec<&str> = self
+            .shared
+            .options
+            .workbenches
+            .iter()
+            .map(|pack| pack.slug.as_str())
+            .collect();
+        if !known.contains(&slug) {
+            return Err(ApiFailure::bad("unknown workbench")
+                .with_details(json!({ "workbench": slug, "known": known })));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        let from = if state.workbench.is_empty() {
+            None
+        } else {
+            Some(state.workbench.clone())
+        };
+        if let Some(seq) = state.idem.get(&key) {
+            // A replay changed nothing: the same body, 200, no second row. The body
+            // is read back from the row that key wrote rather than recomputed from
+            // the state now, because a replay after a later switch must still
+            // answer with the transition it recorded — otherwise one key returns
+            // two different bodies and the caller cannot trust either.
+            let seq = *seq;
+            let unreadable = || {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded workbench switch",
+                )
+            };
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| unreadable())?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(unreadable)?;
+            let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+            let recorded = payload
+                .get("workbench")
+                .and_then(Value::as_str)
+                .unwrap_or(slug);
+            let from = payload
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            return Ok(Response::json(
+                200,
+                &hearth_protocol::SwitchWorkbenchResponse {
+                    session_id: id.to_string(),
+                    workbench: recorded.to_string(),
+                    from,
+                    seq,
+                },
+            ));
+        }
+        if state.ended {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the session has ended",
+            ));
+        }
+        if state.turn_open {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "a turn is running; it keeps the tools and the prompt it started with",
+            )
+            .with_details(json!({ "workbench": slug, "turn": state.running })));
+        }
+        let event = Event::new(
+            id,
+            EventType::WORKBENCH_SWITCH,
+            Some(json!({
+                "workbench": slug,
+                "from": from.clone(),
+                "idempotencyKey": key,
+            })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the workbench switch: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &hearth_protocol::SwitchWorkbenchResponse {
+                session_id: id.to_string(),
+                workbench: slug.to_string(),
+                from,
+                seq,
+            },
+        ))
+    }
+
+    /// Record that the operator archived the session.
+    ///
+    /// This is the only HTTP writer of `session/archived`, and it is idempotent:
+    /// a session already archived answers 200 with the row that says so rather
+    /// than appending a second, because a reader would then have to decide which
+    /// of two wins. Archiving is a declaration that no new work starts here
+    /// (events-v1 §4.0), not a lifecycle event — the session stays readable,
+    /// stays in the list, and a running turn keeps its approval and its cancel
+    /// token. Stopping a turn is `cancel`, a different verb with its own record.
+    pub(super) fn handle_archive(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: hearth_protocol::ArchiveSessionRequest =
+            self.parse_json(request)?
+                .unwrap_or(hearth_protocol::ArchiveSessionRequest {
+                    reason: String::new(),
+                });
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if state.archived {
+            return Ok(Response::json(
+                200,
+                &hearth_protocol::ArchiveSessionResponse {
+                    session_id: id.to_string(),
+                    archived: true,
+                    seq: state.last_seq,
+                },
+            ));
+        }
+        let mut payload = serde_json::Map::new();
+        let reason = body.reason.trim();
+        if !reason.is_empty() {
+            payload.insert("reason".to_string(), json!(reason));
+        }
+        let event = Event::new(
+            id,
+            EventType::SESSION_ARCHIVED,
+            Some(Value::Object(payload)),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the archive record: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &hearth_protocol::ArchiveSessionResponse {
+                session_id: id.to_string(),
+                archived: true,
+                seq,
+            },
+        ))
+    }
+
+    /// Remove a session's log from disk.
+    ///
+    /// This is the only destructive route, and it is deliberately narrow:
+    ///
+    ///   **It removes the log and nothing else.** Attachment bodies live in
+    ///   `<dataDir>/blobs/<random name>` and are not owned by a session — the
+    ///   blob directory's own contract says it does not know which session a
+    ///   body belongs to, and names are random rather than content hashes, so two
+    ///   sessions can hold the same body under different names. Deleting a
+    ///   session's blobs would need a reference count this tree does not keep, and
+    ///   guessing would delete bytes another session still points at.
+    ///
+    ///   **It does not cascade to child sessions.** The only parent link is the
+    ///   `parent` member of a child's `session/start`; a child is a session of
+    ///   its own with its own log, and removing a parent would silently destroy
+    ///   work nobody asked to remove.
+    ///
+    ///   **A missing log is `404`, not a silent success.** A delete that answers
+    ///   `204` for an id that never existed teaches a client its typos worked.
+    ///
+    /// There is no index to purge here: this crate does not link `hearth-store`,
+    /// and `GET /api/sessions` folds the logs it finds on disk. A caller that
+    /// keeps its own index (`hearth index`) must rebuild it; that is the index
+    /// owner's job, not this route's.
+    pub(super) fn handle_delete(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let path = self.session_path(id);
+        if !path.is_file() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session log"));
+        }
+        // Drop the cached handle before unlinking: a live append handle on
+        // Windows can keep the byte range from being removed, and a handle
+        // left behind would write into a path that no longer exists.
+        lock_writers(&self.shared.writers).remove(id);
+        lock_states(&self.shared.states).remove(id);
+        fs::remove_file(&path).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not remove the session log: {error}"),
+            )
+        })?;
+        // Anything this process was holding for that session goes with it: a
+        // queued delta or a pending steering line refers to a log that is gone.
+        {
+            let mut shared = lock_state(&self.shared.state);
+            shared.deltas.remove(id);
+            shared.steering.remove(id);
+        }
+        Ok(Response::json(
+            200,
+            &hearth_protocol::DeleteSessionResponse {
+                session_id: id.to_string(),
+                deleted: true,
+            },
+        ))
+    }
+
+    /// Record that the operator renamed the session.
+    ///
+    /// The title a session shows is folded from the log (api.md §3.4: the first
+    /// non-empty `user/message`, clipped). A rename cannot edit that row, so it
+    /// appends one `session/renamed` and the fold prefers the last one. The row is
+    /// appended before the reply, and a replay with the same key answers from the
+    /// row it already wrote rather than recomputing a title the log no longer
+    /// agrees with.
+    pub(super) fn handle_rename(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: hearth_protocol::RenameSessionRequest =
+            self.parse_json(request)?
+                .unwrap_or(hearth_protocol::RenameSessionRequest {
+                    title: String::new(),
+                });
+        let title = session_title(body.title.trim());
+        if title.is_empty() {
+            // A blank title cannot name anything. Refusing it at the door keeps
+            // the log free of rows a reader would have to ignore, and keeps the
+            // previous name in force.
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "title is required",
+            ));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(&key) {
+            let seq = *seq;
+            let unreadable = || {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded rename",
+                )
+            };
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| unreadable())?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(unreadable)?;
+            let recorded = row
+                .get("payload")
+                .and_then(|payload| payload.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or(&title)
+                .to_string();
+            return Ok(Response::json(
+                200,
+                &hearth_protocol::RenameSessionResponse {
+                    session_id: id.to_string(),
+                    title: recorded,
+                    seq,
+                },
+            ));
+        }
+        // A rename is a label, not a turn: it is allowed while a turn runs and
+        // after the session ended, because neither is what it describes.
+        let event = Event::new(
+            id,
+            EventType::SESSION_RENAMED,
+            Some(json!({ "title": title, "idempotencyKey": key })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the rename: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &hearth_protocol::RenameSessionResponse {
+                session_id: id.to_string(),
+                title,
+                seq,
+            },
+        ))
+    }
+
+    /// Record a slash command the surface accepted.
+    ///
+    /// The command is a fact about the surface, not a message, so it takes its
+    /// own narrow route instead of borrowing `/messages`. Only the two commands
+    /// this build knows are accepted: a route that stored arbitrary text under
+    /// `command/run` would turn the log into a place for a client to write
+    /// whatever it liked. The row is appended before the reply, and a replay
+    /// with the same key answers from the row it already wrote.
+    pub(super) fn handle_command(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: CommandRequest = self.parse_json(request)?.unwrap_or(CommandRequest {
+            command: String::new(),
+        });
+        let typed = body.command.trim();
+        if typed.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "command is required",
+            ));
+        }
+        if typed.len() > MAX_COMMAND {
+            return Err(ApiFailure::bad(format!(
+                "command exceeds {MAX_COMMAND} bytes"
+            )));
+        }
+        let (name, command) = match typed.to_ascii_lowercase().as_str() {
+            "/plan" => ("plan", "/plan"),
+            "/help" => ("help", "/help"),
+            _ => {
+                return Err(ApiFailure::new(422, code::UNPROCESSABLE, "unknown command")
+                    .with_details(json!({
+                        "command": typed,
+                        "known": ["/plan", "/help"]
+                    })))
+            }
+        };
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(&key) {
+            // The key space is per session, and a message or a switch may have
+            // used it first. Reusing it for a different verb is refused rather
+            // than answered with a body that names the wrong act.
+            let seq = *seq;
+            let unreadable = || {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded command",
+                )
+            };
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| unreadable())?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(unreadable)?;
+            if row.get("type").and_then(Value::as_str) != Some("command/run") {
+                return Err(ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "this idempotency key already names another act",
+                )
+                .with_details(json!({ "seq": seq })));
+            }
+            let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+            let recorded = payload
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or(command);
+            let recorded_name = payload.get("name").and_then(Value::as_str).unwrap_or(name);
+            return Ok(Response::json(
+                200,
+                &hearth_protocol::CommandResponse {
+                    session_id: id.to_string(),
+                    command: recorded.to_string(),
+                    name: recorded_name.to_string(),
+                    seq,
+                },
+            ));
+        }
+        if state.ended {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the session has ended",
+            ));
+        }
+        let event = Event::new(
+            id,
+            EventType::COMMAND_RUN,
+            Some(json!({
+                "command": command,
+                "name": name,
+                "outcome": "handled",
+                "idempotencyKey": key,
+            })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the command: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &hearth_protocol::CommandResponse {
+                session_id: id.to_string(),
+                command: command.to_string(),
+                name: name.to_string(),
+                seq,
+            },
+        ))
+    }
+
+    pub(super) fn handle_approval(
+        &self,
+        request: &Request,
+        id: &str,
+        approval_id: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: ApprovalDecisionRequest =
+            self.parse_json(request)?
+                .unwrap_or(ApprovalDecisionRequest {
+                    decision: String::new(),
+                    note: None,
+                });
+        let decision = body.decision.trim().to_ascii_lowercase();
+        if decision != decision::ALLOW && decision != decision::DENY {
+            return Err(ApiFailure::bad("decision must be allow or deny")
+                .with_details(json!({ "decision": body.decision })));
+        }
+        if body.note.as_deref().map(str::len).unwrap_or(0) > MAX_NOTE {
+            return Err(ApiFailure::bad(format!("note exceeds {MAX_NOTE} bytes")));
+        }
+        let seq = self
+            .decide_approval(id, approval_id, &decision, "user", body.note.as_deref())
+            .map_err(|kind| match kind {
+                DecisionProblem::Answered => ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "this approval has already been answered",
+                )
+                .with_details(json!({ "approvalId": approval_id })),
+                DecisionProblem::Missing => {
+                    ApiFailure::new(404, code::NOT_FOUND, "no such pending approval")
+                        .with_details(json!({ "approvalId": approval_id }))
+                }
+                DecisionProblem::Lookup(error) => fold_failure(error),
+                DecisionProblem::Write => ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not record the approval decision",
+                ),
+            })?;
+        Ok(Response::json(
+            200,
+            &ApprovalDecisionResponse {
+                approval_id: approval_id.to_string(),
+                decision,
+                seq,
+            },
+        ))
+    }
+
+    pub(super) fn decide_approval(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        decision: &str,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> std::result::Result<u64, DecisionProblem> {
+        let _slot = self.session_lock(session_id);
+        let _guard = lock_slot(&_slot);
+        let state = self
+            .fold_session(session_id)
+            .map_err(DecisionProblem::Lookup)?;
+        if state.answered.contains(approval_id) {
+            return Err(DecisionProblem::Answered);
+        }
+        let Some(pending) = state.pending.get(approval_id) else {
+            return Err(DecisionProblem::Missing);
+        };
+        let mut payload = json!({
+            "approvalId": approval_id,
+            "id": approval_id,
+            "approval_id": approval_id,
+            "callId": pending.call_id,
+            "call_id": pending.call_id,
+            "decision": decision,
+            "decidedBy": decided_by,
+        });
+        if let Some(note) = note.filter(|note| !note.is_empty()) {
+            payload["note"] = json!(note);
+        }
+        let mut event = Event::new(session_id, EventType::APPROVAL_DECISION, Some(payload));
+        event.turn = pending.turn;
+        self.append_locked(session_id, &event)
+            .map_err(|_| DecisionProblem::Write)
+    }
+
+    /// A timer is a decision too: the log must show who answered, so a timeout
+    /// appends the same event with `decidedBy: "timeout"`.
+    pub(super) fn arm_approval_timeout(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        timeout_ms: i64,
+    ) {
+        if timeout_ms <= 0 {
+            return;
+        }
+        let worker = self.clone();
+        let session = session_id.to_string();
+        let approval = approval_id.to_string();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(timeout_ms as u64));
+            let _ = worker.decide_approval(&session, &approval, decision::DENY, "timeout", None);
+        });
+    }
+}

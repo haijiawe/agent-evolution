@@ -2,7 +2,7 @@
 dir: crates/session
 layer: L2
 role: session log store, projection, compaction, decision watching, and fork
-public: [Store, Options, Projection, Snapshot, DecisionWatcher, Decision, ForkOptions, ForkResult, fork, CompactPlan, Summarizer, TruncatingSummarizer, plan_compaction, compact, compact_log, last_compacted_span, DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES]
+public: [Store, StoreLock, Tail, read_values, Options, Projection, Snapshot, DecisionWatcher, Decision, ForkOptions, ForkResult, fork, CompactPlan, Summarizer, TruncatingSummarizer, plan_compaction, compact, compact_log, last_compacted_span, DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES]
 may_import: [hearth-core, hearth-config]
 must_not: [hearth-llm, hearth-tool, hearth-protocol, hearth-server, hearth-cli]
 gate: make arch
@@ -29,6 +29,12 @@ gate: make arch
 - `Store`：`open(path, Options)`, `append(&Event) -> Result<u64>`, `read_from(after_seq, f)`,
   `last_seq()`, `path()`, `sync()`, `close()`。`append` 补齐 `v/seq/ts/id` 并按
   `Options::sync_every` 落盘；并发追加只会得到连续序号。
+- `Store::lock_exclusive()` / `StoreLock`：在 `locks/<name>.jsonl.lock` 的旁路文件上取跨进程
+  排它锁，`append` 与 `open` 的修复/扫描都走同一把锁；同一进程内的不同句柄也
+  会被它串行化。锁不会锁日志本身，读线程不受影响。
+- `Tail::open(path)` / `read_after(offset) -> (Vec<Value>, next_offset)`：按字节偏移
+  增量读取，只消费完整行；WebSocket 轮询用它避免每帧重读整份日志。`read_values(path)`
+  一次性读取所有完整记录，未知 `v` 会拒绝整个文件。
 - `Options { sync_every, no_fsync }`：`sync_every` 为 0 或 1 表示每次追加都 fsync。
 - `Projection` / `Snapshot`：`apply(&Event)` 与 `snapshot()`；未知事件类型计入
   `counters.skipped`，重复序号计入 `counters.duplicates`，已知类型的坏 payload 返回

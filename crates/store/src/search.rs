@@ -51,11 +51,7 @@ fn tokenize(text: &str) -> Vec<String> {
 
 /// Largest index <= `max` that is a UTF-8 character boundary.
 fn clip_len(text: &str, max: usize) -> usize {
-    let mut end = max.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
+    hearth_core::text::truncate_utf8(text, max).len()
 }
 
 fn match_expression(tokens: &[String]) -> String {

@@ -1,0 +1,9 @@
+   Compiling hearth-server v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.79s
+     Running tests\ws_fuzz.rs (D:\hearth-target\hearth\debug\build\hearth-server/e3b0868cd4f2816a\out\ws_fuzz-e3b0868cd4f2816a.exe)
+
+running 1 test
+test malformed_websocket_frames_do_not_take_the_server_down ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.30s
+

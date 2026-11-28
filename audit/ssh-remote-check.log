@@ -1,0 +1,80 @@
+# hearth verify --remote-check — real Docker + OpenSSH
+
+Date: 2026-11-29
+Binary: `C:\hearth-target\hearth\debug\hearth.exe`
+Image: `hearth-sshd:test` rebuilt from `audit/ssh-test/Dockerfile`
+Container: `hearth-sshd-test`, host port `2222`, remote user `hearth`
+Shared tree: host `C:\hearth-target\hearth-ssh-check\workspace` bound to
+container `/workspace`
+
+The disposable account was unlocked with `chpasswd` + `usermod -U` after
+sshd logged `User hearth not allowed because account is locked`; password
+authentication remains disabled. The test public key was installed under
+`/home/hearth/.ssh/authorized_keys` and CRLF was stripped.
+
+## 1. Shared tree, JSON form
+
+Command (workspace has no `.hearth/environment.json`):
+
+```text
+hearth verify --workspace C:\hearth-target\hearth-ssh-check\workspace \
+  --sandbox full-access --ssh hearth@127.0.0.1 --ssh-workspace /workspace \
+  --ssh-port 2222 --ssh-identity C:\hearth-target\hearth-ssh-check\id_ed25519 \
+  --remote-check --json
+```
+
+Output, exit `0`:
+
+```json
+{
+  "ok": true,
+  "workspace": "C:\\hearth-target\\hearth-ssh-check\\workspace",
+  "remote": {
+    "target": "hearth@127.0.0.1",
+    "workspace": "/workspace",
+    "port": 2222
+  }
+}
+```
+
+## 2. Shared tree, human form
+
+Same flags without `--json`, exit `0`:
+
+```text
+remote workspace check: ok (target=hearth@127.0.0.1, workspace=/workspace, local=C:\hearth-target\hearth-ssh-check\workspace)
+```
+
+## 3. Deliberately different remote directory
+
+Same local workspace, `--ssh-workspace /tmp`, `--json`, exit `1`:
+
+```json
+{
+  "ok": false,
+  "workspace": "C:\\hearth-target\\hearth-ssh-check\\workspace",
+  "remote": {
+    "target": "hearth@127.0.0.1",
+    "workspace": "/tmp",
+    "port": 2222
+  },
+  "error": "remote workspace check: reading the local marker on the remote on hearth@127.0.0.1 failed with exit 1: cat: .hearth/.ssh-workspace-check-5720-1795889398035285500-local: No such file or directory; --ssh needs the same tree on both sides (a live shared mount or bidirectional sync; a one-time clone is not enough)"
+}
+```
+
+The failure is the expected shared-tree refusal, not a connection or key
+failure. The two small files written by the probe were removed before this
+entry was recorded.
+
+## 4. What this proves and what it does not
+
+- `--remote-check` reaches the real OpenSSH host, writes a local marker, reads
+  it through the shared bind mount, writes the remote marker, reads it back
+  locally, and exits `0` without a manifest.
+- A different remote directory is refused with exit `1` and a named reason.
+- This does not test a read-only remote mount, a killed probe, or a remote
+  account that can write but cannot be trusted to keep the mount live. Those
+  remain covered only by `crates/cli/src/remote.rs` unit tests where applicable.
+
+The container, image, key, temporary known_hosts entry and workspace were
+removed after the run; the user's original `known_hosts` was restored.

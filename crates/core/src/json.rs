@@ -29,12 +29,6 @@ pub fn encode(value: &Value) -> String {
     serde_json::to_string(value).expect("a Value always serializes")
 }
 
-/// Parse and re-encode in one step, for readers that only want the stable form.
-pub fn canonical_line(line: &str) -> Result<String> {
-    let tree: Value = serde_json::from_str(line)?;
-    Ok(encode(&tree))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

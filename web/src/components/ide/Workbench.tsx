@@ -31,8 +31,10 @@ import type { TurnChangeTurn } from '../../state/turnChanges';
 import { t as ui } from '../../i18n';
 
 
-/** Below this the three columns stop being usable; SessionView falls back. */
-export const WIDE_QUERY = '(min-width: 900px)';
+// Re-exported, not redefined: the hook lives in ./layout so that a caller which
+// only needs the width decision does not drag this whole module into its chunk.
+// Two definitions would be two answers to the same question.
+export { WIDE_QUERY, useWideLayout } from './layout';
 
 const TREE_WIDTH = 240;
 const GRIP_WIDTH = 6;
@@ -40,34 +42,7 @@ const MIN_RIGHT = 320;
 /** The centre column's floor, used when the window is small but still wide. */
 const MIN_CENTRE = 320;
 
-function mediaMatches(query: string): boolean {
-  if (typeof window === 'undefined') return false;
-  const match = window.matchMedia;
-  if (typeof match !== 'function') return false;
-  return match.call(window, query).matches;
-}
 
-/**
- * True when the viewport is at least `query`. False — not true, not throwing —
- * when the environment has no matchMedia, so a test host keeps the narrow
- * layout instead of silently getting an untested wide one.
- */
-export function useWideLayout(query: string = WIDE_QUERY): boolean {
-  const [wide, setWide] = useState(() => mediaMatches(query));
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const list = window.matchMedia(query);
-    setWide(list.matches);
-    const sync = (): void => {
-      setWide(list.matches);
-    };
-    list.addEventListener('change', sync);
-    return () => {
-      list.removeEventListener('change', sync);
-    };
-  }, [query]);
-  return wide;
-}
 
 /**
  * The one sentence above the text, in priority order.
@@ -206,9 +181,11 @@ export function Workbench({
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
-  // 停靠模式下默认收起文件树：右栏的产品角色是「工作现场」，不是第二个 IDE。
-  // 文件仍然在，点一下「文件树」就回来；收起只是默认视线，不是删掉能力。
-  const [treeOpen, setTreeOpen] = useState(!dock);
+  // The dock's product role is "the work site", so the tree is part of the
+  // first view: a blank editor with the repository hidden behind a toggle is
+  // not a work site, it is an empty room. The tree can still be collapsed, and
+  // that choice is local to this pane rather than a fact about the session.
+  const [treeOpen, setTreeOpen] = useState(true);
   const [rightWidth, setRightWidth] = useState(420);
   const [dragging, setDragging] = useState(false);
   // Restoring is a click, not a state of the session: which row is waiting and

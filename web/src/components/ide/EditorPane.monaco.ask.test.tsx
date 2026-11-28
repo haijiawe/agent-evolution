@@ -67,6 +67,7 @@ const fake = vi.hoisted(() => {
       height: 20,
     }),
     getLayoutInfo: () => ({ width: 800, contentLeft: 60 }),
+    layout: () => {},
     dispose: () => {},
   };
 
@@ -84,7 +85,7 @@ vi.mock('./monacoSetup', () => ({
   configureMonaco: () => {},
   applyTheme: () => {},
   monaco: fake.monaco,
-  THEME: 'fake',
+  currentTheme: () => 'fake',
   languageFor: () => 'plaintext',
 }));
 

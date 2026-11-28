@@ -25,7 +25,7 @@ describe('columns constants', () => {
     expect(SIDEBAR_AUTO_COLLAPSE).toBe(1024);
     expect(RIGHTBAR_MIN).toBe(300);
     expect(RIGHTBAR_MAX_RATIO).toBe(0.7);
-    expect(RIGHTBAR_DEFAULT_RATIO).toBe(0.5);
+    expect(RIGHTBAR_DEFAULT_RATIO).toBe(0.55);
   });
 });
 
@@ -39,6 +39,17 @@ describe('clampWidth', () => {
 });
 
 describe('computeColumns', () => {
+  it('defaults to a narrow conversation and a work surface at 1440', () => {
+    const c = computeColumns(
+      1440,
+      SIDEBAR_DEFAULT,
+      Math.round(1440 * RIGHTBAR_DEFAULT_RATIO),
+    );
+    expect(c.sidebar).toBe(SIDEBAR_DEFAULT);
+    expect(c.center).toBe(CENTER_MIN);
+    expect(c.rightbar).toBe(792);
+  });
+
   it('keeps all three tracks when everything fits at 1440', () => {
     const c = computeColumns(1440, SIDEBAR_DEFAULT, 500);
     expect(c.sidebar).toBe(SIDEBAR_DEFAULT);

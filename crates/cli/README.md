@@ -1,7 +1,7 @@
 ---
 dir: crates/cli
 layer: L3
-role: the hearth binary: argument parsing, chat/web/doctor/index/import/session/goal/schedule/plugin/expert/team/market, usage, version
+role: the hearth binary: argument parsing, chat/web/doctor/index/import/session/trace/eval/verify/pr/goal/schedule/plugin/expert/team/market, usage, version
 public: [run, reorder_flags, command_after_flags, VERSION, COMMIT, USAGE, EXIT_OK, EXIT_FAILURE, EXIT_USAGE]
 may_import: [hearth-core, hearth-exec, hearth-config, hearth-context, hearth-sandbox, hearth-llm, hearth-session, hearth-agent, hearth-tool, hearth-server, hearth-protocol, hearth-store, hearth-import, hearth-mcp, hearth-skill, hearth-subagent, hearth-net, hearth-goal, hearth-schedule, hearth-market, hearth-plugin, hearth-experts, hearth-team, hearth-workbench]
 must_not: []
@@ -13,13 +13,35 @@ gate: make arch
 ## 做什么
 
 `hearth-cli` 提供 `hearth` 可执行文件。它把参数解析、帮助文本、版本快路径、`chat`/`web`/`doctor`/
-`index`/`import`/`session` 集中在一个可测试的 `run(args, stdout, stderr)` 入口里，`main.rs` 只负责
+`index`/`import`/`session`/`trace`/`eval`/`verify`/`pr` 集中在一个可测试的 `run(args, stdout, stderr)` 入口里，`main.rs` 只负责
 取进程参数和设置退出码。`--version` 不读取配置：配置文件损坏时版本仍必须可用。`chat` 在 stdout 只
 输出回答，诊断走 stderr；流式输出在步号变化时插入换行（Go D2 修复）。`web` 在 loopback 起本地
 HTTP/WS 服务并把带 token 的 URL 打到 stderr；所有日志追加由 server 拥有，runner 只跑模型循环并通过
 轮询日志回答审批。`doctor` 按固定顺序执行十项只读检查，无法执行的检查报告 `SKIP`，从不伪装成 `OK`。
 `index` 只读地查询 SQLite 索引（缺索引时报错并指向 `--rebuild`，绝不静默建空索引）；`import` 把
 旧格式会话只读地映射成 v1 日志（绝不写入源目录）；`session fork` 在指定 seq 处开一条新会话。
+`verify` 会按仓库清单主动启动进程：它读 `verify.test|lint|build`，逐条走 `shell` 的
+危险检查与沙箱，不审批也不升级；清单缺失或某段为空都退 `1`，因为"没得跑"不是"已验证"。
+`chat`/`web`/`verify` 的 `--ssh <target> --ssh-workspace <dir>` 只把 `shell` 命令交给
+OpenSSH（`full-access` 才接受，远端账号就是边界）；`--ssh-port`/`--ssh-identity` 可显式指定
+端口与身份文件，否则沿用 `~/.ssh/config`。默认模式下文件工具、`worktree` 与会话日志仍在本机，所以远端
+目录必须是一棵双方都可写的活的共享树（共享挂载或正在运行的双向同步；一次性 clone 不算），启动时（`verify --dry-run` 除外）会在两边 `.hearth` 各写一个标记并互相读回，不一致或只读就退 `1`。
+`hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一个模式：`chat` 把
+`fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep` 整套换成远端后端，直接操作 `--ssh-workspace`，
+不要求共享树；`web` 还把文件树、打开/保存/还原、diff、搜索与终端接到同一棵远端树。远端模式下
+本地 `fs_*` 与 `read_image`、`worktree`、`environment`、`present`、`browser_check` 不注册，
+`shell` 兜底。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以只跑共享树探测
+并退出，不读 environment 清单。默认远端 shell 不是 remote sandbox；`--ssh-fs` 代理五个文本
+文件工具与浏览器文件面，不承诺远端写限制。边界见 ADR-0006 与 ADR-0007。
+`pr` 默认只读一份会话日志、git status/stat（可选 unified diff）和可选的 `verify` 结果，
+渲染成一份 PR 草稿：不建分支、不 commit、不调 GitHub，`--verify` 是默认路径上唯一会启动
+进程的旗标。`pr --verify` 也接受同一组 `--ssh*` 旗标，把验证命令送到远端，并在草稿的
+`verify.remote` 里记录目标。`--publish` 是显式写入路径：要求干净工作树和显式 `--base <branch>`，在 `HEAD`
+处创建/校验 `--branch`，`git push --set-upstream`（不 commit、不 force）后调用 GitHub REST
+创建 PR；token 只从环境或 `HEARTH_CREDENTIALS` 读，绝不打印；HTTPS remote 的 push 也用它
+（子进程的 Git `http.extraheader`，不进 argv），SSH/本地 remote 走自己的传输。推送成功而
+API 失败时，分支仍在远端，报告的 `pushed` 与 `error` 不互相掩盖。`--json` 给稳定对象，
+Markdown 在 `markdown` 字段里。
 
 ## 公开面
 
@@ -37,7 +59,20 @@ HTTP/WS 服务并把带 token 的 URL 打到 stderr；所有日志追加由 serv
   `DecisionWatcher` 轮询浏览器回答。
 - `wiring` 子模块：把一个 registry、一条策略和三种外部桥（MCP 服务器、技能、子代理）组装进
   `WiredTools`；`hearth chat` 与 `hearth web` 都走这里，所以两个面不会对"哪些工具存在"各说各话。
-- `indexcmd`/`importcmd`/`sessioncmd`：三条子命令的 `run` 与它们的 `USAGE`。
+  `BuildOptions.remote_fs` 为 `Some` 时 registry 里是远端五个 `fs_*`；`hearth web` 也把同一个
+  值交给 `ServerOptions.workspace_backend`，所以文件面板与模型工具不会各看一棵树。
+- `indexcmd`/`importcmd`/`sessioncmd`/`tracecmd`/`evalcmd`/`verifycmd`/`prcmd`：子命令的 `run` 与它们的 `USAGE`；
+  `evalcmd` 的脚本化 provider 驱动真实 agent/session/tool 路径，不调模型也不访问网络；
+  `verifycmd` 读仓库清单并把每条命令交给同一个 `ShellTool`，因此沙箱与危险检查不会被绕过；
+  `prcmd` 用 `tracecmd` 的只读日志读取器，git 查询带 `--no-optional-locks`，`--verify` 直接调用
+  `verifycmd::run`，不另造一套验证路径。
+- `remote` 模块：只做 `--ssh`/`--ssh-workspace`/`--ssh-port`/`--ssh-identity` 的共同解析与安全判定
+  （目标和目录必须同时给、端口在 `1..65535`、只接受 `full-access`），以及两种启动探测
+  （`check_shared_workspace` / `check_remote_workspace`），然后把
+  `hearth_tool::RemoteShell` 交给 wiring；远端认证和 host key 留给 OpenSSH 的 `~/.ssh/config`
+  与 known_hosts。`hearth chat --ssh-fs` 把同一个 `RemoteShell` 交给 `wiring` 的 `remote_fs`，
+  所以五个文件工具与 `shell` 使用同一条已验证的 SSH 连接参数；`hearth web --ssh-fs` 还用
+  `remote_workspace::remote_backend` 把它包成 `WorkspaceBackend` 交给 server。
 - `capabilities` 模块：`report(&Config, &Facts) -> hearth_server::Report` 把"这个进程此刻能提供
   什么"整理成一份只读快照，供 `GET /api/capabilities` 与浏览器面板使用。它只发现、不启动：
   插件走 `Host::discover`，名册与 market 走磁盘扫描，MCP 与技能读配置。做不出结论的项落一行
@@ -65,7 +100,7 @@ HTTP/WS 服务并把带 token 的 URL 打到 stderr；所有日志追加由 serv
 
 - 不要在 `--version` 路径上读取配置；快路径必须保持快且可用。
 - 不要在 `doctor` 里写系统状态；唯一允许的写是数据目录里的临时探针，且必须删除。
-- 不要增删 `help` 的九行契约文本：`USAGE` 必须与 `docs/contracts/cli.md` §2.2 逐字节一致。
+- 不要增删 `help` 的二十一条契约文本：`USAGE` 必须与 `docs/contracts/cli.md` §2.2 逐字节一致。
 - 不要在库代码里对 I/O 或解析结果使用 `unwrap()`/`expect()`（`#[cfg(test)]` 内允许）。
 - 不要在 `index` 里顺手 `Store::open` 一个不存在的索引：那会把"打错路径"变成"看起来是空的项目"。
 - 不要在 `session fork` 时创建空的 sessions 目录：父日志不存在时创建它，只会掩盖打错的 id。

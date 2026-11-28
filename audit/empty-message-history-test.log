@@ -1,0 +1,14 @@
+   Compiling hearth-agent v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.99s
+     Running tests\history_replace.rs (C:\hearth-target\hearth\debug\build\hearth-agent/c5f01d0a9ee777a1\out\history_replace-c5f01d0a9ee777a1.exe)
+
+running 6 tests
+test hide_mode_is_unchanged_and_leaves_no_trace ... ok
+test replace_hides_the_selected_range_and_puts_one_summary_message_in_its_place ... ok
+test an_empty_selection_adds_no_summary_message ... ok
+test an_empty_summary_does_not_replace_anything ... ok
+test replacing_only_a_call_takes_its_result_with_it ... ok
+test a_failed_assistant_row_does_not_poison_the_next_request ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

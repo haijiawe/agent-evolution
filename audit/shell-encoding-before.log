@@ -1,0 +1,2 @@
+PASS  [test] echo 世界 (25ms)
+verify: 1/1 passed (sandbox=full-access)

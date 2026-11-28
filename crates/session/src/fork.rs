@@ -11,14 +11,12 @@
 //! assistant step produced; the projection would have to invent state. Refusing
 //! the request is honest, and `ErrForkPointMidTurn` tells the caller why.
 
+use hearth_core::{new_id, now_millis, Error, ErrorKind, Event, EventType, Result};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use hearth_core::{new_id, Error, ErrorKind, Event, EventType, Result};
-use serde_json::{Map, Value};
 
 use crate::projection::Projection;
 
@@ -173,13 +171,6 @@ where
         events: output.len(),
         bytes,
     })
-}
-
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Read a parent log. A torn final line is not an error: it was never a

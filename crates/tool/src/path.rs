@@ -84,21 +84,45 @@ pub fn resolve(
     Ok(resolved)
 }
 
-/// A slash-rendered workspace-relative path, or `None` when outside.
-pub fn rel(workspace: impl AsRef<Path>, abs: impl AsRef<Path>) -> Option<String> {
-    let ws = canonical_display(workspace.as_ref())?;
-    let candidate = canonical_display(abs.as_ref())?;
-    if candidate == ws {
-        return Some(".".to_string());
+/// Resolve an absolute path without the workspace containment check.
+///
+/// Only a tool holding [`crate::Call::approved_escalation`] may call this: the
+/// proof exists only after an approver answered yes to this exact call. The
+/// path is still cleaned and any existing symlink is followed, so the caller
+/// writes to the file it named rather than to an unresolved spelling of it.
+pub fn resolve_unconfined(
+    workspace: impl AsRef<Path>,
+    p: impl AsRef<Path>,
+) -> std::result::Result<PathBuf, PathError> {
+    let workspace = workspace.as_ref();
+    if workspace.as_os_str().is_empty() {
+        return Err(PathError::EmptyWorkspace);
     }
-    let prefix = if ws.ends_with('/') {
-        ws.clone()
+    let raw = p.as_ref();
+    let candidate = if raw.is_absolute() {
+        clean(raw)
     } else {
-        format!("{ws}/")
+        clean(&workspace.join(raw))
     };
-    candidate
-        .strip_prefix(&prefix)
-        .map(|tail| tail.trim_end_matches('/').to_string())
+    resolve_existing(&candidate)
+}
+
+/// A slash-rendered workspace-relative path, or `None` when outside.
+///
+/// The returned tail keeps the case of the path on disk (or of the caller's
+/// spelling when it does not exist yet). Containment is still decided
+/// case-insensitively on Windows; only the comparison is folded, never the
+/// answer. A write to `NOTES.md` must not come back as `notes.md`.
+pub fn rel(workspace: impl AsRef<Path>, abs: impl AsRef<Path>) -> Option<String> {
+    let ws = canonical_text(workspace.as_ref())?;
+    let candidate = canonical_text(abs.as_ref())?;
+    strip_prefix(&ws, &candidate)
+}
+
+/// An absolute path as display text, without the Windows verbatim prefix.
+pub fn absolute_display(path: impl AsRef<Path>) -> String {
+    canonical_text(path.as_ref())
+        .unwrap_or_else(|| path.as_ref().to_string_lossy().replace('\\', "/"))
 }
 
 fn absolute(path: &Path) -> std::result::Result<PathBuf, PathError> {
@@ -170,36 +194,72 @@ fn clean(path: &Path) -> PathBuf {
     }
 }
 
-fn canonical_display(path: &Path) -> Option<String> {
+/// The path as text with forward slashes and no trailing slash.
+///
+/// Name and case are preserved: this is what a reader sees. Comparison uses
+/// [`component_eq`] instead of folding the whole string, so two spellings that
+/// Windows treats as the same file still compare equal without rewriting the
+/// one that is reported.
+fn canonical_text(path: &Path) -> Option<String> {
     let resolved = match std::fs::canonicalize(path) {
         Ok(path) => path,
         Err(_) => absolute(path).ok()?,
     };
     let mut text = resolved.to_string_lossy().replace('\\', "/");
+    // `canonicalize` may hand back a verbatim path (`//?/C:/...`) while a path
+    // that does not exist yet has none. Strip that spelling so both sides of a
+    // containment check are comparing the same path, not two prefixes.
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix("//?/UNC/") {
+            text = format!("//{rest}");
+        } else if let Some(rest) = text.strip_prefix("//?/") {
+            text = rest.to_string();
+        }
+    }
     while text.len() > 1 && text.ends_with('/') {
         text.pop();
     }
+    Some(text)
+}
+
+fn components(text: &str) -> impl Iterator<Item = &str> {
+    text.split('/').filter(|part| !part.is_empty())
+}
+
+fn component_eq(left: &str, right: &str) -> bool {
     if cfg!(windows) {
-        Some(text.to_lowercase())
+        left.eq_ignore_ascii_case(right)
     } else {
-        Some(text)
+        left == right
+    }
+}
+
+/// `candidate` relative to `workspace`, or `None` when it is not below it.
+fn strip_prefix(workspace: &str, candidate: &str) -> Option<String> {
+    let ws: Vec<&str> = components(workspace).collect();
+    let path: Vec<&str> = components(candidate).collect();
+    if path.len() < ws.len() {
+        return None;
+    }
+    for (left, right) in ws.iter().zip(path.iter()) {
+        if !component_eq(left, right) {
+            return None;
+        }
+    }
+    let tail = path[ws.len()..].join("/");
+    if tail.is_empty() {
+        Some(".".to_string())
+    } else {
+        Some(tail)
     }
 }
 
 fn contained(workspace: &Path, candidate: &Path) -> bool {
-    let (Some(ws), Some(path)) = (canonical_display(workspace), canonical_display(candidate))
-    else {
+    let (Some(ws), Some(path)) = (canonical_text(workspace), canonical_text(candidate)) else {
         return false;
     };
-    if ws == path {
-        return true;
-    }
-    let prefix = if ws.ends_with('/') {
-        ws
-    } else {
-        format!("{ws}/")
-    };
-    path.starts_with(&prefix)
+    strip_prefix(&ws, &path).is_some()
 }
 
 #[cfg(test)]
@@ -216,5 +276,36 @@ mod tests {
     fn allows_missing_child_inside_workspace() {
         let path = resolve(".", "a/b/c.txt").unwrap();
         assert!(path.ends_with("a/b/c.txt") || path.ends_with("a\\b\\c.txt"));
+    }
+
+    #[test]
+    fn rel_keeps_the_case_of_the_path_it_reports() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("hearth-path-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Notes.md"), "x").unwrap();
+
+        assert_eq!(rel(&dir, dir.join("Notes.md")).as_deref(), Some("Notes.md"));
+        assert_eq!(
+            rel(&dir, dir.join("Missing.md")).as_deref(),
+            Some("Missing.md"),
+            "a file that does not exist yet must keep the caller's spelling"
+        );
+        assert!(contained(&dir, &dir.join("Notes.md")));
+        assert!(!contained(&dir, &dir.join("..").join("outside.md")));
+
+        #[cfg(windows)]
+        {
+            // Windows treats the two spellings as the same workspace; the
+            // comparison must still find the candidate inside it.
+            let upper = std::path::PathBuf::from(dir.to_string_lossy().to_uppercase());
+            assert_eq!(rel(&upper, dir.join("CASE.md")).as_deref(), Some("CASE.md"));
+            assert!(contained(&upper, &dir.join("Notes.md")));
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

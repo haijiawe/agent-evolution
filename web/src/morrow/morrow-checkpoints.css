@@ -1,0 +1,345 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+ *
+ * 分片：检查点面板 —— 轮次列表、分支预览、二次确认条、四态与结果提示。
+ * 观感取自 Morrow src/renderer/features/checkpoints.css 的 .rewind-confirm 一节（等宽时间、
+ * 一条轮次的三个字段、卡片式确认），但**不搬它的语义**：那边会连磁盘上的文件一起动，这里
+ * 只是一次复制，所以主按钮用金色而不是锈红 —— 颜色和文案必须说同一件事。
+ *
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close / .mo-canvas-empty）
+ * 由 morrow-canvas.css 提供，这里只画这一层自己的东西。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 这一层自己滚：轮次可以很多，预览要贴着自己的列表，而不是把面板顶开 */
+.morrow-root .mo-ckpt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+  overflow: auto;
+}
+
+/* ---------- 轮次列表 ---------- */
+
+.morrow-root .mo-ckpt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  flex: 0 0 auto;
+  /* 列表有上限：几十轮不该把下面的预览挤出屏幕 */
+  max-height: 42%;
+  overflow: auto;
+}
+
+/* 一行轮次：轮次号 / 时间 / 改了什么 / 切点。四列，切点那一列靠右对齐，
+   因为它是最不像「描述」的一个字段（一个数字，读者不会去读它，只会核对它）。 */
+.morrow-root .mo-ckpt-point {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  text-align: left;
+  transition:
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
+}
+
+.morrow-root .mo-ckpt-point:hover {
+  border-color: var(--line);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* 选中态：左边一条金线 + 浅金底。金线不是唯一信号 —— 文字与 aria-pressed 也在。 */
+.morrow-root .mo-ckpt-row.is-active .mo-ckpt-point {
+  border-color: var(--line-gold);
+  background: var(--gold-ghost);
+  color: var(--text);
+}
+
+.morrow-root .mo-ckpt-turn {
+  color: var(--text);
+  font-size: var(--fs-sm-plus);
+  letter-spacing: var(--ls-label);
+  white-space: nowrap;
+}
+
+.morrow-root .mo-ckpt-time {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* 「这一轮改了什么」是这一行唯一的自由文本，所以它自己吃溢出 */
+.morrow-root .mo-ckpt-summary {
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-ckpt-seq {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* 「最新」是一个事实（它是日志末尾那个切点），压暗但不藏：藏了读者会以为后面还有 */
+.morrow-root .mo-ckpt-latest {
+  padding: 0 5px;
+  border: 1px solid var(--patina-dim);
+  border-radius: var(--r-xs);
+  color: var(--patina);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-caps);
+  white-space: nowrap;
+}
+
+/* ---------- 分支预览 ---------- */
+
+.morrow-root .mo-ckpt-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 8px 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.morrow-root .mo-ckpt-detail-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* 「从第 N 轮之后开新分支」是这一块的第一句话：给它正文的字号，不缩成标签 */
+.morrow-root .mo-ckpt-detail-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-body-lg);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-ckpt-detail-seq {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.morrow-root .mo-ckpt-detail-summary {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+  line-height: var(--lh-readable);
+}
+
+/* ---------- 这一轮改过的文件 ---------- */
+
+.morrow-root .mo-ckpt-files {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 8px 9px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-ckpt-file {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.morrow-root .mo-ckpt-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm-plus);
+}
+
+.morrow-root .mo-ckpt-stat {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* ---------- 说明、按钮与确认条 ---------- */
+
+.morrow-root .mo-ckpt-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-ckpt-hint {
+  margin: 0;
+  padding: 14px 2px;
+  color: var(--text-3);
+  font-size: var(--fs-base);
+}
+
+.morrow-root .mo-ckpt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.morrow-root .mo-ckpt-action {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-ckpt-action:hover {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+/* 主按钮用金色：这一步**不毁东西**（旧会话与文件都不动），金色是「去做」而不是
+   「危险」。锈红留给真的会丢东西的按钮（改动面板上那一个就属于那一类）。 */
+.morrow-root .mo-ckpt-action.is-primary {
+  border-color: var(--line-gold);
+  background: var(--gold-ghost);
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-ckpt-action:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-3);
+}
+
+.morrow-root .mo-ckpt-action:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* 确认条：虚线框，和面板其余卡片长得不一样 —— 它是一句正在等人回答的问题 */
+.morrow-root .mo-ckpt-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px dashed var(--line-gold);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-ckpt-confirm-text {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+  line-height: var(--lh-copy);
+}
+
+/* ---------- 四态：加载中 / 读失败 / 没有完整轮次 / 有轮次 ---------- */
+
+.morrow-root .mo-ckpt-loading {
+  margin: 0;
+  padding: 18px 10px;
+  color: var(--text-3);
+  font-size: var(--fs-base);
+}
+
+.morrow-root .mo-ckpt-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--rust-dim);
+  border-left: 2px solid var(--rust);
+  border-radius: var(--r-md);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-ckpt-error-title {
+  margin: 0;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+/* 后端原文照抄，不截断成一句概括：日志读坏了和日志不存在要能分辨 */
+.morrow-root .mo-ckpt-error-body {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* 「没有完整轮次」是一句陈述，不是故障：虚线框、无红色，和错误块长得不一样 */
+.morrow-root .mo-ckpt-none {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+}
+
+.morrow-root .mo-ckpt-none-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+}
+
+.morrow-root .mo-ckpt-none-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+}
+
+/* 「没读完」是一条关于**这次读取**的说明，不是关于日志的：琥珀色，压在上面 */
+.morrow-root .mo-ckpt-truncated {
+  margin: 8px 8px 0;
+  padding: 7px 9px;
+  border: 1px solid var(--amber-dim);
+  border-radius: var(--r-sm);
+  background: var(--amber-dim);
+  color: var(--amber);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+/* 分支成功的结果。必须看得见：点了没反应和建好了是两件事，读者要能分辨 */
+.morrow-root .mo-ckpt-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--patina-dim);
+  border-radius: var(--r-sm);
+  background: var(--patina-dim);
+  color: var(--patina);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}

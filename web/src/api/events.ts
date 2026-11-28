@@ -1,4 +1,5 @@
 import { t as tx } from '../i18n';
+import type { AttachmentRef as ProtocolAttachmentRef } from './protocol';
 // Event envelope and payload types.
 //
 // HAND-WRITTEN from docs/contracts/events-v1.md §2 (the envelope) and §4 (the
@@ -34,10 +35,6 @@ export type JsonValue =
   | null
   | JsonValue[]
   | { [key: string]: JsonValue };
-
-export interface JsonObject {
-  [key: string]: JsonValue;
-}
 
 /** Event envelope, events-v1.md §2. */
 export interface EventEnvelope {
@@ -134,16 +131,11 @@ export interface LLMCallPayload {
  *
  * The body is not in the event: `id` names a file in the data directory's blob
  * store, served by `GET /api/sessions/{id}/attachments/{id}`. A `kind: "file"`
- * attachment names a workspace path and carries no body at all.
+ * attachment names a workspace path and carries no body at all. The wire shape
+ * is `AttachmentRef` in protocol.ts; an old log may omit members that were
+ * added later, so the event view is its partial form.
  */
-export interface AttachmentRef {
-  kind?: 'file' | 'image' | 'diff' | string;
-  id?: string;
-  path?: string;
-  mediaType?: string;
-  name?: string;
-  bytes?: number;
-}
+export type AttachmentRef = Partial<ProtocolAttachmentRef>;
 
 export interface UserMessagePayload {
   text?: string;
@@ -374,10 +366,6 @@ export const KNOWN_EVENT_TYPES: readonly KnownEventType[] = [
 
 export function isKnownEventType(type: string): type is KnownEventType {
   return (KNOWN_EVENT_TYPES as readonly string[]).includes(type);
-}
-
-export function isKnownEvent(event: EventEnvelope): event is KnownEvent {
-  return isKnownEventType(event.type);
 }
 
 /**

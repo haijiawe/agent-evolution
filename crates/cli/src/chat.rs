@@ -47,6 +47,11 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --approve <mode>   never, always or prompt (default never)\n\
   --no-tools         run with no tools\n\
   --sandbox <mode>   read-only, workspace-write or full-access\n\
+  --ssh <target>     run shell commands on an OpenSSH host (requires --sandbox full-access and --ssh-workspace)\n\
+  --ssh-workspace <dir> absolute remote directory commands run in; must be the same writable tree as the local workspace\n\
+  --ssh-port <n>     non-default OpenSSH port (with --ssh; otherwise uses ~/.ssh/config)\n\
+  --ssh-identity <path> identity file passed to OpenSSH as -i (with --ssh)\n\
+  --ssh-fs           run fs_read/fs_write/fs_edit/fs_glob/fs_grep against the remote workspace instead of the local one\n\
   --json             emit one JSON report instead of the answer\n\
   --no-compact       do not compact the log at 200 events\n\
   --goal <text>      pursue a goal: keep opening turns until it ends\n\
@@ -66,6 +71,10 @@ const CHAT_VALUE_FLAGS: &[&str] = &[
     "workbench",
     "approve",
     "sandbox",
+    "ssh",
+    "ssh-workspace",
+    "ssh-port",
+    "ssh-identity",
     "goal",
     "max-rounds",
 ];
@@ -100,6 +109,11 @@ struct ChatOptions {
     workbench: String,
     approve: String,
     sandbox: String,
+    ssh: String,
+    ssh_workspace: String,
+    ssh_port: Option<u16>,
+    ssh_identity: String,
+    ssh_fs: bool,
     goal: String,
     max_rounds: String,
     no_tools: bool,
@@ -158,7 +172,8 @@ fn parse_chat_flags(
         };
         match name {
             "model" | "session" | "resume" | "fork" | "system" | "workbench" | "approve"
-            | "sandbox" | "goal" | "max-rounds" => {
+            | "sandbox" | "ssh" | "ssh-workspace" | "ssh-port" | "ssh-identity" | "goal"
+            | "max-rounds" => {
                 let val = value.ok_or_else(|| {
                     usage_error(
                         stderr,
@@ -174,12 +189,22 @@ fn parse_chat_flags(
                     "workbench" => opts.workbench = val,
                     "approve" => opts.approve = val,
                     "sandbox" => opts.sandbox = val,
+                    "ssh" => opts.ssh = val,
+                    "ssh-workspace" => opts.ssh_workspace = val,
+                    "ssh-port" => {
+                        opts.ssh_port =
+                            Some(crate::remote::parse_port(&val).map_err(|err| {
+                                usage_error(stderr, &format!("hearth chat: {err}\n"))
+                            })?)
+                    }
+                    "ssh-identity" => opts.ssh_identity = val,
                     "goal" => opts.goal = val,
                     "max-rounds" => opts.max_rounds = val,
                     _ => unreachable!(),
                 }
             }
             "no-tools" => opts.no_tools = true,
+            "ssh-fs" => opts.ssh_fs = true,
             "json" => opts.json = true,
             "no-compact" => opts.no_compact = true,
             _ => {
@@ -332,6 +357,31 @@ fn run_inner(
             "empty prompt: pass it as an argument or pipe it on stdin",
         ));
     }
+    let sandbox = resolve_sandbox(&opts.sandbox, &cfg)?;
+    // SSH flags are usage errors, so they must be judged before a missing model
+    // turns the same command into a runtime error. `execute_turn` resolves them
+    // again when it actually builds the tool set.
+    let remote = match crate::remote::resolve(
+        crate::remote::Flags {
+            target: &opts.ssh,
+            workspace: &opts.ssh_workspace,
+            port: opts.ssh_port,
+            identity: &opts.ssh_identity,
+        },
+        sandbox,
+    ) {
+        Ok(remote) => remote,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth chat: {err}");
+            return Err(EXIT_USAGE);
+        }
+    };
+    if opts.ssh_fs && remote.is_none() {
+        return Err(usage_error_str(
+            stderr,
+            "--ssh-fs needs --ssh <target> and --ssh-workspace <dir>: it moves the file tools onto that host",
+        ));
+    }
     let model = resolve_model(&opts.model, &cfg)?;
     let session_id = if !opts.resume.is_empty() {
         opts.resume.clone()
@@ -343,9 +393,21 @@ fn run_inner(
     } else {
         new_session_id().map_err(|e| runtime_error_str(stderr, &format!("{e}")))?
     };
-    let sandbox = resolve_sandbox(&opts.sandbox, &cfg)?;
     let workspace = workspace_dir()?;
     let workspace_str = workspace.to_string_lossy().to_string();
+    if let Some(remote) = &remote {
+        let result = if opts.ssh_fs {
+            crate::remote::check_remote_workspace(remote)
+        } else {
+            crate::remote::check_shared_workspace(remote, &workspace)
+        };
+        if let Err(error) = result {
+            return Err(runtime_error_str(
+                stderr,
+                &format!("remote workspace check: {error}"),
+            ));
+        }
+    }
 
     if opts.max_rounds.trim().is_empty() {
         // nothing to validate
@@ -1051,7 +1113,9 @@ fn turn_approvals(log: &Store, turn: u32) -> Vec<ChatApproval> {
             if event.turn != turn || event.payload.is_none() {
                 continue;
             }
-            let payload = event.payload.as_ref().unwrap();
+            let Some(payload) = event.payload.as_ref() else {
+                continue;
+            };
             let id = payload
                 .get("approvalId")
                 .and_then(Value::as_str)
@@ -1167,6 +1231,35 @@ fn execute_turn(
     } else {
         asked
     };
+
+    let remote = match crate::remote::resolve(
+        crate::remote::Flags {
+            target: &opts.ssh,
+            workspace: &opts.ssh_workspace,
+            port: opts.ssh_port,
+            identity: &opts.ssh_identity,
+        },
+        sandbox,
+    ) {
+        Ok(remote) => remote,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth chat: {err}");
+            return Err(EXIT_USAGE);
+        }
+    };
+    if let Some(remote) = &remote {
+        let _ = writeln!(
+            stderr,
+            "hearth chat: remote shell on {} at {}; {}",
+            remote.target(),
+            remote.workspace(),
+            if opts.ssh_fs {
+                "fs_* tools operate on that host"
+            } else {
+                "the fs.* tools still use the local workspace"
+            }
+        );
+    }
 
     let client = LlmClient::new(LlmOptions::default())
         .map_err(|e| runtime_error_str(stderr, &format!("no LLM provider: {}", e.message())))?;
@@ -1358,7 +1451,7 @@ fn execute_turn(
             ),
         )
     })?;
-    let system = crate::wiring::system_for(Some(pack), &opts.system);
+    let system = crate::wiring::system_with_memory(Some(pack), &opts.system, &data_dir, workspace);
 
     // The registry, the policy and the external bridges (MCP servers, skills,
     // subagent) are assembled in one place so `hearth chat` and `hearth web` cannot
@@ -1371,6 +1464,8 @@ fn execute_turn(
         data_dir: data_dir.clone(),
         workspace: workspace.to_string(),
         sandbox: sandbox.as_str().to_string(),
+        remote: remote.clone(),
+        remote_fs: if opts.ssh_fs { remote.clone() } else { None },
         exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
         approver,
         limits: DefaultLimits,
@@ -1620,6 +1715,112 @@ mod tests {
             "no diagnostics: {}",
             String::from_utf8_lossy(&err)
         );
+    }
+
+    #[test]
+    fn ssh_flags_parse_and_resolve_only_in_full_access() {
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--ssh", "deploy@host", "--ssh-workspace", "/srv/repo", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("the pair parses");
+        assert_eq!(opts.ssh, "deploy@host");
+        assert_eq!(opts.ssh_workspace, "/srv/repo");
+        let flags = crate::remote::Flags {
+            target: &opts.ssh,
+            workspace: &opts.ssh_workspace,
+            port: opts.ssh_port,
+            identity: &opts.ssh_identity,
+        };
+        let resolved = crate::remote::resolve(flags, SandboxMode::FullAccess)
+            .expect("full access accepts remote");
+        assert_eq!(resolved.expect("remote").workspace(), "/srv/repo");
+        let flags = crate::remote::Flags {
+            target: &opts.ssh,
+            workspace: &opts.ssh_workspace,
+            port: opts.ssh_port,
+            identity: &opts.ssh_identity,
+        };
+        assert!(
+            crate::remote::resolve(flags, SandboxMode::WorkspaceWrite).is_err(),
+            "workspace-write would overstate containment"
+        );
+    }
+
+    #[test]
+    fn a_shared_tree_remains_the_default_when_ssh_fs_is_absent() {
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--ssh", "deploy@host", "--ssh-workspace", "/srv/repo", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("the pair parses");
+        assert!(!opts.ssh_fs);
+    }
+
+    #[test]
+    fn ssh_fs_is_a_boolean_flag_next_to_the_remote_pair() {
+        let mut err = Vec::new();
+        let args: Vec<String> = [
+            "--ssh",
+            "deploy@host",
+            "--ssh-workspace",
+            "/srv/repo",
+            "--ssh-fs",
+            "hi",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("the extended pair parses");
+        assert!(opts.ssh_fs);
+        assert_eq!(opts.positionals, vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn ssh_port_and_identity_parse_and_need_the_target() {
+        let mut err = Vec::new();
+        let args: Vec<String> = [
+            "--ssh",
+            "deploy@host",
+            "--ssh-workspace",
+            "/srv/repo",
+            "--ssh-port",
+            "2222",
+            "--ssh-identity",
+            "/home/me/.ssh/id_ed25519",
+            "hi",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("the extended pair parses");
+        assert_eq!(opts.ssh_port, Some(2222));
+        assert_eq!(opts.ssh_identity, "/home/me/.ssh/id_ed25519");
+
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--ssh-port", "2222", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("parsing accepts a lone value");
+        let flags = crate::remote::Flags {
+            target: &opts.ssh,
+            workspace: &opts.ssh_workspace,
+            port: opts.ssh_port,
+            identity: &opts.ssh_identity,
+        };
+        assert!(crate::remote::resolve(flags, SandboxMode::FullAccess).is_err());
+
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--ssh-port", "0", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let code = parse_chat_flags(&args, &mut err).expect_err("zero is out of range");
+        assert_eq!(code, EXIT_USAGE);
+        assert!(String::from_utf8_lossy(&err).contains("--ssh-port"));
     }
 
     #[test]

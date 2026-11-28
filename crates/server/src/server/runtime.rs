@@ -1,0 +1,376 @@
+//! Server construction, listen loop, request dispatch, auth, and protocol checks.
+
+use super::*;
+
+impl Server {
+    pub fn new(options: Options) -> Result<Self> {
+        if options.data_dir.as_os_str().is_empty() {
+            return Err(Error::new(ErrorKind::Invalid, "data_dir is required"));
+        }
+        let data_dir = abs_path(&options.data_dir);
+        fs::create_dir_all(&data_dir)?;
+        let log_dir = data_dir.join(SESSIONS_DIR);
+        fs::create_dir_all(&log_dir)?;
+
+        let token = match options.token.trim() {
+            "" => load_or_create_token(&data_dir)?,
+            supplied => supplied.to_string(),
+        };
+
+        let assets = match &options.static_source {
+            StaticSource::Dir(path) => StaticAssets::Dir(path.clone()),
+            StaticSource::Embedded => StaticAssets::Embedded,
+        };
+        Ok(Self {
+            shared: Arc::new(Shared {
+                limiter: RateLimiter::new(options.rate_limit),
+                options,
+                token,
+                log_dir,
+                started: Instant::now(),
+                state: Arc::new(Mutex::new(ServerState::default())),
+                session_locks: Mutex::new(HashMap::new()),
+                writers: Mutex::new(HashMap::new()),
+                states: Mutex::new(HashMap::new()),
+                stopping: AtomicBool::new(false),
+                assets,
+            }),
+        })
+    }
+
+    /// The write lock for one session. Returned as an `Arc` so the caller keeps
+    /// the mutex alive while the map entry may be removed by a concurrent
+    /// delete; locking the returned value is the critical section.
+    pub(super) fn session_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut locks = lock_session_locks(&self.shared.session_locks);
+        Arc::clone(
+            locks
+                .entry(id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// The bearer token clients must send. Generated once and persisted under
+    /// `data_dir/token` so a restart does not invalidate open browser tabs.
+    pub fn token(&self) -> &str {
+        &self.shared.token
+    }
+
+    /// The bound address, available after `listen_and_serve` starts. Tests poll
+    /// this instead of guessing a port when the configured port is 0.
+    pub fn addr(&self) -> Option<String> {
+        self.shared
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.addr.clone())
+    }
+
+    /// Like `addr`, but an unbound server is an error rather than an Option.
+    pub fn bound_addr(&self) -> Result<String> {
+        self.addr().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Conflict,
+                "server: not listening yet; call listen_and_serve first",
+            )
+        })
+    }
+
+    /// Graceful stop: the accept loop and the per-session pump threads observe
+    /// this flag; in-flight requests finish their current response.
+    pub fn shutdown(&self) -> Result<()> {
+        self.shared.stopping.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Bind and serve on the caller's thread. Only loopback addresses are
+    /// accepted: the bearer token travels in a header, so a non-loopback
+    /// listener would expose it to every host on the network.
+    pub fn listen_and_serve(&self) -> Result<()> {
+        let (host, port) = split_addr(&self.shared.options.addr);
+        if !is_loopback_host(&host) {
+            return Err(Error::new(
+                ErrorKind::Refused,
+                format!(
+                    "server: refusing to bind {:?}: protocol 1 is loopback only",
+                    self.shared.options.addr
+                ),
+            ));
+        }
+        let listener = TcpListener::bind((host.as_str(), port))
+            .map_err(|error| Error::new(ErrorKind::Io, format!("server: bind: {error}")))?;
+        self.serve_listener(listener)
+    }
+
+    /// Serve a caller-supplied listener. Useful when a test already owns the
+    /// socket; the loopback check still applies to the bound address.
+    pub fn serve_listener(&self, listener: TcpListener) -> Result<()> {
+        let bound = listener
+            .local_addr()
+            .map_err(|error| Error::new(ErrorKind::Io, format!("server: local_addr: {error}")))?;
+        if !is_loopback_ip(bound.ip()) {
+            return Err(Error::new(
+                ErrorKind::Refused,
+                format!(
+                    "server: refusing to bind {:?}: protocol 1 is loopback only",
+                    bound.to_string()
+                ),
+            ));
+        }
+        let mut addr = bound.to_string();
+        if let Some(rest) = addr.strip_prefix("0.0.0.0:") {
+            addr = format!("127.0.0.1:{rest}");
+        }
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.addr = Some(addr);
+        }
+        // Non-blocking accept lets shutdown() stop the loop without a
+        // cross-thread socket close, which is not portable on Windows.
+        listener.set_nonblocking(true)?;
+        while !self.shared.stopping.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let worker = self.clone();
+                    thread::spawn(move || worker.handle_connection(stream));
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_connection(&self, mut stream: TcpStream) {
+        // The listener is non-blocking so shutdown can stop the accept loop.
+        // Windows can carry that flag into the accepted socket; if it does,
+        // the first read returns WouldBlock before the client's request
+        // arrives and the server answers a valid request with 400. A worker
+        // owns a single connection, so blocking here is the right mode.
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+        let peer_loopback = stream
+            .peer_addr()
+            .map(|addr| is_loopback_ip(addr.ip()))
+            .unwrap_or(false);
+        let response = if !peer_loopback {
+            Some(error_response(
+                403,
+                code::FORBIDDEN,
+                "this API only accepts loopback peers",
+                None,
+                None,
+            ))
+        } else {
+            match read_request(&mut stream) {
+                Ok(request) => self.dispatch(&request, &mut stream),
+                Err(_) => Some(error_response(
+                    400,
+                    code::BAD_REQUEST,
+                    "could not read request",
+                    None,
+                    None,
+                )),
+            }
+        };
+        // A WebSocket upgrade has already written its handshake and owns the
+        // socket; writing another HTTP response would corrupt the frame stream.
+        if let Some(response) = response {
+            let _ = response.write_to(&mut stream);
+        }
+    }
+
+    pub(super) fn dispatch(&self, request: &Request, stream: &mut TcpStream) -> Option<Response> {
+        if request.path == "/healthz" {
+            return Some(
+                self.handle_health(request)
+                    .unwrap_or_else(|failure| failure.into_response()),
+            );
+        }
+        let is_api = request.path == "/api" || request.path.starts_with("/api/");
+        if !is_api {
+            return Some(self.serve_static(request));
+        }
+        if let Err(failure) = self
+            .authorize(request)
+            .and_then(|_| self.check_protocol(request))
+        {
+            return Some(failure.into_response());
+        }
+        let rest = request.path.trim_start_matches("/api/");
+        let segments: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+        if segments.len() == 3 && segments[2] == "stream" && request.method == "GET" {
+            return match self.handle_stream(request, stream, segments[1]) {
+                Ok(None) => None, // upgraded: handle_stream owns the connection now
+                Ok(Some(response)) => Some(response),
+                Err(failure) => Some(failure.into_response()),
+            };
+        }
+        if segments.len() == 3 && segments[2] == "terminal" && request.method == "GET" {
+            return match self.handle_terminal(request, stream, segments[1]) {
+                Ok(None) => None, // upgraded: handle_terminal owns the connection now
+                Ok(Some(response)) => Some(response),
+                Err(failure) => Some(failure.into_response()),
+            };
+        }
+        Some(
+            self.handle_api(request, &segments)
+                .unwrap_or_else(|failure| failure.into_response()),
+        )
+    }
+
+    pub(super) fn handle_health(&self, request: &Request) -> ApiResult<Response> {
+        if request.method != "GET" {
+            return Err(method_not_allowed("GET"));
+        }
+        let uptime = self.shared.started.elapsed().as_millis() as i64;
+        Ok(Response::json(
+            200,
+            &Health {
+                status: "ok".to_string(),
+                protocol: VERSION,
+                version: self.shared.options.version.clone(),
+                uptime_ms: uptime,
+            },
+        ))
+    }
+
+    pub(super) fn authorize(&self, request: &Request) -> ApiResult<()> {
+        if let Some(value) = request.header("Authorization") {
+            let trimmed = value.trim();
+            if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+                let candidate = trimmed[7..].trim();
+                if constant_time_eq(candidate.as_bytes(), self.shared.token.as_bytes()) {
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(cookies) = request.header("Cookie") {
+            for part in cookies.split(';') {
+                if let Some((name, value)) = part.trim().split_once('=') {
+                    if name == TOKEN_COOKIE
+                        && constant_time_eq(value.trim().as_bytes(), self.shared.token.as_bytes())
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err(ApiFailure::new(
+            401,
+            code::UNAUTHORIZED,
+            "missing or invalid token",
+        ))
+    }
+
+    pub(super) fn check_protocol(&self, request: &Request) -> ApiResult<()> {
+        let value = request.header(HEADER_VERSION).unwrap_or("").trim();
+        if value.is_empty() {
+            // A page cannot set request headers on a WebSocket handshake, so the
+            // subprotocol list is the only version signal a browser has. Accept
+            // it there and echo the choice in the 101; every other request must
+            // send the header the contract names.
+            if ws_subprotocol(request).is_some() {
+                return Ok(());
+            }
+            // The wire contract names protocol failures distinctly from a
+            // generic bad request; the frozen protocol crate has no constant
+            // for them, so the wire strings are spelled out here.
+            return Err(ApiFailure::new(
+                400,
+                "protocol_required",
+                "the X-Hearth-Protocol header is required",
+            ));
+        }
+        let mut parts = value.split(',');
+        let first = parts.next().unwrap_or("").trim();
+        if first.parse::<u32>().ok() != Some(VERSION as u32) {
+            return Err(ApiFailure::new(
+                400,
+                "protocol_unsupported",
+                format!("protocol {first:?} is not supported; this server speaks 1"),
+            )
+            .with_details(json!({ "version": VERSION })));
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_post(&self, request: &Request) -> ApiResult<()> {
+        if !self.origin_allowed(request) {
+            return Err(
+                ApiFailure::new(403, code::FORBIDDEN, "missing or foreign Origin header")
+                    .with_details(json!({ "origin": request.header("Origin").unwrap_or("") })),
+            );
+        }
+        if !request.body.is_empty() {
+            let media = request
+                .header("Content-Type")
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if media != "application/json" {
+                return Err(ApiFailure::new(
+                    415,
+                    code::UNSUPPORTED_MEDIA,
+                    "request body must be application/json",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn origin_allowed(&self, request: &Request) -> bool {
+        let Some(origin) = request.header("Origin") else {
+            return false;
+        };
+        let Some((scheme, rest)) = origin.split_once("://") else {
+            return false;
+        };
+        if !scheme.eq_ignore_ascii_case("http") {
+            return false;
+        }
+        let authority = rest.split('/').next().unwrap_or("");
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host.trim_matches(&['[', ']'][..]), port),
+            None => (authority.trim_matches(&['[', ']'][..]), ""),
+        };
+        let host = host.to_ascii_lowercase();
+        if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+            return false;
+        }
+        let expected = request
+            .header("Host")
+            .and_then(|host| host.rsplit_once(':').map(|(_, port)| port))
+            .filter(|port| !port.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.addr()
+                    .and_then(|addr| addr.rsplit_once(':').map(|(_, p)| p.to_string()))
+            })
+            .unwrap_or_default();
+        port == expected
+    }
+
+    pub(super) fn parse_json<T: DeserializeOwned>(
+        &self,
+        request: &Request,
+    ) -> ApiResult<Option<T>> {
+        if request.body.iter().all(|byte| byte.is_ascii_whitespace()) {
+            return Ok(None);
+        }
+        if request.body.len() > MAX_BODY {
+            return Err(ApiFailure::bad(format!(
+                "request body exceeds {MAX_BODY} bytes"
+            )));
+        }
+        serde_json::from_slice(&request.body)
+            .map(Some)
+            .map_err(|_| ApiFailure::bad("request body is not valid JSON"))
+    }
+}

@@ -1,0 +1,160 @@
+/* 协作面板分片：总览、成员行、任务状态色、展开详情。
+ * 骨架取自 Morrow 的 SuperAgentBoard，但这里没有控制台：两条路由都只读，画出来的
+ * 每一个控件都必须是展开详情或收起面板，绝不能长得像一个能改世界的按钮。
+ * 硬约束：每条规则都以 .morrow-root 开头，否则会漏到面板之外。 */
+
+.morrow-root .mo-sa-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-elev);
+}
+
+.morrow-root .mo-sa-note code {
+  color: var(--gold);
+  font-family: var(--font-mono);
+}
+
+/* 加载、失败、空态都不画列表：三者长得一样时，读失败会被读成「没有」。 */
+.morrow-root .mo-sa-loading,
+.morrow-root .mo-sa-empty {
+  margin: 12px 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-sa-error {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--danger);
+  background: var(--surface);
+}
+
+.morrow-root .mo-sa-error-title {
+  margin: 0 0 4px;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+/* 原文照贴：不做摘要、不做翻译，失败的那句话就是证据。 */
+.morrow-root .mo-sa-error-body {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-sa-summary {
+  margin: 0 0 12px;
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.morrow-root .mo-sa-group + .mo-sa-group {
+  margin-top: 14px;
+}
+
+.morrow-root .mo-sa-group-title {
+  margin: 0 0 6px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.08em;
+}
+
+.morrow-root .mo-sa-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-sa-member + .mo-sa-member,
+.morrow-root .mo-sa-task + .mo-sa-task {
+  border-top: 1px solid var(--line);
+}
+
+/* 行本体就是一个展开按钮：不展开时紧凑，展开时详情接在下面。 */
+.morrow-root .mo-sa-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 2px;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.morrow-root .mo-sa-row:hover {
+  color: var(--text-on-gold);
+}
+
+.morrow-root .mo-sa-member-name,
+.morrow-root .mo-sa-task-subject,
+.morrow-root .mo-sa-member-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-sa-member-name {
+  flex: 1 1 auto;
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-sa-member-meta {
+  flex: 0 1 auto;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+}
+
+.morrow-root .mo-sa-state {
+  flex: 0 0 auto;
+  color: var(--text-2);
+}
+
+/* 状态前缀四种颜色：就绪 / 运行中 / 已完成 / 未知（视为阻塞）。颜色只区分，不表示可操作。 */
+.morrow-root .mo-sa-status {
+  flex: 0 0 auto;
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-sa-status.is-ready {
+  color: var(--gold);
+}
+
+.morrow-root .mo-sa-status.is-running {
+  color: var(--text-on-gold);
+}
+
+.morrow-root .mo-sa-status.is-done {
+  color: var(--patina, #6fd0b0);
+}
+
+.morrow-root .mo-sa-status.is-blocked {
+  color: var(--danger);
+}
+
+.morrow-root .mo-sa-detail {
+  padding: 4px 2px 8px 14px;
+}
+
+.morrow-root .mo-sa-detail-line {
+  margin: 2px 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}

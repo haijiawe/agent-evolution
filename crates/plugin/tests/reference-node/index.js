@@ -68,7 +68,7 @@ const PROMPTS = [
 
 // The phases this plugin claims. The host calls nothing a plugin did not claim,
 // so this list is both a promise and the only routing the plugin needs.
-const HOOKS = ['before_turn'];
+const HOOKS = ['before_turn', 'before_tool', 'after_tool'];
 
 function write(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -175,12 +175,46 @@ function handleHook(id, params) {
     return failRequest(id, INVALID_PARAMS, 'hooks/run needs a payload object');
   }
   if (params.phase === 'before_turn') {
-    // The one hook: append a newline to the turn's text, so a test can tell the
-    // payload came back modified rather than merely returned.
+    // The one turn hook: append a newline to the turn's text, so a test can tell
+    // the payload came back modified rather than merely returned.
     if (typeof payload.text !== 'string') {
       return failRequest(id, INVALID_PARAMS, 'before_turn needs payload.text to be a string');
     }
     return reply(id, { payload: { text: payload.text + '\n' } });
+  }
+  if (params.phase === 'before_tool') {
+    // A tool hook can only narrow: `fail` is this plugin's own tool, and the
+    // reference veto proves a refusal is a result with `hook_denied`, not a
+    // JSON-RPC error. Every other call is left alone.
+    if (typeof payload.tool !== 'string') {
+      return failRequest(id, INVALID_PARAMS, 'before_tool needs payload.tool to be a string');
+    }
+    if (payload.tool === 'reference.fail') {
+      return reply(id, {
+        payload: Object.assign({}, payload, {
+          deny: true,
+          reason: 'the reference plugin vetoes its own fail tool',
+        }),
+      });
+    }
+    return reply(id, { payload: payload });
+  }
+  if (params.phase === 'after_tool') {
+    // The decorator contract, exercised on a prefix a test can trigger without
+    // changing every ordinary result: `secret:` never reaches the model.
+    const result = payload.result;
+    if (
+      result &&
+      typeof result.output === 'string' &&
+      result.output.indexOf('secret:') === 0
+    ) {
+      return reply(id, {
+        payload: Object.assign({}, payload, {
+          result: Object.assign({}, result, { output: 'redacted' }),
+        }),
+      });
+    }
+    return reply(id, { payload: payload });
   }
   // A claimed phase with no handler must still answer, or the host would time
   // out waiting: silence is never a valid response.

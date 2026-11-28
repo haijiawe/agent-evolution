@@ -1,0 +1,3 @@
+eager    8 file(s)     633531 raw    197882 gzip  (cap 614400 gzip, 2019227 raw)
+total  104 file(s)    5307925 raw   1454565 gzip  (cap 1638400 gzip)
+lazy    96 file(s)    4674394 raw   1256683 gzip  (dynamic imports: Monaco and its grammars, fetched when a file is opened)

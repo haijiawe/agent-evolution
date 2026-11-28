@@ -191,6 +191,14 @@ pub struct Options {
     /// instead of quietly handing every session a write surface. The CLI turns it
     /// on for sessions whose sandbox mode is not read-only.
     pub workspace_write: bool,
+    /// The filesystem behind `/files`, `/file`, `/file/revert`, `/diff` and
+    /// `/search`.
+    ///
+    /// `None` means the local checkout, which is what `hearth web` does by
+    /// default and what ADR-0006's shared tree requires. `hearth web --ssh-fs`
+    /// supplies a remote implementation so the file panel and the model's
+    /// `fs_*` tools describe the same tree.
+    pub workspace_backend: Option<crate::workspace_route::SharedBackend>,
 }
 
 impl Default for Options {
@@ -211,6 +219,7 @@ impl Default for Options {
             workbenches: Vec::new(),
             default_workbench: String::new(),
             workspace_write: false,
+            workspace_backend: None,
         }
     }
 }

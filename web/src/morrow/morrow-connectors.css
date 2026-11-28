@@ -1,0 +1,168 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+ *
+ * 分片：连接器面板 —— 组、组头、行、空态、读失败。
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close）由
+ * morrow-canvas.css 提供，这里只画这一层自己的东西，免得把右画布的骨架复制第二份。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+.morrow-root .mo-conn-meta {
+  margin: 0 0 12px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+/* 一组：分隔线用上边线，不用 margin，收紧时也不会连成一片 */
+.morrow-root .mo-conn-group {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.morrow-root .mo-conn-group:first-of-type {
+  border-top: 0;
+}
+
+.morrow-root .mo-conn-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+/* 组里的条数：空组也要显示 0，那是一个数得清的事实 */
+.morrow-root .mo-conn-count {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+}
+
+.morrow-root .mo-conn-group-detail {
+  margin: 2px 0 6px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-ui);
+}
+
+/* 空组的那句话：偏暗，但占着位置 —— 它是一句陈述，不是一处留白 */
+.morrow-root .mo-conn-empty {
+  margin: 0 0 8px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+
+.morrow-root .mo-conn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-conn-row {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-left-width: 2px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.morrow-root .mo-conn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--text-3);
+}
+
+.morrow-root .mo-conn-name {
+  color: var(--text);
+  font-size: var(--fs-ui);
+}
+
+/* 详情横跨整行：一行上下文往往比名字长，挤在名字右边只会被截掉 */
+.morrow-root .mo-conn-detail {
+  grid-column: 2 / -1;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-conn-state {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* 已启用：海玻璃，和界面上其它「在跑」的东西同色 */
+.morrow-root .mo-conn-row.is-active {
+  border-left-color: var(--gold-deep);
+}
+
+.morrow-root .mo-conn-row.is-active .mo-conn-dot {
+  background: var(--gold);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--gold) 50%, transparent);
+}
+
+.morrow-root .mo-conn-row.is-active .mo-conn-state {
+  color: var(--gold);
+}
+
+/*
+ * 未启用：锈色边 + 虚线底纹。
+ * 这一行是「已经装好了，只是开关没打开」—— 是本面板最有用的一行，
+ * 所以它不能画成一条灰掉的残骸：名字仍然是正文色，只有状态和左边线在提醒你。
+ */
+.morrow-root .mo-conn-row.is-inactive {
+  border-left-color: var(--rust);
+  background: linear-gradient(90deg, var(--rust-dim), transparent 62%), var(--surface);
+}
+
+.morrow-root .mo-conn-row.is-inactive .mo-conn-dot {
+  background: var(--rust);
+}
+
+.morrow-root .mo-conn-row.is-inactive .mo-conn-state {
+  color: var(--rust);
+}
+
+/* 读失败：与空态区别开 —— 空态说的是「没有」，这里说的是「没读到」 */
+.morrow-root .mo-conn-error {
+  padding: 10px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-conn-error-title {
+  margin: 0 0 4px;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-conn-error-body {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-conn-note {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-conn-error .mo-conn-note {
+  margin: 0;
+}

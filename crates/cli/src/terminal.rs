@@ -65,91 +65,135 @@ impl TerminalRunner for Terminal {
             return Ok(refused(&reason));
         }
         let (path, argv, cmd_line) = hearth_tool::builtin::shell_invocation(&line);
-        // One decoder per stream: a program can write UTF-8 on stdout and hand
-        // stderr to a library that still speaks the console's code page.
-        let decoders = Arc::new(Mutex::new([Decoder::new(), Decoder::new()]));
-        let observer = {
-            let sink = Arc::clone(&sink);
-            let decoders = Arc::clone(&decoders);
-            Arc::new(move |stream: ExecStream, bytes: &[u8]| {
-                let index = if matches!(stream, ExecStream::Err) {
-                    1
-                } else {
-                    0
-                };
-                let text = match decoders.lock() {
-                    Ok(mut decoders) => decoders[index].push(bytes),
-                    // A poisoned lock means a panic already ended this run; the
-                    // server still reports the exit, and dropping the rest of the
-                    // output beats panicking inside the reader thread.
-                    Err(_) => return,
-                };
-                if !text.is_empty() {
-                    sink.output(stream.as_str(), &text);
-                }
-            })
-        };
         let mut command = Command::new(path)
             .args(argv)
             .dir(request.cwd.to_string_lossy().to_string())
             .sandbox(crate::exec_sandbox::tool_sandbox(Arc::clone(
                 &self.enforcer,
-            )))
-            .observe(observer);
+            )));
         if let Some(line) = cmd_line {
             command = command.cmd_line(line);
         }
-        // A watcher, because `run_with_cancel` wants a flag and the server
-        // hands over a token: the bridge is this thread, not a second mechanism.
-        let stop = Arc::new(AtomicBool::new(false));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let watcher = {
-            let stop = Arc::clone(&stop);
-            let cancelled = Arc::clone(&cancelled);
-            let token = request.cancel.clone();
-            thread::spawn(move || {
-                while !stop.load(Ordering::Acquire) {
-                    if token.is_cancelled() {
-                        cancelled.store(true, Ordering::Release);
-                        return;
-                    }
-                    thread::sleep(CANCEL_POLL);
-                }
-            })
-        };
-        let outcome = Pipe.run_with_cancel_capture(command, &cancelled);
-        stop.store(true, Ordering::Release);
-        let _ = watcher.join();
-        let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-        let was_cancelled = cancelled.load(Ordering::Acquire);
-        match outcome {
-            Ok(result) => Ok(TerminalOutcome {
-                // A cancelled run has no exit status to report; saying -1 and
-                // why is more honest than passing through whatever the killed
-                // child happened to return.
-                exit_code: if result.cancelled {
-                    -1
-                } else {
-                    result.exit_code
-                },
-                duration_ms,
-                cancelled: result.cancelled || was_cancelled,
-                stdout_tail: tail(&result.stdout, result.truncated),
-                stderr_tail: tail(&result.stderr, result.truncated),
-                message: if result.cancelled {
-                    "exec: cancelled".to_string()
-                } else {
-                    String::new()
-                },
-            }),
-            Err(error) => Ok(TerminalOutcome {
-                exit_code: -1,
-                duration_ms,
-                cancelled: was_cancelled,
-                message: error.message().to_string(),
-                ..TerminalOutcome::default()
-            }),
+        run_prepared(command, request, sink, started)
+    }
+}
+
+/// The browser terminal for an SSH workspace.
+///
+/// The command is run by the remote shell under the same workspace the file
+/// tools use. The SSH child is still local to this process, so cancellation
+/// kills the client; the remote command may outlive it. That is the same limit
+/// the `shell` tool has, and it is stated rather than hidden.
+pub struct RemoteTerminal {
+    remote: hearth_tool::RemoteShell,
+}
+
+impl RemoteTerminal {
+    pub fn new(remote: hearth_tool::RemoteShell) -> Self {
+        Self { remote }
+    }
+}
+
+impl TerminalRunner for RemoteTerminal {
+    fn run(
+        &self,
+        request: &TerminalRequest,
+        sink: Arc<dyn TerminalSink>,
+    ) -> Result<TerminalOutcome> {
+        let started = Instant::now();
+        let line = request.command.trim().to_string();
+        if line.is_empty() {
+            return Ok(refused("the command is empty"));
         }
+        if let Some(reason) = hearth_tool::builtin::dangerous(&line) {
+            return Ok(refused(&reason));
+        }
+        let command = self.remote.command_unbounded(&line);
+        run_prepared(command, request, sink, started)
+    }
+}
+
+fn run_prepared(
+    command: Command,
+    request: &TerminalRequest,
+    sink: Arc<dyn TerminalSink>,
+    started: Instant,
+) -> Result<TerminalOutcome> {
+    // One decoder per stream: a program can write UTF-8 on stdout and hand
+    // stderr to a library that still speaks the console's code page.
+    let decoders = Arc::new(Mutex::new([Decoder::new(), Decoder::new()]));
+    let observer = {
+        let sink = Arc::clone(&sink);
+        let decoders = Arc::clone(&decoders);
+        Arc::new(move |stream: ExecStream, bytes: &[u8]| {
+            let index = if matches!(stream, ExecStream::Err) {
+                1
+            } else {
+                0
+            };
+            let text = match decoders.lock() {
+                Ok(mut decoders) => decoders[index].push(bytes),
+                // A poisoned lock means a panic already ended this run; the
+                // server still reports the exit, and dropping the rest of the
+                // output beats panicking inside the reader thread.
+                Err(_) => return,
+            };
+            if !text.is_empty() {
+                sink.output(stream.as_str(), &text);
+            }
+        })
+    };
+    let command = command.observe(observer);
+    // A watcher, because `run_with_cancel` wants a flag and the server
+    // hands over a token: the bridge is this thread, not a second mechanism.
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let stop = Arc::clone(&stop);
+        let cancelled = Arc::clone(&cancelled);
+        let token = request.cancel.clone();
+        thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                if token.is_cancelled() {
+                    cancelled.store(true, Ordering::Release);
+                    return;
+                }
+                thread::sleep(CANCEL_POLL);
+            }
+        })
+    };
+    let outcome = Pipe.run_with_cancel_capture(command, &cancelled);
+    stop.store(true, Ordering::Release);
+    let _ = watcher.join();
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let was_cancelled = cancelled.load(Ordering::Acquire);
+    match outcome {
+        Ok(result) => Ok(TerminalOutcome {
+            // A cancelled run has no exit status to report; saying -1 and
+            // why is more honest than passing through whatever the killed
+            // child happened to return.
+            exit_code: if result.cancelled {
+                -1
+            } else {
+                result.exit_code
+            },
+            duration_ms,
+            cancelled: result.cancelled || was_cancelled,
+            stdout_tail: tail(&result.stdout, result.truncated),
+            stderr_tail: tail(&result.stderr, result.truncated),
+            message: if result.cancelled {
+                "exec: cancelled".to_string()
+            } else {
+                String::new()
+            },
+        }),
+        Err(error) => Ok(TerminalOutcome {
+            exit_code: -1,
+            duration_ms,
+            cancelled: was_cancelled,
+            message: error.message().to_string(),
+            ..TerminalOutcome::default()
+        }),
     }
 }
 

@@ -2,22 +2,27 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.join(__dirname, '..', 'src');
 const text = fs.readFileSync(path.join(root, 'i18n.ts'), 'utf8').replace(/^\uFEFF/, '');
+// The English tables moved to `i18n.en.ts` when they became a lazy chunk. This
+// script parses text rather than an AST, so it has to be told where they are:
+// reading only `i18n.ts` now finds no translations and reports every CJK value
+// as missing, which is a false alarm rather than a finding.
+const enText = fs.readFileSync(path.join(root, 'i18n.en.ts'), 'utf8').replace(/^\uFEFF/, '');
 const zhStart = text.indexOf('const ZH: Record<string, string> = {');
 const zhEnd = text.indexOf('\n};', zhStart);
 const zh = {};
 for (const m of text.slice(zhStart, zhEnd).matchAll(/^  "([^"]+)": "((?:[^"\\]|\\.)*)",$/gm)) zh[m[1]] = JSON.parse('"' + m[2] + '"');
-const enStart = text.indexOf('const EN_BY_ZH: Record<string, string> = {');
-const enEnd = text.indexOf('\n};', enStart);
+const enStart = enText.indexOf('const EN_BY_ZH: Record<string, string> = {');
+const enEnd = enText.indexOf('\n};', enStart);
 const en = {};
-for (const m of text.slice(enStart, enEnd).matchAll(/^  "((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)",$/gm)) {
+for (const m of enText.slice(enStart, enEnd).matchAll(/^  "((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)",$/gm)) {
   const key = JSON.parse('"' + m[1] + '"');
   const value = JSON.parse('"' + m[2] + '"');
   en[key] = value;
 }
-const keyedStart = text.indexOf('const EN: Record<string, string> = {');
-const keyedEnd = text.indexOf('\n};', keyedStart);
+const keyedStart = enText.indexOf('const EN_EXTRA: Record<string, string> = {');
+const keyedEnd = enText.indexOf('\n};', keyedStart);
 const keyedEn = new Set();
-for (const m of text.slice(keyedStart, keyedEnd).matchAll(/^  "([^"]+)":/gm)) keyedEn.add(m[1]);
+for (const m of enText.slice(keyedStart, keyedEnd).matchAll(/^  "([^"]+)":/gm)) keyedEn.add(m[1]);
 const missingEn = Object.entries(zh).filter(([key, value]) => /[\u4e00-\u9fff]/.test(value) && !en[value] && !keyedEn.has(key));
 
 const files = [];

@@ -165,6 +165,13 @@ fn push_message(
             out.push(msg);
         }
         MESSAGE_ASSISTANT => {
+            // A provider failure records an assistant row so the log says what
+            // happened, but that row has no text and no calls. Sending it back
+            // would make every continuation of a failed turn fail validation
+            // before a request is even made ("llm: message N is empty").
+            if m.text.is_empty() && m.tool_calls.is_empty() {
+                return;
+            }
             let mut msg = Message::assistant(&m.text);
             msg.tool_calls = m
                 .tool_calls

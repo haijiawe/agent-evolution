@@ -15,6 +15,14 @@ import { decodeFrame, HeaderVersion, IdempotencyKeyHeader, Version } from './pro
 import { parseReport, type CapabilityReport } from './capabilities';
 import { parseBoards, type TeamBoardReport } from './teams';
 import { parseGoal, type Goal } from './goal';
+import type {
+  ArchiveSessionRequest,
+  ArchiveSessionResponse,
+  DeleteSessionResponse,
+  RenameSessionRequest,
+  RenameSessionResponse,
+} from './protocol';
+import { parseSchedules, type ScheduleReport } from './schedules';
 // Its parser has its own name because `parseReport` is already taken twice
 // above and a third import of that name would silently keep the last one.
 import { parseTree, type SubagentTree } from './subagents';
@@ -41,8 +49,27 @@ import type {
   CommandRequest,
   CommandResponse,
   WorkbenchCatalog,
+  Activity,
+  MemoryEntry,
+  MemoryForgetRow,
+  MemoryList,
+  Plan,
+  SearchReport,
 } from './types';import { t as tx } from '../i18n';
 
+// The wire views moved to protocol.ts. Morrow imports them from this facade,
+// so keep the historical path working rather than touching every panel.
+export type {
+  Activity,
+  ActivityCall,
+  MemoryEntry,
+  MemoryForgetRow,
+  MemoryList,
+  Plan,
+  PlanItem,
+  SearchHit,
+  SearchReport,
+} from './types';
 
 /** The error envelope's machine-readable half, surfaced as a throwable. */
 export class ApiError extends Error {
@@ -104,6 +131,201 @@ export interface ListSessionsOptions {
  */
 export type OutgoingAttachment = Attachment & { name?: string; mediaType?: string };
 
+/**
+ * 记忆的两个作用域。这就是 crates/protocol 的 `memory_scope` 里的两个词，线上契约，
+ * 没有第三个值 —— 也就没有「全部」这种语义，读者必须自己选一边看。
+ */
+export type MemoryScope = 'project' | 'global';
+
+/**
+ * 工作区里 git 认得的一处改动（api.md §4.19 的列表形态）。
+ *
+ * `status` 是 git 的词（modified / added / deleted / renamed / untracked /
+ * conflicted），客户端不翻译它：翻译发生在画它的那一层，而不是数据层，否则一个
+ * 更新的服务端多给一个词时，这里会先把它悄悄折叠成「修改」。
+ */
+export interface GitChange {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * 一个文件的 unified diff（api.md §4.19 的单文件形态）。
+ *
+ * `text` 是 git 的原始输出，服务端刻意不解析（契约里写了理由：`git` 已经写对了
+ * 这种格式，第二份解析器只会在「文件末尾没有换行」「二进制标记」「重命名头」这些
+ * 真正难看的地方先坏）。单文件形态比列表多一个状态词：`unchanged`。
+ */
+export interface GitFileDiff {
+  path: string;
+  status: string;
+  text: string;
+  truncated: boolean;
+}
+
+/** `POST /api/sessions/{id}/revert` 的答案：落盘后的字节数与摘要。 */
+export interface GitRevert {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+function memoryText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * 解码 `{files:[…]}`。
+ *
+ * 形状不对时给空列表而不是抛错：一条不认识的答案和「工作区是干净的」在画面上必须
+ * 分开说，而那条判断归画它的那一层 —— 面板拿到的是列表，读失败的是请求本身。
+ * 空 path 的行不是一行：它在界面上会是一条点了打不中的按钮。
+ */
+function parseGitChanges(value: unknown): GitChange[] {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const rows = Array.isArray(body.files) ? body.files : [];
+  const files: GitChange[] = [];
+  for (const raw of rows) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const row = raw as Record<string, unknown>;
+    const path = memoryText(row.path);
+    if (path === '') continue;
+    files.push({
+      path,
+      status: memoryText(row.status),
+      additions: memoryNumber(row.additions),
+      deletions: memoryNumber(row.deletions),
+    });
+  }
+  return files;
+}
+
+/**
+ * 解码 `{path, status, text, truncated}`。
+ *
+ * 这里**抛错**而上面那个给空列表，差别就是两种答案的分量：空列表说的是一件关于
+ * 工作区的事（没有改动），而一个缺 `text` 的单文件答案说的是一件关于服务端的事
+ * （这条路由它不认识）。把后者画成「没有差异」，读者会以为文件没变。
+ */
+function parseGitFileDiff(value: unknown, requested: string): GitFileDiff {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+  if (body === null || typeof body.text !== 'string') {
+    throw new Error(tx('dyn.8b59862709', { v1: requested }));
+  }
+  const echo = memoryText(body.path);
+  return {
+    path: echo === '' ? requested : echo,
+    status: memoryText(body.status),
+    text: body.text,
+    truncated: body.truncated === true,
+  };
+}
+
+function memoryNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * 解码一个 entry。
+ *
+ * 空 id 的行不是一行：忘记要靠 id，没有 id 的条目在界面上是一个点了就会发出一条
+ * 打不中的请求的按钮。缺字段按零值补齐而不是抛错，因为这份列表读的是磁盘上的
+ * 累积文件，一条被手工编辑过的旧行不该让整块面板变红。
+ */
+function memoryEntry(value: unknown): MemoryEntry | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const row = value as Record<string, unknown>;
+  const id = memoryText(row.id);
+  if (id === '') return null;
+  return {
+    v: memoryNumber(row.v),
+    seq: memoryNumber(row.seq),
+    id,
+    ts: memoryNumber(row.ts),
+    scope: memoryText(row.scope),
+    workspace: memoryText(row.workspace),
+    text: memoryText(row.text),
+  };
+}
+
+/** 解码 `GET /api/memory` 的答案。形状不对时宁可少画几行，也不抛错。 */
+export function parseMemoryList(value: unknown): MemoryList {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const rows = Array.isArray(body.entries) ? body.entries : [];
+  const entries: MemoryEntry[] = [];
+  for (const raw of rows) {
+    const entry = memoryEntry(raw);
+    if (entry !== null) entries.push(entry);
+  }
+  return { entries, path: memoryText(body.path) };
+}
+
+/** 一条命中：与 crates/server/src/workspace_route.rs 的 `Hit` 同形（api.md §4.22）。 */
+export interface WorkspaceHit {
+  /** 相对工作区的路径，与文件树用的是同一种写法。 */
+  path: string;
+  /** 行号，从 1 起 —— 编辑器与编译器的约定。 */
+  line: number;
+  /** 列号，从 1 起，按字符计数（不是字节）。 */
+  column: number;
+  /** 那一行的内容，尾部空白去掉，长行截断。 */
+  text: string;
+}
+
+/**
+ * `GET /api/sessions/{id}/search?q=` 的答案。
+ *
+ * `files` 与 `truncated` 不是装饰：它们让「没找到」能区分成「扫过了但没有」与
+ * 「根本没扫全」。所以三个字段分开带走，谁也不许在解码时被抹平成空数组。
+ */
+export interface WorkspaceSearch {
+  /** 服务端回声的查询词 —— 高亮要用产生这批结果的那个词，不是输入框里现在的。 */
+  query: string;
+  /** 读过多少个文件。 */
+  files: number;
+  /** 命中或文件数触到了上限，结果不完整。 */
+  truncated: boolean;
+  hits: WorkspaceHit[];
+}
+
+function searchNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * 解码工作区搜索答案。
+ *
+ * 和 capabilities / schedules 一样解析而不是断言：这条路由比冻结的 protocol 模块新，
+ * 一个只认识旧字段的服务端不该让整块面板拿到 undefined。没有 path 的命中不是一条
+ * 命中（它在面板里会变成一个没有文件名的分组），直接丢掉。
+ */
+export function parseWorkspaceSearch(value: unknown): WorkspaceSearch {
+
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const rows = Array.isArray(body.hits) ? body.hits : [];
+  const hits: WorkspaceHit[] = [];
+  for (const raw of rows) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const row = raw as Record<string, unknown>;
+    const path = memoryText(row.path);
+    if (path === '') continue;
+    hits.push({
+      path,
+      line: searchNumber(row.line),
+      column: searchNumber(row.column),
+      text: memoryText(row.text),
+    });
+  }
+  return {
+    query: memoryText(body.query),
+    files: searchNumber(body.files),
+    truncated: body.truncated === true,
+    hits,
+  };
+}
+
 /** The subset of the client the session screen needs, so tests can fake it. */
 export interface HearthApi {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
@@ -121,6 +343,9 @@ export interface HearthApi {
   steer(id: string, text: string): Promise<SteerResponse>;
   /** Record a slash command the surface accepted; one row per command. */
   runCommand(id: string, command: string): Promise<CommandResponse>;
+  renameSession(id: string, title: string): Promise<RenameSessionResponse>;
+  archiveSession(id: string, reason?: string): Promise<ArchiveSessionResponse>;
+  deleteSession(id: string): Promise<DeleteSessionResponse>;
   decide(
     id: string,
     approvalId: string,
@@ -135,10 +360,43 @@ export interface HearthApi {
   getGoal(id: string): Promise<Goal | null>;
   /** Files the model handed over with `present`; one GET, no session. */
   presents(): Promise<PresentReport>;
-  /** The subagent tree of one session, joined with each child's timing. */
+  schedules(): Promise<ScheduleReport>;
+  /**
+   * 在一个会话的工作区里按子串搜文本行（§4.22）。
+   *
+   * 会话 id 是必需的：工作区路径只记在会话日志的 session/start 里，没有它就没有
+   * 搜索范围。空查询**不发请求**——服务端对它回 400，而那从来不是读者的意思。
+   */
+  searchWorkspace(id: string, query: string, limit?: number): Promise<WorkspaceSearch>;
+  /**
+   * 跨会话查找消息（GET /api/search）。
+   *
+   * 空查询服务端回 400，而空串从来不是读者要搜的词：调用方必须不发请求、直接 idle。
+   * `limit` 省略时由服务端定上限，触到上限的答案为 `truncated=true`。
+   */
+  searchAll(query: string, limit?: number): Promise<SearchReport>;
   subagents(id: string): Promise<SubagentTree>;
   /** The capability packs this process offers. The prompt bodies are not published. */
   workbenches(): Promise<WorkbenchCatalog>;
+  /**
+   * 读一边记忆。`scope` 必须明说，因为服务端缺省是 global：不传 project 的那一份
+   * 永远不会出现，而空列表会被读者读成「什么都没记住」。
+   */
+  memory(scope: MemoryScope, workspace?: string): Promise<MemoryList>;
+  /**
+   * 工作区里 git 认得的一处改动，或一个文件的 unified diff。
+   *
+   * 两条答案共用一条路由（api.md §4.19），靠 `path` 分辨：不传是列表，传了是单文件。
+   * 合在一个方法里而不是拆成两个，是因为拆开之后两个方法读的是同一条 URL，读者会
+   * 以为服务端有两条路由，从而在只实现一条的假服务上写出一个假通过的测试。
+   */
+  diff(id: string, path?: string): Promise<GitChange[] | GitFileDiff>;
+  /** 把一个文件恢复成 git 已提交的字节（api.md §4.21）。 */
+  revertFile(id: string, path: string): Promise<GitRevert>;
+  /** 追加一条记忆，返回它落盘时的样子（含分配到的 seq）。 */
+  remember(scope: MemoryScope, text: string, workspace?: string): Promise<MemoryEntry>;
+  /** 忘记一条记忆。服务端为它追加一行 forget，不是重写文件。 */
+  forget(id: string): Promise<MemoryForgetRow>;
   /**
    * Start a session. No Idempotency-Key: unlike a message or a switch, the
    * server does not require one here (api.md §4.3), and sending one would
@@ -149,6 +407,12 @@ export interface HearthApi {
   forkSession?(id: string, atSeq?: number): Promise<CreateSessionResponse>;
   /** Change the pack a session runs under. A running turn refuses with 409. */
   switchWorkbench(id: string, workbench: string): Promise<SwitchWorkbenchResponse>;
+  /** 当前计划：从会话日志折出的最新一次带可读列表的 todo_write（§4.35）。 */
+  todos(id: string): Promise<Plan>;
+  /** 工具活动：每条调用及日志记下的结局，按 seq 降序（§4.36）。 */
+  activity(id: string, limit?: number): Promise<Activity>;
+  /** The subagent tree of one session, joined with each child's timing. */
+
 }
 
 function trimTrailingSlash(baseUrl: string): string {
@@ -335,6 +599,25 @@ export class HearthClient implements HearthApi {
   }
 
   /**
+   * The changes git knows about, or one file's unified diff (§4.19).
+   *
+   * One method for one route: `?path=` is the only difference between the two
+   * answers, and the caller reads the shape it asked for.
+   *
+   * The list degrades to `[]` for a body it cannot read — an older server that
+   * does not know this route answers 404, and a pane must be able to draw "no
+   * changes" without a second code path. The single-file answer does *not*
+   * degrade: an empty string is the honest answer for an unchanged file, so a
+   * body without `text` is a failed read and has to be reported as one.
+   */
+  diff(id: string, path?: string): Promise<GitChange[] | GitFileDiff> {
+    const query = path === undefined || path === '' ? '' : `?path=${encodeURIComponent(path)}`;
+    const request = this.request<unknown>(`/api/sessions/${encodeURIComponent(id)}/diff${query}`);
+    if (path === undefined || path === '') return request.then((value) => parseGitChanges(value));
+    return request.then((value) => parseGitFileDiff(value, path));
+  }
+
+  /**
    * Put a file back to its committed bytes.
    *
    * No digest travels with it: the server reads the committed version itself,
@@ -376,6 +659,30 @@ export class HearthClient implements HearthApi {
     return this.request<unknown>('/api/presents').then(parsePresentReport);
   }
 
+  schedules(): Promise<ScheduleReport> {
+    // Same reason as `teams` and `presents`: the route is newer than the frozen
+    // protocol module, so the answer is parsed defensively. Raising here would
+    // read as "the route is broken" when the truth is "nothing is scheduled".
+    return this.request<unknown>('/api/schedules').then(parseSchedules);
+  }
+
+  searchWorkspace(id: string, query: string, limit = 200): Promise<WorkspaceSearch> {
+    // 解析而不是断言：这条路由比冻结的 protocol 模块新，一次降级只该少画几行，
+    // 不该让整块面板拿到 undefined。200 是服务端的缺省与上限（api.md §4.22）。
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/search?${params.toString()}`,
+    ).then(parseWorkspaceSearch);
+  }
+
+  searchAll(query: string, limit?: number): Promise<SearchReport> {
+    // SearchReport 是冻结协议里现成的类型，但仍经 request 统一检查协议版本和错误信封。
+    // q 必须在这里就写进 URL：空 q 是 400，不该由网络层把一次正常输入变成故障。
+    const params = new URLSearchParams({ q: query });
+    if (limit !== undefined) params.set('limit', String(limit));
+    return this.request<SearchReport>(`/api/search?${params.toString()}`);
+  }
+
   subagents(id: string): Promise<SubagentTree> {
     // Parsed, not cast: the route is newer than the frozen protocol module, so
     // a server that does not know it answers 404 and this degrades to an empty
@@ -387,6 +694,47 @@ export class HearthClient implements HearthApi {
 
   workbenches(): Promise<WorkbenchCatalog> {
     return this.request<WorkbenchCatalog>('/api/workbenches');
+  }
+
+  todos(id: string): Promise<Plan> {
+    // 不解析：这两个路由的 wire 类型在冻结的 protocol 模块里，服务端和界面
+    // 同一次提交改；一个解不开的答案应该由读失败那一态说清楚，而不是变成空列表。
+    return this.request<Plan>(`/api/sessions/${encodeURIComponent(id)}/todos`);
+  }
+
+  activity(id: string, limit = 100): Promise<Activity> {
+    // 缺省与服务端一致（§4.36：limit 默认 100）。panel 传多少就发多少，
+    // 不在这里悄悄改数：非正数的 400 是服务端该说的话。
+    const query = new URLSearchParams({ limit: String(limit) });
+    return this.request<Activity>(`/api/sessions/${encodeURIComponent(id)}/activity?${query.toString()}`);
+  }
+
+  memory(scope: MemoryScope, workspace = ''): Promise<MemoryList> {
+    // workspace 只在 project 作用域下带：global 那一份没有工作区，多带一个参数
+    // 会让 URL 看起来像是在按工作区筛全局记忆，而服务端根本不读它。
+    const query = new URLSearchParams({ scope });
+    if (scope === 'project') query.set('workspace', workspace);
+    // 解析而不是断言：这条路由比冻结的 protocol 模块新，而一个只认识旧字段的
+    // 服务端不该让整块面板拿到 undefined。
+    return this.request<unknown>('/api/memory?' + query.toString()).then(parseMemoryList);
+  }
+
+  remember(scope: MemoryScope, text: string, workspace = ''): Promise<MemoryEntry> {
+    // 两个作用域发的是两种请求体：global 不带 workspace 键（服务端会把它强制成
+    // 空串），project 必须带，否则服务端 422 且一行都不写。
+    const body = scope === 'project' ? { scope, workspace, text } : { scope, text };
+    return this.request<MemoryEntry>('/api/memory', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  forget(id: string): Promise<MemoryForgetRow> {
+    // 不带 Idempotency-Key：忘记一个已经被忘记的 id 是 404，而不是第二行。
+    return this.request<MemoryForgetRow>('/api/memory/forget', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
   }
 
   createSession(request: CreateSessionRequest): Promise<CreateSessionResponse> {
@@ -413,6 +761,55 @@ export class HearthClient implements HearthApi {
         headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
         body: JSON.stringify(body),
       },
+    );
+  }
+
+  /**
+   * Give a session a name the operator chose.
+   *
+   * The reply carries the title as it will be folded — the server clips and
+   * trims it — so the caller shows what the log agrees with rather than what it
+   * typed.
+   */
+  renameSession(id: string, title: string): Promise<RenameSessionResponse> {
+    const body: RenameSessionRequest = { title };
+    return this.request<RenameSessionResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/rename',
+      {
+        method: 'POST',
+        headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  /**
+   * Declare that a session starts no new work.
+   *
+   * 201 appends the row, 200 means it was already archived — both leave the
+   * session readable and listed. This is not a delete: the contract says so in
+   * so many words (events-v1 §4.0), and a caller that treats it as one would be
+   * wrong on the wire.
+   */
+  archiveSession(id: string, reason?: string): Promise<ArchiveSessionResponse> {
+    const body: ArchiveSessionRequest = reason === undefined ? {} : { reason };
+    return this.request<ArchiveSessionResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/archive',
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
+  /**
+   * Remove a session's log from disk.
+   *
+   * Destructive and not undoable: the log is the session. The server answers 404
+   * for an id that never existed, so a typo is reported as one instead of
+   * looking like a successful delete.
+   */
+  deleteSession(id: string): Promise<DeleteSessionResponse> {
+    return this.request<DeleteSessionResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/delete',
+      { method: 'POST', body: JSON.stringify({}) },
     );
   }
 

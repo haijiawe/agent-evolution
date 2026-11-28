@@ -1,0 +1,6 @@
+   Compiling hearth-server v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\server)
+    Checking hearth-e2e v0.1.0 (E:\GitHub\我的项目\hearth-master\tests\e2e)
+    Checking hearth-subagent v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\subagent)
+    Checking hearth-cli v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\cli)
+    Checking hearth-ws v0.1.0 (E:\GitHub\我的项目\hearth-master\tests\ws)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.49s

@@ -1,0 +1,23 @@
+{
+  "name": "sessions_rename_blank_422",
+  "description": "A whitespace-only title cannot name anything, so it is refused with 422 rather than appended for a reader to ignore.",
+  "setup": "session",
+  "request": {
+    "method": "POST",
+    "path": "/api/sessions/$SESSION/rename",
+    "headers": {
+      "Idempotency-Key": "conf-rename-blank-key"
+    },
+    "body": {
+      "title": "   "
+    }
+  },
+  "expect": {
+    "status": 422,
+    "jsonContains": {
+      "error": {
+        "code": "unprocessable_entity"
+      }
+    }
+  }
+}

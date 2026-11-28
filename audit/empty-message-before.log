@@ -1,0 +1,7 @@
+hearth chat: skill: C:/hearth-tmp/empty-message/skills: root does not exist (yet); skipped
+hearth chat: model=fake sandbox=workspace-write tools=17 approve=never
+hearth chat: session=20261128-042902-8c4fc6
+hearth chat: log=C:\hearth-tmp\empty-message\sessions\20261128-042902-8c4fc6.jsonl
+{"approvals":[],"events":6,"reason":"error","steps":1,"text":"","tools":["browser_check","compress","decompress","environment","fs_edit","fs_glob","fs_grep","fs_read","fs_write","memory","present","read_image","search_context","shell","todo_write","web_fetch","worktree"],"turn":2,"usage":{"cacheReadTokens":0,"cacheWriteTokens":0,"inputTokens":0,"outputTokens":0}}
+hearth chat: turn=2 steps=1 reason=error usage in=0 out=0 total=0
+hearth chat: llm: message 2 is empty

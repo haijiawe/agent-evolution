@@ -12,7 +12,7 @@
 //   * a round is promised only when the server promised it. `nextRound` is
 //     absent when the budget is spent, so nothing here derives a round from
 //     `rounds` to fill the gap.
-import { currentRound, describeGoal, type Goal } from '../api/goal';import { t as tx } from '../i18n';
+import { currentRound, describeGoal, goalStatusLabel, type Goal } from '../api/goal';import { t as tx } from '../i18n';
 
 
 export interface GoalPillProps {
@@ -20,9 +20,15 @@ export interface GoalPillProps {
   goal: Goal | null;
   /** Why the goal could not be read, when it could not. */
   error?: string | null;
+  /**
+   * Show the goal text inside the chip. The task bar already prints that text
+   * as its headline, so it passes false and keeps only the status + budget.
+   * Defaults to true so every existing header keeps its full label.
+   */
+  showText?: boolean;
 }
 
-export function GoalPill({ goal, error = null }: GoalPillProps) {
+export function GoalPill({ goal, error = null, showText = true }: GoalPillProps) {
   if (error !== null) {
     // The error replaces the chip rather than sitting next to it: a cached or
     // stale goal rendered beside "could not be read" invites the reader to
@@ -42,13 +48,13 @@ export function GoalPill({ goal, error = null }: GoalPillProps) {
       title={label}
       aria-label={label}
     >
-      <span className="goal-pill-status">{goal.status}</span>
+      <span className="goal-pill-status">{goalStatusLabel(goal.status)}</span>
       <span className="goal-pill-round">
         {tx("dyn.43f7f8cc90", { v1: String(currentRound(goal)), v2: String(goal.maxRounds) })}
       </span>
       {/* The text stays a text node so the chip is still labelled when the
           stylesheet truncates it; colour alone is not a label. */}
-      <span className="goal-pill-text">{goal.text}</span>
+      {showText && <span className="goal-pill-text">{goal.text}</span>}
     </span>
   );
 }

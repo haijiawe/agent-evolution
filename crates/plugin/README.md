@@ -44,8 +44,8 @@ JSON-RPC 2.0，一行一个对象，UTF-8，`\n` 结尾。协议写在 `PROTOCOL
 契约：照它写的插件必须能跑，参考实现 `tests/reference-node/index.js` 就是照它写的。
 
 插件不是 MCP 服务器。MCP 只暴露工具，插件还能交 prompt（系统提示片段）、hook
-（回合前后跑，可以改 payload）和工具装饰器；生命周期也由宿主驱动（`load`/`unload`），
-不是一个自己要加入的会话。差别在能力，不在线上格式。
+（回合与工具前后跑，可以改 payload，也可以否决一次工具调用）和工具装饰器；生命周期
+也由宿主驱动（`load`/`unload`），不是一个自己要加入的会话。差别在能力，不在线上格式。
 
 `Host::start` 只记下根目录，`discover` 只读 `plugin.json`。两者都不 spawn：列目录不是
 执行授权，和 `hearth-skill` 只读 `SKILL.md` 是同一条纪律，而这里的产物是程序。`load`

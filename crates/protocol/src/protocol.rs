@@ -131,6 +131,15 @@ pub struct SessionSummary {
     pub turns: u32,
     pub workspace: String,
     pub model: String,
+    /// True once the log carries a `session/archived` row.
+    ///
+    /// Omitted when false so every golden taken before this member existed keeps
+    /// its bytes, and so the ordinary case costs no wire bytes. It is **not** a
+    /// filter: an archived session still appears in the list, because archiving
+    /// is a declaration that it starts no new work, not a statement that it is
+    /// unreadable or gone (events-v1 §4.0, the three consequences of the record).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// `GET /api/sessions/{id}`. `pending_approval` is omitted unless something is
@@ -242,6 +251,51 @@ pub struct SwitchWorkbenchResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// The seq of the appended `workbench/switch` row.
+    pub seq: u64,
+}
+
+/// 200 from `POST /api/sessions/{id}/delete`: the log is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteSessionResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Always true — a delete that did nothing answers 404 instead, so a client
+    /// never has to guess whether its id was a typo.
+    pub deleted: bool,
+}
+
+/// `POST /api/sessions/{id}/archive`. The reason is optional; when it is empty,
+/// no `reason` member is written at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveSessionRequest {
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// 201 when a row was appended, 200 when the session was already archived.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveSessionResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub archived: bool,
+    pub seq: u64,
+}
+
+/// `POST /api/sessions/{id}/rename`. Requires `Idempotency-Key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameSessionRequest {
+    pub title: String,
+}
+
+/// 201 from the rename route: the row is in the log before this is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameSessionResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// The title as it will be folded: clipped and trimmed by the server, so a
+    /// client that sent 200 characters is told which 60 were kept.
+    pub title: String,
+    /// The seq of the appended `session/renamed` row.
     pub seq: u64,
 }
 
@@ -583,6 +637,182 @@ pub struct TerminalDeniedFrame {
     pub reason: String,
 }
 
+/// 记忆的作用域。与 Morrow 的 \`'project' | 'global'\` 一一对应：全局的那份跨工作区，
+/// 项目的那份必须指名一个工作区。这两个词是线上契约，所以它和别的词汇表一样住在
+/// 这个文件里，而不是散落在路由实现里。
+pub mod memory_scope {
+    pub const GLOBAL: &str = "global";
+    pub const PROJECT: &str = "project";
+}
+
+/// 一条活着的记忆，即 \`<dataDir>/memory/memory.jsonl\` 里一个 entry 行折叠之后的样子。
+///
+/// \`v\` 与 \`seq\` 是从盘上原样带过来的：客户端要能看见「第几行」，否则它无法解释
+/// 为什么两条记忆的顺序是这样。\`workspace\` 对 global 作用域是空串（不是缺席）：
+/// 一个键在有和没有之间摇摆，会让折叠出两种「同一个 global」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryEntry {
+    pub v: u8,
+    pub seq: u64,
+    pub id: String,
+    pub ts: i64,
+    pub scope: String,
+    pub workspace: String,
+    pub text: String,
+}
+
+/// \`POST /api/memory/forget\` 追加的那一行。
+///
+/// 它有自己的 \`id\`（这一行是新记录），\`forget\` 指向被忘记的那条 entry。把两者
+/// 混成一个字段会让「谁忘了谁」在读日志时无法回答。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryForgetRow {
+    pub v: u8,
+    pub seq: u64,
+    pub id: String,
+    pub ts: i64,
+    pub scope: String,
+    pub workspace: String,
+    pub forget: String,
+}
+
+/// \`GET /api/memory\` 的答案：折叠后的条目，以及这份文件在哪。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryList {
+    pub entries: Vec<MemoryEntry>,
+    pub path: String,
+}
+
+/// \`POST /api/memory\` 的请求体。\`workspace\` 缺省为空串，于是「漏了一个字段」
+/// 和「显式说了空」是同一件事，判定只有一条：project 作用域下它必须非空。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryRememberRequest {
+    pub scope: String,
+    #[serde(default)]
+    pub workspace: String,
+    pub text: String,
+}
+
+/// \`POST /api/memory/forget\` 的请求体，只有一个要忘记的 entry id。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryForgetRequest {
+    pub id: String,
+}
+
+/// `GET /api/search` 的答案：所有会话日志里含查询文本的消息行。
+///
+/// `sessions` 是**真的读过**多少个会话文件，不是这台机器上有多少个会话。没有它，
+/// `hits: []` 就分不清「扫过了，但没有」和「一个会话都没扫到」——前者该换个词再搜，
+/// 后者该先去看数据目录，而两者的下一步完全不同。
+///
+/// `truncated` 表示**触到了 limit**，与 `GET /api/sessions/{id}/search`（api.md
+/// §4.22）同一个口径：`hits: []` 配 `true` 的读法是「还没找到」，不是「没有」。
+///
+/// `diagnostics` 是读不了的会话文件，一行一条。一个坏文件是那条会话的诊断，不是
+/// 整条路由的失败：一个人有十二个会话、其中一个 `.jsonl` 被写坏，他仍然必须看见
+/// 另外十一个的结果。只有**一个都读不了**时路由才回 500——那时候空列表会谎称
+/// 「没有这条消息」，而实际上这份构建根本没看过那些日志。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchReport {
+    /// 查询原文（已去掉首尾空白）：让调用方确认它搜的是它以为的那几个字。
+    pub query: String,
+    /// 扫过多少个会话文件。
+    pub sessions: usize,
+    /// 触到上限了，所以这份答案不完整。
+    pub truncated: bool,
+    pub hits: Vec<SearchHit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+}
+
+/// 一条命中：哪条会话、第几行、哪类事件，以及命中位置前后的一小段原文。
+///
+/// 没有时间戳，也没有整段正文：这个面是给人用来**认出**一条会话的，正文由
+/// `GET /api/sessions/{id}/events` 负责，在这里重复一遍只会让一次搜索变得很大。
+/// `title` 读不到折叠标题时是空串，绝不编一个（api.md §4.2 同一口径），客户端这时
+/// 应当退回显示 `sessionId`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub title: String,
+    /// 事件在它自己那条日志里的序号，稠密且从 1 开始：拿到它就能用
+    /// `GET /api/sessions/{id}/events?after=` 把上下文读回来。
+    pub seq: u64,
+    /// `user/message` 或 `assistant/message`，即这条文本记在哪一类记录里。
+    #[serde(rename = "type")]
+    pub typ: String,
+    pub snippet: String,
+    /// 这条记录属于哪一轮；0 表示它不在任何一轮里（与事件信封同一口径）。
+    pub turn: u32,
+}
+
+/// `todo_write` 一个条目的三种状态。
+///
+/// 这三个词是工具 JSON Schema 里的 enum，也就是线上契约：读者按它们分派，
+/// 加一个词是加能力，改一个词是让历史里的行失去含义。
+pub mod plan_status {
+    pub const PENDING: &str = "pending";
+    pub const IN_PROGRESS: &str = "in_progress";
+    pub const COMPLETED: &str = "completed";
+}
+
+/// `GET /api/sessions/{id}/activity` 里一个工具调用的三种状态。
+///
+/// 只有三种，因为日志只支持三种结论：`tool/result` 说成功、说失败，或者根本没有。
+/// `running` 是「没有配对的 result」，所以它同时覆盖「还在跑」和「进程半路死了」——
+/// 它说的是「日志没有结论」，不是「一定还在跑」，谁把它读成后者谁就在谎报。
+pub mod activity_state {
+    pub const RUNNING: &str = "running";
+    pub const OK: &str = "ok";
+    pub const ERROR: &str = "error";
+}
+
+/// 当前计划里的一条。`status` 取 `plan_status` 的三个词之一。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub text: String,
+    pub status: String,
+}
+
+/// `GET /api/sessions/{id}/todos` 的答案。
+///
+/// `updated_at_seq` 是这份计划来自哪一条日志记录，`0` 表示这个会话从没写过计划。
+/// 用序号而不是时间戳：`ts` 是墙钟，它不排序任何东西（事件封装的注释里写着），
+/// 而「第几行」是读者唯一能拿来和别的记录对上的数字。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub todos: Vec<PlanItem>,
+    pub updated_at_seq: u64,
+}
+
+/// 一个工具调用在这次活动里的样子。
+///
+/// 没有耗时成员：`tool/result` 的载荷里没有耗时，编一个出来就是编数据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityCall {
+    pub call_id: String,
+    /// 调用时模型写的工具名，例如 `fs.read`。result 不改写它：一次调用只有一个名字。
+    pub tool: String,
+    /// 取 `activity_state` 的三个词之一。
+    pub state: String,
+    /// `tool/call` 落在第几轮。0 表示这条记录不在任何一轮里——不是正常路径，
+    /// 但读一份手改过的日志的人不该被它绊倒。
+    pub turn: u32,
+    /// `tool/call` 自己的序号，也是这份列表的排序键。
+    pub seq: u64,
+}
+
+/// `GET /api/sessions/{id}/activity` 的答案：按 `seq` 降序，最新的在前。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub calls: Vec<ActivityCall>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,6 +828,39 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_entry_round_trips_with_the_members_the_store_writes() {
+        // 客户端读的是这一组键；盘上的行也是这一组键，多一个少一个都会让
+        // 「读回来的就是写下去的那一条」变成一句需要验证的话。
+        let entry = MemoryEntry {
+            v: 1,
+            seq: 3,
+            id: "abc".into(),
+            ts: 1_700_000_000_000,
+            scope: memory_scope::GLOBAL.into(),
+            workspace: String::new(),
+            text: "先读 AGENTS.md".into(),
+        };
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "v": 1, "seq": 3, "id": "abc", "ts": 1_700_000_000_000i64,
+                "scope": "global", "workspace": "", "text": "先读 AGENTS.md"
+            })
+        );
+        let back: MemoryEntry = serde_json::from_value(value).unwrap();
+        assert_eq!(back, entry);
+    }
+
+    #[test]
+    fn a_memory_request_without_a_workspace_still_parses() {
+        // 「漏了这个字段」与「显式说了空」是同一件事：判定只有一条，写在路由里。
+        let request: MemoryRememberRequest =
+            serde_json::from_value(serde_json::json!({ "scope": "global", "text": "x" })).unwrap();
+        assert_eq!(request.workspace, "");
+    }
+
+    #[test]
     fn a_session_detail_flattens_the_summary() {
         let detail = SessionDetail {
             summary: SessionSummary {
@@ -610,6 +873,7 @@ mod tests {
                 turns: 0,
                 workspace: "/tmp".into(),
                 model: "m".into(),
+                archived: false,
             },
             pending_approval: None,
             workbench: String::new(),
@@ -635,6 +899,7 @@ mod tests {
                 turns: 0,
                 workspace: "/tmp".into(),
                 model: "m".into(),
+                archived: false,
             },
             pending_approval: None,
             workbench: String::new(),

@@ -247,3 +247,84 @@ describe('StreamMachine snapshot merge', () => {
     expect(m.state.session?.lastSeq).toBe(4);
   });
 });
+// ---------------------------------------------------------------------------
+// 流式逐字增长的前提：delta 与它对应的权威事件分两批到达时，机器交给界面的
+// 是「先一段可增长的流式文本，事件落地后换成权威文本，且不留下第二条」。
+//
+// 浏览器里看不到中间值不是这条链路坏了，而是两批被并成了一批：服务端按
+// delta_interval（crates/server/src/server.rs 的默认 50ms）发帧，866ms 的
+// stub 答完时 6 帧全落进同一个 16ms flush。这里把两批直接分开，钉住规则本身。
+// ---------------------------------------------------------------------------
+describe('StreamMachine 流式逐字增长', () => {
+  /** 事件只到 seq 2（turn/start、step/start），delta 说的是 seq 3。 */
+  function atStepOne(): StreamMachine {
+    const m = machine();
+    m.apply({ kind: 'event', frame: eventFrame(1, 'turn/start', { turn: 1 }) });
+    m.apply({ kind: 'event', frame: eventFrame(2, 'step/start', { turn: 1, step: 1 }) });
+    return m;
+  }
+
+  it('delta 先到：它被缓冲成一条待事件背书的文本，游标不动', () => {
+    const m = atStepOne();
+    m.apply({ kind: 'delta', frame: delta(3, 1, 1, '逐字') });
+    m.apply({ kind: 'delta', frame: delta(3, 1, 1, '增长') });
+
+    expect(m.state.deltas).toHaveLength(1);
+    expect(m.state.deltas[0]).toMatchObject({ key: '1:1', turn: 1, step: 1, seq: 3, text: '逐字增长' });
+    // 事件还没落盘：游标停在被最后一条事件占据的 seq 上。
+    expect(m.state.lastSeq).toBe(2);
+  });
+
+  it('事件后到：权威文本赢，那条 delta 被摘掉，不会留下第二条正文', () => {
+    const m = atStepOne();
+    m.apply({ kind: 'delta', frame: delta(3, 1, 1, '逐字') });
+    expect(m.state.deltas).toHaveLength(1);
+
+    m.apply({
+      kind: 'event',
+      frame: eventFrame(3, 'assistant/message', { text: '逐字增长' }, { turn: 1, step: 1 }),
+    });
+
+    expect(m.state.deltas).toEqual([]);
+    expect(m.state.lastSeq).toBe(3);
+    const last = m.state.events.at(-1);
+    expect(last).toMatchObject({ type: 'assistant/message', seq: 3 });
+    expect((last?.payload as { text?: string } | undefined)?.text).toBe('逐字增长');
+  });
+
+  it('事件落地之后再到一个更小的 seq：被丢弃，一个字都不进缓冲', () => {
+    const m = atStepOne();
+    m.apply({
+      kind: 'event',
+      frame: eventFrame(3, 'assistant/message', { text: '答完了' }, { turn: 1, step: 1 }),
+    });
+
+    // 服务端 flush 那一刻的 seq 已经成了权威事件：迟到的 delta 没有可背书的位置。
+    m.apply({ kind: 'delta', frame: delta(3, 1, 1, '迟到的文本') });
+    m.apply({ kind: 'delta', frame: delta(2, 1, 1, '更迟到的文本') });
+
+    expect(m.state.deltas).toEqual([]);
+    expect(m.state.lastSeq).toBe(3);
+    expect(m.state.events).toHaveLength(3);
+  });
+
+  it('分几批到达的 delta 都落在同一个缓冲里，文本是一条一条接上去的', () => {
+    const m = atStepOne();
+    const texts: string[] = [];
+    for (const chunk of ['逐字', '增长', '了两句']) {
+      m.apply({ kind: 'delta', frame: delta(3, 1, 1, chunk) });
+      texts.push(m.state.deltas[0]?.text ?? '');
+      expect(m.state.deltas).toHaveLength(1);
+    }
+    expect(texts).toEqual(['逐字', '逐字增长', '逐字增长了两句']);
+  });
+
+  it('seq 抬高的同一 key 是新的一步，换上新的文本而不是接在旧文本后面', () => {
+    const m = atStepOne();
+    m.apply({ kind: 'delta', frame: delta(3, 1, 1, '第一步的文本') });
+    // 新一步复用了 (turn, step) 这个 key：旧文本没有事件能背书它。
+    m.apply({ kind: 'delta', frame: delta(5, 1, 1, '第二步的文本') });
+    expect(m.state.deltas).toHaveLength(1);
+    expect(m.state.deltas[0]).toMatchObject({ seq: 5, text: '第二步的文本' });
+  });
+});

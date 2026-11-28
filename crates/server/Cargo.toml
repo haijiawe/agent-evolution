@@ -11,6 +11,13 @@ hearth-core = { path = "../core" }
 hearth-session = { path = "../session" }
 hearth-protocol = { path = "../protocol" }
 hearth-goal = { path = "../goal" }
+hearth-schedule = { path = "../schedule" }
 hearth-subagent = { path = "../subagent" }
 serde.workspace = true
 serde_json.workspace = true
+# gzip for the embedded UI bundle. The standard library has no compressor, and
+# the browser is the only consumer of these bytes: a 573 KB script is fetched
+# un-encoded today, and the same bytes are 168 KB gzipped (measured 2026-11-26).
+# Features are pinned to the pure-Rust backend on purpose — `miniz_oxide` compiles
+# without a C toolchain, which is what keeps `--offline` builds on MSVC working.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

@@ -20,8 +20,7 @@ use serde_json::json;
 
 use crate::builtin::fs::CODE_BINARY;
 use crate::contract::{
-    decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
-    ERR_BAD_ARGS,
+    decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, ERR_BAD_ARGS,
 };
 use crate::Tool;
 
@@ -60,17 +59,20 @@ impl Tool for ReadImageTool {
         hearth_llm::ToolSpec {
             name: "read_image".into(),
             description: format!(
-                "Read an image file from the workspace so you can see it. \
-                 Supports {} up to {} MiB. The bytes are shown to you once: later \
-                 turns re-read the same file, so do not read it twice just to \
-                 remember it. Example: {{\"path\":\"docs/screenshot.png\"}}",
+                "Read an image file so you can see it. Supports {} up to {} MiB. \
+                 Paths are workspace-relative; a path outside the workspace needs \
+                 \"escalate\":true and the operator's approval for this one call. \
+                 The bytes are shown to you once: later turns re-read the same file, \
+                 so do not read it twice just to remember it. Example: \
+                 {{\"path\":\"docs/screenshot.png\"}}",
                 ALLOWED_MEDIA_TYPES.join(", "),
                 MAX_IMAGE_BYTES / (1 << 20)
             ),
             schema: json!({
                 "type":"object",
                 "properties":{
-                    "path":{"type":"string","description":"Image path relative to the workspace root."}
+                    "path":{"type":"string","description":"Image path relative to the workspace root, or an absolute path with escalate:true."},
+                    "escalate":{"type":"boolean","description":"Ask the operator to allow this one read of a path outside the workspace."}
                 },
                 "required":["path"],
                 "additionalProperties":false
@@ -90,23 +92,9 @@ impl Tool for ReadImageTool {
             );
         }
 
-        let absolute = match crate::path::resolve(&call.workspace, &args.path) {
+        let absolute = match crate::builtin::fs::resolve_path(&call, &args.path) {
             Ok(path) => path,
-            Err(err) if crate::path::is_outside(&err) => {
-                return Result::error(
-                    CODE_OUTSIDE_WORKSPACE,
-                    format!(
-                        "read_image: path {:?} is outside the workspace; use a path relative to the workspace root ({})",
-                        args.path, call.workspace
-                    ),
-                )
-            }
-            Err(err) => {
-                return Result::error(
-                    CODE_IO_ERROR,
-                    format!("read_image: path {:?}: {err}", args.path),
-                )
-            }
+            Err(result) => return result,
         };
 
         let meta = match fs::metadata(&absolute) {
@@ -149,19 +137,26 @@ impl Tool for ReadImageTool {
             Ok(data) => data,
             Err(err) => return path_error(&args.path, err),
         };
-        let relative = crate::path::rel(&call.workspace, &absolute)
-            .unwrap_or_else(|| absolute.to_string_lossy().replace('\\', "/"));
+        let inside = crate::path::rel(&call.workspace, &absolute);
+        let outside = inside.is_none();
+        let image_path = inside.unwrap_or_else(|| crate::path::absolute_display(&absolute));
 
         // The output line is what a later turn re-reads: it names the file, so the
         // hook can find it again without the bytes being anywhere in the log.
-        Result::ok(format!(
-            "read_image: {relative} ({media_type}, {} bytes)",
+        let mut result = Result::ok(format!(
+            "read_image: {image_path} ({media_type}, {} bytes)",
             data.len()
         ))
-        .with_meta("imagePath", json!(relative))
+        .with_meta("imagePath", json!(image_path))
         .with_meta("mediaType", json!(media_type))
-        .with_meta("bytes", json!(data.len() as u64))
-        .with_parts(vec![hearth_llm::ContentPart::image(media_type, data)])
+        .with_meta("bytes", json!(data.len() as u64));
+        if outside {
+            // This flag is written by the host after an approved escalation; it
+            // is not a model argument. The history hook only follows an
+            // absolute imagePath when the result carries it.
+            result = result.with_meta("outsideWorkspace", json!(true));
+        }
+        result.with_parts(vec![hearth_llm::ContentPart::image(media_type, data)])
     }
 }
 
@@ -202,6 +197,7 @@ pub fn sniff_media_type(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::CODE_OUTSIDE_WORKSPACE;
 
     const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -301,6 +297,44 @@ mod tests {
         assert!(result.is_error);
         assert_eq!(result.code, CODE_OUTSIDE_WORKSPACE);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_outside_image_needs_approval_and_is_still_remembered() {
+        use crate::builtin::fs::CODE_ESCALATION;
+
+        let root = scratch("outside-approved");
+        let workspace = root.join("ws");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let outside = root.join("secret.png");
+        fs::write(&outside, PNG).expect("image");
+        let path = outside.to_string_lossy().to_string();
+
+        let request = || {
+            Call::new(
+                "c1",
+                "read_image",
+                json!({"path": path, "escalate": true}),
+                workspace.to_string_lossy().to_string(),
+            )
+        };
+        let refused = ReadImageTool.call(request());
+        assert!(refused.is_error);
+        assert_eq!(refused.code, CODE_ESCALATION);
+        assert!(refused.output.contains("escalation requested"));
+
+        let mut approved = request();
+        approved.approved_escalation = true;
+        let result = ReadImageTool.call(approved);
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(result.parts.len(), 1);
+        assert_eq!(result.meta.get("outsideWorkspace").unwrap(), &json!(true));
+        assert_eq!(
+            result.meta.get("imagePath").unwrap(),
+            &json!(path.replace('\\', "/"))
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

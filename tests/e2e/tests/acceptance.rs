@@ -127,6 +127,9 @@ enum Reply {
     },
     /// Answer using the tool output carried in the provider's second request.
     EchoTool,
+    /// A non-retryable provider rejection: the first turn records the error
+    /// assistant row that a resume must not send back as an empty message.
+    Error(u16, String),
 }
 
 struct ProviderState {
@@ -256,6 +259,19 @@ fn serve_provider_stream(stream: &mut TcpStream, state: &Arc<Mutex<ProviderState
         other => other,
     };
 
+    if let Reply::Error(status, message) = &reply {
+        let body = json!({"error": {"message": message, "type": "invalid_request_error"}});
+        write!(
+            stream,
+            "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.to_string().len(),
+            body
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        return;
+    }
+
     stream
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
@@ -340,6 +356,7 @@ fn serve_provider_stream(stream: &mut TcpStream, state: &Arc<Mutex<ProviderState
             );
         }
         Reply::EchoTool => unreachable!("EchoTool was resolved before writing"),
+        Reply::Error(..) => unreachable!("Error was answered before writing"),
     }
     stream.write_all(b"data: [DONE]\n\n").unwrap();
     stream.flush().unwrap();
@@ -576,8 +593,45 @@ fn tool_stream(call_id: &str) -> Reply {
     }
 }
 
+fn escalated_tool_stream(call_id: &str) -> Reply {
+    Reply::Tool {
+        call_id: call_id.to_owned(),
+        name: "shell".to_owned(),
+        args: json!({"command": format!("echo {TOOL_MARKER}"), "escalate": true}).to_string(),
+    }
+}
+
 fn tool_reply_script(call_id: &str) -> Vec<Reply> {
     vec![tool_stream(call_id), Reply::EchoTool]
+}
+
+fn escalated_tool_reply_script(call_id: &str) -> Vec<Reply> {
+    vec![escalated_tool_stream(call_id), Reply::EchoTool]
+}
+
+fn fs_write_outside_stream(call_id: &str, path: &Path, content: &str) -> Reply {
+    Reply::Tool {
+        call_id: call_id.to_owned(),
+        name: "fs_write".to_owned(),
+        args: json!({
+            "path": path.to_string_lossy(),
+            "content": content,
+            "escalate": true
+        })
+        .to_string(),
+    }
+}
+
+fn read_image_outside_stream(call_id: &str, path: &Path) -> Reply {
+    Reply::Tool {
+        call_id: call_id.to_owned(),
+        name: "read_image".to_owned(),
+        args: json!({
+            "path": path.to_string_lossy(),
+            "escalate": true
+        })
+        .to_string(),
+    }
 }
 
 fn assert_no_approval_events(events: &[Value]) {
@@ -847,7 +901,7 @@ fn cli_plain_turn_streams_text_and_writes_dense_event_log() {
 }
 
 #[test]
-fn cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output() {
+fn cli_shell_runs_in_workspace_write_without_asking_for_approval() {
     let tmp = TempDir::new("tool-always");
     let home = tmp.path().join("home");
     let workspace = make_workspace(tmp.path());
@@ -871,6 +925,9 @@ fn cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output() 
 
     let events = run.events();
     assert_dense_log(&events);
+    // The workspace-write enforcer confines the child; the prompt is not the
+    // boundary. An available approver must not turn every command into a click.
+    assert_no_approval_events(&events);
     assert_eq!(one_event(&events, "session/start")["seq"].as_u64(), Some(1));
     assert_eq!(of_type(&events, "turn/start").len(), 1);
     assert_eq!(of_type(&events, "user/message").len(), 1);
@@ -880,28 +937,13 @@ fn cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output() 
     assert_eq!(of_type(&events, "step/end").len(), 2);
 
     let tool_call = one_event(&events, "tool/call");
-    let request = one_event(&events, "approval/request");
-    let decision = one_event(&events, "approval/decision");
     let result = one_event(&events, "tool/result");
     assert_eq!(str_field(payload(tool_call), "tool"), "shell");
     assert_eq!(str_field(payload(tool_call), "callId"), call_id);
-    let approval_id = str_field(payload(request), "approvalId").to_owned();
-    assert!(!approval_id.is_empty());
-    assert_eq!(str_field(payload(request), "callId"), call_id);
-    assert_eq!(str_field(payload(request), "tool"), "shell");
-    assert_eq!(str_field(payload(decision), "approvalId"), approval_id);
-    assert_eq!(str_field(payload(decision), "callId"), call_id);
-    assert_eq!(str_field(payload(decision), "decision"), "allow");
-    assert_eq!(
-        str_field(payload(decision), "decidedBy"),
-        "flag:--approve=always"
-    );
     assert_eq!(str_field(payload(result), "callId"), call_id);
     assert_eq!(str_field(payload(result), "tool"), "shell");
     assert_eq!(payload(result)["ok"].as_bool(), Some(true));
     assert!(str_field(payload(result), "output").contains(TOOL_MARKER));
-    assert!(request["seq"].as_u64().unwrap() < decision["seq"].as_u64().unwrap());
-    assert!(decision["seq"].as_u64().unwrap() < result["seq"].as_u64().unwrap());
     assert!(
         result["seq"].as_u64().unwrap() < one_event(&events, "turn/end")["seq"].as_u64().unwrap()
     );
@@ -924,7 +966,7 @@ fn cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output() 
 }
 
 #[test]
-fn cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool() {
+fn cli_shell_runs_under_never_because_the_sandbox_is_the_boundary() {
     let tmp = TempDir::new("tool-never");
     let home = tmp.path().join("home");
     let workspace = make_workspace(tmp.path());
@@ -945,17 +987,17 @@ fn cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool() {
     assert_dense_log(&events);
     assert_no_approval_events(&events);
     let result = one_event(&events, "tool/result");
-    assert_eq!(payload(result)["ok"].as_bool(), Some(false));
-    assert_eq!(str_field(payload(result), "code"), "no_approver");
+    assert_eq!(payload(result)["ok"].as_bool(), Some(true));
     assert_eq!(str_field(payload(result), "callId"), call_id);
+    assert!(str_field(payload(result), "output").contains(TOOL_MARKER));
     assert_eq!(
         one_event(&events, "turn/end")["seq"].as_u64(),
         Some(events.len() as u64)
     );
     assert!(
-        run.stderr
+        !run.stderr
             .contains("a tool call was denied because --approve=never"),
-        "missing no-approver hint:\n{}",
+        "the confined shell must not need an approver:\n{}",
         run.stderr
     );
 
@@ -967,10 +1009,180 @@ fn cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool() {
         .iter()
         .find(|message| message["role"] == "tool")
         .unwrap();
-    assert_eq!(
-        str_field(tool_message, "content"),
-        "approval required but no approver is available"
+    assert!(
+        str_field(tool_message, "content").contains(TOOL_MARKER),
+        "the shell result must reach the model without an approval gate"
     );
+}
+
+#[test]
+fn cli_full_access_does_not_ask_for_a_redundant_escalation() {
+    let tmp = TempDir::new("tool-full-access-escalate");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    let call_id = "call_e2e_full_escalate";
+    let provider = FakeProvider::new(escalated_tool_reply_script(call_id));
+
+    let run = run_chat(
+        &home,
+        &workspace,
+        &provider,
+        &["--sandbox", "full-access", "--approve=never"],
+        "run a command",
+    );
+    assert!(run.status.success(), "hearth chat failed:\n{}", run.stderr);
+
+    let events = run.events();
+    assert_dense_log(&events);
+    assert_no_approval_events(&events);
+    let result = one_event(&events, "tool/result");
+    assert_eq!(payload(result)["ok"].as_bool(), Some(true));
+    assert_eq!(str_field(payload(result), "callId"), call_id);
+    assert!(str_field(payload(result), "output").contains(TOOL_MARKER));
+    assert!(
+        !run.stderr
+            .contains("a tool call was denied because --approve=never"),
+        "full-access already runs outside the sandbox; escalation must not need an approver:\n{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn cli_fs_write_escalates_an_outside_path_once() {
+    let tmp = TempDir::new("fs-write-escalate");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    let outside = tmp.path().join("outside.txt");
+    let call_id = "call_e2e_fs_escalate";
+    let provider = FakeProvider::new(vec![
+        fs_write_outside_stream(call_id, &outside, "approved\n"),
+        Reply::EchoTool,
+    ]);
+
+    let run = run_chat(
+        &home,
+        &workspace,
+        &provider,
+        &["--sandbox", "workspace-write", "--approve=always"],
+        "write outside the workspace",
+    );
+    assert!(run.status.success(), "hearth chat failed:\n{}", run.stderr);
+
+    let events = run.events();
+    assert_dense_log(&events);
+    let request = one_event(&events, "approval/request");
+    let decision = one_event(&events, "approval/decision");
+    assert_eq!(str_field(payload(request), "tool"), "fs_write");
+    assert_eq!(str_field(payload(decision), "decision"), "allow");
+    assert!(
+        str_field(payload(request), "reason").contains("outside the workspace"),
+        "the operator must be told what the escalation crosses: {}",
+        str_field(payload(request), "reason")
+    );
+    let result = one_event(&events, "tool/result");
+    assert_eq!(payload(result)["ok"].as_bool(), Some(true));
+    assert_eq!(str_field(payload(result), "callId"), call_id);
+    assert_eq!(
+        fs::read_to_string(&outside).expect("the approved write must land"),
+        "approved\n"
+    );
+}
+
+#[test]
+fn cli_full_access_writes_an_outside_path_without_an_approval() {
+    let tmp = TempDir::new("fs-write-full-access");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    let outside = tmp.path().join("outside-full-access.txt");
+    let call_id = "call_e2e_fs_full_access";
+    let provider = FakeProvider::new(vec![
+        Reply::Tool {
+            call_id: call_id.to_owned(),
+            name: "fs_write".to_owned(),
+            args: json!({
+                "path": outside.to_string_lossy(),
+                "content": "full access\n"
+            })
+            .to_string(),
+        },
+        Reply::EchoTool,
+    ]);
+
+    let run = run_chat(
+        &home,
+        &workspace,
+        &provider,
+        &["--sandbox", "full-access", "--approve=never"],
+        "write outside the workspace without an approval",
+    );
+    assert!(run.status.success(), "hearth chat failed:\n{}", run.stderr);
+
+    let events = run.events();
+    assert_dense_log(&events);
+    assert_no_approval_events(&events);
+    let result = one_event(&events, "tool/result");
+    assert_eq!(
+        payload(result)["ok"].as_bool(),
+        Some(true),
+        "tool result: {}",
+        result
+    );
+    assert_eq!(str_field(payload(result), "callId"), call_id);
+    assert_eq!(
+        fs::read_to_string(&outside).expect("the full-access write must land"),
+        "full access\n"
+    );
+}
+
+#[test]
+fn cli_read_image_escalates_an_outside_path_once() {
+    let tmp = TempDir::new("read-image-escalate");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    let outside = tmp.path().join("outside.png");
+    fs::write(&outside, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+    let call_id = "call_e2e_read_image_escalate";
+    let provider = FakeProvider::new(vec![
+        read_image_outside_stream(call_id, &outside),
+        Reply::EchoTool,
+    ]);
+
+    let run = run_chat(
+        &home,
+        &workspace,
+        &provider,
+        &["--sandbox", "workspace-write", "--approve=always"],
+        "look at the screenshot outside the workspace",
+    );
+    assert!(run.status.success(), "hearth chat failed:\n{}", run.stderr);
+
+    let events = run.events();
+    assert_dense_log(&events);
+    let request = one_event(&events, "approval/request");
+    let decision = one_event(&events, "approval/decision");
+    assert_eq!(str_field(payload(request), "tool"), "read_image");
+    assert_eq!(str_field(payload(decision), "decision"), "allow");
+    assert!(
+        str_field(payload(request), "reason").contains("outside the workspace"),
+        "the operator must be told what the escalation crosses: {}",
+        str_field(payload(request), "reason")
+    );
+    let result = one_event(&events, "tool/result");
+    assert_eq!(payload(result)["ok"].as_bool(), Some(true));
+    assert_eq!(str_field(payload(result), "callId"), call_id);
+    assert_eq!(
+        payload(result)["meta"]["outsideWorkspace"].as_bool(),
+        Some(true)
+    );
+    assert!(payload(result)["meta"]["imagePath"]
+        .as_str()
+        .unwrap()
+        .ends_with("outside.png"));
+    assert!(!run.stdout.contains("iVBOR"));
 }
 
 #[test]
@@ -1056,6 +1268,70 @@ fn cli_two_turn_resume_replays_history_and_uses_the_remembered_fact() {
         "What is my secret code?"
     );
     let _ = &first.home; // keep the first run alive for its log-path diagnostic
+}
+
+#[test]
+fn cli_a_failed_turn_is_resumable_without_an_empty_assistant_message() {
+    let tmp = TempDir::new("failed-resume");
+    let home = tmp.path().join("home");
+    let workspace = make_workspace(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    // 400 is a final answer from the provider, not a retryable transport error:
+    // the turn fails once, records the empty assistant row, and stops.
+    let failing = FakeProvider::new(vec![Reply::Error(
+        400,
+        "the request was rejected".to_owned(),
+    )]);
+    let healthy = FakeProvider::new(vec![Reply::Text("recovered".to_owned())]);
+
+    let first = run_chat(&home, &workspace, &failing, &[], "first attempt");
+    assert!(
+        !first.status.success(),
+        "the provider rejection must fail the turn:\n{}",
+        first.stderr
+    );
+    assert!(
+        !first.stderr.contains("message 2 is empty"),
+        "the first turn should fail at the provider, not at request validation:\n{}",
+        first.stderr
+    );
+    let session = first.session_id();
+
+    let second = run_chat(
+        &home,
+        &workspace,
+        &healthy,
+        &["--resume", &session],
+        "try again",
+    );
+    assert!(
+        second.status.success(),
+        "a failed turn must be resumable:\n{}",
+        second.stderr
+    );
+    assert!(
+        !second.stderr.contains("message 2 is empty"),
+        "the empty assistant row must not reach the next request:\n{}",
+        second.stderr
+    );
+    assert!(
+        second.stdout.contains("recovered"),
+        "the resumed turn did not reach the healthy provider:\n{}",
+        second.stdout
+    );
+
+    let requests = healthy.wait_for_requests(1);
+    let replayed = requests[0]["messages"].as_array().unwrap();
+    assert_eq!(
+        replayed.len(),
+        3,
+        "the resumed request should be system, user, user: {replayed:?}"
+    );
+    assert_eq!(str_field(&replayed[0], "role"), "system");
+    assert_eq!(str_field(&replayed[1], "role"), "user");
+    assert!(str_field(&replayed[1], "content").contains("first attempt"));
+    assert_eq!(str_field(&replayed[2], "role"), "user");
+    assert_eq!(str_field(&replayed[2], "content"), "try again");
 }
 
 #[test]

@@ -843,6 +843,41 @@ impl Drop for World {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn healthz_waits_for_a_request_that_arrives_after_accept() {
+    // The listener is non-blocking. On Windows an accepted socket can inherit
+    // that flag, so a worker that reads before the client has written sees
+    // WouldBlock and answers a valid request with 400. A real browser opens
+    // connections ahead of its first bytes, which made the browser gate fail
+    // one run in five. Waiting here forces the worker to reach its first read
+    // before the request exists.
+    let world = World::new("late-request");
+    let mut stream = TcpStream::connect(&world.addr).expect("connect to conformance server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set client read timeout");
+    thread::sleep(Duration::from_millis(250));
+    let request = format!(
+        "GET /healthz HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        world.addr
+    );
+    stream
+        .write_all(request.as_bytes())
+        .expect("write late health request");
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .expect("read late health response");
+    let parsed = parse_response(&response).expect("parse late health response");
+    assert_eq!(
+        parsed.status,
+        200,
+        "late request was answered with {}: {}",
+        parsed.status,
+        String::from_utf8_lossy(&parsed.body)
+    );
+}
+
+#[test]
 fn case_files_are_well_formed() {
     const SETUPS: &[&str] = &[
         "",

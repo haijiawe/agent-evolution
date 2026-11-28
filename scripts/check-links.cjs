@@ -21,21 +21,47 @@ const { execFileSync } = require('node:child_process');
 const root = path.resolve(process.argv[2] || path.join(__dirname, '..'));
 
 function trackedMarkdown() {
-  const output = execFileSync(
-    'git',
-    ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.md'],
-    {
-      cwd: root,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  );
-  const seen = new Set();
-  return output
-    .split('\0')
-    .filter((entry) => entry.length > 0)
-    .filter((entry) => (seen.has(entry) ? false : seen.add(entry)))
-    .map((entry) => path.join(root, entry));
+  try {
+    const output = execFileSync(
+      'git',
+      ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.md'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    const seen = new Set();
+    return output
+      .split('\0')
+      .filter((entry) => entry.length > 0)
+      .filter((entry) => (seen.has(entry) ? false : seen.add(entry)))
+      .map((entry) => path.join(root, entry));
+  } catch (error) {
+    // 无 .git 的工作树快照：CI 有 git，本地可能没有。退化成目录遍历是安全的
+    // 超集（会多看一些未被跟踪的 markdown），比直接 fatal 好；这不是“通过”，
+    // 所以把退化事实写到 stderr，别让读者以为门禁在 git 下也这样跑。
+    if (error.status !== 128 || !/not a git repository/i.test(String(error.stderr))) {
+      throw error;
+    }
+    process.stderr.write('check-links: no git metadata; walking the tree instead\n');
+    const found = [];
+    walkMarkdown(root, found);
+    return found;
+  }
+}
+
+function walkMarkdown(dir, found) {
+  const skip = new Set(['.git', 'node_modules', 'target', 'dist', 'build']);
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (skip.has(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkMarkdown(full, found);
+    } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      found.push(full);
+    }
+  }
 }
 
 const linkPattern = /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
@@ -94,6 +120,11 @@ const RETIRED = [
   // 本仓库里被改过名的文件（2026-11-21 forge 改成 hearth）。旧名出现在删除台账里
   // 是它的职责，但同一行必须说清楚这是个旧名，否则读者会去点它。
   { token: 'docs/dsh-vs-forge.md', qualifier: /旧名|改名为|已改名|renamed/ },
+  // 2026-11-27 审计台账里记录、随后在批次 5 删除的入口。审计报告保留原始证据，
+  // 所以行尾必须写“修复后已删除”，否则读者会把它当成仍然存在的桥。
+  { token: 'crates/core/src/pairing.rs', qualifier: /修复后已删除|已删除/ },
+  { token: 'web/src/api/desktop.ts', qualifier: /修复后已删除|已删除/ },
+  { token: 'web/src/api/rename.ts', qualifier: /修复后已删除|已删除/ },
 ];
 
 // 能当文件读的后缀。一条反引号路径要么带这些后缀之一，要么以 `/` 结尾表示目录，

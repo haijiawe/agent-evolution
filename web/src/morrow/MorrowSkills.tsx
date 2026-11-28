@@ -1,0 +1,313 @@
+// Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+//
+// 技能面板（只读），结构搬自 Morrow 的 features/skills.tsx。
+// 数据来自 GET /api/capabilities 的 skills 一组 —— 那份快照是进程启动时算好的，
+// 一个进程生命周期内不会变，所以这里只读一次，不轮询、不重扫。
+//
+// 五条规矩：
+//   1. **Hearth 一个写入动作都没有。** 参考实现有安装 / 删除 / 启用开关，这里的后端
+//      三个都没有：crates/cli/src/capabilities.rs 扫描到的技能 active 恒为 true，
+//      没有启用列表可以翻转。所以一个都不画 —— 点了没反应的按钮比少一个按钮贵得多。
+//   2. **三态不许压成两态。** 读着、读失败、确实一个技能都没有是三件事。失败时
+//      绝不画空列表：那会把「没读到」读成「没装技能」。
+//   3. **技能根目录读不出来时，服务端给的是 skills 组里的一条 active:false 行**，
+//      它的 detail 就是原因。那不是一条技能，要单独说成一次读失败，不能混进列表。
+//   4. detail 在技能没写描述时就是目录路径。我们不能凭空知道是哪种，所以用
+//      looksLikePath 猜一次，并在详情里把「说明」和「路径」分成两栏说清楚。
+//   5. 参考实现有「按更新时间排序」。这份快照不带时间戳，所以那一档用扫描顺序的
+//      倒序代替，并在面板上把这件事写出来，而不是假装有 mtime。
+import { useEffect, useMemo, useState } from 'react';
+import type { JSX } from 'react';
+import { captureToken, HearthClient } from '../api/client';
+import { parseReport, type CapabilityEntry } from '../api/capabilities';
+import './morrow-skills.css';
+
+/** 过滤：全部 / 已启用 / 已禁用。三档的措辞与参考实现一致。 */
+type SkillFilter = 'all' | 'enabled' | 'disabled';
+
+/** 排序：按名称 / 按时间（这里退化成扫描顺序倒序，见文件头的规矩 5）。 */
+type SkillSort = 'name' | 'updated';
+
+const FILTER_OPTIONS: ReadonlyArray<{ value: SkillFilter; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'enabled', label: '已启用' },
+  { value: 'disabled', label: '已禁用' },
+];
+
+const SORT_OPTIONS: ReadonlyArray<{ value: SkillSort; label: string }> = [
+  { value: 'name', label: '按名称' },
+  { value: 'updated', label: '按更新时间' },
+];
+
+/**
+ * 一条 detail 长得像不像路径。
+ *
+ * 服务端在技能没写描述时把目录路径塞进同一个字段，所以这个判断只影响「这句话该
+ * 当成描述读，还是当成路径读」。猜错的代价是排版，不是事实，因此不需要更聪明的办法。
+ */
+function looksLikePath(value: string): boolean {
+  return /[\\/]/.test(value) || /^[A-Za-z]:/.test(value);
+}
+
+function reason(failure: unknown): string {
+  return failure instanceof Error ? failure.message : String(failure);
+}
+
+/** 缺省数据源：和 MorrowConnectors 一样，用页面的 token 现建一个客户端，只建一次。 */
+let sharedClient: HearthClient | null = null;
+function defaultSource(): Promise<unknown> {
+  sharedClient ??= new HearthClient({ token: captureToken() });
+  return sharedClient.capabilities();
+}
+
+/**
+ * 解码一份快照里的技能组。
+ *
+ * 借 api/capabilities.ts 的 parseReport：它已经按「名字为空的行不是一行」做过防御性
+ * 解码，再解一遍是重复实现，而重复实现迟早会和那个模块走散。
+ */
+function decodeSkills(value: unknown): CapabilityEntry[] {
+  return parseReport(value).skills;
+}
+
+export interface MorrowSkillsProps {
+  /** 读一次能力快照。由外壳注入，测试直接给一个假的：面板不自己找数据源。 */
+  source?: () => Promise<unknown>;
+  onClose: () => void;
+}
+
+export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Element {
+  /** 读到的技能组；null 表示「这一次还没读到」，它和空数组是两件事。 */
+  const [entries, setEntries] = useState<CapabilityEntry[] | null>(null);
+  /** 整份快照读失败的那句话。非 null 时列表一个都不画。 */
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<SkillFilter>('all');
+  const [sort, setSort] = useState<SkillSort>('name');
+  /** 展开的那一条。同一时刻只展开一条：右栏很窄，两条详情会把列表挤没。 */
+  const [openName, setOpenName] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    const read = source ?? defaultSource;
+    read().then(
+      (value) => {
+        if (!live) return;
+        setEntries(decodeSkills(value));
+        setError(null);
+      },
+      (failure: unknown) => {
+        if (!live) return;
+        // 失败时把列表清掉：错误和空列表同屏，读者会以为技能是空的。
+        setEntries(null);
+        setError(reason(failure));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [source]);
+
+  // 根目录读不出来时，服务端把原因当成一条 active:false 的行塞进同一组。
+  // 它不是技能，所以从列表里摘出来，单独画成一次读失败。
+  const skills = useMemo(() => (entries ?? []).filter((entry) => entry.active), [entries]);
+  const rootFailures = useMemo(() => (entries ?? []).filter((entry) => !entry.active), [entries]);
+
+  const counts = useMemo(() => {
+    const enabled = skills.filter((entry) => entry.active).length;
+    return { total: skills.length, enabled, disabled: skills.length - enabled };
+  }, [skills]);
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const filtered = skills.filter((entry) => {
+      if (filter === 'enabled' && !entry.active) return false;
+      if (filter === 'disabled' && entry.active) return false;
+      if (needle === '') return true;
+      return (entry.name + ' ' + entry.detail).toLowerCase().includes(needle);
+    });
+    if (sort === 'updated') {
+      // 没有时间戳可用：扫描顺序是 name→path，倒过来读就是「最后扫到的在前」。
+      // 这一档的语义在面板上写明了，不能让读者以为菜单坏了。
+      return filtered.slice().reverse();
+    }
+    return filtered.slice().sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+  }, [filter, query, skills, sort]);
+
+  return (
+    <section className="mo-canvas-track" aria-label="技能">
+      <header className="mo-canvas-head">
+        <span className="mo-canvas-title mo-truncate">技能</span>
+        <span className="mo-spacer" />
+        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
+          收起
+        </button>
+      </header>
+      <div className="mo-canvas-body">
+        {error !== null ? (
+          <div className="mo-skill-error" role="status">
+            <p className="mo-skill-error-title">读不到技能清单</p>
+            <p className="mo-skill-error-body">{error}</p>
+            <p className="mo-skill-note">
+              这不代表没有技能 —— 只是这次没读到。刷新页面会重新读一次。
+            </p>
+          </div>
+        ) : entries === null ? (
+          <p className="mo-skill-loading">正在读取技能清单…</p>
+        ) : (
+          <>
+            {rootFailures.length === 0 ? null : (
+              <div className="mo-skill-root-error" role="status">
+                <p className="mo-skill-error-title">技能根目录读不出来</p>
+                {rootFailures.map((failure) => (
+                  <p key={failure.name} className="mo-skill-error-body">
+                    {failure.detail}
+                  </p>
+                ))}
+                <p className="mo-skill-note">
+                  服务端没能完成扫描，所以下面就算一条技能都没有，也不代表你真的没装过。
+                </p>
+              </div>
+            )}
+
+            {counts.total === 0 ? (
+              // 扫描失败时一条技能都没有，但那不是「没有技能」：上面那块锈色的
+              // 读失败已经说过了，这里再补一句空态会把两件事说成相反的意思。
+              rootFailures.length > 0 ? null : (
+                <p className="mo-skill-empty">
+                  这个进程的配置里没有任何技能根目录扫出了技能。
+                </p>
+              )
+            ) : (
+              <>
+                <div className="mo-skill-toolbar">
+                  <input
+                    className="mo-skill-search"
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="搜索技能名称或说明…"
+                    aria-label="搜索技能"
+                    spellCheck={false}
+                  />
+                  <div className="mo-skill-filters" role="group" aria-label="按启用状态筛选技能">
+                    {FILTER_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        className={'mo-skill-filter' + (option.value === filter ? ' is-on' : '')}
+                        aria-pressed={option.value === filter}
+                        onClick={() => setFilter(option.value)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="mo-skill-sort">
+                    <span className="mo-skill-sort-label">排序</span>
+                    <select
+                      className="mo-skill-sort-select"
+                      value={sort}
+                      onChange={(event) => setSort(event.target.value as SkillSort)}
+                      aria-label="技能排序方式"
+                    >
+                      {SORT_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <p className="mo-skill-summary mo-mono">
+                  共 {counts.total} 个 · 已启用 {counts.enabled} · 已禁用 {counts.disabled}
+                </p>
+
+                {sort === 'updated' ? (
+                  <p className="mo-skill-note">
+                    这份快照不带时间戳，所以「按更新时间」用扫描顺序的倒序代替：最后扫到的排在前面。
+                  </p>
+                ) : null}
+
+                {visible.length === 0 ? (
+                  // 筛完一条不剩时画的是一句话，不是一个空列表：空列表说不出
+                  // 「是筛没了还是本来就没有」。
+                  <p className="mo-skill-empty">
+                    {skills.length === 0
+                      ? '一条技能都没有。'
+                      : '没有匹配的技能。试试清空搜索，或把筛选切回「全部」。'}
+                  </p>
+                ) : (
+                  <ul className="mo-skill-list">
+                    {visible.map((entry) => {
+                      const open = entry.name === openName;
+                      const pathLike = looksLikePath(entry.detail);
+                      return (
+                        <li key={entry.name} className={'mo-skill-row' + (open ? ' is-open' : '')}>
+                          <button
+                            type="button"
+                            className="mo-skill-head"
+                            aria-expanded={open}
+                            onClick={() => setOpenName(open ? null : entry.name)}
+                          >
+                            <span className="mo-skill-icon" aria-hidden="true">
+                              <svg viewBox="0 0 16 16" width="13" height="13" focusable="false">
+                                <path
+                                  d="M3 2.5h4.2c.7 0 1.3.6 1.3 1.3v9.7c0-.6-.5-1.1-1.1-1.1H3zM13 2.5H8.8c-.7 0-1.3.6-1.3 1.3v9.7c0-.6.5-1.1 1.1-1.1H13z"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.1"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </span>
+                            <span className="mo-skill-name mo-truncate">{entry.name}</span>
+                            <span className="mo-skill-state mo-mono">
+                              {entry.active ? '已启用' : '未启用'}
+                            </span>
+                            <span className="mo-skill-detail mo-truncate" title={entry.detail}>
+                              {entry.detail}
+                            </span>
+                          </button>
+                          {open ? (
+                            <div className="mo-skill-more">
+                              <p className="mo-skill-more-label">说明</p>
+                              {entry.detail === '' ? (
+                                <p className="mo-skill-more-text">这个技能没有写描述。</p>
+                              ) : pathLike ? (
+                                <p className="mo-skill-more-text">
+                                  这个技能没有写描述，服务端把它的目录路径放在了说明的位置上。
+                                </p>
+                              ) : (
+                                <p className="mo-skill-more-text">{entry.detail}</p>
+                              )}
+                              <p className="mo-skill-more-label">路径</p>
+                              <p className="mo-skill-path mo-mono">
+                                {pathLike
+                                  ? entry.detail
+                                  : '这份快照里没有它的路径：服务端只在这个技能没写描述时才把目录路径塞进说明。'}
+                              </p>
+                              <p className="mo-skill-more-label">文件清单</p>
+                              <p className="mo-skill-more-text">
+                                这份快照不带文件清单，能看到的只有名字、说明和是否可用。
+                              </p>
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
+            )}
+            <p className="mo-skill-note">
+              这个面板只读：Hearth 没有安装、删除、启用开关这三件事，所以这里一个都不画。
+              要加减技能，改配置里的技能根目录然后重启。
+            </p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -10,9 +10,9 @@
 //! to every plugin author.
 //!
 //! A plugin is *not* an MCP server. It can also contribute prompts, hooks that
-//! run before or after a turn, and decorators that wrap another tool's result —
-//! and it has a lifecycle the host drives (`load`, `unload`) rather than a
-//! session it joins. That is why `hearth-mcp` is imported for its log sink only
+//! run before or after a turn or a tool call, and decorators that wrap another
+//! tool's result — and it has a lifecycle the host drives (`load`, `unload`)
+//! rather than a session it joins. That is why `hearth-mcp` is imported for its log sink only
 //! and the transport here is this crate's own: the shapes differ, and forcing
 //! one through the other would put plugin knowledge into an L1 MCP client.
 //!
@@ -48,7 +48,7 @@ mod tests {
         assert_eq!(PROTOCOL_VERSION, 1);
         assert_eq!(DEFAULT_MAX_BYTES, 4 << 20);
         assert_eq!(DEFAULT_TIMEOUT_MS, 10_000);
-        // The two hook phases the document lists, in the order it lists them.
-        assert_eq!(HOOK_PHASES, &["before_turn", "after_tool"]);
+        // The three hook phases the document lists, in the order it lists them.
+        assert_eq!(HOOK_PHASES, &["before_turn", "before_tool", "after_tool"]);
     }
 }

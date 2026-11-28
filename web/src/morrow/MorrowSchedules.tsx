@@ -1,0 +1,98 @@
+// Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+//
+// 定时任务面板（搬自 Morrow 的 features/schedules.tsx）。
+// 数据来自 GET /api/schedules —— 那是本轮新加的路由，读的是
+// <dataDir>/schedules/tasks.json。
+//
+// 四条规矩：
+//   1. 空列表不是错误：没排过任务是一个事实。
+//   2. nextMs 为 null 是「这条规则没有下一次」，不是「未知」，也不是失败。
+//   3. 诊断是人话，只显示不解析。
+//   4. 服务端只读不触发：这个面板不提供「立即运行」按钮，因为那需要一条
+//      会开启一轮对话的 POST —— 本单不做，所以不做假按钮。
+import type { JSX } from 'react';
+import type { MorrowSchedule } from './types';
+
+export interface MorrowSchedulesProps {
+  schedules: readonly MorrowSchedule[];
+  /**
+   * Registry-level diagnostics from `GET /api/schedules`. They belong to the
+   * whole file, not to one row, so they get one note above the list instead of
+   * being copied onto every task.
+   */
+  diagnostics?: readonly string[];
+  onClose: () => void;
+}
+
+function formatWhen(ms: number | null): string {
+  if (ms === null) return '不再触发';
+  if (ms <= 0) return '—';
+  const date = new Date(ms);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    String(date.getFullYear()) +
+    '-' +
+    pad(date.getMonth() + 1) +
+    '-' +
+    pad(date.getDate()) +
+    ' ' +
+    pad(date.getHours()) +
+    ':' +
+    pad(date.getMinutes())
+  );
+}
+
+export function MorrowSchedules({
+  schedules,
+  diagnostics = [],
+  onClose,
+}: MorrowSchedulesProps): JSX.Element {
+  return (
+    <section className="mo-canvas-track" aria-label="定时任务">
+      <header className="mo-canvas-head">
+        <span className="mo-canvas-title mo-truncate">定时任务</span>
+        <span className="mo-spacer" />
+        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
+          收起
+        </button>
+      </header>
+      <div className="mo-canvas-body">
+        {diagnostics.length === 0 ? null : (
+          <div className="mo-sched-registry-note" role="status">
+            {diagnostics.map((line, index) => (
+              <p key={`${index}-${line}`} className="mo-sched-note">
+                {line}
+              </p>
+            ))}
+          </div>
+        )}
+        {schedules.length === 0 ? (
+          <div className="mo-canvas-empty">
+            <p className="mo-canvas-empty-title">还没有定时任务</p>
+            <p className="mo-canvas-empty-hint">
+              用 hearth schedule add 排一条；这里显示的是它写下的注册表。
+            </p>
+          </div>
+        ) : (
+          <ul className="mo-sched-list">
+            {schedules.map((task) => (
+              <li key={task.id} className="mo-sched">
+                <span className="mo-sched-prompt mo-truncate">{task.prompt}</span>
+                <span className="mo-sched-rule mo-mono mo-truncate" title={task.rule}>
+                  {task.rule}
+                </span>
+                <span className="mo-sched-next mo-mono">
+                  下一次 {formatWhen(task.nextMs)}
+                </span>
+                <span className="mo-sched-runs mo-mono">已跑 {task.runs} 次</span>
+                {task.diagnostics.length === 0 ? null : (
+                  <span className="mo-sched-note">{task.diagnostics.join('；')}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}

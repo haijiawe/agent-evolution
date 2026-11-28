@@ -47,7 +47,7 @@ describe('GoalPill', () => {
   it('carries the whole line in title and aria-label', () => {
     const { container, unmount } = render({ goal: goal({ nextRound: 2 }) });
     const chip = pill(container);
-    const line = 'keep the smoke test honest — 第 1 轮，共 4 轮，active，下一轮 2';
+    const line = 'keep the smoke test honest — 第 1 轮，共 4 轮，进行中，下一轮 2';
     expect(chip?.getAttribute('title')).toBe(line);
     expect(chip?.getAttribute('aria-label')).toBe(line);
     unmount();
@@ -59,20 +59,28 @@ describe('GoalPill', () => {
     const { container, unmount } = render({ goal: goal({ rounds: 3, nextRound: undefined }) });
     const chip = pill(container);
     expect(chip?.textContent).toContain('第 4 轮，共 4 轮');
-    expect(chip?.textContent).toContain('active');
+    expect(chip?.textContent).toContain('进行中');
     // Nothing may invent round 5 here: the server did not promise it.
     expect(chip?.textContent).not.toContain('下一轮');
-    expect(chip?.getAttribute('title')).toBe('keep the smoke test honest — 第 4 轮，共 4 轮，active');
+    expect(chip?.getAttribute('title')).toBe('keep the smoke test honest — 第 4 轮，共 4 轮，进行中');
     unmount();
   });
 
   it('renders every status word as a label, not only as a colour', () => {
     const statuses: GoalStatus[] = ['complete', 'blocked', 'cancelled', 'exhausted', 'unknown'];
+    const words: Record<GoalStatus, string> = {
+      active: '进行中',
+      complete: '已完成',
+      blocked: '受阻',
+      cancelled: '已取消',
+      exhausted: '预算用尽',
+      unknown: '未知',
+    };
     for (const status of statuses) {
       const { container, unmount } = render({ goal: goal({ status, nextRound: undefined }) });
       const chip = pill(container);
       expect(chip?.className).toBe(`goal-pill goal-pill-${status}`);
-      expect(chip?.textContent).toContain(status);
+      expect(chip?.textContent).toContain(words[status]);
       unmount();
     }
   });

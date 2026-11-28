@@ -186,7 +186,9 @@ func Dangerous(command string) (reason string)
 
 1. **名单是 deny，不是 ask**。`Dangerous` 命中时 `shell` 工具**不产生审批**、不执行，返回
    `Result{IsError:true, Code:"blocked", Output:"blocked: <reason>\n\n<command>"}`。
-2. 匹配必须是**保守**的：宁可漏（漏掉的还有审批），不可误杀（误杀会让人学会关掉这个功能）。
+2. 匹配必须是**保守**的：宁可漏，不可误杀。巡检名单之外还有一层沙箱：`workspace-write`
+   的命令被限制在工作区里，漏掉的形状仍然无法越界；`full-access` 下漏掉就是漏掉，所以名单
+   只能收紧，不能拿它替代策略。
    所以只在能说清楚的形状上命中，`rm -rf ./build` 必须放行。
 3. 名单不是策略的替代品：`full-access` 下**仍然拒绝**——它保护的是"人按了回车"这件事本身。
    这条要写测试，因为它是唯一一条策略不能覆盖的规则。

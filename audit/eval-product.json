@@ -1,0 +1,66 @@
+{
+  "passed": 4,
+  "total": 4,
+  "tasks": [
+    {
+      "task": "read_one_file",
+      "passed": true,
+      "steps": 2,
+      "toolCalls": 1,
+      "toolErrors": 0,
+      "requests": 2,
+      "inputTokens": 23,
+      "outputTokens": 10,
+      "elapsedMs": 4,
+      "modelMs": 1,
+      "finalText": "hearth",
+      "error": null,
+      "failures": []
+    },
+    {
+      "task": "write_one_file",
+      "passed": true,
+      "steps": 2,
+      "toolCalls": 1,
+      "toolErrors": 0,
+      "requests": 2,
+      "inputTokens": 20,
+      "outputTokens": 9,
+      "elapsedMs": 1,
+      "modelMs": 0,
+      "finalText": "written",
+      "error": null,
+      "failures": []
+    },
+    {
+      "task": "tool_error_is_visible",
+      "passed": true,
+      "steps": 2,
+      "toolCalls": 1,
+      "toolErrors": 1,
+      "requests": 2,
+      "inputTokens": 19,
+      "outputTokens": 8,
+      "elapsedMs": 1,
+      "modelMs": 0,
+      "finalText": "not found",
+      "error": null,
+      "failures": []
+    },
+    {
+      "task": "answer_without_tool",
+      "passed": true,
+      "steps": 1,
+      "toolCalls": 0,
+      "toolErrors": 0,
+      "requests": 1,
+      "inputTokens": 8,
+      "outputTokens": 2,
+      "elapsedMs": 0,
+      "modelMs": 1,
+      "finalText": "42",
+      "error": null,
+      "failures": []
+    }
+  ]
+}

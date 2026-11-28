@@ -1,0 +1,9 @@
+   Compiling hearth-e2e v0.1.0 (E:\GitHub\我的项目\hearth-master\tests\e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.09s
+     Running tests\acceptance.rs (C:\hearth-target\hearth\debug\build\hearth-e2e/0e07a9370ef2fb25\out\acceptance-0e07a9370ef2fb25.exe)
+
+running 1 test
+test cli_a_failed_turn_is_resumable_without_an_empty_assistant_message ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.15s
+

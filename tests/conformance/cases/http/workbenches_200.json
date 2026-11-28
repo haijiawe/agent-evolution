@@ -1,0 +1,11 @@
+{
+  "name": "workbenches_200",
+  "description": "The packs this process can run come from the options the CLI filled in, so a GET touches no directory.",
+  "request": {
+    "method": "GET",
+    "path": "/api/workbenches"
+  },
+  "expect": {
+    "status": 200
+  }
+}

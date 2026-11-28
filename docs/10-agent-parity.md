@@ -273,7 +273,7 @@ mailbox + permits，但缺依赖图校验与 journal。
 
 | 项 | 归类 | 说明 |
 |---|---|---|
-| W5 waterfall | **已交付** | ADR-0004 记录了这次定位变更：`pre-step`/`request` 两个改写相位 + `request-error` 一个"是否重试"的决定相位（D 波 `01fd95b`）；见 [11-adr-agent-hooks.md](11-adr-agent-hooks.md) |
+| W5 waterfall | **已交付** | ADR-0004 记录了这次定位变更：`pre-step`/`request`/`post-tool` 三个改写相位、`request-error` 一个"是否重试"的决定相位，以及工具生命周期的 `pre-tool` 否决（D 波 `01fd95b`；工具两相 2026-11-28）；见 [11-adr-agent-hooks.md](11-adr-agent-hooks.md) |
 | 常驻 phase 机（A 节） | 刻意不做 | 代价：回合间无维护通道；续跑/定时另起 `run()` |
 | attempt 级流记账（D 节） | 刻意不做 | 代价：拿不到 attempt 级重放；换来日志更小更确定 |
 | 三事件锁孤儿检测（H 节） | **已交付** | C 波 `e5c0b98`：start/summary/end 事务 + `summary-error` + `open_compaction()` 孤儿检测 |

@@ -27,6 +27,8 @@ const fake = vi.hoisted(() => {
     /** Ids of the collections that were cleared, in order. */
     cleared: [] as number[],
     created: 0,
+    /** Explicit layout passes after the lazily imported editor exists. */
+    layouts: 0,
   };
 
   let value = '';
@@ -62,6 +64,9 @@ const fake = vi.hoisted(() => {
     getSelection: () => null,
     getScrolledVisiblePosition: () => null,
     getLayoutInfo: () => ({ width: 800, contentLeft: 60 }),
+    layout: () => {
+      calls.layouts += 1;
+    },
     dispose: () => {},
   };
 
@@ -82,7 +87,7 @@ vi.mock('./monacoSetup', () => ({
   configureMonaco: () => {},
   applyTheme: () => {},
   monaco: fake.monaco,
-  THEME: 'fake',
+  currentTheme: () => 'fake',
   languageFor: () => 'plaintext',
 }));
 
@@ -95,9 +100,23 @@ beforeEach(() => {
   fake.calls.collections.length = 0;
   fake.calls.cleared.length = 0;
   fake.calls.created = 0;
+  fake.calls.layouts = 0;
 });
 
 describe('EditorPane reveal', () => {
+  it('lays the editor out after the pane has settled, not only while it is loading', async () => {
+    const view = mount(
+      <EditorPane path="src/main.ts" text={TEXT} onChange={() => {}} />,
+    );
+
+    // Monaco's own first layout can run while the host is still settling; the
+    // explicit pass after the timer is what gives the finished pane a viewport
+    // in the real browser.
+    await waitFor(() => fake.calls.layouts > 0);
+    expect(fake.calls.layouts).toBeGreaterThan(0);
+    view.unmount();
+  });
+
   it('scrolls to the hit once the lazily imported editor exists', async () => {
     const onRevealed = vi.fn();
     const view = mount(

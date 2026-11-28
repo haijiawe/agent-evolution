@@ -127,10 +127,7 @@ fn parse(args: &[String], usage: &str, stderr: &mut dyn Write) -> std::result::R
 
 /// Milliseconds since the Unix epoch, the only clock this command knows.
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default()
+    hearth_core::now_millis()
 }
 
 /// Render an instant the way the log and the contract write it.

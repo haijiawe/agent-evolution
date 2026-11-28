@@ -1,0 +1,32 @@
+hearth verify: remote shell on hearth-test at /workspace; the local workspace is only where the manifest was read
+{
+  "workspace": "C:\\hearth-ssh-ws",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "full-access",
+  "dryRun": false,
+  "passed": 2,
+  "total": 2,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "printf \"remote-pwd:%s\\n\" \"$(pwd)\"",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 107,
+      "output": "[ssh] this command ran on hearth-test at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.\n[exit code 0]\n\nremote-pwd:/workspace\n",
+      "truncated": false
+    },
+    {
+      "kind": "test",
+      "command": "printf \"from-remote\\n\" > remote-output.txt",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 106,
+      "output": "[ssh] this command ran on hearth-test at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.\n[exit code 0]\n",
+      "truncated": false
+    }
+  ],
+  "error": null
+}

@@ -1,0 +1,689 @@
+   Compiling hearth-workbench v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\workbench)
+   Compiling hearth-agent v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\agent)
+   Compiling hearth-subagent v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\subagent)
+   Compiling hearth-server v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\server)
+   Compiling hearth-ws v0.1.0 (E:\GitHub\我的项目\hearth-master\tests\ws)
+   Compiling hearth-cli v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\cli)
+warning: unused dependency `hearth-server`
+  --> tests\ws\Cargo.toml:17:1
+   |
+17 | hearth-server = { path = "../../crates/server" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `hearth-server`
+help: to still use for development builds, move to `dev-dependencies`
+warning: `hearth-ws` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.50s
+     Running unittests src\lib.rs (target\debug\build\archcheck/21efaa76562b6ea8\out\archcheck-21efaa76562b6ea8.exe)
+
+running 20 tests
+test arch::tests::rejects_an_unknown_top_level_key ... ok
+test arch::tests::accepts_an_empty_forbidden_edges_list ... ok
+test arch::tests::parses_the_checked_in_shape ... ok
+test manifest::tests::reads_package_name_and_dependencies ... ok
+test arch::tests::rejects_a_duplicate_crate ... ok
+test report::tests::clean_human_output_says_ok ... ok
+test manifest::tests::follows_a_renamed_package ... ok
+test report::tests::json_is_byte_stable_and_ordered ... ok
+test dirs::tests::a_declared_directory_that_does_not_exist_is_reported_at_the_declaration ... ok
+test docs::tests::a_tree_without_the_cli_crate_is_not_this_rules_business ... ok
+test dirs::tests::a_directory_without_a_readme_is_reported ... ok
+test dirs::tests::a_documented_directory_passes ... ok
+test readme::tests::a_complete_readme_passes ... ok
+test dirs::tests::a_placeholder_readme_is_not_a_document ... ok
+test readme::tests::a_missing_section_is_reported ... ok
+test readme::tests::a_dependency_the_readme_does_not_promise_is_reported ... ok
+test readme::tests::a_promise_wider_than_the_manifest_is_allowed ... ok
+test docs::tests::a_reference_to_a_missing_index_is_reported ... ok
+test docs::tests::an_index_that_exists_passes ... ok
+test readme::tests::a_dev_dependency_is_not_a_boundary ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\main.rs (target\debug\build\archcheck/d9937cd0fe374386\out\archcheck-d9937cd0fe374386.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\archcheck.rs (target\debug\build\archcheck/9a400075ef2a8487\out\archcheck-9a400075ef2a8487.exe)
+
+running 20 tests
+test a_root_without_architecture_is_a_checker_error ... ok
+test declared_crate_with_no_directory_is_caught_and_exits_one ... ok
+test missing_readme_is_caught_and_exits_one ... ok
+test upward_edge_is_caught_and_exits_one ... ok
+test clean_tree_passes ... ok
+test a_docs_directory_is_not_a_docs_file ... ok
+test readme_without_frontmatter_is_caught_and_exits_one ... ok
+test duplicate_package_name_is_caught_and_exits_one ... ok
+test same_layer_forbidden_edge_is_caught ... ok
+test undeclared_crate_is_caught_and_exits_one ... ok
+test unreadable_readme_is_caught_and_exits_one ... ok
+test a_docs_path_the_help_text_promises_and_the_tree_has_passes ... ok
+test edge_to_undeclared_hearth_crate_is_caught_and_exits_one ... ok
+test a_docs_path_the_help_text_promises_but_the_tree_lacks_is_caught_and_exits_one ... ok
+test readme_dir_mismatch_is_caught_and_exits_one ... ok
+test readme_missing_key_is_caught_and_exits_one ... ok
+test readme_layer_mismatch_is_caught_and_exits_one ... ok
+test missing_readme_section_is_caught_and_exits_one ... ok
+test readme_list_key_shape_is_caught_and_exits_one ... ok
+test json_report_is_byte_stable ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running unittests src\lib.rs (target\debug\build\hearth-agent/2c3ec18999fc2319\out\hearth_agent-2c3ec18999fc2319.exe)
+
+running 35 tests
+test cancel::tests::a_fresh_token_has_no_cause ... ok
+test cancel::tests::a_bare_cancellation_reports_unknown_not_nothing ... ok
+test cancel::tests::a_named_cancellation_reports_its_cause ... ok
+test cancel::tests::every_cause_round_trips_through_its_code ... ok
+test dispatch::tests::an_empty_dispatch_is_inert ... ok
+test dispatch::tests::a_view_recognises_its_own_type_and_carries_the_envelope ... ok
+test hooks::tests::a_pre_step_hook_rewrites_the_message_list_and_is_named ... ok
+test dispatch::tests::an_emit_listener_sees_every_event ... ok
+test cancel::tests::clones_share_one_flag ... ok
+test dispatch::tests::serial_listeners_run_in_registration_order ... ok
+test hooks::tests::a_hook_that_fails_aborts_with_its_name ... ok
+test cancel::tests::the_first_cause_wins ... ok
+test hooks::tests::a_request_error_hook_can_ask_for_a_retry ... ok
+test hooks::tests::a_request_error_hook_that_stays_quiet_does_not_retry ... ok
+test hooks::tests::a_request_hook_cannot_change_the_model ... ok
+test hooks::tests::a_rewrite_outcome_in_the_request_error_phase_is_an_error ... ok
+test dispatch::tests::a_panicking_listener_does_not_starve_the_next_one ... ok
+test hooks::tests::later_hooks_see_earlier_hooks_changes ... ok
+test hooks::tests::a_pre_step_hook_that_changes_nothing_reports_no_change ... ok
+test hooks::tests::a_hook_that_answers_the_wrong_phase_is_an_error ... ok
+test hooks::tests::no_hooks_is_inert ... ok
+test hooks::tests::the_phase_set_is_closed_and_named ... ok
+test inbox::tests::a_msg_gets_a_fresh_id_each_time ... ok
+test inbox::tests::a_splice_that_does_not_fit_is_skipped_not_clamped ... ok
+test inbox::tests::an_unknown_target_is_skipped ... ok
+test inbox::tests::clear_empties_both_queues ... ok
+test inbox::tests::enqueue_then_claim_folds_to_an_empty_queue ... ok
+test inbox::tests::inserting_in_the_middle_keeps_order ... ok
+test inbox::tests::the_two_queues_are_independent ... ok
+test payload::tests::an_all_cache_hit_split_is_recorded_as_zero_not_omitted ... ok
+test payload::tests::an_unreported_split_stays_absent ... ok
+test repeat::tests::a_new_user_message_starts_the_count_over ... ok
+test repeat::tests::annotate_appends_to_the_tool_result_not_to_the_request ... ok
+test repeat::tests::different_arguments_are_different_calls_and_key_order_does_not_matter ... ok
+test repeat::tests::the_third_fifth_and_eighth_identical_call_earn_a_reminder ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\agent.rs (target\debug\build\hearth-agent/8c1e32a4d89f47c1\out\agent-8c1e32a4d89f47c1.exe)
+
+running 30 tests
+test an_earlier_request_is_a_snapshot_not_a_window_into_later_history ... ok
+test a_request_error_hook_can_override_a_non_retryable_failure ... ok
+test dispatch_observes_every_event_and_survives_a_panicking_listener ... ok
+test a_hidden_range_is_not_sent_but_the_prompt_still_is ... ok
+test attachment_parts_reach_the_provider_request ... ok
+test a_next_step_message_is_taken_before_a_next_turn_one ... ok
+test http_start_without_system_gets_one_session_system_row ... ok
+test a_cancelled_turn_records_who_stopped_it ... ok
+test a_prompt_queued_in_one_process_is_pending_in_the_next ... ok
+test a_step_without_reasoning_has_no_member ... ok
+test a_retried_attempt_is_recorded_before_the_answer ... ok
+test an_empty_dispatch_changes_nothing ... ok
+test cancel_before_first_delta ... ok
+test hiding_a_tool_call_takes_its_result_with_it ... ok
+test a_request_with_no_named_endpoint_omits_the_provider ... ok
+test a_completed_turn_has_no_cancelled_by ... ok
+test a_transient_rewrite_does_not_reach_the_next_step ... ok
+test no_tools_refusal ... ok
+test prompt_recorded_does_not_duplicate_prompt ... ok
+test the_request_header_names_why_the_request_exists ... ok
+test reasoning_is_recorded_on_the_message_and_kept_out_of_the_text ... ok
+test no_retry_after_text ... ok
+test retry_before_text_succeeds ... ok
+test one_step_event_order_and_payloads ... ok
+test the_request_context_row_names_what_went_out ... ok
+test two_step_turn_golden_bytes ... ok
+test a_maintenance_window_is_on_the_record_but_a_turn_is_not ... ok
+test resume_rebuilds_history_from_log ... ok
+test a_queued_turn_survives_in_the_log_until_kick_runs_it ... ok
+test a_steer_queued_for_the_next_step_is_recorded_and_reaches_the_model ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests\batch_settle.rs (target\debug\build\hearth-agent/c3b048242b84383d\out\batch_settle-c3b048242b84383d.exe)
+
+running 3 tests
+test a_concluding_result_stops_the_rest_of_the_batch ... ok
+test cancellation_leaves_no_orphan_tool_call ... ok
+test a_plain_batch_is_untouched ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\compact_auto.rs (target\debug\build\hearth-agent/9059baea127b0d33\out\compact_auto-9059baea127b0d33.exe)
+
+running 4 tests
+test a_short_history_is_left_alone ... ok
+test zero_turns_automatic_compaction_off ... ok
+test a_failing_summarizer_leaves_the_history_visible ... ok
+test a_long_history_is_compacted_before_the_request_goes_out ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests\history_replace.rs (target\debug\build\hearth-agent/c5f01d0a9ee777a1\out\history_replace-c5f01d0a9ee777a1.exe)
+
+running 5 tests
+test hide_mode_is_unchanged_and_leaves_no_trace ... ok
+test replace_hides_the_selected_range_and_puts_one_summary_message_in_its_place ... ok
+test an_empty_summary_does_not_replace_anything ... ok
+test an_empty_selection_adds_no_summary_message ... ok
+test replacing_only_a_call_takes_its_result_with_it ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\parallel_tools.rs (target\debug\build\hearth-agent/d593356446b3e901\out\parallel_tools-d593356446b3e901.exe)
+
+running 5 tests
+test a_width_of_one_is_the_old_serial_loop ... ok
+test independent_reads_run_at_the_same_time ... ok
+test max_parallel_bounds_the_batch ... ok
+test an_unsafe_call_is_never_overlapped ... ok
+test results_are_recorded_in_call_order_not_completion_order ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests\plan_mode.rs (target\debug\build\hearth-agent/d6a6b3f934795e52\out\plan_mode-d6a6b3f934795e52.exe)
+
+running 3 tests
+test plan_mode_does_not_offer_or_run_a_write ... ok
+test the_same_turn_without_plan_mode_writes ... ok
+test the_plan_brief_is_never_recorded ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\repeat_reminder.rs (target\debug\build\hearth-agent/66450aa7ca9d4ef8\out\repeat_reminder-66450aa7ca9d4ef8.exe)
+
+running 4 tests
+test different_arguments_never_earn_a_reminder ... ok
+test a_rebuilt_history_still_carries_the_reminder ... ok
+test the_third_identical_call_carries_a_reminder_for_the_model ... ok
+test the_log_still_records_the_tool_output_alone ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\summarizer.rs (target\debug\build\hearth-agent/601dd02caa89ec35\out\summarizer-601dd02caa89ec35.exe)
+
+running 10 tests
+test clip_summary_cuts_on_rune_boundary ... ok
+test no_provider_or_model_is_an_error ... ok
+test empty_text_or_token_ceiling_is_an_error ... ok
+test empty_history_skips_provider ... ok
+test single_message_passes_through_without_provider ... ok
+test out_of_order_history_is_rejected ... ok
+test strip_thinking_drops_an_unterminated_block ... ok
+test strip_thinking_removes_markers ... ok
+test tool_call_in_stream_is_an_error ... ok
+test summarizer_happy_path_and_usage ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\hearth-bench/b657e7e291bf8db0\out\hearth_bench-b657e7e291bf8db0.exe)
+
+running 39 tests
+test args::tests::defaults_match_the_go_oracle ... ok
+test args::tests::rejects_unknown_flags_and_bad_values ... ok
+test args::tests::parses_single_dash_double_dash_and_equals_forms ... ok
+test gate::tests::compare_respects_direction_tolerance_and_fallback ... ok
+test baseline::tests::select_exact_newest_and_no_match ... ok
+test baseline::tests::select_keeps_first_on_timestamp_tie_and_parseable_beats_garbage ... ok
+test baseline::tests::parses_current_set_shape_and_preserves_fields ... ok
+test baseline::tests::rejects_unknown_version_and_unusable_documents ... ok
+test baseline::tests::parses_legacy_single_report_into_one_record_set ... ok
+test args::tests::stops_at_first_positional_argument ... ok
+test baseline::tests::upsert_replaces_in_place_appends_and_dedupes ... ok
+test gate::tests::default_tolerances_match_the_metric_table ... ok
+test baseline::tests::marshal_format_is_stable_two_space_lf_with_one_trailing_newline ... ok
+test gate::tests::missing_document_skips_even_under_strict_and_fails_only_on_require ... ok
+test baseline::tests::load_missing_or_empty_path_returns_none ... ok
+test gate::tests::missing_platform_record_skips_with_platform_list_and_record_command ... ok
+test gate::tests::new_and_removed_rows_never_fail ... ok
+test gate::tests::recording_mode_never_compares ... ok
+test gate::tests::report_mode_regression_exits_zero_strict_exits_one ... ok
+test gate::tests::rust_version_mismatch_is_noted_but_gate_still_applies ... ok
+test gate::tests::zero_baseline_value_is_skipped_not_a_regression ... ok
+test metrics::tests::constants_match_the_go_oracle ... ok
+test metrics::tests::row_carries_the_metric_tolerance ... ok
+test metrics::tests::generated_event_is_roughly_4kb_and_roundtrips ... ok
+test platform::tests::platform_names_are_non_empty_and_arch_is_go_shaped ... ok
+test platform::tests::discover_root_finds_repository_from_a_nested_path ... ok
+test stats::tests::fastest_phase_direction_depends_on_unit ... ok
+test stats::tests::nearest_rank_percentiles ... ok
+test stats::tests::rounding_and_number_format_match_oracle_thresholds ... ok
+test stats::tests::summarize_drops_low_outliers_but_keeps_small_samples ... ok
+test time::tests::civil_conversion_roundtrips_epoch_and_leap_day ... ok
+test time::tests::now_is_parseable_utc_second_precision ... ok
+test time::tests::parses_utc_and_offset_offsets_to_the_same_instant ... ok
+test time::tests::rejects_malformed_timestamps ... ok
+test time::tests::timestamp_after_prefers_parseable_and_keeps_first_on_tie ... ok
+test stats::tests::measure_phase_reports_body_errors ... ok
+test metrics::tests::small_append_run_uses_the_real_session_store ... ok
+test baseline::tests::write_baseline_merges_platforms_and_refuses_garbage ... ok
+test platform::tests::rust_version_never_empty ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src\main.rs (target\debug\build\hearth-bench/33c70e9c1e123807\out\hearth_bench-33c70e9c1e123807.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\hearth-cli/0099eef154f8c253\out\hearth_cli-0099eef154f8c253.exe)
+
+running 222 tests
+test attachments::tests::only_image_families_are_inlined ... ok
+test attachments::tests::a_message_without_attachments_contributes_nothing ... ok
+test attachments::tests::a_reference_without_an_id_is_not_read ... ok
+test chat::tests::merged_usage_keeps_uncached_only_when_every_step_reported_it ... ok
+test chat::tests::bare_prompt_detection ... ok
+test chat::tests::timeout_and_generic_errors_get_distinct_decided_by ... ok
+test chat::tests::a_workbench_typo_is_still_an_unknown_flag ... ok
+test chat::tests::workbench_flag_parses_in_both_spellings ... ok
+test attachments::tests::a_missing_body_is_skipped_rather_than_fatal ... ok
+test exec_sandbox::tests::the_raw_command_line_variable_is_spelled_the_same_on_both_sides ... ok
+test exec_sandbox::tests::the_bridge_forwards_to_the_enforcer_it_was_given ... ok
+test expertcmd::tests::a_slug_is_not_a_flag ... ok
+test expertcmd::tests::show_without_a_slug_is_a_usage_error ... ok
+test expertcmd::tests::an_explicit_root_that_does_not_exist_lists_nothing ... ok
+test expertcmd::tests::an_unknown_command_is_a_usage_error ... ok
+test expertcmd::tests::the_usage_names_every_command ... ok
+test flags::tests::a_missing_value_names_the_command_and_flag ... ok
+test flags::tests::positionals_are_skipped_and_inline_values_win ... ok
+test goalcmd::tests::a_session_with_no_log_has_no_goal_and_no_error ... ok
+test goalcmd::tests::a_verdict_is_read_out_of_the_tool_result_meta ... ok
+test goalcmd::tests::a_verdict_without_a_note_is_still_a_verdict ... ok
+test goalcmd::tests::an_empty_goal_text_is_refused_before_the_log_is_touched ... ok
+test goalcmd::tests::an_unknown_command_prints_the_usage_to_stderr ... ok
+test goalcmd::tests::help_goes_to_stdout_and_exits_zero ... ok
+test capabilities::tests::a_bare_configuration_reports_named_but_empty_groups ... ok
+test capabilities::tests::the_report_names_every_builtin_tool_with_a_line ... ok
+test goalcmd::tests::the_last_verdict_of_a_turn_wins ... ok
+test goalcmd::tests::the_round_cap_is_a_positive_integer ... ok
+test attachments::tests::a_tool_image_path_outside_the_workspace_is_not_opened ... ok
+test goalcmd::tests::unrelated_results_and_unknown_reasons_are_not_verdicts ... ok
+test attachments::tests::a_tool_that_returned_an_image_is_read_again_from_the_workspace ... ok
+test chat::tests::cancelled_ask_records_decided_by_cancelled ... ok
+test grants::tests::an_explicit_false_stays_false_even_under_a_permissive_default ... ok
+test attachments::tests::a_tool_meta_naming_a_file_that_is_no_longer_an_image_is_skipped ... ok
+test grants::tests::explicit_lists_replace_the_defaults ... ok
+test attachments::tests::an_uploaded_image_becomes_an_image_part ... ok
+test grants::tests::missing_paths_are_dropped_not_refused ... ok
+test grants::tests::an_explicit_true_wins_over_the_default ... ok
+test context_tools::tests::compress_refuses_an_inverted_or_zero_range ... ok
+test capabilities::tests::an_installed_plugin_that_is_not_enabled_is_listed_as_inactive ... ok
+test grants::tests::the_defaults_are_absolute_and_exist ... ok
+test importcmd::tests::lifts_flags_written_after_the_source ... ok
+test importcmd::tests::a_missing_source_is_a_runtime_failure_without_a_package_name ... ok
+test importcmd::tests::rejects_an_unusable_session_id_before_reading ... ok
+test context_tools::tests::compress_refuses_an_empty_summary ... ok
+test importcmd::tests::requires_exactly_one_source ... ok
+test indexcmd::tests::db_flag_selects_the_data_directory_too ... ok
+test indexcmd::tests::distinguishes_an_empty_search_from_no_search ... ok
+test grants::tests::the_network_is_denied_by_default ... ok
+test indexcmd::tests::rejects_stats_with_search ... ok
+test indexcmd::tests::rejects_a_positional_argument ... ok
+test indexcmd::tests::takes_values_inline_or_separate ... ok
+test marketcmd::tests::a_bundle_name_splits_into_a_name_and_a_requirement ... ok
+test marketcmd::tests::an_unknown_flag_is_a_usage_error ... ok
+test marketcmd::tests::an_unknown_command_is_a_usage_error ... ok
+test indexcmd::tests::missing_index_is_a_failure_and_writes_nothing ... ok
+test marketcmd::tests::installing_without_an_index_is_a_usage_error_and_names_the_flag ... ok
+test marketcmd::tests::install_and_remove_need_a_name ... ok
+test marketcmd::tests::listing_an_empty_root_says_so_and_creates_nothing ... ok
+test marketcmd::tests::the_usage_names_every_command ... ok
+test context_tools::tests::a_second_block_cannot_overlap_the_first ... ok
+test context_tools::tests::compress_refuses_a_range_the_log_has_not_closed ... ok
+test marketcmd::tests::verifying_an_empty_root_is_success ... ok
+test capabilities::tests::enabling_the_plugin_flips_the_same_row_to_active ... ok
+test office::tests::a_box_without_an_interpreter_names_every_absent_capability ... ok
+test office::tests::a_complete_machine_has_nothing_to_refuse ... ok
+test office::tests::a_launcher_other_than_python_is_named_in_the_label ... ok
+test context_tools::tests::decompress_says_what_blocks_exist_when_the_id_is_unknown ... ok
+test context_tools::tests::compress_returns_a_payload_the_loop_can_append ... ok
+test context_tools::tests::search_reads_the_summaries_and_reports_hits ... ok
+test goalfence::tests::a_current_round_passes_the_fence ... ok
+test office::tests::output_without_the_marker_is_not_an_interpreter ... ok
+test office::tests::an_undecided_probe_is_never_reported_as_missing ... ok
+test office::tests::the_advice_names_only_what_is_actually_missing ... ok
+test office::tests::the_budget_shrinks_to_the_remaining_time_and_stops_at_zero ... ok
+test office::tests::the_probe_script_keeps_its_python_indentation ... ok
+test office::tests::the_refusal_names_the_library_that_is_missing ... ok
+test office::tests::the_script_marker_parses_the_version_and_the_modules ... ok
+test plugincmd::tests::a_negative_or_broken_timeout_is_a_usage_error ... ok
+test plugincmd::tests::a_plugin_name_is_not_a_flag ... ok
+test plugincmd::tests::an_illegal_name_from_the_command_line_creates_nothing ... ok
+test plugincmd::tests::an_unknown_command_is_a_usage_error_and_prints_the_usage ... ok
+test office::tests::a_program_that_is_not_installed_is_missing_not_unknown ... ok
+test context_tools::tests::decompress_returns_the_original_records ... ok
+test goalfence::tests::an_ended_goal_stops_the_round_at_the_next_step ... ok
+test plugincmd::tests::doctor_needs_no_runtime_when_nothing_is_installed ... ok
+test plugincmd::tests::listing_an_empty_root_is_success_and_says_so ... ok
+test marketcmd::tests::pack_refuses_half_a_platform ... ok
+test plugincmd::tests::new_without_a_name_is_a_usage_error_that_writes_nothing ... ok
+test plugincmd::tests::a_second_new_without_force_fails_and_keeps_the_first ... ok
+test plugincmd::tests::positionals_skip_flag_values ... ok
+test plugincmd::tests::start_json_carries_the_tool_schema_as_well_as_the_name ... ok
+test plugincmd::tests::the_usage_names_every_command ... ok
+test plugincmd::tests::new_reads_its_name_past_flags_and_accepts_python ... ok
+test plugincmd::tests::new_accepts_json_like_every_other_subcommand ... ok
+test plugincmd::tests::doctor_names_a_missing_exec_entry_and_exits_one ... ok
+test goalcmd::tests::overlapping_entrants_are_serialised_by_the_cross_process_lock ... ok
+test memory_tool::tests::a_broken_memory_file_is_an_error_not_an_empty_list ... ok
+test pluginscaffold::tests::exec_and_an_unknown_runtime_are_usage_rejections_that_say_why ... ok
+test pluginscaffold::tests::an_illegal_name_is_refused_before_anything_is_created ... ok
+test pluginscaffold::tests::fill_substitutes_once_and_leaves_unknown_tokens_alone ... ok
+test plugincmd::tests::new_writes_a_plugin_the_same_command_can_then_list ... ok
+test goalcmd::tests::a_goal_started_then_read_then_ended_is_one_story ... ok
+test resident::tests::a_failed_turn_stops_the_drain_and_is_reported ... ok
+test resident::tests::a_finished_queue_stops_without_capping ... ok
+test goalcmd::tests::two_entrants_at_one_revision_only_the_first_writes ... ok
+test memory_tool::tests::recalled_memory_reaches_the_system_prompt_and_forget_removes_it ... ok
+test memory_tool::tests::remember_then_recall_and_forget_round_trip ... ok
+test goalcmd::tests::the_budget_stops_the_fold_rather_than_the_loop ... ok
+test resident::tests::an_empty_queue_costs_no_turn ... ok
+test resident::tests::an_empty_result_says_nothing_happened ... ok
+test resident::tests::an_unreadable_log_is_not_an_empty_queue ... ok
+test schedulecmd::tests::a_time_that_is_not_one_is_refused_with_the_forms_that_work ... ok
+test schedulecmd::tests::a_date_only_start_is_midnight_utc ... ok
+test schedulecmd::tests::instants_round_trip_through_the_text_form ... ok
+test schedulecmd::tests::an_empty_start_means_now_on_the_minute ... ok
+test schedulecmd::tests::the_usage_lists_every_command ... ok
+test sessioncmd::tests::archive_refuses_an_unknown_flag ... ok
+test pluginscaffold::tests::a_python_plugin_gets_a_python_entry_and_a_discoverable_manifest ... ok
+test sessioncmd::tests::archive_takes_one_session_at_a_time ... ok
+test resident::tests::a_queue_that_keeps_refilling_stops_at_the_cap_and_says_so ... ok
+test resident::tests::a_race_that_empties_the_queue_between_two_reads_ends_quietly ... ok
+test sessioncmd::tests::archive_without_a_session_id_is_a_usage_error ... ok
+test sessioncmd::tests::at_zero_names_no_record ... ok
+test sessioncmd::tests::lifts_flags_written_after_the_parent_id ... ok
+test pluginscaffold::tests::an_existing_directory_is_refused_without_force_and_survives_the_refusal ... ok
+test sessioncmd::tests::rejects_an_unusable_new_id ... ok
+test marketcmd::tests::pack_without_a_base_url_writes_the_tarball_but_no_index ... ok
+test sessioncmd::tests::a_missing_parent_is_a_usage_error ... ok
+test plugincmd::tests::doctor_probes_only_the_runtimes_the_installed_plugins_ask_for ... ok
+test pluginscaffold::tests::the_manifest_the_scaffold_writes_is_one_the_host_accepts ... ok
+test pluginscaffold::tests::force_replaces_the_whole_directory ... ok
+test sessioncmd::tests::requires_exactly_one_parent ... ok
+test sessioncmd::tests::session_help_goes_to_stdout ... ok
+test sessioncmd::tests::session_help_names_archive ... ok
+test pluginscaffold::tests::an_empty_description_becomes_a_named_default_not_an_empty_string ... ok
+test sessioncmd::tests::unknown_subcommand_names_the_word ... ok
+test skillcmd::tests::a_skill_name_is_not_a_flag ... ok
+test pluginscaffold::tests::the_description_reaches_the_manifest_on_one_line ... ok
+test skillcmd::tests::an_explicit_root_that_does_not_exist_lists_nothing_and_creates_nothing ... ok
+test skillcmd::tests::the_usage_names_every_command ... ok
+test goalcmd::tests::a_pause_mid_run_ends_the_goal_as_cancelled ... ok
+test subagentcmd::tests::a_missing_session_is_a_usage_error_not_an_empty_table ... ok
+test skillcmd::tests::an_unknown_command_is_a_usage_error ... ok
+test subagentcmd::tests::a_session_id_is_a_flag_value_not_the_command ... ok
+test subagentcmd::tests::an_actor_is_a_flag_value_not_a_command ... ok
+test schedulecmd::tests::a_task_survives_a_fresh_registry_and_reports_its_next_instant ... ok
+test subagentcmd::tests::an_unknown_flag_is_a_usage_error ... ok
+test subagentcmd::tests::prompt_reads_a_child_and_a_text ... ok
+test subagentcmd::tests::interrupt_needs_a_child_id ... ok
+test subagentcmd::tests::prompt_without_text_is_a_usage_error ... ok
+test subagentcmd::tests::a_caller_that_cannot_be_identified_is_refused_before_the_marker_is_written ... ok
+test skillcmd::tests::show_without_a_name_is_a_usage_error ... ok
+test subagentcmd::tests::resolve_needs_a_root_and_a_name ... ok
+test subagentcmd::tests::the_usage_names_every_command ... ok
+test subagentcmd::tests::timing_needs_a_child_or_a_session ... ok
+test subagentcmd::tests::tree_needs_a_root_session ... ok
+test teamcmd::tests::the_usage_names_every_command ... ok
+test teamcmd::tests::listing_no_teams_is_success ... ok
+test teamcmd::tests::worker_names_survive_the_rosters_vocabulary ... ok
+test teamcmd::the_usage_names_view ... ok
+test skillcmd::tests::a_broken_frontmatter_is_reported_with_the_scanners_own_message ... ok
+test teamcmd::view_needs_a_board_directory ... ok
+test teamcmd::view_of_a_directory_that_does_not_exist_is_a_failure ... ok
+test skillcmd::tests::a_skill_root_that_is_a_plain_file_lists_nothing ... ok
+test terminal::tests::a_character_split_across_writes_is_carried ... ok
+test terminal::tests::a_gbk_character_split_across_writes_is_not_torn ... ok
+test terminal::tests::a_page_that_cannot_decode_the_bytes_gives_way_to_the_next ... ok
+test terminal::tests::a_single_byte_page_cannot_be_refuted_so_the_order_decides ... ok
+test terminal::tests::a_utf8_stream_keeps_passing_through ... ok
+test subagentcmd::tests::tree_of_a_session_that_never_existed_names_it_in_the_failure ... ok
+test terminal::tests::an_ascii_tail_is_unchanged ... ok
+test terminal::tests::ascii_before_a_non_ascii_line_does_not_settle_the_encoding ... ok
+test teamcmd::tests::an_unknown_command_is_a_usage_error ... ok
+test terminal::tests::gbk_from_a_chinese_console_comes_out_as_chinese ... ok
+test subagentcmd::tests::interrupt_writes_a_marker_next_to_the_child_log ... ok
+test terminal::tests::the_logged_tail_is_decoded_with_the_same_page ... ok
+test web::tests::approve_unknown_is_rejected ... ok
+test web::tests::approve_prompt_is_rejected_with_web_hint ... ok
+test web::tests::approve_modes ... ok
+test web::tests::flags_and_positional_rejection ... ok
+test web::tests::parse_flags_after_value_and_equals ... ok
+test web::tests::verbatim_workspace_is_plain_for_child_processes ... ok
+test teamcmd::view_describes_an_empty_board ... ok
+test marketcmd::tests::pack_replaces_an_existing_entry_for_the_same_name_version_platform ... ok
+test skillcmd::tests::show_prints_the_path_and_the_body ... ok
+test marketcmd::tests::pack_produces_a_tarball_and_index_the_consumer_installs ... ok
+test skillcmd::tests::list_shows_the_name_the_description_and_the_root ... ok
+test skillcmd::tests::a_mixed_roster_lists_the_good_skill_and_only_warns_about_the_broken_one ... ok
+test skillcmd::tests::an_unknown_name_exits_one_and_names_the_known_ones ... ok
+test skillcmd::tests::list_json_has_the_stable_shape ... ok
+test skillcmd::tests::a_long_description_is_truncated_in_text_but_not_in_json ... ok
+test wiring::tests::a_server_side_tool_error_keeps_its_text ... ok
+test wiring::tests::escapes_every_segment_into_a_policy_safe_name ... ok
+test wiring::tests::missing_skill_name_is_bad_args_and_unknown_name_is_not_found ... ok
+test web::tests::diagnostics_go_to_a_file_and_not_to_stderr ... ok
+test wiring::tests::null_arguments_become_an_object ... ok
+test pluginscaffold::tests::no_placeholder_survives_in_any_generated_file ... ok
+test wiring::tests::passes_arguments_verbatim_and_maps_failure_codes ... ok
+test wiring::tests::renders_text_and_summarises_binary_blocks ... ok
+test wiring::tests::skill_description_lists_names_and_truncates_stably ... ok
+test wiring::tests::a_roster_without_experts_adds_no_expert_tool ... ok
+test wiring::tests::the_tool_set_is_built_with_the_sandbox_the_host_built ... ok
+test wiring::tests::a_plugin_the_operator_did_not_enable_contributes_nothing ... ok
+test subagentcmd::tests::tree_of_a_root_with_no_children_prints_the_empty_tree_line ... ok
+test wiring::tests::a_plugin_root_with_nothing_enabled_yields_no_host_and_no_namespaced_tool ... ok
+test wiring::tests::the_context_tools_exist_only_where_there_is_a_log ... ok
+test wiring::tests::skill_file_read_refuses_to_escape_the_skill_directory ... ok
+test wiring::tests::without_a_hook_plugin_the_log_has_no_rewrite_and_the_text_is_untouched ... ok
+test indexcmd::tests::rebuild_then_report_and_search ... ok
+test web::tests::a_cancelled_turn_does_not_cancel_the_next_one ... ok
+test wiring::tests::a_roster_with_experts_adds_one_expert_tool_that_answers_by_slug ... ok
+test web::tests::a_session_keeps_one_agent_across_turns ... ok
+test plugincmd::tests::doctor_lists_an_interpreter_once_with_every_plugin_that_needs_it ... ok
+test wiring::tests::a_team_exists_only_when_both_the_parallelism_and_the_roster_allow_it ... ok
+test web::tests::a_message_queued_by_another_process_is_drained_after_the_turn ... ok
+test wiring::tests::a_loaded_plugin_contributes_namespaced_ask_tools ... ok
+test wiring::tests::an_enabled_plugin_is_loaded_and_the_host_says_which_one ... ok
+test wiring::tests::a_plugin_before_turn_hook_rewrites_the_turn_and_is_logged ... ok
+test web::tests::web_compaction_refuses_an_empty_summary ... ok
+test web::tests::web_compaction_folds_closed_turns_into_one_summary ... ok
+test office::tests::probing_this_machine_terminates_with_an_answer ... ok
+
+test result: ok. 222 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running unittests src\main.rs (target\debug\build\hearth-cli/a55790321340cb50\out\hearth-a55790321340cb50.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli.rs (target\debug\build\hearth-cli/e07b3bc9e9365ec6\out\cli-e07b3bc9e9365ec6.exe)
+
+running 15 tests
+test double_dash_terminator_keeps_the_rest_positional ... ok
+test flags_after_a_positional_are_reordered ... ok
+test usage_is_byte_equal_to_the_frozen_contract ... ok
+test doctor_unknown_flag_is_exit_two_with_the_flag_package_message ... ok
+test value_flags_keep_their_value_even_when_it_looks_like_a_flag ... ok
+test unknown_command_is_exit_two_with_usage_on_stderr ... ok
+test subagent_list_of_a_missing_session_is_a_failure_not_an_empty_table ... ok
+test subagent_list_reads_catalog_rows_from_a_session_log ... ok
+test doctor_json_has_the_stable_key_set_and_eleven_checks_in_order ... ok
+test doctor_text_table_names_the_same_checks_in_the_same_order ... ok
+test doctor_ignores_positional_arguments ... ok
+test help_prints_the_usage_text_without_a_config ... ok
+test doctor_invalid_sandbox_config_is_exit_one_and_shows_fail ... ok
+test version_is_a_fast_path_that_does_not_read_a_broken_config ... ok
+test doctor_skips_unconfigured_model_mcp_and_pty_checks ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running unittests src\lib.rs (target\debug\build\hearth-config/c011b326a2e72776\out\hearth_config-c011b326a2e72776.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\config.rs (target\debug\build\hearth-config/eb89978e8e7bc9d2\out\config-eb89978e8e7bc9d2.exe)
+
+running 26 tests
+test ca_file_is_omitted_from_json_when_absent ... ok
+test an_absent_network_is_omitted_from_json ... ok
+test serialization_uses_the_go_json_names ... ok
+test subagent_max_active_defaults_to_zero_and_is_omitted_from_json ... ok
+test a_null_document_keeps_the_defaults_like_go ... ok
+test transport_is_inferred_from_command_or_url ... ok
+test missing_file_is_defaults_not_an_error ... ok
+test invalid_sandbox_is_a_typed_error_with_the_go_message ... ok
+test ensure_data_dir_creates_it_and_leaves_no_probe_behind ... ok
+test a_negative_subagent_max_active_is_a_typed_error ... ok
+test empty_data_dir_falls_back_to_the_default ... ok
+test broken_mcp_entry_is_skipped_with_a_warning_and_the_rest_still_loads ... ok
+test a_default_backend_that_is_not_registered_is_refused ... ok
+test duplicate_mcp_names_keep_the_first_declaration ... ok
+test sandbox_network_is_absent_by_default_and_reads_as_false ... ok
+test no_providers_configured_stays_off_the_disk ... ok
+test a_provider_without_a_program_is_refused ... ok
+test an_explicitly_empty_sandbox_access_object_keeps_the_other_members_alone ... ok
+test ca_file_parses_from_config_json ... ok
+test explicit_true_turns_the_network_on_and_round_trips ... ok
+test subagent_max_active_reads_from_json_and_round_trips ... ok
+test unknown_members_are_ignored_and_absent_nested_fields_keep_defaults ... ok
+test explicit_false_is_kept_distinct_from_absent ... ok
+test subagent_providers_round_trip_with_their_arguments ... ok
+test duplicate_provider_names_are_refused ... ok
+test every_sandbox_mode_constant_validates ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (target\debug\build\hearth-context/601bc4fb1c2292e8\out\hearth_context-601bc4fb1c2292e8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\context_tests.rs (target\debug\build\hearth-context/f9cad35a15e03a03\out\context_tests-f9cad35a15e03a03.exe)
+
+running 24 tests
+test a_bad_id_is_refused_before_it_can_be_a_path ... ok
+test a_duplicate_id_is_refused_even_without_overlap ... ok
+test a_block_round_trips_through_its_event ... ok
+test a_block_without_surface_op_reads_as_hide ... ok
+test a_result_under_the_threshold_is_left_alone ... ok
+test a_replace_surface_op_round_trips ... ok
+test an_inverted_surface_range_is_refused ... ok
+test a_malformed_block_event_is_an_error_not_a_skip ... ok
+test a_touching_range_is_not_an_overlap ... ok
+test an_empty_summary_is_refused ... ok
+test a_ledger_folds_from_a_log_and_survives_a_replay ... ok
+test a_surface_op_outside_the_block_range_is_refused ... ok
+test an_orphan_result_is_never_pruned_because_its_call_is_gone ... ok
+test an_oversized_summary_is_refused_rather_than_cut ... ok
+test another_event_type_is_not_a_block ... ok
+test overlapping_blocks_are_refused_with_both_ranges_named ... ok
+test pruning_cuts_on_a_char_boundary ... ok
+test covering_finds_the_one_block_and_nothing_else ... ok
+test search_is_ordered_by_score_then_by_range ... ok
+test search_reads_summaries_and_requires_every_term ... ok
+test an_inverted_or_zero_range_is_refused ... ok
+test an_unknown_surface_op_is_refused_not_treated_as_hide ... ok
+test the_pruner_never_removes_a_record ... ok
+test the_pruner_shortens_old_outputs_and_keeps_the_live_edge_whole ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\hearth-core/cafa8e86e4d1a153\out\hearth_core-cafa8e86e4d1a153.exe)
+
+running 21 tests
+test codec::tests::standard_padding_and_url_safety_do_not_drift ... ok
+test digest::tests::one_changed_byte_changes_the_digest ... ok
+test digest::tests::streaming_matches_the_one_shot_digest ... ok
+test digest::tests::the_output_is_always_sixteen_hex_characters ... ok
+test digest::tests::an_empty_input_has_the_offset_basis ... ok
+test event::tests::envelope_members_are_checked_one_by_one ... ok
+test digest::tests::the_published_sha256_vectors_hold ... ok
+test digest::tests::the_two_digests_are_not_interchangeable ... ok
+test json::tests::big_integers_keep_their_text ... ok
+test digest::tests::the_published_fnv_vectors_hold ... ok
+test event::tests::an_unknown_type_is_kept_not_refused ... ok
+test event::tests::blank_lines_are_skipped ... ok
+test event::tests::unknown_payload_members_survive_a_round_trip ... ok
+test event::tests::zero_turn_and_step_are_omitted_from_the_wire ... ok
+test event::tests::density_and_uniqueness_are_checked_across_lines ... ok
+test ids::tests::session_ids_accept_what_the_cli_documents ... ok
+test event::tests::a_future_version_is_refused_before_its_fields_are_read ... ok
+test json::tests::key_order_in_the_input_does_not_change_the_output ... ok
+test json::tests::unicode_is_emitted_as_utf8_not_escapes ... ok
+test text::tests::truncation_never_splits_a_character ... ok
+test ids::tests::ids_are_thirty_two_hex_characters_and_unique ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\conformance.rs (target\debug\build\hearth-core/2f4e508e2170dc1e\out\conformance-2f4e508e2170dc1e.exe)
+
+running 3 tests
+test every_case_file_is_present ... ok
+test refused_logs_are_refused_for_the_documented_reason ... ok
+test accepted_logs_parse_and_reproduce_their_canonical_bytes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\contract.rs (target\debug\build\hearth-core/36065ae8f1d4c940\out\contract-36065ae8f1d4c940.exe)
+
+running 3 tests
+test the_counted_number_of_types_matches_the_table ... ok
+test the_catalogue_table_lists_exactly_the_types_the_code_knows ... ok
+test the_corpus_counts_in_the_docs_index_match_the_files ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\acceptance.rs (target\debug\build\hearth-e2e/a5befa291bfb6704\out\acceptance-a5befa291bfb6704.exe)
+
+running 7 tests
+test cli_unknown_workbench_is_a_usage_error_and_creates_no_session ... ok
+test cli_plain_turn_streams_text_and_writes_dense_event_log ... ok
+test cli_writing_workbench_withholds_the_shell_and_records_the_pack ... ok
+test cli_two_turn_resume_replays_history_and_uses_the_remembered_fact ... ok
+test http_surface_matches_oracle_protocol_and_event_contract ... ok
+test cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output ... FAILED
+test cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool ... FAILED
+
+failures:
+
+---- cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output stdout ----
+
+thread 'cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output' (8768) panicked at tests\e2e\tests\acceptance.rs:488:5:
+assertion `left == right` failed: expected exactly one approval/request event, found 0 in ["session/start", "turn/start", "user/message", "step/start", "request/header", "request/context", "llm/call", "assistant/message", "tool/call", "step/end", "tool/result", "step/start", "request/header", "request/context", "llm/call", "assistant/message", "step/end", "turn/end"]
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool stdout ----
+
+thread 'cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool' (22132) panicked at tests\e2e\tests\acceptance.rs:948:5:
+assertion `left == right` failed
+  left: Some(true)
+ right: Some(false)
+
+
+failures:
+    cli_tool_call_with_always_approval_runs_shell_and_final_answer_uses_output
+    cli_tool_call_with_never_approval_has_no_approval_events_and_fails_tool
+
+test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.16s
+
+error: test failed, to rerun pass `-p hearth-e2e --test acceptance`

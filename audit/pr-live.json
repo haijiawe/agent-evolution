@@ -1,0 +1,77 @@
+{
+  "title": "Add second line and a new file",
+  "session": {
+    "id": "s_eval",
+    "title": "Read notes.txt and tell me the word in it.",
+    "status": "idle",
+    "model": "scripted-eval",
+    "workspace": "C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-eval-21596-0\\workspace",
+    "turns": 2,
+    "steps": 4,
+    "messages": 8,
+    "toolCalls": 1,
+    "events": 35,
+    "firstSeq": 1,
+    "lastSeq": 35,
+    "partialTail": false,
+    "archived": false,
+    "goal": null,
+    "request": "Read notes.txt and tell me the word in it.",
+    "outcome": "hearth"
+  },
+  "git": {
+    "repo": "C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-pr-final",
+    "branch": "main",
+    "head": "abed7a4",
+    "base": "HEAD",
+    "status": " M file.txt\n?? new.txt\n",
+    "stat": " file.txt | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)\n",
+    "diff": "diff --git a/file.txt b/file.txt\nindex 6cc3bfa..9c40573 100644\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n-first line\n\\ No newline at end of file\n+first line\n+second line\n\\ No newline at end of file\n",
+    "clean": false,
+    "changedFiles": 2,
+    "statusTruncated": false,
+    "statTruncated": false,
+    "diffTruncated": false
+  },
+  "verify": {
+    "ran": true,
+    "sandbox": "full-access",
+    "passed": 3,
+    "total": 3,
+    "error": null,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "exit 0",
+        "status": "pass",
+        "exitCode": 0,
+        "code": "",
+        "durationMs": 15,
+        "output": "[exit code 0]\n",
+        "truncated": false
+      },
+      {
+        "kind": "lint",
+        "command": "exit 0",
+        "status": "pass",
+        "exitCode": 0,
+        "code": "",
+        "durationMs": 11,
+        "output": "[exit code 0]\n",
+        "truncated": false
+      },
+      {
+        "kind": "build",
+        "command": "exit 0",
+        "status": "pass",
+        "exitCode": 0,
+        "code": "",
+        "durationMs": 11,
+        "output": "[exit code 0]\n",
+        "truncated": false
+      }
+    ]
+  },
+  "markdown": "# Add second line and a new file\n\n## Summary\n\n- Session: `s_eval` — turns: 2, steps: 4, tool calls: 1, events: 35 (status: idle)\n- Session workspace: `C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-eval-21596-0\\workspace`\n- Git root: `C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-pr-final`\n- Goal: none recorded\n- Request: Read notes.txt and tell me the word in it.\n- Last answer: hearth\n\n## Changes\n\nBase: `HEAD`  Branch: `main`  Head: `abed7a4`\n\nWorking tree status:\n\n```text\n M file.txt\n?? new.txt\n```\n\nDiff stat against `HEAD`:\n\n```text\n file.txt | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)\n```\n\nUnified diff excerpt:\n\n```text\ndiff --git a/file.txt b/file.txt\nindex 6cc3bfa..9c40573 100644\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n-first line\n\\ No newline at end of file\n+first line\n+second line\n\\ No newline at end of file\n```\n\nUntracked files appear in the status list but not in the diff stat.\n\n## Verification\n\nVerification: 3/3 passed (sandbox=full-access)\n- `test`: PASS (exit 0, 15ms) — exit 0\n- `lint`: PASS (exit 0, 11ms) — exit 0\n- `build`: PASS (exit 0, 11ms) — exit 0\n\n## Notes\n\nDraft only: `hearth pr` did not create a branch, commit or pull request. The diff is read from the workspace at generation time.\nVerification commands were executed because `--verify` was given; they went through the same shell sandbox and danger check as `hearth verify`.\n",
+  "error": null
+}

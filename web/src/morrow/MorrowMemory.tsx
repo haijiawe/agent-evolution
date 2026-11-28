@@ -1,0 +1,334 @@
+// Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+//
+// 记忆面板：读写 `/api/memory` —— 跨会话、只追加的那份「值得记住的事」。
+// 结构取自 Morrow 的 features/memory.tsx（MemoryCenter）：作用域切换 + 列表 +
+// 新增框 + 每行的忘记。Hearth 没有向量检索、没有演化建议、没有重要度排序，
+// 所以这里一件也不画：一个假按钮比少一个按钮贵得多。
+//
+// 五条规矩，前四条来自 crates/server/src/memory_route.rs 的模块注释：
+//   1. **作用域必须由读者明说。** GET /api/memory 缺省是 global，项目记忆只有在
+//      带上 ?scope=project&workspace=<path> 时才看得见。服务端刻意没有「全部」
+//      这种语义，所以这里也不做一个：切换器永远画在面板上，读不到东西时读者
+//      第一眼看到的是「你正在看哪一边」，而不是一张像是空的表。
+//   2. **三态不许压成两态。** 读着、读失败、确实为空是三件事。失败时绝不画空列表：
+//      那样会把「没读到」读成「什么都没记住」，而这条存储的全部价值就是让人相信
+//      它记得住。
+//   3. **忘记是一行新记录，不是撤销。** 折叠之后那一行就不在了，所以先问一句，
+//      问句里写清楚没有撤销。
+//   4. 空列表是事实：这个作用域确实一条都没有。那就说这一句，并指出另一边。
+//   5. 渲染路径只认 props（docs/18 §6）：数据源由外壳注入，缺省才自己用页面
+//      token 现建一个客户端，测试直接给一个假的。
+import { useCallback, useEffect, useState } from 'react';
+import type { JSX } from 'react';
+import { captureToken, HearthClient, type MemoryEntry, type MemoryList, type MemoryScope } from '../api/client';
+import './morrow-memory.css';
+
+/**
+ * 面板用到的那三个调用。
+ *
+ * 不直接收 `HearthApi`：它要求二十多个方法，而这个面板只碰三个。收窄之后
+ * MorrowShell 继续按原样 `<MorrowMemory onClose={...} />` 调用（数据源缺省由面板
+ * 自己拿），测试也只需要伪造这三个。
+ */
+export interface MemoryApi {
+  /** 读一边。workspace 只在 project 作用域下有意义。 */
+  memory(scope: MemoryScope, workspace?: string): Promise<MemoryList>;
+  /** 追加一条。回来的那一行不用于渲染：写完重读，磁盘才是折叠的权威。 */
+  remember(scope: MemoryScope, text: string, workspace?: string): Promise<unknown>;
+  /** 忘记一条：服务端追加一行 forget，不是重写文件。 */
+  forget(id: string): Promise<unknown>;
+}
+
+export interface MorrowMemoryProps {
+  /** 当前面板看的是哪一边的记忆。缺省全局：那是服务端的缺省，也是跨会话的那一份。 */
+  scope?: MemoryScope;
+  /** 项目作用域点名的工作区。没有它，项目记忆查不出来（服务端 422 或空）。 */
+  workspace?: string;
+  /** 数据源。由外壳注入；不给时面板用页面 token 现建一个客户端。 */
+  source?: MemoryApi;
+  onClose: () => void;
+}
+
+/** 缺省数据源：和 MorrowConnectors 一样，用页面的 token 现建一个客户端，只建一次。 */
+let sharedClient: HearthClient | null = null;
+function defaultSource(): MemoryApi {
+  sharedClient ??= new HearthClient({ token: captureToken() });
+  return sharedClient;
+}
+
+/** 时间：记忆的 ts 是毫秒。0 或缺字段说「不知道」，不是 1970 年。 */
+function formatWhen(ms: number): string {
+  if (ms <= 0) return '时间未知';
+  const date = new Date(ms);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    String(date.getFullYear()) +
+    '-' +
+    pad(date.getMonth() + 1) +
+    '-' +
+    pad(date.getDate()) +
+    ' ' +
+    pad(date.getHours()) +
+    ':' +
+    pad(date.getMinutes())
+  );
+}
+
+function reason(failure: unknown): string {
+  return failure instanceof Error ? failure.message : String(failure);
+}
+
+const SCOPE_TITLE: Record<MemoryScope, string> = { project: '项目记忆', global: '全局记忆' };
+
+export function MorrowMemory({
+  scope: initialScope = 'global',
+  workspace = '',
+  source,
+  onClose,
+}: MorrowMemoryProps): JSX.Element {
+  const [scope, setScope] = useState<MemoryScope>(initialScope);
+  /** 读到的列表；null 表示「这一次还没读到」，它和空列表是两件事。 */
+  const [report, setReport] = useState<MemoryList | null>(null);
+  /** 读失败的那句话。非 null 时列表一个都不画。 */
+  const [error, setError] = useState<string | null>(null);
+  /** 写失败（加一条、忘一条）的那句话。它不动列表，只在下面说一句。 */
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  /** 正在等确认的那一行。记忆没有撤销，所以删除永远先问。 */
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  /** 重读的计数器：写完不加一条对应关系，直接让服务端把折叠后的结果再说一遍。 */
+  const [nonce, setNonce] = useState(0);
+
+  // 项目记忆按工作区查。没有工作区路径就不发请求：那个「空」是假的空，正是这份
+  // 面板最不该说出口的一句话。
+  const blocked = scope === 'project' && workspace.trim() === '';
+
+  useEffect(() => {
+    if (blocked) return;
+    let live = true;
+    const api = source ?? defaultSource();
+    setError(null);
+    api.memory(scope, scope === 'project' ? workspace : '').then(
+      (list) => {
+        if (!live) return;
+        setReport(list);
+        setError(null);
+      },
+      (failure: unknown) => {
+        if (!live) return;
+        // 失败时把列表清掉：错误和空列表同屏，读者会以为记忆是空的。
+        setReport(null);
+        setError(reason(failure));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [blocked, source, scope, workspace, nonce]);
+
+  const chooseScope = useCallback(
+    (next: MemoryScope) => {
+      if (next === scope) return;
+      // 列表属于另一个作用域，留着它就是在展示一份没被请求过的数据。
+      setScope(next);
+      setReport(null);
+      setPendingId(null);
+      setActionError(null);
+    },
+    [scope],
+  );
+
+  const submit = useCallback(async () => {
+    const text = draft.trim();
+    if (text === '' || blocked || saving) return;
+    const api = source ?? defaultSource();
+    setSaving(true);
+    setActionError(null);
+    try {
+      await api.remember(scope, text, scope === 'project' ? workspace : '');
+      // 写完重读：服务端分配的 seq、落盘的时间、折叠后的顺序，都只有它说得准。
+      setDraft('');
+      setNonce((n) => n + 1);
+    } catch (failure: unknown) {
+      setActionError(reason(failure));
+    } finally {
+      setSaving(false);
+    }
+  }, [blocked, draft, saving, scope, source, workspace]);
+
+  const confirmForget = useCallback(
+    async (id: string) => {
+      const api = source ?? defaultSource();
+      setSaving(true);
+      setActionError(null);
+      try {
+        await api.forget(id);
+        setPendingId(null);
+        setNonce((n) => n + 1);
+      } catch (failure: unknown) {
+        setActionError(reason(failure));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [source],
+  );
+
+  const entries = report === null ? [] : report.entries;
+
+  return (
+    <section className="mo-canvas-track" aria-label="记忆">
+      <header className="mo-canvas-head">
+        <span className="mo-canvas-title mo-truncate">记忆</span>
+        <span className="mo-spacer" />
+        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
+          收起
+        </button>
+      </header>
+      <div className="mo-canvas-body">
+        <p className="mo-mem-note">
+          {scope === 'global'
+            ? '全局记忆跨工作区：换一个项目、换一个会话，它都还在。'
+            : '项目记忆只属于一个工作区，查询时必须点名那个工作区。'}
+        </p>
+        {/* 切换器永远画出来，哪怕这次读失败了：它回答的是「你在看哪一边」，
+            而这正是记忆为空时最容易被误解的地方。 */}
+        <div className="mo-mem-scopes" role="group" aria-label="记忆作用域">
+          {(['project', 'global'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={'mo-mem-scope' + (value === scope ? ' is-on' : '')}
+              aria-pressed={value === scope}
+              onClick={() => chooseScope(value)}
+            >
+              {SCOPE_TITLE[value]}
+            </button>
+          ))}
+        </div>
+        {/* 项目记忆是按工作区筛的，所以「在查哪一个」必须写在面板上：同一个路径下
+            没有记忆，和这个面板根本没在查，长得一模一样。 */}
+        {scope === 'project' && workspace !== '' ? (
+          <p className="mo-mem-workspace mo-mono">工作区 {workspace}</p>
+        ) : null}
+
+        {blocked ? (
+          <p className="mo-mem-note">
+            项目记忆按工作区查，而这一屏没有拿到工作区路径，所以没有发这个请求 ——
+            这里不是「没有记忆」，是「没有查」。
+          </p>
+        ) : error !== null ? (
+          <div className="mo-mem-error" role="status">
+            <p className="mo-mem-error-title">读不到记忆</p>
+            <p className="mo-mem-error-body">{error}</p>
+            <p className="mo-mem-note">
+              这不代表没有记忆 —— 只是这一次没读到。别把它当成空的。
+            </p>
+            <button
+              type="button"
+              className="mo-mem-retry"
+              onClick={() => setNonce((n) => n + 1)}
+            >
+              再读一次
+            </button>
+          </div>
+        ) : report === null ? (
+          <p className="mo-mem-loading">正在读取{SCOPE_TITLE[scope]}…</p>
+        ) : (
+          <>
+            <p className="mo-mem-path mo-mono">{report.path === '' ? '' : report.path}</p>
+            {entries.length === 0 ? (
+              <p className="mo-mem-empty">
+                这个作用域下一条记忆都没有。{scope === 'global'
+                  ? '项目记忆要切到「项目记忆」才看得见。'
+                  : '全局记忆要切到「全局记忆」才看得见。'}
+              </p>
+            ) : (
+              <ul className="mo-mem-list">
+                {entries.map((entry: MemoryEntry) => (
+                  <li key={entry.id} className="mo-mem-row">
+                    <p className="mo-mem-text">{entry.text}</p>
+                    <button
+                      type="button"
+                      className="mo-mem-forget"
+                      onClick={() => setPendingId(entry.id)}
+                      disabled={pendingId !== null}
+                      aria-label={'忘记这一条：' + entry.text}
+                    >
+                      忘记
+                    </button>
+                    <span className="mo-mem-meta mo-mono">
+                      #{entry.seq} · {formatWhen(entry.ts)}
+                      {entry.workspace === '' ? '' : ' · ' + entry.workspace}
+                    </span>
+                    {pendingId === entry.id ? (
+                      <div className="mo-mem-ask" role="group" aria-label="确认忘记">
+                        <p className="mo-mem-ask-text">
+                          永远忘掉这一条？记忆没有撤销：服务端只会再追加一行 forget，
+                          这一行之后就折叠不回来了。
+                        </p>
+                        <div className="mo-mem-ask-actions">
+                          <button
+                            type="button"
+                            className="mo-mem-confirm"
+                            disabled={saving}
+                            onClick={() => {
+                              void confirmForget(entry.id);
+                            }}
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            type="button"
+                            className="mo-mem-cancel"
+                            onClick={() => setPendingId(null)}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+
+        {actionError === null ? null : (
+          <p className="mo-mem-action-error" role="status">
+            {actionError}
+          </p>
+        )}
+
+        <div className="mo-mem-add">
+          <textarea
+            className="mo-mem-input"
+            value={draft}
+            aria-label={'新的' + SCOPE_TITLE[scope]}
+            placeholder={blocked ? '项目记忆需要一个工作区路径' : '记一条值得跨会话留下来的事…'}
+            disabled={blocked}
+            onChange={(event) => setDraft(event.target.value)}
+            rows={3}
+          />
+          <div className="mo-mem-add-actions">
+            <button
+              type="button"
+              className="mo-mem-submit"
+              disabled={blocked || saving || draft.trim() === ''}
+              onClick={() => {
+                void submit();
+              }}
+            >
+              记住
+            </button>
+            <p className="mo-mem-hint">
+              写进{SCOPE_TITLE[scope]}：追加一行，立刻落盘，重启也在。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

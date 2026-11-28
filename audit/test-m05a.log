@@ -1,0 +1,29 @@
+   Compiling hearth-server v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.99s
+     Running tests\archive_route.rs (D:\hearth-target\hearth\debug\build\hearth-server/7a5b9fda52b7ed23\out\archive_route-7a5b9fda52b7ed23.exe)
+
+running 3 tests
+test a_second_archive_answers_two_hundred_and_appends_nothing ... ok
+test archiving_appends_one_row_and_reports_the_state ... ok
+test an_archived_session_stays_in_the_list ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\delete_route.rs (D:\hearth-target\hearth\debug\build\hearth-server/2a830b750509fdb2\out\delete_route-2a830b750509fdb2.exe)
+
+running 3 tests
+test deleting_an_id_that_never_existed_is_not_found ... ok
+test deleting_removes_the_log_and_takes_the_session_off_the_list ... ok
+test deleting_twice_answers_not_found_the_second_time ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\rename_route.rs (D:\hearth-target\hearth\debug\build\hearth-server/0f5663f96f690e26\out\rename_route-0f5663f96f690e26.exe)
+
+running 3 tests
+test a_blank_title_is_refused_and_writes_nothing ... ok
+test a_rename_appends_one_row_and_answers_with_the_clipped_title ... ok
+test a_replayed_key_appends_nothing_and_answers_with_the_recorded_title ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+

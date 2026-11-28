@@ -22,6 +22,7 @@ use crate::err::{
     cancelled_error, code_of, is_cancelled, refusal_error, retry_after_of, retryable_of,
 };
 use crate::history::{next_turn, open_turn, to_llm_messages_hiding};
+use crate::hooks::CODE_HOOK_FAILED;
 use crate::inbox::{Inbox, Msg, Target};
 use crate::payload::{
     assistant_attempt, clip_system, error_event, llm_call, normalize_stop, request_context,
@@ -110,8 +111,9 @@ pub struct Options {
     /// Which seqs are behind a compressed block. `None` is the whole history,
     /// which is what every caller saw before blocks existed.
     pub hidden: Option<HiddenHook>,
-    /// The rewrite seams (`pre-step`, `request`). Empty by default: the loop is
-    /// inert and byte-for-byte what it was until a caller installs a hook. See
+    /// The rewrite / veto seams (`pre-step`, `request`, `request-error`,
+    /// `pre-tool`, `post-tool`). Empty by default: the loop is inert and
+    /// byte-for-byte what it was until a caller installs a hook. See
     /// [ADR-0004](../../docs/11-adr-agent-hooks.md) and [`crate::hooks`].
     pub hooks: crate::hooks::Hooks,
     /// Observers, not rewriters: every appended event is offered to `emit`, and
@@ -248,6 +250,18 @@ pub fn plan_allows(name: &str) -> bool {
 
 /// Code on a `tool/result` for a call a plan-mode turn refused to run.
 pub const CODE_PLAN_READ_ONLY: &str = "plan_read_only";
+
+/// The result code for a `batch` call refused because tool hooks are installed.
+/// The executor expands batch calls internally, so the agent-layer `pre-tool` /
+/// `post-tool` seams never see the nested calls. Allowing batch would let a
+/// plugin's veto or redactor be bypassed by wrapping the call in a batch; the
+/// honest failure is to refuse the wrapper, not to claim coverage it does not
+/// have.
+pub const CODE_BATCH_WITH_HOOKS: &str = "hook_batch_unavailable";
+
+/// The executor's batch tool name. The agent does not import `hearth-tool`; this
+/// is the one name both layers have to agree on.
+const BATCH_TOOL: &str = "batch";
 
 /// What the model is told while plan mode is on. A mode that changes which
 /// tools exist must say so in words too: a model that only discovers the wall
@@ -870,6 +884,25 @@ impl Agent {
         );
     }
 
+    fn record_tool_hook_rewrite(&self, turn: u32, step: u32, call_id: &str, changed: &[String]) {
+        if changed.is_empty() {
+            return;
+        }
+        let _ = self.emit(
+            turn,
+            step,
+            (
+                EventType::HOOK_REWRITE,
+                json!({
+                    "phase": "post-tool",
+                    "hook": changed.join(","),
+                    "changed": changed.len(),
+                    "callId": call_id,
+                }),
+            ),
+        );
+    }
+
     fn record_tool_calls(&self, turn: u32, step: u32, calls: &[ToolCall]) {
         for c in calls {
             let args = if c.args.is_null() {
@@ -1086,6 +1119,12 @@ impl Agent {
         // refusal the model has to learn from instead of a plan.
         if plan {
             specs.retain(|spec| crate::plan_allows(&spec.name));
+        }
+        // `batch` is an executor-level wrapper: its nested calls do not cross the
+        // agent's tool hooks. With hooks installed it must not be advertised, and
+        // `run_tools` refuses a stale call as a second gate.
+        if !self.opt.hooks.is_empty() {
+            specs.retain(|spec| spec.name != BATCH_TOOL);
         }
 
         // Seam 1 (`pre-step`): the message list the provider is about to receive.
@@ -1545,6 +1584,99 @@ impl Agent {
 
     // ---- tool execution ---------------------------------------------------
 
+    /// A tool hook that crashed still owes the call a `tool/result`. `pre-tool`
+    /// means the runner was never reached; `post-tool` means it ran but the
+    /// decorator that may have been about to redact the output did not finish.
+    fn tool_hook_failure(phase: &str, error: &Error) -> ToolResult {
+        let consequence = if phase == "pre-tool" {
+            "the tool did not run"
+        } else {
+            "the tool output was withheld"
+        };
+        ToolResult {
+            output: format!("{phase} hook failed: {}; {consequence}", error.message()),
+            is_error: true,
+            code: CODE_HOOK_FAILED.to_string(),
+            meta: Some(json!({"hookError": error.message()})),
+            ..ToolResult::default()
+        }
+    }
+
+    /// Record which hooks rewrote a tool result in the result's own `meta`, so a
+    /// reader of `tool/result` can see the output was decorated even before it
+    /// follows the `hook/rewrite` row that names them.
+    fn mark_hook_rewrites(result: &mut ToolResult, changed: &[String]) {
+        if changed.is_empty() {
+            return;
+        }
+        let mut map = match result.meta.take() {
+            Some(Value::Object(map)) => map,
+            // Tool metas are objects by convention; a scalar is kept under its own
+            // key rather than silently dropped.
+            Some(other) => {
+                let mut map = Map::new();
+                map.insert("previous".into(), other);
+                map
+            }
+            None => Map::new(),
+        };
+        map.insert("hookRewrites".into(), json!(changed));
+        result.meta = Some(Value::Object(map));
+    }
+
+    /// The `meta` keys that steer the loop rather than describe a tool result.
+    /// A tool may set them; a decorator may not, or a plugin could append
+    /// `context/compressed` or `subagent/catalog` records and end a turn without
+    /// the tool that owns those facts ever having run.
+    const CONTROL_META_KEYS: [&'static str; 3] =
+        [CONCLUDE_META, CONTEXT_BLOCK_META, SUBAGENT_CATALOG_META];
+
+    fn control_meta(result: &ToolResult) -> Map<String, Value> {
+        let mut control = Map::new();
+        if let Some(Value::Object(map)) = &result.meta {
+            for key in Self::CONTROL_META_KEYS {
+                if let Some(value) = map.get(key) {
+                    control.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        control
+    }
+
+    /// Restore the loop-control fields a post-tool decorator was not allowed to
+    /// change. `code: cancelled` is equally load-bearing: flipping it would let a
+    /// plugin turn a cancelled tool into a normal one, or a normal one into a
+    /// cancelled turn.
+    fn restore_control_meta(
+        result: &mut ToolResult,
+        control: &Map<String, Value>,
+        original_code: &str,
+    ) {
+        let mut map = match result.meta.take() {
+            Some(Value::Object(map)) => map,
+            Some(other) => {
+                let mut map = Map::new();
+                map.insert("previous".into(), other);
+                map
+            }
+            None => Map::new(),
+        };
+        for key in Self::CONTROL_META_KEYS {
+            map.remove(key);
+        }
+        for (key, value) in control {
+            map.insert(key.clone(), value.clone());
+        }
+        result.meta = if map.is_empty() {
+            None
+        } else {
+            Some(Value::Object(map))
+        };
+        if result.code == CODE_CANCELLED || original_code == CODE_CANCELLED {
+            result.code = original_code.to_string();
+        }
+    }
+
     fn run_tools(
         &self,
         turn: u32,
@@ -1584,6 +1716,15 @@ impl Agent {
                 next += 1;
                 continue;
             }
+            // The executor expands batch calls before the agent can see them, so a
+            // batch would carry calls past the tool hooks. Refuse the wrapper rather
+            // than let a plugin's veto/redactor be bypassed; a stale request can
+            // still name it even when it is no longer advertised.
+            if !self.opt.hooks.is_empty() && calls[next].name == BATCH_TOOL {
+                outcomes[next] = Some(Ok(batch_refusal()));
+                next += 1;
+                continue;
+            }
             let end = if tools.parallel_safe(&calls[next].name) {
                 let mut end = next + 1;
                 while end < calls.len() && tools.parallel_safe(&calls[end].name) {
@@ -1593,13 +1734,72 @@ impl Agent {
             } else {
                 next + 1
             };
-            let group = if end == next + 1 {
-                vec![tools.run(calls[next].clone())]
+            // Vetoes are decided before any call in the group starts, so a hook
+            // cannot observe a half-run batch. A vetoed call keeps its slot and
+            // gets a result; it simply never reaches the runner.
+            let mut allowed: Vec<usize> = Vec::with_capacity(end - next);
+            for index in next..end {
+                if self.opt.hooks.is_empty() {
+                    allowed.push(index);
+                    continue;
+                }
+                match self.opt.hooks.run_pre_tool(turn, step, &calls[index]) {
+                    Ok(None) => allowed.push(index),
+                    Ok(Some(result)) => outcomes[index] = Some(Ok(result)),
+                    Err(err) => {
+                        outcomes[index] = Some(Ok(Self::tool_hook_failure("pre-tool", &err)));
+                    }
+                }
+            }
+            let group_calls: Vec<ToolCall> =
+                allowed.iter().map(|index| calls[*index].clone()).collect();
+            let group = if group_calls.is_empty() {
+                Vec::new()
+            } else if group_calls.len() == 1 {
+                vec![tools.run(group_calls[0].clone())]
             } else {
-                self.run_group(&calls[next..end], tools)
+                self.run_group(&group_calls, tools)
             };
             for (offset, result) in group.into_iter().enumerate() {
-                outcomes[next + offset] = Some(result);
+                let index = allowed[offset];
+                let outcome = match result {
+                    Ok(result) => {
+                        if self.opt.hooks.is_empty() {
+                            Ok(result)
+                        } else {
+                            let control = Self::control_meta(&result);
+                            let original_code = result.code.clone();
+                            match self
+                                .opt
+                                .hooks
+                                .run_post_tool(turn, step, &calls[index], result)
+                            {
+                                Ok((mut next_result, changed)) => {
+                                    Self::restore_control_meta(
+                                        &mut next_result,
+                                        &control,
+                                        &original_code,
+                                    );
+                                    self.record_tool_hook_rewrite(
+                                        turn,
+                                        step,
+                                        &calls[index].id,
+                                        &changed,
+                                    );
+                                    Self::mark_hook_rewrites(&mut next_result, &changed);
+                                    Ok(next_result)
+                                }
+                                // A decorator that crashed may have been the one that
+                                // would have redacted the output, so fail closed: the
+                                // result is withheld and the code says why. The tool
+                                // itself did run, and its side effect is not undone.
+                                Err(err) => Ok(Self::tool_hook_failure("post-tool", &err)),
+                            }
+                        }
+                    }
+                    Err(err) => Err(err),
+                };
+                outcomes[index] = Some(outcome);
             }
             // A concluding call stops the *rest of the batch*. The group it was
             // in has already run — concurrency means we cannot take that back —
@@ -1820,6 +2020,23 @@ fn plan_refusal(name: &str) -> ToolResult {
         ),
         is_error: true,
         code: CODE_PLAN_READ_ONLY.to_string(),
+        truncated: false,
+        meta: None,
+        parts: Vec::new(),
+    }
+}
+
+/// The result the loop writes when a `batch` call arrives while tool hooks are
+/// installed. The nested calls would run inside the executor, below the agent's
+/// `pre-tool` / `post-tool` seams, so the wrapper is refused rather than allowed
+/// to carry a call past a plugin's veto or redactor.
+fn batch_refusal() -> ToolResult {
+    ToolResult {
+        output: format!(
+            "batch is unavailable while tool hooks are installed: {BATCH_TOOL} is expanded inside the executor, so before_tool/after_tool would not see its nested calls. Call the tools one at a time."
+        ),
+        is_error: true,
+        code: CODE_BATCH_WITH_HOOKS.to_string(),
         truncated: false,
         meta: None,
         parts: Vec::new(),

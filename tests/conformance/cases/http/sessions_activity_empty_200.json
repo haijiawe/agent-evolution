@@ -1,0 +1,15 @@
+{
+  "name": "sessions_activity_empty_200",
+  "description": "The activity of a session whose log holds no tool call is an empty list, because no call ever ran: absence of calls is data, not a failure.",
+  "setup": "session",
+  "request": {
+    "method": "GET",
+    "path": "/api/sessions/$SESSION/activity"
+  },
+  "expect": {
+    "status": 200,
+    "jsonExact": {
+      "calls": []
+    }
+  }
+}

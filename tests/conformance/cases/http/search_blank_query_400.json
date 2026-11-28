@@ -1,0 +1,12 @@
+{
+  "name": "search_blank_query_400",
+  "description": "An empty or whitespace-only q matches every line in every log, so it is refused instead of answered.",
+  "setup": "",
+  "request": {
+    "method": "GET",
+    "path": "/api/search?q=%20%20"
+  },
+  "expect": {
+    "status": 400
+  }
+}

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use hearth_market::{Bundle, Removed, Store};
 
+use crate::flags::FlagParser;
+
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
@@ -106,51 +108,24 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
 
 fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options, i32> {
     let mut opt = Options::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        // Positionals belong to the dispatch arm (`hearth market install <name>`).
-        if !arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        let name = arg.trim_start_matches('-');
-        let (name, inline) = match name.split_once('=') {
-            Some((name, value)) => (name.to_string(), Some(value.to_string())),
-            None => (name.to_string(), None),
-        };
-        let mut take = |index: &mut usize| -> std::result::Result<String, i32> {
-            match inline.clone() {
-                Some(value) => Ok(value),
-                None => {
-                    *index += 1;
-                    match args.get(*index) {
-                        Some(value) => Ok(value.clone()),
-                        None => {
-                            let _ = writeln!(stderr, "hearth market: --{name} needs a value");
-                            Err(EXIT_USAGE)
-                        }
-                    }
-                }
-            }
-        };
-        match name.as_str() {
-            "json" if inline.is_none() => opt.json = true,
-            "force" if inline.is_none() => opt.force = true,
-            "data-dir" => opt.data_dir = take(&mut i)?,
-            "root" => opt.root = take(&mut i)?,
-            "index" => opt.index = take(&mut i)?,
-            "out" => opt.out = take(&mut i)?,
-            "base-url" => opt.base_url = take(&mut i)?,
-            "os" => opt.os = take(&mut i)?,
-            "arch" => opt.arch = take(&mut i)?,
+    let mut parser = FlagParser::new(args, "hearth market", stderr);
+    while let Some(flag) = parser.next_flag()? {
+        match flag.name.as_str() {
+            "json" if flag.inline.is_none() => opt.json = true,
+            "force" if flag.inline.is_none() => opt.force = true,
+            "data-dir" => opt.data_dir = parser.value(&flag)?,
+            "root" => opt.root = parser.value(&flag)?,
+            "index" => opt.index = parser.value(&flag)?,
+            "out" => opt.out = parser.value(&flag)?,
+            "base-url" => opt.base_url = parser.value(&flag)?,
+            "os" => opt.os = parser.value(&flag)?,
+            "arch" => opt.arch = parser.value(&flag)?,
             "" => {}
             other => {
-                let _ = writeln!(stderr, "hearth market: unknown flag --{other}");
+                parser.unknown(other);
                 return Err(EXIT_USAGE);
             }
         }
-        i += 1;
     }
     Ok(opt)
 }
@@ -797,13 +772,6 @@ fn fetch_index(
             Err(EXIT_FAILURE)
         }
     }
-}
-
-/// The index file as the tests and an operator's `hearth market search` see it.
-#[allow(dead_code)]
-fn read_index_file(path: &Path) -> hearth_core::Result<hearth_market::Index> {
-    let bytes = std::fs::read(path)?;
-    hearth_market::Index::parse(&bytes)
 }
 
 #[cfg(test)]

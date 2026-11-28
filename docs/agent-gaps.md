@@ -68,16 +68,18 @@ hearth 没有这一层，把"注入当前步"交给 `SteeringHook` 读进程内 
 
 | 能力 | DSH 在哪 | hearth 现状 | 状态 |
 |---|---|---|---|
-| `emit/serial/waterfall` 三态分发器 | `core/agent/src/dispatch.ts` `AgentEventDispatch` | 两个面：改写面 `crates/agent/src/hooks.rs` 的 `Hooks`（三相位——`pre-step`/`request` 改写并写 `hook/rewrite`，`request-error` 决定是否重试）；观察面 `crates/agent/src/dispatch.rs` 的 `Dispatch`（`emit` 对每个已落盘事件调用全部监听器、不可否决；`serial` 在 turn 边界按注册序串行） | 已实现（G2 `09c255e` 后续提交） |
+| `emit/serial/waterfall` 三态分发器 | `core/agent/src/dispatch.ts` `AgentEventDispatch` | 两个面：改写面 `crates/agent/src/hooks.rs` 的 `Hooks`（五相位——`pre-step`/`request`/`post-tool` 改写并写 `hook/rewrite`，`request-error` 决定是否重试，`pre-tool` 只能否决）；观察面 `crates/agent/src/dispatch.rs` 的 `Dispatch`（`emit` 对每个已落盘事件调用全部监听器、不可否决；`serial` 在 turn 边界按注册序串行） | 已实现（G2 `09c255e` 后续提交；工具两相 2026-11-28） |
 | `agent/pre-step` 可改写 messages 或 reject | `agent.ts` `preStep()` 派发 | `Hooks::run_pre_step` + `agent.rs step()`（改写 transient，不改 durable history） | 已实现（W5） |
 | `agent/request` 可改本次请求 config（改 model 抛错） | `agent.ts` `step()` 派发 | `Hooks::run_request`（hook 不能改 model id，`run_request` 强制还原） | 已实现（W5） |
 | `agent/request-error` 返回 `retry` 才重来 | `agent.ts` | `Hooks::run_request_error`：传输策略本要放弃时，钩子可答 `HookOutcome::Retry`（不改写、不记 `hook/rewrite`，重试体现为下一条 `llm/call`）；无钩子时行为不变 | 已实现（D 波 `01fd95b`） |
-| listener 抛错不饿死后续（自建 emit 而非 map） | `dispatch.ts` `emit` | `Dispatch::emit/serial` 用 `catch_unwind` 逐个包住监听器，panic 记进 `Dispatch::problems()` 后继续下一个（2 个单测 + 1 个集成测试钉住）；`Hooks` 则相反——hook 出错即 `hook_failed` loud 终止该步（改写者必须响，观察者必须静） | 已实现 |
+| 工具执行前后可拦截 | `tools/*` waterfall | `Hooks::run_pre_tool`（`HookOutcome::DenyTool`，runner 不启动，仍写一条 `hook_denied` 的 `tool/result`）与 `Hooks::run_post_tool`（`HookOutcome::ToolResult`，改写后写 `tool/result` 与 `hook/rewrite{phase:post-tool, callId}`）；插件桥 `before_tool`/`after_tool`，图片 parts 不由钩子接触；装了任一 hook 时 `batch` 不再广告并在 `run_tools` 被拒（`hook_batch_unavailable`），因为执行器内部展开的子调用不经过 agent 层的两个工具缝 | 已实现（2026-11-28） |
+| listener 抛错不饿死后续（自建 emit 而非 map） | `dispatch.ts` `emit` | `Dispatch::emit/serial` 用 `catch_unwind` 逐个包住监听器，panic 记进 `Dispatch::problems()` 后继续下一个（2 个单测 + 1 个集成测试钉住）；`Hooks` 则相反——请求相 hook 出错即 `hook_failed` loud 终止该步；工具相 hook 出错留一条 `tool/result: hook_failed`，不让调用变成孤儿 | 已实现 |
 
-**代价**：DSH 能在运行时用插件替换模型适配器、工具、甚至 loop；hearth 只开放了三个
-有界扩展点（`pre-step`/`request` 改写 + `request-error` 决定重试，见 `agent-gaps.md` §C 与
-ADR-0004），其余 agent 行为仍须改代码重编译。换来的是「没有**未记录**的改写者」——每次改写都
-落一条 `hook/rewrite`。**这是两者最根本的哲学差：可塑性 vs 可解释性。**
+**代价**：DSH 能在运行时用插件替换模型适配器、工具、甚至 loop；hearth 只开放了五个
+有界扩展点（`pre-step`/`request`/`post-tool` 改写、`request-error` 决定重试、`pre-tool`
+否决，见 `agent-gaps.md` §C 与 ADR-0004），其余 agent 行为仍须改代码重编译。换来的是
+「没有**未记录**的改写者」——每次改写都落一条 `hook/rewrite`。**这是两者最根本的哲学差：
+可塑性 vs 可解释性。**
 
 ---
 
@@ -190,7 +192,7 @@ waterfall 插件式恢复（hearth 是内建策略，不是可插拔监听器，
 | 批次结算（一个工具宣告整轮结束、同批剩余标 `skip`；取消不留孤儿 `tool/call`） | `core/tools/src/batch.ts` 的 `BatchSettlement.concluded` | `crates/agent/src/payload.rs` 的两个名字：`CONCLUDE_META = "conclude"`（`meta.conclude == true` 的工具结果宣告本轮结束）与 `CODE_SKIPPED = "skipped"`。`run_tools` 每跑完一段就查这一段里有没有 `conclude`，命中就把后面的调用逐条写成 `tool/result`：`is_error: true`、`code: "skipped"`、`output: "skipped: an earlier tool in this step concluded the turn (call id …)"`——没跑不是失败，两者靠 code 区分。取消同理写 `CODE_CANCELLED` 而不是提前 return：以前那条路径会把后面的结果丢在日志外，留下一对没有结果的 `tool/call`。结果槽位是 `Vec<Option<Result>>`，收尾时仍为空就返回 `Refused`（`no result was recorded for tool call …`）：按构造不可达，但拒绝比编造结果好 | 已实现 |
 | 模型一段程序批量调工具（PTC 子集） | `tool-executor-ptc` | `batch` 工具在**执行器里**展开（`crates/tool/src/batch.rs` + `Executor::expand_batch`），不是注册表里的普通工具：注册表里的工具拿不到执行器，要拿就形成 `Registry → Tool → Registry` 的环；让执行器自己展开，环不存在，而且「每条子调用走同一道门」是结构上成立的（策略、审批、预算、spill 全都照常生效）。参数是 `{"calls":[{"tool":…,"args":{…}}]}`，上限 `BATCH_MAX_CALLS = 20`（`ExecutorOptions::batch_max`，0 表示不提供该工具），嵌套 `batch` 直接拒（`batch_nested`，「要嵌套就把那些调用写在这里」），子调用串行（子调用会触发审批，一个人只能按顺序回答），每条结果带 `calls[i]: <tool> (ok=…[, code=…])` 的行头，整份结果 meta 记 `batchCalls` | 已实现（是 Rust 原生实现，不是「模型生成 SDK 的程序」；没有嵌套上限、没有 SDK 生成、没有独立进程） |
 | 计划模式（只读调研，先出方案再动手） | 类似 `packages/plan`（DSH 侧实现细节未在本树核对） | `crates/agent/src/agent.rs`：`PLAN_TOOLS = ["fs_read","fs_glob","fs_grep","read_image","web_fetch","web_search"]`、`plan_allows(name)`、`CODE_PLAN_READ_ONLY`、`PLAN_BRIEF`。开关是 `Options::plan_mode: Arc<AtomicBool>`（`set_plan_mode`），**故意不落日志**：重启回到普通模式，丢一把没执行的锁比显示一把没人执行的锁诚实。开启后的一个回合里：`step` 只广告白名单里的工具（打不了的工具不该被广告）并临时追加一条 `PLAN_BRIEF` system 消息（不落盘）；`run_tools` 对白名单外的调用不执行，直接写一条 `plan_read_only` 的 `tool/result`（被拒也要配对，否则是孤儿，且它不是屏障，周围的读仍可重叠）。白名单用**名字**而不是能力查询，没列上的一律拒，失败方向是「不写」；`batch` 故意不在里面，因为它能藏嵌套写。开关随消息走：`PostMessageRequest.plan` → `TurnContext.plan` → 宿主 `set_plan_mode`，所以「只看不改」不会莫名其妙地延续到下一条消息 | 已实现 |
-| 大输出落盘再引用（spill） | `packages/spill` | `crates/tool/src/executor.rs` 的 `spill`：非错误输出超过 `ExecutorOptions::spill_bytes`（接线处 `DEFAULT_SPILL_BYTES = 32 KiB`；必须低于 `truncate::DEFAULT_MAX_BYTES = 64 KiB`，因为内置工具会先把自己的输出砍到 64 KiB，阈值高于它就永远不触发——真机实测 128 KiB 在 1.3 MB 的 `fs_grep` 上确实一次都没触发）时，**整份原文**先写进 `<工作区>/.hearth/spill/<callId>-<毫秒>.txt`，再走原来的截断。transcript 里留前 4 KiB 预览加一句「完整内容在 `…`，用 fs_read 分页读」，meta 里记 `spillPath`/`spillBytes`。落盘目录必须在工作区内，因为 `fs_read` 对工作区外一律 `outside_workspace` 拒绝——给一个读不到的路径等于没给。写盘失败时保留完整输出并记 `spillError`，不假装文件在。错误输出不落盘 | 已实现 |
+| 大输出落盘再引用（spill） | `packages/spill` | `crates/tool/src/executor.rs` 的 `spill`：非错误输出超过 `ExecutorOptions::spill_bytes`（接线处 `DEFAULT_SPILL_BYTES = 32 KiB`；必须低于 `truncate::DEFAULT_MAX_BYTES = 64 KiB`，因为内置工具会先把自己的输出砍到 64 KiB，阈值高于它就永远不触发——真机实测 128 KiB 在 1.3 MB 的 `fs_grep` 上确实一次都没触发）时，**整份原文**先写进 `<工作区>/.hearth/spill/<callId>-<毫秒>.txt`，再走原来的截断。transcript 里留前 4 KiB 预览加一句「完整内容在 `…`，用 fs_read 分页读」，meta 里记 `spillPath`/`spillBytes`。落盘目录必须在工作区内，因为 `fs_read` 对工作区外默认 `outside_workspace` 拒绝（显式升级并获批是例外）——给一个读不到的路径等于没给。写盘失败时保留完整输出并记 `spillError`，不假装文件在。错误输出不落盘 | 已实现 |
 | 上下文超限自动压缩 | 超过窗口时自动摘要 | `Options::compact_after_bytes`（默认 `DEFAULT_COMPACT_AFTER_BYTES = 512 KiB`，0 关闭）：每轮开始、构造请求之前按历史字节数判断，超限就自己走一遍手动路径同一套事务——`compaction/start` → 摘要 → `compaction/summary{replaces}` → `compaction/end{ok:true}`，然后**从日志重建**历史（`Projection` 在摘要处清空消息，模型看到的就只有摘要与最近的轮次）。摘要失败或为空时记 `compaction/summary-error` + `end{ok:false}`，历史保持原样、这一轮照常跑：压缩是尽力而为，不该因为一次housekeeping 失败挡住对话。只在轮次边界触发，绝不在步内——步内重建历史会丢掉还在飞的工具调用 | 已实现 |
 
 **并发的三条代价**：一条调用返回 Err 时，同组里已经发出的调用不会撤回——只有只读工具被标成
@@ -213,6 +215,23 @@ safe，所以「多发了几次读」是可接受的代价，而写工具永远�
 `PostMessageRequest` 加一个成员、`TurnContext` 转发、执行器的策略外面再包一层 Ask，以及前端一个只说「更严」的开关；
 没做是因为它和计划模式在效果上重叠（计划模式已经把写工具拿掉了），而多一条「只是更啰嗦」的通路不值它跨的四层。
 
+---
+
+## K. 编码 Agent 后端（非 DSH 对标）
+
+通用 Agent 后端的收敛点是会话状态、HITL、sandbox、MCP、tracing；编码后端多卖
+environment + sandbox + verify + PR/artifact。DSH 没有这些对应物，所以本节不列 DSH 出处，
+只按这个标尺记本树自己的账。
+
+| 能力 | hearth 现状 | 状态 |
+|---|---|---|
+| environment 清单 | `environment` 工具只读 `.hearth/environment.json`：`setup`/`maintenance`/`verify` 的 `test`、`lint`、`build` 三键/`notes`，`version` 必须为 1，坏 JSON/空命令/未知版本返回错误，缺文件 `present:false`，上限 512 KiB。它只声明、不执行；命令仍走 `shell`（2026-11-28） | 已实现 |
+| shell 权限升级 | 模型可传 `escalate:true` 请求一次无沙箱执行；策略把原本 allow 改成 `Ask`，原本 deny 仍 deny；只有审批人 `Ok(true)` 后执行器才设 `Call.approved_escalation`（`serde(skip)`，模型参数设不了）。`ShellTool` 无证明时返回 `escalation_requires_approval`，不启动进程；批准后结果 meta 记 `escalated:true`/`sandbox:"none"`（2026-11-28）。`full-access` 下升级不改变任何边界：执行器在策略前剥掉 `escalate`，不再弹一次无意义的审批（2026-11-28） | 已实现 |
+| 文件工具工作区外升级 | `fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep`/`read_image` 接受 `escalate:true`；只有 `workspace-write` 下路径确实在 workspace 外时，策略才把它变成一次 `Ask`，`read-only` 与未带 flag 的调用保持原判，操作者规则里的显式 deny 仍优先。批准后执行器设 `Call.approved_escalation`，工具用 `path::resolve_unconfined` 打开这个精确路径；没有证明而带 flag 时返回 `escalation_requires_approval`，不读写。工作区内带 flag 不产生审批；`full-access` 下执行器在策略允许后给这六种路径工具同一个无界证明，不再保留第二道 containment——同一条外路径经 `shell` 可写、经 `fs_write` 却拒绝只会逼模型绕过可审计工具（2026-11-28）。界面审批框显示“工作区外访问”（2026-11-28）。`read_image` 获批后把绝对路径写进 `meta.imagePath` 并标 `outsideWorkspace:true`，下一轮只在这份宿主证明存在时重读，相对路径或缺失标记仍按工作区解析（2026-11-28） | 已实现 |
+| 工具生命周期 hooks | agent 层 `pre-tool`/`post-tool`：`pre-tool` 只能否决（`hook_denied`，runner 不启动，仍写 `tool/result`），不能改 `args`；`post-tool` 可换 `output`/`is_error`/`code`/`truncated`/`meta`，写 `hook/rewrite{phase:post-tool, callId}`，图片 parts 不经过钩子；控制面键（`conclude`/`contextBlock`/`subagentCatalog`/`cancelled`）由宿主还原。装任一 hook 时 `batch` 不广告并在 `run_tools` 被拒（`hook_batch_unavailable`）（2026-11-28） | 已实现 |
+| trace / eval | `hearth trace <sessionId>` 只读汇总一份日志：事件/回合/步、工具调用与错误、审批、`hook/rewrite`、token、未知类型、序号缺口、残缺尾巴、时间线；`--json` 给稳定形状（2026-11-28）。`hearth eval` 把脚本化 provider 驱动真实 agent/session/tool 路径的确定性评测产品化：`--json`/`--list`/`--task`/`--keep`，退出码 0/1/2，不调模型也不访问网络；`crates/cli/examples/eval.rs` 只是同一实现的兼容壳（2026-11-28） | 已实现（trace 与 eval 均已产品化；eval 是循环判据，不是模型 benchmark） |
+| PR / 浏览器验证 | `hearth verify` 已把「跑完一轮 → 执行仓库声明的 test/lint/build」产品化：读 `.hearth/environment.json`，逐条走同一个沙箱与危险检查，非零退出/超时/沙箱拒绝都算失败，`--dry-run`/`--json`/`--only`/`--timeout-ms`，退出 0/1/2；它不审批也不升级（2026-11-28）。`hearth pr` 已能从一份会话、git status/stat（可选 diff）和可选的 `verify` 结果合成 PR 草稿：默认只读，`--verify` 才启动进程，验证失败仍打印草稿但退 1（2026-11-28）。`--publish` 现在是显式写入路径：要求干净工作树与显式 base 分支，token 只从环境/凭据文件读并同时用于 REST 与 HTTPS push（子进程 Git `http.extraheader`，不进 argv），在 `HEAD` 处创建/校验分支、`git push --set-upstream`（不 commit、不 force），再调用 GitHub REST 创建 PR；推送成功但 API 失败时会把 `pushed` 与错误分开报告（2026-11-28）。**浏览器验收门禁已落地**为 `tests/browser/check.mjs`（2026-11-28）：零 npm 依赖，启动真实 `hearth web` 二进制，用 Edge/Chrome headless + CDP 断言 `hearth_token` 的 HttpOnly/Strict/`/`、会话 WebSocket 的 `101` 与 `hearth.v1` 子协议、三列外壳/会话头/输入框/空转录、真实输入框消息回合、工作区外 `fs_write` 审批与 tool result、1440×900 与 700×900 两档布局，并落两张截图；退出 0/1/2，找不到浏览器按 1 失败。**浏览器工具已落地**为内置 `browser_check`（2026-11-28）：Node 22 + Edge/Chrome/Chromium 可用时才广告，默认打开 loopback `http(s)` 或工作区内 `file://` 页面；显式 `allowRemote:true` 时可打开普通 `http(s)` 站点，最终重定向仍必须是无 userinfo 的 `http(s)`。它核对 selector/文本、执行 wait·click·type·press、写工作区截图、读控制台错误；非 Chromium 浏览器仍不支持，浏览器也不是持久会话。 | 部分实现（验证执行 + PR 草稿/发布 + 浏览器门禁与 `browser_check`；远端 shell 已实现，Firefox/Safari、远端 FS 代理与完整 remote sandbox 未实现） |
+| 远程 sandbox | 沙箱只有本机三档（`read-only`/`workspace-write`/`full-access`）；**远端 shell 已落地**（2026-11-29）：`hearth chat`/`web`/`verify`/`pr --verify` 的 `--ssh <target> --ssh-workspace <dir>` 把 `shell`/验证命令交给 OpenSSH，在远端 `/bin/sh -lc` 执行，输出/退出码/超时回到同一条事件日志或报告；`--ssh-port` 与 `--ssh-identity` 可显式指定端口和身份文件；只允许 `full-access`，`verify` 的 JSON 报告带 `remote` 字段。启动时会做双向 `.hearth` 标记探测，两棵树不一致、或任一侧只读/不可写就退 `1`（`verify --dry-run` 除外）；`verify --remote-check` 可以只跑这一项探测并退出，不读清单；**共享树契约已固化为 ADR-0006**，一次性 clone 和只读远端树明确不支持。**远端文件系统代理已落地（ADR-0007，2026-11-29）**：`hearth chat --ssh-fs` 把 `fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep` 整套换成远端后端，路径用 `realpath` 检查 workspace 边界，写路径逐段建父目录；`read_image`、`worktree`、`environment`、`present`、`browser_check` 在远端模式下不注册，`shell` 兜底。**`hearth web --ssh-fs` 也已落地**：文件树、打开/保存/还原、diff、搜索与浏览器终端都走同一个 `RemoteFs`，服务器通过 `WorkspaceBackend` 保持无 SSH 依赖；默认 `--ssh` 仍是共享树。**它还不是完整 remote sandbox**：没有远端写限制、进程树清理，也没有远端图片/worktree/present | 部分实现（远端 shell + 五个文本文件工具 + web 文件面/终端；完整 remote sandbox、远端图片/worktree/present 未实现） |
 
 ---
 
@@ -221,6 +240,7 @@ safe，所以「多发了几次读」是可接受的代价，而写工具永远�
 | 优先级 | 缺口 | 状态 |
 |---|---|---|
 | ~~P0~~ | E 子代理：结构化输出、进程外后端、容量槽 >1、catalog、cold resume | **已交付** S1–S5 + W1（`47118db`/`cec20ec`/`a42df34`/`ea42128`/`cae8d74`/`5343e28`）+ S2/S3/S4 收尾（`maxActive`/`ChildLock`/`Providers`/`Delivery`/`interrupt`/`continuation`/`delegationDepth`） |
+| P0 | 编码 Agent 后端：environment、shell/文件工具权限升级、工具 hooks、trace/eval、verify、PR/浏览器验证、远程 sandbox | **部分交付** environment、shell 与文件工具 escalation、工具 hooks、`hearth trace`、`hearth eval`、`hearth verify`、`hearth pr` 草稿与 `--publish` 已落地（2026-11-28）；浏览器验收门禁已落地为 `tests/browser/check.mjs`，Agent 可调用的 `browser_check` 也已落地，并支持显式 `allowRemote:true` 的真实远程页面（2026-11-28）；**远端 shell（SSH）已落地**（2026-11-29）：`--ssh`/`--ssh-workspace`/`--ssh-port`/`--ssh-identity` 把 `shell`、`verify` 与 `pr --verify` 的命令送到远端；**远端文件工具也已落地**（ADR-0007）：`chat --ssh-fs` 把五个 `fs_*` 换成远端后端，不要求共享树；`web --ssh-fs` 把文件树、编辑器、diff、搜索与终端接到同一棵远端树；完整 remote sandbox、远端图片/worktree/present 仍未实现，Firefox/Safari 仍未实现（§K） |
 | — | B 输入队列 | **已交付**双持久队列 `agent/inbox` + `Agent::kick`/`enqueue`/`pending`（G3/G4）；`/steer` 与运行中 POST 早已持久落日志（`03ab35d`） |
 | — | J 界面动作：斜杠命令 | **已交付** `/plan` 与 `/help`（`web/src/state/slash.ts`，命令不出浏览器）；未知命令拒发并提示用前导空格发字面量 |
 | — | J 界面动作：权限预设 | **故意不做**。`--approve` 是启动时操作者的签字，界面里放宽它就是后门；只有「这一条消息更严」的方向可做，与计划模式效果重叠而未做（`docs/agent-gaps.md` §J） |
@@ -255,7 +275,7 @@ safe，所以「多发了几次读」是可接受的代价，而写工具永远�
 方法：对本文声明的每一项，在 `crates/**/src` 里找出**承载它的符号**（不靠提交信息或文档自述），
 再用 `cargo test --workspace` + `check.ps1` 证明它还能跑；找不到符号的一律记为未实现。
 
-**事件类型**：`EventType::ALL` 现有 29 项，其中 `request/header`、`assistant/attempt`（G1）、
+**事件类型**：`EventType::ALL` 现有 39 项，其中 `request/header`、`assistant/attempt`（G1）、
 `agent/inbox`、`agent/status`（G3/G4）、`subagent/catalog`、`subagent/descriptor`（S1）、
 `compaction/start|end|summary-error`（C 波）、`hook/rewrite`（W5）、`context/compressed`（W4）均在册。
 

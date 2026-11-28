@@ -1,17 +1,21 @@
 //! The built-in tools and their small helpers.
 //!
-//! Ten of them are registered in every turn; the rest depend on what the turn
+//! Eleven of them are registered in every turn; `browser_check` joins them when
+//! Node 22 and a Chromium browser are available; the rest depend on what the turn
 //! can actually do — network access, a data directory, a process runner, an open
 //! goal. A missing capability is a missing tool rather than a tool that fails at
 //! call time, so the tool list is a truthful answer to "what can this turn do".
 
 pub mod ask;
+pub mod browser;
 pub mod danger;
+pub mod environment;
 pub mod fs;
 pub mod goal;
 pub mod image;
 pub mod lines;
 pub mod present;
+pub mod remote_fs;
 pub mod shell;
 pub mod todo;
 pub mod web;
@@ -23,15 +27,27 @@ use std::sync::Arc;
 use hearth_exec::{Runner, Sandbox};
 
 use crate::asker::Asker;
+use crate::remote::RemoteShell;
 use crate::truncate::Limits;
 use crate::Tool;
 
 pub use ask::{AskUserTool, ASK_CODE_UNANSWERED};
+pub use browser::{
+    BrowserCheck, CODE_BAD_URL, CODE_BROWSER_MISSING, CODE_CHECK_FAILED, CODE_RUNTIME_MISSING,
+};
 pub use danger::{dangerous, Dangerous};
+pub use environment::{
+    EnvironmentLoad, EnvironmentManifest, EnvironmentTool, CODE_BAD_ENVIRONMENT,
+    CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH,
+};
 pub use fs::{FsEdit, FsGlob, FsGrep, FsRead, FsWrite, CODE_AMBIGUOUS, CODE_BINARY};
 pub use goal::{GoalEndTool, GOAL_META_KEY};
 pub use image::{ReadImageTool, ALLOWED_MEDIA_TYPES, MAX_IMAGE_BYTES};
 pub use present::PresentTool;
+pub use remote_fs::{
+    RemoteEntry, RemoteFs, RemoteFsEdit, RemoteFsError, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
+    RemoteFsWrite, RemoteGit, RemoteKind, RemoteSearch, RemoteSearchHit, RemoteStat,
+};
 pub use shell::{
     shell_invocation, ShellTool, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND,
     SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
@@ -57,11 +73,28 @@ pub struct Options {
     /// Process runner and sandbox for tools that shell out (`shell`, `worktree`).
     pub runner: Option<Arc<dyn Runner + Send + Sync>>,
     pub sandbox: Option<Arc<dyn Sandbox>>,
+    /// When set, `shell` sends commands to this SSH host instead of starting
+    /// them locally. File tools are unaffected: they still use the local
+    /// workspace.
+    pub remote: Option<RemoteShell>,
+    /// When set, `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep`
+    /// operate on this SSH host's workshop. The local tools are not registered
+    /// in that mode; neither are `read_image`, `worktree`, `environment`,
+    /// `present` and `browser_check`, because each either re-reads a local path,
+    /// manages a local checkout, reads the local manifest, writes a local
+    /// manifest, or writes a local screenshot. `shell` is the remote escape
+    /// hatch for those jobs.
+    pub remote_fs: Option<RemoteShell>,
     /// Whether this turn belongs to an open goal. `goal_end` exists only then:
     /// a tool whose only effect is to be read by the loop that opened the round
     /// has nothing to say in a turn nobody is looping over, and offering it
     /// would let the model believe a sentence it wrote stopped something.
     pub goal: bool,
+    /// Headless browser verification is available: the command found Node 22
+    /// and a Chromium browser. Detection lives in [`BrowserCheck::available`]
+    /// so the tool list says the truth instead of advertising a tool that can
+    /// only fail.
+    pub browser: bool,
     /// Somewhere a human can be reached. Without it ask_user is not registered:
     /// a question nobody can answer must be a missing tool, not a failing one.
     pub asker: Option<Arc<dyn Asker>>,
@@ -87,16 +120,33 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     if let Some(sandbox) = &options.sandbox {
         shell = shell.with_sandbox(Arc::clone(sandbox));
     }
-    let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(FsRead),
-        Arc::new(FsWrite),
-        Arc::new(FsEdit),
-        Arc::new(FsGlob),
-        Arc::new(FsGrep),
-        Arc::new(ReadImageTool),
-        Arc::new(shell),
-        Arc::new(TodoWriteTool::new(limits)),
-    ];
+    if let Some(remote) = &options.remote {
+        shell = shell.with_remote(remote.clone());
+    }
+    let mut tools: Vec<Arc<dyn Tool>> = if let Some(remote) = &options.remote_fs {
+        let fs = RemoteFs::new(remote.clone());
+        vec![
+            Arc::new(RemoteFsRead::new(fs.clone())),
+            Arc::new(RemoteFsWrite::new(fs.clone())),
+            Arc::new(RemoteFsEdit::new(fs.clone())),
+            Arc::new(RemoteFsGlob::new(fs.clone())),
+            Arc::new(RemoteFsGrep::new(fs)),
+            Arc::new(shell),
+            Arc::new(TodoWriteTool::new(limits)),
+        ]
+    } else {
+        vec![
+            Arc::new(FsRead),
+            Arc::new(FsWrite),
+            Arc::new(FsEdit),
+            Arc::new(FsGlob),
+            Arc::new(FsGrep),
+            Arc::new(ReadImageTool),
+            Arc::new(shell),
+            Arc::new(TodoWriteTool::new(limits)),
+            Arc::new(EnvironmentTool),
+        ]
+    };
 
     // Only where a person is reachable. See `Options::asker`.
     if let Some(asker) = &options.asker {
@@ -119,19 +169,32 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         }
     }
 
-    // Registered unconditionally: with no data directory the tool falls back to
-    // `<workspace>/.hearth/presented.jsonl` and says so, which is a visible
-    // degradation. An absent tool would be a silent one.
-    tools.push(Arc::new(PresentTool::new(limits, options.data_dir.clone())));
+    // Registered unconditionally in local mode: with no data directory the
+    // tool falls back to `<workspace>/.hearth/presented.jsonl` and says so.
+    // Remote mode omits it because its paths are local and the file tools
+    // deliberately never write a local path.
+    if options.remote_fs.is_none() {
+        tools.push(Arc::new(PresentTool::new(limits, options.data_dir.clone())));
+    }
 
-    let mut worktree = WorktreeTool::new(limits);
-    if let Some(runner) = &options.runner {
-        worktree = worktree.with_runner(Arc::clone(runner));
+    // A platform capability, not a turn capability: it depends on a browser and
+    // a Node 22 runtime on this machine, and the prompt is its confinement
+    // because it does not run inside the shell sandbox. It writes a local PNG,
+    // so remote mode leaves it out.
+    if options.browser && options.remote_fs.is_none() {
+        tools.push(Arc::new(BrowserCheck::new()));
     }
-    if let Some(sandbox) = &options.sandbox {
-        worktree = worktree.with_sandbox(Arc::clone(sandbox));
+
+    if options.remote_fs.is_none() {
+        let mut worktree = WorktreeTool::new(limits);
+        if let Some(runner) = &options.runner {
+            worktree = worktree.with_runner(Arc::clone(runner));
+        }
+        if let Some(sandbox) = &options.sandbox {
+            worktree = worktree.with_sandbox(Arc::clone(sandbox));
+        }
+        tools.push(Arc::new(worktree));
     }
-    tools.push(Arc::new(worktree));
 
     tools
 }

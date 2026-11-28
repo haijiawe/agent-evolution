@@ -190,6 +190,20 @@ pub struct Snapshot {
     /// existed keeps its bytes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub workbench: String,
+    /// The title the operator gave this session, from the **last**
+    /// `session/renamed` row (events-v1 §4.0.18).
+    ///
+    /// Empty means *never renamed*, not "untitled": a session that was never
+    /// renamed keeps the title folded from its first `user/message`, and that
+    /// fold belongs to the server (it needs the 60-character clipping rule and
+    /// the request's own view of the log). Storing "the renamed title" here and
+    /// letting the server fall back keeps the two kinds of title apart instead
+    /// of pretending a derived one was written down.
+    ///
+    /// Skipped when empty so every golden snapshot taken before this member
+    /// existed keeps its bytes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub renamed_to: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cwd: String,
     pub ended: bool,
@@ -220,6 +234,13 @@ struct SessionStartPayload {
 #[serde(default)]
 struct WorkbenchSwitchPayload {
     workbench: String,
+}
+
+/// `session/renamed` (events-v1 §4.0.18).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SessionRenamedPayload {
+    title: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -353,6 +374,7 @@ pub struct Projection {
     model: String,
     profile: String,
     workbench: String,
+    renamed_to: String,
     cwd: String,
     ended: bool,
     end_reason: String,
@@ -417,6 +439,16 @@ impl Projection {
                 ]);
                 self.workbench =
                     first_non_empty(&[payload.workbench.as_str(), self.workbench.as_str()]);
+            }
+            "session/renamed" => {
+                let payload: SessionRenamedPayload = decode(event)?;
+                // The last rename wins. An empty title is refused by the writer
+                // (the contract requires one), so an empty one here is a row
+                // that cannot name anything: keep the title we already have
+                // rather than erasing a real name with a blank.
+                if !payload.title.is_empty() {
+                    self.renamed_to = payload.title;
+                }
             }
             "workbench/switch" => {
                 let payload: WorkbenchSwitchPayload = decode(event)?;
@@ -704,6 +736,7 @@ impl Projection {
             model: self.model.clone(),
             profile: self.profile.clone(),
             workbench: self.workbench.clone(),
+            renamed_to: self.renamed_to.clone(),
             cwd: self.cwd.clone(),
             ended: self.ended,
             end_reason: self.end_reason.clone(),
@@ -872,8 +905,11 @@ fn first_non_zero(values: &[i64]) -> i64 {
 /// on purpose: an unknown reason read as "complete" would hide a failure,
 /// while an unknown reason read as "aborted" is merely cautious.
 pub fn is_abort_reason(reason: &str) -> bool {
+    // The store already trimmed and lowercased before matching; the projection
+    // did not, so an uppercase `"Abort"` could make the same log `ended` in
+    // one reader and `aborted` in another. Normalize once here.
     matches!(
-        reason,
+        reason.trim().to_ascii_lowercase().as_str(),
         "abort"
             | "aborted"
             | "cancel"

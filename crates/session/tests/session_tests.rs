@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use hearth_session::decision::DecisionWatcher;
 use hearth_session::fork::{fork, ForkOptions, ERR_FORK_POINT_MID_TURN};
 use hearth_session::projection::{Projection, TURN_ABORTED};
-use hearth_session::store::{Options, Store};
+use hearth_session::store::{Options, Store, Tail};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -527,6 +527,89 @@ fn concurrent_appends_are_dense_and_unique() {
         .unwrap();
     assert_eq!(seen.len(), 400);
     assert_eq!(seen, (1..=400).collect::<Vec<_>>());
+}
+
+/// Two handles in one process share one writer state and one OS lock.
+///
+/// This is the regression for the lifetime-lock change: if the generation in
+/// `SharedWriter` stops being consulted, the second handle keeps its stale
+/// `seq`/`known_len` and writes a duplicate sequence or a second copy of the
+/// file prefix.
+#[test]
+fn two_handles_serialise_and_keep_the_sequence_dense() {
+    let dir = TempDir::new("two-handles");
+    let path = dir.join("two.jsonl");
+    let options = Options {
+        sync_every: 0,
+        no_fsync: true,
+    };
+    let first = Store::open(&path, options).unwrap();
+    let second = Store::open(&path, options).unwrap();
+
+    assert_eq!(
+        first
+            .append(&event(0, "user/message", 1, 0, json!({"text": "a"})))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        second
+            .append(&event(0, "user/message", 1, 0, json!({"text": "b"})))
+            .unwrap(),
+        2,
+        "the second handle must rescan after the first handle's append"
+    );
+    assert_eq!(
+        first
+            .append(&event(0, "user/message", 1, 0, json!({"text": "c"})))
+            .unwrap(),
+        3
+    );
+
+    let mut observed = Vec::new();
+    first
+        .read_from(1, |event| {
+            observed.push(event.seq);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(observed, vec![1, 2, 3]);
+}
+
+#[test]
+fn read_from_ignores_a_torn_tail_written_after_open() {
+    let dir = TempDir::new("read-torn-tail");
+    let path = dir.join("read.jsonl");
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    store
+        .append(&event(0, "user/message", 1, 0, json!({"text": "whole"})))
+        .unwrap();
+
+    // Another writer is midway through its append; a live reader opened while
+    // that writer holds the sidecar lock must not die on this partial line.
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(br#"{"v":1,"seq":2,"id":"torn""#).unwrap();
+    drop(file);
+
+    let mut seen = Vec::new();
+    store
+        .read_from(1, |event| {
+            seen.push(event.seq);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, vec![1], "the partial trailing record is not consumed");
 }
 
 #[test]
@@ -1168,4 +1251,55 @@ fn a_replayed_switch_row_is_counted_not_applied_again() {
     let snapshot = Projection::project(&events).expect("fold");
     assert_eq!(snapshot.workbench, "writing");
     assert_eq!(snapshot.counters.duplicates, 1);
+}
+
+#[test]
+fn tail_reads_only_new_records_and_leaves_a_partial_line_for_later() {
+    let temp = TempDir::new("tail");
+    let path = temp.join("s.jsonl");
+    let store = Store::open(&path, Options::default()).expect("open store");
+    store
+        .append(&event(1, "session/start", 0, 0, json!({"model": "m"})))
+        .expect("first append");
+    drop(store);
+
+    let mut tail = Tail::open(&path).expect("open tail");
+    let (first, offset) = tail.read_after(0).expect("initial tail");
+    assert_eq!(first.len(), 1, "the initial read covers the whole prefix");
+    assert!(offset > 0);
+
+    let store = Store::open(&path, Options::default()).expect("reopen store");
+    store
+        .append(&event(2, "session/end", 0, 0, json!({"reason": "done"})))
+        .expect("second append");
+    drop(store);
+    let (second, offset) = tail.read_after(offset).expect("incremental tail");
+    assert_eq!(second.len(), 1, "only the newly appended record is read");
+    assert_eq!(second[0]["seq"], 2);
+
+    // A record whose newline has not landed yet is not consumed: the next poll
+    // must be able to read it whole.
+    let partial =
+        r#"{"v":1,"seq":3,"id":"evt-03","ts":1,"session":"s1","type":"turn/start","turn":1}"#;
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open append");
+    use std::io::Write;
+    file.write_all(partial.as_bytes()).expect("write partial");
+    file.flush().expect("flush partial");
+    drop(file);
+    let (none, same_offset) = tail.read_after(offset).expect("partial tail");
+    assert!(none.is_empty(), "a torn line is not a record");
+    assert_eq!(same_offset, offset, "the offset must not advance");
+
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open append");
+    file.write_all(b"\n").expect("finish line");
+    drop(file);
+    let (third, _) = tail.read_after(same_offset).expect("completed tail");
+    assert_eq!(third.len(), 1, "the completed line is read exactly once");
+    assert_eq!(third[0]["seq"], 3);
 }

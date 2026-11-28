@@ -1,0 +1,11 @@
+{
+  "name": "presents_empty_200",
+  "description": "A box that has never handed a file to the operator answers an empty list rather than 404.",
+  "request": {
+    "method": "GET",
+    "path": "/api/presents"
+  },
+  "expect": {
+    "status": 200
+  }
+}

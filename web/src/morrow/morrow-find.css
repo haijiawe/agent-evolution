@@ -1,0 +1,231 @@
+/* 分片：跨会话查找面板 —— 搜索框、按会话分组的命中、四态、统计与诊断。
+ *
+ * 面板住在右画布里，轨道与画布头由 morrow-canvas.css 提供，这里只画自己的东西。
+ * 作用域是硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+.morrow-root .mo-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--gold);
+}
+
+.morrow-root .mo-find-bar:focus-within {
+  border-color: var(--field-frame-border-focus);
+  box-shadow: var(--field-frame-focus-shadow);
+}
+
+.morrow-root .mo-find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body-lg);
+}
+
+.morrow-root .mo-find-input::placeholder {
+  color: var(--text-3);
+}
+
+/* 浏览器给 type=search 画的原生清除叉在暗色下是一块白，去掉；键盘照旧能用 */
+.morrow-root .mo-find-input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+/* 四种结局必须长得不同：idle 是说明，loading 是一行进行中，失败是锈色，空是虚线。 */
+.morrow-root .mo-find-idle,
+.morrow-root .mo-find-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-find-idle-title,
+.morrow-root .mo-find-empty-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+}
+
+.morrow-root .mo-find-idle-hint,
+.morrow-root .mo-find-empty-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-find-loading {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+
+/* 读失败不是空结果：锈色边框把「这次没读到」和「扫过了但没有」彻底分开。 */
+.morrow-root .mo-find-error {
+  padding: 10px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-find-error-title {
+  margin: 0 0 4px;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-find-error-body,
+.morrow-root .mo-find-note {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-find-note {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-find-retry {
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-find-retry:hover {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+/* 一组 = 一个会话。上边线分节，收起时不会糊成一片。 */
+.morrow-root .mo-find-session {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.morrow-root .mo-find-session-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 标题读不到时后端契约要求退回 sessionId；这里照原样显示，不编一个。 */
+.morrow-root .mo-find-session-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-ui);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-find-session-count {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+
+.morrow-root .mo-find-hits {
+  margin: 4px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-find-hit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 3px 0 3px 6px;
+  border-left: 1px solid transparent;
+}
+
+.morrow-root .mo-find-hit:hover {
+  border-left-color: var(--line-gold);
+  background: var(--surface-hover);
+}
+
+/* seq 与类型先给出去：它们是回读上下文的钥匙（events?after= 与事件种类）。 */
+.morrow-root .mo-find-hit-meta {
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+
+/* snippet 按原文显示，等宽字体保留缩进和空格。 */
+.morrow-root .mo-find-snippet {
+  min-width: 0;
+  color: var(--text-2);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+  line-height: var(--lh-copy);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-find-snippet mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: var(--gold-dim);
+  color: var(--gold-bright);
+}
+
+/* 统计行常驻，零命中也要画：它说清「没有」是扫过之后的事实。 */
+.morrow-root .mo-find-stats {
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-find-truncated {
+  color: var(--amber);
+}
+
+/* diagnostics 与结果分开：琥珀色不是错误红，也不是普通统计灰——它表示
+   「有一部分会话这次没读到」，读者不能把它和命中混为一谈，更不能当作没有。 */
+.morrow-root .mo-find-diagnostics {
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--amber-dim);
+  border-radius: var(--r-sm);
+  background: var(--amber-dim);
+}
+
+.morrow-root .mo-find-diagnostics-title {
+  margin: 0 0 6px;
+  color: var(--amber);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-find-diagnostics-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}

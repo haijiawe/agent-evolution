@@ -1,0 +1,94 @@
+hearth web --ssh-fs — real Docker + OpenSSH acceptance
+=======================================================
+
+Date: 2026-11-29 (Asia/Shanghai)
+Binary: C:\hearth-target\hearth\debug\hearth.exe (cargo build --offline -p hearth-cli)
+Repo:   E:\GitHub\我的项目\hearth-master (worktree before commit)
+
+Environment
+-----------
+Image:     hearth-sshd:test (audit/ssh-test/Dockerfile)
+Container: hearth-sshd-web, 127.0.0.1:2222 -> 22
+User:      hearth
+Remote:    /workspace (git repo, remote-seed.txt = "remote seed\n")
+Key:       C:\hearth-target\hearth-ssh-web\id_ed25519
+HEARTH_HOME=C:\hearth-target\hearth-web-home
+
+Command
+-------
+hearth.exe web --addr 127.0.0.1:8433 --no-browser --sandbox full-access
+  --ssh hearth@127.0.0.1 --ssh-workspace /workspace --ssh-port 2222
+  --ssh-identity C:\hearth-target\hearth-ssh-web\id_ed25519 --ssh-fs
+  --model remote-probe --workspace E:\GitHub\我的项目\hearth-master
+
+Startup stderr
+--------------
+hearth web: remote workspace on hearth@127.0.0.1 at /workspace; the file panel, editor, diff, search, terminal and fs.* tools use it
+hearth web: serving http://127.0.0.1:8433
+hearth web: session=s_4qbbgj9am5wwd82sxc05tb14k0 model=remote-probe workspace=E:\GitHub\我的项目\hearth-master sandbox=full-access approve=web workbench=general
+
+HTTP file routes (Bearer token, X-Hearth-Protocol: 1, Origin: http://127.0.0.1:8433)
+-----------------------------------------------------------------------------------
+GET /api/sessions/s_4qbbgj9am5wwd82sxc05tb14k0/files?path=
+{"entries":[{"kind":"dir","name":".hearth"},{"kind":"file","name":"model-note.txt","size":49},{"kind":"file","name":"remote-seed.txt","size":12},{"kind":"file","name":"web-note.txt","size":17}],"path":""}
+
+GET /file?path=model-note.txt
+{"binary":false,"path":"model-note.txt","sha256":"b040d620a0d39a8b8ba4c9a2fa9535af153852b35d69c0ccb33b62b350ae3ae4","size":49,"text":"written by the model turn through the web server\n","truncated":false}
+
+GET /search?q=remote
+{"files":3,"hits":[{"column":1,"line":1,"path":"remote-seed.txt","text":"remote seed"}],"query":"remote","truncated":false}
+
+GET /diff
+{"files":[{"additions":0,"deletions":0,"path":"model-note.txt","status":"untracked"},{"additions":0,"deletions":0,"path":"web-note.txt","status":"untracked"}]}
+
+PUT /file {"path":"api-note.txt","text":"saved through the browser route\n"}
+{"bytes":32,"path":"api-note.txt","sha256":"fe1422000878d759c0128da31d9bbc347623f177e2dca3a65e05e1cab317987b"}
+
+docker exec hearth-sshd-web cat /workspace/api-note.txt
+saved through the browser route
+local workspace contains api-note.txt: False
+
+PUT /file model-note.txt with expectedSha256=000...000
+HTTP 409 {"error":{"code":"conflict","message":"the file changed since it was opened; reload it before saving"}}
+
+Earlier on the same code path (previous server process, same container):
+- GET /file?path=remote-seed.txt -> text "remote seed\n", sha256 7cc4067c160d0be07d740a9d5cef3c64e478451c3a561cd16548074c837bf148
+- PUT remote-seed.txt -> "remote changed\n"; GET /diff -> status modified, additions 1, deletions 1; GET /diff?path=remote-seed.txt returned a unified diff
+- POST /revert remote-seed.txt -> bytes 12, sha256 7cc4067c...; /workspace/remote-seed.txt restored to "remote seed\n"
+
+Browser terminal (real WebSocket, subprotocol hearth.v1, token cookie)
+-----------------------------------------------------------------------
+client -> {"kind":"run","command":"pwd; hostname; cat /workspace/remote-seed.txt","cwd":""}
+server -> {"kind":"start","protocol":1,"command":"pwd; hostname; cat /workspace/remote-seed.txt","cwd":""}
+server -> {"kind":"output","protocol":1,"stream":"stdout","text":"/workspace\n"}
+server -> {"kind":"output","protocol":1,"stream":"stdout","text":"febc09c0773e\nremote seed\n"}
+server -> {"kind":"exit","protocol":1,"exitCode":0,"durationMs":185,"cancelled":false,"stdoutTail":"/workspace\nfebc09c0773e\nremote seed\n","stderrTail":""}
+
+Model turn through the same web server (scripted OpenAI-compatible SSE provider)
+--------------------------------------------------------------------------------
+Request: POST /messages {"text":"REMOTE FS PROBE"}
+Tool call: fs_write path=model-note.txt content="written by the model turn through the web server\n"
+Final assistant text: REMOTE FS PROBE OK
+
+docker exec hearth-sshd-web ls -l /workspace/model-note.txt
+-rw-r--r-- 1 hearth hearth 49 ... /workspace/model-note.txt
+docker exec hearth-sshd-web cat /workspace/model-note.txt
+written by the model turn through the web server
+local workspace contains model-note.txt: False
+
+This proves the panel, the browser terminal and the model's fs_* tools all used the remote tree.
+
+Fail-closed checks
+------------------
+hearth web ... --ssh-fs (without --ssh/--ssh-workspace)
+exit 2: hearth web: --ssh-fs requires --ssh <target> and --ssh-workspace <dir>
+
+hearth web ... --ssh-workspace /nope --ssh-fs
+exit 1: hearth web: remote workspace on hearth@127.0.0.1 at /nope; ...
+        hearth web: remote workspace check: remote workspace /nope is not writable: exit 2: sh: 1: cd: can't cd to /nope; --ssh-fs needs a writable directory on hearth@127.0.0.1
+
+Screenshots
+-----------
+audit/browser-gate/browser-gate-2026-11-29_sshfs-1440.png (1440x900)
+audit/browser-gate/browser-gate-2026-11-29_sshfs-700.png  (700x900)
+The 1440 shot shows the file tree containing remote-seed.txt/web-note.txt and the terminal transcript above.

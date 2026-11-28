@@ -1,9 +1,10 @@
 //! The frozen vocabulary every other crate shares.
 //!
-//! Three things live here, and nothing else may: the [`event`] envelope, the
-//! [`ids`] that name things, and [`json`]'s canonical encoding. They are here
-//! because a second definition of any of them is a second truth, and the whole
-//! design of this harness rests on there being exactly one.
+//! Six things live here, and nothing else may: the [`event`] envelope, the
+//! [`ids`] that name things, [`json`]'s canonical encoding, [`digest`]'s SHA-256,
+//! [`codec`]'s base64 shapes, and [`text`]'s UTF-8 truncation/clock. They are
+//! here because a second definition of any of them is a second truth, and the
+//! whole design of this harness rests on there being exactly one.
 //!
 //! Rules this crate keeps, and that its tests hold it to:
 //!
@@ -15,14 +16,19 @@
 //! * Re-encoding a parsed event reproduces its bytes. Golden files are a
 //!   contract here, not a convenience.
 
+#![forbid(unsafe_code)]
+
+pub mod codec;
 pub mod digest;
 pub mod error;
 pub mod event;
 pub mod ids;
 pub mod json;
+pub mod text;
 
 pub use digest::{fingerprint, sha256_hex, Sha256};
 pub use error::{Error, ErrorKind, Result};
 pub use event::{Event, EventType};
 pub use ids::{new_id, SessionId};
 pub use json::canonical;
+pub use text::{now_millis, truncate_utf8};

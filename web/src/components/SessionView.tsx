@@ -3,7 +3,7 @@
 // The store owns all state; this component subscribes with
 // useSyncExternalStore and re-renders once per published frame (the store
 // batches to requestAnimationFrame, see state/sessionStore.ts).
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { HearthApi, OutgoingAttachment } from '../api/client';
 import type { CapabilityReport } from '../api/capabilities';
@@ -12,14 +12,18 @@ import { currentRound } from '../api/goal';
 import type { ApprovalDecision } from '../api/types';
 import type { SubagentTree } from '../api/subagents';
 import { SessionStore } from '../state/sessionStore';
+import type { Row } from '../state/rows';
 import type { WorkbenchesStore } from '../state/workbenches';
+import type { SessionUtilityPanel } from './SessionUtilities';
 import { ApprovalDialog } from './ApprovalDialog';
 import { CapabilityPanel } from './CapabilityPanel';
 import { Composer } from './Composer';
 import { ErrorBanner } from './ErrorBanner';
-import { GoalPill } from './GoalPill';
 import { PlanPanel, PlanStrip } from './PlanPanel';
 import { SessionHeader, type SessionHeaderStatus } from './SessionHeader';
+import { TaskBar } from './TaskBar';
+import { WorkSurfaceDetails } from './WorkSurfaceDetails';
+import { sessionStatus, type SessionStatusInput } from '../state/sessionStatus';
 import { workspaceName } from './nav/format';
 import { StatusBar } from './StatusBar';
 import { SubagentPanel } from './SubagentPanel';
@@ -44,11 +48,46 @@ import { RunningStatus } from '../vendor/chat/chat/RunningStatus';
 import { ChatStatsBar } from './ChatStatsBar';
 import { t as chatT, setImageLoader } from './chatSeats';
 import { createSessionImageLoader } from '../state/imageLoader';
-import { Workbench, useWideLayout } from './ide/Workbench';
+import { useWideLayout } from './ide/layout';
 import { subscribeOpenInWorkbench } from '../state/openInWorkbench';
 import type { TerminalStore } from '../state/terminal';
 import { latestPlan } from '../state/plan';
 import { fileUnit, t as ui, workbenchName as localizedWorkbenchName } from '../i18n';
+
+// 工作台壳按需加载：Workbench 与它拉进来的 EditorPane、文件树、差异列表合计约
+// 43KB 源字节，而它们只在右栏真的挂上时才需要（窄窗口、或读者从没展开过右栏，
+// 就永远用不到）。Monaco 本体早就是动态 import（EditorPane 里的 ./monacoSetup），
+// 所以这一步拆的是壳，拆完首屏就不再为「可能打开的编辑器」付账。
+//
+// 为什么只 lazy 组件、不 lazy 整个模块：useWideLayout 是 hook，必须在模块顶层
+// 可用，没法塞进 lazy 边界。好在它只读 matchMedia（见 ide/Workbench.tsx），
+// 与组件没有耦合，留在同步 import 里代价也只有它自己那几行。
+const LazyWorkbench = lazy(async () => {
+  const module = await import('./ide/Workbench');
+  return { default: module.Workbench };
+});
+
+// The three promoted Morrow panels are one lazy chunk: search, memory and the
+// schedule registry are all "open on demand" surfaces, and none of them belongs
+// in the first-screen bundle. The overlay wrapper imports their CSS only when
+// this chunk is requested.
+const SessionUtilities = lazy(async () => {
+  const module = await import('./SessionUtilities');
+  return { default: module.SessionUtilities };
+});
+
+// 加载期间占住右栏的那一块。它复用 Workbench 停靠时的外框类（.wb-shell.wb-dock）
+// 与停靠面板自己的说明文字类（.dock-note），所以底色、高度、内边距都与加载完成后
+// 的那一屏一致：右栏是一条一直画着的轨道，读者刚展开时若先闪一块白底、或高度塌成
+// 0 再撑开，会看到一次跳动。这里只报一句状态，不画骨架——骨架会假装自己知道
+// 里面有几个面板。
+function workbenchLoading(): React.ReactElement {
+  return (
+    <div className="wb-shell wb-dock" role="status">
+      <p className="dock-note">{ui('ui.f950213ab7')}</p>
+    </div>
+  );
+}
 
 
 export interface SessionViewProps {
@@ -89,12 +128,9 @@ export interface SessionViewProps {
   onWorkbenchKnown?: (slug: string | null) => void;
 }
 
-/** The header's four words, from the two stream flags and the session status. */
-function headerStatus(state: { connecting: boolean; needsResync: boolean; status: string }): SessionHeaderStatus {
-  if (state.connecting) return 'connecting';
-  if (state.needsResync) return 'resync';
-  if (state.status === 'ended') return 'ended';
-  return 'live';
+/** The header's four words live in state/sessionStatus so the Morrow shell shares them. */
+function headerStatus(state: SessionStatusInput): SessionHeaderStatus {
+  return sessionStatus(state);
 }
 
 export function SessionView({
@@ -321,6 +357,14 @@ export function SessionView({
   }, [onOpenChanges]);
   const changeOpener = wide && filesSlot !== null && onOpenChanges !== undefined ? openChanges : undefined;
 
+  // Which promoted Morrow panel is open, if any. It is local to this session
+  // screen: switching sessions closes it rather than leaving the previous
+  // session's memory or schedule registry floating over a new transcript.
+  const [utility, setUtility] = useState<SessionUtilityPanel | null>(null);
+  useEffect(() => {
+    setUtility(null);
+  }, [sessionId]);
+
   // 聊天正文里点一个路径，要真的看得见它。右栏是一条 0px 宽的轨道：文件面板
   // 一直挂在里面（标签与草稿不能因为收起而丢掉），所以「打开文件」在收起状态
   // 下也会成功，只是打开在一个看不见的列里——那等于点击没反应。这里补上另一半：
@@ -357,11 +401,25 @@ export function SessionView({
       ? localizedWorkbenchName(canvasPack.slug, canvasPack.name)
       : canvasPack.name;
   const lastTurn = state.turnChanges[state.turnChanges.length - 1];
+  const lastTurnEnd = state.rows.reduce<Extract<Row, { kind: 'turn' }> | null>(
+    (found, row) => (row.kind === 'turn' && row.phase === 'end' ? row : found),
+    null,
+  );
+  const lastTurnReason = lastTurnEnd?.reason ?? null;
   const changedFiles = lastTurn?.files.length ?? 0;
   const addedLines = lastTurn?.added ?? 0;
   const removedLines = lastTurn?.removed ?? 0;
-  const plan = useMemo(() => latestPlan(state.rows), [state.rows]);
-  const goalText = goal?.text.trim() ?? '';
+  const taskChangeOpener =
+    changeOpener !== undefined && lastTurn !== undefined
+      ? () => {
+          changeOpener(lastTurn.turn);
+        }
+      : undefined;
+  // `state.version` moves on every published frame, including a frame that only
+  // merged a tool result into an existing row. The rows array can then keep its
+  // identity while its contents change; keying the memo on the version is what
+  // makes a live `todo_write` reach the task bar without a reload.
+  const plan = useMemo(() => latestPlan(state.rows), [state.rows, state.version]);
   const stateWord = state.connecting
     ? ui("status.connecting")
     : state.needsResync
@@ -384,6 +442,18 @@ export function SessionView({
         : state.status === 'ended' || state.status === 'aborted'
           ? 'muted'
           : 'good';
+  // The connection tone and the task tone are different facts. A failed turn
+  // leaves the stream idle, so only `turn/end` can make the task dot red.
+  const taskTone =
+    stateTone === 'good' && lastTurnReason === 'error'
+      ? 'bad'
+      : stateTone === 'good' &&
+          (lastTurnReason === 'cancelled' ||
+            (lastTurnReason === 'completed' &&
+              plan !== null &&
+              plan.items.some((item) => item.status !== 'completed')))
+        ? 'muted'
+        : stateTone;
   const headerTitle = detailLoading
     ? ui("ui.f950213ab7")
     : state.session === null || (state.session.title ?? '').trim() === ''
@@ -401,9 +471,6 @@ export function SessionView({
           {stateWord}
         </span>
       </div>
-      <p className={`cv-goal${goalText === '' ? ' cv-goal-empty' : ''}`} title={goal?.text}>
-        {goalText === '' ? ui("dyn.b44953089c") : goalText}
-      </p>
       <div className="cv-metrics">
         <span className="cv-metrics-label">{ui('ui.3d32e0a3a6')}</span>
         <span>
@@ -417,6 +484,17 @@ export function SessionView({
           <span>{state.session.model}</span>
         )}
       </div>
+      <WorkSurfaceDetails
+        plan={plan}
+        files={lastTurn?.files ?? []}
+        addedLines={addedLines}
+        removedLines={removedLines}
+        workspace={state.session === null ? '' : workspaceName(state.session.workspace)}
+        workspacePath={state.session?.workspace ?? ''}
+        workbench={workbenchLabel}
+        model={state.session?.model ?? ''}
+        blocksLabel={state.blocks.length > 0 ? blocksLabel : null}
+      />
     </header>
   );
 
@@ -513,18 +591,22 @@ export function SessionView({
   const dock =
     wide && filesSlot !== null
       ? createPortal(
-          <Workbench
-            dock
-            head={canvasHead}
-            sessionId={sessionId}
-            connecting={state.connecting}
-            needsResync={state.needsResync}
-            turnChanges={state.turnChanges}
-            agentWrite={state.agentWrite}
-            terminal={terminalStore}
-            changesRequest={changesRequest}
-            changesTurn={changesTurn}
-          />,
+          // Suspense 贴着 lazy 组件放，而不是包住整个会话视图：只有右栏在等，
+          // 转录、输入框与状态栏照旧可用。fallback 见 workbenchLoading。
+          <Suspense fallback={workbenchLoading()}>
+            <LazyWorkbench
+              dock
+              head={canvasHead}
+              sessionId={sessionId}
+              connecting={state.connecting}
+              needsResync={state.needsResync}
+              turnChanges={state.turnChanges}
+              agentWrite={state.agentWrite}
+              terminal={terminalStore}
+              changesRequest={changesRequest}
+              changesTurn={changesTurn}
+            />
+          </Suspense>,
           filesSlot,
         )
       : null;
@@ -560,31 +642,54 @@ export function SessionView({
         rightAvailable={wide}
         onToggleRight={onToggleRight}
         onSwitch={switchPack}
+        onRename={(title) => void store.rename(title)}
+        onOpenSearch={() => setUtility('search')}
+        onOpenMemory={
+          state.session === null ? undefined : () => setUtility('memory')
+        }
+        onOpenSchedules={() => setUtility('schedules')}
         onBack={onBack}
       />
-      <div className="session-meta">
-        {/* 这一行说「在哪个项目」，不是「哪个盘符路径」：\?\D:\… 那种前缀
-            在 1936 宽的窗口里横着占掉半行，读者从里面也只能认出最后一段。
-            完整路径留在 title 上，要核对时悬停就有。 */}
-        {state.session !== null && (
-          <span className="muted" title={state.session.workspace}>
-            {workspaceName(state.session.workspace)}
-          </span>
-        )}
-        <GoalPill goal={goal} error={goalError} />
-        {state.blocks.length > 0 && (
-          <span
-            className="session-compressed"
-            title={ui("dyn.429c843950", { v1: state.blocks.map((block) => block.blockId).join(', ') })}
-          >
-            {blocksLabel}
-          </span>
-        )}
-      </div>
+      <TaskBar
+        title={headerTitle}
+        goal={goal}
+        goalError={goalError}
+        status={state.status}
+        lastTurnReason={lastTurnReason}
+        tone={taskTone}
+        plan={plan}
+        changedFiles={changedFiles}
+        addedLines={addedLines}
+        removedLines={removedLines}
+        workspace={state.session === null ? '' : workspaceName(state.session.workspace)}
+        workspacePath={state.session?.workspace}
+        blocksLabel={state.blocks.length > 0 ? blocksLabel : null}
+        blocksTitle={
+          state.blocks.length > 0
+            ? ui("dyn.429c843950", { v1: state.blocks.map((block) => block.blockId).join(', ') })
+            : null
+        }
+        rightOpen={rightOpen}
+        rightAvailable={wide}
+        onOpenPlan={onOpenPlan}
+        onOpenChanges={taskChangeOpener}
+        onToggleRight={onToggleRight}
+      />
       {agent}
       {dock}
       {planSummary}
       {planDock}
+      {utility !== null && (
+        <Suspense fallback={null}>
+          <SessionUtilities
+            api={api}
+            sessionId={sessionId}
+            workspace={state.session?.workspace ?? ''}
+            panel={utility}
+            onClose={() => setUtility(null)}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

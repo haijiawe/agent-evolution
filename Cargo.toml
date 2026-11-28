@@ -1,6 +1,6 @@
-# The workspace is one repository with ten crates, one per layer boundary.
+# The workspace is one repository with twenty-five product crates, one per layer boundary.
 #
-# Why ten and not one: a crate is the only dependency edge Cargo enforces at
+# Why so many and not one: a crate is the only dependency edge Cargo enforces at
 # compile time. The layer map in architecture.yaml is a human promise; a crate
 # graph is a compiler-checked one. See docs/08-rust-port.md §2.
 [workspace]
@@ -43,8 +43,9 @@ regex = "1"
 windows-sys = { version = "0.52", features = [
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
-    # doctor asks for free space (above); the terminal asks the console what
-    # code page the child wrote in, and converts it (crates/cli/src/terminal.rs).
+    # doctor asks for free space (above); the terminal and the shell tool ask the
+    # console what code page the child wrote in, and convert it
+    # (crates/cli/src/terminal.rs, crates/exec/src/encoding.rs).
     "Win32_Globalization",
     # ...and that console is asked for its output code page (GetConsoleOutputCP).
     "Win32_System_Console",

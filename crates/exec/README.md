@@ -2,7 +2,7 @@
 dir: crates/exec
 layer: L1
 role: process spawn, stdio capture, timeout, process-tree kill, sandbox hook
-public: [Command, Result, Runner, Pipe, Sandbox, DEFAULT_MAX_OUTPUT_BYTES, ENV_INHERIT]
+public: [Command, Result, Runner, Pipe, Sandbox, DEFAULT_MAX_OUTPUT_BYTES, ENV_INHERIT, decode_console_bytes, decode_console_text]
 may_import: [hearth-core]
 must_not: [hearth-sandbox, hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-server, hearth-cli]
 gate: make arch
@@ -32,6 +32,11 @@ gate: make arch
   `abort_apply()`（`apply` 成功后 `spawn` 失败时恰好调用一次）和
   `after_start(pid)`（进程已启动、尚未等待时调用）。exec 不知道任何具体沙箱实现。
 - `ENV_INHERIT`：显式环境里出现这个哨兵值时，以父进程环境为底，再叠加显式项。
+- `decode_console_bytes(bytes)` / `decode_console_text(bytes)`：把一个已经结束的
+  流从控制台代码页解成 UTF-8。纯 ASCII 与合法 UTF-8 原样通过；只有不可能为 UTF-8
+  的字节才交给代码页解码。Windows 上候选页来自控制台输出页、ANSI 页和 OEM 页，
+  双字节页先于单字节页；其它平台退回 lossy UTF-8。`shell` 用它把 GBK 输出写进
+  UTF-8 transcript。
 - `cmd_line`：Windows 原样命令行。非 Windows 上带非空 `cmd_line` 返回
   `ErrorKind::Refused`，绝不静默忽略；`cmd_line` 与 `args` 同时非空返回
   `ErrorKind::Invalid`。
@@ -40,9 +45,10 @@ gate: make arch
 
 ## 依赖与边界
 
-只依赖 `hearth-core`（错误类型）和标准库。不得依赖 `hearth-sandbox`：沙箱通过
-`Sandbox` trait 注入，exec 不需要知道 job object、Landlock 或 Seatbelt 的存在。
-不得知道会话、LLM、工具策略或 HTTP。进程树终止由本 crate 自己负责（Windows
+只依赖 `hearth-core`（错误类型）、标准库，以及 Windows 上的 `windows-sys`（只用于
+`GetConsoleOutputCP`/`GetACP`/`GetOEMCP` 和 `MultiByteToWideChar` 这三类查询）。不得依赖
+`hearth-sandbox`：沙箱通过 `Sandbox` trait 注入，exec 不需要知道 job object、Landlock 或
+Seatbelt 的存在。不得知道会话、LLM、工具策略或 HTTP。进程树终止由本 crate 自己负责（Windows
 Job Object，Unix 进程组），沙箱的 job object 是额外一层，不是替代品。
 
 ## 不要做

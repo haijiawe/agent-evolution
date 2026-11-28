@@ -216,11 +216,6 @@ impl RecordingTools {
         }
     }
 
-    pub fn with_output(mut self, output: impl Into<String>) -> Self {
-        self.output = output.into();
-        self
-    }
-
     pub fn call_count(&self) -> usize {
         self.calls.lock().expect("calls lock").len()
     }

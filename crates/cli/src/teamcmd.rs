@@ -594,12 +594,7 @@ fn positional<'a>(args: &'a [String], command: &str) -> Vec<&'a str> {
 }
 
 fn now_secs() -> i64 {
-    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs() as i64,
-        // A clock before the epoch is not a reason to refuse a dispatch; the
-        // board still gets a name.
-        Err(_) => 0,
-    }
+    hearth_core::now_millis() / 1000
 }
 
 /// The workspace the workers see: the directory `hearth team run` was typed in.

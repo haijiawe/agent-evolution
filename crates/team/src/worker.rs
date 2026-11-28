@@ -21,7 +21,7 @@
 //! in this module would need to change for it: it is a trait, not an enum.
 
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hearth_core::{Error, ErrorKind, Result};
 
@@ -444,13 +444,4 @@ pub fn clip(text: &str, max: usize) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
-/// A deadline that a runner can hand to a blocking operation.
-///
-/// Exposed because [`CommandRunner`] takes a [`Duration`] and a caller composing
-/// its own runner often wants the same "at most N seconds" arithmetic without
-/// importing `std::time` twice.
-pub fn deadline_in(seconds: u64) -> Instant {
-    Instant::now() + Duration::from_secs(seconds)
 }

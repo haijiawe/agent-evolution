@@ -151,6 +151,19 @@ describe('Sidebar', () => {
     expect(titles[0]?.textContent).toBe('hearth');
   });
 
+  it('merges long-path and slash spellings of one workspace into one group', () => {
+    const sessions = [
+      summary({ id: 's-long', workspace: '\\\\?\\E:\\GitHub\\hearth' }),
+      summary({ id: 's-short', workspace: 'E:/GitHub/hearth' }),
+    ];
+    const { groups } = groupSessions(sessions);
+
+    expect(groups).toHaveLength(1);
+    // The header drops the `\\?\` prefix; it is a spelling of the path, not its name.
+    expect(groups[0]?.workspace).toBe('E:\\GitHub\\hearth');
+    expect(groups[0]?.sessions.map((session) => session.id)).toEqual(['s-long', 's-short']);
+  });
+
   it('groups sessions by workspace and marks the active row', () => {
     const sessions = [
       summary({ id: 's-a', workspace: 'D:\\hearth' }),

@@ -1,0 +1,25 @@
+{
+  "name": "sessions_rename_201",
+  "description": "A rename appends session/renamed and answers with the title as it will be folded, at a seq beyond session/start.",
+  "setup": "session",
+  "request": {
+    "method": "POST",
+    "path": "/api/sessions/$SESSION/rename",
+    "headers": {
+      "Idempotency-Key": "conf-rename-key"
+    },
+    "body": {
+      "title": "把登录页的报错改成中文"
+    }
+  },
+  "expect": {
+    "status": 201,
+    "jsonContains": {
+      "sessionId": "$SESSION",
+      "title": "把登录页的报错改成中文"
+    },
+    "atLeast": {
+      "seq": 2
+    }
+  }
+}

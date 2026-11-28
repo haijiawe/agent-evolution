@@ -45,6 +45,10 @@ pub struct Rules {
     fallback: Decision,
     fallback_reason: String,
     note: String,
+    /// The sandbox mode this built-in set was derived from. Empty for a
+    /// hand-written rules file, which describes gates but not an execution
+    /// boundary. `merge` keeps the base set's mode.
+    mode: String,
 }
 
 impl Rules {
@@ -138,6 +142,85 @@ impl Rules {
 
 impl Policy for Rules {
     fn decide(&self, call: &Call) -> (Decision, String) {
+        let (decision, reason) = self.decide_rules(call);
+        // A file call that names a path outside the workspace is refused by the
+        // tool's containment check, not by a missing tool. In workspace-write a
+        // model may ask for exactly that path; the answer applies to this one
+        // call. An explicit rule that denies the tool still wins; a default deny
+        // caused only by the path being outside becomes the question.
+        if let Some((path, verb)) = self.file_escalation(call) {
+            if decision == Decision::Deny && !reason.contains("no rule matched") {
+                return (
+                    Decision::Deny,
+                    format!("{reason}; escalation requested, but an explicit rule denies the tool"),
+                );
+            }
+            return (
+                Decision::Ask,
+                format!(
+                    "{}rule {}: path {:?} is outside the workspace; escalation requested: approving allows this one call to {} outside the workspace with the operator's privileges",
+                    self.note_prefix(),
+                    call.name,
+                    path,
+                    verb
+                ),
+            );
+        }
+        // `escalate:true` is a request for a different execution boundary, not
+        // a way to skip the normal decision. A tool the mode denies stays
+        // denied; a tool it allows becomes one question whose answer applies to
+        // this call only. The executor sets `approved_escalation` after the
+        // answer; the tool refuses the argument without that proof.
+        if call.name != "shell" || !call.requests_escalation() {
+            return (decision, reason);
+        }
+        if self.escalation_is_redundant() {
+            return (
+                decision,
+                format!("{reason}; escalation requested, but this mode already runs commands without a sandbox"),
+            );
+        }
+        match decision {
+            Decision::Allow | Decision::Ask => (
+                Decision::Ask,
+                format!(
+                    "{reason}; escalation requested: approving runs this one command outside the sandbox with the operator's privileges"
+                ),
+            ),
+            Decision::Deny => (
+                Decision::Deny,
+                format!("{reason}; escalation requested, but this mode does not allow the tool"),
+            ),
+        }
+    }
+
+    fn escalation_is_redundant(&self) -> bool {
+        self.mode == "full-access"
+    }
+}
+
+impl Rules {
+    /// The file tools whose containment check a `workspace-write` escalation may
+    /// cross. Only an out-of-workspace path qualifies; an escalation on an
+    /// in-workspace path changes nothing and must not produce a prompt.
+    fn file_escalation(&self, call: &Call) -> Option<(String, &'static str)> {
+        if self.mode != "workspace-write" || !call.requests_escalation() {
+            return None;
+        }
+        let verb = match call.name.as_str() {
+            "fs_read" | "read_image" => "read",
+            "fs_write" | "fs_edit" => "write",
+            "fs_glob" | "fs_grep" => "search",
+            _ => return None,
+        };
+        let (path, state) = call_path_arg(call);
+        if state != PathState::Outside {
+            return None;
+        }
+        Some((path, verb))
+    }
+
+    fn decide_rules(&self, call: &Call) -> (Decision, String) {
         let (path, state) = call_path_arg(call);
         let mut skipped = String::new();
         for (index, rule) in self.rules.iter().enumerate() {
@@ -206,6 +289,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // the model can only act on it by asking for it explicitly.
                 Rule::new("read_image", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
+                // Reading the project's own declaration changes nothing; it is
+                // the same read `fs_read` would perform, with a fixed path.
+                Rule::new("environment", "", ACTION_ALLOW),
                 // Asking a question changes nothing on disk. It is not a
                 // permission either — the approval prompt owns that — so no
                 // mode has a reason to gate it. The tool only exists where a
@@ -220,11 +306,16 @@ pub fn default_rules(mode: &str) -> Rules {
                 // the approval prompt is the only gate there is.
                 Rule::new("web_fetch", "", ACTION_ASK),
                 Rule::new("web_search", "", ACTION_ASK),
+                // A browser runs outside the shell sandbox and can open any
+                // loopback service; the URL check narrows where it may go, but
+                // the prompt is still the gate for starting it.
+                Rule::new("browser_check", "", ACTION_ASK),
             ],
             fallback: Decision::Deny,
             fallback_reason:
                 "no rule matched; read-only mode denies everything not explicitly allowed".into(),
             note: String::new(),
+            mode: "read-only".into(),
         },
         "workspace-write" => Rules {
             rules: vec![
@@ -233,21 +324,30 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("fs_grep", "", ACTION_ALLOW),
                 Rule::new("read_image", "", ACTION_ALLOW),
                 Rule::new("todo_write", "", ACTION_ALLOW),
+                Rule::new("environment", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
                 Rule::new("ask_user", "", ACTION_ALLOW),
                 // Ending a goal cannot touch anything outside the log.
                 Rule::new("goal_end", "", ACTION_ALLOW),
                 Rule::new("fs_write", PATH_ANY, ACTION_ALLOW),
                 Rule::new("fs_edit", PATH_ANY, ACTION_ALLOW),
-                Rule::new("shell", "", ACTION_ASK),
+                // The sandbox, not the prompt, owns this boundary. `shell` runs
+                // inside the installed enforcer; workspace-write either confines
+                // writes to the workspace or refuses to start. Asking for every
+                // command trains the operator to click allow and hides the one
+                // case worth seeing. Network tools below are different: they
+                // run in the harness, outside that enclosure.
+                Rule::new("shell", "", ACTION_ALLOW),
                 Rule::new("worktree", "", ACTION_ASK),
                 Rule::new("web_fetch", "", ACTION_ASK),
                 Rule::new("web_search", "", ACTION_ASK),
+                Rule::new("browser_check", "", ACTION_ASK),
             ],
             fallback: Decision::Deny,
             fallback_reason:
                 "no rule matched; workspace-write mode denies tools with no matching rule".into(),
             note: String::new(),
+            mode: "workspace-write".into(),
         },
         "full-access" => Rules {
             rules: Vec::new(),
@@ -255,6 +355,7 @@ pub fn default_rules(mode: &str) -> Rules {
             fallback_reason: "no rule matched; full-access means no gate, every call is allowed"
                 .into(),
             note: String::new(),
+            mode: "full-access".into(),
         },
         other => {
             let mut read_only = default_rules("read-only");
@@ -289,6 +390,14 @@ pub fn merge(base: Option<&Rules>, extra: Option<&Rules>) -> Rules {
         if let Some(extra) = extra {
             out.note = extra.note.clone();
         }
+    }
+    // A hand-written rules file has no mode; the built-in base set owns the
+    // execution boundary. If only extra rules exist, there is no boundary
+    // claim to inherit.
+    if let Some(base) = base {
+        out.mode = base.mode.clone();
+    } else if let Some(extra) = extra {
+        out.mode = extra.mode.clone();
     }
     out
 }
@@ -606,6 +715,135 @@ mod tests {
     use super::*;
 
     #[test]
+    fn escalation_is_one_question_and_never_a_deny_bypass() {
+        let shell = |escalate: bool| {
+            Call::new(
+                "c",
+                "shell",
+                serde_json::json!({"command": "git status", "escalate": escalate}),
+                "/ws",
+            )
+        };
+
+        // The normal shell call stays allowed: the sandbox, not a prompt, is
+        // the boundary for ordinary work.
+        assert_eq!(
+            default_rules("workspace-write").decide(&shell(false)).0,
+            Decision::Allow
+        );
+        // Asking for an unsandboxed run turns that allow into one question.
+        let (decision, reason) = default_rules("workspace-write").decide(&shell(true));
+        assert_eq!(decision, Decision::Ask);
+        assert!(reason.contains("escalation requested"), "{reason}");
+        // A mode that denies the tool cannot be escalated into allowing it.
+        assert_eq!(
+            default_rules("read-only").decide(&shell(true)).0,
+            Decision::Deny
+        );
+        // Full-access has no sandbox to escape. The request moves no boundary,
+        // so it must not become an approval prompt (the executor drops it
+        // before policy; this branch documents the same answer for direct
+        // callers).
+        let (decision, reason) = default_rules("full-access").decide(&shell(true));
+        assert_eq!(decision, Decision::Allow);
+        assert!(
+            reason.contains("already runs commands without a sandbox"),
+            "{reason}"
+        );
+        assert!(default_rules("full-access").escalation_is_redundant());
+        assert!(!default_rules("workspace-write").escalation_is_redundant());
+        // Only shell implements the argument; another tool cannot use it to
+        // turn its own allow into an approval prompt.
+        let fs = Call::new(
+            "c",
+            "fs_read",
+            serde_json::json!({"path": "a.txt", "escalate": true}),
+            "/ws",
+        );
+        assert_eq!(
+            default_rules("workspace-write").decide(&fs).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn file_escalation_is_one_question_for_an_outside_path_only() {
+        let call = |name: &str, path: &str, escalate: bool| {
+            Call::new(
+                "c",
+                name,
+                serde_json::json!({"path": path, "escalate": escalate}),
+                "/ws",
+            )
+        };
+
+        // The same containment refusal becomes a question in workspace-write.
+        let (decision, reason) =
+            default_rules("workspace-write").decide(&call("fs_write", "../outside/notes.md", true));
+        assert_eq!(decision, Decision::Ask);
+        assert!(reason.contains("outside the workspace"), "{reason}");
+        assert!(reason.contains("write outside"), "{reason}");
+        assert_eq!(
+            default_rules("workspace-write")
+                .decide(&call("fs_read", "C:/Windows/win.ini", true))
+                .0,
+            Decision::Ask
+        );
+        // An in-workspace path changes no boundary, so it must not become a
+        // prompt even when the model sets the flag.
+        assert_eq!(
+            default_rules("workspace-write")
+                .decide(&call("fs_read", "src/main.rs", true))
+                .0,
+            Decision::Allow
+        );
+        // A mode that denies the tool cannot be escalated into allowing it.
+        assert_eq!(
+            default_rules("read-only")
+                .decide(&call("fs_write", "../outside/notes.md", true))
+                .0,
+            Decision::Deny
+        );
+        // Without the flag, workspace-write does not open a write outside.
+        assert_eq!(
+            default_rules("workspace-write")
+                .decide(&call("fs_write", "../outside/notes.md", false))
+                .0,
+            Decision::Deny
+        );
+        // Search tools use the same exact-path question for their root.
+        assert_eq!(
+            default_rules("workspace-write")
+                .decide(&call("fs_grep", "../outside", true))
+                .0,
+            Decision::Ask
+        );
+        // Reading an image outside the workspace is the same containment
+        // question as `fs_read`; approving it lets this one call see the file.
+        assert_eq!(
+            default_rules("workspace-write")
+                .decide(&call("read_image", "../outside.png", true))
+                .0,
+            Decision::Ask,
+        );
+        // With no flag the policy keeps its ordinary answer; the tool's
+        // containment check still refuses the path before opening it.
+        assert_eq!(
+            default_rules("workspace-write")
+                .decide(&call("read_image", "../outside.png", false))
+                .0,
+            Decision::Allow,
+        );
+
+        // An explicit deny from the operator's rules outranks the escalation.
+        let extra = Rules::parse(r#"{"rules":[{"tool":"fs_write","action":"deny"}]}"#).unwrap();
+        let merged = merge(Some(&default_rules("workspace-write")), Some(&extra));
+        let (decision, reason) = merged.decide(&call("fs_write", "../outside/notes.md", true));
+        assert_eq!(decision, Decision::Deny);
+        assert!(reason.contains("explicit rule denies"), "{reason}");
+    }
+
+    #[test]
     fn first_match_wins_and_reason_names_rule() {
         let rules = Rules::parse(
             r#"{"rules":[{"tool":"shell","action":"ask"},{"tool":"*","action":"deny"}]}"#,
@@ -660,6 +898,11 @@ mod tests {
         assert_eq!(read_only.decide(&call("present")).0, Decision::Allow);
         assert_eq!(read_only.decide(&call("web_fetch")).0, Decision::Ask);
         assert_eq!(read_only.decide(&call("web_search")).0, Decision::Ask);
+        assert_eq!(
+            read_only.decide(&call("browser_check")).0,
+            Decision::Ask,
+            "a browser starts outside the shell sandbox, so it needs the operator"
+        );
         assert_eq!(read_only.decide(&call("worktree")).0, Decision::Deny);
         assert_eq!(read_only.decide(&call("shell")).0, Decision::Deny);
         // Ending a goal touches nothing on disk; gating it would mean a goal
@@ -676,14 +919,24 @@ mod tests {
         assert_eq!(workspace.decide(&call("present")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("web_fetch")).0, Decision::Ask);
         assert_eq!(workspace.decide(&call("web_search")).0, Decision::Ask);
+        assert_eq!(workspace.decide(&call("browser_check")).0, Decision::Ask);
         assert_eq!(workspace.decide(&call("worktree")).0, Decision::Ask);
-        assert_eq!(workspace.decide(&call("shell")).0, Decision::Ask);
+        // The enforcer confines the child, so the prompt is not the boundary.
+        // Keeping ask here would make every `dir` a permission request.
+        assert_eq!(workspace.decide(&call("shell")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("fs_read")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("read_image")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("ask_user")).0, Decision::Allow);
 
         let full = default_rules("full-access");
-        for tool in ["present", "web_fetch", "web_search", "worktree", "shell"] {
+        for tool in [
+            "present",
+            "web_fetch",
+            "web_search",
+            "browser_check",
+            "worktree",
+            "shell",
+        ] {
             assert_eq!(full.decide(&call(tool)).0, Decision::Allow, "{tool}");
         }
     }

@@ -143,7 +143,6 @@ pub struct Connection {
     gone: Option<String>,
     name: String,
     max_bytes: usize,
-    ignored: usize,
 }
 
 impl Connection {
@@ -231,7 +230,6 @@ impl Connection {
             gone: None,
             name: manifest.name.clone(),
             max_bytes,
-            ignored: 0,
         })
     }
 
@@ -245,13 +243,6 @@ impl Connection {
 
     pub fn max_bytes(&self) -> usize {
         self.max_bytes
-    }
-
-    /// How many plugin-initiated messages were skipped while waiting for a
-    /// reply. Logged, and counted so a test can prove they were skipped rather
-    /// than mistaken for answers.
-    pub fn ignored_messages(&self) -> usize {
-        self.ignored
     }
 
     /// Write one line, then wait for the reply with this id.
@@ -394,7 +385,6 @@ impl Connection {
                     let _ = self.answer_method_not_found(their_id);
                 }
                 None => {
-                    self.ignored += 1;
                     self.logger.debug(&format!(
                         "plugin {} sent a notification {:?}",
                         self.name,
@@ -405,7 +395,6 @@ impl Connection {
             return Accepted::Skip;
         }
         if !message.is_reply() {
-            self.ignored += 1;
             self.logger.warn(&format!(
                 "plugin {} sent a message that is neither a reply nor a notification",
                 self.name

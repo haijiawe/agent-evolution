@@ -174,6 +174,13 @@ export interface SessionSummary {
   turns: number;
   workspace: string;
   model: string;
+  /**
+   * True once the log carries a `session/archived` row. Omitted when false.
+   *
+   * It is not a filter: an archived session still appears in the list, because
+   * archiving says "this starts no new work", not "this is gone".
+   */
+  archived?: boolean;
 }
 
 /**
@@ -274,6 +281,46 @@ export interface SwitchWorkbenchResponse {
   seq: number;
 }
 
+/** 200 from POST /api/sessions/{id}/delete: the log is gone. */
+export interface DeleteSessionResponse {
+  sessionId: string;
+  /** Always true — a delete that did nothing answers 404 instead. */
+  deleted: boolean;
+}
+
+/** ArchiveSessionRequest is POST /api/sessions/{id}/archive. Reason is optional. */
+export interface ArchiveSessionRequest {
+  reason?: string;
+}
+
+/**
+ * ArchiveSessionResponse is 201 when a row was appended and 200 when the session
+ * was already archived. Both mean the session now starts no new work.
+ */
+export interface ArchiveSessionResponse {
+  sessionId: string;
+  archived: boolean;
+  /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  seq: number;
+}
+
+/** RenameSessionRequest is POST /api/sessions/{id}/rename. */
+export interface RenameSessionRequest {
+  title: string;
+}
+
+/**
+ * RenameSessionResponse is 201 from a rename: the row is in the log before this
+ * is sent. `title` is the title as it will be folded — clipped and trimmed by
+ * the server — so a client that sent 200 characters learns which 60 were kept.
+ */
+export interface RenameSessionResponse {
+  sessionId: string;
+  title: string;
+  /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  seq: number;
+}
+
 /** CommandRequest is POST /api/sessions/{id}/command. */
 export interface CommandRequest {
   command: string;
@@ -337,6 +384,120 @@ export interface Attachment {
   kind: AttachmentKind;
   path?: string;
   data?: string;
+  mediaType?: string;
+  name?: string;
+}
+
+/**
+ * AttachmentRef is what a `user/message` event records: the body lives in the
+ * data directory's blob store, never in the log.
+ */
+export interface AttachmentRef {
+  kind: string;
+  /** 32 hex characters naming the blob; absent when the attachment is a path. */
+  id?: string;
+  mediaType?: string;
+  name?: string;
+  bytes: number;
+  /** Workspace-relative path a `kind: "file"` attachment referred to. */
+  path?: string;
+}
+
+/** FileWriteRequest is PUT /api/sessions/{id}/files. */
+export interface FileWriteRequest {
+  path: string;
+  text: string;
+  expectedSha256?: string;
+}
+
+/** FileRevertRequest is POST /api/sessions/{id}/revert. */
+export interface FileRevertRequest {
+  path: string;
+}
+
+/** MemoryEntry is one live row of `/api/memory`. */
+export interface MemoryEntry {
+  v: number;
+  seq: number;
+  id: string;
+  ts: number;
+  scope: string;
+  workspace: string;
+  text: string;
+}
+
+/** MemoryForgetRow is one appended forget row. */
+export interface MemoryForgetRow {
+  v: number;
+  seq: number;
+  id: string;
+  ts: number;
+  scope: string;
+  workspace: string;
+  forget: string;
+}
+
+/** MemoryList is GET /api/memory. */
+export interface MemoryList {
+  entries: MemoryEntry[];
+  path: string;
+}
+
+/** MemoryRememberRequest is POST /api/memory. */
+export interface MemoryRememberRequest {
+  scope: string;
+  workspace?: string;
+  text: string;
+}
+
+/** MemoryForgetRequest is POST /api/memory/forget. */
+export interface MemoryForgetRequest {
+  id: string;
+}
+
+/** SearchHit is one hit of GET /api/search. */
+export interface SearchHit {
+  sessionId: string;
+  title: string;
+  seq: number;
+  type: string;
+  snippet: string;
+  turn: number;
+}
+
+/** SearchReport is GET /api/search. */
+export interface SearchReport {
+  query: string;
+  sessions: number;
+  truncated: boolean;
+  hits: SearchHit[];
+  diagnostics?: string[];
+}
+
+/** PlanItem is one `todo_write` item. `status` is pending/in_progress/completed. */
+export interface PlanItem {
+  text: string;
+  status: string;
+}
+
+/** Plan is GET /api/sessions/{id}/todos. */
+export interface Plan {
+  todos: PlanItem[];
+  updatedAtSeq: number;
+}
+
+/** ActivityCall is one tool call in GET /api/sessions/{id}/activity. */
+export interface ActivityCall {
+  callId: string;
+  tool: string;
+  state: string;
+  turn: number;
+  seq: number;
+}
+
+/** Activity is GET /api/sessions/{id}/activity, newest first. */
+export interface Activity {
+  calls: ActivityCall[];
 }
 
 /**

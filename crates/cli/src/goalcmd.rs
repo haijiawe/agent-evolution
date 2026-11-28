@@ -255,6 +255,10 @@ pub fn append_continued_if_current(
     goal: &Goal,
     round: u32,
 ) -> CoreResult<CasOutcome> {
+    // Read and write under one cross-process lock. Without it, two CLI
+    // processes can both fold revision 0, then both append a continuation;
+    // the `Store` mutex only serialises threads that share this handle.
+    let _lock = store.lock_exclusive()?;
     // Read the whole log from disk (not the handle's cached seq): the other entry
     // may have written through a different handle since we folded.
     let mut events = Vec::new();
@@ -587,6 +591,7 @@ fn parse_rounds(raw: &str) -> std::result::Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
 
     fn temp_dir(label: &str) -> PathBuf {
         let path = std::env::temp_dir()
@@ -793,6 +798,64 @@ mod tests {
         let folded = open_goal(&path).expect("read").expect("present");
         assert_eq!(folded.revision, 1);
         assert_eq!(folded.rounds, 1);
+    }
+
+    /// The sequential test above can be satisfied by a CAS that never overlaps.
+    /// This one starts both entrants on a barrier and shares one `Store`, so the
+    /// second call actually waits for the first writer's lock. Without the
+    /// sidecar lock both read revision 0 and both append a continuation.
+    #[test]
+    fn overlapping_entrants_are_serialised_by_the_cross_process_lock() {
+        let path = temp_dir("cas-overlap").join("s.jsonl");
+        let _ = start_goal(&path, "s", "ship overlap", 5).expect("start");
+        let stores = [
+            Arc::new(Store::open(&path, StoreOptions::default()).expect("open a")),
+            Arc::new(Store::open(&path, StoreOptions::default()).expect("open b")),
+        ];
+        let goal = open_goal(&path).expect("read").expect("present");
+        assert_eq!(goal.revision, 0);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for store in &stores {
+            let store = Arc::clone(store);
+            let goal = goal.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                append_continued_if_current(&store, "s", &goal, 1).expect("cas")
+            }));
+        }
+        let outcomes: Vec<CasOutcome> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("join entrant"))
+            .collect();
+
+        let written = outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, CasOutcome::Written(1)))
+            .count();
+        let stale = outcomes
+            .iter()
+            .filter(|outcome| {
+                matches!(
+                    outcome,
+                    CasOutcome::Stale {
+                        expected: 0,
+                        found: 1
+                    }
+                )
+            })
+            .count();
+        assert_eq!(written, 1, "exactly one entrant may write: {outcomes:?}");
+        assert_eq!(stale, 1, "the other must observe revision 1: {outcomes:?}");
+
+        let events = read_events(&path).expect("events");
+        let continued = events
+            .iter()
+            .filter(|event| event.typ == hearth_core::EventType::GOAL_CONTINUED.as_str())
+            .count();
+        assert_eq!(continued, 1, "two winners would write two continuations");
     }
 
     /// A pause arriving while a goal is running stops it: the next round must not

@@ -1,0 +1,19 @@
+{
+  "name": "memory_forget_unknown_404",
+  "description": "Forgetting an id that is not live is a caller mistake, not a no-op worth hiding.",
+  "request": {
+    "method": "POST",
+    "path": "/api/memory/forget",
+    "body": {
+      "id": "nope"
+    }
+  },
+  "expect": {
+    "status": 404,
+    "jsonContains": {
+      "error": {
+        "code": "not_found"
+      }
+    }
+  }
+}

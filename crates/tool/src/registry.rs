@@ -28,6 +28,14 @@ impl Registry {
         self.register_arc(Arc::new(tool));
     }
 
+    /// Add a tool under the name its own spec declares.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the spec name is empty or already registered. Both are
+    /// programming errors in the tool list, not user input: a registry that
+    /// accepted either would silently shadow a builtin or expose an
+    /// unaddressable tool. `Registry::new` calls this for every element.
     pub fn register_arc(&self, tool: Arc<dyn Tool>) {
         let name = tool.spec().name;
         if name.is_empty() {

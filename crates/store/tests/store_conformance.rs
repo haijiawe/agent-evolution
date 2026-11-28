@@ -378,6 +378,56 @@ fn rebuild_projects_rows_and_indexes_only_boundary_messages() {
 }
 
 #[test]
+fn rebuild_derives_title_and_status_from_the_shared_view() {
+    let temp = TempDir::new("view");
+    fs::create_dir_all(temp.sessions()).expect("mkdir");
+    let ts = BASE_TS;
+    let lines = [
+        event_line(
+            1,
+            "session/start",
+            ts,
+            0,
+            json!({"workspace": "/w/view", "model": "view-model"}),
+        ),
+        // A blank first message must not claim the title; the next real one does.
+        event_line(2, "user/message", ts + 10, 1, json!({"text": "  \n "})),
+        event_line(3, "user/message", ts + 20, 1, json!({"text": "real title"})),
+        event_line(4, "turn/start", ts + 30, 1, json!({"number": 1})),
+        event_line(
+            5,
+            "approval/request",
+            ts + 40,
+            1,
+            json!({"approvalId": "a1", "tool": "run", "reason": "needs a person"}),
+        ),
+        // Last rename outranks every message-derived title.
+        event_line(
+            6,
+            "session/renamed",
+            ts + 50,
+            1,
+            json!({"title": "operator name"}),
+        ),
+    ];
+    fs::write(temp.sessions().join("s1.jsonl"), lines.join("\n") + "\n").expect("write log");
+
+    let store = open(&temp);
+    assert_eq!(store.rebuild(temp.data()).expect("rebuild"), 1);
+    let row = store
+        .list(Query::default())
+        .expect("list")
+        .0
+        .into_iter()
+        .next()
+        .expect("one row");
+    assert_eq!(row.title, "operator name");
+    assert_eq!(row.status, hearth_protocol::status::AWAITING_APPROVAL);
+    assert_eq!(row.turns, 1);
+    assert_eq!(row.updated_at, ts + 50);
+}
+
+#[test]
 fn search_tokens_snippets_and_limits() {
     let temp = TempDir::new("search");
     fs::create_dir_all(temp.sessions()).expect("mkdir");

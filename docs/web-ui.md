@@ -37,3 +37,26 @@
 - 空闲 fps 按实测报（54–58）；那是合成器节流，不是丢工作，但它不是 60 fps 的主张。
 - 滚动是程序驱动的。人手一甩、触控板、惯性滚动都没有测。
 - 对很大的积压，转录停在 `scrollTop: 0` 打开，并给一个 `↓ latest` 按钮——与已退役的 Go 构建走同一条代码路径（`forge-go/web/src/components/Transcript.tsx`，2026-11-17 删除），所以这是产品的设计，不是移植回归。验证方式是分别加载一个 81 事件会话和一个 10,001 事件会话：两者都在顶部打开。
+
+## 可复跑的浏览器门禁（2026-11-28）
+
+上面那三个缺陷之后，浏览器探针一直是一次性工具，脚本放在 `D:\tmp-shots`，不在仓库里；这就意味着下一次改 cookie 或握手时，同样的缺陷可以再回来而没有人会看见。现在有一条进仓库的门禁：
+
+```powershell
+cargo build -p hearth-cli --offline
+node tests/browser/check.mjs
+```
+
+它不用 Playwright/Puppeteer，也不加 npm 依赖：Node 22 自带 `WebSocket`，门禁自己启动真实 `hearth web` 二进制，再用本机 Edge/Chrome 的 headless 模式通过 CDP 打开会话页。它断言的是浏览器自己的规则，而不是测试客户端替身：
+
+1. `hearth_token` cookie 存在，且是 `HttpOnly`、`SameSite=Strict`、`Path=/`；
+2. 会话 WebSocket 握手为 `101`，回显 `hearth.v1` 子协议；
+3. 三列外壳、会话头、消息输入框、空转录都实际挂上；
+4. 从真实输入框发一条消息，经本地脚本化 provider 返回，assistant 回复出现在 transcript；
+5. 再触发一次工作区外 `fs_write`，审批框出现，批准后工具执行、tool result 回到 provider，最终回复显示；
+6. 1440×900 与 700×900 两档视口：宽屏三列、窄窗出现抽屉按钮；
+7. 浏览器控制台没有未捕获异常；React StrictMode 拆掉第一根 socket 造成的 `ERR_CONNECTION_ABORTED` 是唯一被忽略的网络错误，而且必须先看到一次成功的 `101`。
+
+两张 PNG 默认写到 `audit/browser-gate/`，文件名带时间戳。退出码 `0` 全过、`1` 失败或找不到浏览器、`2` 用法错误；**找不到浏览器按失败处理，不按跳过处理**。`make browser-check` 与 `pwsh -File check.ps1 -Browser` 是同一门禁的两个入口；前者未在本机实测（本机没有 `make`），后者在本机实测。默认的 `check` 不跑它，因为 CI 镜像不保证有 Chromium。`check.ps1 -Browser` 还会在界面门禁后跑 `cargo run -q -p hearth-tool --offline --example browser_check`；这条示例走内置 `browser_check` 工具，证明 Agent 也能打开页面、点按、输入、截图并读控制台。
+
+边界照旧：只在本机 Windows 上跑过 Edge 与 Chrome，没有 Firefox/Safari 矩阵。回合与审批由门禁自带的脚本化 OpenAI 兼容 provider 驱动，只证明浏览器到真实服务、日志和工具执行的路径，不评价模型质量；审批只覆盖一个 `fs_write` 外路径分支，不是所有工具。`browser_check` 也不是通用浏览器：默认只接受 loopback/工作区 `file://`，显式 `allowRemote:true` 才接受普通 `http(s)`（最终重定向仍必须是无 userinfo 的 `http(s)`），持久会话与任意 JS 求值都不在工具里。详细说明与临时目录排查见 [../tests/browser/README.md](../tests/browser/README.md)。

@@ -42,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   themeStore().reset();
   preferencesStore().reset();
-  setLocale('zh');
+  void setLocale('zh');
   localStorage.clear();
 });
 
@@ -156,7 +156,8 @@ describe('SettingsPage appearance', () => {
   });
 
   it('the English font rows end with an English period, not a Chinese full stop', async () => {
-    setLocale('en');
+    // The English table is a dynamic chunk now, so switching is async.
+    await setLocale('en');
     stubServer();
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;

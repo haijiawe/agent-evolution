@@ -8,3 +8,8 @@ license.workspace = true
 
 [dependencies]
 hearth-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies]
+# The shell tool receives bytes from cmd.exe, and a GBK console program still
+# writes code-page bytes. Decoding belongs beside the pipe that captured them.
+windows-sys.workspace = true

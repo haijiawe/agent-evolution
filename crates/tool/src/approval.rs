@@ -36,6 +36,14 @@ impl fmt::Display for Decision {
 /// Pure, fast classification of a call. No filesystem reads, no side effects.
 pub trait Policy: Send + Sync {
     fn decide(&self, call: &Call) -> (Decision, String);
+
+    /// True when this policy describes a boundary that is already unsandboxed.
+    /// `escalate:true` then asks for something the mode already gives every
+    /// command, so the executor strips it before asking anyone. A hand-written
+    /// policy leaves this false: it can gate calls but cannot claim a sandbox.
+    fn escalation_is_redundant(&self) -> bool {
+        false
+    }
 }
 
 /// The question presented to a human. The loop records the request; the answer

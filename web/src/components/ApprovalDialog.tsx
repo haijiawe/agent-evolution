@@ -25,6 +25,24 @@ function formatArgs(args: unknown): string {
   }
 }
 
+/** A call that asked to cross a boundary. Shell asks to leave the sandbox;
+ * the file tools ask to touch one path outside the workspace. The server
+ * attaches the same `escalate: true` argument to the approval it asks about. */
+function escalationKind(pending: PendingApproval): 'shell' | 'file' | null {
+  const args = pending.args;
+  if (
+    typeof args !== 'object' ||
+    args === null ||
+    Array.isArray(args) ||
+    (args as Record<string, unknown>).escalate !== true
+  ) {
+    return null;
+  }
+  if (pending.tool === 'shell') return 'shell';
+  if (['fs_read', 'fs_write', 'fs_edit', 'fs_glob', 'fs_grep', 'read_image'].includes(pending.tool)) return 'file';
+  return null;
+}
+
 export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDialogProps) {
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -36,6 +54,7 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
   // person either way, and the answer rides in the same note field the server
   // already records. Only the words differ.
   const question = pending.tool === 'ask_user';
+  const escalation = escalationKind(pending);
 
   const submit = async (decision: ApprovalDecision): Promise<void> => {
     // An answered question with no words is not an answer. Checked before the
@@ -66,6 +85,25 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
         <p className="approval-reason">
           {pending.reason ?? (question ? ui("dyn.7dfbeaa387") : ui("dyn.b54fa80460"))}
         </p>
+
+        {escalation !== null && (
+          <div className="approval-escalation" role="alert">
+            <strong>
+              {ui(
+                escalation === 'shell'
+                  ? 'approval.escalation.title'
+                  : 'approval.fileEscalation.title',
+              )}
+            </strong>
+            <p>
+              {ui(
+                escalation === 'shell'
+                  ? 'approval.escalation.body'
+                  : 'approval.fileEscalation.body',
+              )}
+            </p>
+          </div>
+        )}
 
         <dl className="approval-meta">
           <dt>{ui('ui.a72ef18d9a')}</dt>

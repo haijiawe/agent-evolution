@@ -96,7 +96,9 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   `hearth web: no model configured: pass --model <name> or set "model" in config.json` 并退出 1。
 - 只监听 loopback（默认 `127.0.0.1:8420`）；启动后打印一个带 token 的 URL，
   打开之后 token 被应用收进内存，地址栏里就看不到了。
-- 其它旗标：`--addr`、`--workbench`、`--no-browser`。
+- 其它旗标：`--addr`、`--workbench`、`--no-browser`。`--ssh <target> --ssh-workspace <dir>
+  --sandbox full-access` 把 `shell` 与终端发到远端；再加 `--ssh-fs` 会把文件树、编辑器保存/
+  还原、diff、搜索与终端一起接到同一棵远端树（见 §5）。
 
 ### 2.5 配置与数据目录
 
@@ -170,31 +172,85 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
 
 ### 5.1 内置工具
 
-本构建注册的固定十件（`GET /api/capabilities` 原样返回）：
+本构建注册的固定十一件（`GET /api/capabilities` 原样返回）：
 
 | 工具 | 做什么 |
 | --- | --- |
-| `fs_read` | 读工作区里的文件 |
-| `fs_write` | 写工作区里的文件 |
-| `fs_edit` | 按精确匹配替换文件里的一段文字 |
-| `fs_glob` | 按通配符找文件 |
-| `fs_grep` | 按正则搜索文件内容 |
-| `read_image` | 把一张图片读进对话（只在沙箱允许读它的路径范围内） |
-| `shell` | 在工作区里跑一条命令，输出受截断限制 |
+| `fs_read` | 读工作区里的文件；可对一次工作区外读取请求审批 |
+| `fs_write` | 写工作区里的文件；可对一次工作区外写入请求审批 |
+| `fs_edit` | 按精确匹配替换文件里的一段文字；可对一次工作区外修改请求审批 |
+| `fs_glob` | 按通配符找文件；可对一次工作区外搜索请求审批 |
+| `fs_grep` | 按正则搜索文件内容；可对一次工作区外搜索请求审批 |
+| `read_image` | 把一张图片读进对话；可对一次工作区外读取请求审批 |
+| `shell` | 在工作区里跑一条命令；可请求一次审批后的无沙箱执行，输出受截断限制 |
 | `todo_write` | 维护本轮的任务清单 |
+| `environment` | 读 `.hearth/environment.json` 里声明的 setup / maintenance / verify 命令，只读不执行 |
 | `present` | 把一个文件交给操作者（登记路径，不改内容） |
 | `worktree` | 在 git 里建、列、删工作树 |
 
-另有五件**条件工具**，只有对应能力被配置时才注册——缺一个工具是可发现的，
+`.hearth/environment.json` 是仓库自己的环境声明，不是可执行配置：
+
+```json
+{
+  "version": 1,
+  "setup": ["npm ci"],
+  "maintenance": ["npm ci"],
+  "verify": {
+    "test": ["npm test"],
+    "lint": ["npm run lint"],
+    "build": ["npm run build"]
+  },
+  "notes": "Node 22; use npm."
+}
+```
+
+`version` 必须是 `1`；未知版本会被拒绝，而不是被静默忽略。`environment` 工具只把这些
+命令读给模型，执行仍走 `shell`，所以沙箱和审批规则照常生效。文件不存在是正常答案，
+模型应当说“没有声明”，而不是猜 `npm test` 或 `pytest`。
+
+操作者要让这些声明真的跑起来时用 `hearth verify`：它按 `test` → `lint` → `build` 的顺序
+逐条启动进程，仍然经过 `shell` 的危险检查与同一个沙箱；非零退出或沙箱拒绝都算失败，所有
+选中命令都会跑完再汇总。`--dry-run` 只列计划，`--json` 给机器读的报告；`--remote-check`
+只跑共享树探测并退出（不要求清单，必须与 `--ssh`/`--ssh-workspace` 同用），适合在
+CI 或挂载变更后先确认两边仍是同一棵活树。它不审批、不升级，因为命令是操作者主动要求
+跑的；清单缺失或某段为空退 `1`，而不是假装通过。
+
+`hearth pr --session <id>` 把同一份验证结果和会话、git 变更合成一份 PR 草稿：默认只读，
+只读会话日志与 `git status`/`--stat`（可选 `--diff` 摘录）；带 `--verify` 时才启动进程，
+且仍走上面的同一套沙箱。`--publish` 是显式的写入路径：工作树必须干净、`--base` 必须是
+一个分支而不是 `HEAD`，token 来自 `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN` 或
+`HEARTH_CREDENTIALS` 文件；同一个 token 也用于 HTTPS push（通过子进程的 Git
+`http.extraheader`，不进 argv），它在 `HEAD` 处创建 `--branch`（不切换、不 commit、不 force），
+推送后用 GitHub REST 创建 PR。验证失败或工作树脏都会在推送前停下；推送成功但 API 失败时
+分支已在远端，报告会把两件事分开说。`--json` 的 `markdown` 字段就是那份草稿，`publish`
+记录推送与 PR 结果。
+
+另有六件**条件工具**，只有对应能力被配置时才注册——缺一个工具是可发现的，
 一个永远失败的工具不是：
 
 | 工具 | 出现的条件 |
 | --- | --- |
 | `ask_user` | 这一轮配置了提问通道 |
 | `goal_end` | 会话在目标模式（目标模式下即使工作台白名单没写它，也会追加回来） |
+| `browser_check` | 本机有 Node 22 与 Edge/Chrome/Chromium |
 | `web_fetch` | 配置了 `net` |
 | `web_search` | 配置了搜索提供方 |
 | 子代理桥（`subagent` / `team`） | 注册了 runner |
+
+`browser_check` 是 Agent 可调用的浏览器验收，不是通用上网入口：默认只接受 loopback
+`http(s)`（`localhost`、`127.0.0.1`、`[::1]`）或工作区内的 `file://` URL，默认模式下
+远程 URL 在启动浏览器前就被拒绝；显式传 `allowRemote:true` 才接受普通 `http(s)` 站点，
+`file://`、`data:` 等其它 scheme 仍然拒绝，重定向后的最终 URL 也必须是 `http(s)` 且
+不带 userinfo。每次调用新建一个无头 Edge/Chrome 的一次性 profile，可以核对
+`selectors` 是否可见、`text` 是否出现在 `document.body.innerText`，按顺序执行
+`wait`/`click`/`type`/`press`，把截图写到工作区内的路径，并返回控制台错误；默认控制台
+有一条 error 就失败，可用 `allowConsole` 放行已知噪声。它在 shell 沙箱之外启动浏览器，
+所以在 `read-only` 与 `workspace-write` 下策略是 `ask`，`full-access` 才直接放行。
+Node helper 嵌入在二进制里（`crates/tool/src/builtin/browser_helper.mjs`），不依赖
+Playwright/Puppeteer；`check.ps1 -Browser` 会在 Hearth 自己的界面门禁之后再跑一次
+`cargo run -p hearth-tool --example browser_check`，证明 Rust 包装、Node helper 与本机
+浏览器真的能一起工作。设 `HEARTH_BROWSER_REMOTE_URL` 时同一条示例会额外打开一个真实
+远程页面（门禁不会设置它，所以离线机器不受影响）。
 
 ### 5.2 沙箱与审批
 
@@ -213,6 +269,59 @@ Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID�
 
 审批三档：`web`（在界面里点）、`never`、`always`。命中危险清单、或策略要求人裁决的动作，
 会先写 `approval/request` 再等人；`never` 下没人可等，于是这类动作直接拒绝。
+
+`shell` 可以带 `escalate:true`，请求一次**沙箱之外**的执行。它不会把 `read-only` 的拒绝变成
+允许：那种模式下仍然 deny。它只把一次本来 allow 的 `shell` 变成一次 `ask`，理由写明这条命令会
+以操作者的权限运行。只有操作者点了允许，这一次调用才拿到内部审批证明；工具没有证明时返回
+`escalation_requires_approval`，不启动进程。界面在这一条审批上会单独标出“无沙箱执行”。批准
+只对那一次调用生效，结果里记 `escalated`、输出以 `[escalated]` 开头；下一条命令重新受沙箱约束，
+要再升级就再问一次。
+
+`shell` 也可以走 SSH：`hearth chat|web|verify --ssh <target> --ssh-workspace /abs/path
+--sandbox full-access` 会把这一轮的命令交给 OpenSSH，在远端 `cd /abs/path && /bin/sh -lc
+"<command>"` 执行，输出、退出码和超时仍回到同一条事件日志与同一份工具结果。端口与私钥可以
+用 `--ssh-port <n>`、`--ssh-identity <path>` 显式给出，否则沿用 `~/.ssh/config`。OpenSSH 以
+`BatchMode=yes`、`StrictHostKeyChecking=yes` 运行，认证与 host key 交给你的 `~/.ssh/config`
+和 known_hosts；缺 key 或未知 host 是错误，不会变成交互提示。远端命令不在 Hearth 的本地沙箱
+里，所以只接受 `full-access`，结果 meta 记 `sandbox:"ssh"`、`remoteTarget`、`remoteWorkspace`。
+`hearth verify` 的每条命令走同一条 SSH 路径，`hearth pr --verify` 也把验证命令送远端；`verify`
+的 JSON 报告在远端模式下带 `remote.target`/`remote.workspace`（以及可选的 `remote.port`），
+`pr` 的 `verify.remote` 同样记录目标。**默认 `--ssh`** 下 `fs_*`、`read_image`、`worktree` 仍然只
+操作本地工作区；因此远端目录必须是一棵**双方都可写、实时共享**的树：共享挂载（SMB/NFS/SSHFS/Docker
+bind）或正在运行的双向同步，一次性 clone 不算。启动时（`verify --dry-run` 除外）会在两边 `.hearth/`
+各写一个一次性标记并互相读回；任一方向看不见、或任一侧只读/不可写，就在第一轮前退 `1`，
+只读远端树明确不被支持。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以单独
+做同一项探测并退出，不要求 environment 清单。接法与失败模式见
+[19-adr-remote-workspace.md](19-adr-remote-workspace.md)。
+
+`hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一种模式：`chat` 把 `fs_read`、`fs_write`、
+`fs_edit`、`fs_glob`、`fs_grep` 五个工具换成远端后端，直接读写 `--ssh-workspace`，不再要求本地
+共享树；`web` 还把文件树、打开/保存/还原、diff、搜索与浏览器终端接到同一棵远端树，所以面板里
+看到的文件就是模型 `fs_*` 改的文件。它要求 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；
+启动时只检查远端目录可写（`check_remote_workspace`），失败退 `1`。远端模式的工具集不注册本地
+`fs_*`，也不注册 `read_image`、`worktree`、`environment`、`present`、`browser_check`（它们分别
+回读本地路径、管理本地 checkout、读本地清单、写本地 manifest、写本地截图）；这些工作要用
+`shell` 在远端做，或者回到默认共享树模式。远端路径脚本会用 `realpath` 检查 workspace 边界，
+并逐段创建父目录；具体边界与非目标见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md)。
+`web` 保存的乐观并发用远端读返回的 `expectedSha256` 做比较，不匹配返回 `409`。超时或终端的
+`cancel` 只会结束本地 `ssh` 客户端，Hearth 不枚举也不杀远端的进程树，所以一条在会话结束后仍
+活着的远端命令可能继续跑。
+**默认 `--ssh` 不是 remote sandbox**：Hearth 不替远端文件系统做代理；`--ssh-fs` 也只代理五个
+文本文件工具与浏览器文件面，不承诺远端的写限制。
+
+`shell` 的输出不是把字节直接当 UTF-8：纯 ASCII 与合法 UTF-8 原样通过，只有不可能为 UTF-8
+的流才按控制台代码页解码。Windows 上会依次尝试控制台输出页、ANSI 页和 OEM 页，双字节页先于
+单字节页；所以 `chcp 936 & type gbk.txt` 这类 GBK 程序输出会以“世界”而不是 `����` 进入 transcript
+和事件日志。解码器在 `hearth-exec`，与终端的流式解码器分开：终端要跨管道读保留半个字符，`shell`
+拿到的是一条已经结束的流。
+
+`fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep`/`read_image` 也接受 `escalate:true`，但只在
+路径确实位于 workspace 外时才有意义：`workspace-write` 会把这一次调用变成一次审批，批准后只
+打开命令行给出的那个路径；工作区内的路径带这个 flag 不会弹窗。`read-only` 不会因为升级而获得
+写权限；`full-access` 不再给文件工具留第二道 containment——策略允许后执行器直接给这六种路径
+工具无界证明，与 `shell` 的完全放开一致，也不会弹审批。界面在这一条审批上标“工作区外访问”。
+没有审批证明时，工具返回 `escalation_requires_approval`，不读也不写。`read_image` 获批后读到的
+外路径图片，下一轮仍能按日志里的绝对路径重新读出来。
 
 ### 5.3 计划模式与斜杠命令
 
@@ -290,6 +399,10 @@ Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID�
 | `hearth chat [flags] [prompt]` | 跑一轮并把答案流到 stdout |
 | `hearth web [flags]` | 在 loopback 上开浏览器界面 |
 | `hearth session fork|archive` | 在某个 seq 处分叉；标记会话不再开新工作 |
+| `hearth trace <sessionId>` | 只读汇总一份会话日志：工具、错误、token、序号缺口与时间线（`--json` / `--summary`） |
+| `hearth eval [flags]` | 跑脚本化的确定性 agent 循环评测（`--json` / `--list` / `--task` / `--keep`） |
+| `hearth verify [flags]` | 按 `.hearth/environment.json` 的 `verify.test|lint|build` 逐条跑验证命令，走沙箱；`--dry-run` 只列计划，`--json` 给稳定报告，`--remote-check` 只跑 SSH 共享树探测 |
+| `hearth pr [flags]` | 从会话日志 + git status/stat 生成 PR 草稿；默认只读，`--verify` 跑验证，`--publish` 在干净工作树上推分支并创建 GitHub PR |
 | `hearth import <old-dir>` | 只读导入上一代会话树（`--dry-run` 先出计划） |
 | `hearth index` | 读或重建 SQLite 索引（`--rebuild` / `--stats` / `--search`） |
 | `hearth goal start|status|end` | 记录、查看、结束目标 |
@@ -449,6 +562,23 @@ M4–M6 的 crate 接口面。守约的证明是 `tests/` 下的语料：38 个�
 web 测试与类型检查 → `check-links.cjs`（文档链接与反引号里的仓库路径）→
 `check-translations.cjs`（契约原文与译文的围栏代码块、标题层级、表格行数不走散）。
 
+**浏览器验收门禁**是单独一条，不进默认 `check`（它要本机有 Chromium）：
+
+```powershell
+cargo build -p hearth-cli --offline
+node tests/browser/check.mjs          # 或 make browser-check（本机无 make，未实测）
+cargo run -q -p hearth-tool --offline --example browser_check
+pwsh -File check.ps1 -Browser         # 全量门禁后再跑上面两条
+```
+
+它启动真实 `hearth web` 二进制，用 Edge/Chrome headless + CDP 断言 cookie、WebSocket
+`101`/`hearth.v1`、三列外壳与窄窗抽屉；还会从输入框发一条消息到本地脚本化 provider，
+并触发一次工作区外 `fs_write` 审批，核对 tool card、审批框和 tool result 回到模型。它把
+1440×900 与 700×900 两张 PNG 落到 `audit/browser-gate/`。`browser_check` 示例再用内置
+工具打开一张临时 `file://` 页面，核对 selector/文本/click/type、截图与控制台，证明 Rust
+包装、Node helper 和本机浏览器在同一条 `Pipe` 路径上工作。找不到浏览器按失败退出，不按
+跳过。细节见 [web-ui.md](web-ui.md) 与 [../tests/browser/README.md](../tests/browser/README.md)。
+
 CI（`.github/workflows/`）：
 
 - `ci.yml`：每次推送都跑；Windows 与 Ubuntu 上跑 1.89 这个下限，lint 与 web 跑当前 stable。
@@ -472,7 +602,7 @@ node scripts/sync.cjs --no-commit             # 只推送并对齐当前 HEAD
 
 - **交互式终端**没有做。终端只是一次一条命令；要 ConPTY + 双向流，而且一条能跑任意命令的
   UI 通路必须先过策略与审批。理由写在 [13-handover.md](13-handover.md)，不是忘了。
-- **工作台前端**只到阶段一：停靠 chrome、手稿页、完整设置页未交付（[15-workbenches.md](15-workbenches.md) §8）。
+- **工作台前端**已进阶段一/二：停靠 chrome、手稿页、设置页、计划条与改动页都已接线；仍未做的是中列对话的完整 DSH 重写与词条收编（[15-workbenches.md](15-workbenches.md) §8）。
 - **纯 Rust 文档写出器**是 [09-platform-tier.md](09-platform-tier.md) 里刻意没做的非目标。
 - **office 的格式转换**不可用（doctor 报 `convert=missing`），需要 LibreOffice。
 - **pty** 现在没有：`shell` 走管道，交互式程序不会渲染（doctor 会说明）。

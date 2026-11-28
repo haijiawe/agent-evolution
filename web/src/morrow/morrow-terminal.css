@@ -1,0 +1,158 @@
+/* 分片：终端面板 —— 右栏里的那条会话命令行。
+ *
+ * 终端本身不是这里画的：骨架、五色日志、输入行全部来自
+ * `components/ide/TerminalPanel`（.wb-term-* 一套，样式在 styles.css）。
+ * 那份样式读的是 Hearth 的令牌（--mono / --text-muted / --bg-sunken），
+ * 放进墨夜的右栏会突兀，所以这里只把它翻译成 Morrow 的令牌，
+ * 不复制它的布局 —— 两处终端长得不一样才是 bug，长得一样但各写一份是第二处 bug。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ * 出现 .mo-canvas-body 的那条写成复合选择器，是因为画布骨架的 padding 与它同权重，
+ * 而分片的加载顺序不该被拿来当胜负手。
+ */
+
+/* 面板本体：纵向铺满 360px 的轨道，日志区自己滚，不让整块跟着内容长高 */
+.morrow-root .mo-term-body.mo-canvas-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px;
+  overflow: hidden;
+}
+
+/* 借来的终端：给一圈边框，把它从右栏底色上分成一块可读的区域 */
+.morrow-root .mo-term-body .wb-term {
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+
+/* ---------- 工具行：状态 + 清空 + 取消（后两个由 TerminalPanel 提供） ---------- */
+
+.morrow-root .mo-term-body .wb-term-head {
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.morrow-root .mo-term-body .wb-term-title {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+}
+
+.morrow-root .mo-term-body .wb-term-state {
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-term-body .wb-term-actions {
+  gap: 4px;
+}
+
+/* 工具行与输入行的按钮：右栏只有 360px，用 Morrow 的小尺寸幽灵按钮 */
+.morrow-root .mo-term-body .button {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-term-body .button:hover:not(:disabled) {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+.morrow-root .mo-term-body .button:disabled {
+  opacity: 0.45;
+}
+
+/* ---------- 输出区：等宽字体，按行着色 ---------- */
+
+.morrow-root .mo-term-body .wb-term-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 6px 8px;
+  background: var(--surface-inset);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+  line-height: var(--lh-ui);
+}
+
+/* 五种行色，和参考实现同一套语义：命令是金色，stdout 是正文，stderr 与
+ * 「被服务端拒绝」分别是锈色与琥珀色 —— 拒绝不是 stderr，别画成一样的红。 */
+.morrow-root .mo-term-body .wb-term-command {
+  color: var(--gold);
+}
+
+.morrow-root .mo-term-body .wb-term-stdout {
+  color: var(--text);
+}
+
+.morrow-root .mo-term-body .wb-term-stderr {
+  color: var(--rust);
+}
+
+.morrow-root .mo-term-body .wb-term-info {
+  color: var(--text-3);
+}
+
+.morrow-root .mo-term-body .wb-term-error {
+  color: var(--amber);
+  font-weight: var(--fw-semibold);
+}
+
+.morrow-root .mo-term-body .wb-term-hint {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+/* 掉线与被拒绝的提示条：这不是「没有输出」，所以给一整条底纹，不许混进日志里 */
+.morrow-root .mo-term-body .wb-term-notice {
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--rust-dim);
+  color: var(--rust);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 底部输入行：回车提交，运行中禁用（状态由 TerminalPanel 自己管） ---------- */
+
+.morrow-root .mo-term-body .wb-term-form {
+  gap: 5px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-elev);
+}
+
+.morrow-root .mo-term-body .wb-term-prompt {
+  color: var(--gold);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.morrow-root .mo-term-body .wb-term-input {
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+  color: var(--text);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+}
+
+.morrow-root .mo-term-body .wb-term-input:focus-visible {
+  outline: none;
+  border-color: var(--field-frame-border-focus);
+  box-shadow: var(--field-frame-focus-shadow);
+}

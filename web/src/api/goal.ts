@@ -122,9 +122,24 @@ export function currentRound(goal: Goal): number {
 /** One line for a tooltip or aria-label. */
 export function describeGoal(goal: Goal): string {
   const round = tx("dyn.43f7f8cc90", { v1: String(currentRound(goal)), v2: String(goal.maxRounds) });
-  const head = goal.text === '' ? `${round}，${goal.status}` : `${goal.text} — ${round}，${goal.status}`;
+  const status = goalStatusLabel(goal.status);
+  const head = goal.text === '' ? `${round}，${status}` : `${goal.text} — ${round}，${status}`;
   // Silence about the next round when the server sent none: that is the case
   // where the budget is spent and the loop will stop, whatever `status` says.
   if (goal.nextRound === undefined) return head;
   return tx("dyn.53acd5fd07", { v1: head, v2: String(goal.nextRound) });
 }
+
+/** A goal status in the reader's language; the wire word stays in `Goal.status`. */
+export function goalStatusLabel(status: GoalStatus): string {
+  return tx(GOAL_STATUS_KEYS[status]);
+}
+
+const GOAL_STATUS_KEYS: Record<GoalStatus, string> = {
+  active: 'goal.status.active',
+  complete: 'goal.status.complete',
+  blocked: 'goal.status.blocked',
+  cancelled: 'goal.status.cancelled',
+  exhausted: 'goal.status.exhausted',
+  unknown: 'goal.status.unknown',
+};

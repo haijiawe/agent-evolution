@@ -1,21 +1,27 @@
-//! The loop's three waterfall seams: `pre-step`, `request`, and `request-error`.
-//! See [ADR-0004](../../docs/11-adr-agent-hooks.md).
+//! The loop's five waterfall seams: `pre-step`, `request`, `request-error`, and
+//! the tool lifecycle's `pre-tool` / `post-tool`. See
+//! [ADR-0004](../../docs/11-adr-agent-hooks.md).
 //!
 //! A hook is opt-in and logged. With no hook installed the loop is byte-for-byte
 //! the loop it was; a rewrite is only ever reached when a caller sets
 //! [`Options::hooks`](crate::Options::hooks), and every rewrite that changes a
-//! request writes a `hook/rewrite` event naming the phase and the plugin. That
-//! log line is the auditable stand-in for "the loop does not rewrite requests".
+//! request or a tool result writes a `hook/rewrite` event naming the phase and
+//! the plugin. That log line is the auditable stand-in for "the loop does not
+//! rewrite requests".
 //!
-//! `pre-step` and `request` rewrite; `request-error` does not rewrite — it decides
-//! whether a failed request is retried, the one thing the transport policy alone
-//! cannot know (a hook may know an error is transient when its code does not say
-//! so). It never writes a `hook/rewrite` line because it changes nothing durable.
+//! `pre-step`, `request`, and `post-tool` rewrite; `request-error` does not — it
+//! decides whether a failed request is retried, the one thing the transport policy
+//! alone cannot know. `pre-tool` cannot rewrite arguments; it can only veto a call,
+//! because the `tool/call` record with the original arguments is already durable
+//! by the time a tool hook runs.
 
 use std::sync::Arc;
 
 use hearth_core::{Error, ErrorKind, Result};
-use hearth_llm::{Message, Request, ToolSpec};
+use hearth_llm::{Message, Request, ToolCall, ToolSpec};
+use serde_json::json;
+
+use crate::ToolResult;
 
 /// The closure a [`Hook`] runs. Factored into an alias so the field's type is a
 /// name rather than a `dyn Fn(...)` spelling repeated at every mention.
@@ -24,7 +30,23 @@ pub type HookFn = Arc<dyn for<'a, 'b> Fn(&'a HookCall<'b>) -> Result<HookOutcome
 /// The closed set of phases a hook may run in. A phase outside this list is
 /// refused by name, the way `crates/plugin/src/protocol.rs` refuses an unknown
 /// hook phase rather than ignoring it.
-pub const HOOK_PHASES: &[&str] = &["pre-step", "request", "request-error"];
+pub const HOOK_PHASES: &[&str] = &[
+    "pre-step",
+    "request",
+    "request-error",
+    "pre-tool",
+    "post-tool",
+];
+
+/// The stable result code for a call a hook refused. It is distinct from the
+/// tool's own failure code so a reader can tell "the tool said no" from "the
+/// harness never let it start".
+pub const CODE_HOOK_DENIED: &str = "hook_denied";
+
+/// The stable result code for a call whose hook crashed. The tool result still
+/// exists — a tool/call without a result is an orphan — but it did not run, or
+/// its output was withheld, depending on the phase.
+pub const CODE_HOOK_FAILED: &str = "hook_failed";
 
 /// Whether `phase` is one the loop knows how to run.
 pub fn is_hook_phase(phase: &str) -> bool {
@@ -56,6 +78,24 @@ pub enum HookCall<'a> {
         attempt: u32,
         message: &'a str,
     },
+    /// `pre-tool`: a model-requested call, after its `tool/call` row is in the
+    /// log and before the runner starts it. The hook may veto the call, never
+    /// rewrite its arguments: the arguments the model sent are already durable.
+    PreTool {
+        turn: u32,
+        step: u32,
+        call: &'a ToolCall,
+    },
+    /// `post-tool`: a call that actually ran, and its result, before the loop
+    /// writes `tool/result` and hands it to the model. A hook may replace the
+    /// result (redact, shorten, annotate); the image parts are not exposed and
+    /// are preserved by the loop.
+    PostTool {
+        turn: u32,
+        step: u32,
+        call: &'a ToolCall,
+        result: &'a ToolResult,
+    },
 }
 
 /// What a hook returns. Each variant is the whole replacement for that phase's
@@ -77,6 +117,15 @@ pub enum HookOutcome {
     /// `request-error`: ask the loop to retry the failed request. Only meaningful
     /// in that phase; the rewrite phases reject it as a wrong-phase answer.
     Retry,
+    /// `pre-tool`: refuse this call. The loop records a tool result with
+    /// [`CODE_HOOK_DENIED`] and never calls the runner. A hook cannot return
+    /// `allow`: the policy and approval layers own permission, and a plugin hook
+    /// is not a second, wider policy.
+    DenyTool { code: String, message: String },
+    /// `post-tool`: replace the result the loop is about to record. The image
+    /// parts travel separately and are never part of this value, so a hook
+    /// cannot lose or forge them.
+    ToolResult(ToolResult),
 }
 
 /// One registered hook: a name (the plugin name, for the log line) and the
@@ -182,6 +231,12 @@ impl Hooks {
                         "request-error retry",
                     ));
                 }
+                HookOutcome::DenyTool { .. } => {
+                    return Err(hook_wrong_phase(&hook.name, "pre-step", "pre-tool deny"));
+                }
+                HookOutcome::ToolResult(_) => {
+                    return Err(hook_wrong_phase(&hook.name, "pre-step", "post-tool result"));
+                }
             }
         }
         Ok((current, changed))
@@ -226,6 +281,12 @@ impl Hooks {
                 HookOutcome::Messages(_) => {
                     return Err(hook_wrong_phase(&hook.name, "request", "pre-step"));
                 }
+                HookOutcome::DenyTool { .. } => {
+                    return Err(hook_wrong_phase(&hook.name, "request", "pre-tool deny"));
+                }
+                HookOutcome::ToolResult(_) => {
+                    return Err(hook_wrong_phase(&hook.name, "request", "post-tool result"));
+                }
                 HookOutcome::Retry => {
                     return Err(hook_wrong_phase(
                         &hook.name,
@@ -269,10 +330,163 @@ impl Hooks {
                 HookOutcome::Request { .. } => {
                     return Err(hook_wrong_phase(&hook.name, "request-error", "request"));
                 }
+                HookOutcome::DenyTool { .. } => {
+                    return Err(hook_wrong_phase(
+                        &hook.name,
+                        "request-error",
+                        "pre-tool deny",
+                    ));
+                }
+                HookOutcome::ToolResult(_) => {
+                    return Err(hook_wrong_phase(
+                        &hook.name,
+                        "request-error",
+                        "post-tool result",
+                    ));
+                }
             }
         }
         Ok(false)
     }
+
+    /// Run every installed hook in order for one `pre-tool` phase. The first
+    /// [`HookOutcome::DenyTool`] wins and stops the chain; a hook that returns
+    /// [`HookOutcome::Unchanged`] leaves the call alone.
+    ///
+    /// Returns `Some(result)` when the call is vetoed. The caller records that
+    /// result as the call's `tool/result` and never starts the runner, so the
+    /// call/result pairing stays complete. The result carries the hook name in
+    /// `meta` and [`CODE_HOOK_DENIED`] as its code, which is how a reader tells a
+    /// veto from a tool that ran and failed.
+    ///
+    /// An error from a hook is not returned as `Err`: the caller turns it into a
+    /// [`CODE_HOOK_FAILED`] tool result. A tool hook that crashes is a datum the
+    /// model can see, not a step-ending event — the tool may not have run, and the
+    /// log still owes the call a result.
+    pub fn run_pre_tool(
+        &self,
+        turn: u32,
+        step: u32,
+        call: &ToolCall,
+    ) -> Result<Option<ToolResult>> {
+        for hook in &self.installed {
+            let hook_call = HookCall::PreTool { turn, step, call };
+            match (hook.run)(&hook_call).map_err(|e| hook_failed(&hook.name, e))? {
+                HookOutcome::Unchanged => {}
+                HookOutcome::DenyTool { code, message } => {
+                    let code = if code.trim().is_empty() {
+                        CODE_HOOK_DENIED.to_string()
+                    } else {
+                        code
+                    };
+                    let output = if message.trim().is_empty() {
+                        format!("blocked by hook {:?}", hook.name)
+                    } else {
+                        message
+                    };
+                    return Ok(Some(ToolResult {
+                        output,
+                        is_error: true,
+                        code,
+                        meta: Some(json!({"hook": hook.name})),
+                        ..ToolResult::default()
+                    }));
+                }
+                HookOutcome::Messages(_) => {
+                    return Err(hook_wrong_phase(
+                        &hook.name,
+                        "pre-tool",
+                        "pre-step messages",
+                    ));
+                }
+                HookOutcome::Request { .. } => {
+                    return Err(hook_wrong_phase(&hook.name, "pre-tool", "request"));
+                }
+                HookOutcome::Retry => {
+                    return Err(hook_wrong_phase(
+                        &hook.name,
+                        "pre-tool",
+                        "request-error retry",
+                    ));
+                }
+                HookOutcome::ToolResult(_) => {
+                    return Err(hook_wrong_phase(&hook.name, "pre-tool", "post-tool result"));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run every installed hook in order for one `post-tool` phase. Each hook sees
+    /// the result the previous hook produced, mirroring the rewrite phases; the
+    /// image parts are not in [`ToolResult::parts`] for a hook to touch and stay
+    /// with the caller.
+    ///
+    /// Returns the final result and the names of the hooks that returned a
+    /// replacement. A wrong-phase answer or a hook error is propagated as
+    /// `hook_failed`; the caller withholds the result and records a
+    /// [`CODE_HOOK_FAILED`] tool result, because a decorator that did not finish
+    /// may have been the one that would have redacted the output.
+    pub fn run_post_tool(
+        &self,
+        turn: u32,
+        step: u32,
+        call: &ToolCall,
+        result: ToolResult,
+    ) -> Result<(ToolResult, Vec<String>)> {
+        let mut current = result;
+        let parts = current.parts.clone();
+        let mut changed: Vec<String> = Vec::new();
+        for hook in &self.installed {
+            let hook_call = HookCall::PostTool {
+                turn,
+                step,
+                call,
+                result: &current,
+            };
+            match (hook.run)(&hook_call).map_err(|e| hook_failed(&hook.name, e))? {
+                HookOutcome::Unchanged => {}
+                HookOutcome::ToolResult(next) => {
+                    if !same_tool_result(&current, &next) {
+                        changed.push(hook.name.clone());
+                        current = next;
+                    }
+                }
+                HookOutcome::Messages(_) => {
+                    return Err(hook_wrong_phase(
+                        &hook.name,
+                        "post-tool",
+                        "pre-step messages",
+                    ));
+                }
+                HookOutcome::Request { .. } => {
+                    return Err(hook_wrong_phase(&hook.name, "post-tool", "request"));
+                }
+                HookOutcome::Retry => {
+                    return Err(hook_wrong_phase(
+                        &hook.name,
+                        "post-tool",
+                        "request-error retry",
+                    ));
+                }
+                HookOutcome::DenyTool { .. } => {
+                    return Err(hook_wrong_phase(&hook.name, "post-tool", "pre-tool deny"));
+                }
+            }
+        }
+        // Image bytes are produced by the tool and never exposed to a hook; a
+        // server-side decorator may rewrite text, not drop a screenshot.
+        current.parts = parts;
+        Ok((current, changed))
+    }
+}
+
+fn same_tool_result(a: &ToolResult, b: &ToolResult) -> bool {
+    a.output == b.output
+        && a.is_error == b.is_error
+        && a.code == b.code
+        && a.truncated == b.truncated
+        && a.meta == b.meta
 }
 
 fn hook_failed(name: &str, error: Error) -> Error {
@@ -306,7 +520,10 @@ mod tests {
         assert!(is_hook_phase("pre-step"));
         assert!(is_hook_phase("request"));
         assert!(is_hook_phase("request-error"));
+        assert!(is_hook_phase("pre-tool"));
+        assert!(is_hook_phase("post-tool"));
         assert!(!is_hook_phase("during-breakfast"));
+        assert_eq!(HOOK_PHASES.len(), 5);
     }
 
     #[test]
@@ -445,5 +662,128 @@ mod tests {
         let err = hooks.run_pre_step(1, 1, vec![user("hi")]).unwrap_err();
         assert!(err.message().contains("broken"), "{}", err.message());
         assert!(err.message().contains("boom"), "{}", err.message());
+    }
+
+    fn tool_call(name: &str) -> ToolCall {
+        ToolCall {
+            id: "c1".into(),
+            name: name.into(),
+            args: json!({"path": "NOTES.md"}),
+        }
+    }
+
+    #[test]
+    fn a_pre_tool_hook_can_veto_a_call_with_a_named_result() {
+        let mut hooks = Hooks::none();
+        hooks.push(Hook::new("guard", |call| match call {
+            HookCall::PreTool { call, .. } if call.name == "shell" => Ok(HookOutcome::DenyTool {
+                code: String::new(),
+                message: "shell is not allowed in this review".into(),
+            }),
+            _ => Ok(HookOutcome::Unchanged),
+        }));
+        let call = tool_call("shell");
+        let denied = hooks
+            .run_pre_tool(1, 1, &call)
+            .expect("no hook failure")
+            .expect("the call must be vetoed");
+        assert!(denied.is_error);
+        assert_eq!(denied.code, CODE_HOOK_DENIED);
+        assert_eq!(denied.output, "shell is not allowed in this review");
+        assert_eq!(
+            denied.meta.as_ref().and_then(|m| m.get("hook")),
+            Some(&json!("guard"))
+        );
+    }
+
+    #[test]
+    fn a_pre_tool_hook_that_changes_nothing_lets_the_call_through() {
+        let mut hooks = Hooks::none();
+        hooks.push(Hook::new("quiet", |_call| Ok(HookOutcome::Unchanged)));
+        assert!(hooks
+            .run_pre_tool(1, 1, &tool_call("read"))
+            .expect("no hook failure")
+            .is_none());
+    }
+
+    #[test]
+    fn a_post_tool_hook_replaces_the_result_and_is_named() {
+        let mut hooks = Hooks::none();
+        hooks.push(Hook::new("redactor", |call| match call {
+            HookCall::PostTool { result, .. } => Ok(HookOutcome::ToolResult(ToolResult {
+                output: result.output.replace("secret", "[redacted]"),
+                ..(*result).clone()
+            })),
+            _ => Ok(HookOutcome::Unchanged),
+        }));
+        let mut original = ToolResult {
+            output: "the secret is 42".into(),
+            ..ToolResult::default()
+        };
+        original.meta = Some(json!({"original": true}));
+        let (next, changed) = hooks
+            .run_post_tool(1, 1, &tool_call("read"), original)
+            .expect("no hook failure");
+        assert_eq!(next.output, "the [redacted] is 42");
+        assert_eq!(changed, vec!["redactor".to_string()]);
+    }
+
+    #[test]
+    fn later_post_tool_hooks_see_the_earlier_result() {
+        let mut hooks = Hooks::none();
+        hooks.push(Hook::new("first", |call| match call {
+            HookCall::PostTool { result, .. } => Ok(HookOutcome::ToolResult(ToolResult {
+                output: format!("{} + first", result.output),
+                ..(*result).clone()
+            })),
+            _ => Ok(HookOutcome::Unchanged),
+        }));
+        hooks.push(Hook::new("second", |call| match call {
+            HookCall::PostTool { result, .. } => {
+                assert_eq!(result.output, "raw + first");
+                Ok(HookOutcome::ToolResult(ToolResult {
+                    output: format!("{} + second", result.output),
+                    ..(*result).clone()
+                }))
+            }
+            _ => Ok(HookOutcome::Unchanged),
+        }));
+        let (next, changed) = hooks
+            .run_post_tool(
+                1,
+                1,
+                &tool_call("read"),
+                ToolResult {
+                    output: "raw".into(),
+                    ..ToolResult::default()
+                },
+            )
+            .expect("no hook failure");
+        assert_eq!(next.output, "raw + first + second");
+        assert_eq!(changed, vec!["first".to_string(), "second".to_string()]);
+    }
+
+    #[test]
+    fn a_tool_phase_hook_that_answers_another_tool_phase_is_an_error() {
+        let mut hooks = Hooks::none();
+        hooks.push(Hook::new("confused", |_call| {
+            Ok(HookOutcome::DenyTool {
+                code: String::new(),
+                message: String::new(),
+            })
+        }));
+        let err = hooks
+            .run_post_tool(
+                1,
+                1,
+                &tool_call("read"),
+                ToolResult {
+                    output: "ok".into(),
+                    ..ToolResult::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.message().contains("confused"), "{}", err.message());
+        assert!(err.message().contains("post-tool"), "{}", err.message());
     }
 }

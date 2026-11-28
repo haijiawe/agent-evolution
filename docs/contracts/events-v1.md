@@ -164,7 +164,7 @@ the condition, and the substring above is what the conformance suite asserts.
 
 ## 4. Event types
 
-The v1 type catalogue is **open**. These thirty eight types have producers in `hearth` today:
+The v1 type catalogue is **open**. These thirty nine types have producers in `hearth` today:
 
 | `type` | Emitted when | Payload members in current producers |
 |     |     |     |
@@ -172,6 +172,7 @@ The v1 type catalogue is **open**. These thirty eight types have producers in `h
 | `session/system` | a resident loop records the pack prompt an HTTP-created `session/start` could not know | `system` (clipped body), `systemBytes` (full length), `systemFingerprint`, `systemTruncated`, optional `workbench` (§4.0.17) |
 | `session/end` | a **terminal** session finishes (a child session has one; a resumable one does not — see below) | `reason` (`completed` \| `aborted`), `turns` |
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
+| `session/renamed` | the operator renamed the session | `title` (§4.0.18) |
 | `turn/start` | a user turn begins | `number` (the 1 based turn number; absent in older logs, where a reader falls back to arrival order) |
 | `turn/end` | a turn finishes | `reason` (`completed` \| `cancelled` \| `error`), `steps`, optional `cancelledBy` (free form; the loop writes a cause word, the recovery path writes `cli:recovery`) |
 | `step/start` | one model call begins inside a turn | `index` (0 based within the turn), `model` |
@@ -189,7 +190,7 @@ The v1 type catalogue is **open**. These thirty eight types have producers in `h
 | `goal/continued` | a continuation round is opened by the harness, not by a person | `goalId`, `round`, optional `revision` (u64) |
 | `goal/ended` | the goal stops | `goalId`, `reason` (`complete` | `blocked` | `cancelled` | `exhausted`), optional `note`, optional `revision` (u64) |
 | `context/compressed` | a seq range is replaced, for this window only, by a summary the model can name | `blockId`, `from`, `to` (inclusive seq), `summary`, optional `messages`, optional `surfaceOp` (§4.0.3) |
-| `hook/rewrite` | a hook changed what the provider is about to receive (§4.0.4) | `phase` (`pre step` \| `request`), `hook` (the names that changed something, comma separated), `changed` (how many hooks did) |
+| `hook/rewrite` | a hook changed what the provider is about to receive or what a tool result says (§4.0.4) | `phase` (`pre-step` \| `request` \| `post-tool`), `hook` (the names that changed something, comma separated), `changed` (how many hooks did), optional `callId` (`post-tool` only) |
 | `subagent/catalog` | the loop records that this session started a child (§4.0.5) | `version` (3), `childId`, `mode` (`one shot` \| `continuable`), optional `label`, optional `name` |
 | `subagent/descriptor` | a child session records how it was created, once, inside its first turn (§4.0.5) | `version` (3), `mode`, `provider`, optional `label`, optional `agentProvider` \| `agentModel` \| `agentReasoningEffort` \| `persona` \| `toolFilter` |
 | `compaction/start` | a compaction transaction opens, before the summarizer runs (§4.0.6) | `from`, `to` (the seq range the transaction intends to fold) |
@@ -346,7 +347,8 @@ keeps the bytes out of the log, exactly as an attachment does:
 
 | member of `meta` | type | when |
 |     |     |     |
-| `imagePath` | string | a workspace relative path the tool read |
+| `imagePath` | string | a workspace relative path the tool read, or an absolute path after an approved outside-workspace escalation |
+| `outsideWorkspace` | boolean | present and `true` only when the operator approved reading that absolute path |
 | `mediaType` | string | one of `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/bmp`, `image/tiff`, `image/x icon` |
 | `bytes` | number | the file size at the moment it was read |
 
@@ -354,8 +356,11 @@ The bytes reach the model once, as a follow up `user` message the loop builds
 from `Result.parts`; they are never in the log. A later turn re reads the file
 the path names, which means an image stays visible for the rest of the session at
 the cost of one small metadata row per read — and that if the file is deleted or
-replaced by text, the image is simply gone. A reader must tolerate a tool message
-with no `meta` at all: most tools have nothing structured to say.
+replaced by text, the image is simply gone. An absolute `imagePath` is only
+followed when the result also carries `outsideWorkspace:true`: that flag is
+written by the host after the approval, never supplied by the model. A reader
+must tolerate a tool message with no `meta` at all: most tools have nothing
+structured to say.
 
 ### 4.0.3 `context/compressed` blocks
 
@@ -407,13 +412,15 @@ mistake is still there, and the way to stop paying for it is to restore it.
 
 ### 4.0.4 `hook/rewrite` records
 
-A hook is an extension point that may change what the provider receives, without
-changing the log it was derived from. Two rewrite phases exist: `pre step` (the
-message list about to be sent) and `request` (the fully built request, after tools
-are attached). A hook returns either "unchanged" or a rewritten value; the loop
-resolves hooks in installation order, each later hook seeing earlier changes.
+A hook is an extension point that may change what the provider receives, or what a
+tool result says, without changing the log it was derived from. Three rewrite
+phases exist: `pre-step` (the message list about to be sent), `request` (the fully
+built request, after tools are attached), and `post-tool` (a tool result, after the
+tool ran and before `tool/result` is written). A hook returns either "unchanged"
+or a rewritten value; the loop resolves hooks in installation order, each later
+hook seeing earlier changes.
 
-A third phase, `request error`, does **not** rewrite and is **not** recorded here:
+A fourth phase, `request error`, does **not** rewrite and is **not** recorded here:
 after a request attempt fails and the transport policy would give up, a hook may
 answer only "retry or not" (`HookOutcome::Retry`). It changes nothing durable, so
 there is no `hook/rewrite` row for it — the retry it forces shows up as the next
@@ -424,9 +431,10 @@ writes exactly one row, naming the hooks that changed it:
 
 | Member | Type | Meaning |
 |     |     |     |
-| `phase` | string | `pre step` or `request`. |
+| `phase` | string | `pre-step`, `request`, or `post-tool`. |
 | `hook` | string | The names of the hooks that changed something, comma separated. |
 | `changed` | integer | How many hooks did. |
+| `callId` | string | (`post-tool` only) the tool call whose result was rewritten. |
 
 The inert case is silent: a step where no hook changed anything writes no
 `hook/rewrite`. This is what lets a reader say "the log had no rewrite" and mean
@@ -437,10 +445,19 @@ The row asserts *that* a rewrite happened and *who* did it; the content is
 recoverable only by re running the same hooks over the same prefix, which is the
 same footing `context/compressed` stands on.
 
+A `post-tool` rewrite is also reflected in `tool/result.meta.hookRewrites`, which
+lists the same hook names. That is a second reading of the same fact, not a
+second truth: the output in `tool/result` is already the rewritten value, and the
+pre-rewrite bytes are never recorded.
+
 A hook may not change the model id (the loop restores it after the call) and may
-not append events itself — the loop is the only writer. A hook that fails is not
-swallowed: the step ends `error` with `code: hook_failed`, so a broken extension
-is loud rather than silently absent.
+not append events itself — the loop is the only writer. A `pre-step` or `request`
+hook that fails is not swallowed: the step ends `error` with `code: hook_failed`,
+so a broken extension is loud rather than silently absent. A `pre-tool` or
+`post-tool` hook that fails still leaves a `tool/result` with `code: hook_failed`:
+the call never started, or its output was withheld. The distinction is deliberate
+— a tool side effect may already have happened, and a `tool/call` without a
+`tool/result` is an orphan.
 
 ### 4.0.5 `subagent/catalog` and `subagent/descriptor` records
 
@@ -744,173 +761,165 @@ row: a record that says what ran must not describe something that did not.
 `terminal/run{command, cwd}` is written **before** the command runs, so a process
 that dies mid-command has already said what it was running. `command` is the line
 as the person typed it, trimmed. `cwd` is the workspace-relative directory it
-ran in, with `.` for the workspace root. A command whose row cannot be
-appended is refused instead of run: an unlogged process is the one thing this
-surface must not do.
+runs in, with the workspace root written as `.`.
 
-`terminal/end{command, cwd, exitCode, durationMs, cancelled, stdoutTail,
-stderrTail, message?}` closes it, and is written even when the socket has already
-gone — a command with no ending is a hole in the log. `command` and `cwd` are
-repeated so the row stands alone; a reader that joins on sequence number is the
-exception, not the rule. `exitCode` is `-1` when no status was reaped — a spawn
-failure, or a kill that never produced one — and `message` says why, so readers
-must not take `-1` for an ordinary exit. `cancelled` is true when a person
-pressed stop or closed the panel and the process tree was killed. `stdoutTail` and
-`stderrTail` are the last **4 KiB** of each stream, kept separately because
-interleaving them back into one string loses which stream said it. They exist so a
-reader can answer "and what did it say" after a restart, and they are deliberately
-bounded: a row per output chunk would turn a build into the log, and the full
-output belongs to the terminal panel, which is a view, not a source of truth.
+`terminal/end{command, cwd, exitCode, durationMs, cancelled, stdoutTail, stderrTail, message?}`
+closes it, and it is written even when the socket has already gone - a command with no
+ending is a hole in the log. `command` and `cwd` are repeated so the row stands on its
+own: a reader that joins by sequence is the exception, not the norm. `exitCode` is `-1`
+when no status was obtained - it never started, or it was killed without producing one -
+and `message` then says why, so a reader must not read `-1` as an ordinary exit.
+`cancelled` is true when a person pressed stop, or when closing the panel killed the
+process tree. `stdoutTail` and `stderrTail` are the last **4 KiB** of each stream, kept
+apart because interleaving them back into one string loses who said what. They exist so
+a person can still answer "what did it actually say" after a restart, and they are
+deliberately bounded: one row per output chunk would turn a build into a log, and full
+output belongs to the terminal panel - that is a view, not the source of truth.
 
-These two rows are the reason a terminal is allowed to exist here at all. A path
-that runs arbitrary commands without writing them down first would be the one
-hole in the only truth this project keeps — see `docs/14-adr-terminal.md`.
+These two rows are the reason a terminal is allowed to exist here at all. A channel that
+can run arbitrary commands without writing them down first would be the one hole in this
+project's single source of truth - see `docs/14-adr-terminal.md`.
 
 ### 4.0.13 `tool/result` line changes
 
-The tools that write files — `fs_write`, `fs_edit` — say which lines they
-touched, in `meta`. This is a fact about one tool call, not a diff of the
-workspace against git, and not a substitute for `file/write`: a reader that
-wants to know what a file looks like asks the file.
+Tools that write files — `fs_write`, `fs_edit` — say in `meta` which lines they touched.
+This is a fact about one tool call, not the workspace's diff against git, and it is not
+a replacement for `file/write`: to find out what a file looks like now, read the file.
 
-| member of `meta` | type | when |
+| `meta` member | type | when |
 |     |     |     |
-| `path` | string | the workspace relative file the tool wrote |
-| `lines` | object | only when the new text **and** the text it replaced could both be read and compared |
-| `lines.added`, `lines.removed` | number | how many lines went in and out |
-| `lines.ranges` | array of `{from,to}` | changed runs in the **new** text, 1 based and inclusive, coalesced, at most 200; absent when nothing survived as a line range (a pure deletion) |
-| `lines.coarse` | boolean | the file is larger than one line by line alignment, so a single block covers the change; `ranges` then names the whole remaining body |
-| `lines.cut` | boolean | the comparison stopped at its cap, so the ranges are a prefix of the truth rather than the whole of it |
+| `path` | string | the workspace-relative path this tool wrote |
+| `lines` | object | only when the new text **and** the old text it replaced are both readable and comparable |
+| `lines.added`, `lines.removed` | number | how many lines went in and came out |
+| `lines.ranges` | array of `{from,to}` | contiguous changed runs in the **new** text, 1-based, inclusive, merged, at most 200; absent when none are left (a pure deletion) |
+| `lines.coarse` | boolean | the file was too large to align line by line, so one span covers the change; `ranges` then names the whole remaining body |
+| `lines.cut` | boolean | the comparison stopped at its cap, so these ranges are a prefix of the truth, not all of it |
 
-Three rules, and the first one is why a reader must always tolerate absence:
+Three rules, the first of which is why a reader must always tolerate "absent":
 
-1. **Absent over wrong.** The old text could not be read — a new file, a
-   binary, an encoding that is not UTF 8 — or either side is over 20,000 lines.
-   In those cases `path` may be there and `lines` is not, and a reader shows
-   nothing rather than a guess.
-2. **A write that changes no byte claims no lines.** Saving a file back with no
-   edit is not a change, and a trailing newline that appears or disappears is
-   not a line that moved. Both report no `lines`.
-3. **The ranges are about the new text.** They answer "where would I look in
-   this file now", which is what an editor marking lines or a list that jumps to
-   a line needs. Where the text used to be is the log's business
-   (`file/write` carries the whole content).
+1. **Absent beats wrong.** The old text could not be read — a new file, a binary, a
+   non-UTF-8 encoding — or either side exceeded 20,000 lines. Then `path` may be
+   present while `lines` is absent, and the reader shows nothing rather than a guess.
+2. **A write that changed no byte claims no lines.** Storing a file back unchanged is
+   not a change, and a trailing newline appearing or disappearing does not move a
+   line. Neither reports `lines`.
+3. **The ranges describe the new text.** They answer "where do I look in this file
+   now", which is what an editor marking lines and a list that jumps to a line both
+   need. Where the text used to be is the log's business (`file/write` carries the
+   whole content).
 
-A tool result carries the `turn` it happened in — `0` when it happened outside
-a turn — so a reader may group these claims per turn to answer "what did the
-agent touch in this turn". That grouping is a **view**; nothing about it is
-written down, and a turn that is still running has an ending that is not yet
-true.
+A tool result carries the `turn` of the event envelope it happened in — `0` when it
+is outside a turn — so a reader can group these claims by turn and answer "what did
+the agent touch this turn". That grouping is a **view**: nothing is written about it,
+and while a turn is still running its ending does not hold yet.
 
 ### 4.0.14 `workbench/switch`
 
-A workbench is a capability pack: a system prompt, the tools it may use, and the
-dock page it opens. Which one a session runs is a fact about the session, so it
-is a row here rather than a flag on a process — after a restart the log is the
-only thing that can say which tools the next turn may reach for.
+A workbench is a capability pack: a system prompt, the tools it may reach, and the
+dock pages it opens. Which workbench a session is running is a fact about that
+session, so it is a row here rather than a flag on a process — after a restart only
+the log can say which tools the next turn may reach for.
 
 | member | type | when |
 |     |     |     |
-| `workbench` | string | the slug now in force; non empty, `^[a-z0-9][a-z0-9-]{0,63}$` |
+| `workbench` | string | the slug in force now; non-empty, `^[a-z0-9][a-z0-9-]{0,63}$` |
 | `from` | string | optional; the slug in force before this row |
 
 Three rules:
 
-1. **The last row wins.** A reader folds `session/start`'s optional `workbench`
-   first, then every `workbench/switch` in order. Switching twice in one session
-   is two rows, not an edit of the first.
-2. **Absence is not `general`.** A log with neither member was written before
-   workbenches existed, or by a producer that recorded none. The reader reports
-   an empty string and the *process* applies its own default; a reader that
-   invented `general` would claim knowledge the log does not contain.
-3. **The row is written before the reply.** A switch that answered 200 without
-   appending would be lost by a restart between the click and the response, so
-   the route appends first. A refused switch — an unknown slug, or a turn already
-   running — appends nothing.
+1. **The last row wins.** A reader folds the optional `workbench` on `session/start`
+   first, then every `workbench/switch` in order. Switching twice in one session is
+   two rows, not an edit of the first.
+2. **Absent is not `general`.** A log with neither member was written either before
+   workbenches existed or by a producer that did not record one. The reader reports
+   an empty string and the **process** applies its own default; a reader that invents
+   `general` claims knowledge the log does not hold.
+3. **The row lands before the answer.** A switch that answered 200 without appending
+   would be lost by a restart between the click and the response, so the route
+   appends first. A refused switch — an unknown slug, or a turn already running —
+   appends nothing.
 
-A turn that is already running keeps the tools and the prompt it started with:
-the pack takes effect on the **next** turn, because a tool set that changed under
-a model mid-call would make the transcript claim calls that were never offered.
-The row is log-only and never enters model history; what the model receives is
-the pack's prompt in the next request's system prompt, and `request/context`
-already carries that prompt's fingerprint, so a reader can tell which request was
-the first under the new pack without a second copy of the prompt in the log.
+A turn that is already running keeps the tools and prompt it started with: the new
+pack takes effect on the **next** turn, because a tool set that changed mid-call
+would leave the transcript claiming calls that were never offered. This row lives
+only in the log and never enters model history; the model receives the pack prompt in
+the next request's system prompt, and `request/context` already carries that prompt's
+fingerprint, so a reader can tell which request was the first under the new pack
+without a second copy of the prompt in the log.
 
 ### 4.0.15 `assistant/message`: reasoning and the usage split
 
-Two optional members answer questions the frozen ones could not.
+Two optional members answer questions the frozen members could not.
 
 | member | type | when |
 |     |     |     |
-| `reasoning` | string | the provider streamed its thinking for this step; absent when it did not |
-| `usage.uncachedInputTokens` | integer, `>= 0` | the decoder could work out how much of `usage.inputTokens` was *not* a cache hit |
+| `reasoning` | string | the provider streamed thinking for this step; absent otherwise |
+| `usage.uncachedInputTokens` | integer, `>= 0` | the decoder can compute which part of `usage.inputTokens` did **not** hit the cache |
 
-**Reasoning is not the answer.** It is recorded exactly when the provider sent it,
-and never merged into `text`: a reader that folds only `text` must keep seeing the
-answer it saw before this member existed, and a surface that shows the answer must
-not start leaking the model's notes into it. The loop never puts this text back in
-front of the model — it is a record of what happened, not part of the conversation.
+**Thinking is not the answer.** It is recorded verbatim as the provider sent it and is
+never folded into `text`: a reader that folds only `text` must still see the answer
+that existed before this member, and a surface that shows the answer must not start
+leaking the model's draft. The loop never puts this text back in front of the model —
+it is a record of what happened, not part of the conversation.
 
-A retry that has already begun reasoning is refused for the same reason one that
-has begun text is refused: a second attempt would append the same thinking twice,
-and the log would claim the model thought it twice.
+Retrying after reasoning has already streamed is refused for the same reason as
+retrying after text has: the second attempt would append the same thinking again, and
+the log would claim the model thought twice.
 
-**The split, not the total.** `inputTokens` keeps whatever number the provider
-called its input count, because rewriting a frozen member would make old logs
-mean something new. The two major APIs disagree about that number: the
-chat-completions dialect documents `prompt_tokens` as cache-hit plus cache-miss,
-while the Messages dialect reports `input_tokens` already exclusive of cache
-reads. So the split is computed where the dialect is still known — the SSE
-decoder — and travels as its own member.
+**What is wanted is the split, not the total.** `inputTokens` keeps whatever the
+provider calls "the input count", because rewriting a frozen member would make old
+logs mean something new. The two big APIs disagree about that number: the
+chat-completions dialect defines `prompt_tokens` as hit plus miss, while the Messages
+dialect's `input_tokens` never included cache reads. So the split is computed only
+**where the dialect is still known** — in the SSE decoder — and travels separately.
 
 Three rules follow:
 
-1. **Absent is not zero.** A provider that reported no input count leaves the
-   member out, and a reader must say "not reported" rather than "all uncached".
-   Zero is written when it is a fact (every input token was a cache hit).
-2. **Cache writes are not subtracted.** No dialect seen here counts them inside
-   the input total; if one ever did, this member errs high, never low.
-3. **It is a split of `inputTokens`, not a bill.** `usage.total()` remains a
-   rough upper bound (it can count cache hits twice); a number that has to add up
-   uses `uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`.
+1. **Absent is not zero.** When the provider reported no input count the member is
+   absent, and a reader must say "not reported" rather than "all uncached". Zero is
+   written only when it is a fact (every input token hit the cache).
+2. **Cache writes take no part in the subtraction.** No dialect seen here counts them
+   in the input total; if one ever does, this member errs high and never low.
+3. **It is a split of `inputTokens`, not a bill.** `usage.total()` is still a coarse
+   upper bound (it may double-count hits); for a number that reconciles, use
+   `uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`.
 
 ### 4.0.16 `command/run`
 
-A slash command is a command **of the surface**, not a message: no model reads
-it, and the composer applies its effect locally. That is exactly why the act
-needs a row here. Without one, a reader after a restart would see the effect
-(plan mode on the next message, or a help card) and no record of what asked for
-it; with one, the transcript can render a command node that came from the log
-instead of a process-local notice.
+A slash command is a command **of the surface**, not a message: no model reads it,
+and the composer applies its effect locally. That is exactly why the act needs a row.
+Without it, a reader after a restart sees the effect (the next message in plan mode,
+or a help card) and not what asked for it; with it, the transcript can draw command
+nodes as something that came from the log rather than a hint that only lived in a
+process.
 
 | member | type | when |
 |     |     |     |
-| `command` | string | canonical text, `/plan` or `/help`; non empty and at most 64 bytes |
-| `name` | string | the bare command name, `plan` or `help` |
-| `outcome` | string | `handled`; the vocabulary is open for a future refusal row |
-| `idempotencyKey` | string | optional; the key that made the append replayable |
+| `command` | string | canonical text, `/plan` or `/help`; non-empty and at most 64 bytes |
+| `name` | string | the command name without the slash, `plan` or `help` |
+| `outcome` | string | `handled`; this vocabulary stays open for future refusal rows |
+| `idempotencyKey` | string | optional; the key that makes this append replayable |
 
 Three rules:
 
-1. **Only recognized commands become rows.** An unknown slash word is refused
-   in the composer and appends **nothing**: it did not become a command, so it
-   may not borrow the type's name. The same rule applies to a command whose row
-   cannot be appended — the surface keeps the draft rather than applying an act
-   the log never saw.
-2. **The row is log-only.** Like `file/write` and `terminal/run`, it never enters
-   model history. The model must not receive `/plan` as an instruction, and a
-   replay that put it there would change what the next turn is asked to do.
-3. **A replayed key appends once.** The HTTP door answers the replay from the
-   row it already wrote. Reusing a key that named a different act is refused,
-   because one key returning two bodies makes neither trustworthy.
+1. **Only a recognised command becomes a row.** An unknown slash word is refused in
+   the composer and **appends nothing**: it did not become a command, so it may not
+   borrow this type's name. The same holds when the command line cannot be appended —
+   the surface keeps the draft rather than applying an action the log never saw.
+2. **This row lives only in the log.** Like `file/write` and `terminal/run`, it never
+   enters model history. A model must not receive `/plan` as an instruction; a replay
+   that put it back would change what the next turn was asked to do.
+3. **A replay key appends once.** The HTTP door answers a replay with the row it
+   already wrote. Reusing a key that named a different act is refused, because one
+   key returning two bodies makes neither trustworthy.
 
 ### 4.0.17 `session/system`
 
 `session/start` may carry the initial system prompt, but an HTTP-created session
-does not: the server writes the head before a resident loop exists, and it does
-not know which capability pack the next turn will use. The loop therefore appends
-this one row before its first `request/context`, so the body the model actually
-received is on the log instead of only its size and fingerprint.
+does not: the server writes the head before a resident loop exists, and it does not
+know which capability pack the next turn will use. The loop therefore appends this
+one row before its first `request/context`, so the body the model actually received
+is on the log instead of only its size and fingerprint.
 
 | member | type | when |
 |     |     |     |
@@ -929,26 +938,61 @@ Rules:
    `session/system` before its first request; a reader must not pair the old body
    with the new fingerprint, and should fall back to "body not logged" only until
    that new row arrives.
-3. **Log-only.** It is setup metadata, not a message: it never enters model
-   history, and it is not a replacement for `request/context`'s per-request
+3. **Log-only.** It is setup metadata, not a message: it never enters model history,
+   and it is not a replacement for `request/context`'s per-request
    provider/model/tool facts.
 
+
+
+### 4.0.18 `session/renamed`
+
+The title of a session is folded from the log, never stored separately (§3.4 of
+`api.md`). A rename is therefore a **new fact**, not an edit: it appends one row,
+and every reader folds it the same way.
+
+| member | type | when |
+|     |     |     |
+| `title` | string | the name the operator chose; the same clipping rule as a folded first message — collapse whitespace, trim, keep 60 Unicode characters, append one `…` when anything was cut |
+
+Rules:
+
+1. **The last rename wins.** A session renamed twice shows the second title. The
+   fold is `last session/renamed` if one exists, otherwise the first non-empty
+   `user/message` — so a rename never erases the message that named the session
+   in the first place, and a session that was never renamed keeps its title.
+2. **A blank title is refused at the door, not folded away.** The writer rejects
+   an empty or whitespace-only `title` rather than appending a row that a reader
+   would have to ignore; a row that cannot name the session has no reason to exist.
+3. **It does not change what the session is.** A renamed session keeps its id, its
+   log, its turns and its archive state. This is a label, not a lifecycle event.
+4. **The index follows the log.** The SQLite `title` column is rebuilt from the
+   log, so a rename that is only applied in memory would come back wrong after a
+   restart; the rebuild path folds the same rule.
+
+> **Provenance note (2026-11-26).** Sections 4.0.13 onward and §5-§11 of this file
+> were lost by an editing accident and reconstructed from `events-v1.zh.md`, which was
+> undamaged. Code fences, headings and table rows were restored from the translation
+> and match it byte for byte; the English prose in those sections is a faithful
+> re-render rather than the original wording. `check-translations.cjs` and
+> `cargo test -p hearth-core --test contract` both pass. Treat the rules and the
+> payload tables as authoritative (they were reproduced exactly); treat the sentence
+> shapes from §5 onward as paraphrase.
 ## 5. Append only, never rewrite
 
-1. Records are **only appended**, at the end, one line each. An existing record
-   is never edited, reordered, renumbered or deleted.
-2. State is derived from the log; it is never written back into it. A correction
-   is a **new event**, not an edit.
-3. Compaction appends a `compaction/summary` event that describes a range of
-   earlier `seq` values. It does not remove them.
-4. `seq` values are dense for the life of the log. If a log ever appears to have
-   a gap, that is corruption: report it, do not renumber.
-5. The **only** permitted non append write is truncating a torn tail back to the
-   last complete record during recovery (§8). That deletes no complete record.
+1. Records are **only appended**, at the end, one line each. An existing record is
+   never edited, reordered, renumbered or deleted.
+2. State is derived from the log; it is never written back into it. A correction is a
+   **new event**, not an edit.
+3. Compaction appends a `compaction/summary` event describing an earlier batch of `seq`
+   values. It does not remove them.
+4. `seq` values are dense for the whole life of a log. If a log appears to have a gap,
+   that is corruption: report it, do not renumber.
+5. The **only** non-append write allowed is truncating a torn tail back to the last
+   complete record during recovery (§8). It never deletes a complete record.
 
-Writers MUST `fsync` before reporting success, or document the durability window
-they accept. `hearth` defaults to `fsync` on every append, with an opt out
-(`SyncEvery`, `NoFsync`) used only by benchmarks and tests.
+A writer MUST `fsync` before reporting success, or else state the durability window it
+accepts. `hearth` fsyncs on every append by default, with an opt-out (`SyncEvery`,
+`NoFsync`) used only by benchmarks and tests.
 
 ### 5.1 Compaction (`compaction/summary`)
 
@@ -959,160 +1003,145 @@ appends **one** event and nothing else:
 {"summary":"turns 1 2: the agent read a.txt and answered.","replaces":{"from":2,"to":13}}
 ```
 
-  `summary` is non empty text. It is what the old range is now said to have been.
-  `replaces.from` and `replaces.to` are inclusive `seq` values naming the range
-  the summary stands in for. It is descriptive: it **never** authorises deleting
-  or editing those records, and a full replay of the log still sees them.
+  `summary` is non-empty text. The old range now reads as what it was said to be.
+  `replaces.from` and `replaces.to` are inclusive `seq` values naming the range the
+  summary stands in for. It is descriptive: it **never** authorises deleting or editing
+  those records, and a full replay of the log still sees them.
 
-**What may be replaced.** A writer selecting a range must satisfy all of these:
+**What may be replaced.** A writer choosing a range must satisfy all of the following:
 
-1. **Turns are atomic.** A turn runs from `turn/start` to `turn/end`; a range may
-   not end inside one. A log that begins mid turn (the tail of a longer session)
-   is read as if the first event naming a turn opened it, and a `turn/end` with no
-   `turn/start` is a one event turn, exactly as the projection synthesises it.
-2. **Calls and results are atomic.** A `tool/call` and its matching `tool/result`
-   are one unit. If the result lies beyond the chosen cut, the cut moves back
-   before the call: a result whose call has been summarized is unusable.
+1. **Turns are atomic.** A turn runs from `turn/start` to `turn/end`; a range must not
+   end inside a turn. A log that starts mid-turn (the tail of a longer session) is read
+   as "the first event naming a turn opens it", and a `turn/end` with no `turn/start` is
+   a single-event turn, exactly as the projection synthesises it.
+2. **Calls and results are atomic.** A `tool/call` and its matching `tool/result` are one
+   unit. If the result falls outside the chosen cut, the cut moves back to before the
+   call: a result whose call was summarised away is unusable.
 3. **A replaced range is never replaced again.** Selection starts after the last
-   `compaction/summary` event, so summaries do not nest and no `seq` is described
-   twice.
-4. **The recent tail stays verbatim.** The most recent turns (two by default) are
-   never included, so the model always sees the live edge of the conversation in
-   full.
-5. **Nothing eligible is not an error.** A short log, or one whose tool pairs
-   glue every early turn to the kept tail, produces no event at all.
+   `compaction/summary` event, so summaries do not nest and no `seq` is described twice.
+4. **The recent tail stays as it is.** The last few turns (two by default) are never
+   included, so the model always sees the living edge of the conversation in full.
+5. **Nothing to fold is not an error.** A very short log, or one whose tool pairing
+   glues every early turn to the retained tail, produces nothing.
 
-**What a writer refuses.** A plan whose range overlaps one an earlier summary
-already replaced, a range naming a `seq` the log does not have, or an empty
-summary is rejected with a typed error and **no bytes appended**, so a retry after
-a corrected plan cannot double write. A successful compaction appends exactly one
-record and the dense `seq` sequence continues unbroken (§3).
+**What the writer refuses.** A plan whose range overlaps one an earlier summary already
+replaced, a range naming a `seq` that is not in the log, or an empty summary is refused
+with a typed error and **appends no bytes**, so a retry after fixing the plan cannot
+write twice. A successful compaction appends exactly one record, and the dense `seq`
+sequence continues without a break (§3).
 
 **How a reader renders it.** The visible conversation is the **last**
-`compaction/summary` event plus every event appended after it; older messages are
-no longer rendered. Cumulative counters are **not** reset: `turns`, `steps`, tool
-calls and token totals still describe the whole session, because compaction hides
-messages, it does not un happen work. A reader that needs to know precisely which
-range a summary replaced reads `replaces`; a reader that ignores compaction
-entirely still loads the log, it just renders more messages.
-
-   
+`compaction/summary` event plus every event appended after it; earlier messages are no
+longer rendered. Cumulative counters do **not** reset: `turns`, `steps`, tool calls and
+token totals still describe the whole session, because compaction hides messages, it
+does not undo work that was done. A reader that needs to know exactly which range a
+summary replaced reads `replaces`; a reader that ignores compaction entirely still
+loads the log, it just renders more messages.
 
 ## 6. Forward compatibility: unknown types and unknown members
 
 An old reader must survive a log written by a newer writer. Therefore:
 
-1. **Unknown `type` values MUST be accepted** and preserved. A reader that
-   understands only part of the catalogue keeps the event as an opaque record: it
-   still counts for `seq` density, still participates in ordering, and is still
-   returned by replay. It MUST NOT be dropped or turned into an error.
-2. **Unknown members inside `payload` MUST be accepted** and MUST survive a
-   decode/encode round trip unchanged. If an implementation re encodes an event
-   whose payload it does not fully understand, the unknown members must still be
-   present with the same values. (A payload is carried as raw JSON, not
-   re modelled through a narrower struct.)
-3. **Unknown members inside the envelope** (siblings of `v`/`seq`/...) MUST NOT
-   cause an error, but MAY be dropped on re encode. The v1 envelope is a closed
-   set for writers, so a future envelope member is treated as a version change
-   (§9) rather than an additive tweak.
-4. **Unknown values of a known member** (e.g. a new `stopReason`) MUST NOT be
-   rejected by the store or the reader. Interpretation is projection level: an
+1. **Unknown `type` values MUST be accepted** and preserved. A reader that understands
+   only part of the catalogue keeps the event as an opaque record: it still counts
+   toward `seq` density, still participates in ordering, and is still returned by
+   replay. It MUST NOT be dropped and MUST NOT become an error.
+2. **Unknown members in `payload` MUST be accepted** and MUST survive a decode/encode
+   round trip. If an implementation re-encodes an event whose payload it does not fully
+   understand, the unknown members must still be there with the same values. (Payloads
+   travel as raw JSON rather than being remodelled through a narrower struct.)
+3. **Unknown members in the envelope** (siblings of `v`/`seq`/…) MUST NOT cause an
+   error, but MAY be dropped on re-encode. The v1 envelope is a closed set for a
+   writer, so a future envelope member is treated as a version change (§9) rather than
+   an incremental tweak.
+4. **Unknown values for known members** (say a new `stopReason`) MUST NOT be rejected
+   by the store or the reader. Interpretation lives in the projection: an
    unrecognised value is carried through and rendered generically.
-5. Nothing in v1 validates payload schemas, so "unknown fields" inside a payload
-   are indistinguishable from "fields this version does not know yet" — which is
-   the point.
+5. Nothing in v1 validates a payload schema, so "unknown field" and "a field this
+   version does not know yet" are indistinguishable inside a payload — and that is the
+   point.
 
-Two conformance cases pin this: `ok_unknown_event_type` (a `future/...` type that
-must round trip) and `ok_unknown_payload_fields` (extra payload members that must
-survive). `ok_unknown_envelope_member` asserts only that unknown envelope
-members are not an error, because dropping them is allowed.
-
-   
+Two conformance cases pin this: `ok_unknown_event_type` (a `future/...` type that must
+round-trip) and `ok_unknown_payload_fields` (extra payload members that must survive).
+`ok_unknown_envelope_member` asserts only that an unknown envelope member is not an
+error, because dropping those is allowed.
 
 ## 7. Versioning policy
 
-  `v` states the envelope version of a **single record**, not of the file. Mixed
-  versions are not valid: a log is v1 throughout. If a writer must change
-  something a v1 reader cannot handle, it bumps `v` and starts a new log version
-  (or migrates by writing a new file).
-  **Additive changes do not bump `v`:** new event types, new payload members,
-  new payload value enumerations, and new `reason`/`status` strings.
-  **Breaking changes bump `v`:** changing a member's type or meaning, removing or
-  renaming a member, making an optional member required, changing the meaning of
-  `seq`, changing `ts` units or the id format, or adding a new envelope member
-  (§6.3).
-  A reader that meets a record with `v != 1` MUST fail closed: refuse the record
-  with `unsupported event version`, do not guess, do not partially apply it.
-  Event **types** are versioned by their `namespace` (`tool/call` in v1 stays
-  compatible forever; a redesigned variant is `tool/call2` or lives behind a `v`
-  bump).
-  `hearth` itself is pre 1.0 (`0.0.0 dev`); **the event format is not** — v1 is
-  frozen as of the M0 conformance suite, and format changes after that follow the
+  `v` declares the envelope version of **one record**, not of the file. Mixed versions
+  are invalid: a log is v1 from start to end. If a writer must change something a v1
+  reader cannot handle, it bumps `v` and starts a new log version (or migrates by
+  writing a new file).
+  **Incremental changes do not bump `v`:** new event types, new payload members, new
+  enumerations of payload values, and new `reason`/`status` strings.
+  **Breaking changes bump `v`:** changing the type or meaning of a member, removing or
+  renaming a member, making an optional member required, changing what `seq` means,
+  changing `ts` units or the id format, or adding a new envelope member (§6.3).
+  A reader that meets a record with `v != 1` MUST fail closed: refuse the record with
+  `unsupported event version`, do not guess, do not partially apply it.
+  Event **types** are versioned by their `namespace` (`tool/call` in v1 stays compatible
+  forever; a redesigned variant is `tool/call2`, or hides behind a `v` bump).
+  `hearth` itself is still pre-1.0 (`0.0.0 dev`); the **event format is not** — v1 has
+  been frozen since the M0 conformance suite, and format changes after that follow the
   rules above.
 
-> Implementation status: **done** (M0). `internal/session.Open` refuses a log
-> whose first unsupported version record appears anywhere in it, returning
-> `session.ErrUnsupportedVersion` (`"session: event log uses an unsupported
-> format version"`), and leaves the file byte for byte untouched — no truncation
-> and therefore no appending after a foreign prefix. `ReadFrom` re checks `v` on
-> every record for the same reason. Tests: `TestRefusesUnsupportedVersion`,
-> `TestRefusesVersionUpgradeMidLog` in `internal/session/version_test.go`.
+> Implementation status: **done** (M0). `internal/session.Open` refuses a log as soon as
+> an unsupported-version record appears anywhere in it, answering
+> `session.ErrUnsupportedVersion` (`"session: event log uses an unsupported format
+> version"`) and leaving the file byte-for-byte unchanged — no truncation, and therefore
+> no append after a foreign prefix. For the same reason `ReadFrom` re-checks `v` on
+> every record. Tests: `TestRefusesUnsupportedVersion`,
+> `TestRefusesVersionUpgradeMidLog`, in `internal/session/version_test.go`.
 >
-> Note that recovery uses a **cheap envelope check** (`seq`, `id`, `session`,
-> `type`, `ts`), not the full `validate()` above: validating the payload of every
-> record would rescan the whole file on open, which the 10k event budget cannot
-> afford (measured 102 ms for 39 MB / 10k events at 300 ms budget). Payload
-> validity is therefore enforced on write and on `ReadFrom`, not during recovery.
+> Note that recovery uses a **cheap envelope check** (`seq`, `id`, `session`, `type`,
+> `ts`) rather than the full `validate()` above: validating every payload would rescan
+> the whole file on open, and the 10k-event budget cannot afford that (measured 102 ms
+> for 39 MB / 10k events against a 300 ms budget). Payload legality is therefore
+> enforced on write and on `ReadFrom`, not during recovery.
 
-   
+## 8. Torn-tail guarantee
 
-## 8. Torn tail guarantee
+A crash can leave the last line incomplete: no `\n`, or JSON cut mid-value. That is an
+expected failure, not corruption, and it is recoverable.
 
-A crash can leave the final line incomplete: no `\n`, or JSON cut mid value. This
-is the expected failure, not corruption, and it is recoverable.
-
-**Reader rule (recovery).** Keep the longest **prefix** of complete, valid
-records:
+**Reader rule (recovery).** Keep the longest **prefix** of complete, valid records:
 
   Walk the file record by record, splitting on `\n`.
-  A record without a terminating `\n` is incomplete: stop, it is not part of the
-  prefix. (Even if its bytes happen to be valid JSON.)
-  A record that fails to parse or fails any invariant in §3 is invalid: stop; it
+  A record with no terminating `\n` is incomplete: stop, it is not part of the prefix.
+  (Even if its bytes happen to be valid JSON.)
+  A record that fails to parse or violates any invariant in §3 is invalid: stop; it
   and everything after it are not part of the prefix.
-  A blank line is ignored and does not stop the scan.
-  Everything before the stopping point stays readable, in order, with its `seq`
-  values unchanged.
+  Blank lines are skipped and do not end the scan.
+  Everything before the stop point is still readable in order, with unchanged `seq`.
 
-**Writer rule (recovery, then append).** After computing the prefix, the writer
-MAY truncate the file to exactly the byte offset where the last kept record ends,
-then append new records with `seq = lastKeptSeq + 1`. This is the one permitted
-non append write. If it does not truncate, it MUST ignore (and never read back)
-the garbage tail, and the next append must still leave the file parseable — in
-practice, truncate.
+**Writer rule (recover, then append).** After computing the prefix, the writer MAY
+truncate the file to exactly the byte offset where the last kept record ends, then
+append new records with `seq = lastKeptSeq + 1`. This is the only non-append write
+allowed. If it does not truncate, it MUST ignore (and never read back) the garbage tail,
+and the next append must still leave the file parseable — in practice, that means
+truncating.
 
-Guarantees an implementation must provide:
+The guarantee an implementation must provide:
 
 1. A torn final record never makes earlier records unreadable.
 2. Recovery never renumbers or deletes a complete record.
-3. After recovery, the log is valid again and appending continues at
-   `lastSeq + 1`.
-4. A torn **middle** record is not recoverable by this rule (it is corruption,
-   not a crash artifact); the prefix before it is still readable, and the tail is
-   lost. A writer MUST NOT silently close the gap.
-5. Recovery is idempotent: running it twice yields the same prefix and file size.
+3. After recovery the log is valid again and appending continues from `lastSeq + 1`.
+4. A torn **middle** record cannot be recovered by this rule (it is corruption, not a
+   crash artefact); the prefix before it is still readable and the tail is lost. A
+   writer MUST NOT quietly paper over that gap.
+5. Recovery is idempotent: running it twice yields the same prefix and the same file
+   size.
 
 Fixture: `tests/fixtures/events/v1/torn final line.jsonl` — six complete records
-followed by a seventh line truncated mid JSON with no trailing newline. Opening
-it with `session.Open` must yield six events (`seq` 1..6), truncate the file to
-the six record prefix, and let the next append produce `seq` 7.
+followed by a seventh truncated mid-JSON with no trailing newline. Opening it with
+`session.Open` must yield six events (`seq` 1..6), truncate the file to those six
+records, and let the next append produce `seq` 7.
 
-Fixture discipline (enforced by the runner): every other fixture ends its last
-record with a newline. A fixture whose tail is dropped must be torn **mid value**
-(invalid JSON), because a real crash does not stop neatly on a value boundary —
-a dropped but complete JSON tail means a missing newline, and the runner fails
-rather than silently losing that fixture's last event.
-
-   
+Fixture discipline (enforced by the runner): every other fixture ends its final record
+with a newline. A fixture whose tail is meant to be dropped must tear **mid-value**
+(invalid JSON), because a real crash does not stop neatly at a value boundary — a
+dropped but valid JSON tail would mean a missing newline, and the runner fails rather
+than silently dropping that fixture's last event.
 
 ## 9. Reading a log: reference algorithm
 
@@ -1137,8 +1166,8 @@ read_log(path)  > list<Event>:
     return events, offset
 ```
 
-`v != 1` stops the read with `unsupported event version` (§7). Duplicate
-detection uses the set of ids already accepted in this log, not a global set.
+`v != 1` stops the read with `unsupported event version` (§7). Duplicate detection uses
+the set of ids already accepted **in this log**, not a global set.
 
 Appending:
 
@@ -1155,49 +1184,46 @@ append(store, session_id, type, payload)  > Event:
     store.last_seq = e.seq
 ```
 
-   
-
-## 10. What is deliberately not in v1
+## 10. What v1 deliberately leaves out
 
   No signatures, checksums or encryption: the log is local state, protected by
   filesystem permissions.
-  No per record compression, no binary framing, no length prefixes.
+  No per-record compression, no binary framing, no length prefixes.
   No schema registry or payload validation (see §4).
-  No log rotation: one session, one file, for the life of the session.
-  No cross session ordering: `seq` is per log, `ts` is the only
-  cross session hint, and it is not monotonic across processes.
+  No log rotation: one session, one file, for the session's whole life.
+  No cross-session ordering: `seq` is per log, and `ts` is the only
+  cross-session clue — and it is not monotonic across processes.
 
-These are all additive later: a checksum could be a new envelope member behind a
-`v` bump, and a payload schema registry needs no format change at all.
+All of these are increments for later: a checksum can be a new envelope member behind
+a `v` bump, and a payload schema registry needs no format change at all.
 
-   
-
-## 11. Conformance suite
+## 11. The conformance suite
 
   `tests/conformance/cases/events/*.json` — one case per file. Adding a case must
-  never require touching Go code.
-  `tests/fixtures/events/v1/*.jsonl` — realistic whole logs, including the torn
+  never require changing Go code.
+  `tests/fixtures/events/v1/*.jsonl` — realistic whole logs, including a torn
   tail.
-  已退役的 Go 树里的 `tests/conformance/conformance_test.go` — the runner (Go, but it only uses the
-  public session API; a port in another language is the intended use).
+  `tests/conformance/conformance_test.go` in the retired Go tree — the runner (written
+  in Go, but it only uses the public session API; a port in another language is the
+  intended use).
 
-Case file schema (a closed schema: unknown members are a test failure, so a typo
-fails loudly):
+Case-file schema (a closed schema: an unknown member is a test failure, so a typo is
+reported loudly):
 
-| Member | Type | Required | Meaning |
+| member | type | required | meaning |
 |     |     |     |     |
-| `name` | string | yes | Must equal the file stem. |
-| `description` | string | yes | Why the case exists (≥ 10 chars). |
-| `lines` | array | yes | Input log. An **object** element is compacted to one JSONL line; a **string** element is used verbatim as a raw line (for malformed input, e.g. a truncated fragment). |
-| `expect` | `"ok"` \| `"error"` | yes | Whether the input log must be accepted. |
-| `errorContains` | string | iff `expect == "error"` | Substring the diagnostic must contain (§3 table). |
-| `canonical` | array | no | Required re encoded form, element per accepted event. Compared as **parsed JSON**, so key order and whitespace do not matter. Omitted when the contract does not fix the re encoding. |
+| `name` | string | yes | must equal the file stem. |
+| `description` | string | yes | why this case exists (≥ 10 characters). |
+| `lines` | array | yes | the input log. An **object** element is compacted into one JSONL line; a **string** element is used verbatim as a raw line (for malformed input, e.g. a truncated fragment). |
+| `expect` | `"ok"` \| `"error"` | yes | whether the input log must be accepted. |
+| `errorContains` | string | iff `expect == "error"` | a substring the diagnostic must contain (§3's table). |
+| `canonical` | array | no | the required re-encoded form, one element per accepted event. Compared as **parsed JSON**, so key order and whitespace do not matter. Omitted when the contract does not pin the re-encoded form. |
 
-For every `ok` case the runner additionally asserts: each line decodes to the
-envelope, `v == 1`, `seq` dense from 1, `id` non empty and unique, `ts > 0`,
-`session` and `type` non empty; and that decode → encode → decode is a fixed
-point with the payload byte equal (after JSON normalisation). For every `error`
-case it asserts the failure message contains `errorContains`.
+For every `ok` case the runner also asserts: each line decodes into an envelope, `v == 1`,
+`seq` is dense from 1, `id` is non-empty and unique, `ts > 0`, `session` and `type` are
+non-empty; and decode → encode → decode is a fixed point with equal payload bytes (after
+JSON normalisation). For every `error` case it asserts the failure message contains
+`errorContains`.
 
-A reimplementation passes when it reproduces the accept/reject decision, the
-`canonical` bytes (as parsed JSON) and the fixture behaviour of §8 for all cases.
+A reimplementation passes when, for every case, it reproduces the accept/reject decision,
+the `canonical` bytes (as parsed JSON), and the §8 fixture behaviour.

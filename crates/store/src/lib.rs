@@ -8,6 +8,8 @@
 //! names. Errors are `hearth_core::Error`; see `crates/core/README.md` for the
 //! error vocabulary. Timestamps are i64 milliseconds since the Unix epoch.
 
+#![forbid(unsafe_code)]
+
 mod cursor;
 mod rebuild;
 mod schema;

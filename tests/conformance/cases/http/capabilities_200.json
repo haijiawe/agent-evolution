@@ -1,0 +1,15 @@
+{
+  "name": "capabilities_200",
+  "description": "The snapshot names every group even when empty, and always carries the build vocabulary (events and routes).",
+  "request": {
+    "method": "GET",
+    "path": "/api/capabilities"
+  },
+  "expect": {
+    "status": 200,
+    "notEmpty": [
+      "events",
+      "routes"
+    ]
+  }
+}

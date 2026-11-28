@@ -1,0 +1,29 @@
+   Compiling hearth-cli v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.73s
+     Running unittests src\lib.rs (C:\hearth-target\hearth\debug\build\hearth-cli/0099eef154f8c253\out\hearth_cli-0099eef154f8c253.exe)
+
+running 9 tests
+test attachments::tests::only_image_families_are_inlined ... ok
+test attachments::tests::a_message_without_attachments_contributes_nothing ... ok
+test attachments::tests::a_reference_without_an_id_is_not_read ... ok
+test attachments::tests::a_missing_body_is_skipped_rather_than_fatal ... ok
+test attachments::tests::an_approved_outside_tool_image_is_read_again ... ok
+test attachments::tests::an_uploaded_image_becomes_an_image_part ... ok
+test attachments::tests::a_tool_that_returned_an_image_is_read_again_from_the_workspace ... ok
+test attachments::tests::a_tool_image_path_outside_the_workspace_is_not_opened ... ok
+test attachments::tests::a_tool_meta_naming_a_file_that_is_no_longer_an_image_is_skipped ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 246 filtered out; finished in 0.01s
+
+     Running unittests src\main.rs (C:\hearth-target\hearth\debug\build\hearth-cli/a55790321340cb50\out\hearth-a55790321340cb50.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli.rs (C:\hearth-target\hearth\debug\build\hearth-cli/e07b3bc9e9365ec6\out\cli-e07b3bc9e9365ec6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+

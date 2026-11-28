@@ -33,7 +33,8 @@ pub struct Facts<'a> {
 /// it builds the tool objects — so it is called once, at startup, while the
 /// report is being assembled.
 fn builtin_tools() -> Vec<Entry> {
-    let default = hearth_tool::Options::new(hearth_tool::DefaultLimits);
+    let mut default = hearth_tool::Options::new(hearth_tool::DefaultLimits);
+    default.browser = hearth_tool::builtin::BrowserCheck::available();
     hearth_tool::names(&default)
         .into_iter()
         .map(|name| Entry::new(name.clone(), describe_tool(&name).to_string(), true))
@@ -53,10 +54,14 @@ fn describe_tool(name: &str) -> &'static str {
         "fs_glob" => "按通配符找文件",
         "fs_grep" => "按正则搜索文件内容",
         "read_image" => "把一张图片读进对话（只在沙箱允许读它的路径范围内）",
-        "shell" => "在工作区里跑一条命令，输出受截断限制",
+        "shell" => "在工作区里跑一条命令；可请求一次审批后的无沙箱执行，输出受截断限制",
         "worktree" => "在 git 里建、列、删工作树",
         "present" => "把一个文件交给操作者（登记路径，不改内容）",
         "todo_write" => "维护本轮的任务清单",
+        "environment" => "读 .hearth/environment.json 的 setup / verify 声明（只读，不执行）",
+        "browser_check" => {
+            "用本机无头 Edge/Chrome 打开并核对一个本机页面，可截图、点按、读控制台错误"
+        }
         "web_fetch" => "抓一个 URL 并抽成文本",
         "web_search" => "向已配置的搜索端点查询",
         "skill" => "按需读取一个技能",
@@ -353,6 +358,7 @@ mod tests {
             "worktree",
             "present",
             "todo_write",
+            "environment",
         ] {
             assert!(
                 names.contains(&expected),

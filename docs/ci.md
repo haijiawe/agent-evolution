@@ -12,7 +12,9 @@
 | `test` | ubuntu-latest、windows-latest | 在最低支持的 rustc（1.89，由 `rusqlite` 定）上构建并跑全部测试 |
 | `sandbox-macos` | macos-latest | 在真实内核上跑 `crates/sandbox/tests/macos.rs`：模式矩阵、写范围、`read-only`、`extra_write`、网络两个方向 |
 | `lint` | ubuntu-latest | 在当前 stable 上跑 `cargo fmt --check` 和 `cargo clippy --workspace --all-targets -- -D warnings` |
-| `web` | ubuntu-latest | `npm ci`、`tsc --noEmit`、`vitest run`、`vite build`，以及 2,000,000 字节的 bundle 上限 |
+| `web` | ubuntu-latest | `npm ci`、`tsc --noEmit`、`vitest run`、`vite build`，以及 `web/scripts/bundle-budget.cjs` 的三条上限（首屏 600 KiB gzip / 700,000 字节 raw，懒加载那一组 1600 KiB gzip） |
+
+那三条上限里只有 gzip 那条是承诺，另外两条不是同一类数字——脚本头部逐条写明了它们的来历（raw 那条写下时首屏是 403,076 字节，此后没有人重新反推过）。2026-11-24 在这台机器上实测：把英文表拆成独立 chunk 之后首屏是 **698,275 raw / 213,633 gzip，三条都过**；拆分之前是 752,225 raw，raw 那条超。数字与来历记在 [web/README.md](../web/README.md)。余量只剩 1,725 字节，所以两条根子上的出路（给静态资源发 gzip，或者重新反推 raw 这条线）仍然没做。
 
 刻意用两套工具链：`test` 证明下限，`lint` 在开发者干活的地方跑。钉死工具链的 lint 作业看不见只有更新的 clippy 才认识的 lint（`is_multiple_of` 正是那种 lint）。
 

@@ -157,6 +157,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各
 | `session/system` | 常驻循环记录 HTTP 创建的 `session/start` 无法知道的包提示词 | `system`（截断后的正文）、`systemBytes`（完整长度）、`systemFingerprint`、`systemTruncated`、可选的 `workbench`（§4.0.17） |
 | `session/end` | 一个**终结性**会话结束时（子会话有；可续的会话没有——见下文） | `reason`（`completed` \| `aborted`）、`turns` |
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
+| `session/renamed` | 操作者给会话改了名 | `title`（§4.0.18） |
 | `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序） |
 | `turn/end` | 轮次结束时 | `reason`（`completed` \| `cancelled` \| `error`）、`steps`，可选的 `cancelledBy`（自由形式；循环写一个原因词，恢复路径写 `cli:recovery`） |
 | `step/start` | 轮次内一次模型调用开始时 | `index`（轮次内从 0 开始）、`model` |
@@ -174,7 +175,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各
 | `goal/continued` | 一个续作轮由框架开启，而不是由人开启 | `goalId`、`round`，可选的 `revision`（u64） |
 | `goal/ended` | 目标停止 | `goalId`、`reason`（`complete` \| `blocked` \| `cancelled` \| `exhausted`），可选的 `note`，可选的 `revision`（u64） |
 | `context/compressed` | 一段 seq 范围被一个模型能叫出名字的摘要替换，仅限本窗口 | `blockId`、`from`、`to`（含端点的 seq）、`summary`，可选的 `messages`，可选的 `surfaceOp`（§4.0.3） |
-| `hook/rewrite` | 一个钩子改变了 provider 即将收到的东西（§4.0.4） | `phase`（`pre step` \| `request`）、`hook`（改变了东西的钩子名字，逗号分隔）、`changed`（有几个钩子动了） |
+| `hook/rewrite` | 一个钩子改变了 provider 即将收到的东西，或一条工具结果说的话（§4.0.4） | `phase`（`pre-step` \| `request` \| `post-tool`）、`hook`（改变了东西的钩子名字，逗号分隔）、`changed`（有几个钩子动了）、可选 `callId`（仅 `post-tool`） |
 | `subagent/catalog` | 循环记录本会话启动了一个子会话（§4.0.5） | `version`（3）、`childId`、`mode`（`one shot` \| `continuable`），可选的 `label`，可选的 `name` |
 | `subagent/descriptor` | 子会话在它第一个轮次内一次性记录自己是如何被创建的（§4.0.5） | `version`（3）、`mode`、`provider`，可选的 `label`，可选的 `agentProvider` \| `agentModel` \| `agentReasoningEffort` \| `persona` \| `toolFilter` |
 | `compaction/start` | 一次压缩事务开启，在摘要器运行之前（§4.0.6） | `from`、`to`（该事务打算折叠的 seq 范围） |
@@ -336,15 +337,17 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 
 | `meta` 的成员 | 类型 | 何时 |
 |     |     |     |
-| `imagePath` | 字符串 | 工具读到的一个工作区相对路径 |
+| `imagePath` | 字符串 | 工具读到的一个工作区相对路径；工作区外获批后是绝对路径 |
+| `outsideWorkspace` | 布尔 | 只有操作者批准读取那个绝对路径时才出现，且为 `true` |
 | `mediaType` | 字符串 | `image/png`、`image/jpeg`、`image/gif`、`image/webp`、`image/bmp`、`image/tiff`、`image/x icon` 之一 |
 | `bytes` | 数字 | 读取那一刻的文件尺寸 |
 
 这些字节只到达模型一次，作为循环从 `Result.parts` 构建的一条后续 `user` 消息；它们
 永远不在日志里。之后的轮次会重新读这个路径所指的文件，这意味着图像在本次会话余下的
 时间里都可见，代价是每次读取一条很小的元数据记录——也意味着如果文件被删除或被文本
-替换，图像就干脆没了。读者必须容忍一条根本没有 `meta` 的工具消息：大多数工具没有
-什么结构化的话要说。
+替换，图像就干脆没了。绝对的 `imagePath` 只有在结果同时带 `outsideWorkspace:true` 时
+才会被跟随：这个标记由宿主在审批后写入，模型无法提供。读者必须容忍一条根本没有
+`meta` 的工具消息：大多数工具没有什么结构化的话要说。
 
 ### 4.0.3 `context/compressed` 区块
 
@@ -389,12 +392,13 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 
 ### 4.0.4 `hook/rewrite` 记录
 
-钩子是一个扩展点，它可能改变 provider 收到什么，而不改变它所依据的那条日志。存在两个
-改写阶段：`pre step`（即将发出的消息列表）与 `request`（完全构建好的请求，在工具挂上去
-之后）。钩子返回「未改变」或一个改写后的值；循环按安装顺序解析钩子，后一个钩子看到前
+钩子是一个扩展点，它可能改变 provider 收到什么，或改变一条工具结果说什么，而不改变它所
+依据的那条日志。存在三个改写阶段：`pre-step`（即将发出的消息列表）、`request`（完全构建
+好的请求，在工具挂上去之后）与 `post-tool`（一条工具结果，在工具跑完、`tool/result` 写
+下之前）。钩子返回「未改变」或一个改写后的值；循环按安装顺序解析钩子，后一个钩子看到前
 面的改动。
 
-第三个阶段 `request error` **不**改写，也**不**记录在这里：在一次请求尝试失败、而传输
+第四个阶段 `request error` **不**改写，也**不**记录在这里：在一次请求尝试失败、而传输
 策略将要放弃之后，钩子只能回答「重试还是不重试」（`HookOutcome::Retry`）。它不改变任何
 持久的东西，所以没有给它的 `hook/rewrite` 记录——它促成的重试会作为下一次 `llm/call`
 出现。
@@ -403,9 +407,10 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 
 | 成员 | 类型 | 含义 |
 |     |     |     |
-| `phase` | 字符串 | `pre step` 或 `request`。 |
+| `phase` | 字符串 | `pre-step`、`request` 或 `post-tool`。 |
 | `hook` | 字符串 | 改变了东西的钩子名字，逗号分隔。 |
 | `changed` | 整数 | 有几个钩子动了。 |
+| `callId` | 字符串 | （仅 `post-tool`）结果被改写的那次工具调用。 |
 
 惰性的情况是沉默的：某一步里没有任何钩子改变任何东西，就不写 `hook/rewrite`。正是这一点
 让读者可以说「日志里没有改写」并且是字面意思——循环不可能在不留一行的情况下改写 provider
@@ -413,9 +418,15 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 放回日志，从而使钩子失效。这一行断言的是改写*发生过*、*是谁*做的；内容只能通过在同一
 前缀上重跑同一批钩子来复原，这与 `context/compressed` 所站的是同一块地基。
 
+`post-tool` 的改写也会反映在 `tool/result.meta.hookRewrites` 上，列出同一批钩子名。这是
+同一事实的第二种读法，不是第二份真相：`tool/result` 里的输出已经是改写后的值，改写前的
+字节从不被记录。
+
 钩子不得改变模型 id（循环在调用之后会把它恢复），也不得自己追加事件——循环是唯一的写者。
-失败的钩子不会被吞掉：该步以 `error` 和 `code: hook_failed` 结束，所以一个坏掉的扩展是
-响亮的，而不是无声缺席。
+`pre-step` / `request` 的钩子失败不会被吞掉：该步以 `error` 和 `code: hook_failed` 结束，
+所以一个坏掉的扩展是响亮的，而不是无声缺席。`pre-tool` / `post-tool` 的钩子失败仍然留下
+一条 `tool/result`，`code: hook_failed`：这次调用从未启动，或它的输出被扣下。这个区分是
+刻意的——工具的副作用可能已经发生，而一条没有 `tool/result` 的 `tool/call` 是孤儿。
 
 ### 4.0.5 `subagent/catalog` 与 `subagent/descriptor` 记录
 
@@ -818,6 +829,27 @@ chat-completions 方言把 `prompt_tokens` 定义为命中加未命中，而 Mes
    「正文未写入日志」。
 3. **只在日志里。** 它是建立会话的元数据，不是消息：它从不进入模型历史，也不替代
    `request/context` 里逐次请求的 provider/model/tools 事实。
+
+### 4.0.18 `session/renamed`
+
+会话标题由日志折叠而来，从不单独存储（`api.md` §3.4）。所以改名是一条**新事实**，
+不是一次编辑：它追加一行，每个读者按同一条规则折叠。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `title` | 字符串 | 操作者选的名字；与折叠第一条消息同一套裁剪规则——压掉空白、去首尾、保留 60 个 Unicode 字符，被截断时补一个 `…` |
+
+规则：
+
+1. **最后一行为准。** 一个会话改两次名，显示的是第二个标题。折叠规则是「有
+   `session/renamed` 就取最后一条，否则取第一条非空 `user/message`」——所以改名
+   永不抹掉最初给这个会话命名的那个消息，而从未改过名的会话保持原样。
+2. **空标题在门口就被拒，不是折叠时丢掉。** 写者拒绝空串或纯空白的 `title`，
+   而不是追加一行让读者自己去忽略；一行无法给会话命名的记录没有存在的理由。
+3. **它不改变会话是什么。** 改过名的会话保留它的 id、日志、轮次与归档状态。
+   这是一个标签，不是生命周期事件。
+4. **索引跟着日志走。** SQLite 的 `title` 列由日志重建，只在内存里生效的改名会在
+   重启后变回去；重建路径折叠同一条规则。
 
 ## 5. 只追加，永不重写
 

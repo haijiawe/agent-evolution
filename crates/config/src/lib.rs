@@ -529,7 +529,7 @@ impl Config {
         // A provider entry that names nothing is a typo that would otherwise
         // read as "no backends configured" and silently run in-process.
         for provider in &self.subagent.providers {
-            if provider.name.trim().is_empty() || provider.program.trim().is_empty() {
+            if !provider.is_complete() {
                 return Err(Error::new(
                     ErrorKind::Invalid,
                     "config: subagent.providers entries need both name and program",

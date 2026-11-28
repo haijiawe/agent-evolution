@@ -33,6 +33,11 @@ pub struct Call {
     pub args: Value,
     #[serde(default)]
     pub workspace: String,
+    /// Set only by the executor after the operator approved an explicit
+    /// `escalate:true` request. A model cannot set it: arguments are decoded
+    /// separately, and this field is never serialized.
+    #[serde(skip)]
+    pub approved_escalation: bool,
     /// When this invocation must be finished by, if the tool declared a budget.
     ///
     /// Set by the executor from [`Tool::timeout`] and never serialized: it is a
@@ -58,8 +63,21 @@ impl Call {
             name: name.into(),
             args,
             workspace: workspace.into(),
+            approved_escalation: false,
             deadline: None,
         }
+    }
+
+    /// Whether the model explicitly asked to run this call outside the sandbox.
+    ///
+    /// This is an argument, not a grant: policy must turn it into an approval,
+    /// and only the executor may set [`Self::approved_escalation`] after the
+    /// operator says yes.
+    pub fn requests_escalation(&self) -> bool {
+        self.args
+            .get("escalate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 
     /// Adapt a frozen provider `ToolCall` without changing its shape.
@@ -69,6 +87,7 @@ impl Call {
             name: call.name.clone(),
             args: call.args.clone(),
             workspace: workspace.into(),
+            approved_escalation: false,
             deadline: None,
         }
     }
@@ -132,11 +151,6 @@ impl Result {
             truncated: false,
             parts: Vec::new(),
         }
-    }
-
-    pub fn with_code(mut self, code: impl Into<String>) -> Self {
-        self.code = code.into();
-        self
     }
 
     /// Attach non-text parts to this result.

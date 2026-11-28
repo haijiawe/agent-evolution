@@ -1,0 +1,23 @@
+{
+  "name": "sessions_command_unknown_422",
+  "description": "The route stores vocabulary, not arbitrary text: a command this build does not know is 422 with the known list, so a client cannot write whatever it likes into the log.",
+  "setup": "session",
+  "request": {
+    "method": "POST",
+    "path": "/api/sessions/$SESSION/command",
+    "headers": {
+      "Idempotency-Key": "conf-command-bad-key"
+    },
+    "body": {
+      "command": "/does-not-exist"
+    }
+  },
+  "expect": {
+    "status": 422,
+    "jsonContains": {
+      "error": {
+        "code": "unprocessable_entity"
+      }
+    }
+  }
+}

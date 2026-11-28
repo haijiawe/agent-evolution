@@ -1,0 +1,269 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+ *
+ * 分片：目标面板 —— 目标正文、状态 chip、轮次进度点、预算与下一轮的两列明细、四态。
+ * 来源：Morrow src/renderer/features/goal.css 的 .goal-bar 一节。搬的是它的视觉语言
+ * （左边一条状态色、金色进度点、大写小字的标签列、等宽数字），不是它的展开/收起
+ * 手势：本面板住在右画布里，本身就是展开态，没有可折叠的一行。
+ *
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close）由
+ * morrow-canvas.css 提供，这里只画这一层自己的东西，免得把右画布的骨架复制第二份。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 面板正文：参考实现的目标条是一张卡片，这里把它立成一列，卡片边线保留 ——
+   读者要能一眼看出「这几行说的是同一件事」。 */
+.morrow-root .mo-goal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+/* ---------- 目标正文 + 状态 ---------- */
+
+.morrow-root .mo-goal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+/* 目标是什么，是这块面板的第一句话：给它正文的字号，不缩成标签 */
+.morrow-root .mo-goal-objective {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-body-lg);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* 状态 chip。词与色调照参考实现的 .goal-status：进行中金色、完成 patina、
+   阻塞与取消锈红、预算用尽琥珀。颜色不是唯一信号 —— 文字就在 chip 里。 */
+.morrow-root .mo-goal-status {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-caps);
+  white-space: nowrap;
+}
+
+.morrow-root .mo-goal-status.is-active {
+  border-color: var(--line-gold);
+  background: var(--gold-ghost);
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-goal-status.is-complete {
+  border-color: var(--patina-dim);
+  background: var(--patina-dim);
+  color: var(--patina);
+}
+
+.morrow-root .mo-goal-status.is-blocked,
+.morrow-root .mo-goal-status.is-cancelled {
+  border-color: var(--rust-dim);
+  background: var(--rust-dim);
+  color: var(--rust);
+}
+
+/* 预算用尽不是失败，是「跑满了」：琥珀色是它和阻塞之间唯一的区别 */
+.morrow-root .mo-goal-status.is-exhausted {
+  border-color: var(--amber-dim);
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+
+/* ---------- 轮次与进度点 ---------- */
+
+.morrow-root .mo-goal-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.morrow-root .mo-goal-round {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  font-size: var(--fs-sm-plus);
+  letter-spacing: var(--ls-label);
+  white-space: nowrap;
+}
+
+.morrow-root .mo-goal-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.morrow-root .mo-goal-seg {
+  width: 9px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--surface-active);
+}
+
+.morrow-root .mo-goal-seg.is-done {
+  background: var(--patina);
+}
+
+.morrow-root .mo-goal-seg.is-current {
+  background: var(--gold);
+}
+
+/* 状态说明：一句话讲清「停在哪」以及它不算完成，所以和明细同一档字号，不缩 */
+.morrow-root .mo-goal-status-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+  line-height: var(--lh-readable);
+}
+
+/* ---------- 明细：大写小字标签 + 值 ---------- */
+
+.morrow-root .mo-goal-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-goal-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.morrow-root .mo-goal-label {
+  flex: 0 0 auto;
+  width: 54px;
+  padding-top: 1px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-caps);
+}
+
+.morrow-root .mo-goal-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* 「没有下一轮」压暗，但**不隐藏**：它是这个目标最重要的一句事实之一 */
+.morrow-root .mo-goal-row.is-muted .mo-goal-value {
+  color: var(--text-3);
+}
+
+.morrow-root .mo-goal-meta {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 四态：加载中 / 读失败 / 从没设过目标 ---------- */
+
+.morrow-root .mo-goal-loading {
+  margin: 0;
+  padding: 18px 2px;
+  color: var(--text-3);
+  font-size: var(--fs-base);
+}
+
+.morrow-root .mo-goal-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--rust-dim);
+  border-left: 2px solid var(--rust);
+  border-radius: var(--r-md);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-goal-error-title {
+  margin: 0;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+/* 后端原文照抄，不截断成一句概括：日志读坏了和日志不存在要能分辨 */
+.morrow-root .mo-goal-error-body {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* 「从没设过目标」是一句陈述，不是错误：虚线框、无红色，和错误块长得不一样 */
+.morrow-root .mo-goal-none {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+}
+
+.morrow-root .mo-goal-none-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+}
+
+.morrow-root .mo-goal-none-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-goal-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-goal-action {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-goal-action:hover {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+.morrow-root .mo-goal-action:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}

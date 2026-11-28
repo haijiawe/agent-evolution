@@ -1,12 +1,15 @@
-# The gate order is the CI order: formatting, lints, links, translations, architecture, tests.
+# The gate order is the CI order: formatting, lints, links, translations, architecture, tests, eval.
 # Every recipe assumes only .cargo/config.toml: no exported CC, no PATH edits,
 # no environment variables beyond what cargo reads itself.
 
-.PHONY: web build test fmt lint links translations arch check bench bench-run bench-record bench-check release
+.PHONY: web web-check build test fmt lint links doc-counts protocol translations arch eval browser-check check bench bench-run bench-record bench-check release
 
 # npm uses POSIX ';' here; the managed shell runs this recipe through bash/Git-Bash.
 web:
 	cd web; npm ci; npm run build
+
+web-check:
+	cd web; npm run typecheck; npm test; npm run build; npm run budget
 
 build:
 	cargo build --release --offline
@@ -23,13 +26,30 @@ lint:
 links:
 	node scripts/check-links.cjs
 
+doc-counts:
+	node scripts/check-doc-counts.cjs
+
+protocol:
+	node scripts/check-protocol.cjs
+
 translations:
 	node scripts/check-translations.cjs
 
 arch:
 	cargo run -q -p archcheck --offline --
 
-check: fmt lint links translations arch test bench-check
+eval:
+	cargo run -q -p hearth-cli --offline -- eval
+
+# A real-browser gate, deliberately outside `check`: it needs a Chromium
+# installation and a display-less browser launcher, which CI images do not all
+# have. Run it on a workstation after building the debug binary.
+browser-check:
+	cargo build -p hearth-cli --offline
+	node tests/browser/check.mjs
+	cargo run -q -p hearth-tool --offline --example browser_check
+
+check: fmt lint links doc-counts protocol translations arch test eval web-check bench-check
 
 bench:
 	cargo bench --offline

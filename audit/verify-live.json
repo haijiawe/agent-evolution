@@ -1,0 +1,41 @@
+{
+  "workspace": "E:\\GitHub\\我的项目\\hearth-master\\audit\\verify-live",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "workspace-write",
+  "dryRun": false,
+  "passed": 2,
+  "total": 3,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "echo verify-ok",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 98,
+      "output": "[exit code 0]\n\nverify-ok\r\n",
+      "truncated": false
+    },
+    {
+      "kind": "lint",
+      "command": "exit 3",
+      "status": "fail",
+      "exitCode": 3,
+      "code": "",
+      "durationMs": 106,
+      "output": "[exit code 3]\n",
+      "truncated": false
+    },
+    {
+      "kind": "build",
+      "command": "echo build-ok",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 107,
+      "output": "[exit code 0]\n\nbuild-ok\r\n",
+      "truncated": false
+    }
+  ],
+  "error": null
+}

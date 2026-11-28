@@ -1,0 +1,848 @@
+//! `browser_check`: let the model open a local page and say what it saw.
+//!
+//! A coding agent can run tests, but "the page renders" is not a test result
+//! until something opens the page. The repository already has a Node CDP gate
+//! for Hearth's own shell; this tool makes the same kind of evidence available
+//! to a turn. It is deliberately a *check*, not a general browsing surface:
+//!
+//! * the URL must be loopback (`localhost`, `127.0.0.1`, `[::1]`) or a
+//!   `file://` URL that resolves inside the workspace;
+//! * the browser runs headless in a throw-away profile;
+//! * the helper is Embedded Node 22 source, not a runner script borrowed from
+//!   the checkout, so the tool works outside this repository and fails clearly
+//!   when Node 22 or Edge/Chrome is missing;
+//! * selectors, text, a small action list (wait/click/type/press), one
+//!   screenshot under the workspace, and console errors are the whole result.
+//!
+//! The browser is a child of the harness, not of the shell sandbox: `browser`
+//! is a platform capability like `web_fetch`, so the policy prompt is the gate.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use hearth_exec::{Command, Pipe, Result as ExecResult, Runner};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::contract::{Call, Result, CODE_IO_ERROR, ERR_BAD_ARGS};
+use crate::Tool;
+
+pub const CODE_BAD_URL: &str = "browser_url_refused";
+pub const CODE_RUNTIME_MISSING: &str = "browser_runtime_missing";
+pub const CODE_BROWSER_MISSING: &str = "browser_not_found";
+pub const CODE_CHECK_FAILED: &str = "browser_check_failed";
+
+const HELPER: &str = include_str!("browser_helper.mjs");
+const DEFAULT_WIDTH: u32 = 1440;
+const DEFAULT_HEIGHT: u32 = 900;
+const DEFAULT_TIMEOUT_MS: u32 = 15_000;
+const MAX_SELECTORS: usize = 50;
+const MAX_TEXT_CHECKS: usize = 50;
+const MAX_ACTIONS: usize = 20;
+const MAX_URL_BYTES: usize = 4096;
+const MAX_HELPER_BYTES: usize = 2 << 20;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Args {
+    url: String,
+    allow_remote: bool,
+    selectors: Vec<String>,
+    text: Vec<String>,
+    actions: Vec<Value>,
+    screenshot: Option<String>,
+    width: u32,
+    height: u32,
+    timeout_ms: u32,
+    fail_on_console_error: Option<bool>,
+    allow_console: Vec<String>,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            allow_remote: false,
+            selectors: Vec::new(),
+            text: Vec::new(),
+            actions: Vec::new(),
+            screenshot: None,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            fail_on_console_error: None,
+            allow_console: Vec::new(),
+        }
+    }
+}
+
+/// The tool. `runner` is injectable for tests; production uses [`Pipe`], which
+/// gives the helper a deadline and keeps its output bounded.
+pub struct BrowserCheck {
+    runner: Option<Arc<dyn Runner + Send + Sync>>,
+}
+
+impl BrowserCheck {
+    pub fn new() -> Self {
+        Self { runner: None }
+    }
+
+    pub fn with_runner(mut self, runner: Arc<dyn Runner + Send + Sync>) -> Self {
+        self.runner = Some(runner);
+        self
+    }
+
+    /// Is this machine able to run the helper at all?
+    ///
+    /// The tool is advertised only when both halves exist: Node 22 (for the
+    /// global `WebSocket`) and a Chromium browser. A tool that can only fail is
+    /// worse than an absent one, so wiring asks this once at startup.
+    pub fn available() -> bool {
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *AVAILABLE.get_or_init(|| node_is_new_enough() && find_browser().is_some())
+    }
+
+    fn run_helper(&self, command: Command) -> std::result::Result<ExecResult, String> {
+        match &self.runner {
+            Some(runner) => runner.run(command).map_err(|error| error.to_string()),
+            None => Pipe.run(command).map_err(|error| error.to_string()),
+        }
+    }
+}
+
+fn node_program() -> String {
+    std::env::var("HEARTH_NODE").unwrap_or_else(|_| "node".to_string())
+}
+
+fn node_is_new_enough() -> bool {
+    let output = std::process::Command::new(node_program())
+        .arg("--version")
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim().trim_start_matches('v');
+    version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 22)
+}
+
+/// The Chromium browser this machine will use. `HEARTH_BROWSER` wins; the
+/// fallback mirrors the helper's own discovery order so the tool list and the
+/// runtime agree.
+fn find_browser() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(explicit) = std::env::var_os("HEARTH_BROWSER") {
+        candidates.push(PathBuf::from(explicit));
+    }
+    #[cfg(windows)]
+    {
+        let roots = [
+            std::env::var_os("ProgramFiles(x86)"),
+            std::env::var_os("ProgramFiles"),
+            std::env::var_os("LOCALAPPDATA"),
+        ];
+        for root in roots.into_iter().flatten() {
+            let root = PathBuf::from(root);
+            candidates.push(root.join("Microsoft/Edge/Application/msedge.exe"));
+            candidates.push(root.join("Google/Chrome/Application/chrome.exe"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let local = PathBuf::from(home).join("AppData/Local");
+            candidates.push(local.join("Microsoft/Edge/Application/msedge.exe"));
+            candidates.push(local.join("Google/Chrome/Application/chrome.exe"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for path in [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ] {
+            candidates.push(PathBuf::from(path));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for path in [
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ] {
+            candidates.push(PathBuf::from(path));
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+impl Default for BrowserCheck {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tool for BrowserCheck {
+    fn spec(&self) -> hearth_llm::ToolSpec {
+        hearth_llm::ToolSpec {
+            name: "browser_check".into(),
+            description: "Open a page in headless Edge/Chrome and verify it. \
+                By default only loopback http(s) URLs (localhost, 127.0.0.1, [::1]) or \
+                file:// URLs inside the workspace are accepted. Set allowRemote true to \
+                check an ordinary http(s) site; file:// and other schemes stay refused. \
+                Returns the title, visible selectors, required text, action results, \
+                optional screenshot under the workspace, and console errors. \
+                Requires Node 22 and Edge/Chrome on this machine. This is a check, not a \
+                persistent browser: every call gets a fresh throw-away profile."
+                .into(),
+            schema: json!({
+                "type":"object",
+                "properties":{
+                    "url":{"type":"string","description":"Loopback http(s) URL, workspace file:// URL, or an http(s) URL with allowRemote true."},
+                    "allowRemote":{"type":"boolean","description":"Allow an ordinary http(s) URL instead of only loopback. Default: false."},
+                    "selectors":{"type":"array","items":{"type":"string"},"maxItems":50,"description":"CSS selectors that must exist and be visible."},
+                    "text":{"type":"array","items":{"type":"string"},"maxItems":50,"description":"Exact strings that must appear in document.body.innerText."},
+                    "actions":{"type":"array","maxItems":20,"description":"Ordered actions: {action:\"wait\",selector,...}, {action:\"click\",selector}, {action:\"type\",selector,text}, {action:\"press\",key}.","items":{"type":"object"}},
+                    "screenshot":{"type":"string","description":"Workspace-relative PNG path; omit for no screenshot."},
+                    "width":{"type":"integer","minimum":320,"maximum":4096,"description":"Viewport width. Default: 1440."},
+                    "height":{"type":"integer","minimum":320,"maximum":4096,"description":"Viewport height. Default: 900."},
+                    "timeoutMs":{"type":"integer","minimum":1000,"maximum":60000,"description":"Whole check timeout. Default: 15000."},
+                    "failOnConsoleError":{"type":"boolean","description":"Fail when the page logs an error. Default: true."},
+                    "allowConsole":{"type":"array","items":{"type":"string"},"description":"Error text or URL fragments to ignore in the console."}
+                },
+                "required":["url"]
+            }),
+        }
+    }
+
+    fn call(&self, call: Call) -> Result {
+        let args: Args = match serde_json::from_value(call.args.clone()) {
+            Ok(args) => args,
+            Err(err) => {
+                return Result::error(ERR_BAD_ARGS, format!("browser_check: {err}"));
+            }
+        };
+        let timeout_ms = args.timeout_ms;
+        if !(1_000..=60_000).contains(&timeout_ms) {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "browser_check: timeoutMs must be between 1000 and 60000",
+            );
+        }
+        if !(320..=4096).contains(&args.width) || !(320..=4096).contains(&args.height) {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "browser_check: width and height must be between 320 and 4096",
+            );
+        }
+        if args.selectors.len() > MAX_SELECTORS || args.text.len() > MAX_TEXT_CHECKS {
+            return Result::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "browser_check: at most {} selectors and {} text checks",
+                    MAX_SELECTORS, MAX_TEXT_CHECKS
+                ),
+            );
+        }
+        if args
+            .selectors
+            .iter()
+            .any(|selector| selector.trim().is_empty())
+            || args.text.iter().any(|text| text.is_empty())
+        {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "browser_check: selectors and text checks must be non-empty",
+            );
+        }
+        if args
+            .screenshot
+            .as_deref()
+            .is_some_and(|path| path.trim().is_empty())
+        {
+            return Result::error(ERR_BAD_ARGS, "browser_check: screenshot path is empty");
+        }
+        if args.actions.len() > MAX_ACTIONS {
+            return Result::error(
+                ERR_BAD_ARGS,
+                format!("browser_check: at most {MAX_ACTIONS} actions"),
+            );
+        }
+        if args.url.len() > MAX_URL_BYTES {
+            return Result::error(ERR_BAD_ARGS, "browser_check: url is too long");
+        }
+        if let Err(message) = validate_url(&args.url, &call.workspace, args.allow_remote) {
+            return Result::error(CODE_BAD_URL, message);
+        }
+
+        let screenshot = match args.screenshot.as_deref() {
+            Some(raw) => match crate::path::resolve(&call.workspace, raw) {
+                Ok(path) => {
+                    if let Some(relative) = crate::path::rel(&call.workspace, &path) {
+                        Some((relative, path))
+                    } else {
+                        return Result::error(
+                            crate::CODE_OUTSIDE_WORKSPACE,
+                            format!("browser_check: screenshot {raw:?} is outside the workspace"),
+                        );
+                    }
+                }
+                Err(err) => {
+                    let code = if crate::path::is_outside(&err) {
+                        crate::CODE_OUTSIDE_WORKSPACE
+                    } else {
+                        CODE_IO_ERROR
+                    };
+                    return Result::error(code, format!("browser_check: screenshot: {err}"));
+                }
+            },
+            None => None,
+        };
+
+        let helper = helper_path();
+        if let Err(err) = fs::write(&helper, HELPER) {
+            return Result::error(
+                CODE_RUNTIME_MISSING,
+                format!("browser_check: cannot write Node helper: {err}"),
+            );
+        }
+
+        let spec = json!({
+            "url": args.url,
+            "allowRemote": args.allow_remote,
+            "workspace": call.workspace,
+            "selectors": args.selectors,
+            "text": args.text,
+            "actions": args.actions,
+            "screenshot": screenshot.as_ref().map(|(_, path)| path.to_string_lossy().to_string()),
+            "width": args.width,
+            "height": args.height,
+            "timeoutMs": timeout_ms,
+            "failOnConsoleError": args.fail_on_console_error.unwrap_or(true),
+            "allowConsole": args.allow_console,
+            "browser": find_browser().map(|path| path.to_string_lossy().to_string()),
+        });
+        let payload = match serde_json::to_vec(&spec) {
+            Ok(payload) => payload,
+            Err(err) => {
+                let _ = fs::remove_file(&helper);
+                return Result::error(
+                    ERR_BAD_ARGS,
+                    format!("browser_check: encode request: {err}"),
+                );
+            }
+        };
+
+        let node = node_program();
+        let command = Command::new(node)
+            .arg(helper.to_string_lossy().to_string())
+            .dir(call.workspace.clone())
+            .stdin(payload)
+            .timeout(Duration::from_millis(u64::from(timeout_ms) + 10_000))
+            .max_output_bytes(MAX_HELPER_BYTES);
+        let execution = self.run_helper(command);
+        let _ = fs::remove_file(&helper);
+
+        let execution = match execution {
+            Ok(execution) => execution,
+            Err(err) => {
+                return Result::error(
+                    CODE_RUNTIME_MISSING,
+                    format!("browser_check: cannot run Node 22 helper: {err}"),
+                );
+            }
+        };
+        let stdout = String::from_utf8_lossy(&execution.stdout);
+        let stderr = String::from_utf8_lossy(&execution.stderr);
+        let report: Value = match serde_json::from_str(stdout.trim()) {
+            Ok(value) => value,
+            Err(_) => {
+                let tail = stderr.trim();
+                let tail = if tail.len() > 800 {
+                    &tail[tail.len() - 800..]
+                } else {
+                    tail
+                };
+                return Result::error(
+                    CODE_RUNTIME_MISSING,
+                    format!(
+                        "browser_check: Node helper did not return JSON (exit {}): {}{}",
+                        execution.exit_code,
+                        tail,
+                        if execution.truncated {
+                            " [truncated]"
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
+        };
+        let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if !ok {
+            let code = report
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or(CODE_CHECK_FAILED)
+                .to_string();
+            let message = report
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("browser check failed")
+                .to_string();
+            return Result::error(code, format!("browser_check: {message}"))
+                .with_meta("browserReport", report);
+        }
+
+        let title = report.get("title").and_then(Value::as_str).unwrap_or("");
+        let mut lines = vec![format!(
+            "browser_check: ok title={:?} url={:?}",
+            title, args.url
+        )];
+        if let Some(selectors) = report.get("selectors").and_then(Value::as_array) {
+            for selector in selectors {
+                if let Some(name) = selector.get("selector").and_then(Value::as_str) {
+                    lines.push(format!("visible: {name}"));
+                }
+            }
+        }
+        if let Some(texts) = report.get("text").and_then(Value::as_array) {
+            for text in texts {
+                if let Some(needle) = text.get("text").and_then(Value::as_str) {
+                    lines.push(format!("text: {needle:?}"));
+                }
+            }
+        }
+        if let Some(actions) = report.get("actions").and_then(Value::as_array) {
+            for action in actions {
+                if let Some(kind) = action.get("action").and_then(Value::as_str) {
+                    lines.push(format!("action: {kind}"));
+                }
+            }
+        }
+        if let Some((relative, _)) = &screenshot {
+            let bytes = report
+                .get("screenshot")
+                .and_then(|shot| shot.get("bytes"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            lines.push(format!("screenshot: {relative} ({bytes} bytes)"));
+        }
+        if let Some(console) = report.get("console").and_then(Value::as_array) {
+            lines.push(format!("consoleErrors: {}", console.len()));
+        }
+        Result::ok(lines.join("\n"))
+            .with_meta("browserReport", report)
+            .with_meta(
+                "screenshotPath",
+                screenshot
+                    .as_ref()
+                    .map(|(relative, _)| json!(relative))
+                    .unwrap_or(Value::Null),
+            )
+    }
+}
+
+fn helper_path() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "hearth-browser-check-{}-{index}.mjs",
+        std::process::id()
+    ))
+}
+
+/// Accept loopback HTTP(S), ordinary HTTP(S) when `allow_remote` is set, and
+/// `file://` URLs that resolve under the workspace.
+fn validate_url(url: &str, workspace: &str, allow_remote: bool) -> std::result::Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("browser_check: url is required".into());
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    {
+        if rest.contains('@') {
+            return Err("browser_check: URL userinfo is refused".into());
+        }
+        let authority = rest
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let host = if authority.starts_with('[') {
+            authority
+                .split(']')
+                .next()
+                .unwrap_or(&authority)
+                .trim_start_matches('[')
+        } else {
+            authority.split(':').next().unwrap_or(&authority)
+        };
+        if host.is_empty() {
+            return Err("browser_check: URL host is empty".into());
+        }
+        if allow_remote || matches!(host, "localhost" | "127.0.0.1" | "::1") {
+            return Ok(());
+        }
+        return Err(format!(
+            "browser_check: URL host {host:?} is not loopback; only localhost, 127.0.0.1 and [::1] are accepted unless allowRemote is true"
+        ));
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        if !rest.starts_with('/') || rest.contains('?') || rest.contains('#') {
+            return Err("browser_check: file URL must be an absolute file:/// path".into());
+        }
+        let decoded = percent_decode(rest);
+        let path = file_url_path(&decoded);
+        return match crate::path::resolve(workspace, &path) {
+            Ok(_) => Ok(()),
+            Err(err) if crate::path::is_outside(&err) => Err(format!(
+                "browser_check: file URL is outside the workspace: {err}"
+            )),
+            Err(err) => Err(format!("browser_check: file URL: {err}")),
+        };
+    }
+
+    Err("browser_check: only loopback http(s) and local file:// URLs are accepted".into())
+}
+
+fn file_url_path(decoded: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let bytes = decoded.as_bytes();
+        if decoded.starts_with('/')
+            && bytes.len() >= 3
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            return PathBuf::from(&decoded[1..]);
+        }
+    }
+    PathBuf::from(decoded)
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hearth-browser-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn call(workspace: &Path, args: Value) -> Call {
+        Call::new(
+            "c1",
+            "browser_check",
+            args,
+            workspace.to_string_lossy().to_string(),
+        )
+    }
+
+    #[derive(Default)]
+    struct FakeRunner {
+        result: Mutex<Option<hearth_core::Result<ExecResult>>>,
+        commands: Mutex<Vec<Command>>,
+    }
+
+    impl Runner for FakeRunner {
+        fn run(&self, command: Command) -> hearth_core::Result<ExecResult> {
+            self.commands
+                .lock()
+                .expect("commands")
+                .push(command.clone());
+            self.result
+                .lock()
+                .expect("result")
+                .take()
+                .unwrap_or_else(|| {
+                    Err(hearth_core::Error::new(
+                        hearth_core::ErrorKind::Io,
+                        "no result",
+                    ))
+                })
+        }
+    }
+
+    fn exec_result(stdout: &str, exit_code: i32) -> ExecResult {
+        ExecResult {
+            exit_code,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            duration: Duration::ZERO,
+            truncated: false,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn the_schema_says_local_only_and_names_the_actions() {
+        let spec = BrowserCheck::new().spec();
+        assert_eq!(spec.name, "browser_check");
+        let description = &spec.description;
+        assert!(description.contains("loopback"));
+        assert!(description.contains("file://"));
+        assert_eq!(spec.schema["properties"]["allowRemote"]["type"], "boolean");
+        let actions = &spec.schema["properties"]["actions"];
+        assert_eq!(actions["maxItems"], 20);
+        assert_eq!(spec.schema["required"][0], "url");
+    }
+
+    #[test]
+    fn allow_remote_opens_http_but_keeps_file_and_userinfo_closed() {
+        let dir = scratch("remote-opt-in");
+        for url in ["https://example.com/", "http://192.168.1.1/app"] {
+            validate_url(url, &dir.to_string_lossy(), true)
+                .unwrap_or_else(|err| panic!("{url}: {err}"));
+        }
+        let outside = std::env::temp_dir().join("hearth-browser-remote-outside.html");
+        fs::write(&outside, "outside").expect("outside file");
+        let outside_url = format!("file:///{}", outside.to_string_lossy().replace('\\', "/"));
+        let err = validate_url(&outside_url, &dir.to_string_lossy(), true).expect_err("outside");
+        assert!(err.contains("outside the workspace"), "{err}");
+        for url in ["https://user@example.com/", "http:///no-host"] {
+            let err = validate_url(url, &dir.to_string_lossy(), true).expect_err(url);
+            assert!(
+                err.contains("userinfo") || err.contains("host is empty"),
+                "{err}"
+            );
+        }
+        let _ = fs::remove_file(outside);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_remote_url_is_refused_before_node_runs() {
+        let runner = Arc::new(FakeRunner::default());
+        let tool = BrowserCheck::new().with_runner(runner.clone());
+        let dir = scratch("remote");
+        let result = tool.call(call(&dir, json!({"url": "https://example.com/"})));
+        assert!(result.is_error);
+        assert_eq!(result.code, CODE_BAD_URL);
+        assert!(runner.commands.lock().expect("commands").is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn userinfo_and_public_ip_hosts_are_refused() {
+        let dir = scratch("hosts");
+        for url in [
+            "http://127.0.0.1@evil.invalid/",
+            "http://192.168.1.1/",
+            "http://localhost.evil.invalid/",
+        ] {
+            let err = validate_url(url, &dir.to_string_lossy(), false).expect_err(url);
+            assert!(
+                err.contains("not loopback") || err.contains("userinfo"),
+                "{err}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn allow_remote_reaches_the_helper_instead_of_being_refused_by_rust() {
+        let runner = Arc::new(FakeRunner {
+            result: Mutex::new(Some(Ok(exec_result(
+                r#"{"ok":true,"title":"Remote","selectors":[],"text":[],"console":[]}"#,
+                0,
+            )))),
+            commands: Mutex::new(Vec::new()),
+        });
+        let tool = BrowserCheck::new().with_runner(runner.clone());
+        let dir = scratch("remote-helper");
+        let result = tool.call(call(
+            &dir,
+            json!({"url": "https://example.com/", "allowRemote": true}),
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        let commands = runner.commands.lock().expect("commands");
+        let command = commands.last().expect("one command");
+        let stdin = command.stdin.as_ref().expect("spec on stdin");
+        let spec: Value = serde_json::from_slice(stdin).expect("spec JSON");
+        assert_eq!(spec["url"], "https://example.com/");
+        assert_eq!(spec["allowRemote"], true);
+        assert_eq!(spec["workspace"], dir.to_string_lossy().as_ref());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn loopback_forms_and_file_urls_inside_the_workspace_are_accepted() {
+        let dir = scratch("accept");
+        for url in [
+            "http://127.0.0.1:58880/#/s/x",
+            "http://localhost:3000/app",
+            "http://[::1]:8080/",
+            "https://127.0.0.1/",
+        ] {
+            validate_url(url, &dir.to_string_lossy(), false)
+                .unwrap_or_else(|err| panic!("{url}: {err}"));
+        }
+        let file = format!(
+            "file:///{}",
+            dir.join("page.html").to_string_lossy().replace('\\', "/")
+        );
+        validate_url(&file, &dir.to_string_lossy(), false).expect("workspace file URL");
+        let outside = std::env::temp_dir().join("hearth-browser-outside.html");
+        fs::write(&outside, "outside").expect("outside file");
+        let outside_url = format!("file:///{}", outside.to_string_lossy().replace('\\', "/"));
+        let err = validate_url(&outside_url, &dir.to_string_lossy(), false).expect_err("outside");
+        assert!(err.contains("outside the workspace"), "{err}");
+        let _ = fs::remove_file(outside);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_screenshot_outside_the_workspace_is_refused() {
+        let runner = Arc::new(FakeRunner::default());
+        let tool = BrowserCheck::new().with_runner(runner.clone());
+        let dir = scratch("shot");
+        let result = tool.call(call(
+            &dir,
+            json!({
+                "url": "http://127.0.0.1:1/",
+                "screenshot": "../outside.png"
+            }),
+        ));
+        assert!(result.is_error);
+        assert_eq!(result.code, crate::CODE_OUTSIDE_WORKSPACE);
+        assert!(runner.commands.lock().expect("commands").is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_request_reaches_the_helper_and_a_success_is_summarised() {
+        let runner = Arc::new(FakeRunner {
+            result: Mutex::new(Some(Ok(exec_result(
+                r##"{"ok":true,"title":"Check","selectors":[{"selector":"#ok","visible":true}],"text":[{"text":"ready","found":true}],"console":[],"screenshot":{"path":"shot.png","bytes":8}}"##,
+                0,
+            )))),
+            commands: Mutex::new(Vec::new()),
+        });
+        let tool = BrowserCheck::new().with_runner(runner.clone());
+        let dir = scratch("success");
+        let result = tool.call(call(
+            &dir,
+            json!({
+                "url": "http://127.0.0.1:3000/",
+                "selectors": ["#ok"],
+                "text": ["ready"],
+                "screenshot": "shot.png"
+            }),
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert!(
+            result.output.contains("title=\"Check\""),
+            "{}",
+            result.output
+        );
+        assert!(result.output.contains("visible: #ok"), "{}", result.output);
+        assert!(
+            result.output.contains("screenshot: shot.png"),
+            "{}",
+            result.output
+        );
+        let command = runner.commands.lock().expect("commands");
+        let command = command.last().expect("one command");
+        assert!(command.path.ends_with("node") || command.path == "node");
+        assert_eq!(command.args.len(), 1);
+        let stdin = command.stdin.as_ref().expect("spec on stdin");
+        let spec: Value = serde_json::from_slice(stdin).expect("spec JSON");
+        assert_eq!(spec["url"], "http://127.0.0.1:3000/");
+        assert_eq!(spec["selectors"][0], "#ok");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_helper_failure_keeps_its_code_and_report() {
+        let runner = Arc::new(FakeRunner {
+            result: Mutex::new(Some(Ok(exec_result(
+                r#"{"ok":false,"code":"browser_check_failed","message":"selector #missing was not visible"}"#,
+                1,
+            )))),
+            commands: Mutex::new(Vec::new()),
+        });
+        let tool = BrowserCheck::new().with_runner(runner);
+        let dir = scratch("failure");
+        let result = tool.call(call(&dir, json!({"url": "http://127.0.0.1:3000/"})));
+        assert!(result.is_error);
+        assert_eq!(result.code, CODE_CHECK_FAILED);
+        assert!(
+            result.output.contains("selector #missing"),
+            "{}",
+            result.output
+        );
+        assert!(result.meta.contains_key("browserReport"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_node_is_a_runtime_error_not_a_browser_failure() {
+        #[derive(Default)]
+        struct Missing;
+        impl Runner for Missing {
+            fn run(&self, _command: Command) -> hearth_core::Result<ExecResult> {
+                Err(hearth_core::Error::new(
+                    hearth_core::ErrorKind::Io,
+                    "program not found",
+                ))
+            }
+        }
+        let tool = BrowserCheck::new().with_runner(Arc::new(Missing));
+        let dir = scratch("no-node");
+        let result = tool.call(call(&dir, json!({"url": "http://127.0.0.1:3000/"})));
+        assert!(result.is_error);
+        assert_eq!(result.code, CODE_RUNTIME_MISSING);
+        assert!(
+            result.output.contains("program not found"),
+            "{}",
+            result.output
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}

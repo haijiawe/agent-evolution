@@ -1090,43 +1090,18 @@ fn content_is_empty(value: &Value) -> bool {
     matches!(value, Value::String(text) if text.is_empty())
 }
 
-/// Base64, standard alphabet, padded.
-///
-/// A twenty-line copy rather than a dependency: the budget is nine crates, and
-/// the server crate already has one of these (`crates/server/src/server.rs`);
-/// importing it would make the provider layer depend on the HTTP layer for a
-/// function with no HTTP in it.
-fn base64_padded(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let word = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[((word >> 18) & 63) as usize] as char);
-        out.push(ALPHABET[((word >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[((word >> 6) & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[(word & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
 /// A `data:` URI for one image, the form an OpenAI-compatible server accepts.
 ///
 /// Separated from `encode_parts` so the base64 itself can be checked against
 /// values computed outside this crate: padding is where hand-written encoders go
-/// wrong, and an off-by-one there is invisible in a round-trip test.
+/// wrong, and an off-by-one there is invisible in a round-trip test. The
+/// encoder itself lives in `hearth_core::codec`, shared with the WebSocket
+/// handshake, because two copies of a padding rule will eventually disagree.
 pub(crate) fn encode_message_image_uri(media_type: &str, data: &[u8]) -> String {
-    format!("data:{media_type};base64,{}", base64_padded(data))
+    format!(
+        "data:{media_type};base64,{}",
+        hearth_core::codec::base64_encode_padded(data)
+    )
 }
 
 /// The OpenAI-compatible array form: a text part followed by one `image_url`

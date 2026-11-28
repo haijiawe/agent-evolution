@@ -23,6 +23,53 @@ function click(container: HTMLElement, label: string): void {
 }
 
 describe('ApprovalDialog', () => {
+  it('warns when a shell call asks to leave the sandbox', () => {
+    const escalated: PendingApproval = {
+      ...pending,
+      reason: 'escalation requested by the model',
+      args: { command: 'Get-Content C:\\Windows\\win.ini', escalate: true },
+    };
+    const view = mount(<ApprovalDialog pending={escalated} onDecide={() => undefined} />);
+    const text = view.container.textContent ?? '';
+    expect(text).toContain('无沙箱执行');
+    expect(text).toContain('系统权限');
+    expect(text).toContain('只对这一次调用生效');
+    view.unmount();
+
+    // A normal approval is not decorated with the warning.
+    const plain = mount(<ApprovalDialog pending={pending} onDecide={() => undefined} />);
+    expect(plain.container.textContent).not.toContain('无沙箱执行');
+    plain.unmount();
+  });
+
+  it('warns when a file call asks to cross the workspace boundary', () => {
+    const escalated: PendingApproval = {
+      ...pending,
+      tool: 'fs_write',
+      reason: 'path "../outside/notes.md" is outside the workspace',
+      args: { path: '../outside/notes.md', content: 'x', escalate: true },
+    };
+    const view = mount(<ApprovalDialog pending={escalated} onDecide={() => undefined} />);
+    const text = view.container.textContent ?? '';
+    expect(text).toContain('工作区外访问');
+    expect(text).toContain('读取或修改工作区外的指定路径');
+    expect(text).toContain('只对这一次调用生效');
+    expect(text).not.toContain('无沙箱执行');
+    view.unmount();
+
+    const image: PendingApproval = {
+      ...escalated,
+      tool: 'read_image',
+      reason: 'path "C:/Users/me/secret.png" is outside the workspace',
+      args: { path: 'C:/Users/me/secret.png', escalate: true },
+    };
+    const imageView = mount(<ApprovalDialog pending={image} onDecide={() => undefined} />);
+    const imageText = imageView.container.textContent ?? '';
+    expect(imageText).toContain('工作区外访问');
+    expect(imageText).toContain('读取或修改工作区外的指定路径');
+    imageView.unmount();
+  });
+
   it('shows the tool, callId and args it is asking about', () => {
     const view = mount(<ApprovalDialog pending={pending} onDecide={() => undefined} />);
     const text = view.container.textContent ?? '';

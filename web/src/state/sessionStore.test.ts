@@ -62,8 +62,43 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     })),
     teams: vi.fn(async () => ({ boards: [] })),
     getGoal: vi.fn(async () => null),
-      presents: vi.fn(async () => ({ presents: [], skipped: 0, truncated: false, note: null })),
+    presents: vi.fn(async () => ({ presents: [], skipped: 0, truncated: false, note: null })),
+    schedules: vi.fn(async () => ({ tasks: [], path: '', diagnostics: [] })),
+    searchWorkspace: vi.fn(async () => ({ query: '', files: 0, truncated: false, hits: [] })),
+    searchAll: vi.fn(async () => ({ query: '', sessions: 0, truncated: false, hits: [], diagnostics: [] })),
+    // 计划面板不住在这里，但 HearthApi 是同一张接口：少一个方法 tsc 会红。
+    // updatedAtSeq 为 0 是「从没写过计划」，在测试里也是事实而不是失败。
+    todos: vi.fn(async () => ({ todos: [], updatedAtSeq: 0 })),
+    activity: vi.fn(async () => ({ calls: [] })),
+    renameSession: vi.fn(async (id: string, title: string) => ({ sessionId: id, title, seq: 1 })),
+    archiveSession: vi.fn(async (id: string) => ({ sessionId: id, archived: true, seq: 1 })),
+    deleteSession: vi.fn(async (id: string) => ({ sessionId: id, deleted: true })),
     subagents: vi.fn(async () => ({ session: '', count: 0, subagents: [] })),
+    // 改动面板不住在会话存储里，但 HearthApi 是同一个接口：少一个方法，这个假实现
+    // 就通不过类型检查。空列表在这里是事实，不是失败。
+    diff: vi.fn(async () => []),
+    revertFile: vi.fn(async () => ({ path: 'src/main.rs', bytes: 0, sha256: '' })),
+    // 记忆不属于会话日志，但 HearthApi 是同一个接口：少一个方法，这个假实现
+    // 就通不过类型检查。空列表在这里是事实，不是失败。
+    memory: vi.fn(async () => ({ entries: [], path: '' })),
+    remember: vi.fn(async () => ({
+      v: 1,
+      seq: 1,
+      id: 'mem-1',
+      ts: 0,
+      scope: 'global',
+      workspace: '',
+      text: '',
+    })),
+    forget: vi.fn(async () => ({
+      v: 1,
+      seq: 2,
+      id: 'mem-2',
+      ts: 0,
+      scope: 'global',
+      workspace: '',
+      forget: 'mem-1',
+    })),
   };
   return { ...base, ...overrides };
 }
@@ -505,6 +540,161 @@ describe('SessionStore 标题补读', () => {
       await until(() => store.getSnapshot().rows.length >= 1);
       expect(api.getSession).toHaveBeenCalledTimes(1);
       expect(store.getSnapshot().session?.title).toBe('旧名字');
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+// ---------------------------------------------------------------------------
+// 流式逐字增长：delta 与它对应的权威事件**分两批**到达时，界面是一段长出来的正文。
+//
+// 这一组测试把 flush 拿在手里（scheduleFrame 注入成队列，由测试调用），所以「两批」
+// 是确定的，不靠计时器。浏览器里看到的 0 → 17 不是这条链路坏了：866ms 的 stub 答完
+// 时六帧 delta 全落进同一个 16ms flush，中间值从来没有被画过。
+// ---------------------------------------------------------------------------
+describe('SessionStore 流式逐字增长', () => {
+  /** 一个把 flush 交给测试的 store：每次 flush() 恰好发布一次快照。 */
+  function steppedStore(api: HearthApi): {
+    store: SessionStore;
+    flush: () => void;
+    deliver: (frame: unknown) => void;
+    pending: () => number;
+  } {
+    const frames: Array<() => void> = [];
+    const store = new SessionStore({
+      api,
+      sessionId: 'sess-1',
+      token: 'tok',
+      scheduleFrame: (callback) => {
+        frames.push(callback);
+        return frames.length;
+      },
+      cancelFrame: () => undefined,
+      retry: { delaysMs: [1, 1, 1], wait: async () => undefined },
+    });
+    const flush = (): void => {
+      for (const callback of frames.splice(0)) callback();
+    };
+    return {
+      store,
+      flush,
+      deliver: (frame: unknown) => {
+        const socket = FakeWebSocket.instances.at(-1);
+        if (socket === undefined) throw new Error('no socket was opened');
+        socket.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
+        flush();
+      },
+      pending: () => frames.length,
+    };
+  }
+
+  function deltaFrame(turn: number, step: number, seq: number, text: string): unknown {
+    return { kind: 'delta', protocol: 1, turn, step, seq, text };
+  }
+
+  function eventFrame(seq: number, type: string, payload?: unknown, extra: object = {}): unknown {
+    return { kind: 'event', protocol: 1, event: { ...envelope(seq, type, payload), ...extra } };
+  }
+
+  function assistantRows(store: SessionStore) {
+    return store.getSnapshot().rows.filter((row) => row.kind === 'assistant');
+  }
+
+  /** 只留下助手的正文，用来比较「长出来」的每一步。 */
+  function assistantTexts(store: SessionStore): string[] {
+    return assistantRows(store).map((row) => (row.kind === 'assistant' ? row.text : ''));
+  }
+
+  function streamingFlags(store: SessionStore): boolean[] {
+    return assistantRows(store).map((row) => (row.kind === 'assistant' ? row.streaming : false));
+  }
+
+  async function started(api: HearthApi) {
+    const stepped = steppedStore(api);
+    const before = FakeWebSocket.instances.length;
+    stepped.store.start();
+    // 先等 socket：首屏两次 REST 读都在它前面，读完才会连。
+    await until(() => FakeWebSocket.instances.length > before);
+    // 快照只在 flush 里发布，所以这里先推一次，再看这一次发布的内容。
+    stepped.flush();
+    await until(() => stepped.store.getSnapshot().session !== null);
+    return stepped;
+  }
+
+  it('delta 先到、事件后到：先是一行流式正文，事件落地后换成权威文本且不留第二行', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      const api = fakeApi();
+      const { store, deliver } = await started(api);
+
+      // 第一帧 delta：只是一段还没有事件背书的文本。
+      deliver(deltaFrame(1, 1, 1, '逐字增长'));
+      expect(assistantTexts(store)).toEqual(['逐字增长']);
+      expect(streamingFlags(store)).toEqual([true]);
+      // 行 key 是流式行自己的名字：它还不是日志里的一条记录。
+      expect(store.getSnapshot().rowKeys.at(-1)).toBe('delta:1:1');
+
+      // 权威事件落地：同一段文本，换成了有记录的那一行。
+      deliver(eventFrame(1, 'assistant/message', { text: '逐字增长，而且它是有据可查的' }, { turn: 1, step: 1 }));
+      expect(assistantTexts(store)).toEqual(['逐字增长，而且它是有据可查的']);
+      expect(streamingFlags(store)).toEqual([false]);
+      // 关键：delta 不再单独占一行（否则同一段话会出现两次）。
+      expect(store.getSnapshot().rows.filter((row) => row.kind === 'assistant')).toHaveLength(1);
+      expect(store.getSnapshot().rowKeys).not.toContain('delta:1:1');
+
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('三个 delta 落在三个 flush 里：每次 flush 之后行文本都更长', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      const api = fakeApi();
+      const { store, deliver } = await started(api);
+
+      // 服务端 flush 那一刻的 lastSeq 还没被事件占据：三帧的 seq 都是 1。
+      deliver(deltaFrame(1, 1, 1, '逐'));
+      const first = assistantTexts(store);
+      deliver(deltaFrame(1, 1, 1, '字'));
+      const second = assistantTexts(store);
+      deliver(deltaFrame(1, 1, 1, '增长'));
+      const third = assistantTexts(store);
+
+      expect(first).toEqual(['逐']);
+      expect(second).toEqual(['逐字']);
+      expect(third).toEqual(['逐字增长']);
+      // 每次都是一行更长，而不是多出一行。
+      for (const texts of [first, second, third]) expect(texts).toHaveLength(1);
+      expect([first, second, third].map((texts) => texts[0]?.length ?? 0)).toEqual([1, 2, 4]);
+
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('事件已经落地，再来的 delta 被丢弃：屏幕上的正文一个字都不变', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      const api = fakeApi();
+      const { store, deliver } = await started(api);
+
+      deliver(eventFrame(1, 'assistant/message', { text: '权威文本' }, { turn: 1, step: 1 }));
+      const settled = store.getSnapshot();
+
+      // 服务端 flush 那一刻的 seq 已经成了权威事件：迟到的 delta 没有位置可放。
+      deliver(deltaFrame(1, 1, 1, '迟到的一截'));
+      deliver(deltaFrame(1, 1, 0, '更迟的一截'));
+
+      const after = store.getSnapshot();
+      expect(after.rows.map((row) => row.kind)).toEqual(settled.rows.map((row) => row.kind));
+      expect(after.rowKeys).toEqual(settled.rowKeys);
+      expect(assistantTexts(store)).toEqual(['权威文本']);
+      expect(streamingFlags(store)).toEqual([false]);
+
       store.stop();
     } finally {
       vi.unstubAllGlobals();

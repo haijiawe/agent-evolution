@@ -68,7 +68,11 @@ fn main() {
         // know the grandchild exists before it cancels or times out.
         "spawn-writer" => {
             let sentinel = rest.first().cloned().unwrap_or_default();
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
+            let Ok(current) = std::env::current_exe() else {
+                eprintln!("hearth-exec-helper: cannot resolve own executable");
+                return;
+            };
+            let child = std::process::Command::new(current)
                 .arg("write-after")
                 .arg(&sentinel)
                 .arg("2000")

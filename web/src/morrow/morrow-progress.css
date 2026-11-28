@@ -1,0 +1,158 @@
+/* 进展浮窗分片：右上胶囊、三块并排统计、明细展开与四态。
+ * 数据全部只读，所有能点的控件只切展开态或展开明细；不画参考实现里的
+ * openExternal/revealArtifact 之类 Electron 跳转，Hearth 没有那些目的地。
+ * 硬约束：每条规则都以 .morrow-root 开头，否则会漏到面板之外。 */
+
+.morrow-root .mo-progress-body {
+  padding: 12px;
+}
+
+/* 胶囊与收起按钮共用画布头：胶囊是唯一的状态切换，aria-expanded 是它的真相。 */
+.morrow-root .mo-progress-pill {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-full);
+  background: var(--gold-ghost);
+  color: var(--gold-bright);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.morrow-root .mo-progress-pill:hover {
+  border-color: var(--gold);
+  background: var(--gold-dim);
+}
+
+.morrow-root .mo-progress-float {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* hidden 属性在 CSS 里再守一次：展开态只能有一个画面。 */
+.morrow-root .mo-progress-float[hidden] {
+  display: none;
+}
+
+/* 当前目标一句话：读不到、没有目标、有目标分别由文本与类名区分。 */
+.morrow-root .mo-progress-objective {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--gold);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-body-lg);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* 四态：加载中 / 读失败（原文） / 全空（陈述） / 有数据。 */
+.morrow-root .mo-progress-loading,
+.morrow-root .mo-progress-empty,
+.morrow-root .mo-progress-collapsed {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-base);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-progress-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--rust);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-progress-error {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-progress-error-route {
+  flex: 0 0 auto;
+  color: var(--rust);
+  font-weight: var(--fw-medium);
+}
+
+/* 原文照贴：失败说的什么就是什么，不在界面上替后端润色。 */
+.morrow-root .mo-progress-error-message {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* 三块统计并排；窄轨道里允许折行，但绝不改成侧栏或竖轨。 */
+.morrow-root .mo-progress-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.morrow-root .mo-progress-stat {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-progress-stat-button {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-progress-stat-button:hover {
+  background: var(--surface-hover);
+}
+
+.morrow-root .mo-progress-stat-label {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-caps);
+}
+
+.morrow-root .mo-progress-stat-summary {
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-tight);
+}
+
+.morrow-root .mo-progress-stat-detail {
+  padding: 0 8px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.morrow-root .mo-progress-detail-label {
+  margin: 6px 0 3px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-progress-detail-empty,
+.morrow-root .mo-progress-detail-row {
+  margin: 2px 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-progress-detail-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

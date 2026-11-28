@@ -20,7 +20,7 @@ pub mod tool;
 
 pub use agent::{
     plan_allows, Agent, AttachmentHook, Clock, DeltaHook, Options, RunResult, SteeringHook,
-    TextHook, CODE_PLAN_READ_ONLY, PLAN_TOOLS,
+    TextHook, CODE_BATCH_WITH_HOOKS, CODE_PLAN_READ_ONLY, PLAN_TOOLS,
 };
 pub use cancel::{Cancel, Cause};
 pub use dispatch::{Dispatch, EventView, Listener, Problem};
@@ -29,7 +29,10 @@ pub use err::{
     retryable_of, ProviderFailure,
 };
 pub use history::{next_turn, open_turn, to_llm_messages, to_llm_messages_with_parts};
-pub use hooks::{is_hook_phase, Hook, HookCall, HookOutcome, Hooks, HOOK_PHASES};
+pub use hooks::{
+    is_hook_phase, Hook, HookCall, HookOutcome, Hooks, CODE_HOOK_DENIED, CODE_HOOK_FAILED,
+    HOOK_PHASES,
+};
 pub use inbox::{Inbox, Msg, Target};
 pub use payload::{
     clip_system, error_event, llm_call, normalize_stop, step_end, step_start, stop_with_calls,

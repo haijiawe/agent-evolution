@@ -1,0 +1,21 @@
+{
+  "name": "memory_project_without_workspace_422",
+  "description": "A project-scoped memory names no workspace, which has no honest answer: there is no \"all\" scope to fall back to.",
+  "request": {
+    "method": "POST",
+    "path": "/api/memory",
+    "body": {
+      "scope": "project",
+      "workspace": "",
+      "text": "x"
+    }
+  },
+  "expect": {
+    "status": 422,
+    "jsonContains": {
+      "error": {
+        "code": "unprocessable_entity"
+      }
+    }
+  }
+}

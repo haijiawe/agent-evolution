@@ -17,7 +17,6 @@
 //! 3. **Nothing here spawns at wiring time.** `Host::start` and `Board::open`
 //!    are lazy; a team member is only started when a `team` call arrives.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -593,34 +592,32 @@ pub fn expert_slugs(set: &hearth_experts::Set) -> Vec<String> {
     names
 }
 
-/// A `BTreeMap` of plugin → its tool names, for `hearth plugin list`.
-pub fn plugin_tool_names(host: &hearth_plugin::Host) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (plugin, spec) in host.all_tools() {
-        out.entry(plugin).or_default().push(spec.name);
-    }
-    out
-}
-
 /// The empty schema, for callers that would otherwise repeat it.
 pub fn empty_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
 
-/// A plugin's `before_turn` hook, exposed as the loop's `pre-step` seam.
+/// A plugin's three hook phases, exposed on the loop's matching seams.
 ///
-/// The plugin protocol's `before_turn` payload is `{turn, step, text}` where
-/// `text` is the turn's originating user message; a hook returns the same object
-/// with `text` replaced. We map "the turn's text" to the most recent `user`
-/// message rather than the last message in the list, because on steps after the
-/// first the last message is a tool result — taking the last user message keeps
-/// the hook editing the same string every step of the turn, which is what "the
-/// turn's text" means and what a redactor must see.
+/// `before_turn` maps to `pre-step`: the payload's `text` is the turn's originating
+/// user message. We map "the turn's text" to the most recent `user` message rather
+/// than the last message in the list, because on steps after the first the last
+/// message is a tool result — taking the last user message keeps the hook editing
+/// the same string every step of the turn, which is what "the turn's text" means
+/// and what a redactor must see.
 ///
-/// `after_tool` is not bridged: it has no seam in the loop's two phases, so a
-/// plugin that claims only `after_tool` contributes no hook (and says so via its
-/// own capability list). A hook that returns the same text is reported as
-/// `Unchanged`, so the log gets no `hook/rewrite` row for a no-op.
+/// `before_tool` maps to `pre-tool`: the plugin sees the call's id, namespaced tool
+/// name and arguments, and may answer `deny` with a `reason`. It cannot rewrite the
+/// arguments (`tool/call` already recorded them) and cannot allow a call the policy
+/// denied: the loop runs this before the executor, and a plugin hook is not a wider
+/// policy.
+///
+/// `after_tool` maps to `post-tool`: the payload carries the call and its result,
+/// and the plugin may return a replacement `result`. The loop writes the replaced
+/// result as `tool/result`, so the log keeps what the model read; the pre-rewrite
+/// bytes are never written, which is what lets a decorator redact a secret without
+/// putting it back into the log. Image `parts` are not in the payload and are
+/// preserved by the loop.
 pub fn plugin_hook(
     host: Arc<hearth_plugin::Host>,
     plugin: impl Into<String>,
@@ -635,21 +632,84 @@ fn run_plugin_hook(
     plugin: &str,
     call: &hearth_agent::HookCall<'_>,
 ) -> hearth_core::Result<hearth_agent::HookOutcome> {
-    let (turn, step, messages) = match call {
+    match call {
         hearth_agent::HookCall::PreStep {
             turn,
             step,
             messages,
-        } => (*turn, *step, *messages),
-        // A plugin hook has no request-phase surface: it edits the turn's text,
-        // not the assembled tool list.
-        hearth_agent::HookCall::Request { .. } => return Ok(hearth_agent::HookOutcome::Unchanged),
+        } => run_before_turn(host, plugin, *turn, *step, messages),
+        hearth_agent::HookCall::PreTool { turn, step, call } => {
+            let payload = json!({
+                "turn": turn,
+                "step": step,
+                "callId": call.id,
+                "tool": call.name,
+                "args": call.args,
+            });
+            let returned = call_hook(host, plugin, "before_tool", payload)?;
+            let deny = returned
+                .get("deny")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !deny {
+                return Ok(hearth_agent::HookOutcome::Unchanged);
+            }
+            let reason = returned
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Ok(hearth_agent::HookOutcome::DenyTool {
+                code: hearth_agent::CODE_HOOK_DENIED.to_string(),
+                message: reason,
+            })
+        }
+        hearth_agent::HookCall::PostTool {
+            turn,
+            step,
+            call,
+            result,
+        } => {
+            let payload = json!({
+                "turn": turn,
+                "step": step,
+                "callId": call.id,
+                "tool": call.name,
+                "args": call.args,
+                "result": tool_result_json(result),
+            });
+            let returned = call_hook(host, plugin, "after_tool", payload)?;
+            let Some(value) = returned.get("result") else {
+                return Ok(hearth_agent::HookOutcome::Unchanged);
+            };
+            let next = tool_result_from_json(value, result).map_err(|why| {
+                hearth_core::Error::new(
+                    hearth_core::ErrorKind::Refused,
+                    format!("plugin hook {plugin}: after_tool returned a bad result: {why}"),
+                )
+            })?;
+            if same_tool_result(&next, result) {
+                Ok(hearth_agent::HookOutcome::Unchanged)
+            } else {
+                Ok(hearth_agent::HookOutcome::ToolResult(next))
+            }
+        }
+        // A plugin hook has no request-phase surface: it edits the turn's text and
+        // the tools, not the assembled request's model choice.
+        hearth_agent::HookCall::Request { .. } => Ok(hearth_agent::HookOutcome::Unchanged),
         // Nor a retry-decision surface: a plugin asks for retries by failing, not
         // by voting on the harness's transport policy.
-        hearth_agent::HookCall::RequestError { .. } => {
-            return Ok(hearth_agent::HookOutcome::Unchanged)
-        }
-    };
+        hearth_agent::HookCall::RequestError { .. } => Ok(hearth_agent::HookOutcome::Unchanged),
+    }
+}
+
+fn run_before_turn(
+    host: &hearth_plugin::Host,
+    plugin: &str,
+    turn: u32,
+    step: u32,
+    messages: &[hearth_llm::Message],
+) -> hearth_core::Result<hearth_agent::HookOutcome> {
     let Some(index) = messages
         .iter()
         .rposition(|m| m.role == hearth_llm::Role::User)
@@ -659,15 +719,7 @@ fn run_plugin_hook(
     };
     let before = messages[index].content.clone();
     let payload = json!({ "turn": turn, "step": step, "text": before });
-    let returned = host.run_hook(plugin, "before_turn", payload).map_err(|e| {
-        // A host error (dead child, timeout, protocol) is loud: the loop turns
-        // this into `hook_failed`, so a broken extension does not look like a
-        // clean turn.
-        hearth_core::Error::new(
-            hearth_core::ErrorKind::Refused,
-            format!("plugin hook {plugin}: {}", e.message()),
-        )
-    })?;
+    let returned = call_hook(host, plugin, "before_turn", payload)?;
     match returned.get("text").and_then(|v| v.as_str()) {
         Some(text) if text != before => {
             let mut next = messages.to_vec();
@@ -676,4 +728,83 @@ fn run_plugin_hook(
         }
         _ => Ok(hearth_agent::HookOutcome::Unchanged),
     }
+}
+
+fn call_hook(
+    host: &hearth_plugin::Host,
+    plugin: &str,
+    phase: &str,
+    payload: Value,
+) -> hearth_core::Result<Value> {
+    host.run_hook(plugin, phase, payload).map_err(|e| {
+        // A host error (dead child, timeout, protocol) is loud: the loop turns
+        // this into a tool result with `hook_failed`, so a broken extension does
+        // not look like a clean turn.
+        hearth_core::Error::new(
+            hearth_core::ErrorKind::Refused,
+            format!("plugin hook {plugin}: {}", e.message()),
+        )
+    })
+}
+
+fn tool_result_json(result: &hearth_agent::ToolResult) -> Value {
+    json!({
+        "output": result.output,
+        "isError": result.is_error,
+        "code": result.code,
+        "truncated": result.truncated,
+        "meta": result.meta,
+    })
+}
+
+fn tool_result_from_json(
+    value: &Value,
+    previous: &hearth_agent::ToolResult,
+) -> std::result::Result<hearth_agent::ToolResult, String> {
+    let object = value.as_object().ok_or("the result must be an object")?;
+    let output = object
+        .get("output")
+        .and_then(Value::as_str)
+        .ok_or("the result needs a string output")?;
+    let is_error = match object.get("isError") {
+        None => previous.is_error,
+        Some(value) => value
+            .as_bool()
+            .ok_or("isError must be a boolean or absent")?,
+    };
+    let code = match object.get("code") {
+        None => previous.code.clone(),
+        Some(value) => value
+            .as_str()
+            .ok_or("code must be a string or absent")?
+            .to_string(),
+    };
+    let truncated = match object.get("truncated") {
+        None => previous.truncated,
+        Some(value) => value
+            .as_bool()
+            .ok_or("truncated must be a boolean or absent")?,
+    };
+    let meta = match object.get("meta") {
+        None => previous.meta.clone(),
+        Some(Value::Null) => None,
+        Some(value) => Some(value.clone()),
+    };
+    Ok(hearth_agent::ToolResult {
+        output: output.to_string(),
+        is_error,
+        code,
+        truncated,
+        meta,
+        // A decorator may rewrite text, not drop the screenshot the tool returned.
+        parts: previous.parts.clone(),
+    })
+}
+
+fn same_tool_result(a: &hearth_agent::ToolResult, b: &hearth_agent::ToolResult) -> bool {
+    a.output == b.output
+        && a.is_error == b.is_error
+        && a.code == b.code
+        && a.truncated == b.truncated
+        && a.meta == b.meta
 }

@@ -142,8 +142,10 @@ fn the_reference_plugin_initializes_and_lists_four_tools_with_their_schemas() {
     assert!(loaded.handshake.capabilities.tools);
     assert!(loaded.handshake.capabilities.prompts);
     assert!(loaded.handshake.capabilities.runs_hook("before_turn"));
+    assert!(loaded.handshake.capabilities.runs_hook("before_tool"));
+    assert!(loaded.handshake.capabilities.runs_hook("after_tool"));
     // A phase it did not claim is not available: the capability list decides.
-    assert!(!loaded.handshake.capabilities.runs_hook("after_tool"));
+    assert!(!loaded.handshake.capabilities.runs_hook("during_breakfast"));
 
     let tools = host.tools("reference").expect("tools/list");
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
@@ -257,7 +259,7 @@ fn a_tool_call_returns_the_exact_bytes_the_plugin_wrote() {
 }
 
 #[test]
-fn a_hook_may_modify_the_payload_and_a_phase_it_does_not_claim_is_untouched() {
+fn a_hook_may_modify_the_payload_and_a_claimed_phase_can_leave_it_untouched() {
     if !node_available() {
         skip("node is not on PATH, so the reference plugin cannot run");
         return;
@@ -275,11 +277,11 @@ fn a_hook_may_modify_the_payload_and_a_phase_it_does_not_claim_is_untouched() {
     // the result is exactly that and nothing else was invented.
     assert_eq!(modified, json!({ "text": "hello\n" }));
 
-    // A phase the plugin does not claim is returned untouched **without a round
-    // trip**: asking would make its capability list a suggestion.
+    // A claimed phase whose handler has nothing to change returns the payload
+    // exactly. The host neither merges nor invents a change.
     let untouched = host
         .run_hook("reference", "after_tool", payload.clone())
-        .expect("after_tool is not claimed");
+        .expect("after_tool is claimed");
     assert_eq!(untouched, payload);
 
     host.unload("reference").expect("unload");

@@ -78,12 +78,6 @@ impl ProviderSummarizer {
         }
     }
 
-    /// Override the byte budget (0 selects [`DEFAULT_SUMMARY_BYTES`]).
-    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
-        self.max_bytes = max_bytes;
-        self
-    }
-
     /// A handle callers use to cancel an in-flight summarization.
     pub fn canceller(&self) -> Cancel {
         self.cancel.clone()

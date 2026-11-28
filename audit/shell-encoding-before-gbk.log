@@ -1,0 +1,21 @@
+{
+  "workspace": "C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-encoding-d86f53d98cd14e0b8bb9c56627c1e513",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "full-access",
+  "dryRun": false,
+  "passed": 1,
+  "total": 1,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "chcp 936 >nul & echo 世界",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 49,
+      "output": "[exit code 0]\n\n世界\r\n",
+      "truncated": false
+    }
+  ],
+  "error": null
+}

@@ -1,0 +1,22 @@
+{
+  "name": "sessions_archive_201",
+  "description": "Archiving appends session/archived and answers archived true; it is a declaration, so the session stays readable.",
+  "setup": "session",
+  "request": {
+    "method": "POST",
+    "path": "/api/sessions/$SESSION/archive",
+    "body": {
+      "reason": "moved to the new branch"
+    }
+  },
+  "expect": {
+    "status": 201,
+    "jsonContains": {
+      "sessionId": "$SESSION",
+      "archived": true
+    },
+    "atLeast": {
+      "seq": 2
+    }
+  }
+}

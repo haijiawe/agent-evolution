@@ -173,6 +173,17 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 24 | `GET` | `/api/workbenches` | The capability packs this process can run a session under | `200` |
 | 25 | `POST` | `/api/sessions/{id}/workbench` | Switch the pack the next turn runs under | `201` |
 | 26 | `POST` | `/api/sessions/{id}/fork` | Copy a completed-turn prefix into a new session | `201` |
+| 27 | `POST` | `/api/sessions/{id}/command` | Record a slash command the surface accepted | `201` |
+| 28 | `POST` | `/api/sessions/{id}/rename` | Give the session a name; unfolds to the last row | `201` |
+| 29 | `POST` | `/api/sessions/{id}/archive` | Declare that it starts no new work; idempotent | `201` |
+| 30 | `POST` | `/api/sessions/{id}/delete` | Remove the log itself; the only destructive route | `200` |
+| 31 | `GET` | `/api/schedules` | Scheduled tasks on this machine, read-only | `200` |
+| 32 | `GET` | `/api/memory` | Cross-session memory for one scope | `200` |
+| 33 | `POST` | `/api/memory` | Append one memory entry | `201` |
+| 34 | `POST` | `/api/memory/forget` | Forget one entry by appending a row | `200` |
+| 35 | `GET` | `/api/sessions/{id}/todos` | The plan the session is currently working to | `200` |
+| 36 | `GET` | `/api/sessions/{id}/activity` | Every tool call and what the log says it did; `?limit=` | `200` |
+| 37 | `GET` | `/api/search` | Messages mentioning `?q=` in **every** session log | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -938,6 +949,13 @@ The workspace is taken from the session's own `session/start` record
 (`workspace`, else `cwd`) and from nowhere else: the UI must see exactly the tree
 the agent was told it may touch.
 
+An implementation may resolve that workspace through a configured backend
+instead of the local filesystem: `hearth web --ssh-fs` points §4.17–4.20, §4.21
+and the terminal at the SSH workspace the model's `fs_*` tools use. The wire
+shape is identical; in that mode `session/start.workspace` remains the local
+start path (a label, not a promise that the bytes are local), and every path and
+symlink rule below is enforced on the backend's tree.
+
 ```
 200 OK
 { "path": "", "entries": [ { "name": "src", "kind": "dir" }, { "name": "README.md", "kind": "file", "size": 1284 } ] }
@@ -1347,6 +1365,254 @@ records `forkedFrom`, `forkedAtSeq` and `forkedAt`.
 - `prepare_post` still applies: loopback `Origin` must match the serving port,
   and a JSON body must be `application/json`.
 
+### 4.27 `POST /api/sessions/{id}/command`
+
+Records a slash command the surface accepted, as `command/run` (events-v1 §4.0.16).
+It is not `/messages`: a command is an act by the person that never reaches the model.
+
+```json
+{"command": "/goal ship the login fix"}
+```
+
+`201` with `{sessionId, command, seq}`. `422` for a command this build does not know —
+the route stores vocabulary, not arbitrary text, so a client cannot write whatever it
+likes into the log. Requires `Idempotency-Key` (428 when absent); a replay of the same
+key answers `200` from the row it already wrote.
+
+### 4.28 `POST /api/sessions/{id}/rename`
+
+Gives the session a name the operator chose, as `session/renamed` (events-v1 §4.0.18).
+The title is **derived** from the log (§3.4), so a rename cannot edit the row that named
+the session; it appends one, and the fold prefers the last.
+
+```json
+{"title": "把登录页的报错改成中文"}
+```
+
+`201` with `{sessionId, title, seq}`, where `title` is **as it will be folded** — clipped
+to 60 characters by the server — so a client that sent 200 characters learns which 60
+were kept. `422` for an empty or whitespace-only title, with nothing appended. Requires
+`Idempotency-Key`; a replay answers `200` with the title the first call recorded.
+
+A rename is a label, not a turn: it is accepted while a turn runs and after the session
+ended, because neither is what it describes.
+
+### 4.29 `POST /api/sessions/{id}/archive`
+
+Declares that the session starts no new work, as `session/archived` (events-v1 §4.0).
+
+```json
+{"reason": "moved to the new branch"}
+```
+
+`reason` is optional; when empty no `reason` member is written at all. `201` with
+`{sessionId, archived, seq}` when a row was appended, `200` with the same shape when the
+session was **already** archived — a second row would only make the fold do more work for
+the same answer.
+
+Archiving is a declaration, not a lifecycle event: the session stays readable, **stays in
+`GET /api/sessions`** with `archived: true`, and a running turn keeps its approval and its
+cancel token. Stopping a turn is `/cancel`, a different verb with its own record.
+
+### 4.30 `POST /api/sessions/{id}/delete`
+
+Removes the session log from disk. This is the only destructive route, and it is narrow
+on purpose:
+
+- **It removes the log and nothing else.** Attachment bodies live in
+  `<dataDir>/blobs/<random name>` and are not owned by a session; names are random rather
+  than content hashes, so two sessions can hold the same body under different names.
+  Deleting a session's blobs would need a reference count this tree does not keep.
+- **It does not cascade to child sessions.** The only parent link is the `parent` member
+  of a child's `session/start`; a child is a session of its own with its own log.
+- **A missing log is `404`**, not a silent success: a delete that answers `200` for an id
+  that never existed teaches a client its typos worked.
+
+`200` with `{sessionId, deleted: true}`. No index is purged here — this crate does not
+link `hearth-store`, and the list route folds the logs it finds on disk. A caller that
+keeps its own index must rebuild it.
+
+### 4.31 `GET /api/schedules`
+
+The scheduled tasks this machine holds, read-only. It answers from `<dataDir>/schedule/`
+— **singular**, matching what `hearth schedule` writes; a plural path would read a
+directory nobody writes and answer an empty list that looks correct.
+
+```json
+{"tasks": [{"name": "nightly", "rrule": "FREQ=DAILY", "enabled": true, "nextRunAt": 1794787200000}], "path": "…/schedule", "diagnostics": []}
+```
+
+`diagnostics` carries the lines this build could not parse, so a broken entry is visible
+rather than silently absent. There is no route that **runs** a task: a GET that starts a
+turn is a scheduler nobody asked for.
+
+### 4.32 `GET /api/memory`
+
+The live memory entries for one scope, folded from `<dataDir>/memory/memory.jsonl` — an
+append-only store of its own, because memory is **cross-session** and cannot live in any
+one session log (a session log is deleted with its session; memory must outlive it).
+
+Query: `scope` (`global` or `project`, **default `global`**), and `workspace` (required in
+meaning when `scope=project`). There is deliberately no "all" scope: a query with no
+qualifier has no honest answer, and guessing one shows another workspace's notes.
+
+```json
+{"entries": [{"v": 1, "seq": 8, "id": "…", "ts": 1794787200000, "scope": "project", "workspace": "E:/work/alpha", "text": "…"}], "path": "…/memory/memory.jsonl"}
+```
+
+Entries are ordered by `seq`, not `ts`. A forgotten id does not appear. Workspace
+comparison is normalised (a Windows extended-length prefix and a trailing separator name
+the same directory) so one project does not split in two.
+
+### 4.33 `POST /api/memory`
+
+Appends one entry. `422` for blank `text`, and `422` for `scope=project` with no
+`workspace`; in both cases **nothing is written**, so a rejected request leaves no
+evidence in the log.
+
+```json
+{"scope": "project", "workspace": "E:/work/alpha", "text": "先读 AGENTS.md 再改文件"}
+```
+
+`201` with the stored row (including its assigned `seq`). Forgetting is a separate route
+that appends a row of its own; nothing here rewrites an existing line.
+
+### 4.34 `POST /api/memory/forget`
+
+Appends `{"forget": "<entry id>"}`. The entry leaves the fold; **the line that recorded
+it stays**, because rewriting the file would let one crash take every memory with it and
+would make "what was line N" unanswerable.
+
+```json
+{"id": "4fdeef9b8dae37fb0106e60598029c4b"}
+```
+
+`200` when the row was appended. `404` for an id that is not live — forgetting something
+that is not there is a caller mistake, not a no-op worth hiding.
+
+### 4.35 `GET /api/sessions/{id}/todos`
+
+The plan the session is working to, folded from its own log. `todo_write` is
+**stateless**: it writes nothing of its own, the complete list travels in the call's
+arguments, and every call replaces the previous one. So the newest call that has a
+readable list *is* the plan, and the log is the only place it exists — a plan held in
+process memory would be a plan a restart loses.
+
+A session that never called `todo_write`:
+
+```json
+{"todos": [], "updatedAtSeq": 0}
+```
+
+That is a fact, not a `404`. Only a missing log is a `404` (and an unreadable
+one is a `500`, never an empty list).
+
+A session with a plan:
+
+```json
+{"todos": [{"text": "read the log", "status": "completed"}, {"text": "write the route", "status": "in_progress"}], "updatedAtSeq": 12}
+```
+
+- `status` is one of `pending`, `in_progress`, `completed`.
+- `updatedAtSeq` is the `seq` of the `tool/call` the list came from, so a
+  client can tell two plans apart without comparing text. It is a **sequence number**,
+  not a timestamp: `ts` is a wall clock and orders nothing.
+- **The newest readable call wins**, and a call the tool turned down is skipped. A
+  refused call still writes a `tool/result` with `ok: false`; its
+  arguments are the *request* that was rejected, so showing them as the current plan
+  would claim the agent is following steps it never accepted. A call with no result at
+  all is **not** skipped: it has not been refused, it is the plan being written now.
+- An entry that is not `{text, status}` with a known status is dropped, not
+  guessed at. A call whose items are all unreadable is treated as having no list.
+- A partially unreadable log still answers `200`: a torn line or an unknown event
+  type is data that is skipped (events-v1 rule 2). A record whose `v` this build does
+  not read refuses the whole file and answers `500 log_read_failed`.
+
+### 4.36 `GET /api/sessions/{id}/activity`
+
+Every tool call in the session's log, with the outcome the log records. A
+`tool/call` pairs with a `tool/result` by `callId`; the pair is what
+makes a call's outcome knowable, and a call without one is left as it is.
+
+```json
+{"calls": [{"callId": "call_01", "tool": "fs.read", "state": "ok", "turn": 3, "seq": 42}]}
+```
+
+- `state` has exactly three values: `ok` (a result with `ok: true`),
+  `error` (a result with `ok: false`, or one this build cannot read), and
+  `running` (**no matching result**).
+- `running` therefore means *the log records no conclusion*. It covers both a call
+  still executing and a process that died in the middle of one. Reporting either as a
+  success is a claim the log does not make, so a caller that needs certainty must treat
+  `running` as unknown, not as fine.
+- `turn` is the turn the call belongs to (0 when the record carries no turn), and
+  `seq` is the `tool/call`'s own sequence number — the sort key.
+- Query: `limit` (default **100**, capped at **500**). Non-positive or non-numeric
+  is `400 bad_request`, not a silent fallback to the default.
+- Ordered by `seq` **descending**: newest first. The cut happens after the sort,
+  so `?limit=10` is always the ten newest calls.
+- There is no duration member: `tool/result` carries no timing, and a number
+  invented here would be indistinguishable from one measured.
+- A `tool/result` with no matching `tool/call` is ignored rather than
+  turned into a call: a result names an outcome for something, and inventing the
+  something is worse than leaving the line out.
+
+### 4.37 `GET /api/search`
+
+Find the messages mentioning a substring in **every** session log on this machine.
+
+```
+GET /api/search?q=login
+GET /api/search?q=login&limit=50
+```
+
+```json
+{
+  "query": "登录",
+  "sessions": 12,
+  "truncated": false,
+  "hits": [
+    { "sessionId": "s_…", "title": "把登录页的报错改成中文", "seq": 42,
+      "type": "user/message", "snippet": "…把登录页的报错改成中文…", "turn": 1 }
+  ]
+}
+```
+
+- Only `user/message` and `assistant/message` records are searched; the text is that
+  record's `text` payload member. Every other type is data this route does not look at,
+  and an unknown type is never an error (events-v1 §2).
+- `q` is matched case-insensitively. `400 bad_request` for a missing or blank `q`: an
+  empty query matches every message in every log, which is never what someone typed
+  into a search box — answering it would be a slow way of saying "you asked for
+  everything". The same rule as §4.22.
+- `sessions` is how many session logs were actually read, not how many exist on the
+  machine. Without it `hits: []` cannot be told apart from "I did not look".
+- `truncated` is `true` when the `limit` was reached. `hits: []` with `truncated: true`
+  means *not found yet*, not *absent*.
+- `limit` defaults to 20 and is clamped to 1..=100.
+- `seq` is the record's own sequence number inside its log, so a client can read the
+  surrounding context back with `GET /api/sessions/{id}/events`.
+- `snippet` is the matched text with about 40 characters either side, cut on character
+  boundaries and with `…` where it was truncated; whitespace is flattened so a hit
+  renders as one row. `title` is the folded session title (§4.2), and an empty string
+  means the log carries no name — a client falls back to `sessionId`, it does not
+  invent a label.
+- Ordering is **time, not relevance**: newest session first (a session log is
+  append-only, so its file's modification time is the moment of its last record), then
+  `seq` order inside one session. Relevance would need a ranking function whose score a
+  reader cannot check against the log; `seq` points at a real line.
+- A session log that cannot be read is reported, not fatal: `diagnostics` carries one
+  line per unreadable file, and the other sessions still answer. A log whose records
+  carry an **unknown version** is refused for that version and reported the same way —
+  this build does not guess at a format it does not know. Only when **every** log
+  failed is the answer `500 log_read_failed`: an empty list there would claim "no such
+  message" about logs this build never read.
+- Read-only. It appends no event, creates no directory, builds no index and starts no
+  process, so it answers on a brand-new empty data dir — that answer is `hits: []` with
+  `sessions: 0`.
+- This is not §4.22 with the session dropped: §4.22 searches the **files** in one
+  session's workspace, this searches the **transcripts** of every session on the
+  machine. Neither can answer the other's question.
 ## 5. Error envelope
 
 Every non-2xx response with a body uses exactly this shape:

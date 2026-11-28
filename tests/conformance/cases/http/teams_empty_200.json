@@ -1,0 +1,14 @@
+{
+  "name": "teams_empty_200",
+  "description": "A machine that has run no team board answers an empty list; \"nothing has run\" is a fact, not an error.",
+  "request": {
+    "method": "GET",
+    "path": "/api/teams"
+  },
+  "expect": {
+    "status": 200,
+    "jsonContains": {
+      "boards": []
+    }
+  }
+}

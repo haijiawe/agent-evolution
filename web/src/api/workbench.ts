@@ -96,22 +96,9 @@ export interface FileDiff {
   truncated: boolean;
 }
 
-let injected: HearthClient | null = null;
 let fallback: HearthClient | null = null;
 
-/**
- * Point these helpers at a client, or pass null to restore the default.
- *
- * The default is built lazily, once: a token from sessionStorage when the URL
- * carried one, otherwise none — client.ts omits the Authorization header then,
- * which is what lets the server's HttpOnly cookie answer for the page.
- */
-export function setWorkbenchClient(client: HearthClient | null): void {
-  injected = client;
-}
-
 function http(): HearthClient {
-  if (injected !== null) return injected;
   fallback ??= new HearthClient({ token: captureToken() });
   return fallback;
 }

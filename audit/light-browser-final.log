@@ -1,0 +1,12 @@
+
+> hearth-web@0.0.0 audit:light
+> node scripts/audit-light-css.mjs
+
+{
+  "theme": "light",
+  "declarations": 1051,
+  "files": 17,
+  "lowContrast": [],
+  "hardcoded": [],
+  "hardcodedCount": 0
+}

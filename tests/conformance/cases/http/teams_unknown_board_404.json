@@ -1,0 +1,16 @@
+{
+  "name": "teams_unknown_board_404",
+  "description": "A board name that is not a single path segment names nothing, so it is 404 rather than a walk outside the data dir.",
+  "request": {
+    "method": "GET",
+    "path": "/api/teams/nope-not-a-board"
+  },
+  "expect": {
+    "status": 404,
+    "jsonContains": {
+      "error": {
+        "code": "not_found"
+      }
+    }
+  }
+}

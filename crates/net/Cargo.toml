@@ -9,5 +9,4 @@ license.workspace = true
 [dependencies]
 hearth-core = { path = "../core" }
 rustls.workspace = true
-rustls-pki-types.workspace = true
 webpki-roots.workspace = true

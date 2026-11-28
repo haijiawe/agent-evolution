@@ -109,7 +109,7 @@ id 的规矩是精确的：回复的 id 与在途调用不一致就是 `protocol
   "protocolVersion": 1,
   "name": "example",
   "version": "1.0.0",
-  "capabilities": { "tools": true, "prompts": true, "hooks": ["before_turn", "after_tool"] }
+  "capabilities": { "tools": true, "prompts": true, "hooks": ["before_turn", "before_tool", "after_tool"] }
 }
 ```
 
@@ -123,7 +123,7 @@ id 的规矩是精确的：回复的 id 与在途调用不一致就是 `protocol
 | --- | --- | --- |
 | `tools` | `false` | 插件会答 `tools/list` 与 `tools/call` |
 | `prompts` | `false` | 插件会答 `prompts/list` 与 `prompts/get` |
-| `hooks` | `[]` | 这个插件运行的阶段；只有 `before_turn` 与 `after_tool` 存在 |
+| `hooks` | `[]` | 这个插件运行的阶段；只有 `before_turn`、`before_tool` 与 `after_tool` 存在 |
 
 省略了 `prompts` 的插件永远不会被要提示词。调用一个插件没有声明的方法，是宿主的 bug，
 不是插件的 bug。
@@ -173,7 +173,7 @@ id 的规矩是精确的：回复的 id 与在途调用不一致就是 `protocol
 
 ### `hooks/run`
 
-参数：`{ "phase": "before_turn" | "after_tool", "payload": { ... } }`
+参数：`{ "phase": "before_turn" | "before_tool" | "after_tool", "payload": { ... } }`
 
 结果：`{ "payload": { ... } }` —— 可能被改过的 payload，它会替换宿主那一份。payload
 永远是一个 JSON 对象，答案也必须是一个；一个返回字符串或数组的钩子会被判成
@@ -183,13 +183,37 @@ id 的规矩是精确的：回复的 id 与在途调用不一致就是 `protocol
 ——宿主**不**合并；返回的对象就是新的 payload。失败的钩子会被上报，payload 保持不动：
 一个坏掉的钩子必须没有能力改变一轮。
 
-阶段是一个封闭集合（`before_turn`、`after_tool`）。一个回答了它没有声明的阶段的插件，
-是宿主永远不会去问的插件。
+三个阶段是一个封闭集合。一个回答了它没有声明的阶段的插件，是宿主永远不会去问的插件。
 
-`after_tool` 同时也是**工具装饰器**的表达方式：payload 里带着工具名、它的参数和它的
-结果，钩子返回一个可以改写其结果的新 payload——脱敏一个字段、追加一条提示、把一个错误
-换成更短的。这里没有单独的 `decorate` 方法，因为装饰器恰好就是「在工具之后运行、返回
-改动过的 payload 的钩子」；第二个方法就是同一个调用配第二套要保持同步的规则。
+**`before_turn`**：payload 是 `{turn, step, text}`，`text` 是这一轮的用户原文；返回同一个
+对象并把 `text` 换掉，就是这一轮改写。
+
+**`before_tool`**：payload 是 `{turn, step, callId, tool, args}`，`tool` 是宿主命名空间里的
+全名（例如 `reference.echo`）。钩子可以返回同一个对象并加上 `deny: true` 与一个
+`reason` 字符串，这一次调用就不会启动；结果是 `hook_denied`，不是 JSON-RPC 错误。
+它**不能**改写 `args`（`tool/call` 已经把模型给的参数写进日志），也**不能**放行一次
+被策略拒绝的调用：这个钩子在策略与审批之前跑，插件只能收窄，不能扩大权限。
+
+**`after_tool`**：payload 是
+`{turn, step, callId, tool, args, result: {output, isError, code, truncated, meta}}`。
+钩子返回同一个对象并把 `result` 换掉，就是改写了模型将读到的那份结果——脱敏一个字段、
+追加一条提示、把一个错误换成更短的。图片 `parts` 不在 payload 里，宿主会保留它们，钩子
+既不能丢也不能伪造。这个阶段只对真的跑过的调用运行；被策略拒绝、被 `before_tool` 否决、
+被跳过或取消的调用没有 `after_tool`。
+
+`result.meta` 可以加自己的注解，但宿主会还原三类**控制面**字段：`conclude`、
+`contextBlock`、`subagentCatalog`，以及 `code: cancelled`。这些字段会让循环结束一轮或追加
+`context/compressed` / `subagent/catalog` 记录；它们只能由真正拥有那个事实的工具设置，
+装饰器不能伪造。
+
+一个工具阶段的钩子失败，不把整步打断：那次调用仍然得到一条 `tool/result`，`code` 是
+`hook_failed`。`before_tool` 失败意味着工具没有跑；`after_tool` 失败意味着工具跑了，但
+结果被扣下不发——一个可能正要脱敏的装饰器没有完成，不能把原文漏给模型。对比之下，
+`before_turn` 失败仍然让这一步以 `hook_failed` 结束，因为那里没有已经发生的工具副作用
+需要收尾。
+
+这里没有单独的 `decorate` 方法，因为装饰器恰好就是「在工具之后运行、返回改动过的
+`result` 的钩子」；第二个方法就是同一个调用配第二套要保持同步的规则。
 
 ### `shutdown`
 

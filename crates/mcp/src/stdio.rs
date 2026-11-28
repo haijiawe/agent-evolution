@@ -380,6 +380,12 @@ impl Conn for StdioConn {
     fn set_protocol(&self, _version: &str) {}
 
     fn close(&self) -> Result<(), Error> {
+        // Closing stdin is a request, not a kill: a server that is mid-append
+        // gets CLOSE_GRACE to flush and exit. Only after that do we take the
+        // whole process tree down, so a child that spawned a compiler is not
+        // left holding the workspace. CLOSE_WAIT then bounds how long we wait
+        // for our own reader threads; a thread stuck past it must not turn
+        // `close` into an unbounded hang.
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }

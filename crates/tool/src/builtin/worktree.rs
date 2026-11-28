@@ -763,6 +763,7 @@ mod tests {
             name: "worktree".to_string(),
             args,
             workspace: workspace.to_string_lossy().into_owned(),
+            approved_escalation: false,
             deadline: None,
         }
     }

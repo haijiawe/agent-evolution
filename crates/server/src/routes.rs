@@ -56,6 +56,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/search",
+        purpose: "在所有会话日志里找含查询文本的消息（`?q=`，可选 `limit`）",
+    },
+    Route {
+        method: "GET",
         path: "/api/sessions",
         purpose: "列出会话日志，可带查询条件",
     },
@@ -126,6 +131,16 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/sessions/{id}/todos",
+        purpose: "折出这个会话当前的计划（从没写过时是空列表，不是 404）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sessions/{id}/activity",
+        purpose: "每个工具调用的状态：ok / error / running（`?limit=`，最新在前）",
+    },
+    Route {
+        method: "GET",
         path: "/api/sessions/{id}/subagents",
         purpose: "这个会话派出的子代理树，带计时与诊断",
     },
@@ -163,6 +178,41 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/sessions/{id}/attachments/{attachmentId}",
         purpose: "取回一个附件正文（事件里只有引用）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/delete",
+        purpose: "删掉会话日志本身（不级联子会话，不动 blobs，不动索引）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/archive",
+        purpose: "声明这个会话不再开始新工作：追加一条 session/archived，幂等",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/rename",
+        purpose: "给会话改名：追加一条 session/renamed，标题的折叠随之改变",
+    },
+    Route {
+        method: "GET",
+        path: "/api/schedules",
+        purpose: "本进程看到的定时任务，以及每条规则的下一次触发时刻（只读，不触发）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/memory",
+        purpose: "折出活着的记忆（`?scope=global|project`，project 还需要 `workspace`）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/memory",
+        purpose: "记住一件事：向记忆日志追加一行",
+    },
+    Route {
+        method: "POST",
+        path: "/api/memory/forget",
+        purpose: "忘记一条记忆：追加一行 forget，不重写任何既有行",
     },
 ];
 

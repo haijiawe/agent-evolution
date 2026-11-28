@@ -7,7 +7,7 @@
 //
 // A hash route is deliberate: this bundle is served from a Rust binary at '/',
 // so /s/<id> would need a fallback route on the server; '#/s/<id>' does not.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { HearthClient, captureToken } from './api/client';
 import { fetchHealth } from './api/health';
 import type { SessionSummary } from './api/protocol';
@@ -22,12 +22,30 @@ import {
 import { DockPanel, type DockTab } from './components/dock/DockPanel';
 import { BrowserPanel } from './components/dock/BrowserPanel';
 import { TerminalPanel } from './components/ide/TerminalPanel';
-import { useWideLayout } from './components/ide/Workbench';
+// The width decision, not the workbench: importing the hook from Workbench.tsx
+// dragged the editor, the diff list and the file tree into the first-screen
+// chunk for every reader. The hook lives in ide/layout.ts for exactly this.
+import { useWideLayout } from './components/ide/layout';
 import { ManuscriptPage } from './components/manuscript/ManuscriptPage';
 import { NewSessionPage, type CreateRequest } from './components/nav/NewSessionPage';
 import { Sidebar } from './components/nav/Sidebar';
 import { SessionView } from './components/SessionView';
-import { SettingsPage } from './components/SettingsPage';
+// Morrow 预览是一条独立的、没有任何生产路径依赖的 hash 路由，所以它是懒加载：
+// 首屏不该为它付字节。预算（scripts/bundle-budget.cjs）盯的就是首屏那份载荷，
+// 而 `MorrowPreviewPage` 自己的 chunk 约 120.6 KB（入口壳约 3.5 KB）—— 留着它就是让每个
+// 会话页的读者替一个对照页买单。
+const MorrowPreviewPage = lazy(async () => {
+  const module = await import('./morrow/MorrowPreviewPage');
+  return { default: module.MorrowPreviewPage };
+});
+// 设置中心同理：它只在 `#/settings` 这条 hash 路由下渲染，挂在 `route.name === 'settings'`
+// 的那一个分支上，首屏任何一条路径都不会用到它。静态 import 会把它（以及它独占的
+// `settings/*` 与 `settings.css`）算进 index-*.js，等于让每个会话页的读者替一个可能
+// 永远不会打开的弹窗付字节。改成动态 import 之后它自己成一块，点开设置时才请求。
+const SettingsPageLazy = lazy(async () => {
+  const module = await import('./components/SettingsPage');
+  return { default: module.SettingsPage };
+});
 import { DockStore, KNOWN_DOCK_TABS, withGlobalDockTabs } from './state/dock';
 import { readRightWidth, writeRightWidth } from './state/frame';
 import { TerminalStore } from './state/terminal';
@@ -52,7 +70,13 @@ interface SettingsRoute {
   name: 'settings';
 }
 
-type AppRoute = NewRoute | SessionRoute | SettingsRoute;
+// Morrow 预览壳：docs/18 的 Wave 1。它不是一条通往生产的路由——生产 AppFrame
+// 保持原样，预览只是多了一个可以从里面随时退回来的 hash。
+interface MorrowRoute {
+  name: 'morrow';
+}
+
+type AppRoute = NewRoute | SessionRoute | SettingsRoute | MorrowRoute;
 
 function parseRoute(hash: string): AppRoute {
   const match = /^#\/s\/(.+)$/.exec(hash);
@@ -60,6 +84,8 @@ function parseRoute(hash: string): AppRoute {
     return { name: 'session', id: decodeURIComponent(match[1]) };
   }
   if (hash === '#/settings') return { name: 'settings' };
+  // 预览路由带查询串（#/morrow?s=<id>），所以只比前缀，不要求整串相等。
+  if (hash === '#/morrow' || hash.startsWith('#/morrow?')) return { name: 'morrow' };
   // Everything else lands on the new-session page. The old list screen is the
   // sidebar now, so an unknown hash has nowhere else honest to go.
   return { name: 'new' };
@@ -298,8 +324,9 @@ export function App({ baseUrl }: AppProps) {
   const dock = useSyncExternalStore(subscribeDock, readDock, readDock);
 
   // 会话列表里没有 workbench 字段，详情读回来才知道它跑在哪个包下，所以由 SessionView 报上来。
-  // 报上来之后才按包的 dock 自动开页——这是「声明」而不是「猜测」：general 的 dock 是 none，
-  // 它就不该一进来就弹出一个文件树。
+  // 报上来之后才按包的 dock 自动开页——这是「声明」而不是「猜测」：coding 声明 files，
+  // writing 声明 manuscript；general 声明 none，桌面端仍开文件页作为工作现场，
+  // 因为这一版的默认构图就是「任务、对话、现场」三块，不是纯聊天。
   const [allowedTabs, setAllowedTabs] = useState<readonly DockTab[]>([
     'files',
     'plan',
@@ -323,10 +350,21 @@ export function App({ baseUrl }: AppProps) {
       // 计划与浏览器不依赖包声明：计划读会话日志，浏览器是读者的预览面。
       setAllowedTabs(withGlobalDockTabs(declared));
       if (!dockTouched.current.has(sessionId)) {
-        docks.applyPack(sessionId, { dock: pack.dock, tabs: pack.tabs });
+        // 桌面上的默认构图是「对话窄栏 + 工作现场常驻」。声明了 dock 的包照它
+        // 的声明开；声明 none 的包（general）没有自己的现场页，就开文件页——
+        // 一个空文件树也比把右栏收起来更诚实：它至少说明工作区在这里。
+        // 窄窗不这么做，那里的右栏是抽屉，默认展开会把对话盖住。
+        const defaultPack =
+          wide && pack.dock === 'none'
+            ? {
+                dock: 'files',
+                tabs: pack.tabs.includes('files') ? pack.tabs : ['files', ...pack.tabs],
+              }
+            : pack;
+        docks.applyPack(sessionId, defaultPack);
       }
     },
-    [sessionId, workbenches, docks],
+    [sessionId, workbenches, docks, wide],
   );
 
   // 包到达前，把持久化恢复的当前页临时并入可见集合；包一到就回到它声明的顺序，
@@ -365,6 +403,19 @@ export function App({ baseUrl }: AppProps) {
   const defaultSlug = wb.packs.some((pack) => pack.slug === 'general')
     ? 'general'
     : (wb.packs[0]?.slug ?? '');
+
+  // 预览壳自绘整页（position: fixed + 自己的 .app），不能再被 AppFrame 的三栏
+  // 包一层：那会在它周围多出一条侧栏轨道。它走一条提前返回的分支，其余路由不变。
+  if (route.name === 'morrow') {
+    return (
+      <Suspense fallback={<div className="morrow-loading" role="status">{t('ui.e4ff85b198')}</div>}>
+        <MorrowPreviewPage
+          onLeave={back}
+          onOpenSettings={settings}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="app">
@@ -452,6 +503,7 @@ export function App({ baseUrl }: AppProps) {
               planSummarySlot={planSummarySlot}
               onOpenPlan={() => {
                 dockTouched.current.add(viewRoute.id);
+                docks.setOpen(viewRoute.id, true);
                 docks.setActive(viewRoute.id, 'plan');
                 // The strip disappears with the switch; put focus on the tab it
                 // opened instead of dropping it on <body>.
@@ -486,12 +538,24 @@ export function App({ baseUrl }: AppProps) {
         </AppFrame>
       </div>
       {route.name === 'settings' ? (
-        <SettingsPage
-          packs={wb.packs}
-          packsError={wb.loaded ? null : wb.error}
-          onRetryPacks={() => workbenches.refresh()}
-          onBack={closeSettings}
-        />
+        // fallback 不能借用 settings-* 的类：settings.css 跟着组件一起在动态 chunk 里，
+        // 首帧它还没到，那样会先画出一个没有遮罩的裸边框，然后被真正的弹窗顶掉——正好
+        // 是一次闪。这里复用首屏已有的 .approval-backdrop（同一个 --scrim 遮罩、同样铺满
+        // 窗口）与 .muted 说明字：读者看到的是遮罩先落、对话框随后放上去，没有空白帧。
+        <Suspense
+          fallback={
+            <div className="approval-backdrop" role="status">
+              <p className="muted">{t('ui.f950213ab7')}</p>
+            </div>
+          }
+        >
+          <SettingsPageLazy
+            packs={wb.packs}
+            packsError={wb.loaded ? null : wb.error}
+            onRetryPacks={() => workbenches.refresh()}
+            onBack={closeSettings}
+          />
+        </Suspense>
       ) : null}
       <QuotaNoticeHost
         useNotice={useQuotaNotice}

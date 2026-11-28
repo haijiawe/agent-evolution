@@ -16,6 +16,7 @@ import { StreamMachine, type StreamInput, type StreamState } from '../api/stream
 import { SessionStream, type StreamEvent } from '../api/transport';
 import type { ApprovalDecision, EventFrame, PendingApproval, ServerFrame, SessionDetail } from '../api/types';
 import type { SlashCommand } from './slash';
+import { t as ui } from '../i18n';
 import {
   RowAccumulator,
   blocksFromScan,
@@ -536,6 +537,25 @@ export class SessionStore {
     if (this.state.actionError === null) return;
     this.state = { ...this.state, actionError: null };
     this.schedule();
+  }
+
+  /** POST a session rename; the log event is the source of the next title. */
+  async rename(title: string): Promise<boolean> {
+    const trimmed = title.trim();
+    if (trimmed === '') return false;
+    const renameSession = this.options.api.renameSession;
+    if (typeof renameSession !== 'function') {
+      this.setActionError(ui('当前客户端没有重命名入口'));
+      return false;
+    }
+    try {
+      await renameSession(this.options.sessionId, trimmed);
+      this.reload();
+      return true;
+    } catch (error) {
+      this.setActionError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
   }
 
   /** POST a user message. The transcript updates when the event arrives. */

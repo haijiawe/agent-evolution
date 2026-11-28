@@ -79,6 +79,9 @@
   overflow: hidden;
   border-left: 1px solid var(--border);
   background: var(--bg-nav);
+  /* The work surface can be dragged to 300px while the window stays wide; its
+   * own evidence strip needs the panel width, not the viewport width. */
+  container: work-surface / inline-size;
 }
 
 /* ---- drag grip -------------------------------------------------------- */

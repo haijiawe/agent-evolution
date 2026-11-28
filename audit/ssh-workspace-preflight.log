@@ -1,0 +1,101 @@
+# SSH shared-workspace preflight — real evidence
+
+Container: hearth-sshd-test, 127.0.0.1:2222, user hearth
+Local workspace: C:\hearth-ssh-ws
+Remote workspace: /workspace (bind mount of C:\hearth-ssh-ws)
+
+## 1. verify on a shared tree: expect exit 0
+
+hearth verify: remote shell on hearth-preflight at /workspace; the local workspace is only where the manifest was read
+{
+  "workspace": "C:\\hearth-ssh-ws",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "full-access",
+  "remote": {
+    "target": "hearth-preflight",
+    "workspace": "/workspace"
+  },
+  "dryRun": false,
+  "passed": 1,
+  "total": 1,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "printf \"preflight-pwd:%s\\n\" \"$(pwd)\"",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 96,
+      "output": "[ssh] this command ran on hearth-preflight at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.\n[exit code 0]\n\npreflight-pwd:/workspace\n",
+      "truncated": false
+    }
+  ],
+  "error": null
+}
+exit=0
+
+## 2. verify on a separate remote tree: expect exit 1
+
+hearth verify: remote shell on hearth-preflight at /tmp/other; the local workspace is only where the manifest was read
+{
+  "workspace": "C:\\hearth-ssh-ws",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "full-access",
+  "remote": {
+    "target": "hearth-preflight",
+    "workspace": "/tmp/other"
+  },
+  "dryRun": false,
+  "passed": 0,
+  "total": 0,
+  "commands": [],
+  "error": "remote workspace check: reading the local marker on the remote on hearth-preflight failed with exit 1: cat: .hearth/.ssh-workspace-check-4016-1795887413905819500-local: No such file or directory; --ssh needs the same tree on both sides (shared mount, clone, or sync)"
+}
+exit=1
+
+## 3. same separate tree with --dry-run: expect exit 0, no connection
+
+hearth verify: remote shell on hearth-preflight at /tmp/other; the local workspace is only where the manifest was read
+{
+  "workspace": "C:\\hearth-ssh-ws",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "full-access",
+  "remote": {
+    "target": "hearth-preflight",
+    "workspace": "/tmp/other"
+  },
+  "dryRun": true,
+  "passed": 0,
+  "total": 1,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "printf \"preflight-pwd:%s\\n\" \"$(pwd)\"",
+      "status": "planned",
+      "exitCode": null,
+      "code": "",
+      "durationMs": 0,
+      "output": "",
+      "truncated": false
+    }
+  ],
+  "error": null
+}
+exit=0
+
+## 4. chat from the shared workspace: expect exit 0 and remote output
+
+hearth chat: remote shell on hearth-preflight at /workspace; the fs.* tools still use the local workspace
+hearth chat: skill: C:/hearth-ssh-chat-home/skills: root does not exist (yet); skipped
+hearth chat: model=ssh-acceptance sandbox=full-access tools=17 approve=always
+hearth chat: session=20261128-173654-2a4fcb
+hearth chat: log=C:\hearth-ssh-chat-home\sessions\20261128-173654-2a4fcb.jsonl
+REMOTE CHAT OK
+[ssh] this command ran on hearth-preflight at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.
+[exit code 0]
+
+remote-chat:/workspace
+hearth chat: turn=1 steps=2 reason=completed usage in=0 out=0 total=0
+exit=0
+chat-output.txt: chat-ok
+

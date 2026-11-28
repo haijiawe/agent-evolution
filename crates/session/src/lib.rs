@@ -7,6 +7,7 @@
 //! record may stand in for. None of them keeps state that a restart would lose,
 //! and none of them writes anywhere except the log it owns.
 
+#![forbid(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod blobs;
@@ -15,6 +16,7 @@ pub mod decision;
 pub mod fork;
 pub mod projection;
 pub mod store;
+pub mod view;
 
 pub use blobs::{is_valid_name, Blobs};
 pub use compact::{
@@ -28,7 +30,8 @@ pub use fork::{fork, ForkOptions, ForkResult};
 pub use projection::{
     Approval, AssistantCall, Counters, Message, Projection, Snapshot, ToolCall, Turn,
 };
-pub use store::{Options, Store};
+pub use store::{read_values, Options, Store, StoreLock, Tail};
+pub use view::{status, title_from_text, SessionView, TITLE_CHARS};
 
 // The envelope is shared vocabulary, not this crate's type: re-export it so a
 // caller can use one import for the store and the records it reads.

@@ -670,3 +670,59 @@ describe('assistant/message 的思考与用量拆分', () => {
     expect(silent.usage).toEqual({ outputTokens: 3 });
   });
 });
+// ---------------------------------------------------------------------------
+// 流式 delta 行的渲染：streaming 的行是「还在长的正文」。
+//
+// 投影层在一次 flush 里整体替换 delta 行（rows.ts 的 setDeltas），所以屏幕上是
+// 一段长出来的文本，而不是一批一批并列的新行——这正是「逐字增长」看得见的那一半。
+// ---------------------------------------------------------------------------
+describe('流式 delta 行的渲染', () => {
+  function withDelta(text: string): RowAccumulator {
+    const accumulator = new RowAccumulator();
+    accumulator.push(envelope({ type: 'user/message', seq: 1, payload: { text: '写一句话' } }));
+    accumulator.setDeltas([{ key: '1:1', turn: 1, step: 1, seq: 2, text }]);
+    return accumulator;
+  }
+
+  function onlyAssistant(accumulator: RowAccumulator) {
+    const rows = accumulator.rows.filter((row) => row.kind === 'assistant');
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    if (row === undefined || row.kind !== 'assistant') throw new Error('the streaming row is missing');
+    return row;
+  }
+
+  it('一行流式正文按 delta 的文本画，下一批替换它而不是再添一行', () => {
+    const first = onlyAssistant(withDelta('逐字'));
+    expect(first).toMatchObject({ key: 'delta:1:1', text: '逐字', streaming: true });
+
+    const view = mount(<TranscriptRow row={first} />);
+    expect(view.container.textContent).toContain('逐字');
+    // 流式标记是给样式用的，也是这一行「还没被事件背书」的唯一外显。
+    expect(view.container.querySelector('.row-streaming')).not.toBeNull();
+    view.unmount();
+
+    const grown = onlyAssistant(withDelta('逐字增长'));
+    expect(grown.key).toBe('delta:1:1');
+    const after = mount(<TranscriptRow row={grown} />);
+    expect(after.container.textContent).toContain('逐字增长');
+    after.unmount();
+  });
+
+  it('事件落地后同一条文本只出现一次，且不再是流式行', () => {
+    const accumulator = withDelta('逐字增长');
+    // 权威事件到了，delta 被摘掉（StreamMachine 的那条规则），这里喂的是摘掉之后的样子。
+    accumulator.push(envelope({ type: 'assistant/message', seq: 2, payload: { text: '逐字增长' } }));
+    accumulator.setDeltas([]);
+
+    const row = onlyAssistant(accumulator);
+    expect(row).toMatchObject({ text: '逐字增长', streaming: false });
+    expect(accumulator.rows.filter((entry) => entry.kind === 'assistant')).toHaveLength(1);
+
+    const view = mount(<TranscriptRow row={row} />);
+    expect(view.container.querySelector('.row-streaming')).toBeNull();
+    expect(view.container.textContent?.split('逐字增长').length).toBe(2);
+    view.unmount();
+  });
+});
+

@@ -1,0 +1,25 @@
+{
+  "name": "sessions_command_plan_201",
+  "description": "A known slash command is recorded as command/run, a row for an act by the person that never reaches the model.",
+  "setup": "session",
+  "request": {
+    "method": "POST",
+    "path": "/api/sessions/$SESSION/command",
+    "headers": {
+      "Idempotency-Key": "conf-command-plan-key"
+    },
+    "body": {
+      "command": "/plan"
+    }
+  },
+  "expect": {
+    "status": 201,
+    "jsonContains": {
+      "sessionId": "$SESSION",
+      "command": "/plan"
+    },
+    "atLeast": {
+      "seq": 2
+    }
+  }
+}

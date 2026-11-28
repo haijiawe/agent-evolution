@@ -42,6 +42,11 @@ Serve the browser UI on loopback (default 127.0.0.1:8420).\n\n\
   --workspace <dir>   workspace root (default current directory)\n\
   --no-browser        do not open the browser\n\
   --sandbox <mode>    read-only, workspace-write or full-access\n\
+  --ssh <target>      run shell commands on an OpenSSH host (requires --sandbox full-access and --ssh-workspace)\n\
+  --ssh-workspace <dir> absolute remote directory commands run in\n\
+  --ssh-fs            make the browser files, editor, diff, search and terminal use --ssh-workspace\n\
+  --ssh-port <n>      non-default OpenSSH port (with --ssh; otherwise uses ~/.ssh/config)\n\
+  --ssh-identity <path> identity file passed to OpenSSH as -i (with --ssh)\n\
   --approve <mode>    web, never or always (default web)\n\
   --workbench <slug>  capability pack to start in (default general)\n\n\
 exit: 0 clean shutdown, 1 error, 2 usage error, 130 interrupted\n";
@@ -51,6 +56,10 @@ const WEB_VALUE_FLAGS: &[&str] = &[
     "model",
     "workspace",
     "sandbox",
+    "ssh",
+    "ssh-workspace",
+    "ssh-port",
+    "ssh-identity",
     "approve",
     "workbench",
 ];
@@ -70,6 +79,11 @@ struct WebOptions {
     workspace: String,
     no_browser: bool,
     sandbox: String,
+    ssh: String,
+    ssh_workspace: String,
+    ssh_fs: bool,
+    ssh_port: Option<u16>,
+    ssh_identity: String,
     approve: String,
     workbench: String,
     positionals: Vec<String>,
@@ -137,7 +151,8 @@ fn parse_web_flags(
             None
         };
         match name {
-            "addr" | "model" | "workspace" | "sandbox" | "approve" | "workbench" => {
+            "addr" | "model" | "workspace" | "sandbox" | "ssh" | "ssh-workspace" | "ssh-port"
+            | "ssh-identity" | "approve" | "workbench" => {
                 let val = value.ok_or_else(|| {
                     let _ = writeln!(stderr, "hearth web: flag needs an argument: -{name}");
                     EXIT_USAGE
@@ -147,12 +162,22 @@ fn parse_web_flags(
                     "model" => opts.model = val,
                     "workspace" => opts.workspace = val,
                     "sandbox" => opts.sandbox = val,
+                    "ssh" => opts.ssh = val,
+                    "ssh-workspace" => opts.ssh_workspace = val,
+                    "ssh-port" => {
+                        opts.ssh_port = Some(crate::remote::parse_port(&val).map_err(|err| {
+                            let _ = writeln!(stderr, "hearth web: {err}");
+                            EXIT_USAGE
+                        })?)
+                    }
+                    "ssh-identity" => opts.ssh_identity = val,
                     "approve" => opts.approve = val,
                     "workbench" => opts.workbench = val,
                     _ => unreachable!(),
                 }
             }
             "no-browser" => opts.no_browser = true,
+            "ssh-fs" => opts.ssh_fs = true,
             _ => {
                 let _ = writeln!(stderr, "hearth web: unknown flag -{name}");
                 let _ = write!(stderr, "{WEB_USAGE}");
@@ -385,6 +410,13 @@ struct WebRunner {
     /// in tests: a runner without an enforcer would start commands unrestricted
     /// while `--sandbox` claimed otherwise.
     exec_sandbox: Option<Arc<dyn hearth_exec::Sandbox>>,
+    /// When set, `shell` commands go to this SSH host. File tools remain local
+    /// unless `remote_fs` is also set.
+    remote: Option<hearth_tool::RemoteShell>,
+    /// When set, the model's `fs_*` tools operate on this SSH host too. This is
+    /// the same value the server's file backend uses, so the panel and the
+    /// agent cannot drift onto different trees.
+    remote_fs: Option<hearth_tool::RemoteShell>,
     approve: WebApproveMode,
     env: TurnEnv,
     /// The agent's cancellation flag; `cancel()` flips it without appending.
@@ -426,6 +458,8 @@ impl WebRunner {
             workspace,
             sandbox,
             exec_sandbox: None,
+            remote: None,
+            remote_fs: None,
             approve,
             env,
             agent_cancel: Arc::new(Mutex::new(hearth_agent::Cancel::default())),
@@ -441,6 +475,21 @@ impl WebRunner {
     /// tests build runners that never start a child process.
     fn with_exec_sandbox(mut self, sandbox: Option<Arc<dyn hearth_exec::Sandbox>>) -> Self {
         self.exec_sandbox = sandbox;
+        self
+    }
+
+    /// Hand the SSH execution surface to every tool set this runner builds.
+    /// Only `hearth web` calls this; tests keep commands local.
+    fn with_remote(mut self, remote: Option<hearth_tool::RemoteShell>) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Hand the same SSH destination to the model's file tools. The browser's
+    /// file backend is separate (it lives in `ServerOptions`), but both are
+    /// built from this one value so they cannot name different hosts.
+    fn with_remote_fs(mut self, remote_fs: Option<hearth_tool::RemoteShell>) -> Self {
+        self.remote_fs = remote_fs;
         self
     }
 }
@@ -652,6 +701,8 @@ impl WebRunner {
             data_dir: self.env.data_dir.clone(),
             workspace: self.workspace.clone(),
             sandbox: self.sandbox.as_str().to_string(),
+            remote: self.remote.clone(),
+            remote_fs: self.remote_fs.clone(),
             exec_sandbox: self.exec_sandbox.clone(),
             approver,
             limits: DefaultLimits,
@@ -717,7 +768,12 @@ impl WebRunner {
         // The web surface sent no system prompt at all before workbenches existed;
         // the pack's body is the first one it sends. `system_for` keeps any base
         // prompt below a separator so neither half can be read as the other.
-        opts.system = crate::wiring::system_for(Some(pack), &self.env.system);
+        opts.system = crate::wiring::system_with_memory(
+            Some(pack),
+            &self.env.system,
+            &self.env.data_dir,
+            &self.workspace,
+        );
         opts.workbench = slug.clone();
 
         let agent = match Agent::new(opts) {
@@ -889,6 +945,13 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         }
         Err(e) => return runtime_error(stderr, &format!("workspace: {e}")),
     };
+    // `canonicalize` on Windows returns an extended-length path (`\\?\E:\...`).
+    // `cmd.exe` does not accept that as a working directory: it prints the
+    // "UNC paths are not supported" warning and falls back to the Windows
+    // directory, so the shell tool would run in the wrong place even though the
+    // workspace is correct. Keep the plain spelling in the value every child and
+    // every session record receives; path resolution still works without it.
+    let workspace = plain_workspace(workspace);
     let workspace_str = workspace.to_string_lossy().to_string();
 
     let model = if opts.model.trim().is_empty() {
@@ -931,6 +994,47 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
             )
         }
     };
+    let remote = match crate::remote::resolve(
+        crate::remote::Flags {
+            target: &opts.ssh,
+            workspace: &opts.ssh_workspace,
+            port: opts.ssh_port,
+            identity: &opts.ssh_identity,
+        },
+        sandbox,
+    ) {
+        Ok(remote) => remote,
+        Err(err) => return usage_error(stderr, &err),
+    };
+    if opts.ssh_fs && remote.is_none() {
+        return usage_error(
+            stderr,
+            "--ssh-fs requires --ssh <target> and --ssh-workspace <dir>",
+        );
+    }
+    if let Some(remote) = &remote {
+        if opts.ssh_fs {
+            let _ = writeln!(
+                stderr,
+                "hearth web: remote workspace on {} at {}; the file panel, editor, diff, search, terminal and fs.* tools use it",
+                remote.target(),
+                remote.workspace()
+            );
+            if let Err(error) = crate::remote::check_remote_workspace(remote) {
+                return runtime_error(stderr, &format!("remote workspace check: {error}"));
+            }
+        } else {
+            let _ = writeln!(
+                stderr,
+                "hearth web: remote shell on {} at {}; the fs.* tools and the browser terminal still use the local workspace",
+                remote.target(),
+                remote.workspace()
+            );
+            if let Err(error) = crate::remote::check_shared_workspace(remote, &workspace) {
+                return runtime_error(stderr, &format!("remote workspace check: {error}"));
+            }
+        }
+    }
 
     let mut enforcer_spec = SandboxSpec::new(sandbox);
     enforcer_spec.workspace = workspace_str.clone();
@@ -955,6 +1059,15 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     } else {
         PathBuf::from(cfg.data_dir.trim())
     };
+    let ssh_fs = opts.ssh_fs;
+    // The panel, the editor and the model's `fs_*` tools must be the same tree.
+    // Both are built from this one value; `None` keeps the ADR-0006 shared-tree
+    // behaviour and therefore the local backend.
+    let remote_fs = if ssh_fs { remote.clone() } else { None };
+    let remote_terminal = remote_fs.clone();
+    let workspace_backend = remote_fs
+        .as_ref()
+        .map(|remote| crate::remote_workspace::remote_backend(remote.clone()));
     let mut server_options = ServerOptions {
         addr: opts.addr.trim().to_string(),
         data_dir: PathBuf::from(cfg.data_dir.trim()),
@@ -964,11 +1077,17 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // must not offer an editor that can: the two surfaces would then disagree
         // about what the session is, and the quieter one would win.
         workspace_write: sandbox != SandboxMode::ReadOnly,
+        workspace_backend,
         // The terminal is offered on the same judgement as saving a file, and
         // for the same reason: a read-only session that cannot write through its
         // tools must not offer a shell that can, or the quieter surface wins.
         new_terminal: if sandbox == SandboxMode::ReadOnly {
             None
+        } else if let Some(remote) = remote_terminal {
+            Some(Arc::new(move |_session: &str| {
+                Arc::new(crate::terminal::RemoteTerminal::new(remote.clone()))
+                    as Arc<dyn hearth_server::api::TerminalRunner>
+            }))
         } else {
             let enforcer = Arc::clone(&enforcer);
             Some(Arc::new(move |_session: &str| {
@@ -1014,6 +1133,8 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         let cfg = Arc::clone(&cfg);
         let data_dir = data_dir.clone();
         let exec_sandbox = exec_sandbox.clone();
+        let remote = remote.clone();
+        let remote_fs = remote_fs.clone();
         let workbenches = Arc::clone(&packs.set);
         let selected = workbench.clone();
         server_options.new_runner = Some(Arc::new(move |_session_id: &str| {
@@ -1040,7 +1161,9 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                         selected: selected.clone(),
                     },
                 )
-                .with_exec_sandbox(exec_sandbox.clone()),
+                .with_exec_sandbox(exec_sandbox.clone())
+                .with_remote(remote.clone())
+                .with_remote_fs(remote_fs.clone()),
             ) as Arc<dyn TurnRunner>
         }));
     }
@@ -1150,6 +1273,22 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     code
 }
 
+/// Strip the Windows extended-length prefix that child processes cannot use as
+/// a current directory. UNC paths keep their `\\server\share` spelling.
+fn plain_workspace(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let value = path.to_string_lossy();
+        if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+            return std::path::PathBuf::from(format!(r"\\{}", rest));
+        }
+        if let Some(rest) = value.strip_prefix(r"\\?\") {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,6 +1340,19 @@ mod tests {
         assert!(String::from_utf8_lossy(&err).contains("takes flags only"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_workspace_is_plain_for_child_processes() {
+        assert_eq!(
+            plain_workspace(std::path::PathBuf::from(r"\\?\E:\work\hearth")),
+            std::path::PathBuf::from(r"E:\work\hearth"),
+        );
+        assert_eq!(
+            plain_workspace(std::path::PathBuf::from(r"\\?\UNC\server\share\work")),
+            std::path::PathBuf::from(r"\\server\share\work"),
+        );
+    }
+
     #[test]
     fn approve_prompt_is_rejected_with_web_hint() {
         let mut err = Vec::new();
@@ -1247,6 +1399,42 @@ mod tests {
         assert_eq!(parsed.approve, "never");
         assert!(parsed.no_browser);
         assert_eq!(parsed.addr, DEFAULT_ADDR);
+
+        let parsed = parse_web_flags(
+            &args(&["--ssh", "deploy@host", "--ssh-workspace=/srv/repo"]),
+            &mut Vec::new(),
+        )
+        .expect("ssh flags parse");
+        assert_eq!(parsed.ssh, "deploy@host");
+        assert_eq!(parsed.ssh_workspace, "/srv/repo");
+
+        let parsed = parse_web_flags(
+            &args(&[
+                "--ssh",
+                "deploy@host",
+                "--ssh-workspace",
+                "/srv/repo",
+                "--ssh-port",
+                "2222",
+                "--ssh-identity",
+                "/home/me/.ssh/id_ed25519",
+                "--ssh-fs",
+            ]),
+            &mut Vec::new(),
+        )
+        .expect("extended ssh flags parse");
+        assert_eq!(parsed.ssh_port, Some(2222));
+        assert_eq!(parsed.ssh_identity, "/home/me/.ssh/id_ed25519");
+        assert!(parsed.ssh_fs);
+    }
+
+    #[test]
+    fn a_bad_ssh_port_is_a_usage_error_at_parse_time() {
+        let mut err = Vec::new();
+        let code = parse_web_flags(&args(&["--ssh-port", "0"]), &mut err)
+            .expect_err("zero is out of range");
+        assert_eq!(code, EXIT_USAGE);
+        assert!(String::from_utf8_lossy(&err).contains("--ssh-port"));
     }
 
     // -----------------------------------------------------------------------

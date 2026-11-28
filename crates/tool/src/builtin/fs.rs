@@ -19,6 +19,7 @@ use crate::Tool;
 
 pub const CODE_BINARY: &str = "binary";
 pub const CODE_AMBIGUOUS: &str = "ambiguous";
+pub const CODE_ESCALATION: &str = "escalation_requires_approval";
 
 const BINARY_SNIFF_BYTES: usize = 8 << 10;
 const GLOB_MAX_RESULTS: usize = 500;
@@ -110,7 +111,8 @@ impl Tool for FsRead {
                 "properties":{
                     "path":{"type":"string","description":"File path relative to the workspace root."},
                     "offset":{"type":"integer","minimum":1,"description":"First line, 1-based. Default 1."},
-                    "limit":{"type":"integer","minimum":1,"description":"Number of lines. Default: all remaining."}
+                    "limit":{"type":"integer","minimum":1,"description":"Number of lines. Default: all remaining."},
+                    "escalate":{"type":"boolean","description":"Set true only when this exact path is outside the workspace and must be read anyway. The operator is asked once; if approved, this one call may read outside. A refusal means nothing is read."}
                 },
                 "required":["path"],
                 "additionalProperties":false
@@ -213,7 +215,8 @@ impl Tool for FsWrite {
                 "type":"object",
                 "properties":{
                     "path":{"type":"string"},
-                    "content":{"type":"string"}
+                    "content":{"type":"string"},
+                    "escalate":{"type":"boolean","description":"Set true only when this exact path is outside the workspace and must be written anyway. The operator is asked once; if approved, this one call may write outside. A refusal means nothing is written."}
                 },
                 "required":["path","content"],
                 "additionalProperties":false
@@ -293,7 +296,8 @@ impl Tool for FsEdit {
                     "path":{"type":"string"},
                     "old":{"type":"string"},
                     "new":{"type":"string"},
-                    "replaceAll":{"type":"boolean"}
+                    "replaceAll":{"type":"boolean"},
+                    "escalate":{"type":"boolean","description":"Set true only when this exact path is outside the workspace and must be edited anyway. The operator is asked once; if approved, this one call may write outside. A refusal means nothing is changed."}
                 },
                 "required":["path","old","new"],
                 "additionalProperties":false
@@ -396,7 +400,8 @@ impl Tool for FsGlob {
                 "type":"object",
                 "properties":{
                     "pattern":{"type":"string"},
-                    "path":{"type":"string"}
+                    "path":{"type":"string"},
+                    "escalate":{"type":"boolean","description":"Set true only when this exact search root is outside the workspace and must be searched anyway. The operator is asked once; if approved, this one call may read outside. A refusal means nothing is read."}
                 },
                 "required":["pattern"],
                 "additionalProperties":false
@@ -504,7 +509,8 @@ impl Tool for FsGrep {
                     "pattern":{"type":"string"},
                     "path":{"type":"string"},
                     "include":{"type":"string"},
-                    "maxResults":{"type":"integer","minimum":1}
+                    "maxResults":{"type":"integer","minimum":1},
+                    "escalate":{"type":"boolean","description":"Set true only when this exact search root is outside the workspace and must be searched anyway. The operator is asked once; if approved, this one call may read outside. A refusal means nothing is read."}
                 },
                 "required":["pattern"],
                 "additionalProperties":false
@@ -660,20 +666,39 @@ impl WithTruncated for Result {
     }
 }
 
-fn resolve_path(call: &Call, raw: &str) -> std::result::Result<PathBuf, Result> {
-    match crate::path::resolve(&call.workspace, raw) {
+pub(crate) fn resolve_path(call: &Call, raw: &str) -> std::result::Result<PathBuf, Result> {
+    let resolved = if call.approved_escalation {
+        crate::path::resolve_unconfined(&call.workspace, raw)
+    } else {
+        crate::path::resolve(&call.workspace, raw)
+    };
+    match resolved {
         Ok(path) => Ok(path),
-        Err(err) if crate::path::is_outside(&err) => Err(Result::error(
-            CODE_OUTSIDE_WORKSPACE,
-            format!("{}: path {raw:?} is outside the workspace; use a path relative to the workspace root ({})", call.name, call.workspace),
+        Err(err) if crate::path::is_outside(&err) => {
+            if call.requests_escalation() {
+                Err(Result::error(
+                    CODE_ESCALATION,
+                    format!(
+                        "{}: path {raw:?} is outside the workspace {}; escalation requested but not approved. The operator must approve this one call; without that proof the path is not opened",
+                        call.name, call.workspace
+                    ),
+                ))
+            } else {
+                Err(Result::error(
+                    CODE_OUTSIDE_WORKSPACE,
+                    format!("{}: path {raw:?} is outside the workspace; use a path relative to the workspace root ({})", call.name, call.workspace),
+                ))
+            }
+        }
+        Err(err) => Err(Result::error(
+            CODE_IO_ERROR,
+            format!("{}: path {raw:?}: {err}", call.name),
         )),
-        Err(err) => Err(Result::error(CODE_IO_ERROR, format!("{}: path {raw:?}: {err}", call.name))),
     }
 }
 
 fn display_path(call: &Call, path: &Path) -> String {
-    crate::path::rel(&call.workspace, path)
-        .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"))
+    crate::path::rel(&call.workspace, path).unwrap_or_else(|| crate::path::absolute_display(path))
 }
 
 fn path_error(op: &str, path: &str, err: io::Error) -> Result {
@@ -829,7 +854,7 @@ fn format_lines(lines: &[usize], total: usize) -> String {
     text
 }
 
-fn normalize_pattern(pattern: &str) -> String {
+pub(crate) fn normalize_pattern(pattern: &str) -> String {
     let mut text = pattern.trim().replace('\\', "/");
     while let Some(rest) = text.strip_prefix("./") {
         text = rest.to_string();
@@ -840,7 +865,7 @@ fn normalize_pattern(pattern: &str) -> String {
     text
 }
 
-fn validate_glob(pattern: &str) -> std::result::Result<(), String> {
+pub(crate) fn validate_glob(pattern: &str) -> std::result::Result<(), String> {
     for segment in pattern.split('/') {
         if segment.is_empty() || segment == "**" {
             continue;
@@ -868,7 +893,7 @@ fn validate_glob(pattern: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn glob_match(pattern: &str, relative: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, relative: &str) -> bool {
     if pattern.is_empty() || relative.is_empty() {
         return false;
     }
@@ -974,6 +999,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_five_path_tools_advertise_escalation() {
+        let tools: [&dyn Tool; 5] = [&FsRead, &FsWrite, &FsEdit, &FsGlob, &FsGrep];
+        for tool in tools {
+            let spec = tool.spec();
+            assert_eq!(
+                spec.schema["properties"]["escalate"]["type"], "boolean",
+                "{} must advertise the one-call outside-path request",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
     fn regex_supports_anchors_and_quantifiers() {
         let re = Regex::new("^foo.*bar$").expect("valid regex");
         assert!(re.is_match("foo xyz bar"));
@@ -1032,6 +1070,7 @@ mod tests {
             name: "fs_write".into(),
             args,
             workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
             deadline: None,
         }
     }
@@ -1051,6 +1090,78 @@ mod tests {
         assert_eq!(meta["lines"]["removed"], 1);
         assert_eq!(meta["lines"]["ranges"][0]["from"], 2);
         assert_eq!(meta["lines"]["ranges"][0]["to"], 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_write_with_approved_escalation_writes_the_outside_path() {
+        let dir = scratch("write-escalate");
+        let outside = scratch("write-escalate-outside");
+        let target = outside.join("approved.txt");
+        let mut call = write_call(
+            &dir,
+            json!({
+                "path": format!("../{}/approved.txt", outside.file_name().unwrap().to_string_lossy()),
+                "content": "approved\n",
+                "escalate": true
+            }),
+        );
+        call.approved_escalation = true;
+        let result = FsWrite.call(call);
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(fs::read_to_string(&target).expect("written"), "approved\n");
+        assert!(
+            result.meta["path"]
+                .as_str()
+                .is_some_and(|path| path.contains("approved.txt")),
+            "outside path must be reported as written: {:?}",
+            result.meta
+        );
+        assert!(
+            !result.meta["path"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("//?/")),
+            "the verbatim prefix must not reach the transcript: {:?}",
+            result.meta
+        );
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn fs_write_without_approval_never_writes_outside() {
+        let dir = scratch("write-no-escalate");
+        let outside = scratch("write-no-escalate-outside");
+        let mut call = write_call(
+            &dir,
+            json!({
+                "path": format!("../{}/approved.txt", outside.file_name().unwrap().to_string_lossy()),
+                "content": "must not exist\n",
+                "escalate": true
+            }),
+        );
+        call.approved_escalation = false;
+        let result = FsWrite.call(call);
+        assert!(result.is_error, "{}", result.output);
+        assert_eq!(result.code, CODE_ESCALATION);
+        assert!(!outside.exists() || fs::read_dir(&outside).unwrap().count() == 0);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn fs_write_keeps_the_case_of_a_new_file_name() {
+        // Windows compares paths case-insensitively, so the old relative-path
+        // formatter lowercased the whole answer: a write to `NOTES.md` came back
+        // as `notes.md` in both the text and the meta field.
+        let dir = scratch("write-case");
+        let result = FsWrite.call(write_call(
+            &dir,
+            json!({"path": "NOTES.md", "content": "# Notes\n"}),
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert!(result.output.contains("NOTES.md"), "{}", result.output);
+        assert_eq!(result.meta["path"], "NOTES.md");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1093,6 +1204,7 @@ mod tests {
             name: "fs_edit".into(),
             args: json!({"path": "a.txt", "old": "4", "new": "four\nfive"}),
             workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
             deadline: None,
         };
         let result = FsEdit.call(call);
@@ -1113,6 +1225,7 @@ mod tests {
             name: "fs_grep".into(),
             args: json!({"pattern": "foo(?=bar)"}),
             workspace: ".".into(),
+            approved_escalation: false,
             deadline: None,
         };
         let result = FsGrep.call(call);
@@ -1133,6 +1246,7 @@ mod tests {
             name: "fs_grep".into(),
             args: json!({"pattern": "needle"}),
             workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
             deadline: Some(std::time::Instant::now()),
         };
         let result = FsGrep.call(call);
@@ -1158,6 +1272,7 @@ mod tests {
             name: "fs_glob".into(),
             args: json!({"pattern": "**/*.txt"}),
             workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
             deadline: Some(std::time::Instant::now()),
         };
         let result = FsGlob.call(call);

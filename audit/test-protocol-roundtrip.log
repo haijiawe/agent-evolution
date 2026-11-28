@@ -1,0 +1,9 @@
+   Compiling hearth-protocol v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.28s
+     Running tests\wire_roundtrip.rs (D:\hearth-target\hearth\debug\build\hearth-protocol/ecea293f864ea2b5\out\wire_roundtrip-ecea293f864ea2b5.exe)
+
+running 1 test
+test all_57_wire_shapes_round_trip ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

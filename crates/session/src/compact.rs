@@ -658,17 +658,10 @@ fn clip_bytes(s: &str, budget: usize) -> String {
     }
     const ELLIPSIS: &str = "…"; // 3 bytes
     if budget > ELLIPSIS.len() {
-        let mut cut = budget - ELLIPSIS.len();
-        while cut > 0 && !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        format!("{}{ELLIPSIS}", &s[..cut])
+        let kept = hearth_core::text::truncate_utf8(s, budget - ELLIPSIS.len());
+        format!("{kept}{ELLIPSIS}")
     } else {
-        let mut cut = budget;
-        while cut > 0 && !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        s[..cut].to_string()
+        hearth_core::text::truncate_utf8(s, budget).to_string()
     }
 }
 

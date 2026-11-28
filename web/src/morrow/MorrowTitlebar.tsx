@@ -1,0 +1,117 @@
+// Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+//
+// 标题栏（Wave 2）：44px 三段网格——左工作区、中会话标题、右模型与状态点。
+// 结构取自 Morrow 的 features/shell.tsx TitleBar，去掉 window.morrow 窗口控制、
+// 创作台入口与全部 store 读取；Hearth 是浏览器/Tauri，窗口控制归宿主。
+//
+// Wave 2b：按「只搬 Hearth 真有数据的」补齐三处 Morrow 结构——
+// 工作区 chip 的文件夹图标（Morrow 的 WorkspaceChip 有，数据就是 workspace）、
+// 无活动会话时的中列品牌字（Morrow 的 tb-center 是标题/品牌二选一，Hearth 的
+// activeSessionId 为 null 就对应那一支）、状态点的可读状态名（Morrow 的 StatusDot
+// 带 role/aria-label；这里原来只有颜色与小字标题）。
+// 没搬的：目标徽记（模型里没有 goal 投影）、浏览器/终端/画布/主题开关（预览里
+// 没有对应行为，加了就是点了没反应）、窗口控制（归宿主）、临时对话徽记（模型里
+// 没有 temporary 字段）、创作台入口（Hearth 没有这个面板）。
+import type { JSX } from 'react';
+import { FolderIcon } from './icons';
+import type { MorrowShellModel } from './types';
+
+export interface MorrowTitlebarProps {
+  model: MorrowShellModel;
+  /** 点工作区名回到 Hearth 原有路由。 */
+  onLeave: () => void;
+  /**
+   * 右栏开关。Morrow 的标题栏有画布开关，Hearth 的预览里右栏有四个视图
+   * （画布 / 团队 / 交付 / 收起），所以这个按钮管的是「右栏要不要在」，
+   * 不是「画布要不要在」。不传就不画——没有行为的按钮一个都不做。
+   */
+  onToggleCanvas?: () => void;
+  /**
+   * 右栏此刻是不是展开的。**不能从 model.canvas.open 推**：切到团队或交付时
+   * 画布那个标志仍然是 true，而右栏画的是别的东西——按钮会显示成「已展开」，
+   * 与屏幕上的内容不符。没传就按画布自己的 open 算。
+   */
+  rightOpen?: boolean;
+}
+
+/** 四个状态词与 SessionHeader 一致，只用颜色区分会漏掉色觉障碍读者。 */
+export const STATUS_LABEL: Record<MorrowShellModel['status'], string> = {
+  connecting: '连接中',
+  live: '已连接',
+  resync: '重新同步',
+  ended: '已结束',
+};
+
+export function MorrowTitlebar({ model, onLeave, onToggleCanvas, rightOpen }: MorrowTitlebarProps): JSX.Element {
+  const railOpen = rightOpen ?? (model.canvas !== null && model.canvas.open);
+  const status = STATUS_LABEL[model.status];
+  return (
+    <header className="titlebar tb-root">
+      <div className="tb-left">
+        <button
+          type="button"
+          className={['tb-workspace', model.workspace === '' ? 'is-empty' : '']
+            .filter(Boolean)
+            .join(' ')}
+          onClick={onLeave}
+          title="返回 Hearth"
+        >
+          <span className="tb-workspace-icon" aria-hidden="true">
+            <FolderIcon size={13} strokeWidth={1.5} />
+          </span>
+          <span className="tb-workspace-name mo-truncate">
+            {model.workspace === '' ? '未选择工作区' : model.workspace}
+          </span>
+        </button>
+      </div>
+      <div className="tb-center">
+        {/* Morrow 在这里二选一：有会话显示标题（双击重命名），没有则显示品牌字。
+            Hearth 的 activeSessionId 为 null 就是「没有活动会话」那一支；
+            品牌字是静态文本，不是链接也不是按钮。 */}
+        {model.activeSessionId === null ? (
+          <span className="tb-brand" aria-label="Morrow">
+            Morrow
+          </span>
+        ) : (
+          <span className="tb-title" title={model.title}>
+            <span className="mo-truncate">{model.title}</span>
+          </span>
+        )}
+      </div>
+      <div className="tb-right">
+        {/* 目标徽记：读的是日志里三行 goal/* 折出来的事实（GET /goal），
+            没有目标就完全不画——空壳比没有更糟。轮次已经是「第几轮」，
+            不是 continuations 计数（goal/created 已经花掉第 1 轮）。 */}
+        {model.goal === null ? null : (
+          <span
+            className={['tb-goal', 'is-' + model.goal.status].join(' ')}
+            title={model.goal.text}
+            aria-label={model.goal.text}
+          >
+            <span className="tb-goal-round mo-mono">
+              第 {model.goal.round}/{model.goal.maxRounds} 轮
+            </span>
+            {model.goal.text === '' ? null : <span className="tb-goal-text mo-truncate">{model.goal.text}</span>}
+          </span>
+        )}
+        <span className="tb-status" role="status" aria-label={'状态：' + status} title={'状态：' + status}>
+          <span className={'mo-status-dot is-' + model.status} aria-hidden="true" />
+          {status}
+        </span>
+        <span className="tb-sep" aria-hidden="true" />
+        <span className="mo-mono mo-muted">{model.composer.model}</span>
+        {onToggleCanvas === undefined ? null : (
+          <button
+            type="button"
+            className="tb-canvas-toggle"
+            aria-pressed={railOpen}
+            onClick={onToggleCanvas}
+            title="显示或收起右栏"
+          >
+            右栏
+          </button>
+        )}
+      </div>
+    </header>
+  );
+}

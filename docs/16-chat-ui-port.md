@@ -582,7 +582,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | --- | --- |
 | `npx tsc --noEmit`（web） | exit 0 |
 | `npx vite build`（web） | exit 0，708ms |
-| `node scripts/bundle-budget.cjs` | exit 0；eager 1 file 403076 raw / 122796 gzip（上限 700000 raw / 614400 gzip）；total 89 files 1304255 gzip（上限 1638400）；lazy 88 files 是 Monaco 与语法，开文件才取 |
+| `node scripts/bundle-budget.cjs` | exit 0；eager 4 file 685170 raw / 208480 gzip（上限 2019227 raw / 614400 gzip）；total 96 files 1440184 gzip（上限 1638400）；lazy 92 files 是 Monaco 与语法，开文件才取。**raw 上限已于 2026-11-26 重新推导**：它是 gzip 承诺（614400）除以实测压缩比（0.3043），不是当年那个「写下来就没再算过」的 700000；推导过程写在 `web/scripts/bundle-budget.cjs` 的文件头，`--print-ratio` 可以随时重算 |
 | `npx vitest run`（web 全量） | **57 files / 626 passed**（阶段一之前是 42 / 413，阶段一是 52 / 531） |
 | 真机探针（Edge headless + CDP，1400×900 与 700×900） | 外壳 58 PASS / 0 FAIL；停靠与手稿 31 PASS / 0 FAIL；设置页与过程三档 22 PASS / 0 FAIL。脚本是一次性验收工具，在树外不入库 |
 | `cargo build --release -p hearth-cli --offline` + 拷进 `bin/hearth.exe` | exit 0，38.25s；两份 SHA-256 同为 `29CA775BC9B91E8F4F81146B14739C132D26474EA7253B92AA4DF8F39A3ABB63` |

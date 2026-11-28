@@ -43,6 +43,19 @@ impl EventType {
     /// `reason`. Archiving is a fact about a session, not a flag on a process: a
     /// later process reads the log and reaches the same conclusion.
     pub const SESSION_ARCHIVED: EventType = EventType("session/archived");
+    /// The operator renamed the session.
+    ///
+    /// Renaming is not an edit of an old record: it is a new fact, so it gets its
+    /// own line. The folded title is the text of the **last** `session/renamed`
+    /// in the log; when there is none, the title stays what it always was — the
+    /// first non-empty `user/message`, folded the same way. A rename therefore
+    /// never erases the message that named the session in the first place.
+    ///
+    /// The payload carries `title` and nothing else. The clipping rule (collapse
+    /// whitespace, trim, 60 Unicode characters, one `…`) belongs to the readers
+    /// so that a rename and a folded first message cannot disagree about what a
+    /// title looks like.
+    pub const SESSION_RENAMED: EventType = EventType("session/renamed");
     pub const TURN_START: EventType = EventType("turn/start");
     pub const TURN_END: EventType = EventType("turn/end");
     pub const USER_MESSAGE: EventType = EventType("user/message");
@@ -60,7 +73,8 @@ impl EventType {
     pub const GOAL_CONTINUED: EventType = EventType("goal/continued");
     pub const GOAL_ENDED: EventType = EventType("goal/ended");
     pub const CONTEXT_COMPRESSED: EventType = EventType("context/compressed");
-    /// One line per pre-step/request rewrite a hook actually applied. See
+    /// One line per rewrite a hook actually applied: a request phase
+    /// (`pre-step`/`request`) or a tool result (`post-tool`). See
     /// docs/11-adr-agent-hooks.md: the loop may be extended, so the rewrite must
     /// be on the record — a log with no `hook/rewrite` proves none happened.
     pub const HOOK_REWRITE: EventType = EventType("hook/rewrite");
@@ -221,6 +235,7 @@ impl EventType {
         EventType::SESSION_SYSTEM,
         EventType::SESSION_END,
         EventType::SESSION_ARCHIVED,
+        EventType::SESSION_RENAMED,
         EventType::TURN_START,
         EventType::TURN_END,
         EventType::USER_MESSAGE,

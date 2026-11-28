@@ -12,8 +12,21 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use hearth_core::{Error, ErrorKind};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+
+/// OpenAI-compatible providers disagree on absent versus null: a chunk that
+/// only carries role or finish_reason often says `"content": null`, and some
+/// gateways repeat a tool call with `"name": null` before sending its
+/// arguments. The decoder treats both spellings as "empty", never as a
+/// malformed event: a null field carries no text, and refusing the whole
+/// stream because of it loses the rest of a turn that is otherwise valid.
+fn null_as_empty<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 use crate::{Delta, ProviderError, ToolCallDelta, Usage};
 
@@ -281,11 +294,11 @@ struct Choice {
 
 #[derive(Deserialize, Default)]
 struct DeltaWire {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     content: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     reasoning_content: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     reasoning: String,
     #[serde(default)]
     tool_calls: Vec<ToolCallWire>,
@@ -295,7 +308,7 @@ struct DeltaWire {
 struct ToolCallWire {
     #[serde(default)]
     index: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     id: String,
     #[serde(default)]
     function: FunctionWire,
@@ -303,9 +316,9 @@ struct ToolCallWire {
 
 #[derive(Deserialize, Default)]
 struct FunctionWire {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     arguments: String,
 }
 

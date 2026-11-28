@@ -13,40 +13,40 @@
 
 /* ---------- 第一层：静态色板（只取别名实际用到的档位） ----------
  *
- * 命名沿用 DSH 的 bluish-*，但值已经换成「双区工坊」的暖纸/深林体系：
- * 画布是偏暖的纸白，导航面低一档，文字是带绿味的深墨，强调色是陶土红。
- * 保留旧变量名是为了让 25 个 crate 里已有的 DSH 令牌消费方无需改一行；
+ * 「潮汐」主题：浅色是海盐纸与浅潮，深色是深海与海玻璃。
+ * 中性阶带冷青味，强调色是海玻璃青；沙色只做警告，珊瑚只做错误。
+ * 命名沿用 DSH 的 bluish-* / forest-*，值换掉，消费方不需要改一行；
  * 语义层（--alias-*）不动，只换托盘。 */
 :root {
-  --static-neutral-bluish-00: rgb(251, 251, 247);
-  --static-neutral-bluish-50: rgb(244, 244, 239);
-  --static-neutral-bluish-100: rgb(238, 239, 233);
-  --static-neutral-bluish-200: rgb(227, 230, 220);
-  --static-neutral-bluish-300: rgb(207, 212, 200);
-  --static-neutral-bluish-700: rgb(100, 105, 97);
-  --static-neutral-bluish-800: rgb(76, 83, 73);
-  --static-neutral-bluish-850: rgb(55, 61, 52);
-  --static-neutral-bluish-875: rgb(43, 49, 42);
-  --static-neutral-bluish-900: rgb(32, 36, 31);
-  --static-neutral-bluish-925: rgb(17, 21, 17);
-  --static-neutral-bluish-950: rgb(24, 28, 24);
-  --static-neutral-bluish-1000: rgb(18, 21, 15);
+  --static-neutral-bluish-00: rgb(251, 253, 253);
+  --static-neutral-bluish-50: rgb(234, 245, 245);
+  --static-neutral-bluish-100: rgb(229, 240, 241);
+  --static-neutral-bluish-200: rgb(212, 229, 231);
+  --static-neutral-bluish-300: rgb(181, 206, 209);
+  --static-neutral-bluish-700: rgb(74, 102, 107);
+  --static-neutral-bluish-800: rgb(56, 82, 87);
+  --static-neutral-bluish-850: rgb(42, 66, 71);
+  --static-neutral-bluish-875: rgb(32, 55, 60);
+  --static-neutral-bluish-900: rgb(23, 48, 54);
+  --static-neutral-bluish-925: rgb(16, 37, 43);
+  --static-neutral-bluish-950: rgb(11, 29, 34);
+  --static-neutral-bluish-1000: rgb(7, 22, 26);
 
-  --static-green-500: rgb(61, 108, 88);
-  --static-amber-100: rgb(246, 237, 220);
-  --static-amber-500: rgb(135, 88, 29);
-  --static-amber-900: rgb(73, 55, 30);
-  --static-red-400: rgb(220, 130, 116);
-  --static-red-600: rgb(181, 71, 58);
-  --static-blue-75: rgb(229, 238, 231);
-  --static-blue-500: rgb(61, 108, 88);
-  /* 强调色：陶土红。深色主题换成更亮的陶土，保证在深林底上仍能读。 */
-  --static-deepseek-400: rgb(224, 122, 90);
-  --static-deepseek-500: rgb(177, 60, 29);
+  --static-green-500: rgb(41, 111, 97);
+  --static-amber-100: rgb(251, 240, 215);
+  --static-amber-500: rgb(143, 97, 24);
+  --static-amber-900: rgb(87, 63, 22);
+  --static-red-400: rgb(225, 139, 121);
+  --static-red-600: rgb(179, 72, 60);
+  --static-blue-75: rgb(224, 241, 242);
+  --static-blue-500: rgb(15, 116, 136);
+  /* 强调色：海玻璃青。深色主题换成更亮的一档，保证在深海底上仍能读。 */
+  --static-deepseek-400: rgb(103, 216, 228);
+  --static-deepseek-500: rgb(11, 101, 120);
 
-  /* 双区工坊的两种动作色：主按钮用深林，危险/焦点用陶土。 */
-  --static-forest-900: rgb(30, 59, 51);
-  --static-forest-700: rgb(61, 108, 88);
+  /* 两种动作色：主按钮用深潮，悬停抬到浅一档的海玻璃。 */
+  --static-forest-900: rgb(10, 74, 87);
+  --static-forest-700: rgb(15, 107, 123);
 
   /* ---------- base.css 的基础标量（字体 / 圆角 / 动效） ---------- */
   --ui-font-family-text: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
@@ -90,30 +90,34 @@ html[data-theme='light'] {
   --alias-state-warn-primary: var(--static-amber-500);
   --alias-state-error-primary: var(--static-red-600);
 
-  /* 「双区工坊」的动作色：主按钮不是强调红，强调红只留给当前焦点与危险。 */
+  /* 「潮汐」的动作色：主按钮是深潮，海玻璃只留给当前焦点与链接。 */
   --action-primary: var(--static-forest-900);
   --action-primary-hover: var(--static-forest-700);
-  --action-primary-text: rgb(247, 247, 242);
-  --paper-rule: rgba(32, 36, 31, 0.08);
+  --action-primary-text: rgb(247, 252, 252);
+  --paper-rule: rgba(7, 34, 40, 0.08);
+  /* 页面底色上的一层浅潮：只做极轻的横向水光，不抢正文。 */
+  --ocean-sheen:
+    radial-gradient(1100px 620px at 80% -8%, rgba(15, 116, 136, 0.1), transparent 62%),
+    radial-gradient(900px 600px at 0% 108%, rgba(10, 74, 87, 0.06), transparent 60%);
 
   /* 本界面的语义扩展（不属于 DSH 别名层）：把 styles.css 里原来的 14 处
-     硬编码颜色收编成变量。亮色下橙/蓝/绿底换成浅色调，遮罩与阴影减弱。 */
-  /* 强调色两个主题都是饱和蓝，所以它上面的字两个主题都是白。
-     label-primary-foreground 跟着正文色翻，暗色下会变成近黑，蓝底黑字读不了。 */
+     硬编码颜色收编成变量。亮色下海玻璃/沙/珊瑚都取可读的深档，遮罩与阴影减弱。 */
+  /* 强调色两个主题都是海玻璃青，所以它上面的字两个主题都是近白。
+     label-primary-foreground 跟着正文色翻，暗色下会变成近黑，青底黑字读不了。 */
   --on-accent: var(--static-neutral-bluish-00);
-  --scrim: rgba(0, 0, 0, 0.35);
-  --shadow-pop: 0 4px 14px rgba(0, 0, 0, 0.12);
-  --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.18);
-  --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.1);
-  --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.18);
-  --overlay-1: rgba(0, 0, 0, 0.03);
-  --overlay-hairline: rgba(0, 0, 0, 0.06);
+  --scrim: rgba(4, 22, 27, 0.42);
+  --shadow-pop: 0 4px 14px rgba(5, 24, 30, 0.12);
+  --shadow-dialog: 0 24px 60px rgba(5, 24, 30, 0.18);
+  --shadow-chip: 0 2px 6px rgba(5, 24, 30, 0.1);
+  --shadow-drawer: 0 0 24px rgba(5, 24, 30, 0.18);
+  --overlay-1: rgba(4, 22, 27, 0.03);
+  --overlay-hairline: rgba(4, 22, 27, 0.06);
   --hl-reveal-bg: var(--static-amber-100);
-  --hl-reveal-faint: rgba(245, 158, 11, 0.1);
+  --hl-reveal-faint: rgba(180, 130, 50, 0.1);
   --hl-changed-bg: var(--static-blue-75);
   --hl-changed-edge: var(--static-blue-500);
-  --diff-add-bg: rgb(230, 244, 231);
-  --diff-del-bg: rgb(252, 230, 226);
+  --diff-add-bg: rgb(226, 245, 238);
+  --diff-del-bg: rgb(251, 230, 225);
   --diff-hunk-bg: var(--static-amber-100);
 }
 
@@ -132,31 +136,34 @@ html[data-theme='dark'] {
   --alias-label-secondary: var(--static-neutral-bluish-300);
   --alias-label-primary-foreground: var(--static-neutral-bluish-1000);
   --alias-brand-primary: var(--static-neutral-bluish-50);
-  --alias-link: rgb(246, 165, 138);
-  --alias-state-success-primary: rgb(137, 196, 164);
-  --alias-state-warn-primary: rgb(224, 169, 88);
-  --alias-state-error-primary: rgb(242, 166, 152);
+  --alias-link: rgb(103, 216, 228);
+  --alias-state-success-primary: rgb(116, 208, 184);
+  --alias-state-warn-primary: rgb(224, 189, 120);
+  --alias-state-error-primary: rgb(242, 165, 147);
 
   --action-primary: var(--static-forest-700);
-  --action-primary-hover: rgb(83, 132, 111);
-  --action-primary-text: rgb(244, 247, 241);
-  --paper-rule: rgba(236, 239, 231, 0.1);
+  --action-primary-hover: rgb(20, 133, 150);
+  --action-primary-text: rgb(244, 251, 251);
+  --paper-rule: rgba(226, 250, 250, 0.1);
+  --ocean-sheen:
+    radial-gradient(1100px 620px at 80% -8%, rgba(58, 196, 211, 0.12), transparent 62%),
+    radial-gradient(900px 600px at 0% 108%, rgba(15, 110, 128, 0.16), transparent 60%);
 
   --on-accent: var(--static-neutral-bluish-00);
-  --scrim: rgba(0, 0, 0, 0.55);
+  --scrim: rgba(1, 8, 11, 0.65);
   --shadow-pop: 0 4px 14px rgba(0, 0, 0, 0.45);
   --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.6);
   --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.35);
   --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.5);
   --overlay-1: rgba(255, 255, 255, 0.03);
   --overlay-hairline: rgba(255, 255, 255, 0.04);
-  --hl-reveal-bg: rgba(255, 138, 61, 0.12);
-  --hl-reveal-faint: rgba(255, 138, 61, 0.06);
-  --hl-changed-bg: rgba(110, 168, 254, 0.1);
-  --hl-changed-edge: rgba(110, 168, 254, 0.55);
-  --diff-add-bg: rgba(63, 185, 80, 0.12);
-  --diff-del-bg: rgba(248, 81, 73, 0.12);
-  --diff-hunk-bg: rgba(210, 153, 34, 0.12);
+  --hl-reveal-bg: rgba(216, 179, 106, 0.12);
+  --hl-reveal-faint: rgba(216, 179, 106, 0.06);
+  --hl-changed-bg: rgba(103, 216, 228, 0.1);
+  --hl-changed-edge: rgba(103, 216, 228, 0.55);
+  --diff-add-bg: rgba(111, 208, 176, 0.12);
+  --diff-del-bg: rgba(227, 139, 116, 0.12);
+  --diff-hunk-bg: rgba(216, 179, 106, 0.12);
 }
 
 /* 脚本尚未点亮 data-theme 时跟随系统：显式 light 会被 :not 排除，故不会打架。 */
@@ -175,30 +182,33 @@ html[data-theme='dark'] {
     --alias-label-secondary: var(--static-neutral-bluish-300);
     --alias-label-primary-foreground: var(--static-neutral-bluish-1000);
     --alias-brand-primary: var(--static-neutral-bluish-50);
-    --alias-link: rgb(246, 165, 138);
-    --alias-state-success-primary: rgb(137, 196, 164);
-    --alias-state-warn-primary: rgb(224, 169, 88);
-    --alias-state-error-primary: rgb(242, 166, 152);
+    --alias-link: rgb(103, 216, 228);
+    --alias-state-success-primary: rgb(116, 208, 184);
+    --alias-state-warn-primary: rgb(224, 189, 120);
+    --alias-state-error-primary: rgb(242, 165, 147);
 
     --action-primary: var(--static-forest-700);
-    --action-primary-hover: rgb(83, 132, 111);
-    --action-primary-text: rgb(244, 247, 241);
-    --paper-rule: rgba(236, 239, 231, 0.1);
+    --action-primary-hover: rgb(20, 133, 150);
+    --action-primary-text: rgb(244, 251, 251);
+    --paper-rule: rgba(226, 250, 250, 0.1);
+    --ocean-sheen:
+      radial-gradient(1100px 620px at 80% -8%, rgba(58, 196, 211, 0.12), transparent 62%),
+      radial-gradient(900px 600px at 0% 108%, rgba(15, 110, 128, 0.16), transparent 60%);
 
     --on-accent: var(--static-neutral-bluish-00);
-    --scrim: rgba(0, 0, 0, 0.55);
+    --scrim: rgba(1, 8, 11, 0.65);
     --shadow-pop: 0 4px 14px rgba(0, 0, 0, 0.45);
     --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.6);
     --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.35);
-  --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.5);
+    --shadow-drawer: 0 0 24px rgba(0, 0, 0, 0.5);
     --overlay-1: rgba(255, 255, 255, 0.03);
     --overlay-hairline: rgba(255, 255, 255, 0.04);
-    --hl-reveal-bg: rgba(255, 138, 61, 0.12);
-    --hl-reveal-faint: rgba(255, 138, 61, 0.06);
-    --hl-changed-bg: rgba(110, 168, 254, 0.1);
-    --hl-changed-edge: rgba(110, 168, 254, 0.55);
-    --diff-add-bg: rgba(63, 185, 80, 0.12);
-    --diff-del-bg: rgba(248, 81, 73, 0.12);
-    --diff-hunk-bg: rgba(210, 153, 34, 0.12);
+    --hl-reveal-bg: rgba(216, 179, 106, 0.12);
+    --hl-reveal-faint: rgba(216, 179, 106, 0.06);
+    --hl-changed-bg: rgba(103, 216, 228, 0.1);
+    --hl-changed-edge: rgba(103, 216, 228, 0.55);
+    --diff-add-bg: rgba(111, 208, 176, 0.12);
+    --diff-del-bg: rgba(227, 139, 116, 0.12);
+    --diff-hunk-bg: rgba(216, 179, 106, 0.12);
   }
 }

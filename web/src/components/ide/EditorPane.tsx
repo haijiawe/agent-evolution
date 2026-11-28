@@ -364,7 +364,7 @@ function MonacoEditor({
       const instance = setup.monaco.editor.create(host.current, {
         value: text,
         language: setup.languageFor(path),
-        theme: setup.THEME,
+        theme: setup.currentTheme(),
         readOnly: readOnly === true,
         automaticLayout: true,
         minimap: { enabled: false },
@@ -386,7 +386,10 @@ function MonacoEditor({
         scrollBeyondLastLine: false,
         renderWhitespace: 'selection',
         tabSize: 2,
-        wordWrap: 'off',
+        // The work surface is a reading pane as much as an editor, and at the
+        // desktop's default width a long prose line runs off the edge. Wrapping
+        // keeps the sentence readable; the gutter still marks each real line.
+        wordWrap: 'on',
       });
       editor.current = instance;
       setReady(true);
@@ -411,6 +414,18 @@ function MonacoEditor({
     // Built once. Path, text and readOnly are applied by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Monaco created while its host was still settling paints an empty view even
+  // after the host reaches its final size: automaticLayout can miss the first
+  // transition. One layout after that transition has landed is what gives the
+  // editor a viewport to render into. A frame is too early; a short timer is not.
+  useEffect(() => {
+    if (!ready) return;
+    const settle = window.setTimeout(() => {
+      editor.current?.layout();
+    }, 120);
+    return () => window.clearTimeout(settle);
+  }, [ready]);
 
   // A file switch replaces the model, so undo history and language follow.
   useEffect(() => {
@@ -439,6 +454,21 @@ function MonacoEditor({
   useEffect(() => {
     editor.current?.updateOptions({ readOnly: readOnly === true });
   }, [readOnly]);
+
+  // The rest of the shell changes theme by flipping `<html data-theme>`; Monaco
+  // holds its own theme registry, so it has to be told. Watching one attribute
+  // is enough and avoids coupling the editor to the settings store.
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = (): void => {
+      void import('./monacoSetup').then((setup) => {
+        setup.monaco.editor.setTheme(setup.currentTheme());
+      });
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
 
   // 选区：Monaco 只在光标或选区变化时通知，而「问 agent」要跟在选区旁边，所以
   // 还要听滚动——滚出视口的那次必须把按钮收起来，不然它悬在无关的行上。

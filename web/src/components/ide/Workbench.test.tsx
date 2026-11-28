@@ -100,6 +100,25 @@ function click(button: HTMLButtonElement): void {
 }
 
 describe('Workbench', () => {
+  it('starts the docked work surface with the file tree open', async () => {
+    const view = mount(
+      <Workbench
+        dock
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.wb-tree') !== null);
+    expect(view.container.querySelector('.wb-row-file')).not.toBeNull();
+    click(buttonByText(view.container, '◀ 文件树'));
+    expect(view.container.querySelector('.wb-tree')).toBeNull();
+    view.unmount();
+  });
+
   it('says the workspace root is empty instead of waiting forever', async () => {
     const api = workspace({ listDir: () => Promise.resolve(listing('', [])) });
     const view = mount(

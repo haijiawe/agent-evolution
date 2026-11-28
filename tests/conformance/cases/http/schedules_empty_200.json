@@ -1,0 +1,15 @@
+{
+  "name": "schedules_empty_200",
+  "description": "A machine with no schedule directory answers an empty task list, which is a fact, not an error.",
+  "setup": "none",
+  "request": {
+    "method": "GET",
+    "path": "/api/schedules"
+  },
+  "expect": {
+    "status": 200,
+    "jsonContains": {
+      "tasks": []
+    }
+  }
+}

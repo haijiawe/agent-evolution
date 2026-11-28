@@ -69,7 +69,8 @@ pub use worker::{Call, CommandRunner, RecordingRunner, WorkerResult, WorkerRunne
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use hearth_core::now_millis;
 
 /// The longest name this crate accepts for a worker or a task id.
 ///
@@ -138,13 +139,6 @@ fn is_windows_device_name(name: &str) -> bool {
 /// A clock that cannot be read is reported as `0` rather than as an error: a
 /// timestamp is context for a human reading the file, and losing it must not
 /// lose the message it describes.
-pub(crate) fn now_millis() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => i64::try_from(elapsed.as_millis()).unwrap_or(0),
-        Err(_) => 0,
-    }
-}
-
 /// Take a lock, recovering from poisoning.
 ///
 /// A panic in one worker must not turn every later board read into a panic of

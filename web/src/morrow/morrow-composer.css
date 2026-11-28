@@ -1,0 +1,175 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
+ *
+ * 分片：输入区 —— 输入卡外壳、textarea、工具条、.mo-spacer 与发送/停止按钮三态。
+ * 来源：src/renderer/features/composer.tsx 的壳与 components.tsx 里 Button 的骨架；
+ * 只搬外壳，附件、slash、模型选择的逻辑仍由 Hearth 的 Composer 持有。
+ */
+/* ---------- Wave 4：输入区 ---------- */
+
+.morrow-root .composer-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  transition:
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
+}
+
+.morrow-root .composer-shell:focus-within {
+  border-color: var(--line-gold);
+  box-shadow: 0 0 0 3px var(--gold-ghost);
+}
+
+.morrow-root .composer-input {
+  /* display / margin / user-select 搬自 Morrow features/composer.css 的 .composer-input；
+   * 高度与 resize 保留 Hearth 的（我们让它在 220px 处可滚动，Morrow 是自动长高）。 */
+  display: block;
+  width: 100%;
+  min-height: 46px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-copy);
+  resize: vertical;
+  user-select: text;
+}
+
+.morrow-root .composer-input:focus,
+.morrow-root .composer-input:focus-visible {
+  outline: none;
+}
+
+/* 搬自 Morrow features/composer.css 的 .composer-input::-webkit-scrollbar：
+ * 它自己会随内容增高，滚动条是纯噪点。 */
+.morrow-root .composer-input::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* 等待审批时 textarea 会被 disabled，光标与配色一起收住。
+ * 搬自 Morrow features/composer.css 的 .composer-input 家族（它没有 disabled，
+ * 这里按 Hearth 的禁用语义补一条同风格的）。 */
+.morrow-root .composer-input:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+.morrow-root .composer-input::placeholder {
+  color: var(--text-3);
+}
+
+.morrow-root .composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.morrow-root .composer-model {
+  color: var(--text-3);
+}
+
+.morrow-root .mo-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.morrow-root .mo-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+}
+
+/* 发送三态：空输入 disabled 是深色不是变淡；有内容海玻璃渐变；运行中变停止 */
+.morrow-root .mo-btn-send {
+  background: linear-gradient(120deg, var(--gold-bright), var(--gold));
+  color: var(--text-on-gold);
+  /* transform / filter 两态搬自 Morrow features/composer.css 的 .composer-send.is-ready(:hover/:active) */
+  transition:
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    filter var(--dur-fast) ease,
+    transform var(--dur-fast) ease;
+}
+
+.morrow-root .mo-btn-send:hover:not(:disabled) {
+  background: linear-gradient(120deg, var(--gold-fill-hover), var(--gold-bright));
+  filter: brightness(1.05);
+}
+
+.morrow-root .mo-btn-send:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.morrow-root .mo-btn-send:disabled {
+  background: var(--surface-inset);
+  border-color: var(--line);
+  color: var(--text-3);
+}
+
+.morrow-root .mo-btn-stop {
+  border-color: color-mix(in srgb, var(--rust) 42%, transparent);
+  background: var(--rust-dim);
+  color: var(--rust);
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+}
+
+/* 搬自 Morrow features/composer.css 的 .composer-send.is-stop:hover */
+.morrow-root .mo-btn-stop:hover:not(:disabled) {
+  border-color: var(--rust);
+  background: var(--rust);
+  color: var(--bg);
+}
+
+/* 搬自 Morrow features/composer.css 的 .composer-send:disabled（它保持 opacity:1，
+ * 因为变淡会把「忙」读成「脏」）。 */
+.morrow-root .mo-btn-stop:disabled {
+  opacity: 1;
+  cursor: default;
+}
+/* 输入区的模式与权限 chip（搬自 Morrow features/composer.css 的 chip 一节）。
+ * 纯展示：预览里没有切换器可点，做成下拉就是点了没反应的按钮。 */
+.morrow-root .composer-chip {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--chip-radius);
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.morrow-root .composer-chip-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-3);
+}
+
+/* 输入区下方的 slash 回执：一行 mono，不占位时完全不渲染。 */
+.morrow-root .composer-notice {
+  margin: 6px 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}

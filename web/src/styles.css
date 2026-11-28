@@ -43,7 +43,7 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background: var(--ocean-sheen), var(--bg);
   color: var(--text);
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
@@ -661,6 +661,30 @@ body {
 .approval-reason {
   margin: 0 0 10px;
   color: var(--text-muted);
+}
+
+/* The one approval that removes the sandbox. Tinted, not coloured red for its
+ * own sake: the operator has to see that this call is different in kind from a
+ * normal in-workspace write before they press allow. */
+.approval-escalation {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bad) 8%, transparent);
+}
+
+.approval-escalation strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.approval-escalation p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .approval-meta {
@@ -2047,6 +2071,9 @@ body {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* Monaco paints its own surface once it loads; until then the host must already
+     be the pane's colour, or the lazy import shows a rectangle of the wrong theme. */
+  background: var(--bg-raised);
 }
 
 /* 包住 Monaco 的那一层，只为了让「问 agent」浮层有个定位父元素。它自己不画

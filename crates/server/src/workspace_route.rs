@@ -32,6 +32,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use hearth_core::Event;
 use serde_json::{json, Value};
@@ -92,6 +93,10 @@ pub enum Problem {
     NoRepository,
     /// git refused to restore the file, carrying its own explanation.
     Revert(String),
+    /// The path was acceptable but the remote workspace refused the operation.
+    /// The detail is the remote side's own sentence; it is not a local `Read`
+    /// failure and must not be reported as one.
+    Remote(String),
     /// A search with no needle in it. An empty query matches every line, which is
     /// never what someone typing into a search box meant.
     EmptyQuery,
@@ -164,6 +169,72 @@ pub struct DiffBody {
     pub text: String,
     pub truncated: bool,
 }
+
+/// The filesystem behind the browser's file routes.
+///
+/// The server does not own a process runner and must not learn how to speak
+/// SSH. `hearth web --ssh-fs` supplies an implementation in `crates/cli`; a
+/// server started without one keeps [`LocalBackend`], which is the shared-tree
+/// behaviour ADR-0006 describes. Every method receives the session's workspace
+/// because a backend may be shared by every session in one process even when
+/// their workspaces differ.
+pub trait WorkspaceBackend: Send + Sync {
+    fn list(&self, workspace: &str, relative: &str) -> Result<Listing, Problem>;
+    fn read(&self, workspace: &str, relative: &str) -> Result<FileBody, Problem>;
+    fn write(
+        &self,
+        workspace: &str,
+        relative: &str,
+        text: &str,
+        expected: Option<&str>,
+    ) -> Result<Written, Problem>;
+    fn revert(&self, workspace: &str, relative: &str) -> Result<Written, Problem>;
+    fn changes(&self, workspace: &str) -> Result<Vec<Change>, Problem>;
+    fn diff(&self, workspace: &str, relative: &str) -> Result<DiffBody, Problem>;
+    fn search(&self, workspace: &str, query: &str, limit: usize) -> Result<Found, Problem>;
+}
+
+/// The local checkout the session was started in.
+pub struct LocalBackend;
+
+impl WorkspaceBackend for LocalBackend {
+    fn list(&self, workspace: &str, relative: &str) -> Result<Listing, Problem> {
+        list_dir(workspace, relative)
+    }
+
+    fn read(&self, workspace: &str, relative: &str) -> Result<FileBody, Problem> {
+        read_file(workspace, relative)
+    }
+
+    fn write(
+        &self,
+        workspace: &str,
+        relative: &str,
+        text: &str,
+        expected: Option<&str>,
+    ) -> Result<Written, Problem> {
+        write_file(workspace, relative, text, expected)
+    }
+
+    fn revert(&self, workspace: &str, relative: &str) -> Result<Written, Problem> {
+        revert_file(workspace, relative)
+    }
+
+    fn changes(&self, workspace: &str) -> Result<Vec<Change>, Problem> {
+        list_diff(workspace)
+    }
+
+    fn diff(&self, workspace: &str, relative: &str) -> Result<DiffBody, Problem> {
+        diff_for(workspace, relative)
+    }
+
+    fn search(&self, workspace: &str, query: &str, limit: usize) -> Result<Found, Problem> {
+        search(workspace, query, limit)
+    }
+}
+
+/// A shared handle for `api::Options`.
+pub type SharedBackend = Arc<dyn WorkspaceBackend>;
 
 /// The workspace a session was started in, read from its own log.
 ///
@@ -594,16 +665,24 @@ fn write_atomically(parent: &Path, path: &Path, bytes: &[u8]) -> Result<(), Prob
 /// and the branch. A workspace that is not a repository answers with an empty
 /// list, because "not versioned" is a fact and not an error.
 pub fn list_diff(workspace: &str) -> Result<Vec<Change>, Problem> {
-    let Some(status) = git(workspace, &["status", "--porcelain"]) else {
+    // Git resolves paths against the repository root, which is not necessarily
+    // the session workspace: a workspace nested inside a repository would
+    // otherwise list every dirty file in the enclosing project. `--show-prefix`
+    // is the workspace's own path inside that root, and pathspec `.` confines
+    // the status and numstat reads to the workspace.
+    let prefix = git(workspace, &["rev-parse", "--show-prefix"])
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    let Some(status) = git(workspace, &["status", "--porcelain", "-uall", "--", "."]) else {
         return Ok(Vec::new());
     };
     // Counts come from the diff against HEAD when there is one, and from the
     // worktree when there is not (a repository with no commit yet).
     let mut counted = std::collections::BTreeMap::new();
     for args in [
-        vec!["diff", "--numstat", "HEAD"],
-        vec!["diff", "--numstat"],
-        vec!["diff", "--numstat", "--cached"],
+        vec!["diff", "--numstat", "HEAD", "--", "."],
+        vec!["diff", "--numstat", "--", "."],
+        vec!["diff", "--numstat", "--cached", "--", "."],
     ] {
         if let Some(numstat) = git(workspace, &args) {
             for line in numstat.lines() {
@@ -615,7 +694,10 @@ pub fn list_diff(workspace: &str) -> Result<Vec<Change>, Problem> {
                     continue;
                 };
                 let Some(path) = fields.next() else { continue };
-                let entry = counted.entry(path.to_string()).or_insert((0u64, 0u64));
+                let Some(relative) = workspace_relative(path, &prefix) else {
+                    continue;
+                };
+                let entry = counted.entry(relative).or_insert((0u64, 0u64));
                 entry.0 = entry.0.max(additions.parse().unwrap_or(0));
                 entry.1 = entry.1.max(deletions.parse().unwrap_or(0));
             }
@@ -632,6 +714,9 @@ pub fn list_diff(workspace: &str) -> Result<Vec<Change>, Problem> {
         if let Some((_, renamed)) = path.rsplit_once(" -> ") {
             path = renamed.to_string();
         }
+        let Some(path) = workspace_relative(&path, &prefix) else {
+            continue;
+        };
         if path.is_empty() {
             continue;
         }
@@ -646,6 +731,20 @@ pub fn list_diff(workspace: &str) -> Result<Vec<Change>, Problem> {
     }
     out.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(out)
+}
+
+/// Translate a git-root-relative path into the session workspace's spelling.
+///
+/// A workspace at the repository root has an empty prefix and passes through.
+/// A nested workspace drops the prefix; an entry outside it is not this
+/// workspace's change and is skipped.
+fn workspace_relative(path: &str, prefix: &str) -> Option<String> {
+    let path = path.trim();
+    if prefix.is_empty() {
+        return Some(path.to_string());
+    }
+    path.strip_prefix(prefix)
+        .map(|rest| rest.trim_start_matches('/').to_string())
 }
 
 /// One file's unified diff, for a reviewer who needs the lines.
@@ -953,20 +1052,16 @@ fn preview(line: &str) -> String {
     if trimmed.len() <= MAX_LINE_BYTES {
         return trimmed.to_string();
     }
-    let mut end = MAX_LINE_BYTES;
-    while end > 0 && !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &trimmed[..end])
+    format!(
+        "{}…",
+        hearth_core::text::truncate_utf8(trimmed, MAX_LINE_BYTES)
+    )
 }
 
 /// Cut a body at the read cap, reporting whether anything was dropped.
 fn cut(text: String, already: bool) -> (String, bool) {
     if already || text.len() as u64 > MAX_TEXT_BYTES {
-        let mut end = MAX_TEXT_BYTES as usize;
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = hearth_core::text::truncate_utf8(&text, MAX_TEXT_BYTES as usize).len();
         return (text[..end].to_string(), true);
     }
     (text, false)
@@ -1216,6 +1311,27 @@ mod tests {
     fn a_directory_with_no_git_repository_reports_no_changes() {
         let root = scratch("nogit");
         assert_eq!(list_diff(root.to_str().expect("utf8")), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_nested_workspace_lists_only_its_own_changes() {
+        let Some(root) = repo("diff-nested") else {
+            return;
+        };
+        let nested = root.join("sub");
+        fs::create_dir_all(&nested).expect("sub");
+        fs::write(root.join("outside.txt"), "outside\n").expect("outside");
+        fs::write(nested.join("inside.txt"), "inside\n").expect("inside");
+        let changes = list_diff(nested.to_str().expect("utf8")).expect("changes");
+        // Git resolves from the enclosing repository root. Without the prefix
+        // filter this would report every dirty file in the parent project.
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| change.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["inside.txt"],
+        );
     }
 
     /// A real repository, or `None` when `git` cannot run here.

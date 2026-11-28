@@ -1,0 +1,132 @@
+/* Production-shell overlay for the three promoted Morrow panels.
+ *
+ * The panel bodies keep their own `.morrow-root` scoped styles; this file only
+ * supplies the fixed drawer and the scrim. Putting it here, rather than in
+ * header.css, keeps the header's 44px row independent of the overlay's z-index.
+ *
+ * The drawer is the one place where the light shell meets the deep-sea panel:
+ * the page stays sea-salt light, while this inspector is deliberately the
+ * darker water. That contrast is the theme, not an accident. The top hairline is
+ * sea-glass, not gold; the empty states get the middle of the drawer instead of
+ * a 600px void under a 40px note.
+ */
+
+.hs-utility-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.hs-utility-scrim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--scrim);
+  cursor: default;
+}
+
+.hs-utility {
+  position: absolute;
+  top: 58px;
+  right: 18px;
+  bottom: 18px;
+  left: auto;
+  width: min(460px, calc(100vw - 36px));
+  display: flex;
+  min-height: 0;
+}
+
+.morrow-root.hs-utility .mo-canvas-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 1px solid color-mix(in srgb, var(--line-gold) 72%, var(--line));
+  border-radius: var(--r-lg);
+  background:
+    radial-gradient(
+      620px 300px at 100% -10%,
+      color-mix(in srgb, var(--gold) 9%, transparent),
+      transparent 68%
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--surface) 38%, var(--bg-elev)) 0,
+      var(--bg-elev) 220px
+    );
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+/* 海面与深海的分界：一条 1px 海玻璃潮线，不是第二层边框。 */
+.morrow-root.hs-utility .mo-canvas-track::before {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    var(--gold),
+    color-mix(in srgb, var(--gold) 22%, transparent) 56%,
+    transparent
+  );
+  pointer-events: none;
+}
+
+.morrow-root.hs-utility .mo-canvas-head {
+  height: 58px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--surface) 44%, transparent),
+    transparent
+  );
+}
+
+.morrow-root.hs-utility .mo-canvas-title {
+  color: var(--text);
+  font-size: var(--fs-body-lg);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-ui);
+}
+
+.morrow-root.hs-utility .mo-canvas-body {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  overscroll-behavior: contain;
+}
+
+/* Empty states are the only thing in the drawer when there is nothing to show.
+ * Centering them uses the height instead of leaving a large dark void under a
+ * single line; when content overflows, the auto margins collapse and the body
+ * scrolls as before. */
+.morrow-root.hs-utility .mo-canvas-body > .mo-srch-idle,
+.morrow-root.hs-utility .mo-canvas-body > .mo-srch-empty,
+.morrow-root.hs-utility .mo-canvas-body > .mo-canvas-empty,
+.morrow-root.hs-utility .mo-canvas-body > .mo-mem-empty {
+  margin-block: auto;
+}
+
+/* Morrow 的右画布在 <1280px 时整条隐藏，这是给预览壳的窄屏规则。
+ * 生产抽屉不是右画布：它本身就是唯一的浮层，隐藏之后只剩一块暗色底板。
+ * 提高一级作用域，不受 morrow-canvas.css 的媒体查询与打包顺序影响。 */
+.morrow-root.hs-utility .mo-canvas-track {
+  display: flex;
+}
+
+@media (max-width: 700px) {
+  .hs-utility {
+    top: 48px;
+    right: 8px;
+    bottom: 8px;
+    width: calc(100vw - 16px);
+  }
+}

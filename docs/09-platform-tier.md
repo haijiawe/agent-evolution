@@ -466,9 +466,7 @@ experts 77、team 48），而 `hearth plugin|expert|team|market` 是 CLI 命令�
 一个真实缺陷：`expert` 工具注册时没有策略规则，于是模式兜底在三种模式里的两种里拒绝了它），74 个工具测试，14 个文件里 97 个 web 测试，`check.ps1` 全绿。端到端：第二次 provider 请求带着
 `data:image/png;base64,…`，21 行的会话日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片——这就是"从磁盘重读，不存进日志"在它为真时的含义。*
 
-**仍然没做，而且点名而不是暗示：** 能力面板报告的是上一次请求的工具列表和"配置了但未使用"的集合；它不显示插件自己的工具 schema，因为那不在能力快照里，也没有路由暴露它：`hearth plugin start <name>` 列出名字，而 schema 只在插件协议上传输。暴露它们是一个关于 wire 格式的决策，不是一个缺失的字段。这一段过去列为"未展示"的两样东西现在各自有了读者：`GET /api/teams` 喂会话列表上的一个板子面板
-（`web/src/components/TeamBoards.tsx`），而 `GET /api/presents`
-喂它旁边的一个交接面板（`web/src/components/Presents.tsx`）。
+**M-09 的最终决策：插件工具 schema 走 CLI，HTTP 不暴露。** 能力面板报告的是上一次请求的工具列表和“配置了但未使用”的集合；它不显示插件自己的工具 schema，因为那不在能力快照里，而 HTTP 路由要拿到它就必须在请求路径上启动插件——这正是 `hearth-server` 明确不做的事。CLI 侧是唯一入口：`hearth plugin start <name> --json` 的 `toolSpecs` 带 `name`/`description`/`schema`，`tools` 仍是名字列表；`GET /api/capabilities` 只回答“配置了哪些插件、是否启用”。这不是缺字段，是一个已经拍板的边界：要改 HTTP，必须先改 wire 形状并重新决定 server 是否允许走插件协议，不能顺手加一条路由。
 
 ## 6. 这个不买到什么
 

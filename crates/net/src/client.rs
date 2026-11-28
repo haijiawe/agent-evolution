@@ -70,15 +70,6 @@ impl Response {
             .map(|(_, value)| value.as_str())
     }
 
-    pub fn header_values(&self, name: &str) -> Vec<&str> {
-        let wanted = name.to_ascii_lowercase();
-        self.headers
-            .iter()
-            .filter(|(key, _)| *key == wanted)
-            .map(|(_, value)| value.as_str())
-            .collect()
-    }
-
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }

@@ -1,0 +1,21 @@
+{
+  "name": "memory_blank_text_422",
+  "description": "A whitespace-only memory is refused before anything is written, so a rejected request leaves no line in the log.",
+  "request": {
+    "method": "POST",
+    "path": "/api/memory",
+    "body": {
+      "scope": "global",
+      "workspace": "",
+      "text": "   "
+    }
+  },
+  "expect": {
+    "status": 422,
+    "jsonContains": {
+      "error": {
+        "code": "unprocessable_entity"
+      }
+    }
+  }
+}

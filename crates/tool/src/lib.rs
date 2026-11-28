@@ -1,7 +1,8 @@
-//! Registry, executor, policy, approvals and the seven built-in tools.
+//! Registry, executor, policy, approvals and the built-in tools.
 //!
 //! Layer L2. The crate depends only on `hearth-core`, `hearth-exec`, `hearth-llm`,
-//! `serde` and `serde_json`. It writes no events: the loop owns the session log.
+//! `hearth-net`, `serde` and `serde_json`. It writes no events: the loop owns the
+//! session log.
 
 #![forbid(unsafe_code)]
 
@@ -14,6 +15,7 @@ pub mod executor;
 pub mod path;
 pub mod policy;
 pub mod registry;
+pub mod remote;
 pub mod truncate;
 
 pub use approval::{
@@ -22,11 +24,13 @@ pub use approval::{
 pub use asker::{AskRequest, Asker};
 pub use batch::{BatchCall, BATCH_MAX_CALLS, BATCH_TOOL, CODE_BATCH_NESTED, DEFAULT_BATCH_MAX};
 pub use builtin::{
-    all, dangerous, names, AskUserTool, Dangerous, FsEdit, FsGlob, FsGrep, FsRead, FsWrite,
-    GoalEndTool, Options, PresentTool, ReadImageTool, SearchConfig, ShellTool, TodoWriteTool,
-    WebFetchTool, WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED,
-    CODE_AMBIGUOUS, CODE_BINARY, GOAL_META_KEY, MAX_IMAGE_BYTES, SHELL_CODE_BLOCKED,
-    SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX, WEB_CODE_BAD_CONTENT,
+    all, dangerous, names, AskUserTool, Dangerous, EnvironmentLoad, EnvironmentManifest,
+    EnvironmentTool, FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, Options, PresentTool,
+    ReadImageTool, SearchConfig, ShellTool, TodoWriteTool, WebFetchTool, WebSearchTool,
+    WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED, CODE_AMBIGUOUS, CODE_BAD_ENVIRONMENT,
+    CODE_BINARY, CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH, GOAL_META_KEY, MAX_IMAGE_BYTES,
+    SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
+    WEB_CODE_BAD_CONTENT,
 };
 pub use contract::{
     decode_args, Call, Meta, Result, Tool, CODE_CANCELLED, CODE_DENIED, CODE_IO_ERROR,
@@ -41,6 +45,7 @@ pub use policy::{
     approval_request, default_rules, merge, Rule, Rules, ACTION_ALLOW, ACTION_ASK, ACTION_DENY,
 };
 pub use registry::Registry;
+pub use remote::{RemoteShell, ERR_REMOTE_ESCALATION, ERR_REMOTE_INVALID};
 pub use truncate::{
     effective_limits, truncate, DefaultLimits, Limits, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES,
 };
@@ -103,13 +108,36 @@ mod tests {
     }
 
     #[test]
-    fn every_turn_gets_the_same_ten_tools_and_goals_add_an_eleventh() {
+    fn remote_file_mode_replaces_the_local_path_tools_without_mixing() {
+        let remote = RemoteShell::new("deploy@host", "/srv/repo").expect("valid remote");
+        let options = Options {
+            limits: DefaultLimits,
+            remote_fs: Some(remote),
+            ..Default::default()
+        };
+        assert_eq!(
+            names(&options),
+            vec![
+                "fs_edit",
+                "fs_glob",
+                "fs_grep",
+                "fs_read",
+                "fs_write",
+                "shell",
+                "todo_write"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_turn_gets_the_same_eleven_tools_and_goals_add_a_twelfth() {
         // "A turn" means no goal, no network, no process runner. The list is
         // sorted so a reviewer can diff it against the document.
         let registry = Registry::new(all(&Options::new(DefaultLimits)));
         assert_eq!(
             registry.names(),
             vec![
+                "environment",
                 "fs_edit",
                 "fs_glob",
                 "fs_grep",
@@ -128,6 +156,7 @@ mod tests {
         assert_eq!(
             Registry::new(all(&options)).names(),
             vec![
+                "environment",
                 "fs_edit",
                 "fs_glob",
                 "fs_grep",
@@ -141,6 +170,16 @@ mod tests {
                 "worktree"
             ]
         );
+    }
+
+    #[test]
+    fn browser_check_is_a_capability_not_a_default() {
+        let mut options = Options::new(DefaultLimits);
+        assert!(!names(&options).contains(&"browser_check".to_string()));
+        options.browser = true;
+        let with_browser = names(&options);
+        assert!(with_browser.contains(&"browser_check".to_string()));
+        assert_eq!(with_browser.len(), 12);
     }
 
     /// `goal_end` is the model's half of a conversation with the turn loop. With

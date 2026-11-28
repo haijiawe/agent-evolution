@@ -474,6 +474,7 @@ mod tests {
             name: name.to_string(),
             args,
             workspace: String::new(),
+            approved_escalation: false,
             deadline: None,
         })
     }

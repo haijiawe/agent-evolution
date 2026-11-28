@@ -58,7 +58,7 @@ hearth <command> [flags]
 | --- | --- | --- |
 | `0` | 成功 | 命令完成。包括 `--version`、`help`、没有任何检查状态为 `fail` 的 `doctor`，以及以 `completed` 结束的一轮 `chat`。 |
 | `1` | 失败 | `doctor` 跑完了，但至少一项检查报告 `fail`；配置路径无法确定时也用它。对 `chat` 而言：这一轮跑不起来或以 `error` 结束（§2.3），再加上 `--resume`/`--fork` 可能被拒绝的三种情形——会话 id 不存在、日志里有一轮在等待审批、或者另一个进程正持有这个会话（§2.3“恢复与 fork”）。它不是崩溃。 |
-| `2` | 用法错误 | 未知命令、未知 flag、flag 解析失败、非法的 `--session`、`--resume` 或 `--fork`、`--resume` 与 `--fork` 同时给出、`--resume` 与 `--session` 同时给出、空的 prompt、未知的 `--approve` 值、`--no-tools` 与非默认的 `--approve` 同时给出、`--approve=prompt` 配一个不是终端的 stdin、未知的 `--sandbox` 值、未知的 `--workbench` 值、一个不在记录边界上或落在打开轮次内部的 fork 切点，以及 `hearth web --approve=prompt`（web 的审批者是 `web`，不是终端）。总会伴随一条打到 stderr 的消息。 |
+| `2` | 用法错误 | 未知命令、未知 flag、flag 解析失败、非法的 `--session`、`--resume` 或 `--fork`、`--resume` 与 `--fork` 同时给出、`--resume` 与 `--session` 同时给出、空的 prompt、未知的 `--approve` 值、`--no-tools` 与非默认的 `--approve` 同时给出、`--approve=prompt` 配一个不是终端的 stdin、未知的 `--sandbox` 值、未知的 `--workbench` 值、`--ssh` 缺少 `--ssh-workspace`（或反过来）、`--ssh` 搭配 `full-access` 以外的 `--sandbox`、非法的 SSH 目标或远端工作区、`--ssh-port` 不在 `1..65535` 或缺少 `--ssh`、`--ssh-identity` 缺少 `--ssh`、`--ssh-fs` 缺少 `--ssh`/`--ssh-workspace`、一个不在记录边界上或落在打开轮次内部的 fork 切点，以及 `hearth web --approve=prompt`（web 的审批者是 `web`，不是终端）。总会伴随一条打到 stderr 的消息。 |
 | `130` | 已取消 | `hearth chat` 被 Ctrl+C 中断。在进程退出之前，日志里这一轮以原因 `cancelled` 关闭（§2.3）。 |
 
 本表之外的任何退出码（包括运行时因 Go panic 产生的 `2`）都是 bug，不是契约。`hearth` 不会
@@ -75,6 +75,10 @@ hearth <command> [flags]
 | `hearth web [flags]` | — | stderr 上三行——`serving <baseURL>`、`session=… model=… workspace=… sandbox=… approve=…`、`open <url with token>`——以及它打开的浏览器里的界面 | `0`、`1`、`2` 或 `130` |
 | `hearth session fork <parentId> [flags]` | — | stdout 上新会话 id（或一个 JSON 对象），诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth session archive <sessionId> [flags]` | — | stdout 上一句话（或一个 JSON 对象），诊断输出到 stderr | `0`、`1` 或 `2` |
+| `hearth trace <sessionId> [flags]` | — | stdout 上的摘要与时间线（或一个 JSON 对象） | `0`、`1` 或 `2` |
+| `hearth eval [flags]` | — | stdout 上的每任务一行结果，或一个 JSON 对象 | `0`、`1` 或 `2` |
+| `hearth verify [flags]` | — | stdout 上的每条命令一行结果，或一个 JSON 对象；诊断输出到 stderr | `0`、`1` 或 `2` |
+| `hearth pr [flags]` | — | stdout 上一份 Markdown PR 草稿，或一个 JSON 对象；诊断输出到 stderr；`--publish` 还会推送分支并创建 GitHub PR | `0`、`1` 或 `2` |
 | `hearth import <old-dir> [flags]` | — | stdout 上的计划或结果，诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth index [flags]` | — | stdout 上的统计、命中或 JSON | `0`、`1` 或 `2` |
 | `hearth goal <command>` | — | stdout 上的目标 id、状态块或 JSON | `0`、`1` 或 `2` |
@@ -124,6 +128,10 @@ usage:
   hearth "<prompt>"             shorthand for hearth chat
   hearth web [flags]            serve the browser UI on loopback
   hearth session <command>      operate on a session log without running a turn
+  hearth trace <sessionId>      summarize one session log for debugging
+  hearth eval [flags]           run the deterministic agent-loop eval
+  hearth verify [flags]         run the repository's declared verify commands
+  hearth pr [flags]             render a PR draft from a session log
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
@@ -131,6 +139,7 @@ usage:
   hearth plugin <command>       inspect the installed plugin set
   hearth expert <command>       list or show the expert roster
   hearth skill <command>        list or show the skills the model was offered
+  hearth subagent <command>     list, walk, resume, stop, or run a child
   hearth team <command>         list teams, or run one over a shared board
   hearth market <command>       install or remove plugin bundles
   hearth doctor [flags]         check the environment
@@ -139,11 +148,11 @@ usage:
 docs: docs/README.md
 ```
 
-精确地说：第一行用的是 em dash（U+2014），其后有一个空行；十六条缩进两个空格的命令行，用填充
+精确地说：第一行用的是 em dash（U+2014），其后有一个空行；二十一条缩进两个空格的命令行，用填充
 让描述都从同一列开始；然后一个空行，最后是 `docs:` 那行。整块以一个 `\n` 结尾。不会往 stderr
 写任何东西，也不会发生任何配置或文件系统访问。
 
-`cmd/forge/main_test.go` 把这段文本与二进制打印的常量逐字节钉住，所以两者不会漂移：加一个命令
+`crates/cli/tests/cli.rs` 把这段文本与二进制打印的常量逐字节钉住，所以两者不会漂移：加一个命令
 意味着在同一次改动里编辑那个常量、这一块和那个测试。
 
 ### 2.3 `hearth chat [flags] [prompt]`
@@ -167,7 +176,8 @@ stdout/stderr 的分工是契约：
   提示符从新的一行开始。在吐出部分文本之后才失败的一轮，会保留那段文本，并在诊断之前得到那个
   换行。工具输出永远不进 stdout：工具的 `fs_read` 结果、`shell` 命令的 stdout、以及一个审批
   问题，都是诊断，不是答案。
-- **stderr** 承载每一条诊断，一行一条，全部以 `hearth chat: ` 开头。顺序是：
+- **stderr** 承载每一条诊断，一行一条，全部以 `hearth chat: ` 开头。给了 `--ssh` 时，
+  先是 `remote shell on <target> at <workspace>; the fs.* tools still use the local workspace`（带 `--ssh-fs` 时末句是 `fs_* tools operate on that host`）。顺序是：
   `model={id} sandbox={mode} tools={n} approve={mode}`、`session=`、`log=`，然后是
   `turn={n} steps={n} reason={r} usage in={n} out={n} total={n}`，然后在这一轮失败时给一条
   一行的失败诊断，再然后——仅当某次工具调用因为 `--approve=never` 留下没人可问而被拒时——一条
@@ -186,8 +196,8 @@ stdout/stderr 的分工是契约：
   `fix the bug`。flag 可以在 prompt **之前或之后**：`cmd/forge/flags.go`（`reorderFlags`）在
   `flag` 解析它们之前把 flag 挪到位置参数前面，让每个带值 flag 紧挨着它的值，并尊重 `--`
   终止符（`--` 之后的一切都保留为 prompt 文本，即使它以 `-` 开头）。它认识的带值 flag 有
-  `--model`、`--session`、`--resume`、`--fork`、`--system`、`--workbench`、`--approve` 和
-  `--sandbox`；
+  `--model`、`--session`、`--resume`、`--fork`、`--system`、`--workbench`、`--approve`、
+  `--sandbox`、`--ssh` 和 `--ssh-workspace`；
   未知 flag 出现在哪里都仍然是错误。
 - 没有位置参数时，stdin 被读到 EOF，末尾的 `\r`/`\n` 被去掉：`echo hi | hearth chat` 和
   `hearth chat < prompt.txt` 都能用。这一点加上 `--approve=prompt` 的审批问题，是 `hearth`
@@ -211,6 +221,11 @@ stdout/stderr 的分工是契约：
 | `--resume <id>` | string | — | 继续已存在的会话 `<id>`，而不是新起一个：下一个轮次号是日志里最高的轮次号加一，且模型能看到之前的对话。id 未知、日志在等待审批、或者另一个进程正在写这个会话时拒绝（退出 `1`）。与 `--fork` 和 `--session` 互斥。 |
 | `--fork <id>` | string | — | 把会话 `<id>` 复制到它最后一个 `turn/end` 为止，形成一个新会话，并在那里跑这一轮；父日志永远不会被修改。`--session` 给这份拷贝命名（默认：生成的 id）。与 `--resume` 互斥。 |
 | `--sandbox` | string 枚举 | 配置里的 `sandbox` | 本进程的限定模式：`read-only`、`workspace-write` 或 `full-access`。任何其他值都是用法错误：退出 `2`，`hearth chat: invalid --sandbox "…": use read-only, workspace-write or full-access`，这个判定发生在任何文件访问之前。本机无法强制执行的模式会在这一轮开始前退出 `1`，并给出 `sandbox: mode "…" cannot be enforced on this host: …`。只被部分强制执行的模式会打印一行警告（§2.8）。 |
+| `--ssh <target>` | string | — | 把 `shell` 命令发给一个 OpenSSH 目标（`user@host` 或 `~/.ssh/config` 里的别名），而不是在本机启动。必须同时给 `--ssh-workspace` 且 `--sandbox full-access`：远端进程不在 Hearth 的本地沙箱里，受限模式会夸大实际强制的东西（退出 `2`）。OpenSSH 以 `BatchMode=yes` 和 `StrictHostKeyChecking=yes` 运行；缺 host key 或密钥是报错，绝不变成提示。默认情况下 `fs_*` 与 `read_image` 仍使用本地工作区。第一轮开始前，会在 `.hearth` 下双向写一个标记并检查对端可见；不一致时退出 `1`，不会假装两边是同一棵树。两边都必须可写：只读远端树会以 `remote workspace is not writable` 退出 `1`，不被支持。带 `--ssh-fs` 时五个 `fs_*` 工具改操作远端主机；见该行。 |
+| `--ssh-workspace <dir>` | string | — | SSH 主机上运行每条命令的绝对 POSIX 目录（`cd <dir> && /bin/sh -lc <command>`）。必须与 `--ssh` 同时给出；没有 `--ssh-fs` 时，远端树必须通过共享挂载或操作者管理的双向同步与本地工作区是同一棵活的可写树。一次性克隆或单向同步不够。 |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh` 与 `--ssh-workspace`。OpenSSH 收到 `-p <n>`。 |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | OpenSSH 的身份文件（`-i <path>`）；需要 `--ssh` 与 `--ssh-workspace`。该路径由 OpenSSH 读取，Hearth 不读。 |
+| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索与终端移到同一棵远端树。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*` 与 `read_image`、`worktree`、`environment`、`present`、`browser_check` 都不注册，避免任何本地路径被静默编辑；`shell` 是这些工作的远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
 | `--no-compact` | bool | `false` | 跳过这一轮开始前跑的那一趟压缩（§2.3“压缩”）。 |
 
 `-flag` 与 `--flag` 两种拼写都被接受（`flag` 包）。未定义的 flag 会把 `flag` 包的错误和一段
@@ -286,15 +301,18 @@ stdout/stderr 的分工是契约：
 退出 `1`，而不是回退到一个空路径。同一个值被传给 agent（记录在 `session/start` 里）和工具
 执行器。
 
-十个工具是无条件注册的：七个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
-`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree` 和 `present`。流水线随后再加上
+十一个工具是无条件注册的：七个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
+`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree`、`environment` 和 `present`。流水线随后再加上
 M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `tools={n}`——注册表里一切东西的
-计数——至少是十，并随配置增长：
+计数——至少是十一，并随配置增长：
 
 - 任何会写会话日志的面上再加三个——也就是 `hearth chat` 与 `hearth web`，所以一段对话宣告
-  十三个：`compress`、`decompress` 和 `search_context` 回答关于正在被写的那份日志的问题，且
+  十四个（`browser_check` 可用时十五个）：`compress`、`decompress` 和 `search_context` 回答关于正在被写的那份日志的问题，且
   永不编辑它（[`events-v1`](events-v1.md) §4.0.3）。一个不给 wiring 任何日志的调用者拿不到
   它们中的任何一个，因为一个块是指向某份具体日志的地址，而一个解析不到日志的工具就是个陷阱；
+
+- 当本机有 Node 22 与 Edge/Chrome/Chromium 时的 `browser_check`。否则这个工具缺席：它的运行时
+  是平台能力，一个只能失败的工具是模型会反复掉进去的陷阱；
 
 - 每个 MCP 工具一个工具，命名 `mcp__<server>__<tool>`，其中 `_` 转义为 `__`，`.` 转义为
   `_dot_`（[`m5-surface`](m5-surface.md) §5），任何模式下策略都是 `ask`；
@@ -313,21 +331,48 @@ M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `t
 能做什么。一个坏的 `caFile` 会让 `web_fetch` 和 `web_search` 缺席，并往 stderr 写一条警告。
 
 `--json` 的 `tools` 是所宣告的一切的排序名字列表，桥接包含在内。一个配置坏了的 MCP 服务器或
-技能根从来不是致命的：那个桥接不贡献任何东西，并往 stderr 写一条警告。下面的表是那十个无条件
-工具、以及搭在会话日志上的那三个工具的策略。
+技能根从来不是致命的：那个桥接不贡献任何东西，并往 stderr 写一条警告。下面的表是那十一个无条件
+工具、搭在会话日志上的那三个工具，以及条件式浏览器检查的策略。
 
 | 工具 | 沙箱策略 `read-only` | `workspace-write` | `full-access` |
 | --- | --- | --- | --- |
 | `fs_read`、`fs_glob`、`fs_grep`、`read_image` | allow | allow | allow |
+| `environment` | allow | allow | allow |
 | `fs_write`、`fs_edit` | deny | allow，但仅限工作区内部 | allow |
 | `todo_write` | deny | allow | allow |
-| `shell`、`worktree` | deny | **ask** | allow |
+| `shell` | deny | allow，但仅限工作区内 | allow |
+| `browser_check` | **ask** | **ask** | allow |
+| `worktree` | deny | **ask** | allow |
 | `present` | allow | allow | allow |
 | `compress`、`decompress`、`search_context` | allow | allow | allow |
 | `web_fetch`、`web_search` | **ask** | **ask** | allow |
 | 未列出的任何工具 | deny | deny | allow |
 
-第十一个工具 `goal_end` 只在轮次属于一个目标循环（`hearth chat --goal`）时才注册：它记录
+`workspace-write` 要么装上真的文件系统约束，要么拒绝启动；`shell` 之所以 allow，是因为
+边界由执行器守住，不是由审批弹窗守住。`worktree` 仍然 ask，因为它改的是 shell 碰不到的
+仓库状态。
+
+`shell` 还接受 `escalate: true`。这个参数不改变沙箱模式放行什么：在 `read-only` 下调用仍然
+被拒绝，在 `workspace-write` 下普通的 shell 调用仍然 allow。它做的事是把一次本来会 allow 的
+调用变成恰好一次 `ask`，理由写明这条命令会在沙箱之外、以操作者的权限运行。只有肯定的回答
+才会给这一次调用设置 `Call.approved_escalation`（该字段带 `#[serde(skip)]`，所以任何模型
+参数都设不了它）；没有这份证明时，工具拒绝 `escalate`，返回
+`escalation_requires_approval`，并且不启动进程。获批的那次调用只对这条命令跳过沙箱，报告
+`meta.escalated=true` 与 `meta.sandbox="none"`，并在输出前加 `[escalated]`。拒绝则什么都不
+跑；下一次调用会重新问。
+
+六个带路径的文件工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
+`fs_grep`、`read_image`）也接受 `escalate: true`，但只针对一个确切的工作区外路径。在
+`workspace-write` 下，这个路径会把正常判定变成恰好一次 `ask`；工作区内路径
+带这个 flag 不会询问，`read-only` 保持拒绝。操作者规则里显式的 deny 仍然
+优先于升级。肯定回答后，执行器设置同一个 `Call.approved_escalation` 证明，
+工具用 `path::resolve_unconfined` 解析那一个路径；没有证明时返回
+`escalation_requires_approval`，不读也不写。获批的 `read_image` 会把绝对路径
+写进 `meta.imagePath`，并标 `meta.outsideWorkspace=true`；后续轮次只有在这份
+宿主写入的标记存在时才重读该路径。在 `full-access` 下，策略允许后执行器会直接给这六种路径工具
+同一个无界证明，不弹审批；文件工具就此跟随 `shell`，不再保留第二道工作区包含。
+
+第十二个工具 `goal_end` 只在轮次属于一个目标循环（`hearth chat --goal`）时才注册：它记录
 那个循环读来决定是否开下一轮的判定。它在任何模式下策略都是 `allow`，因为结束一个目标不碰任何
 文件——把它拦起来，会让一个被限定的轮次无法停下那件它被要求完成的事。
 
@@ -673,7 +718,9 @@ archived 20260101-120000-a1b2c3 (already archived)
 
 ```text
 hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
-          [--approve web|never|always] [--sandbox <mode>] [--no-browser]
+          [--approve web|never|always] [--sandbox <mode>]
+          [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>]
+          [--ssh-fs] [--no-browser]
 ```
 
 | flag | 类型 | 默认值 | 含义 |
@@ -683,6 +730,11 @@ hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
 | `--workspace` | string | 当前目录 | 服务器打开的那个会话的工作区。必须是一个存在的目录；否则退出 `1`。 |
 | `--approve` | string 枚举 | `web` | 谁来回答工具请求：`web`（在浏览器里，`decidedBy` 是 `user`）、`never`（拒绝，在工具结果上记为 `no_approver`）、`always`（放行，`decidedBy="flag:--approve=always"`）。`prompt` 是用法错误——退出 `2`，`hearth web: --approve=prompt reads stdin, which `hearth web` does not ask on: use --approve=web to answer in the browser`；其他任何值都是退出 `2`，`hearth web: unknown --approve value "…": use web, never or always`。 |
 | `--sandbox` | string 枚举 | 配置里的 `sandbox` | 同 `chat`（§2.3）：`read-only`、`workspace-write` 或 `full-access`；未知值退出 `2`，无法强制执行的模式退出 `1`，两者都发生在监听器打开之前。 |
+| `--ssh <target>` | string | — | 同 `chat`（§2.3）：把 `shell` 发到 OpenSSH 主机；必须给 `--ssh-workspace` 且 `--sandbox full-access`。没有 `--ssh-fs` 时，浏览器的文件树、编辑器、diff、搜索与终端仍使用本地工作区，且监听器打开前会跑双向标记探测；不一致或任一侧不可写会退出 `1`，只读远端树不被支持。 |
+| `--ssh-workspace <dir>` | string | — | SSH 主机上的绝对 POSIX 目录；必须与 `--ssh` 同时给出。 |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh`。 |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | 传给 OpenSSH 的身份文件（`-i`）；需要 `--ssh`。 |
+| `--ssh-fs` | bool | `false` | 把浏览器文件树、打开/保存/还原、diff、搜索与终端移到 `--ssh-workspace` 主机，走模型 `fs_*` 工具使用的同一条远端文件系统。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；缺对是退出 `2`。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。没有这个旗标时，`--ssh` 仍是 ADR-0006 的共享树行为，所有浏览器文件操作留在本地。 |
 | `--no-browser` | bool | `false` | 打印 URL 而不是打开浏览器。 |
 | `-h`, `--help` | flag | — | 把用法打到 stdout，退出 `0`。 |
 
@@ -695,6 +747,11 @@ hearth web [--addr host:port] [--model <name>] [--workspace <dir>]
   2. `hearth web: session=<id> model=<model> workspace=<workspace> sandbox=<mode> approve=<mode>`
   3. `hearth web: open <url>`——URL 把 bearer token 作为查询参数带在 hash 路由之前
      （`<baseURL>/?token=<token>#/s/<sessionId>`），所以它是一份凭证，只打印一次。
+
+  给了 `--ssh` 但没有 `--ssh-fs` 时，上面三条之前还有一条
+  `hearth web: remote shell on <target> at <workspace>; the fs.* tools and the browser terminal still use the local workspace`。
+  给了 `--ssh-fs` 时，这条是
+  `hearth web: remote workspace on <target> at <workspace>; the file panel, editor, diff, search, terminal and fs.* tools use it`。
 - **stderr**，只在失败时：`hearth web: <message>`，单行，带前缀。
 - **退出 `0`**：监听器干净地关闭（一次 Ctrl+C）。**`1`**：服务器起不来——配置、工作区、模型、
   沙箱、token 文件、bind，或者那次端到端的会话调用。**`2`**：用法错误。**`130`**：关停期间
@@ -728,6 +785,344 @@ SHA-256——它**不是** `tool/call`，因为没有模型参与，而 transcri
   存在，在它上面做恢复会删掉一个操作者没有要求删的文件。
 - 一次性保存所有脏 buffer 是界面的便利，它自己没有 wire 形态：它按顺序为每个标签页发一次
   保存，并且在失败之后继续走，好让一个过期的 buffer 不把其余的搁浅。
+
+### 2.9 `hearth trace <sessionId> [flags]`
+
+读取 `<dataDir>/sessions/<sessionId>.jsonl`，报告日志里记了什么。它严格只读：不追加
+任何事件，不拿锁，一个正在运行的会话可以在写入方还在追加时被跟踪。
+
+```text
+hearth trace <sessionId> [--json] [--summary] [--data-dir <dir>]
+```
+
+| 旗标 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
+| `--summary` | bool | `false` | 省略时间线。与 `--json` 同用时，`timeline` 与 `events` 成员缺席，而不是空数组。 |
+| `--data-dir` | string | 配置里的 `dataDir` | 从 `<dir>/sessions/` 读，而不是配置的数据目录。 |
+| `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
+
+给人读的报告以 `session <id>` 和 `log <path>` 开头，然后统计事件、回合、步、工具调用与
+工具错误、审批、`hook/rewrite` 记录、token 用量、未知事件类型、序号缺口与残缺尾巴。
+`tools:` 块列出调用数、错误数与 `durationMs` 之和；`timeline:` 块每个事件打印一行。
+给人的布局是给人看的，不是给解析器看的：字段名只在 `--json` 里有保证。
+
+JSON 对象有 `session`、`path`、`summary`，以及——除非 `--summary`——`timeline` 与
+`events`：
+
+- `summary.events`、`firstSeq`、`lastSeq`、`turns`、`steps`、`toolCalls`、
+  `toolErrors`、`errors`、`failedTurns`、`cancelledTurns`、`approvals`、
+  `hookRewrites`、`unknownTypes`、`seqGaps`、`partialTail`。
+- `summary.tokens`：`input`、`output`、`cacheRead`、`cacheWrite`、
+  `uncachedInput`（每个 `assistant/message` usage 块之和）。
+- `summary.tools`：`[{name, calls, errors, durationMs}]`，按调用数、再按名字排序。
+- `timeline`：`[{seq, turn, step, type, summary}]`，按文件顺序。
+- `events`：解析后的事件对象，未知类型也在内。
+
+读取规则就是日志的规则。未知事件类型是数据：被计数、列进 `unknownTypes`，它自己的
+时间线行写 `unknown event type <type>`。未知格式版本（`v` ≠ 1）、`session` 不等于
+`<sessionId>` 的记录、或者不是 JSON 的行，都是错误，并点名行号与路径。最后一行没有
+换行时不被解释（正在写的进程可能停在记录与终止符之间）；此时 `partialTail` 为 `true`。
+
+- **stdout**：只有报告。
+- **stderr**：`hearth trace: <message>`，单行，带前缀。
+- **退出 `0`**：报告写出，包括空日志。**`1`**：会话日志不存在或不可读，或者某条记录
+  非法。**`2`**：用法错误（缺会话 id、会话 id 非法、未知旗标、`--data-dir` 缺值）。
+
+### 2.10 `hearth eval [flags]`
+
+运行确定性的 agent 循环评测。provider 是脚本化的，不是真实模型：它走的是真实的轮次循环、
+只追加会话日志、工具注册表、执行器、策略，以及后来读者折叠的事件行。它不访问网络，也不
+调用模型；不读配置或数据目录。它不是模型 benchmark；它报出的数字说明不了模型的规划能力。
+
+```text
+hearth eval [flags]
+```
+
+| 旗标 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
+| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。 |
+| `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。 |
+| `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
+| `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
+
+任务有：`read_one_file`（工具结果被喂回模型）、`write_one_file`（文件真的存在）、
+`tool_error_is_visible`（缺文件是可见的工具错误）、`answer_without_tool`（没有工具调用的
+普通最终答复）。
+
+不加 `--json` 时，每个任务打印一行：
+
+```text
+PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
+```
+
+每个失败的检查后面跟一条缩进的 `- <failure>`，最后一行是 `<passed>/<total> tasks passed`。
+带 `--keep` 时，每个任务还会打印 `  kept: <path>`；不带时，临时目录会被尽力删除。
+
+`--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --json` 是一个对象：
+
+```json
+{"tasks": [{"name": "read_one_file", "description": "..."}]}
+```
+
+`--json`（不带 `--list`）是一个对象，含 `passed`、`total`、`tasks`。每个任务报告含
+`task`、`passed`、`steps`、`toolCalls`、`toolErrors`、`requests`、`inputTokens`、
+`outputTokens`、`elapsedMs`、`modelMs`、`finalText`、`error`、`failures`，带 `--keep`
+时还可选 `keptDir`。`error` 是字符串或 `null`；`failures` 是数组（成功时为空）。
+`--task` 与 `--list` 不能同时使用。
+
+- **stdout**：给人读的报告、任务列表，或者一个 JSON 文档。
+- **stderr**：`hearth eval: <message>`，一行，带前缀。
+- **退出 `0`**：选中的每个任务都通过。**`1`**：至少一个任务失败，包括准备阶段失败。
+  **`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名，或者 `--list` 与
+  `--task` 同用）。
+
+### 2.11 `hearth verify [flags]`
+
+读取工作区里的 `.hearth/environment.json`，按顺序运行 `verify.test`、`verify.lint`、
+`verify.build` 下的命令。它是 `environment` 工具的执行侧对照：工具只报告声明，不启动任何
+东西；这条命令是操作者明确要求运行它们。清单缺失，或某一段没有命令，都退 `1`——"没得跑"
+不是"已验证"。
+
+```text
+hearth verify [--workspace <dir>] [--sandbox <mode>] [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>] [--only <kind>] [--timeout-ms <n>] [--dry-run] [--remote-check] [--json]
+```
+
+| 旗标 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `--workspace <dir>` | string | 当前目录 | 读取清单并运行命令的工作区根。 |
+| `--sandbox <mode>` | string | 配置项 `sandbox` | `read-only`、`workspace-write` 或 `full-access`。配置里的额外读/写路径与网络授权按 `chat` 的规则生效。 |
+| `--ssh <target>` | string | — | 在 OpenSSH 主机上运行每条选中的命令。必须同时给 `--ssh-workspace` 且 `--sandbox full-access`；本地工作区是读取清单和跑双向标记探测的地方。两边都必须可写；只读远端树不被支持。`--dry-run` 跳过探测。 |
+| `--ssh-workspace <dir>` | string | — | SSH 主机上运行每条命令的绝对 POSIX 目录。必须与 `--ssh` 同时给出。 |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh`。 |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | 传给 OpenSSH 的身份文件（`-i`）；需要 `--ssh`。 |
+| `--only <kind>` | string | 全部 | 只运行 `test`、`lint` 或 `build`。 |
+| `--timeout-ms <n>` | integer | shell 默认（`120000`） | 每条命令的超时，`1..600000`。 |
+| `--dry-run` | bool | `false` | 打印选中的命令，不启动进程。 |
+| `--remote-check` | bool | `false` | 只跑共享树探测并退出；需要 `--ssh` 与 `--ssh-workspace`，不读清单，不能与 `--dry-run` 同用。 |
+| `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
+| `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
+
+每条命令都是一次 `shell` 调用，`description` 为 `verify.<kind>`，所以它使用与 agent 的
+shell 相同的 `cmd.exe /c`（Windows）或 `/bin/sh -c`（其他平台）调用、相同的危险命令检查和
+相同的沙箱执行器。给了 `--ssh` 时，执行器不会附着到远端进程；命令通过 `ssh` 变成
+`cd <remote-workspace> && /bin/sh -lc <command>`，并且只接受 `full-access`，因为远端账号
+就是边界。非零退出是数据，并让这条命令失败；超时、沙箱拒绝、命令被拦截，或者 shell
+起不来，也都算失败。选中的每条命令都会运行，即使前面已经失败，这样报告覆盖整段而不是在第
+一条红线处停下。没有审批提示，也没有升级：命令是操作者敲的，`--sandbox` 就是边界。不会向
+任何会话日志追加事件。给了 `--ssh` 时，第一条命令之前（`--dry-run` 除外）会在两边的
+`.hearth/` 各写一个标记并从对端读回；任一方向不可见就打印 `remote workspace check: …` 并退
+`1`，否则清单和命令描述的就是两棵不同的树。任一侧不可写（只读挂载或权限失败）也会以
+`remote workspace is not writable` 退 `1`；只读远端树不被支持，不会被当成只读模式。
+
+`--remote-check` 在探测后停止。它需要 `--ssh` 与 `--ssh-workspace`，不读
+`.hearth/environment.json`，不启动任何命令，且不能与 `--dry-run` 同用。人类可读形态在
+stdout 打印一行 `remote workspace check: ok (target=<target>, workspace=<remote>, local=<local>)`；
+失败时在 stderr 打印 `hearth verify: remote workspace check: <reason>` 并退 `1`。给了
+`--json` 时，输出是单一事实而不是 verify 报告：成功为
+`{"ok": true, "workspace": "...", "remote": {target, workspace, port?}}`；失败为同一个对象、
+`"ok": false`，并带 `"error"`。缺少 `--ssh` 对是用法错误（`2`），不是检查失败，因为没有
+命名任何远端树。
+
+给人读的报告为每条命令打印一行 `PASS` 或 `FAIL`，最后一行是
+`verify: <passed>/<total> passed (sandbox=<mode>)`。失败的命令在存在失败码时还会打印
+`code:`，并缩进打印一段输出摘录，上限 4 KiB / 80 行；`--json` 携带完整的、已被 shell
+截断的输出。`--dry-run` 时行首是 `DRY`，不启动进程，摘要说明计划了多少条命令。
+
+`--json` 是一个对象：
+
+```json
+{
+  "workspace": "E:\\work",
+  "manifest": ".hearth/environment.json",
+  "sandbox": "workspace-write",
+  "dryRun": false,
+  "passed": 2,
+  "total": 3,
+  "commands": [
+    {
+      "kind": "test",
+      "command": "cargo test --offline",
+      "status": "pass",
+      "exitCode": 0,
+      "code": "",
+      "durationMs": 1200,
+      "output": "...",
+      "truncated": false
+    }
+  ],
+  "error": null
+}
+```
+
+`status` 是 `pass`、`fail` 或 `planned`。dry run 把 `passed` 保持为 `0`，`exitCode` 设为
+`null`，`durationMs` 设为 `0`，`output` 设为 `""`。给了 `--ssh` 时，对象还带
+`remote: {target, workspace, port?}`，dry run 也有；其他情况下这个字段不出现。只有连命令都计划不出来时，`error` 才是
+字符串：清单缺失或非法，或者选中的段为空。这些情形仍产出这个对象并退 `1`；工作区、配置与
+沙箱的准备错误只走 stderr，因为此时还报不出一个报告。
+
+- **stdout**：给人读的报告，或者一个 JSON 文档。
+- **stderr**：`hearth verify: <message>`，单行，带前缀。
+- **退出 `0`**：选中的每条命令都通过，`--remote-check` 找到一棵双方可写的共享树，或者
+  `--dry-run` 至少计划出一条命令。**`1`**：任一所选命令没有通过，清单缺失或非法，选中的段为空，或者
+  `--remote-check` 失败。**`2`**：用法错误（未知旗标、缺值、
+  非法 `--only`、非法 `--timeout-ms`、非法 `--sandbox`、非法 `--ssh-port`、SSH 旗标没有成对给出、`--remote-check` 缺少 `--ssh`/`--ssh-workspace`、`--remote-check` 与 `--dry-run` 同用，或者意外的位置参数）。
+
+### 2.12 `hearth pr [flags]`
+
+从一份会话渲染一份 pull-request 草稿。默认只读：读取
+`<dataDir>/sessions/<id>.jsonl`，向 git 查询工作区状态，然后打印 Markdown。它从不创建分支、
+commit 或 pull request，也从不调用 GitHub。`--verify` 是唯一会启动进程的旗标；它运行与
+`hearth verify` 相同的 `.hearth/environment.json` 段和相同的沙箱；给了 `--ssh` 时走同一条
+OpenSSH 路径。
+
+`--publish` 是显式的写入路径。它拒绝脏工作树，并且在 `--verify` 失败时拒绝继续。它可以在
+`HEAD` 处创建一个本地分支，用 `git push --set-upstream` 推送（从不 force），然后调用 GitHub
+REST API 打开 pull request。它从不 commit、从不 stage，也不改写已有分支；已有的 `--branch`
+必须已经指向 `HEAD`。`--publish` 必须显式给出一个不是 `HEAD` 的 `--base` 分支。
+
+```text
+hearth pr --session <id> [--data-dir <dir>] [--workspace <dir>] [--base <ref>]
+          [--title <text>] [--verify] [--sandbox <mode>]
+          [--ssh <target> --ssh-workspace <dir>] [--ssh-port <n>] [--ssh-identity <path>]
+          [--timeout-ms <n>] [--diff]
+          [--publish] [--repo <owner/name>] [--remote <name>]
+          [--branch <name>] [--api <url>] [--as-draft] [--json]
+```
+
+| 旗标 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `--session <id>` | string | 必填 | 要描述的会话。日志是 `<dataDir>/sessions/<id>.jsonl`；空、`.`、`..`、`/` 和 `\\` 都是用法错误。 |
+| `--data-dir <dir>` | string | 配置项 `dataDir` | 从这个目录读取会话，而不是配置里的目录。 |
+| `--workspace <dir>` | string | 会话记录的工作区，否则当前目录 | 要检查的工作区。它必须存在且是目录；git 根可以是在它之上的一层。 |
+| `--base <ref>` | string | `HEAD` | 用来做 diff 的 commit-ish。带 `--publish` 时它是 base 分支且必填；在那里以 `-` 开头或等于 `HEAD` 都是用法错误。 |
+| `--title <text>` | string | 会话标题，然后是目标文本，最后是 `Hearth session <id>` | 覆盖 Markdown 标题。 |
+| `--verify` | bool | `false` | 按顺序运行 `verify.test`、`verify.lint` 和 `verify.build`。 |
+| `--sandbox <mode>` | string | 配置项 `sandbox` | `read-only`、`workspace-write` 或 `full-access`；只在带 `--verify` 时有意义。 |
+| `--ssh <target>` | string | — | 在 OpenSSH 主机上运行验证命令；需要 `--verify`、`--ssh-workspace` 和 `--sandbox full-access`。跑与 `verify` 相同的双向工作区探测；两边都必须可写。 |
+| `--ssh-workspace <dir>` | string | — | SSH 主机上的绝对 POSIX 目录；需要 `--verify` 与 `--ssh`。 |
+| `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--verify` 与 `--ssh`。 |
+| `--ssh-identity <path>` | string | `~/.ssh/config` | 传给 OpenSSH 的身份文件（`-i`）；需要 `--verify` 与 `--ssh`。 |
+| `--timeout-ms <n>` | integer | shell 默认（`120000`） | 每条命令的超时，`1..600000`；只在带 `--verify` 时有意义。 |
+| `--diff` | bool | `false` | 附上一段 unified diff 摘录，上限 32 KiB。 |
+| `--publish` | bool | `false` | 推送 `HEAD` 所在分支并创建 GitHub pull request。需要干净工作树和 `--base <branch>`。 |
+| `--repo <owner/name>` | string | 从 remote URL 推导 | GitHub API 的目标仓库。必须恰好是 `owner/name`，字符安全。 |
+| `--remote <name>` | string | `origin` | 要推送的 git remote。remote 必须存在，且 `git remote get-url` 能读到。 |
+| `--branch <name>` | string | 当前分支 | 在 `HEAD` 处创建并推送的分支。若已存在，必须指向 `HEAD`；base 不能与 head 相同。 |
+| `--api <url>` | string | `https://api.github.com` | GitHub REST API 基地址。只有 loopback 主机接受 `http`；拒绝 fragment 和 query。 |
+| `--as-draft` | bool | `false` | 让 GitHub 把 pull request 创建为草稿。需要 `--publish`。 |
+| `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是 Markdown 草稿。 |
+| `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
+
+会话日志用与 `hearth trace` 相同的严格读取器解析：记录要对照 `FORMAT_VERSION` 和请求的会话
+id 检查。最后一条记录没有换行时，报告为 `partialTail` 并忽略，而不是修复。未知事件类型是数据，
+不会让草稿失败。日志缺失、为空、记录畸形，或版本/会话不符，都退 `1`。
+
+git 在仓库根读取，带 `--no-optional-locks`，不使用外部 diff/textconv 驱动。`status` 会列出
+未跟踪文件；`diff --stat` 不包含它们，所以草稿会说明这一点。status 与 stat 各自上限 8 KiB；
+`--diff` 上限 32 KiB。上限在 JSON 的布尔字段里可见，在文本里以 `[truncated at N bytes]`
+标记。`changedFiles` 数 `git status --porcelain=v1` 的每一行，包括未跟踪文件。
+
+Markdown 有四节：**Summary**（会话、工作区、目标、请求与最后回答）、**Changes**（分支、
+head、base、status 与 diff stat）、**Verification**（未运行、通过、失败或错误）以及
+**Notes**（命令是草稿还是 `--publish` 的正文；命令有没有运行）。验证失败时草稿仍然打印，
+退出状态是 `1`；报告不会把"有东西失败"变成"已验证"。失败的命令显示退出码、code 和输出摘录
+（4 KiB / 80 行）；JSON 携带被 shell 截断后的完整输出。
+
+publish 的预检是 fail closed：
+
+- token 来自 `GITHUB_PAT`、`GITHUB_TOKEN` 或 `GH_TOKEN`，或来自 `HEARTH_CREDENTIALS` 所指文件里的
+  `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN`。token 只放进 `Authorization` 头，绝不打印。对 HTTPS
+  remote，同一个 token 会以作用域化的 Git `http.extraheader` 通过子进程环境提供给 push，所以
+  不会出现在 argv 里；SSH 与本地 remote 使用各自的传输。
+- 在第一次写入之前先解析 remote 与仓库；remote URL 不是 `owner/name` 时 `--repo` 必填。
+- 只有在 token、remote、API 与干净工作树检查都通过之后才创建分支。已存在但指向别的 commit
+  的分支会被拒绝。
+- 验证失败、脏工作树、token 错误、正文超过 65,000 字节，或分支/base 冲突，都会在推送前停下。
+- 只有 `--publish` 会写本地分支、推送或调用 GitHub；默认路径仍然只读。
+- 如果推送成功但 GitHub 返回错误，分支已经在远端；`publish.pushed` 是 `true`，`publish.error`
+  说明 GitHub 说了什么。
+
+已有的 pull request 不会被更新：GitHub 的 `422` 会被报告，分支仍留在远端。只支持 GitHub
+REST API，不支持 GitLab 等其他 forge。
+
+`--json` 是一个对象，Markdown 在 `markdown` 里：
+
+```json
+{
+  "title": "Add a greeting",
+  "session": {
+    "id": "20260101-120000-a1b2c3",
+    "title": "Add a greeting",
+    "status": "ended",
+    "model": "gpt-4o-mini",
+    "workspace": "E:\\work",
+    "turns": 1,
+    "steps": 2,
+    "messages": 3,
+    "toolCalls": 1,
+    "events": 7,
+    "firstSeq": 1,
+    "lastSeq": 7,
+    "partialTail": false,
+    "archived": false,
+    "goal": {
+      "id": "g1",
+      "text": "ship the greeting",
+      "status": "active",
+      "rounds": 0,
+      "maxRounds": 3
+    },
+    "request": "Add a greeting",
+    "outcome": "Implemented it."
+  },
+  "git": {
+    "repo": "E:\\work",
+    "branch": "master",
+    "head": "abc1234",
+    "base": "HEAD",
+    "status": " M file.txt\\n?? new.txt\\n",
+    "stat": " file.txt | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n",
+    "diff": null,
+    "clean": false,
+    "changedFiles": 2,
+    "statusTruncated": false,
+    "statTruncated": false,
+    "diffTruncated": false
+  },
+  "verify": null,
+  "publish": null,
+  "markdown": "# Add a greeting\\n...",
+  "error": null
+}
+```
+
+没有折叠出目标时 `session.goal` 是 `null`。`session.workspace` 是 `session/start` 里记录的
+工作区；`git.repo` 是 git 实际使用的仓库根。没有给 `--verify` 时 `verify` 是 `null`。`verify`
+对象有 `ran`、`sandbox`、`passed`、`total`、`error` 和 `commands`；给了 `--ssh` 时还带
+`remote: {target, workspace, port?}`。每条命令有 `kind`、
+`command`、`status`、`exitCode`、`code`、`durationMs`、`output` 和 `truncated`。`status`
+是 `pass`、`fail` 或 `planned`。
+
+没有 `--publish` 时 `publish` 是 `null`。带它时，对象有 `requested`、`attempted`、`pushed`、
+`remote`、`branch`、`repo`、`api`、`pullRequest` 和 `error`。GitHub 返回之前 `pullRequest` 是
+`null`；返回之后有 `number`、`url`、`state`、`draft` 和 `title`。`attempted` 只有在预检之后、
+第一次本地写入之前才变成 `true`；`pushed` 在 `git push` 成功之后变成 `true`。publish 失败会保留
+Markdown，并把原因放进 `publish.error`；顶层 `error` 仍留给会话/git 失败。
+
+会话或 git 失败且带 `--json` 时，打印同一个对象，`error` 有值、`markdown` 为空，并保留已经
+读到的部分；不编造任何东西。用法错误从不产出 JSON。
+
+- **stdout**：Markdown 草稿，或者一个 JSON 对象。人类可读的 `--publish` 成功时，stdout 仍然只有
+  Markdown 正文。
+- **stderr**：`hearth pr: <message>`，单行，带前缀。人类可读的 publish 成功会多一行
+  `hearth pr: published #<n> <url>`；publish 失败会多一行 `hearth pr: publish: <message>`。
+- **退出 `0`**：草稿已写出，每一条选中验证命令都通过，并且带 `--publish` 时 pull request 已创建。
+  **`1`**：会话、git、验证或 publish 失败；正文存在时草稿仍会打印。**`2`**：用法错误
+  （`--session` 缺失或为空、非法 id、未知 flag、缺值、非法 `--sandbox`、非法 `--timeout-ms`、
+  非法 `--base`、publish 专用旗标没有 `--publish`、`--publish` 没有 base 分支、非法
+  `--repo`/`--api`、SSH 旗标没有 `--verify` 或没有成对给出、非法 `--ssh-port`，或者意外的位置参数）。
 
 ---
 

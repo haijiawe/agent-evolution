@@ -1,0 +1,174 @@
+//! `/api/memory` on a real loopback listener: 存下来的能读回、忘记的读不回、
+//! 被拒绝的请求一行都不写 —— 以及最后那条，重启之后记忆还在。
+//!
+//! 重启是用「重新打开同一个数据目录、重新折一遍」模拟的：记忆的持久性根本不取决于
+//! 进程里的状态，只取决于那个文件。这正是任务要求证明的那件事，所以它不许用
+//! 「再发一次 GET」来搪塞。
+//!
+//! 形状照抄 `tests/rename_route.rs` 的 `call`：裸 HTTP/1.1，一条连接一次请求。
+//! 「一行都没写」的判据一律是**文件字节数**，不是「列表里没有」—— 列表可能因为
+//! 过滤条件而看不见某一行，而字节数不会撒谎。
+
+mod common;
+
+use std::fs;
+
+use common::{entries, Fixture};
+use serde_json::{json, Value};
+
+#[test]
+fn the_two_spellings_of_one_windows_workspace_are_one_project() {
+    // 真机上踩到的：服务端自己会写出两种写法（有的会话行带扩展长度前缀、有的不带），
+    // 而记忆的读路径原本是逐字节比较 workspace，于是同一条项目记忆因为调用方换了
+    // 一种写法就查不到 —— 那不是「没有记忆」，是「查错了」。
+    let fixture = Fixture::start("hearth-memory-route", "spellings", "memory-route-test");
+    // 两种写法都用百分号编码进查询串：带前缀的那种含反斜杠与问号，裸放会截断 URL。
+    let plain = "E%3A%2Fwork%2Falpha";
+    let prefixed = "%5C%5C%3F%5CE%3A%5Cwork%5Calpha";
+    let (status, body) = fixture.remember("project", "E:/work/alpha", "写了一次");
+    assert_eq!(status, 201, "{body}");
+
+    let (list_status, list) = fixture.list(&format!("scope=project&workspace={prefixed}"));
+    assert_eq!(list_status, 200, "{list}");
+    assert_eq!(entries(&list).len(), 1, "另一种写法必须查到同一条: {list}");
+
+    let (plain_status, plain_body) = fixture.list(&format!("scope=project&workspace={plain}"));
+    assert_eq!(plain_status, 200, "{plain_body}");
+    assert_eq!(entries(&plain_body).len(), 1, "{plain_body}");
+}
+
+#[test]
+fn a_stored_entry_comes_back_and_the_answer_names_the_file() {
+    let fixture = Fixture::start("hearth-memory-route", "round-trip", "memory-route-test");
+    let (status, body) = fixture.remember("global", "", "先读 AGENTS.md 再改文件");
+    assert_eq!(status, 201, "{body}");
+    let stored: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(stored["seq"], 1, "{body}");
+    assert_eq!(stored["scope"], "global");
+    // global 作用域没有工作区：空串，不是缺席，也不是随便一个 workspace。
+    assert_eq!(stored["workspace"], "");
+    let id = stored["id"].as_str().expect("id").to_string();
+
+    let (status, body) = fixture.list("scope=global");
+    assert_eq!(status, 200, "{body}");
+    let rows = entries(&body);
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["id"], id);
+    assert_eq!(rows[0]["text"], "先读 AGENTS.md 再改文件");
+    // 答案里带路径：操作者不该靠猜这份记忆存在哪儿。
+    assert!(body.contains("memory.jsonl"), "{body}");
+}
+
+#[test]
+fn a_forgotten_entry_is_gone_and_the_forget_is_its_own_row() {
+    let fixture = Fixture::start("hearth-memory-route", "forget", "memory-route-test");
+    let (status, body) = fixture.remember("global", "", "这条待会儿要忘掉");
+    assert_eq!(status, 201, "{body}");
+    let stored: Value = serde_json::from_str(&body).expect("json");
+    let id = stored["id"].as_str().expect("id").to_string();
+    assert_eq!(fixture.store_lines(), 1);
+
+    let (status, body) = fixture.call("POST", "/api/memory/forget", Some(&json!({ "id": id })));
+    assert_eq!(status, 200, "{body}");
+    let receipt: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(receipt["forget"], id);
+    // 忘记是**追加**：两行都在，第二行才是否认。只追加是这份存储唯一的写方式。
+    assert_eq!(fixture.store_lines(), 2, "forget must append, not rewrite");
+
+    let (status, body) = fixture.list("scope=global");
+    assert_eq!(status, 200, "{body}");
+    assert!(entries(&body).is_empty(), "{body}");
+}
+
+#[test]
+fn forgetting_an_unknown_id_is_404_and_appends_no_line() {
+    let fixture = Fixture::start("hearth-memory-route", "unknown", "memory-route-test");
+    let (status, body) = fixture.remember("global", "", "留下的那条");
+    assert_eq!(status, 201, "{body}");
+    let before_bytes = fixture.store_bytes();
+    assert_eq!(fixture.store_lines(), 1);
+
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/memory/forget",
+        Some(&json!({ "id": "deadbeefdeadbeefdeadbeefdeadbeef" })),
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(fixture.store_lines(), 1, "{body}");
+    assert_eq!(
+        fixture.store_bytes(),
+        before_bytes,
+        "a refused forget must not append a single byte"
+    );
+}
+
+#[test]
+fn a_blank_text_is_422_and_appends_no_line() {
+    let fixture = Fixture::start("hearth-memory-route", "blank", "memory-route-test");
+    for text in ["", "   ", "\t\n "] {
+        let (status, body) = fixture.remember("global", "", text);
+        assert_eq!(status, 422, "text {text:?} -> {body}");
+    }
+    // 一条都没写：文件根本还不该存在。「先写再校验」会让被拒绝的请求留下证据。
+    assert_eq!(fixture.store_bytes(), Vec::<u8>::new());
+}
+
+#[test]
+fn a_project_entry_without_a_workspace_is_422() {
+    let fixture = Fixture::start("hearth-memory-route", "project-blank", "memory-route-test");
+    let (status, body) = fixture.remember("project", "", "项目里的经验");
+    assert_eq!(status, 422, "{body}");
+    let (status, body) = fixture.remember("project", "   ", "项目里的经验");
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(fixture.store_bytes(), Vec::<u8>::new());
+
+    // 反过来，project 带上工作区就是一个正常条目，并且按工作区过滤。
+    let (status, body) = fixture.remember("project", "C:/ws/one", "one 的教训");
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = fixture.remember("project", "C:/ws/two", "two 的教训");
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = fixture.list("scope=project&workspace=C:/ws/one");
+    assert_eq!(status, 200, "{body}");
+    let rows = entries(&body);
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["text"], "one 的教训");
+}
+
+#[test]
+fn two_entries_survive_a_restart() {
+    let fixture = Fixture::start("hearth-memory-route", "restart", "memory-route-test");
+    let (status, body) = fixture.remember("global", "", "第一条：只追加");
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = fixture.remember("global", "", "第二条：空列表也必须可信");
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(fixture.store_lines(), 2);
+
+    // 「重启」：进程里什么都不留，只剩这个文件。seq 稠密、从 1 开始，是它能被重新
+    // 折出来的前提 —— 跳号就是损坏，而不是「少了一条」。
+    let reopened = fs::read_to_string(fixture.store_path()).expect("store file");
+    let lines: Vec<&str> = reopened.lines().collect();
+    assert_eq!(lines.len(), 2, "{reopened}");
+    for (index, line) in lines.iter().enumerate() {
+        let row: Value = serde_json::from_str(line).expect("json line");
+        assert_eq!(row["v"], 1, "{line}");
+        assert_eq!(row["seq"], index as u64 + 1, "{line}");
+        assert!(row["ts"].as_i64().unwrap_or(0) > 0, "{line}");
+    }
+
+    // 一个全新的服务器，同一个数据目录：它读的是盘，不是上一条连接的记忆。
+    let restarted = Fixture::start_at(&fixture.data_dir, "restart-again");
+    let (status, body) = restarted.list("scope=global");
+    assert_eq!(status, 200, "{body}");
+    let texts: Vec<String> = entries(&body)
+        .iter()
+        .map(|row| row["text"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            "第一条：只追加".to_string(),
+            "第二条：空列表也必须可信".to_string()
+        ],
+        "{body}"
+    );
+}

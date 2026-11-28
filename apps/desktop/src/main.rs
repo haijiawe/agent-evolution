@@ -28,9 +28,6 @@
 //! WebView2 controller belongs to the thread that runs the event loop. So the
 //! wait happens on a worker thread and the window is built back on the main
 //! thread through `run_on_main_thread`.
-//!
-//! The one thing this crate does *not* do is open a browser: it passes
-//! `--no-browser` so the server does not launch Edge behind the window.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -139,6 +136,7 @@ fn show(handle: &tauri::AppHandle, url: tauri::Url) {
     }
 }
 
+/// 校验 web UI 给出的 URL：只接受带域名的绝对 http/https URL。
 /// Build the window. Main thread only.
 fn open_window(handle: &tauri::AppHandle, url: tauri::Url) -> tauri::Result<()> {
     WebviewWindowBuilder::new(handle, "main", WebviewUrl::External(url))

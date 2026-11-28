@@ -1,0 +1,14 @@
+hearth pr --publish live 422, 2026-11-28 (current build)
+
+command: C:\hearth-target\hearth\debug\hearth.exe pr --session pr-publish-live --data-dir <temp>\data --workspace <temp>\repo --base main --title "Live rejected" --publish --repo test/fixture --branch pr/live-rejected --api http://127.0.0.1:8577 --json
+exit: 1
+stdout: audit/pr-publish-422.json
+stderr: empty
+
+publish.pushed: True
+publish.pullRequest: null
+publish.error: HTTP 422 unprocessable: Validation Failed
+
+remote refs/heads/pr/live-rejected: ba249c9ab729d0253016b82d881336f0969e9944
+
+notes: push succeeded before the mock 422; the branch is still on the remote. No real GitHub write.

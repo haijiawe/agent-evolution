@@ -1,0 +1,102 @@
+# `--ssh-fs` end-to-end evidence — 2026-11-29
+
+This is the record of the first real CLI turn in which the model called the
+remote `fs_write` and `fs_read` tools. The provider was a local
+OpenAI-compatible SSE fixture (`C:\hearth-target\hearth-ssh-fs\fake_openai.py`,
+outside the tree) that asks for `fs_write` and then `fs_read`; it is a fixture,
+not a product. The SSH host is a Docker container with **no bind mount** to the
+local workspace, so a file appearing under `/workspace` proves the tools ran
+against the remote tree rather than the local one.
+
+## Setup
+
+- Image `hearth-sshd:test` from `audit/ssh-test/Dockerfile`; container
+  `hearth-sshd-test`, `127.0.0.1:2222 -> 22`, user `hearth`, remote workspace
+  `/workspace`, no local bind mount.
+- Test key `C:\hearth-target\hearth-ssh-fs\id_ed25519`.
+- Local workspace `C:\hearth-target\hearth-ssh-fs\local` (empty).
+- Known host line added temporarily; backup is
+  `C:\Users\MSUser\.ssh\known_hosts.hearth-ssh-fs-backup`.
+- `HEARTH_BASE_URL=http://127.0.0.1:18080/v1`, `HEARTH_API_KEY=test`, model
+  `fake`.
+
+## Command
+
+```text
+hearth chat --model fake --session sshfs-e2e-2 --sandbox full-access \
+  --approve always --ssh hearth@127.0.0.1 --ssh-workspace /workspace \
+  --ssh-port 2222 --ssh-identity C:\hearth-target\hearth-ssh-fs\id_ed25519 \
+  --ssh-fs --no-compact "Write remote-proof.txt on the remote workspace and read it back."
+```
+
+## Output (exit 0)
+
+```text
+hearth chat: remote shell on hearth@127.0.0.1 at /workspace; fs_* tools operate on that host
+hearth chat: skill: C:/Users/MSUser/.hearth/skills: root does not exist (yet); skipped
+hearth chat: model=fake sandbox=full-access tools=12 approve=always
+hearth chat: session=sshfs-e2e-2
+hearth chat: log=C:\Users\MSUser\.hearth\sessions\sshfs-e2e-2.jsonl
+Writing the file on the remote host.
+
+Now reading it back.
+
+remote-proof.txt was written and read on the remote host.
+hearth chat: turn=1 steps=3 reason=completed usage in=3 out=3 total=6
+```
+
+## Where the bytes landed
+
+```text
+$ docker exec hearth-sshd-test sh -c 'printf "content="; cat /workspace/remote-proof.txt; ls -la /workspace'
+content=made-on-remote
+-rw-r--r-- 1 hearth hearth 15 Nov 28 18:37 remote-proof.txt
+```
+
+The local workspace was empty after the turn:
+
+```text
+$ Get-ChildItem C:\hearth-target\hearth-ssh-fs\local -Force
+(no output)
+```
+
+The tool list in the session log is the remote set plus session/context tools;
+there is no local `read_image`, `worktree`, `environment`, `present`, or
+`browser_check`:
+
+```text
+compress,decompress,fs_edit,fs_glob,fs_grep,fs_read,fs_write,memory,search_context,shell,todo_write,web_fetch,batch
+```
+
+The session log records the calls and results:
+
+```text
+{"payload":{"args":{"content":"made-on-remote\n","path":"remote-proof.txt"},"callId":"call_fs_write","tool":"fs_write"},...}
+{"payload":{"callId":"call_fs_write","meta":{"bytes":15,"path":"remote-proof.txt",...},"ok":true,...}}
+{"payload":{"args":{"path":"remote-proof.txt"},"callId":"call_fs_read","tool":"fs_read"},...}
+{"payload":{"callId":"call_fs_read","meta":{"bytes":15,"startLine":1,"totalLines":1,...},"ok":true,...}}
+```
+
+## Negative paths
+
+- `--ssh-fs --ssh-workspace /nope` exits `1` before the model is called:
+
+  ```text
+  hearth chat: remote workspace check: remote workspace /nope is not writable: exit 2: sh: 1: cd: can't cd to /nope; --ssh-fs needs a writable directory on hearth@127.0.0.1
+  ```
+
+- The ignored live test (`crates/tool/tests/remote_fs_live.rs`) covers the
+  library directly: `fs_write` creates `notes/hello.txt` (including a missing
+  parent), `fs_read` returns `beta\n` for `offset=2 limit=1`, `fs_edit`
+  replaces once, `fs_glob **/*.txt` lists it, `fs_grep gamma` includes
+  `notes/hello.txt:1:`. A symlink `escape.txt -> /etc/passwd` is refused for
+  both read and write; `../outside.txt` is refused.
+
+## Gate
+
+`check.ps1 -Browser` after the final fmt/clippy fix: `check: ok`; Rust
+`1928` tests, Web `1070/112`, browser `8` checks. Full log is
+`C:\hearth-target\ssh-fs-full-gate.log` (outside the tree).
+
+The feature is committed after this log; `git log -1` on `master` is the
+authoritative hash.
