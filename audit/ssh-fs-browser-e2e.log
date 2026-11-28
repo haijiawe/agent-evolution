@@ -1,8 +1,8 @@
 hearth chat: remote shell on hearth@127.0.0.1 at /workspace; fs_* tools operate on that host
-hearth chat: skill: C:/hearth-target/hearth-ssh-web/browser-home3/skills: root does not exist (yet); skipped
+hearth chat: skill: C:/hearth-target/hearth-ssh-web/browser-home4/skills: root does not exist (yet); skipped
 hearth chat: model=fake sandbox=full-access tools=17 approve=always
-hearth chat: session=browser-e2e3
-hearth chat: log=C:\hearth-target\hearth-ssh-web\browser-home3\sessions\browser-e2e3.jsonl
+hearth chat: session=browser-e2e4
+hearth chat: log=C:\hearth-target\hearth-ssh-web\browser-home4\sessions\browser-e2e4.jsonl
 REMOTE BROWSER CLIENT OK
 wrote 96 bytes to page.html
 ---
