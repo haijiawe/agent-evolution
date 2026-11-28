@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use hearth_llm::ContentPart;
 use hearth_session::projection::{Message, MESSAGE_TOOL};
+use hearth_tool::builtin::remote_fs::RemoteFs;
 
 /// A hook suitable for `hearth_agent::Options::attachments`.
 ///
@@ -39,6 +40,40 @@ pub fn parts_hook(
             }
         }
         parts
+    }
+}
+
+/// The `--ssh-fs` counterpart: uploaded attachments still come from the local
+/// blob store, but a `read_image` result is re-read from the SSH workspace by
+/// the same relative path it recorded.
+pub fn remote_parts_hook(
+    data_dir: &Path,
+    remote: RemoteFs,
+) -> impl Fn(&Message) -> Vec<ContentPart> + Send + Sync {
+    let blobs = hearth_session::Blobs::new(data_dir.join(BLOBS_DIR));
+    move |message: &Message| {
+        let mut parts = parts_from(&blobs, message);
+        if let Some(part) = remote_tool_image(&remote, message) {
+            parts.push(part);
+        }
+        parts
+    }
+}
+
+/// The type `hearth_agent::Options::attachments` accepts.
+pub type PartsHook = std::sync::Arc<dyn Fn(&Message) -> Vec<ContentPart> + Send + Sync>;
+
+/// Pick the local or remote re-reader without making every caller spell out
+/// two opaque closure types. Uploaded attachments remain local in either case;
+/// only the `read_image` path changes.
+pub fn parts_hook_with_remote(
+    data_dir: &Path,
+    workspace: Option<PathBuf>,
+    remote: Option<RemoteFs>,
+) -> PartsHook {
+    match remote {
+        Some(remote) => std::sync::Arc::new(remote_parts_hook(data_dir, remote)),
+        None => std::sync::Arc::new(parts_hook(data_dir, workspace)),
     }
 }
 
@@ -91,6 +126,44 @@ fn tool_image(workspace: &Path, message: &Message) -> Option<ContentPart> {
     Some(ContentPart::image(sniffed, data))
 }
 
+/// Re-read a `read_image` result from the SSH workspace.
+///
+/// Remote mode never records an absolute local path: the result carries a
+/// workspace-relative path plus the host/workspace as diagnostics. A file that
+/// vanished or is no longer an image is skipped, exactly like the local hook.
+fn remote_tool_image(remote: &RemoteFs, message: &Message) -> Option<ContentPart> {
+    if message.kind != MESSAGE_TOOL {
+        return None;
+    }
+    let meta = message.meta.as_ref()?;
+    // A local non-escalated `read_image` also records a relative `imagePath`.
+    // `remoteTarget` is the marker that the bytes came from the SSH workspace,
+    // so a history recorded before `--ssh-fs` is not silently redirected there.
+    let target = meta.get("remoteTarget")?.as_str()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    if meta
+        .get(IMAGE_OUTSIDE_META)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let relative = meta.get(IMAGE_PATH_META)?.as_str()?.trim();
+    if relative.is_empty() {
+        return None;
+    }
+    let (data, size, truncated) = remote
+        .read_capped(relative, hearth_tool::MAX_IMAGE_BYTES as usize)
+        .ok()?;
+    if truncated || size > hearth_tool::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let sniffed = sniff_image(&data)?;
+    Some(ContentPart::image(sniffed, data))
+}
+
 fn sniff_image(data: &[u8]) -> Option<&'static str> {
     Some(match data {
         [0x89, b'P', b'N', b'G', ..] => "image/png",
@@ -139,7 +212,39 @@ fn parts_from(blobs: &hearth_session::Blobs, message: &Message) -> Vec<ContentPa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use hearth_exec::{Command as ExecCommand, Result as ExecResult, Runner};
     use hearth_session::projection::{Attachment, Message};
+
+    /// One queued body for the remote read; the marker is copied from the
+    /// generated script so the re-reader sees the same protocol.
+    struct OneShot {
+        body: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl Runner for OneShot {
+        fn run(&self, command: ExecCommand) -> hearth_core::Result<ExecResult> {
+            let joined = command.args.join(" ");
+            let start = joined.find("__HEARTH_FS_").expect("marker");
+            let tail = &joined[start + 12..];
+            let end = tail.find("__").expect("marker tail");
+            let marker = &joined[start..start + 12 + end + 2];
+            let body = self.body.lock().expect("body").take().expect("one body");
+            let mut stdout = marker.as_bytes().to_vec();
+            stdout.push(b'\n');
+            stdout.extend(body);
+            Ok(ExecResult {
+                exit_code: 0,
+                stdout,
+                stderr: Vec::new(),
+                duration: Duration::ZERO,
+                truncated: false,
+                cancelled: false,
+            })
+        }
+    }
 
     fn message_with(attachments: Vec<Attachment>) -> Message {
         Message {
@@ -248,6 +353,40 @@ mod tests {
             }
             other => panic!("expected an image part, got {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_remote_tool_image_is_read_again_through_the_ssh_workspace() {
+        let root =
+            std::env::temp_dir().join(format!("hearth-attach-{}-remote", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut body = b"8\n".to_vec();
+        body.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        let shell = hearth_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("shell");
+        let remote = RemoteFs::new(shell).with_runner(std::sync::Arc::new(OneShot {
+            body: Mutex::new(Some(body)),
+        }));
+        let hook = parts_hook_with_remote(&root, None, Some(remote));
+        let parts = hook(&tool_message(serde_json::json!({
+            "imagePath": "artifacts/shot.png",
+            "mediaType": "image/png",
+            "remoteTarget": "deploy@host"
+        })));
+        assert_eq!(parts.len(), 1);
+        match &parts[0] {
+            ContentPart::Image { media_type, data } => {
+                assert_eq!(media_type, "image/png");
+                assert_eq!(data, &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            }
+            other => panic!("expected an image part, got {other:?}"),
+        }
+        // A local non-escalated result has a relative imagePath but no
+        // remoteTarget; the remote hook must not redirect it to the SSH host.
+        let local = hook(&tool_message(
+            serde_json::json!({"imagePath": "artifacts/shot.png"}),
+        ));
+        assert!(local.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -37,16 +37,17 @@ pub use browser::{
 };
 pub use danger::{dangerous, Dangerous};
 pub use environment::{
-    EnvironmentLoad, EnvironmentManifest, EnvironmentTool, CODE_BAD_ENVIRONMENT,
-    CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH,
+    EnvironmentLoad, EnvironmentManifest, EnvironmentTool, RemoteEnvironmentTool,
+    CODE_BAD_ENVIRONMENT, CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH,
 };
 pub use fs::{FsEdit, FsGlob, FsGrep, FsRead, FsWrite, CODE_AMBIGUOUS, CODE_BINARY};
 pub use goal::{GoalEndTool, GOAL_META_KEY};
 pub use image::{ReadImageTool, ALLOWED_MEDIA_TYPES, MAX_IMAGE_BYTES};
-pub use present::PresentTool;
+pub use present::{PresentTool, RemotePresentTool};
 pub use remote_fs::{
     RemoteEntry, RemoteFs, RemoteFsEdit, RemoteFsError, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
-    RemoteFsWrite, RemoteGit, RemoteKind, RemoteSearch, RemoteSearchHit, RemoteStat,
+    RemoteFsReadImage, RemoteFsWrite, RemoteGit, RemoteKind, RemoteSearch, RemoteSearchHit,
+    RemoteStat,
 };
 pub use shell::{
     shell_invocation, ShellTool, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND,
@@ -77,13 +78,13 @@ pub struct Options {
     /// them locally. File tools are unaffected: they still use the local
     /// workspace.
     pub remote: Option<RemoteShell>,
-    /// When set, `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep`
-    /// operate on this SSH host's workshop. The local tools are not registered
-    /// in that mode; neither are `read_image`, `worktree`, `environment`,
-    /// `present` and `browser_check`, because each either re-reads a local path,
-    /// manages a local checkout, reads the local manifest, writes a local
-    /// manifest, or writes a local screenshot. `shell` is the remote escape
-    /// hatch for those jobs.
+    /// When set, `fs_read`, `fs_write`, `fs_edit`, `fs_glob`, `fs_grep`,
+    /// `read_image` and `environment` operate on this SSH host's workshop.
+    /// `present` records a remote path in the local manifest the interface
+    /// watches. The local variants are not registered in that mode, and
+    /// `worktree`/`browser_check` stay absent because they manage a local
+    /// checkout or write a local screenshot. `shell` remains the remote escape
+    /// hatch.
     pub remote_fs: Option<RemoteShell>,
     /// Whether this turn belongs to an open goal. `goal_end` exists only then:
     /// a tool whose only effect is to be read by the loop that opened the round
@@ -130,7 +131,10 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(RemoteFsWrite::new(fs.clone())),
             Arc::new(RemoteFsEdit::new(fs.clone())),
             Arc::new(RemoteFsGlob::new(fs.clone())),
-            Arc::new(RemoteFsGrep::new(fs)),
+            Arc::new(RemoteFsGrep::new(fs.clone())),
+            Arc::new(RemoteFsReadImage::new(fs.clone())),
+            Arc::new(RemoteEnvironmentTool::new(fs.clone())),
+            Arc::new(RemotePresentTool::new(limits, options.data_dir.clone(), fs)),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
         ]

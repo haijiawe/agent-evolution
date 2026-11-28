@@ -755,10 +755,13 @@ impl WebRunner {
         );
         opts.prompt_recorded = true; // the HTTP layer wrote turn/start + user/message
         opts.tools = tools;
-        opts.attachments = Some(Arc::new(crate::attachments::parts_hook(
+        opts.attachments = Some(crate::attachments::parts_hook_with_remote(
             &self.env.data_dir,
             Some(PathBuf::from(&self.workspace)),
-        )));
+            self.remote_fs
+                .clone()
+                .map(hearth_tool::builtin::remote_fs::RemoteFs::new),
+        ));
         opts.hidden = Some(Arc::new(crate::context_tools::hidden_hook(&log_path)));
         opts.hooks = wired.hooks().clone();
         opts.on_delta = Some(on_delta);

@@ -13,12 +13,15 @@
 //! symlink that leaves it. It is not part of `check.ps1`: a machine without the
 //! container should not report a pass it did not earn.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use hearth_exec::Pipe;
 use hearth_tool::builtin::{
-    RemoteFs, RemoteFsEdit, RemoteFsGlob, RemoteFsGrep, RemoteFsRead, RemoteFsWrite,
+    RemoteEnvironmentTool, RemoteFs, RemoteFsEdit, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
+    RemoteFsReadImage, RemoteFsWrite, RemotePresentTool,
 };
+use hearth_tool::truncate::DefaultLimits;
 use hearth_tool::{Call, RemoteShell, Tool};
 use serde_json::json;
 
@@ -42,6 +45,10 @@ fn call(name: &str, args: serde_json::Value) -> Call {
     Call::new("live-1", name, args, ".")
 }
 
+/// Both tests reset `/workspace`; run them one at a time so one reset cannot
+/// delete the file the other is about to read.
+static WORKSPACE_LOCK: Mutex<()> = Mutex::new(());
+
 fn reset(shell: &RemoteShell) {
     let command = shell.command(
         "rm -rf ./* ./.[!.]* 2>/dev/null || true",
@@ -54,6 +61,7 @@ fn reset(shell: &RemoteShell) {
 #[test]
 #[ignore = "requires HEARTH_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
 fn remote_file_tools_round_trip_and_refuse_an_escaping_symlink() {
+    let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
     let (shell, workspace) = remote();
     reset(&shell);
     let fs = RemoteFs::new(shell.clone());
@@ -145,4 +153,85 @@ fn remote_file_tools_round_trip_and_refuse_an_escaping_symlink() {
     let _ = Pipe.run(cleanup);
 
     assert_eq!(workspace, shell.workspace());
+}
+
+#[test]
+#[ignore = "requires HEARTH_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
+fn remote_image_environment_and_present_use_the_same_workspace() {
+    let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
+    let (shell, workspace) = remote();
+    reset(&shell);
+    let fs = RemoteFs::new(shell.clone());
+
+    // A one-pixel PNG; the point is the bytes and media sniff, not decoding.
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let make_png = shell.command(
+        &format!("printf '%s' '{PNG_B64}' | base64 -d > shot.png"),
+        Duration::from_secs(10),
+    );
+    let png = Pipe.run(make_png).expect("ssh");
+    assert_eq!(png.exit_code, 0, "{:?}", png.stderr);
+
+    let image =
+        RemoteFsReadImage::new(fs.clone()).call(call("read_image", json!({"path": "shot.png"})));
+    assert!(!image.is_error, "{}", image.output);
+    assert_eq!(image.meta.get("imagePath").unwrap(), &json!("shot.png"));
+    assert_eq!(image.parts.len(), 1);
+    match &image.parts[0] {
+        hearth_llm::ContentPart::Image { media_type, data } => {
+            assert_eq!(media_type, "image/png");
+            assert!(data.starts_with(&[0x89, b'P', b'N', b'G']), "{data:?}");
+        }
+        other => panic!("expected an image part, got {other:?}"),
+    }
+
+    let environment = RemoteFsWrite::new(fs.clone()).call(call(
+        "fs_write",
+        json!({
+            "path": ".hearth/environment.json",
+            "content": "{\"version\":1,\"verify\":{\"test\":[\"printf remote-ok\"]}}"
+        }),
+    ));
+    assert!(!environment.is_error, "{}", environment.output);
+    let declared = RemoteEnvironmentTool::new(fs.clone()).call(call("environment", json!({})));
+    assert!(!declared.is_error, "{}", declared.output);
+    assert_eq!(declared.meta.get("present").unwrap(), &json!(true));
+    assert_eq!(
+        declared.meta.get("remoteWorkspace").unwrap(),
+        &json!(workspace)
+    );
+    assert!(
+        declared.output.contains("printf remote-ok"),
+        "{}",
+        declared.output
+    );
+
+    let data =
+        std::env::temp_dir().join(format!("hearth-remote-live-present-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).expect("data dir");
+    let artifact = RemoteFsWrite::new(fs.clone()).call(call(
+        "fs_write",
+        json!({"path": "reports/q3.md", "content": "# Q3\n"}),
+    ));
+    assert!(!artifact.is_error, "{}", artifact.output);
+    let presented = RemotePresentTool::new(DefaultLimits, data.clone(), fs.clone()).call(call(
+        "present",
+        json!({"path": "reports/q3.md", "description": "Q3 report"}),
+    ));
+    assert!(!presented.is_error, "{}", presented.output);
+    assert_eq!(
+        presented.meta.get("path").unwrap(),
+        &json!(format!("{}:{workspace}/reports/q3.md", shell.target()))
+    );
+    let manifest = std::fs::read_to_string(data.join("presented.jsonl")).expect("manifest");
+    let line: serde_json::Value = serde_json::from_str(manifest.trim()).expect("json line");
+    assert_eq!(line["remote"]["workspace"], json!(workspace));
+    let _ = std::fs::remove_dir_all(&data);
+
+    let cleanup = shell.command(
+        "rm -rf ./* ./.[!.]* 2>/dev/null || true",
+        Duration::from_secs(10),
+    );
+    let _ = Pipe.run(cleanup);
 }

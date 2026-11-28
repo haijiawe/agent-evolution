@@ -1104,9 +1104,10 @@ fn the_present_manifest_is_served_newest_first() {
     let data_dir = unique_dir("presents");
     fs::create_dir_all(&data_dir).expect("data dir");
     let manifest = format!(
-        "{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n",
         json!({"ts": 1_700_000_000_000u64, "path": "reports/a.xlsx", "size": 10, "description": "the first"}),
         json!({"ts": 1_700_000_001_000u64, "path": "reports/b.docx", "size": 20, "description": "the second"}),
+        json!({"ts": 1_700_000_002_000u64, "path": "hearth@host:/workspace/q3.md", "size": 30, "description": "remote", "remote": {"target": "hearth@host", "workspace": "/workspace"}}),
         "not json at all"
     );
     fs::write(data_dir.join("presented.jsonl"), manifest).expect("manifest");
@@ -1121,11 +1122,12 @@ fn the_present_manifest_is_served_newest_first() {
 
     let body: Value = serde_json::from_slice(&bytes).expect("json");
     let presents = body["presents"].as_array().expect("presents");
-    assert_eq!(presents.len(), 2);
+    assert_eq!(presents.len(), 3);
     // The newest handoff is what an operator opened this pane to find.
-    assert_eq!(presents[0]["path"], "reports/b.docx");
-    assert_eq!(presents[0]["size"], 20);
-    assert_eq!(presents[1]["path"], "reports/a.xlsx");
+    assert_eq!(presents[0]["path"], "hearth@host:/workspace/q3.md");
+    assert_eq!(presents[0]["size"], 30);
+    assert_eq!(presents[1]["path"], "reports/b.docx");
+    assert_eq!(presents[2]["path"], "reports/a.xlsx");
     // One torn line is counted, never a 500 and never a reason to hide the rest.
     assert_eq!(body["skipped"], 1);
     assert_eq!(body["truncated"], false);

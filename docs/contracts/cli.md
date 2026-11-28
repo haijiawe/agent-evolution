@@ -247,7 +247,7 @@ completion tokens, `total` is their sum (cache tokens are not included).
 | `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host where each command runs (`cd <dir> && /bin/sh -lc <command>`). Must be given together with `--ssh`; without `--ssh-fs`, the remote tree must be the same live, writable tree as the local workspace by a shared mount or an operator-managed bidirectional sync. A one-time clone or a one-way sync is not enough. |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh` and `--ssh-workspace`. OpenSSH receives `-p <n>`. |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file for OpenSSH (`-i <path>`); requires `--ssh` and `--ssh-workspace`. The path is read by OpenSSH, not by Hearth. |
-| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search and terminal onto the same remote tree. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*` tools and `read_image`, `worktree`, `environment`, `present` and `browser_check` are not registered for `chat`, so no local path is silently edited; `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
+| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search and terminal onto the same remote tree. The remote set also includes `read_image` (8 MiB, image parts, history re-read over SSH), `environment` (reads the remote `.hearth/environment.json`) and `present` (checks a remote regular file and records `host:/workspace/...` in the local manifest). Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*`, `read_image`, `environment` and `present` are not registered for `chat`, and `worktree`/`browser_check` stay absent because they manage a local checkout or write a local screenshot; `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
 | `--no-compact` | bool | `false` | Skip the compaction pass that runs before the turn (§2.3 "Compaction"). |
 
 Both `-flag` and `--flag` spellings are accepted (`flag` package). An undefined
@@ -344,10 +344,17 @@ tool executor.
 
 Eleven tools are registered unconditionally: the seven file/process tools
 (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`, `fs_grep`, `shell`, `todo_write`),
-`read_image`, `worktree`, `environment`, and `present`. The pipeline then adds
-whatever the M5 bridges and the configured platform capabilities contribute, so
+`read_image`, `worktree`, `environment`, and `present`. Under `--ssh-fs` the
+unconditional set is one shorter and has different membership: the five `fs_*`
+tools, `read_image`, `environment` and `present` are the remote readers,
+`shell` and `todo_write` stay, while local `worktree` and `browser_check` are
+not advertised because they act on the local checkout or write a local
+screenshot. The remote `present` still appends to the local data directory's
+manifest; its recorded path is `host:/workspace/...`, not a local path.
+
+The pipeline then adds whatever the M5 bridges and the configured platform capabilities contribute, so
 `tools={n}` on stderr — the count of everything in the registry — is at least
-eleven and grows with configuration:
+eleven locally and at least ten under `--ssh-fs`, and grows with configuration:
 
 - three more on any surface that writes a session log — which is `hearth chat`
   and `hearth web`, so a conversation advertises fourteen (fifteen when
@@ -419,7 +426,9 @@ approved call skips the sandbox for that command only, reports
 
 The six path-taking file tools (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`,
 `fs_grep`, `read_image`) also accept `escalate: true`, but only for one exact
-path outside the workspace. Under `workspace-write` that path turns the normal
+path outside the workspace. This is the local set: the `--ssh-fs` remote
+`read_image` has no `escalate`, because a local approval prompt has no authority
+on the remote host. Under `workspace-write` that path turns the normal
 decision into exactly one `ask`; a path inside the workspace with the flag does
 not ask, and `read-only` keeps its deny. An explicit rule that denies the tool
 still wins over the escalation. On an affirmative answer the executor sets the

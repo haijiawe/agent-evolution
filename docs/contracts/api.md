@@ -841,8 +841,9 @@ is the read side of that manifest, and the only reader of it.
   instead of returning it in the order it was written: an operator opening this
   list wants the file the model just produced at the top, not 200 entries deep.
 - One entry carries the manifest's own members, whose shape the tool's writer
-  defines: `ts` (unix milliseconds), `path` (absolute), `size` (bytes at the time
-  of the handoff), `description` (one line, possibly empty).
+  defines: `ts` (unix milliseconds), `path` (an absolute local path, or
+  `host:/workspace/...` when the handoff came from `--ssh-fs`), `size` (bytes at
+  the time of the handoff), `description` (one line, possibly empty).
 - A missing `ts`, `size` or `description` is a default, not damage: `0`, `0`,
   `""`. The same defaults apply to a member of the wrong type and to a negative
   number, and the entry is still returned: a handoff the operator can open is

@@ -74,9 +74,11 @@ pub struct Entry {
     /// still open.
     #[serde(default)]
     pub ts: u64,
-    /// The absolute path `present` recorded. Never empty: a line without a
-    /// usable path is counted in `skipped`, because an entry the interface
-    /// cannot open is not an entry.
+    /// The path `present` recorded. Never empty: a line without a usable path
+    /// is counted in `skipped`, because an entry the interface cannot open is
+    /// not an entry. Local handoffs are absolute paths; `--ssh-fs` handoffs
+    /// carry `host:/workspace/...`, which is a pointer to another machine rather
+    /// than a path this process can stat.
     #[serde(default)]
     pub path: String,
     /// The size the tool recorded, in bytes; `0` when missing or negative. This

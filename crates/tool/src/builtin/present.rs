@@ -16,8 +16,10 @@ use hearth_llm::ToolSpec;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::builtin::remote_fs::{normalize_relative, RemoteFs, RemoteFsError, RemoteKind};
 use crate::contract::{
-    decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, ERR_BAD_ARGS,
+    decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
+    ERR_BAD_ARGS,
 };
 use crate::truncate::{effective_limits, truncate, Limits};
 use crate::Tool;
@@ -253,6 +255,235 @@ impl Tool for PresentTool {
             result = result.with_meta("description", json!(description));
         }
         result
+    }
+}
+
+/// The remote half of `present`: the handoff is still a pointer, but the
+/// pointer names a file on the SSH host. The manifest stays in the local data
+/// directory the user interface already watches; a refused or missing remote
+/// file never writes a line.
+pub struct RemotePresentTool {
+    limits: Limits,
+    data_dir: PathBuf,
+    fs: RemoteFs,
+}
+
+impl RemotePresentTool {
+    pub fn new(limits: Limits, data_dir: PathBuf, fs: RemoteFs) -> Self {
+        Self {
+            limits,
+            data_dir,
+            fs,
+        }
+    }
+
+    fn manifest_path(&self, workspace: &Path) -> (PathBuf, bool) {
+        if self.data_dir.as_os_str().is_empty() {
+            (
+                workspace.join(FALLBACK_MANIFEST_DIR).join(MANIFEST_NAME),
+                true,
+            )
+        } else {
+            (self.data_dir.join(MANIFEST_NAME), false)
+        }
+    }
+}
+
+impl Tool for RemotePresentTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "present".into(),
+            description: "Hand the operator a file that already exists in the REMOTE workspace (the SSH host), so they can open it themselves. \
+                 Presenting is a handoff, not a transfer: the file is not copied, its contents are not read, and nothing is added to the conversation except the path and the size. \
+                 The manifest is appended locally so the interface can show the handoff; the path names the remote host and is not a local path.\n\n\
+                 When to use: you produced a report, an image, a document, an archive, a spreadsheet, a log or any other artifact in the remote workspace and the user should see it or download it. \
+                 When not to use: short text, code snippets, diffs, explanations, or a file outside the remote workspace. \
+                 Checks the file first: a missing path, a directory, a special file, or more than 8 MiB is refused and records nothing.\n\n\
+                 Example arguments:\n\
+                 {\"path\":\"reports/q3-summary.md\",\"description\":\"Q3 summary report with the revenue table\"}".to_string(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to an existing regular file relative to the remote workspace root. `../` escapes, absolute paths and directories are rejected."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "One line saying what the file is, shown next to it in the operator's list. Optional; keep it short and concrete."
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn call(&self, call: Call) -> Result {
+        let args: Args = match decode_args(&call) {
+            Ok(args) => args,
+            Err(result) => return result,
+        };
+
+        let raw = args.path.trim();
+        if raw.is_empty() {
+            return Result::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "{}: path is empty; pass the remote file to hand to the operator, for example {{\"path\":\"reports/q3.md\"}}",
+                    call.name
+                ),
+            );
+        }
+        let rel = match normalize_relative(raw) {
+            Ok(rel) => rel,
+            Err(error) => {
+                return Result::error(
+                    remote_present_code(&error),
+                    format!("{}: {raw:?}: {}", call.name, error),
+                )
+            }
+        };
+        let stat = match self.fs.stat(&rel) {
+            Ok(stat) => stat,
+            Err(RemoteFsError::NotFound(_)) => {
+                return Result::error(
+                    CODE_NOT_FOUND,
+                    format!("{}: {rel:?} not found on the remote host", call.name),
+                )
+            }
+            Err(error) => {
+                return Result::error(
+                    remote_present_code(&error),
+                    format!("{}: {rel:?}: {}", call.name, error),
+                )
+            }
+        };
+        if stat.kind == RemoteKind::Dir {
+            return Result::error(
+                PRESENT_CODE_NOT_A_FILE,
+                format!(
+                    "{}: {rel:?} is a directory on the remote host, not a file; present hands over exactly one file",
+                    call.name
+                ),
+            );
+        }
+        let size = stat.size.unwrap_or(0);
+        if size > MAX_PRESENT_BYTES {
+            return Result::error(
+                PRESENT_CODE_TOO_LARGE,
+                format!(
+                    "{}: {rel:?} is {size} bytes ({}) on the remote host, above the {MAX_PRESENT_BYTES}-byte (8 MiB) handoff cap; present registers a path and does not upload or copy, so point the operator at a smaller artifact or split the file",
+                    call.name,
+                    human_size(size)
+                ),
+            )
+            .with_meta("size", json!(size))
+            .with_meta("maxSize", json!(MAX_PRESENT_BYTES));
+        }
+
+        let mut description = args.description.trim().replace(['\r', '\n'], " ");
+        let mut description_cut = false;
+        if description.chars().count() > MAX_DESCRIPTION_CHARS {
+            description = description.chars().take(MAX_DESCRIPTION_CHARS).collect();
+            description.push('…');
+            description_cut = true;
+        }
+
+        let workspace = match workspace_root(&call) {
+            Ok(path) => path,
+            Err(result) => return result,
+        };
+        let (manifest, fell_back) = self.manifest_path(&workspace);
+        let displayed = remote_display(&self.fs, &rel);
+        let record = json!({
+            "ts": unix_millis(),
+            "path": displayed,
+            "size": size,
+            "description": description,
+            "remote": json!({
+                "target": self.fs.target(),
+                "workspace": self.fs.workspace(),
+            }),
+        });
+        if let Err(err) = append_manifest(&manifest, &record) {
+            return Result::error(
+                CODE_IO_ERROR,
+                format!(
+                    "{}: the manifest {:?} could not be appended: {err}; the remote file was not registered, so the operator was not told about {displayed:?}",
+                    call.name,
+                    shown(&manifest)
+                ),
+            );
+        }
+
+        let mut text = String::new();
+        text.push_str(&format!("presented: {displayed}\n"));
+        if !description.is_empty() {
+            text.push_str(&format!("description: {description}\n"));
+        }
+        text.push_str(&format!("size: {} ({size} bytes)\n", human_size(size)));
+        text.push_str(&format!(
+            "registered: one JSON line appended to {:?}; the operator can open the remote file itself, and nothing was copied or read into the conversation\n",
+            shown(&manifest)
+        ));
+        if size == 0 {
+            text.push_str(
+                "[note] the file is empty (0 bytes); it was registered anyway, but an empty report, image or document usually means the step that wrote it failed — check the file before telling the user it is ready\n",
+            );
+        }
+        if fell_back {
+            text.push_str(&format!(
+                "[note] no data directory is configured, so the manifest fell back to {:?}; an interface that watches the configured data directory will not see this entry\n",
+                shown(&manifest)
+            ));
+        }
+        if description_cut {
+            text.push_str(&format!(
+                "[note] description was longer than {MAX_DESCRIPTION_CHARS} characters and was truncated in the manifest\n"
+            ));
+        }
+
+        let (output, truncated) = truncate(&text, effective_limits(self.limits));
+        let mut result = Result::ok(output)
+            .with_meta("path", json!(displayed))
+            .with_meta("size", json!(size))
+            .with_meta("manifest", json!(shown(&manifest)))
+            .with_meta("remoteTarget", json!(self.fs.target()))
+            .with_meta("remoteWorkspace", json!(self.fs.workspace()));
+        result.truncated = truncated;
+        if fell_back {
+            result = result.with_meta("fallbackToWorkspace", json!(true));
+        }
+        if size == 0 {
+            result = result.with_meta("empty", json!(true));
+        }
+        if !description.is_empty() {
+            result = result.with_meta("description", json!(description));
+        }
+        result
+    }
+}
+
+fn remote_display(fs: &RemoteFs, rel: &str) -> String {
+    let root = fs.workspace().trim_end_matches('/');
+    if rel == "." {
+        format!("{}:{root}", fs.target())
+    } else {
+        format!("{}:{root}/{rel}", fs.target())
+    }
+}
+
+fn remote_present_code(error: &RemoteFsError) -> &'static str {
+    match error {
+        RemoteFsError::Outside(_) => CODE_OUTSIDE_WORKSPACE,
+        RemoteFsError::NotAFile(_) => PRESENT_CODE_NOT_A_FILE,
+        RemoteFsError::NotFound(_) => CODE_NOT_FOUND,
+        RemoteFsError::Denied(_) => CODE_DENIED,
+        RemoteFsError::Invalid(_) => ERR_BAD_ARGS,
+        RemoteFsError::Unsupported(_) | RemoteFsError::Connection(_) | RemoteFsError::Io(_) => {
+            CODE_IO_ERROR
+        }
     }
 }
 

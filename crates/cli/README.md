@@ -27,12 +27,14 @@ OpenSSH（`full-access` 才接受，远端账号就是边界）；`--ssh-port`/`
 端口与身份文件，否则沿用 `~/.ssh/config`。默认模式下文件工具、`worktree` 与会话日志仍在本机，所以远端
 目录必须是一棵双方都可写的活的共享树（共享挂载或正在运行的双向同步；一次性 clone 不算），启动时（`verify --dry-run` 除外）会在两边 `.hearth` 各写一个标记并互相读回，不一致或只读就退 `1`。
 `hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一个模式：`chat` 把
-`fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep` 整套换成远端后端，直接操作 `--ssh-workspace`，
-不要求共享树；`web` 还把文件树、打开/保存/还原、diff、搜索与终端接到同一棵远端树。远端模式下
-本地 `fs_*` 与 `read_image`、`worktree`、`environment`、`present`、`browser_check` 不注册，
-`shell` 兜底。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以只跑共享树探测
-并退出，不读 environment 清单。默认远端 shell 不是 remote sandbox；`--ssh-fs` 代理五个文本
-文件工具与浏览器文件面，不承诺远端写限制。边界见 ADR-0006 与 ADR-0007。
+`fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep` 整套换成远端后端，并把 `read_image`、
+`environment`、`present` 换成远端读者，直接操作 `--ssh-workspace`，不要求共享树；`web` 还把
+文件树、打开/保存/还原、diff、搜索与终端接到同一棵远端树。远端模式下本地 `fs_*`、`read_image`、
+`environment`、`present` 不注册，`worktree` 与 `browser_check` 也不注册（前者管理本地 checkout，
+后者写本地截图）；`shell` 兜底。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以只跑
+共享树探测并退出，不读 environment 清单。默认远端 shell 不是 remote sandbox；`--ssh-fs` 代理五个
+文本文件工具、远端图片/环境/产物读者与浏览器文件面，不承诺远端写限制。边界见 ADR-0006 与
+ADR-0007。
 `pr` 默认只读一份会话日志、git status/stat（可选 unified diff）和可选的 `verify` 结果，
 渲染成一份 PR 草稿：不建分支、不 commit、不调 GitHub，`--verify` 是默认路径上唯一会启动
 进程的旗标。`pr --verify` 也接受同一组 `--ssh*` 旗标，把验证命令送到远端，并在草稿的
@@ -71,8 +73,9 @@ Markdown 在 `markdown` 字段里。
   （`check_shared_workspace` / `check_remote_workspace`），然后把
   `hearth_tool::RemoteShell` 交给 wiring；远端认证和 host key 留给 OpenSSH 的 `~/.ssh/config`
   与 known_hosts。`hearth chat --ssh-fs` 把同一个 `RemoteShell` 交给 `wiring` 的 `remote_fs`，
-  所以五个文件工具与 `shell` 使用同一条已验证的 SSH 连接参数；`hearth web --ssh-fs` 还用
-  `remote_workspace::remote_backend` 把它包成 `WorkspaceBackend` 交给 server。
+  所以五个文件工具、远端 `read_image`/`environment`/`present` 与 `shell` 使用同一条已验证的
+  SSH 连接参数；`hearth web --ssh-fs` 还用 `remote_workspace::remote_backend` 把它包成
+  `WorkspaceBackend` 交给 server，附件历史钩子在远端模式下也按同一组参数重读图片。
 - `capabilities` 模块：`report(&Config, &Facts) -> hearth_server::Report` 把"这个进程此刻能提供
   什么"整理成一份只读快照，供 `GET /api/capabilities` 与浏览器面板使用。它只发现、不启动：
   插件走 `Host::discover`，名册与 market 走磁盘扫描，MCP 与技能读配置。做不出结论的项落一行

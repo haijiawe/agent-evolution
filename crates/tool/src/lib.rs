@@ -118,11 +118,14 @@ mod tests {
         assert_eq!(
             names(&options),
             vec![
+                "environment",
                 "fs_edit",
                 "fs_glob",
                 "fs_grep",
                 "fs_read",
                 "fs_write",
+                "present",
+                "read_image",
                 "shell",
                 "todo_write"
             ]

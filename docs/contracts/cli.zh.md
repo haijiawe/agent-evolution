@@ -225,7 +225,7 @@ stdout/stderr 的分工是契约：
 | `--ssh-workspace <dir>` | string | — | SSH 主机上运行每条命令的绝对 POSIX 目录（`cd <dir> && /bin/sh -lc <command>`）。必须与 `--ssh` 同时给出；没有 `--ssh-fs` 时，远端树必须通过共享挂载或操作者管理的双向同步与本地工作区是同一棵活的可写树。一次性克隆或单向同步不够。 |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh` 与 `--ssh-workspace`。OpenSSH 收到 `-p <n>`。 |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | OpenSSH 的身份文件（`-i <path>`）；需要 `--ssh` 与 `--ssh-workspace`。该路径由 OpenSSH 读取，Hearth 不读。 |
-| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索与终端移到同一棵远端树。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*` 与 `read_image`、`worktree`、`environment`、`present`、`browser_check` 都不注册，避免任何本地路径被静默编辑；`shell` 是这些工作的远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
+| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索与终端移到同一棵远端树。远端集合还包括 `read_image`（8 MiB、返回 image part、下一轮经 SSH 重读）、`environment`（读远端 `.hearth/environment.json`）与 `present`（校验远端常规文件后把 `host:/workspace/...` 记进本地 manifest）。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*`、`read_image`、`environment`、`present` 不注册；`worktree`/`browser_check` 仍缺席，因为它们管理本地 checkout 或写本地截图；`shell` 是远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
 | `--no-compact` | bool | `false` | 跳过这一轮开始前跑的那一趟压缩（§2.3“压缩”）。 |
 
 `-flag` 与 `--flag` 两种拼写都被接受（`flag` 包）。未定义的 flag 会把 `flag` 包的错误和一段
@@ -302,9 +302,9 @@ stdout/stderr 的分工是契约：
 执行器。
 
 十一个工具是无条件注册的：七个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
-`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree`、`environment` 和 `present`。流水线随后再加上
+`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree`、`environment` 和 `present`。`--ssh-fs` 下无条件集合少一个，成员也不同：五个 `fs_*`、`read_image`、`environment` 和 `present` 是远端读者，`shell` 与 `todo_write` 保留；本地 `worktree` 与 `browser_check` 不广告，因为它们操作本地 checkout 或写本地截图。远端 `present` 仍把记录追加到本地 data directory 的 manifest，记录路径是 `host:/workspace/...`，不是本地路径。流水线随后再加上
 M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `tools={n}`——注册表里一切东西的
-计数——至少是十一，并随配置增长：
+计数——本地至少是十一、`--ssh-fs` 下至少是十，并随配置增长：
 
 - 任何会写会话日志的面上再加三个——也就是 `hearth chat` 与 `hearth web`，所以一段对话宣告
   十四个（`browser_check` 可用时十五个）：`compress`、`decompress` 和 `search_context` 回答关于正在被写的那份日志的问题，且
@@ -371,6 +371,9 @@ M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `t
 写进 `meta.imagePath`，并标 `meta.outsideWorkspace=true`；后续轮次只有在这份
 宿主写入的标记存在时才重读该路径。在 `full-access` 下，策略允许后执行器会直接给这六种路径工具
 同一个无界证明，不弹审批；文件工具就此跟随 `shell`，不再保留第二道工作区包含。
+
+这条规则属于本地工具集：`--ssh-fs` 的远端 `read_image` 没有 `escalate`，因为本地审批对
+远端主机没有权威。
 
 第十二个工具 `goal_end` 只在轮次属于一个目标循环（`hearth chat --goal`）时才注册：它记录
 那个循环读来决定是否开下一轮的判定。它在任何模式下策略都是 `allow`，因为结束一个目标不碰任何

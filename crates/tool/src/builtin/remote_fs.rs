@@ -44,6 +44,7 @@ use hearth_exec::{Pipe, Result as ExecResult, Runner};
 use crate::builtin::fs::{
     glob_match, normalize_pattern, validate_glob, CODE_AMBIGUOUS, CODE_BINARY,
 };
+use crate::builtin::image::{sniff_media_type_bytes, ALLOWED_MEDIA_TYPES, MAX_IMAGE_BYTES};
 use crate::builtin::lines;
 use crate::contract::{
     decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
@@ -342,8 +343,35 @@ fi
         rel: &str,
         max: usize,
     ) -> std::result::Result<(Vec<u8>, u64, bool), RemoteFsError> {
+        self.read_capped_with_limit(rel, max, REMOTE_READ_MAX)
+    }
+
+    /// Read an image body. The text cap is deliberately smaller than the image
+    /// cap, so this shares the transfer script but owns its own ceiling.
+    pub fn read_image_bytes(
+        &self,
+        rel: &str,
+        max: usize,
+    ) -> std::result::Result<Vec<u8>, RemoteFsError> {
+        let (data, size, truncated) =
+            self.read_capped_with_limit(rel, max, MAX_IMAGE_BYTES as usize)?;
+        if truncated || size > max as u64 {
+            return Err(RemoteFsError::Io(format!(
+                "image {rel:?} is {size} bytes, above the {} byte remote image cap",
+                max
+            )));
+        }
+        Ok(data)
+    }
+
+    fn read_capped_with_limit(
+        &self,
+        rel: &str,
+        max: usize,
+        hard_limit: usize,
+    ) -> std::result::Result<(Vec<u8>, u64, bool), RemoteFsError> {
         let rel = normalize_relative(rel)?;
-        let max = max.clamp(1, REMOTE_READ_MAX);
+        let max = max.clamp(1, hard_limit);
         let marker = Self::marker();
         let script = format!(
             "{}\nprintf '%s\\n' {}\nsize=$(wc -c < \"$target\") || exit 4\nprintf '%s\\n' \"$size\"\ndd if=\"$target\" bs={} count=1 2>/dev/null || exit 4\n",
@@ -917,7 +945,7 @@ fn strip_marker(output: &[u8], marker: &str) -> Option<Vec<u8>> {
     Some(output[start..].to_vec())
 }
 
-fn normalize_relative(raw: &str) -> std::result::Result<String, RemoteFsError> {
+pub(crate) fn normalize_relative(raw: &str) -> std::result::Result<String, RemoteFsError> {
     if raw.is_empty() || raw == "." {
         return Ok(".".to_string());
     }
@@ -1095,6 +1123,118 @@ impl Tool for RemoteFsRead {
     }
 }
 
+#[derive(Deserialize)]
+struct ImageArgs {
+    path: String,
+}
+
+/// The remote half of `read_image`: the bytes are fetched from the SSH host
+/// and returned as image parts, never written into the log. The history hook
+/// re-reads the same relative path through [`RemoteFs`] on later turns.
+pub struct RemoteFsReadImage {
+    fs: RemoteFs,
+}
+
+impl RemoteFsReadImage {
+    pub fn new(fs: RemoteFs) -> Self {
+        Self { fs }
+    }
+}
+
+impl Tool for RemoteFsReadImage {
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
+    fn spec(&self) -> hearth_llm::ToolSpec {
+        hearth_llm::ToolSpec {
+            name: "read_image".into(),
+            description: format!(
+                "Read an image file from the REMOTE workspace (the SSH host, not the local checkout) so you can see it. \
+                 Supports {} up to {} MiB. Paths are relative to the remote workspace root; a path outside it is refused. \
+                 The bytes are shown to you once, and later turns re-read the same remote file. \
+                 Example: {{\"path\":\"artifacts/screenshot.png\"}}",
+                ALLOWED_MEDIA_TYPES.join(", "),
+                MAX_IMAGE_BYTES / (1 << 20)
+            ),
+            schema: json!({
+                "type":"object",
+                "properties":{
+                    "path":{"type":"string","description":"Image path relative to the remote workspace root."}
+                },
+                "required":["path"],
+                "additionalProperties":false
+            }),
+        }
+    }
+
+    fn call(&self, call: Call) -> Result {
+        let args: ImageArgs = match decode_args(&call) {
+            Ok(args) => args,
+            Err(result) => return result,
+        };
+        if args.path.trim().is_empty() {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "read_image: path is required (a path relative to the remote workspace root)",
+            );
+        }
+        let rel = match normalize_relative(&args.path) {
+            Ok(rel) => rel,
+            Err(error) => return fail("read_image", &args.path, error),
+        };
+        let stat = match self.fs.stat(&rel) {
+            Ok(stat) => stat,
+            Err(RemoteFsError::NotFound(_)) => {
+                return Result::error(
+                    CODE_NOT_FOUND,
+                    format!("read_image: {rel:?} not found on the remote host"),
+                )
+            }
+            Err(error) => return fail("read_image", &rel, error),
+        };
+        if stat.kind == RemoteKind::Dir {
+            return Result::error(
+                CODE_BINARY,
+                format!("read_image: {rel:?} is a directory on the remote host, not an image"),
+            );
+        }
+        let size = stat.size.unwrap_or(0);
+        if size > MAX_IMAGE_BYTES {
+            return Result::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "read_image: {rel:?} is {size} bytes on the remote host, above the {MAX_IMAGE_BYTES} byte limit; downscale it first"
+                ),
+            );
+        }
+        let data = match self.fs.read_image_bytes(&rel, MAX_IMAGE_BYTES as usize) {
+            Ok(data) => data,
+            Err(error) => return fail("read_image", &rel, error),
+        };
+        let Some(media_type) = sniff_media_type_bytes(&data) else {
+            return Result::error(
+                CODE_BINARY,
+                format!(
+                    "read_image: {rel:?} does not look like an image on the remote host (want one of {}); use fs_read for text",
+                    ALLOWED_MEDIA_TYPES.join(", ")
+                ),
+            );
+        };
+        Result::ok(format!(
+            "read_image: {rel} ({media_type}, {} bytes, remote {})",
+            data.len(),
+            self.fs.target()
+        ))
+        .with_meta("imagePath", json!(rel))
+        .with_meta("mediaType", json!(media_type))
+        .with_meta("bytes", json!(data.len() as u64))
+        .with_meta("remoteTarget", json!(self.fs.target()))
+        .with_meta("remoteWorkspace", json!(self.fs.workspace()))
+        .with_parts(vec![hearth_llm::ContentPart::image(media_type, data)])
+    }
+}
+
 pub struct RemoteFsWrite {
     fs: RemoteFs,
 }
@@ -1104,7 +1244,6 @@ impl RemoteFsWrite {
         Self { fs }
     }
 }
-
 impl Tool for RemoteFsWrite {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
@@ -1519,6 +1658,87 @@ fn read_range_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use hearth_exec::{Command as ExecCommand, Result as ExecResult, Runner};
+
+    /// Answers each SSH script with one queued body, keeping the generated
+    /// nonce marker so `strip_marker` sees the same protocol a real host does.
+    struct ScriptedRunner {
+        bodies: Mutex<VecDeque<Vec<u8>>>,
+    }
+
+    impl ScriptedRunner {
+        fn new(bodies: Vec<Vec<u8>>) -> Self {
+            Self {
+                bodies: Mutex::new(bodies.into()),
+            }
+        }
+    }
+
+    impl Runner for ScriptedRunner {
+        fn run(&self, command: ExecCommand) -> hearth_core::Result<ExecResult> {
+            let joined = command.args.join(" ");
+            let marker = Regex::new(r"__HEARTH_FS_[0-9]+_[0-9]+__")
+                .expect("marker regex")
+                .find(&joined)
+                .expect("script carries a marker")
+                .as_str()
+                .to_string();
+            let body = self
+                .bodies
+                .lock()
+                .expect("body queue")
+                .pop_front()
+                .expect("one scripted reply per remote call");
+            let mut stdout = marker.into_bytes();
+            stdout.push(b'\n');
+            stdout.extend(body);
+            Ok(ExecResult {
+                exit_code: 0,
+                stdout,
+                stderr: Vec::new(),
+                duration: Duration::ZERO,
+                truncated: false,
+                cancelled: false,
+            })
+        }
+    }
+
+    #[test]
+    fn remote_read_image_returns_the_png_and_a_relative_path() {
+        const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
+        let mut read_body = b"8\n".to_vec();
+        read_body.extend_from_slice(&PNG);
+        let runner = Arc::new(ScriptedRunner::new(vec![b"file\t8\n".to_vec(), read_body]));
+        let tool = RemoteFsReadImage::new(RemoteFs::new(shell).with_runner(runner));
+        let result = tool.call(Call::new(
+            "c1",
+            "read_image",
+            json!({"path": "artifacts/shot.png"}),
+            ".",
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert!(
+            result.output.contains("artifacts/shot.png"),
+            "{}",
+            result.output
+        );
+        assert_eq!(
+            result.meta.get("imagePath").unwrap(),
+            &json!("artifacts/shot.png")
+        );
+        assert_eq!(result.parts.len(), 1);
+        match &result.parts[0] {
+            hearth_llm::ContentPart::Image { media_type, data } => {
+                assert_eq!(media_type, "image/png");
+                assert_eq!(data.as_slice(), PNG);
+            }
+            other => panic!("expected an image part, got {other:?}"),
+        }
+    }
 
     #[test]
     fn relative_paths_are_normalised_and_escapes_are_refused() {

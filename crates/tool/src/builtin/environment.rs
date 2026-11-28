@@ -16,6 +16,7 @@ use std::fs;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::builtin::remote_fs::{RemoteFs, RemoteFsError, RemoteKind};
 use crate::contract::{Call, Result, CODE_IO_ERROR, CODE_OUTSIDE_WORKSPACE};
 use crate::Tool;
 
@@ -143,7 +144,14 @@ impl EnvironmentManifest {
         let text = fs::read_to_string(&path).map_err(|err| {
             EnvironmentError::Io(format!("environment: read {}: {err}", path.display()))
         })?;
-        let mut manifest: EnvironmentManifest = serde_json::from_str(&text).map_err(|err| {
+        Self::from_text(&text).map(EnvironmentLoad::Present)
+    }
+
+    /// Parse and validate a manifest body. The local file reader and the
+    /// remote reader share this, so the version gate and command cleaning
+    /// cannot drift between hosts.
+    pub fn from_text(text: &str) -> std::result::Result<EnvironmentManifest, EnvironmentError> {
+        let mut manifest: EnvironmentManifest = serde_json::from_str(text).map_err(|err| {
             EnvironmentError::Invalid(format!(
                 "environment: {} is not valid JSON: {err}",
                 ENVIRONMENT_PATH
@@ -158,7 +166,7 @@ impl EnvironmentManifest {
         clean(&mut manifest.verify.lint, "verify.lint")?;
         clean(&mut manifest.verify.build, "verify.build")?;
         manifest.notes = manifest.notes.trim().to_string();
-        Ok(EnvironmentLoad::Present(manifest))
+        Ok(manifest)
     }
 
     /// Whether the declaration names no commands at all.
@@ -257,28 +265,119 @@ impl Tool for EnvironmentTool {
     }
 
     fn call(&self, call: Call) -> Result {
-        match EnvironmentManifest::load(&call.workspace) {
-            Ok(EnvironmentLoad::Missing) => Result::ok(format!(
-                "No environment manifest at {ENVIRONMENT_PATH}. The workspace does not declare setup or verification commands; inspect it or ask before guessing."
-            ))
+        environment_result(EnvironmentManifest::load(&call.workspace))
+    }
+}
+
+/// The one shape both the local and remote readers answer in.
+fn environment_result(load: std::result::Result<EnvironmentLoad, EnvironmentError>) -> Result {
+    match load {
+        Ok(EnvironmentLoad::Missing) => Result::ok(format!(
+            "No environment manifest at {ENVIRONMENT_PATH}. The workspace does not declare setup or verification commands; inspect it or ask before guessing."
+        ))
+        .with_meta("present", json!(false))
+        .with_meta("path", json!(ENVIRONMENT_PATH)),
+        Ok(EnvironmentLoad::Present(manifest)) => {
+            let mut result = Result::ok(manifest.describe())
+                .with_meta("present", json!(true))
+                .with_meta("path", json!(ENVIRONMENT_PATH))
+                .with_meta("environment", manifest.to_json());
+            if manifest.is_empty() {
+                result.output.push_str(
+                    "The manifest is present but names no commands; treat it as documentation only.\n",
+                );
+            }
+            result
+        }
+        Err(err) => Result::error(err.code(), err.message())
             .with_meta("present", json!(false))
             .with_meta("path", json!(ENVIRONMENT_PATH)),
-            Ok(EnvironmentLoad::Present(manifest)) => {
-                let mut result = Result::ok(manifest.describe())
-                    .with_meta("present", json!(true))
-                    .with_meta("path", json!(ENVIRONMENT_PATH))
-                    .with_meta("environment", manifest.to_json());
-                if manifest.is_empty() {
-                    result.output.push_str(
-                        "The manifest is present but names no commands; treat it as documentation only.\n",
-                    );
-                }
-                result
-            }
-            Err(err) => Result::error(err.code(), err.message())
-                .with_meta("present", json!(false))
-                .with_meta("path", json!(ENVIRONMENT_PATH)),
+    }
+}
+
+/// The remote half of `environment`: read the declaration from the SSH
+/// workspace, but still return declarations only. Commands run through `shell`,
+/// which is already pointed at the same host.
+pub struct RemoteEnvironmentTool {
+    fs: RemoteFs,
+}
+
+impl RemoteEnvironmentTool {
+    pub fn new(fs: RemoteFs) -> Self {
+        Self { fs }
+    }
+}
+
+impl Tool for RemoteEnvironmentTool {
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
+    fn spec(&self) -> hearth_llm::ToolSpec {
+        hearth_llm::ToolSpec {
+            name: "environment".into(),
+            description: "Read the REMOTE repository's declared environment from .hearth/environment.json on the SSH host: setup, maintenance, verify.test/lint/build and notes. Call it before planning a remote coding task. The commands are declarations, not execution; run them through shell. A missing file is a normal answer: say so instead of guessing npm/pytest.".into(),
+            schema: json!({
+                "type":"object",
+                "properties":{},
+                "additionalProperties":false
+            }),
         }
+    }
+
+    fn call(&self, _call: Call) -> Result {
+        let load = match self.fs.stat(ENVIRONMENT_PATH) {
+            Ok(stat) if stat.kind == RemoteKind::Dir => Err(EnvironmentError::Invalid(format!(
+                "environment: {} is a directory on the remote host",
+                ENVIRONMENT_PATH
+            ))),
+            Ok(stat) => {
+                let size = stat.size.unwrap_or(0);
+                if size > MAX_ENVIRONMENT_BYTES {
+                    Err(EnvironmentError::TooLarge(size))
+                } else {
+                    match self
+                        .fs
+                        .read_capped(ENVIRONMENT_PATH, MAX_ENVIRONMENT_BYTES as usize)
+                    {
+                        Ok((_, size, truncated)) if truncated || size > MAX_ENVIRONMENT_BYTES => {
+                            Err(EnvironmentError::TooLarge(size))
+                        }
+                        Ok((data, _, _)) => match String::from_utf8(data) {
+                            Ok(text) => {
+                                EnvironmentManifest::from_text(&text).map(EnvironmentLoad::Present)
+                            }
+                            Err(_) => Err(EnvironmentError::Invalid(format!(
+                                "environment: {} is not UTF-8 on the remote host",
+                                ENVIRONMENT_PATH
+                            ))),
+                        },
+                        Err(error) => Err(remote_environment_error(error)),
+                    }
+                }
+            }
+            Err(RemoteFsError::NotFound(_)) => Ok(EnvironmentLoad::Missing),
+            Err(error) => Err(remote_environment_error(error)),
+        };
+        let mut result = environment_result(load);
+        result = result
+            .with_meta("remoteTarget", json!(self.fs.target()))
+            .with_meta("remoteWorkspace", json!(self.fs.workspace()));
+        result
+    }
+}
+
+fn remote_environment_error(error: RemoteFsError) -> EnvironmentError {
+    match error {
+        RemoteFsError::NotAFile(message) | RemoteFsError::Invalid(message) => {
+            EnvironmentError::Invalid(message)
+        }
+        RemoteFsError::Outside(message) => EnvironmentError::OutsideWorkspace(message),
+        RemoteFsError::Denied(message) => EnvironmentError::Io(message),
+        RemoteFsError::Unsupported(message)
+        | RemoteFsError::Connection(message)
+        | RemoteFsError::Io(message)
+        | RemoteFsError::NotFound(message) => EnvironmentError::Io(message),
     }
 }
 

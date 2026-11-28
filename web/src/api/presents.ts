@@ -24,7 +24,7 @@ import { t as tx } from '../i18n';
 export interface Present {
   /** Unix milliseconds recorded at the handoff; `0` when the line had none. */
   ts: number;
-  /** Absolute path at the time of the handoff; never empty for a listed row. */
+  /** Absolute local path, or `host:/workspace/...` for a remote handoff; never empty for a listed row. */
   path: string;
   /** The size the file measured then, not now; `0` when unrecorded. */
   size: number;

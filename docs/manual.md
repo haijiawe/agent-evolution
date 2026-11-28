@@ -295,19 +295,21 @@ bind）或正在运行的双向同步，一次性 clone 不算。启动时（`ve
 [19-adr-remote-workspace.md](19-adr-remote-workspace.md)。
 
 `hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一种模式：`chat` 把 `fs_read`、`fs_write`、
-`fs_edit`、`fs_glob`、`fs_grep` 五个工具换成远端后端，直接读写 `--ssh-workspace`，不再要求本地
-共享树；`web` 还把文件树、打开/保存/还原、diff、搜索与浏览器终端接到同一棵远端树，所以面板里
-看到的文件就是模型 `fs_*` 改的文件。它要求 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；
-启动时只检查远端目录可写（`check_remote_workspace`），失败退 `1`。远端模式的工具集不注册本地
-`fs_*`，也不注册 `read_image`、`worktree`、`environment`、`present`、`browser_check`（它们分别
-回读本地路径、管理本地 checkout、读本地清单、写本地 manifest、写本地截图）；这些工作要用
-`shell` 在远端做，或者回到默认共享树模式。远端路径脚本会用 `realpath` 检查 workspace 边界，
-并逐段创建父目录；具体边界与非目标见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md)。
+`fs_edit`、`fs_glob`、`fs_grep` 五个工具换成远端后端，并补上远端 `read_image`、`environment`
+与 `present`，直接读写 `--ssh-workspace`，不再要求本地共享树；`web` 还把文件树、打开/保存/还原、
+diff、搜索与浏览器终端接到同一棵远端树，所以面板里看到的文件就是模型 `fs_*` 改的文件。远端
+`read_image` 读 8 MiB 内的图片，下一轮仍从远端按相对路径重读；`present` 记录
+`host:/workspace/...` 到本地 manifest，不复制字节。它要求 `--ssh`、`--ssh-workspace` 与
+`--sandbox full-access`；启动时只检查远端目录可写（`check_remote_workspace`），失败退 `1`。
+远端模式的工具集不注册本地 `fs_*`、`read_image`、`environment`、`present`，也不注册
+`worktree` 与 `browser_check`（它们管理本地 checkout 或写本地截图）；这些工作要用 `shell` 在
+远端做，或者回到默认共享树模式。远端路径脚本会用 `realpath` 检查 workspace 边界，并逐段创建
+父目录；具体边界与非目标见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md)。
 `web` 保存的乐观并发用远端读返回的 `expectedSha256` 做比较，不匹配返回 `409`。超时或终端的
 `cancel` 只会结束本地 `ssh` 客户端，Hearth 不枚举也不杀远端的进程树，所以一条在会话结束后仍
 活着的远端命令可能继续跑。
 **默认 `--ssh` 不是 remote sandbox**：Hearth 不替远端文件系统做代理；`--ssh-fs` 也只代理五个
-文本文件工具与浏览器文件面，不承诺远端的写限制。
+文本文件工具、远端图片/环境/产物读者与浏览器文件面，不承诺远端的写限制。
 
 `shell` 的输出不是把字节直接当 UTF-8：纯 ASCII 与合法 UTF-8 原样通过，只有不可能为 UTF-8
 的流才按控制台代码页解码。Windows 上会依次尝试控制台输出页、ANSI 页和 OEM 页，双字节页先于

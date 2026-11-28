@@ -181,7 +181,16 @@ fn path_error(path: &str, err: std::io::Error) -> Result {
 /// the "is this an image at all" answer.
 pub fn sniff_media_type(path: &Path) -> Option<&'static str> {
     let bytes = fs::read(path).ok()?;
-    Some(match bytes.as_slice() {
+    sniff_media_type_bytes(&bytes)
+}
+
+/// Detect the image family from bytes already in hand.
+///
+/// The remote `read_image` transfers the body before it can sniff it, so the
+/// decision has to be made on a slice; the local tool is a thin wrapper around
+/// this same table so the two cannot disagree about what counts as an image.
+pub fn sniff_media_type_bytes(bytes: &[u8]) -> Option<&'static str> {
+    Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => "image/png",
         [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
         [b'G', b'I', b'F', b'8', ..] => "image/gif",

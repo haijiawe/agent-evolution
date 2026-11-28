@@ -51,7 +51,7 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --ssh-workspace <dir> absolute remote directory commands run in; must be the same writable tree as the local workspace\n\
   --ssh-port <n>     non-default OpenSSH port (with --ssh; otherwise uses ~/.ssh/config)\n\
   --ssh-identity <path> identity file passed to OpenSSH as -i (with --ssh)\n\
-  --ssh-fs           run fs_read/fs_write/fs_edit/fs_glob/fs_grep against the remote workspace instead of the local one\n\
+  --ssh-fs           run fs_*, read_image, environment and present against the remote workspace instead of the local one\n\
   --json             emit one JSON report instead of the answer\n\
   --no-compact       do not compact the log at 200 events\n\
   --goal <text>      pursue a goal: keep opening turns until it ends\n\
@@ -379,7 +379,7 @@ fn run_inner(
     if opts.ssh_fs && remote.is_none() {
         return Err(usage_error_str(
             stderr,
-            "--ssh-fs needs --ssh <target> and --ssh-workspace <dir>: it moves the file tools onto that host",
+            "--ssh-fs needs --ssh <target> and --ssh-workspace <dir>: it moves the file and reader tools onto that host",
         ));
     }
     let model = resolve_model(&opts.model, &cfg)?;
@@ -1539,10 +1539,17 @@ fn execute_turn(
     // An attachment is stored, not understood, until something reads the blob
     // back for the model. This is that something; without it the bytes are
     // recorded and never seen.
-    agent_opts.attachments = Some(Arc::new(crate::attachments::parts_hook(
+    agent_opts.attachments = Some(crate::attachments::parts_hook_with_remote(
         &data_dir,
         Some(PathBuf::from(workspace)),
-    )));
+        if opts.ssh_fs {
+            remote
+                .clone()
+                .map(hearth_tool::builtin::remote_fs::RemoteFs::new)
+        } else {
+            None
+        },
+    ));
     // Blocks written by an earlier turn are addresses into this log, so the
     // window shrinks here and nowhere else. Read once per turn, before the run:
     // what a turn sends is decided at that moment.
