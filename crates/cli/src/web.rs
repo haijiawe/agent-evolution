@@ -431,7 +431,9 @@ struct WebRunner {
     turn_cancel: Arc<Mutex<Option<CancelToken>>>,
     /// One resident agent per session, built on the first turn and reused after
     /// that. See [`ResidentHost`] for why this is an object and not a loop.
-    hosts: Mutex<HashMap<String, Arc<ResidentHost>>>,
+    hosts: Mutex<HostCache<ResidentHost>>,
+    /// How many resident hosts were evicted by the capacity policy.
+    host_evictions: AtomicUsize,
     /// How many times a resident host was built, not reused.
     ///
     /// The map above cannot answer that question: it is keyed by session, so a
@@ -471,7 +473,8 @@ impl WebRunner {
             env,
             agent_cancel: Arc::new(Mutex::new(hearth_agent::Cancel::default())),
             turn_cancel: Arc::new(Mutex::new(None)),
-            hosts: Mutex::new(HashMap::new()),
+            hosts: Mutex::new(HostCache::default()),
+            host_evictions: std::sync::atomic::AtomicUsize::new(0),
             host_builds: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -571,6 +574,120 @@ impl WebRunner {
     }
 }
 
+/// One resident host plus the moment it last served a turn.
+struct HostEntry<T> {
+    host: Arc<T>,
+    last_used: Instant,
+}
+
+/// A bounded map of resident hosts, with idle-time and count eviction.
+///
+/// The cache is deliberately lazy: eviction runs when a turn asks for a host,
+/// not on a background timer. A timer would be a second thread touching host
+/// locks and the diagnostics file for no user-visible benefit, and an idle
+/// server with no turns does not need the memory back.
+struct HostCache<T> {
+    entries: HashMap<String, HostEntry<T>>,
+}
+
+impl<T> Default for HostCache<T> {
+    fn default() -> Self {
+        HostCache {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<T> HostCache<T> {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Return the host and mark it used now.
+    fn get(&mut self, session: &str, now: Instant) -> Option<Arc<T>> {
+        let entry = self.entries.get_mut(session)?;
+        entry.last_used = now;
+        Some(Arc::clone(&entry.host))
+    }
+
+    fn remove(&mut self, session: &str) -> Option<Arc<T>> {
+        self.entries.remove(session).map(|entry| entry.host)
+    }
+
+    fn insert(&mut self, session: String, host: Arc<T>, now: Instant) {
+        self.entries.insert(
+            session,
+            HostEntry {
+                host,
+                last_used: now,
+            },
+        );
+    }
+
+    /// Drop hosts idle for `idle`, then the least-recently-used hosts until at
+    /// most `max` remain. `can_evict` is the caller's liveness test: a host
+    /// serving a turn must not be dropped, and may therefore keep the cache
+    /// temporarily over `max`.
+    ///
+    /// Returns the number evicted. Zero `idle` or zero `max` disables that
+    /// half of the policy.
+    fn evict(
+        &mut self,
+        now: Instant,
+        max: usize,
+        idle: Duration,
+        can_evict: impl Fn(&T) -> bool,
+    ) -> usize {
+        let mut evicted = 0;
+        if !idle.is_zero() {
+            let stale: Vec<String> = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| now.saturating_duration_since(entry.last_used) >= idle)
+                .filter(|(_, entry)| can_evict(&entry.host))
+                .map(|(session, _)| session.clone())
+                .collect();
+            for session in stale {
+                if self.entries.remove(&session).is_some() {
+                    evicted += 1;
+                }
+            }
+        }
+        if max > 0 {
+            while self.entries.len() > max {
+                let mut candidates: Vec<(String, Instant)> = self
+                    .entries
+                    .iter()
+                    .map(|(session, entry)| (session.clone(), entry.last_used))
+                    .collect();
+                candidates.sort_by_key(|(_, last_used)| *last_used);
+                let mut removed = false;
+                for (session, _) in candidates {
+                    if self.entries.len() <= max {
+                        break;
+                    }
+                    let evictable = self
+                        .entries
+                        .get(&session)
+                        .is_some_and(|entry| can_evict(&entry.host));
+                    if evictable && self.entries.remove(&session).is_some() {
+                        evicted += 1;
+                        removed = true;
+                    }
+                }
+                if !removed {
+                    // Every remaining host is serving a turn. Refusing to
+                    // exceed the cap here would mean blocking a new session
+                    // behind an unbounded one, so the cap is a target rather
+                    // than a hard wall.
+                    break;
+                }
+            }
+        }
+        evicted
+    }
+}
+
 /// One agent, many turns.
 ///
 /// The loop is a pure function of the log, so a fresh `Agent` per turn is
@@ -595,9 +712,33 @@ struct ResidentHost {
     /// turn: a switch appends a row, and the row is what tells the next turn that
     /// this object is stale.
     workbench: String,
+    /// Number of turns holding a lease on this host. The cache must not evict
+    /// a host between `host_for` returning it and `turn` taking its lock: the
+    /// Arc would keep the turn alive while the next turn built a second agent
+    /// for the same session, which is two writers on one log.
+    in_flight: AtomicUsize,
     /// Dropped with the host. `WiredTools` owns the plugin host and the MCP
     /// children; dropping it unloads the plugins whose tools this agent exposes.
     _wired: crate::wiring::WiredTools,
+}
+
+/// A borrowed resident host. Dropping the lease makes the host evictable again.
+struct HostLease {
+    host: Arc<ResidentHost>,
+}
+
+impl std::ops::Deref for HostLease {
+    type Target = ResidentHost;
+
+    fn deref(&self) -> &Self::Target {
+        &self.host
+    }
+}
+
+impl Drop for HostLease {
+    fn drop(&mut self) {
+        self.host.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl ResidentHost {
@@ -642,7 +783,7 @@ impl WebRunner {
     /// Everything in the construction is a property of the session — the log, the
     /// approver bound to it, the workspace, the model — so it is safe to keep. The
     /// per-turn parts live in `slot` and in `agent_cancel`.
-    fn host_for(&self, session_id: &str) -> Result<Arc<ResidentHost>> {
+    fn host_for(&self, session_id: &str) -> Result<HostLease> {
         let log_path = self.server.path(session_id);
         // Which pack is in force is a fact about the log, not about this process:
         // a switch the HTTP route appended must reach the next turn even though
@@ -658,13 +799,27 @@ impl WebRunner {
             )
         })?;
         let mut hosts = self.hosts.lock().expect("web: hosts lock poisoned");
-        if let Some(host) = hosts.get(session_id) {
+        let now = Instant::now();
+        let max = self.env.cfg.web.max_resident_sessions as usize;
+        let idle = Duration::from_secs(self.env.cfg.web.resident_idle_secs);
+        // Evict before lookup: a host idle past its TTL should be rebuilt even
+        // when this session is the one asking, not only when another session
+        // happens to arrive. Only hosts whose turn lock is free are candidates.
+        let evicted = hosts.evict(now, max, idle, |host| {
+            host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok()
+        });
+        if evicted > 0 {
+            self.host_evictions
+                .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(host) = hosts.get(session_id, now) {
             if host.workbench == slug {
+                host.in_flight.fetch_add(1, Ordering::SeqCst);
                 *self
                     .agent_cancel
                     .lock()
                     .expect("web: agent_cancel poisoned") = host.cancel.clone();
-                return Ok(Arc::clone(host));
+                return Ok(HostLease { host });
             }
             // The pack changed. A resident host holds the tool registry and the
             // system prompt it was built with, so reusing it would answer with the
@@ -810,10 +965,29 @@ impl WebRunner {
             slot,
             lock: Mutex::new(()),
             workbench: slug,
+            in_flight: AtomicUsize::new(0),
             _wired: wired,
         });
-        hosts.insert(session_id.to_string(), Arc::clone(&host));
-        Ok(host)
+        hosts.insert(session_id.to_string(), Arc::clone(&host), now);
+        host.in_flight.fetch_add(1, Ordering::SeqCst);
+        let evicted = hosts.evict(now, max, idle, |host| {
+            host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok()
+        });
+        if evicted > 0 {
+            self.host_evictions
+                .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
+        }
+        if hosts.len() > max && max > 0 {
+            note_diagnostics(
+                &self.env.data_dir,
+                &[format!(
+                    "resident hosts: {} live hosts exceed max {} because every candidate is serving a turn",
+                    hosts.len(),
+                    max
+                )],
+            );
+        }
+        Ok(HostLease { host })
     }
 }
 
@@ -1813,6 +1987,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Idle eviction is a function of an injected clock, not of a sleep.
+    #[test]
+    fn host_cache_evicts_by_idle_time() {
+        let now = Instant::now();
+        let mut cache: HostCache<u32> = HostCache::default();
+        cache.insert(
+            "old".to_string(),
+            Arc::new(1),
+            now - Duration::from_secs(10),
+        );
+        cache.insert("fresh".to_string(), Arc::new(2), now);
+
+        assert_eq!(
+            cache.evict(now, 0, Duration::from_secs(5), |_| true),
+            1,
+            "only the host idle past the TTL may go"
+        );
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get("fresh", now).is_some());
+        assert!(cache.get("old", now).is_none());
+    }
+
+    /// The count limit is LRU, not insertion order: a host used later survives
+    /// even though it was inserted first.
+    #[test]
+    fn host_cache_evicts_the_least_recently_used() {
+        let now = Instant::now();
+        let mut cache: HostCache<u32> = HostCache::default();
+        cache.insert(
+            "first".to_string(),
+            Arc::new(1),
+            now - Duration::from_secs(2),
+        );
+        cache.insert(
+            "second".to_string(),
+            Arc::new(2),
+            now - Duration::from_secs(1),
+        );
+        // Touch `first` so `second` is now the oldest.
+        assert!(cache.get("first", now).is_some());
+
+        assert_eq!(cache.evict(now, 1, Duration::ZERO, |_| true), 1);
+        assert!(
+            cache.get("first", now).is_some(),
+            "recently used host stays"
+        );
+        assert!(cache.get("second", now).is_none(), "LRU host is evicted");
+    }
+
+    /// A host serving a turn must not be dropped, even when it is over both
+    /// limits. The cap may temporarily yield to correctness.
+    #[test]
+    fn host_cache_never_evicts_a_busy_host() {
+        let now = Instant::now();
+        let mut cache: HostCache<u32> = HostCache::default();
+        cache.insert(
+            "busy".to_string(),
+            Arc::new(1),
+            now - Duration::from_secs(60),
+        );
+        assert_eq!(
+            cache.evict(now, 0, Duration::from_secs(5), |_| false),
+            0,
+            "a busy host is not an eviction candidate"
+        );
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            cache.evict(now, 1, Duration::ZERO, |_| false),
+            0,
+            "the count cap also yields while every host is busy"
+        );
+    }
+
     /// One agent per session, not one per turn.
     ///
     /// The observable part is `hosts`: two turns of the same session must leave
@@ -1893,6 +2140,120 @@ mod tests {
             .filter(|event| event.typ == EventType::ASSISTANT_MESSAGE.as_str())
             .count();
         assert_eq!(answers, 2, "both turns must produce an answer");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bounded cache must evict and rebuild without losing the log.
+    ///
+    /// The second session pushes the first over `maxResidentSessions`; the
+    /// first session then asks again and must get a new agent. Its earlier
+    /// events are still on disk, contiguous, and a third turn appends after
+    /// them rather than starting a second history.
+    #[test]
+    fn a_capacity_limit_evicts_and_rebuilds_a_session() {
+        let dir = std::env::temp_dir().join(format!("hearth-web-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let server = Arc::new(
+            hearth_server::Server::new(ServerOptions {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                version: "test".to_string(),
+                token: "test-token".to_string(),
+                ..ServerOptions::default()
+            })
+            .expect("server"),
+        );
+        let sessions = ["web_evict_a", "web_evict_b"];
+        for session in sessions {
+            server
+                .append_event(
+                    session,
+                    &Event::new(session, EventType::SESSION_START, Some(json!({}))),
+                )
+                .expect("session/start");
+        }
+
+        let mut cfg = Config::defaults();
+        cfg.web.max_resident_sessions = 1;
+        cfg.web.resident_idle_secs = 0;
+        let runner = WebRunner::new(
+            Arc::clone(&server),
+            Arc::new(FixedProvider("answer".to_string())),
+            String::new(),
+            "fixed-model".to_string(),
+            dir.to_string_lossy().to_string(),
+            SandboxMode::ReadOnly,
+            WebApproveMode::Never,
+            TurnEnv {
+                cfg: Arc::new(cfg),
+                data_dir: dir.clone(),
+                system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
+            },
+        );
+
+        let open_turn = |session: &str, turn: u32, text: &str| {
+            for typ in [EventType::TURN_START, EventType::USER_MESSAGE] {
+                let mut event = Event::new(session, typ, Some(json!({ "text": text })));
+                event.turn = turn;
+                server.append_event(session, &event).expect("open turn");
+            }
+        };
+
+        open_turn(sessions[0], 1, "a1");
+        runner
+            .run_turn(&TurnContext::default(), sessions[0], "a1")
+            .expect("a1 runs");
+        open_turn(sessions[1], 1, "b1");
+        runner
+            .run_turn(&TurnContext::default(), sessions[1], "b1")
+            .expect("b1 runs");
+
+        assert_eq!(
+            runner.host_evictions.load(Ordering::SeqCst),
+            1,
+            "the second session must evict the first"
+        );
+        {
+            let hosts = runner.hosts.lock().expect("hosts lock");
+            assert_eq!(hosts.len(), 1, "the cap is one resident host");
+            assert!(hosts.entries.contains_key(sessions[1]));
+        }
+
+        open_turn(sessions[0], 2, "a2");
+        runner
+            .run_turn(&TurnContext::default(), sessions[0], "a2")
+            .expect("a2 runs after rebuild");
+
+        assert_eq!(
+            runner.host_builds.load(Ordering::SeqCst),
+            3,
+            "a, b, then a rebuilt: the third build is the eviction witness"
+        );
+        assert_eq!(
+            runner.host_evictions.load(Ordering::SeqCst),
+            2,
+            "the rebuilt a evicts b"
+        );
+
+        let events = parse_log(&std::fs::read_to_string(server.path(sessions[0])).expect("log"))
+            .expect("log parses");
+        assert!(
+            events.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1),
+            "the rebuilt host must append after the old history, not fork it"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.typ == EventType::TURN_END.as_str())
+                .count(),
+            2,
+            "both a turns must remain readable"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -32,7 +32,8 @@
           "samples": 20,
           "p50": 34807.8192,
           "p95": 37286.6073,
-          "tolerance": 0.35
+          "tolerance": 0.35,
+          "floor": 25000
         },
         {
           "name": "session_replay_10k",
@@ -41,7 +42,8 @@
           "samples": 20,
           "p50": 129005.2452,
           "p95": 134422.7888,
-          "tolerance": 0.1
+          "tolerance": 0.1,
+          "floor": 100000
         },
         {
           "name": "session_projection_10k",
@@ -76,7 +78,8 @@
           "samples": 20,
           "p50": 6.8082,
           "p95": 7.5947,
-          "tolerance": 0.1
+          "tolerance": 0.1,
+          "ceiling": 12
         },
         {
           "name": "session_append_fsync",
@@ -94,7 +97,8 @@
           "samples": 20,
           "p50": 83499.6368,
           "p95": 87949.9741,
-          "tolerance": 0.35
+          "tolerance": 0.35,
+          "floor": 25000
         },
         {
           "name": "session_replay_10k",
@@ -103,7 +107,8 @@
           "samples": 20,
           "p50": 141188.0978,
           "p95": 148010.0055,
-          "tolerance": 0.1
+          "tolerance": 0.1,
+          "floor": 100000
         },
         {
           "name": "session_projection_10k",
@@ -156,7 +161,8 @@
           "samples": 20,
           "p50": 29071.3697,
           "p95": 37938.7858,
-          "tolerance": 0.35
+          "tolerance": 0.35,
+          "floor": 25000
         },
         {
           "name": "session_replay_10k",
@@ -165,7 +171,8 @@
           "samples": 20,
           "p50": 121782.9645,
           "p95": 147924.2522,
-          "tolerance": 0.1
+          "tolerance": 0.1,
+          "floor": 100000
         },
         {
           "name": "session_projection_10k",

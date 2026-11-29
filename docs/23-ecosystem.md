@@ -1,0 +1,122 @@
+# 23 开源生态 —— 对树外的人承诺什么，不承诺什么
+
+状态：已交付，2026-11-29。基线：本文写作时的公开树 `c2bbe74`；文中的命令与文件都可以在这棵树上复核。
+
+这篇文档回答一个比“怎么加插件”更大的问题：**当一个人不读 Rust 源码，只依赖 `hearth` 的文档、事件、命令和协议来写东西时，哪些部分不会在下一次提交里悄悄改变？** 这棵树的目标是性能、开源生态和完整的 agent 能力，但生态不是把 API 数量堆上去；生态是让别人敢在你的接口上投入时间。所以这里先划稳定面，再说扩展点，最后说不承诺的部分。
+
+## 1. 稳定契约：会先改文档，再改代码
+
+下面这些面被 `docs/contracts/`、`tests/conformance/` 和 `tools/archcheck` 共同约束。改它们不是普通重构，必须先改冻结文档、再改实现、最后让语料变绿。
+
+| 面 | 冻结在哪里 | 承诺的形状 |
+| --- | --- | --- |
+| 事件日志 v1 | [contracts/events-v1.md](contracts/events-v1.md) | 信封、`seq`、`turn`、时间戳与各事件载荷；读取器必须能重放旧日志 |
+| CLI 文本与退出码 | [contracts/cli.md](contracts/cli.md) | 命令名、帮助文本的可解析部分、`0/1/2/130` 的含义 |
+| HTTP / WebSocket | [contracts/api.md](contracts/api.md) | 路径、状态码、帧形状；前端和外部客户端按它写 |
+| 插件协议 | `crates/plugin/src/protocol.rs` 的 `PROTOCOL_VERSION` | 当前为 `1`；握手、请求/响应、错误码和工具描述都在这个版本内 |
+| 技能与工作台 | `hearth-skill`、`hearth-workbench` | `SKILL.md` 的 frontmatter、目录发现顺序、工作台 `workbench.json` 的字段 |
+| 市场包 | `hearth-market` 的 bundle 格式 | `hearth market pack` 产出的目录/清单可被 `install` 读取；安装只落文件，不执行代码 |
+
+三条兼容规则比表格本身更重要：
+
+1. **事件 v1 只增不改。** 新事件类型可以加；已有字段的含义不能改，已有字段不能删。读取器遇到不认识的类型必须能跳过，而不是拒绝整条日志。
+2. **插件协议按版本谈。** 主机在 `initialize` 里报 `PROTOCOL_VERSION`；不匹配的插件必须在握手阶段被拒绝，而不是运行到一半才崩。加字段可以，改已有字段的语义要升版本。
+3. **配置缺失即默认，显式零即零。** `config.json` 的新段必须能被没有它的旧文件加载；`0` 在容量类配置里是“不设限”，不是“没填所以用默认”。这条规则是 `crates/config` 的测试在守的，不是口头约定。
+
+## 2. 扩展点：现在就有的入口
+
+### 插件
+
+```bash
+hearth plugin new hello                 # 生成一个能握手、能调用一个工具的插件
+hearth plugin list                      # 看已安装的插件、运行时和状态
+hearth plugin start hello               # 启动并打印握手
+hearth plugin call hello hello --args '{"name":"world"}'
+hearth plugin stop hello
+hearth plugin doctor                    # 插件根目录，以及机器上有哪些运行时
+```
+
+`new` 默认写 Node 插件，`--runtime python` 和 `--runtime exec` 分别写 Python 与原生可执行插件。生成的插件不是空壳：它回答握手并暴露一个工具，所以上面这条 `call` 在生成后就能跑通。`hearth plugin doctor` 只探测机器上真实存在的运行时，不猜。
+
+插件是**独立进程**，通过 stdio 上的 JSON 协议与主机通信。主机的工具注册表在会话建立时装配；一个会话的插件集合不会在 turn 中途变化。这是有意的：运行中的 agent 不应因为磁盘上多了一个目录就换掉工具。
+
+### 市场包
+
+```bash
+hearth market search <keyword>
+hearth market install <name>
+hearth market verify <name>
+hearth market remove <name>
+```
+
+`install` 解包到 `<dataDir>/market`，并把包里的插件目录接到插件根。它不运行安装脚本，也不改用户的 `PATH`。一个包能做什么，在 `pack` 的清单里已经写死；装完之后能调用什么，由插件协议决定。
+
+### 技能与工作台
+
+- 技能：`<dataDir>/skills/<name>/SKILL.md`，frontmatter 描述名称、触发与工具需求。技能是给模型读的指令，不是可执行代码。
+- 工作台：`<dataDir>/workbenches/<slug>/workbench.json` 加一个提示词正文。工作台收窄一个会话可见的工具集合；会话跑在哪个包里由日志里的 `workbench` 事件决定，不是由当前进程的默认值决定。
+- 内置的 `general` / `coding` 等工作台始终可达；扫描根里的同名包是**覆盖**，不是替换整个集合。
+
+## 3. 性能：只承诺可复现的数字
+
+这棵树不宣称“全局最快”。它承诺的是：**每个性能主张都能用树里的工具在同一种机器上复现，并且门禁知道自己在容忍什么。**
+
+```bash
+make bench-run          # 跑六项指标，和 scripts/bench/baseline.json 对比
+make bench-record       # 记录当前平台的一条基线
+make bench-check        # 门禁：回归超过容差就非零退出
+cargo run --release -q -p hearth-bench -- -append-profile
+```
+
+最后一条是诊断，不是门禁：它把 `session_append_batch` 拆成 no-fsync、每 100 条一次 fsync、每条一次 fsync 三段。若 no-fsync 与 batched 接近，瓶颈在编码/分配；若 per-event fsync 塌陷而 batched 仍高，瓶颈在设备刷盘延迟。**这解释了为什么同一个指标会在不同机器/不同负载下出现数量级差异，也防止把一个环境噪声当成代码回退去“修”。**
+
+性能数字的读法：
+
+- 只比较同一平台、同一构建类型（release）、同一 `rustc` 的记录；跨平台数字只作背景。
+- 六个指标各在自己的子进程里测两次，取较好的一次；上一项的页缓存和一次外部负载不会单独决定门禁。
+- `value` 是最快阶段，`p50/p95` 是所有阶段的分位；单看 `value` 会掩盖抖动。
+- 设备瓶颈的行有绝对 `floor`（`session_append_batch ≥ 25k/s`、`session_replay_10k ≥ 100k/s`），Windows 启动有 `ceiling`（≤ 12 ms）。边界内是环境噪声，越过边界才是回退；与历史值的百分比只作诊断。
+- 没有同工具、同模型、同轨迹的 A/B，就不能把“启动快”推广成“agent 循环更快”。启动时间和工具密集型回合是两件事。
+
+## 4. 贡献门禁：提交前必须过的门
+
+```bash
+make check
+```
+
+它依次跑格式、lint、链接检查、译名检查、架构依赖检查、测试和 bench 门禁。几条容易被忽略的：
+
+- **链接检查**：文档里的相对链接必须能解析；新增文档要进 [docs/README.md](README.md) 的索引。
+- **译名检查**：同一概念在中文文档里用同一个词；不要一边“工作台”一边“工作区”。
+- **`tools/archcheck`**：crate 的 import 方向不能反向。生态扩展应落在 `plugin` / `skill` / `workbench` / `market` 这些叶子或适配层，不要让它们反过来依赖 `cli`。
+- **`tests/conformance/cases/**` 不改**：那是外部实现用来验证兼容性的语料。实现要过语料，不是语料迁就实现。
+
+## 5. 明确不承诺的部分
+
+- **会话跨版本自动迁移。** 事件 v1 保证读取器能读旧日志；不保证未来某个版本会自动把旧日志改写成新结构。需要迁移时会有独立命令和独立文档。
+- **插件热插拔 / 运行中换工具集。** 当前一个会话在建立时装配工具，turn 中途不换。要换就开新会话，或等后续的显式重载设计。
+- **跨命令常驻守护进程。** `hearth web` 内部有 `ResidentHost`，每个进程、每个会话复用 agent；但 `hearth` 的一次性命令不会连到一个后台 daemon。把常驻状态跨命令共享是 roadmap，不是现状。
+- **DSH 的 393 包插件 OS。** 这棵树不追求包数量。它追求的是“一个插件协议、一个事件格式、一条可复现的性能门禁”。
+- **异步运行时 / tokio 作为默认。** 当前 loop 是同步的；引入 async 会改变取消、审批和日志顺序的语义，必须作为独立 ADR，而不是顺手替换。
+
+## 6. Roadmap：下一步补什么
+
+按“对生态的边际收益”排序，而不是按实现难度：
+
+1. **跨命令 daemon**：让 `hearth` 的短命令连到同一个宿主，复用工具与 MCP 连接；需要先定义 daemon 的生命周期、权限边界和日志归属。
+2. **Provider 适配器注册表**：现在 provider 是构造时注入的 trait object；把它变成可注册的适配器，第三方才能在不改核心的情况下接自己的模型网关。
+3. **工具密集型 loop benchmark**：现有六项测的是存储与编码；缺一项“多工具、多轮、带流式”的端到端指标，才能支撑“agent 循环性能”的主张。
+4. **会话迁移工具**：独立命令，读旧事件、写新结构、保留原始日志；先有工具再有自动迁移。
+5. **OpenTelemetry 导出**：把 turn、工具调用、审批等待变成 span；只导出元数据，不导出提示词与用户内容。
+
+## 7. 给外部贡献者的最小检查单
+
+在提 PR 之前，至少回答：
+
+- 我改的是稳定契约吗？如果是，`docs/contracts/` 和 conformance 语料是否一起改了？
+- 我的新配置在旧 `config.json` 缺席时是什么行为？显式 `0` 又是什么行为？
+- 我的插件/技能在握手失败、运行时缺失、目录不存在时，是否给出可操作的错误，而不是静默跳过？
+- 我声称的性能数字，是否附了平台、构建类型、命令和原始输出？
+- `make check` 是否真的跑过，而不是“应该能过”？
+
+这五个问题答不上来，代码可以先不合；答得上来，这棵树才值得别人把插件和技能放进来。

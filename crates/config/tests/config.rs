@@ -539,3 +539,51 @@ fn no_providers_configured_stays_off_the_disk() {
     );
     assert!(json["subagent"].get("backend").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// web resident-host capacity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn web_capacity_defaults_are_bounded_but_generous() {
+    let config = Config::defaults();
+    assert_eq!(config.web.max_resident_sessions, 64);
+    assert_eq!(config.web.resident_idle_secs, 1800);
+    let value = serde_json::to_value(&config).expect("config serializes");
+    assert_eq!(value["web"]["maxResidentSessions"], 64);
+    assert_eq!(value["web"]["residentIdleSecs"], 1800);
+}
+
+/// Zero is the documented "no limit" value, not a typo: a desktop operator
+/// may want every session warm. The loader must preserve it rather than
+/// treating it as absent and restoring the default.
+#[test]
+fn web_capacity_zero_means_unbounded_not_default() {
+    let dir = TempDir::new("web-zero");
+    let path = dir.file(
+        "config.json",
+        r#"{"web": {"maxResidentSessions": 0, "residentIdleSecs": 60}}"#,
+    );
+    let config = load(&path);
+    assert_eq!(config.web.max_resident_sessions, 0);
+    assert_eq!(config.web.resident_idle_secs, 60);
+    let value = serde_json::to_value(&config).expect("config serializes");
+    assert_eq!(value["web"]["maxResidentSessions"], 0);
+}
+
+/// An old config with no `web` object, and an explicitly empty one, both keep
+/// the bounded defaults. Forward compatibility is a stated promise of this
+/// loader; a new section must not change what an untouched file does.
+#[test]
+fn an_absent_or_empty_web_object_keeps_the_defaults() {
+    let dir = TempDir::new("web-absent");
+    let path = dir.file("config.json", r#"{"model": "m"}"#);
+    let config = load(&path);
+    assert_eq!(config.web.max_resident_sessions, 64);
+    assert_eq!(config.web.resident_idle_secs, 1800);
+
+    let path = dir.file("config.json", r#"{"web": {}}"#);
+    let config = load(&path);
+    assert_eq!(config.web.max_resident_sessions, 64);
+    assert_eq!(config.web.resident_idle_secs, 1800);
+}

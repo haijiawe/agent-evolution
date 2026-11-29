@@ -23,6 +23,29 @@ fn main() {
         print!("{}", args::usage());
         return;
     }
+    if opts.append_profile {
+        match metrics::append_profile() {
+            Ok(rows) => {
+                println!(
+                    "bench: append profile (diagnostic only, not gated) platform {}/{}",
+                    platform::os(),
+                    platform::arch()
+                );
+                for (name, row) in rows {
+                    println!(
+                        "bench: {:<22} {} events/sec  p50={} p95={} samples={}",
+                        name,
+                        fmt_num(row.value),
+                        fmt_num(row.p50),
+                        fmt_num(row.p95),
+                        row.samples
+                    );
+                }
+            }
+            Err(error) => fail(&error),
+        }
+        return;
+    }
 
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
@@ -32,6 +55,19 @@ fn main() {
         Ok(root) => root,
         Err(error) => fail(&error),
     };
+    // The child half of process isolation. A single metric prints exactly one
+    // JSON row and exits before any baseline or gate work runs.
+    if !opts.metric.is_empty() {
+        let row = match metrics::run_metric(&opts.metric, &root) {
+            Ok(row) => row,
+            Err(error) => fail(&error),
+        };
+        match serde_json::to_string(&row) {
+            Ok(json) => println!("{json}"),
+            Err(error) => fail(&format!("bench: cannot encode the metric row: {error}")),
+        }
+        return;
+    }
     let baseline_set = match baseline::load_baseline_file(&opts.baseline) {
         Ok(set) => set,
         Err(error) => fail(&error),

@@ -11,6 +11,10 @@ pub struct Options {
     pub fail_over: f64,
     pub strict: bool,
     pub require_baseline: bool,
+    pub append_profile: bool,
+    /// Run exactly one metric and print its JSON row. The harness uses this to
+    /// give every measurement its own process; it is also useful by hand.
+    pub metric: String,
     pub help: bool,
 }
 
@@ -22,6 +26,8 @@ impl Default for Options {
             fail_over: 10.0,
             strict: false,
             require_baseline: false,
+            append_profile: false,
+            metric: String::new(),
             help: false,
         }
     }
@@ -39,6 +45,10 @@ pub fn usage() -> String {
        \x20 -fail-over <pct>     fallback tolerance when a row has none (default 10)\n\
        \x20 -strict              exit 1 when a metric regresses; skips still exit 0\n\
        \x20 -require-baseline    exit 1 when this platform has no record\n\
+       \x20 -append-profile      print no-fsync / batched / per-event fsync append\n\
+       \x20                      costs and exit; never recorded or gated\n\
+       \x20 -metric <name>       run one metric and print its JSON row; the harness\n\
+       \x20                      uses one child process per metric\n\
        \x20 -h, -help            show this help\n"
         .to_string()
 }
@@ -70,7 +80,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                     }
                 }
             }
-            "out" | "baseline" | "fail-over" => {
+            "out" | "baseline" | "fail-over" | "metric" => {
                 let value = match inline {
                     Some(v) => v,
                     None => {
@@ -83,6 +93,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 match name {
                     "out" => opts.out = value,
                     "baseline" => opts.baseline = value,
+                    "metric" => opts.metric = value,
                     _ => {
                         opts.fail_over = value
                             .parse::<f64>()
@@ -95,15 +106,15 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                     }
                 }
             }
-            "strict" | "require-baseline" => {
+            "strict" | "require-baseline" | "append-profile" => {
                 let value = match inline {
                     Some(v) => parse_bool(&v)?,
                     None => true,
                 };
-                if name == "strict" {
-                    opts.strict = value;
-                } else {
-                    opts.require_baseline = value;
+                match name {
+                    "strict" => opts.strict = value,
+                    "require-baseline" => opts.require_baseline = value,
+                    _ => opts.append_profile = value,
                 }
             }
             _ => return Err(format!("bench: unknown flag -{name}")),
@@ -180,6 +191,17 @@ mod tests {
             .unwrap_err()
             .contains("bad boolean"));
         assert!(parse_args(&args(&["-help"])).unwrap().help);
+        assert!(
+            parse_args(&args(&["-append-profile"]))
+                .unwrap()
+                .append_profile
+        );
+        assert_eq!(
+            parse_args(&args(&["-metric", "session_append_batch"]))
+                .unwrap()
+                .metric,
+            "session_append_batch"
+        );
         assert!(!usage().is_empty());
     }
 }

@@ -295,6 +295,34 @@ pub struct TeamConfig {
     pub max_parallel: i32,
 }
 
+/// The `"web"` object: how many resident agents the HTTP surface keeps.
+///
+/// A resident host owns live MCP children, plugins and a tool registry, so
+/// "one per session forever" is a leak on a long-running server. The cache is
+/// bounded by count and by idle time; a host in the middle of a turn is never
+/// evicted, because doing so would drop the `Agent` whose `run` is still
+/// writing the log. Both limits use zero as the explicit "no limit" value,
+/// which is useful for a single-user desktop that would rather keep every
+/// session warm than spend a rebuild.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebConfig {
+    /// Maximum number of resident sessions. Zero means unbounded.
+    pub max_resident_sessions: u64,
+    /// Evict a host idle for at least this many seconds. Zero means never
+    /// evict on time alone.
+    pub resident_idle_secs: u64,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        WebConfig {
+            max_resident_sessions: 64,
+            resident_idle_secs: 1800,
+        }
+    }
+}
+
 /// User-level configuration stored in `$HEARTH_HOME/config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -333,6 +361,8 @@ pub struct Config {
     pub workbench: WorkbenchConfig,
     /// Team concurrency.
     pub team: TeamConfig,
+    /// Resident web-host capacity.
+    pub web: WebConfig,
 }
 
 /// The search endpoint `web_search` posts to.
@@ -394,6 +424,7 @@ impl Config {
                 roots: vec![workbenches_root],
             },
             team: TeamConfig::default(),
+            web: WebConfig::default(),
         }
     }
 
@@ -525,6 +556,14 @@ impl Config {
         if let Some(team) = raw.team {
             if let Some(max_parallel) = team.max_parallel {
                 self.team.max_parallel = max_parallel;
+            }
+        }
+        if let Some(web) = raw.web {
+            if let Some(max) = web.max_resident_sessions {
+                self.web.max_resident_sessions = max;
+            }
+            if let Some(idle) = web.resident_idle_secs {
+                self.web.resident_idle_secs = idle;
             }
         }
     }
@@ -1044,6 +1083,7 @@ struct RawConfig {
     experts: Option<RawExpertsConfig>,
     workbench: Option<RawWorkbenchConfig>,
     team: Option<RawTeamConfig>,
+    web: Option<RawWebConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1110,4 +1150,11 @@ struct RawWorkbenchConfig {
 #[serde(default, rename_all = "camelCase")]
 struct RawTeamConfig {
     max_parallel: Option<i32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawWebConfig {
+    max_resident_sessions: Option<u64>,
+    resident_idle_secs: Option<u64>,
 }

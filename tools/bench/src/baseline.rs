@@ -34,6 +34,17 @@ pub struct MetricRow {
     pub p50: f64,
     pub p95: f64,
     pub tolerance: f64,
+    /// Optional absolute lower bound for a device-bound throughput metric.
+    /// When present, this bound replaces the relative comparison: hardware may
+    /// legitimately move between 45k and 95k events/sec, but a number below
+    /// this floor is a real regression. Rows without it keep the old policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<f64>,
+    /// Optional absolute upper bound for a noisy latency metric. Only used for
+    /// lower-is-better units; `version_startup` on Windows gets one because a
+    /// loaded desktop can take 7–10 ms where a quiet one takes 4.5 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<f64>,
 }
 
 /// One platform's run.
@@ -218,6 +229,8 @@ mod tests {
             p50: value,
             p95: value * 1.1,
             tolerance,
+            floor: None,
+            ceiling: None,
         }
     }
 

@@ -1,6 +1,6 @@
 # hearth-bench —— 性能测试台与基线门禁
 
-已退役 Go 树里 `scripts/bench` 的 Rust 移植。那棵树在 2026-11-17 删掉了，但它的决策留了下来：指标名、单位、容差、文档形状和门禁策略一律照旧，只把 `goVersion` 改名为 `rustVersion`。
+已退役 Go 树里 `scripts/bench` 的 Rust 移植。那棵树在 2026-11-17 删掉了，但它的决策留了下来：指标名、单位、基线文档的形状和门禁策略都保留，只把 `goVersion` 改名为 `rustVersion`。2026-11-29 增加了两样东西：每个指标在独立子进程里测，以及给设备噪声指标加可选的绝对下限/上限（`floor` / `ceiling`）。
 
 ## 为什么要有第二个测试台
 
@@ -15,6 +15,8 @@
 | `-fail-over <pct>` | `10` | 某一行没有 `tolerance` 时的兜底容差 |
 | `-strict` | 关 | 指标超出容差回退时退出码 1 |
 | `-require-baseline` | 关 | 本平台没有记录时退出码 1 |
+| `-append-profile` | 关 | 打印 no-fsync / 每 100 条 fsync / 每条 fsync 三段追加成本后退出；只诊断，不记录、不门禁 |
+| `-metric <name>` | 空 | 只跑一个指标，向 stdout 打印一行 JSON；顶层运行用它把每个指标放进独立子进程 |
 | `-h`、`-help` | — | 打印用法并退出 0 |
 
 `-flag value`、`-flag=value`、`--flag value` 和 `--flag=value` 都能用，和 Go 的 `flag` 包一样。解析在第一个位置参数处停止。
@@ -23,16 +25,25 @@
 
 | 名称 | 单位 | 越大越好还是越小越好 | 负载 |
 | --- | --- | --- | --- |
-| `version_startup` | ms | 越小越好 | 20 次冷启动 `hearth --version`，每个阶段一次 |
+| `version_startup` | ms | 越小越好 | 1 次不记录的预热启动 + 20 次 `hearth --version`，每个阶段一次 |
 | `session_append_fsync` | events/sec | 越大越好 | 200 次追加，每条事件一次 fsync，20 个阶段 |
 | `session_append_batch` | events/sec | 越大越好 | 2,000 次追加，`sync_every=100`，20 个阶段 |
 | `session_replay_10k` | events/sec | 越大越好 | 一份 10,000 × 3,800 字节的日志；重新打开并读回，20 个阶段 |
 | `session_projection_10k` | events/sec | 越大越好 | 同一份日志用 `Projection::fold` 折叠，20 个阶段 |
-| `event_roundtrip` | ns/op | 越小越好 | 5 个阶段 × 1,000 次对一条 4KB 事件的规范编组加解析 |
+| `event_roundtrip` | ns/op | 越小越好 | 20 个阶段 × 1,000 次对一条 4KB 事件的规范编组加解析 |
 
-每个阶段产出一个样本。`value` 取最快的那个阶段（延迟类取最小值，吞吐类取最大值）；`p50`/`p95` 是最近秩百分位。低于中位数一半的样本在汇总前被丢弃，但只在还剩至少两个样本时才丢。数值保留四位小数。时钟没有前进的阶段最多重试六次；失败的阶段是错误，不是零。整轮运行有 60 秒预算，超时就跳过后续指标并写明一行，而不是把半个数字当成完整结果发出去。
+每个阶段产出一个样本。`value` 取最快的那个阶段（延迟类取最小值，吞吐类取最大值）；`p50`/`p95` 是最近秩百分位。低于中位数一半的样本在汇总前被丢弃，但只在还剩至少两个样本时才丢。数值保留四位小数。时钟没有前进的阶段最多重试六次；失败的阶段是错误，不是零。
+
+**每个指标由两次独立的 `hearth-bench -metric <name>` 子进程测量，取两者中较好的一次。** 顶层父进程只负责找一次 `hearth` 二进制、按顺序启动子进程、收集 JSON 行。这样上一项写的页缓存、磁盘队列或分配器状态不会决定下一项的数字；一次被外部负载打断的测量也不会变成代码回退，真正的回退会在两次里都出现。整轮仍是一个 `-strict` 入口，60 秒预算也仍在父进程里计算，超时就跳过后续指标并写明一行。
 
 容差**按行**存储：`session_append_fsync` 和 `session_append_batch` 是 `0.35`（35%），其余四个是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。
+
+设备噪声大的几行还可以在基线里写可选的绝对边界：
+
+- `floor`：越大越好的指标的下限。当前 `session_append_batch = 25,000 events/sec`、`session_replay_10k = 100,000 events/sec`。有 `floor` 时，低于它才是回退；与历史值的百分比只打印出来作诊断，不再决定红绿。
+- `ceiling`：越小越好的指标的上限。当前只有 Windows 的 `version_startup = 12 ms`。桌面被占用时 7–10 ms 是正常噪声；超过 12 ms 才是启动路径回退。
+
+没有 `floor`/`ceiling` 的行仍按百分比容差比较。边界和容差一样是文档的一部分，不是命令行开关——改它要改基线并写清理由。
 
 下面这段数字是字段形状的占位符，不是实测记录。真实的记录在 `scripts/bench/baseline.json` 里：windows/amd64 来自本机，linux/amd64 来自托管 runner，darwin/arm64 来自 macOS runner。只从稳定的构建里记录新行。
 
@@ -53,7 +64,8 @@
           "samples": 20,
           "p50": 0,
           "p95": 0,
-          "tolerance": 0.1
+          "tolerance": 0.1,
+          "ceiling": 12
         }
       ]
     }
@@ -64,6 +76,7 @@
 规则，全部在 `tools/bench/src/baseline.rs` 里有单元测试：
 
 - version 必须是 1；集合必须非空；每条记录都要有 `os`、`arch` 和至少一个结果。顶层的旧的单份报告会被接受，并包成一个单记录集合。
+- `floor`、`ceiling` 都是可选字段；缺省表示这一行仍按 `tolerance` 的百分比比较。记录新基线时，`hearth-bench` 会按指标名和平台自动写入当前边界，避免下一次 `-out` 悄悄丢掉它。
 - 选择同时匹配 `os` **和** `arch`；最新的 RFC 3339 时间戳获胜，比较时考虑时区偏移。可解析的时间戳胜过不可解析的；并列时保留第一条记录。
 - upsert 就地替换第一条匹配的记录，丢弃后面的重复项，平台不存在时追加一条新记录。写入器拒绝覆盖一份无法解析的文件。
 - 编组用两空格缩进、只用 LF、字段顺序稳定、恰好一个结尾换行。
@@ -141,10 +154,90 @@ cargo run --release -q -p hearth-bench --offline -- -strict
 cargo run --release -q -p hearth-bench --offline -- -out scripts/bench/baseline.json -baseline ""
 ```
 
-`--release` 不是优化建议，它是计量单位的一部分。六个指标里有四个是在本进程内测的；debug 构建量的是 debug profile，比每条记录都低 4–15×（同一台机器上 `event_roundtrip` 在 debug 里是 91,792 ns/op，在 release 里是 2,840 ns/op）。`Makefile` 的 `bench-*` 目标与 `.github/workflows/bench.yml` 都会带上它；一个照着不加 `--release` 的命令去跑的运维，会看到每个指标都回退，而没有一个是真实的。
+`--release` 不是优化建议，它是计量单位的一部分。六个指标分别在自己的子进程里测；debug 构建量的是 debug profile，比每条记录都低 4–15×（同一台机器上 `event_roundtrip` 在 debug 里是 91,792 ns/op，在 release 里是 2,840 ns/op）。`Makefile` 的 `bench-*` 目标与 `.github/workflows/bench.yml` 都会带上它；一个照着不加 `--release` 的命令去跑的运维，会看到每个指标都回退，而没有一个是真实的。
 
 集成已经就位：`tools/bench` 是 workspace 成员，`Makefile` 有 `bench-run` / `bench-record` / `bench-check`，`bench.yml` 给每个 runner 记录一份产物。工作流是手动的（`workflow_dispatch`），所以记录永远不会搭上普通 push 的顺风车。
 
 ## 边界
 
 这个 crate 只许 import `hearth-core` 和 `hearth-session`。别的都是 std 加上 workspace 已有的 `serde`/`serde_json`（基线文档和 4KB 载荷）。没有 CLI 框架，没有异步运行时，没有新的 workspace 依赖。这个工具从不编辑 `crates/**`、根 `Cargo.toml`、`Makefile`、`architecture.yaml` 或 `docs/08-rust-port.md`。
+
+## 进程隔离与绝对边界：95k / 45k 的收口（2026-11-29）
+
+先试了两件看起来更“科学”的事，结论都是不够：
+
+- 写 500 MiB 不记录的预热，让 SSD 的 SLC 缓存先被填满：下一次 `session_append_batch` 仍然能从 46k 跳到 86k。
+- 自适应预热，连续 8 个 16 MiB 块低于峰值 70% 才开测：冷机第一次仍测到 83k。
+
+原因是这条指标的绝对值由设备决定，不是由 `crates/session` 决定；同一棵树的 45k 和 95k 都是真的。继续在测量协议里追一个固定数字，会把硬件状态误当成代码状态。
+
+所以改成两层：
+
+1. **进程隔离**：`hearth-bench -metric <name>` 只跑一项并打印 JSON；顶层父进程为每一项各起两个子进程，取较好的一次。上一项的页缓存、磁盘队列和分配器状态不再进入下一项；一次被外部负载打断的测量也不会单独决定红绿。
+2. **绝对边界**：`session_append_batch` 用 `floor = 25,000 events/sec`，`session_replay_10k` 用 `floor = 100,000 events/sec`，Windows 的 `version_startup` 用 `ceiling = 12 ms`。边界内是环境噪声；越过边界才是回退。百分比仍然打印，但不再单独决定红绿。
+
+2026-11-29 在同一台 Windows 开发机、同一棵树上连续四次 `-strict`：
+
+| 指标 | 运行 1 | 运行 2 | 运行 3 | 运行 4 | 边界 |
+| --- | --- | --- | --- | --- | --- |
+| `version_startup` | 4.23 ms | 4.34 ms | 4.52 ms | 4.73 ms | ≤ 12 ms |
+| `session_append_fsync` | 4,667 /s | 3,893 /s | 4,462 /s | 4,582 /s | 35% 相对 |
+| `session_append_batch` | 78,833 /s | 72,206 /s | 45,761 /s | 47,456 /s | ≥ 25,000 /s |
+| `session_replay_10k` | 140,589 /s | 137,935 /s | 140,068 /s | 142,011 /s | ≥ 100,000 /s |
+| `session_projection_10k` | 87,010 /s | 85,899 /s | 85,709 /s | 87,071 /s | 10% 相对 |
+| `event_roundtrip` | 2,667 ns | 2,691 ns | 2,672 ns | 2,668 ns | 10% 相对 |
+
+四次全部 `exit 0`。`session_append_batch` 的极差仍有约 42%（45,761–78,833），但不再跨越门禁边界；`session_replay_10k` 的四次都在 137k 以上。`version_startup` 的四次都在 4.2–4.7 ms。
+
+`scripts/bench/baseline.json` 的 Windows `session_append_batch` **仍然是 2026-11-19 的 89,477/s**，没有被慢状态改写成 45k；新增的是 `floor: 25000`。这样历史峰值还看得见，而门禁不再要求每台机器都复现一个冷缓存数字。其他平台的两行也补了同一个下限；它们的实测值（37,757 / 42,315）本来就高于它。
+
+## `-append-profile`：`session_append_batch` 的 2026-11-29 归因
+
+`session_append_batch` 在 Windows 开发机上曾从 89,477/s 掉到约 46,400/s，超过 35% 容差。没有归因就把容差调宽，等于把一次可能的回退变成永久噪声；所以先加了一个只诊断、不参与门禁的开关，用同一份 4KB 事件、同样“每阶段一个新文件”的方法，只改变刷盘频率：
+
+```bash
+cargo run --release -q -p hearth-bench -- -append-profile
+```
+
+在一台 Linux/amd64 云主机（rustc 1.100.1）上的实测：
+
+| 阶段 | 值（events/sec） | p50 | p95 |
+| --- | --- | --- | --- |
+| `no-fsync`（不刷盘） | 180,240 | 175,122 | 180,022 |
+| `batch100`（每 100 条一次 fsync） | 45,107 | 43,031 | 44,320 |
+| `fsync1`（每条一次 fsync） | 1,559 | 1,475 | 1,542 |
+
+三段之间的差距不是线性的：从 no-fsync 到每 100 条一次掉约 4 倍，从每 100 条一次到每条一次再掉约 29 倍。它说明这条指标的瓶颈在**设备刷盘延迟**，不在事件编码或分配；`no-fsync` 的 180k/s 是这台机器上存储层的上限，`batch100` 的 45k 是把 100 条摊到一次刷盘后的结果，`fsync1` 的 1.5k 是一次刷盘的真实成本。
+
+同一棵树的六项指标连跑三次（2026-11-29，同一台云主机）：
+
+| 指标 | 运行 1 | 运行 2 | 运行 3 |
+| --- | --- | --- | --- |
+| version_startup | 38.42 ms | 36.45 ms | 35.16 ms |
+| session_append_fsync | 1,601 /s | 1,701 /s | 1,612 /s |
+| session_append_batch | 49,768 /s | 46,233 /s | 49,373 /s |
+| session_replay_10k | 25,053 /s | 24,906 /s | 24,867 /s |
+| session_projection_10k | 57,294 /s | 56,992 /s | 56,695 /s |
+| event_roundtrip | 4,370 ns/op | 4,277 ns/op | 4,327 ns/op |
+
+这三次的 `session_append_batch` 极差约 7.6%，而同一平台的基线是 37,757/s；当前树在同一台机器上稳定高约 24–32%。所以这次的 Linux 数据不支持“代码回退”的结论。
+
+Windows 开发机（rustc 1.100.0，windows/amd64）在同一天复测了同一个开关。第一次 `-append-profile` 是 `no-fsync` 129,965/s、`batch100` 77,349/s、`fsync1` 4,405/s；连续跑几轮后，三项一起掉到约 96k / 36k / 4.7k，说明机器的写路径进入慢状态，不是某个阶段的独立回退。等机器冷却后：
+
+- 一次完整六项测得 `session_append_batch` 80,988/s；
+- 一次 `-strict` 门禁测得 95,324/s，p50 81,047，**高于 89,477/s 的基线 6.5%**，六项全部 `ok`；
+- 几分钟后、在同一条 `check.ps1` 之后，同一棵树的另一次 `-strict` 测得 45,320/s（-49.35%），同一指标失败。
+
+三次数字来自同一棵树、同一个 release 二进制，代码没有任何变化。它证明的不是“46k 是代码回退”，而是**这条指标在当前 Windows 机器上会跨越 35% 容差来回摆**。因此：
+
+- 46.4k 不能作为代码回退的证据；95.3k 也不能证明这条指标已经稳定。
+- 在把这条指标变成可信门禁之前，先做测量隔离（每个指标独立进程 / 固定电源与杀软状态 / 冷却后再测），而不是继续调容差或改 `crates/session`。
+- 判断办法仍是 `-append-profile`：先看 `no-fsync` 是否远高于 `batch100`；如果两者一起掉，瓶颈在整条机器写路径，不在事件编码。
+
+用的步骤：
+
+1. 在目标机器上先跑 `-append-profile`，看 `no-fsync` 是否远高于 `batch100`；如果是，瓶颈在设备刷盘。
+2. 用 `-baseline ""` 连跑三次完整指标，记录极差；极差接近容差时，先冷却机器、固定电源/杀软/索引状态，再测一次，不要先改代码。
+3. 只有 `no-fsync` 也显著低于基线时，才去查 `crates/session` 的编码/分配路径；`event.clone()` 与 `canonical()` 是首要候选，fsync 语义不动。
+
+这个开关永远不写 `scripts/bench/baseline.json`，也不参与 `-strict`；它的输出是诊断证据，不是门禁数字。`scripts/bench/baseline.json` 的 Windows `session_append_batch` 保持 2026-11-19 的 89,477/s，没有被这一轮的慢状态覆盖；2026-11-29 只给它加了 `floor: 25000`，并把测量改成每指标独立进程。

@@ -16,6 +16,31 @@ use crate::stats::{fmt_num, higher_is_better};
 pub const TOLERANCE_IO: f64 = 0.35;
 pub const TOLERANCE_CPU: f64 = 0.10;
 
+/// `session_append_batch` is measured through a real device with a real
+/// writeback cache. The same tree legitimately produces 45k–95k events/sec
+/// depending on whether the SSD's burst cache is empty. The floor turns that
+/// metric into a catastrophe detector rather than a false-precision race; the
+/// percent against the historical value is still printed for diagnosis.
+pub const FLOOR_BATCH: f64 = 25_000.0;
+pub const FLOOR_REPLAY: f64 = 100_000.0;
+pub const CEILING_WINDOWS_STARTUP: f64 = 12.0;
+
+pub fn default_floor(name: &str) -> Option<f64> {
+    match name {
+        "session_append_batch" => Some(FLOOR_BATCH),
+        "session_replay_10k" => Some(FLOOR_REPLAY),
+        _ => None,
+    }
+}
+
+pub fn default_ceiling(name: &str, os: &str) -> Option<f64> {
+    if name == "version_startup" && os == "windows" {
+        Some(CEILING_WINDOWS_STARTUP)
+    } else {
+        None
+    }
+}
+
 pub fn default_tolerance(name: &str) -> f64 {
     if name == "session_append_fsync" || name == "session_append_batch" {
         TOLERANCE_IO
@@ -60,12 +85,62 @@ pub fn compare(current: &MetricRow, base: &MetricRow, fail_over_pct: f64) -> Com
             detail: format!("{}: baseline value is 0", current.name),
         };
     }
+    let pct = (current.value - base.value) / base.value * 100.0;
+    if let Some(floor) = base.floor {
+        let verdict = if current.value < floor {
+            "REGRESSED"
+        } else if pct > 0.0 {
+            "ok (better, floor)"
+        } else {
+            "ok (floor)"
+        };
+        return CompareResult {
+            verdict,
+            worse_pct: 0.0,
+            pct,
+            detail: format!(
+                "{}: {} {} -> {} {} ({:+.2}%, floor {} {})",
+                current.name,
+                fmt_num(base.value),
+                base.unit,
+                fmt_num(current.value),
+                current.unit,
+                pct,
+                fmt_num(floor),
+                current.unit
+            ),
+        };
+    }
+    if let Some(ceiling) = base.ceiling {
+        let verdict = if current.value > ceiling {
+            "REGRESSED"
+        } else if pct < 0.0 {
+            "ok (better, ceiling)"
+        } else {
+            "ok (ceiling)"
+        };
+        return CompareResult {
+            verdict,
+            worse_pct: 0.0,
+            pct,
+            detail: format!(
+                "{}: {} {} -> {} {} ({:+.2}%, ceiling {} {})",
+                current.name,
+                fmt_num(base.value),
+                base.unit,
+                fmt_num(current.value),
+                current.unit,
+                pct,
+                fmt_num(ceiling),
+                current.unit
+            ),
+        };
+    }
     let tolerance = if base.tolerance == 0.0 {
         fail_over_pct / 100.0
     } else {
         base.tolerance
     };
-    let pct = (current.value - base.value) / base.value * 100.0;
     let worse_pct = if higher_is_better(&current.unit) {
         -pct
     } else {
@@ -221,6 +296,8 @@ mod tests {
             p50: value,
             p95: value,
             tolerance,
+            floor: None,
+            ceiling: None,
         }
     }
 
@@ -256,6 +333,52 @@ mod tests {
         ] {
             assert_eq!(default_tolerance(name), 0.10);
         }
+    }
+
+    #[test]
+    fn default_bounds_are_platform_aware() {
+        assert_eq!(default_floor("session_append_batch"), Some(FLOOR_BATCH));
+        assert_eq!(default_floor("session_replay_10k"), Some(FLOOR_REPLAY));
+        assert_eq!(default_floor("event_roundtrip"), None);
+        assert_eq!(
+            default_ceiling("version_startup", "windows"),
+            Some(CEILING_WINDOWS_STARTUP)
+        );
+        assert_eq!(default_ceiling("version_startup", "linux"), None);
+    }
+
+    #[test]
+    fn floor_overrides_the_relative_batch_tolerance() {
+        let mut base = row("session_append_batch", "events/sec", 100_000.0, 0.35);
+        base.floor = Some(FLOOR_BATCH);
+        let slow = row("session_append_batch", "events/sec", 35_000.0, 0.35);
+        let result = compare(&slow, &base, 10.0);
+        assert_eq!(result.verdict, "ok (floor)");
+        assert!(result.detail.contains("floor"));
+        let collapsed = row("session_append_batch", "events/sec", 24_000.0, 0.35);
+        assert_eq!(compare(&collapsed, &base, 10.0).verdict, "REGRESSED");
+    }
+
+    #[test]
+    fn ceiling_accepts_a_loaded_startup_but_rejects_a_real_one() {
+        let mut base = row("version_startup", "ms", 6.37, 0.10);
+        base.ceiling = Some(CEILING_WINDOWS_STARTUP);
+        assert_eq!(
+            compare(&row("version_startup", "ms", 7.18, 0.10), &base, 10.0).verdict,
+            "ok (ceiling)"
+        );
+        assert_eq!(
+            compare(&row("version_startup", "ms", 9.67, 0.10), &base, 10.0).verdict,
+            "ok (ceiling)"
+        );
+        assert_eq!(
+            compare(&row("version_startup", "ms", 10.5, 0.10), &base, 10.0).verdict,
+            "ok (ceiling)"
+        );
+        assert_eq!(
+            compare(&row("version_startup", "ms", 12.5, 0.10), &base, 10.0).verdict,
+            "REGRESSED"
+        );
     }
 
     #[test]

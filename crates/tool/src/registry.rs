@@ -217,17 +217,19 @@ mod tests {
 
     #[test]
     fn lsp_is_a_stateful_process_and_declares_its_own_wait() {
-        let mut options = crate::builtin::Options::default();
-        options.lsp = Some(crate::lsp::LspOptions {
-            servers: vec![crate::lsp::LspServer {
-                name: "fake".into(),
-                language: "rust".into(),
-                command: "fake-lsp".into(),
-                args: Vec::new(),
-                extensions: vec!["rs".into()],
-                timeout_ms: 1000,
-            }],
-        });
+        let options = crate::builtin::Options {
+            lsp: Some(crate::lsp::LspOptions {
+                servers: vec![crate::lsp::LspServer {
+                    name: "fake".into(),
+                    language: "rust".into(),
+                    command: "fake-lsp".into(),
+                    args: Vec::new(),
+                    extensions: vec!["rs".into()],
+                    timeout_ms: 1000,
+                }],
+            }),
+            ..Default::default()
+        };
         let registry = Registry::new(crate::builtin::all(&options));
         let tool = registry.lookup("lsp").expect("lsp");
         assert!(!tool.parallel_safe(), "a language server has process state");
@@ -236,8 +238,10 @@ mod tests {
 
     #[test]
     fn pty_is_stateful_and_has_no_deadline() {
-        let mut options = crate::builtin::Options::default();
-        options.pty = true;
+        let options = crate::builtin::Options {
+            pty: true,
+            ..Default::default()
+        };
         let registry = Registry::new(crate::builtin::all(&options));
         let tool = registry.lookup("pty").expect("pty");
         assert!(!tool.parallel_safe(), "a terminal owns one process");
