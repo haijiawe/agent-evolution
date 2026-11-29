@@ -395,28 +395,37 @@ impl Event {
     /// The envelope checks. Payload members are described by the contract and
     /// deliberately not enforced here.
     pub fn validate(&self) -> Result<()> {
-        if self.id.is_empty() {
+        Self::validate_fields(self.seq, &self.id, &self.session, &self.typ, self.ts)
+    }
+
+    /// The same checks, on fields that are still borrowed.
+    ///
+    /// Split out for [`RecordRef`]: the write path assigns `seq`, `ts` and `id`
+    /// on the way to disk and must validate what it is about to write, not a
+    /// copy of it.
+    pub fn validate_fields(seq: u64, id: &str, session: &str, typ: &str, ts: i64) -> Result<()> {
+        if id.is_empty() {
             return Err(Error::new(
                 ErrorKind::Invalid,
-                format!("empty id on seq {}", self.seq),
+                format!("empty id on seq {seq}"),
             ));
         }
-        if self.session.is_empty() {
+        if session.is_empty() {
             return Err(Error::new(
                 ErrorKind::Invalid,
-                format!("empty session on seq {}", self.seq),
+                format!("empty session on seq {seq}"),
             ));
         }
-        if self.typ.is_empty() {
+        if typ.is_empty() {
             return Err(Error::new(
                 ErrorKind::Invalid,
-                format!("empty type on seq {}", self.seq),
+                format!("empty type on seq {seq}"),
             ));
         }
-        if self.ts <= 0 {
+        if ts <= 0 {
             return Err(Error::new(
                 ErrorKind::Invalid,
-                format!("empty ts on seq {}: {}", self.seq, self.ts),
+                format!("empty ts on seq {seq}: {ts}"),
             ));
         }
         Ok(())
@@ -425,6 +434,75 @@ impl Event {
     /// The bytes this record has on disk.
     pub fn canonical(&self) -> Result<String> {
         canonical(self)
+    }
+}
+
+/// One record on its way to the log, borrowing everything it can.
+///
+/// Why this exists: [`Event::canonical`] encodes through `serde_json::to_value`,
+/// which allocates a map and re-owns every string, and the store then cloned the
+/// event before that so it could stamp the envelope. Three passes over a
+/// multi-kilobyte payload per append is measurable — the append path was 8 µs
+/// per event, roughly half of it this — and none of it changes a byte of output.
+///
+/// The one property that must not drift is key order. `canonical` sorts by
+/// building a `BTreeMap`; this serializer writes the same order by hand
+/// (`id, payload, seq, session, step, ts, turn, type, v`) and the tests in this
+/// file compare the two encodings byte for byte over every event type. A
+/// `Value` payload still sorts itself, because serde_json's map is a `BTreeMap`.
+pub struct RecordRef<'a> {
+    pub v: u8,
+    pub seq: u64,
+    pub id: &'a str,
+    pub ts: i64,
+    pub session: &'a str,
+    pub turn: u32,
+    pub step: u32,
+    pub typ: &'a str,
+    pub payload: Option<&'a Value>,
+}
+
+impl RecordRef<'_> {
+    /// Assigning the envelope is the store's job; checking it is this call's.
+    pub fn validate(&self) -> Result<()> {
+        Event::validate_fields(self.seq, self.id, self.session, self.typ, self.ts)
+    }
+
+    /// Encode into `out`, replacing whatever it held, and return the slice.
+    ///
+    /// A borrowed buffer rather than a `String` return: the store writes to one
+    /// file and may reuse one buffer for the life of the handle.
+    pub fn write_into<'b>(&self, out: &'b mut Vec<u8>) -> Result<&'b [u8]> {
+        out.clear();
+        serde_json::to_writer(&mut *out, self)?;
+        Ok(out.as_slice())
+    }
+}
+
+impl Serialize for RecordRef<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", self.id)?;
+        if let Some(payload) = self.payload {
+            map.serialize_entry("payload", payload)?;
+        }
+        map.serialize_entry("seq", &self.seq)?;
+        map.serialize_entry("session", self.session)?;
+        if self.step != 0 {
+            map.serialize_entry("step", &self.step)?;
+        }
+        map.serialize_entry("ts", &self.ts)?;
+        if self.turn != 0 {
+            map.serialize_entry("turn", &self.turn)?;
+        }
+        map.serialize_entry("type", self.typ)?;
+        map.serialize_entry("v", &self.v)?;
+        map.end()
     }
 }
 
@@ -482,6 +560,69 @@ mod tests {
             typ: "session/start".into(),
             payload: None,
         }
+    }
+
+    #[test]
+    fn the_borrowed_record_encodes_exactly_like_canonical() {
+        // `RecordRef` replaced "clone, then serialize through a Value tree".
+        // The only thing that can silently differ is key order and which
+        // members are omitted, so this compares the two encodings byte for byte
+        // over every event type, an out-of-order nested payload, a number too
+        // large for f64, and a non-ASCII string.
+        let payload = json!({"z": 1, "a": {"d": 2, "c": 9007199254740993u64}, "u": "魔改版"});
+        for typ in EventType::ALL {
+            let mut event = Event::new(
+                "s_01jya7c9q3r5t7v9w1x3y5z7",
+                *typ,
+                Some(payload.clone()),
+            );
+            event.id = "a1f0c3d47b2e4f6198a5c7d3e1b0a9f2".into();
+            event.ts = 1794787200000;
+            event.seq = 7;
+            event.turn = 2;
+            event.step = 3;
+
+            let mut buffer = Vec::new();
+            let record = RecordRef {
+                v: event.v,
+                seq: event.seq,
+                id: &event.id,
+                ts: event.ts,
+                session: &event.session,
+                turn: event.turn,
+                step: event.step,
+                typ: &event.typ,
+                payload: event.payload.as_ref(),
+            };
+            let encoded = record.write_into(&mut buffer).unwrap().to_vec();
+            assert_eq!(
+                String::from_utf8(encoded).unwrap(),
+                event.canonical().unwrap(),
+                "type {} diverged from canonical",
+                typ.0
+            );
+        }
+
+        // The three omissions are where a hand-written order is most likely to
+        // disagree: `turn`, `step` and `payload` are absent, not null.
+        let bare = sample();
+        let mut buffer = Vec::new();
+        let record = RecordRef {
+            v: bare.v,
+            seq: bare.seq,
+            id: &bare.id,
+            ts: bare.ts,
+            session: &bare.session,
+            turn: bare.turn,
+            step: bare.step,
+            typ: &bare.typ,
+            payload: bare.payload.as_ref(),
+        };
+        let encoded = record.write_into(&mut buffer).unwrap().to_vec();
+        assert_eq!(
+            String::from_utf8(encoded).unwrap(),
+            bare.canonical().unwrap()
+        );
     }
 
     #[test]

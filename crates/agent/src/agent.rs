@@ -617,9 +617,14 @@ impl Agent {
         let cancelled_by = self.opt.cancel.cause_str();
         // endErr only overrides err when err is nil (Go parity).
         let end_res = self.emit(turn, 0, turn_end(reason, steps.count, cancelled_by));
+        // The boundary the grouped flush waits for. Everything this turn
+        // appended — including `turn/end` — reaches the device here or the turn
+        // is not reported as complete; a power cut can then cost an unfinished
+        // turn, never a finished one.
+        let durable = self.opt.log.sync();
         let error = match steps.error {
             Some(e) => Some(e),
-            None => end_res.err(),
+            None => end_res.err().or_else(|| durable.err()),
         };
         (
             RunResult {

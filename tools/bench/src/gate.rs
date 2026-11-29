@@ -22,12 +22,18 @@ pub const TOLERANCE_CPU: f64 = 0.10;
 /// metric into a catastrophe detector rather than a false-precision race; the
 /// percent against the historical value is still printed for diagnosis.
 pub const FLOOR_BATCH: f64 = 25_000.0;
+/// The shipped default groups 64 records per flush. It is lower than the
+/// explicit 100-record batch only because 64 is a different group size, not
+/// because the policy is weaker; the floor exists to catch a return to
+/// per-event flushing, which measures around 4k.
+pub const FLOOR_SHIPPED: f64 = 20_000.0;
 pub const FLOOR_REPLAY: f64 = 100_000.0;
 pub const CEILING_WINDOWS_STARTUP: f64 = 12.0;
 
 pub fn default_floor(name: &str) -> Option<f64> {
     match name {
         "session_append_batch" => Some(FLOOR_BATCH),
+        "session_append_shipped" => Some(FLOOR_SHIPPED),
         "session_replay_10k" => Some(FLOOR_REPLAY),
         _ => None,
     }
@@ -42,7 +48,10 @@ pub fn default_ceiling(name: &str, os: &str) -> Option<f64> {
 }
 
 pub fn default_tolerance(name: &str) -> f64 {
-    if name == "session_append_fsync" || name == "session_append_batch" {
+    if matches!(
+        name,
+        "session_append_fsync" | "session_append_batch" | "session_append_shipped"
+    ) {
         TOLERANCE_IO
     } else {
         TOLERANCE_CPU

@@ -197,6 +197,20 @@ pub fn session_append_batch() -> Result<Stat, String> {
     append_throughput("batch", BATCH_SYNC_EVERY, BATCH_APPENDS, false)
 }
 
+/// The policy the binary actually ships (`Options::default()`), measured on the
+/// same workload as the two above.
+///
+/// Why a third row: `session_append_fsync` and `session_append_batch` measure
+/// two knobs a caller may pass. Neither answers "what does a real session
+/// cost", and a change to the default would otherwise move the product without
+/// moving a single number the gate watches. This row is that number: it must
+/// stay near the batched one, and the gate fails if it drifts back toward the
+/// per-event rate.
+pub fn session_append_shipped() -> Result<Stat, String> {
+    let options = hearth_session::Options::default();
+    append_throughput("shipped", options.sync_every, BATCH_APPENDS, options.no_fsync)
+}
+
 /// Decompose `session_append_batch` into its three candidate costs.
 ///
 /// Same event size, same fresh-file-per-phase discipline as the gate metric; the
@@ -383,10 +397,11 @@ fn row(name: &str, unit: &str, stat: Stat) -> MetricRow {
 }
 
 /// Name and unit of every metric, in the order a run reports them.
-pub const METRICS: [(&str, &str); 6] = [
+pub const METRICS: [(&str, &str); 7] = [
     ("version_startup", "ms"),
     ("session_append_fsync", "events/sec"),
     ("session_append_batch", "events/sec"),
+    ("session_append_shipped", "events/sec"),
     ("session_replay_10k", "events/sec"),
     ("session_projection_10k", "events/sec"),
     ("event_roundtrip", "ns/op"),
@@ -423,6 +438,7 @@ pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
         }
         "session_append_fsync" => session_append_fsync()?,
         "session_append_batch" => session_append_batch()?,
+        "session_append_shipped" => session_append_shipped()?,
         "session_replay_10k" => session_replay_10k()?,
         "session_projection_10k" => session_projection_10k()?,
         "event_roundtrip" => event_roundtrip()?,

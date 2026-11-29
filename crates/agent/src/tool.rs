@@ -53,6 +53,15 @@ pub trait ToolRunner: Send + Sync {
 pub trait EventLog: Send + Sync {
     fn append(&self, event: &Event) -> hearth_core::Result<u64>;
     fn last_seq(&self) -> u64;
+    /// Force everything appended so far onto the device.
+    ///
+    /// The loop calls this once per turn, after `turn/end`. The store groups
+    /// its flushes, so this call is what turns "the turn is over" into "the
+    /// turn survives a power cut". A log with no device behind it says "done"
+    /// and means it.
+    fn sync(&self) -> hearth_core::Result<()> {
+        Ok(())
+    }
     /// Read every event back, so history can be re-projected from the log
     /// every turn (invariant I1) without opening a second file handle.
     fn read_all(&self) -> hearth_core::Result<Vec<Event>>;
@@ -83,6 +92,9 @@ impl EventLog for hearth_session::Store {
     }
     fn last_seq(&self) -> u64 {
         hearth_session::Store::last_seq(self)
+    }
+    fn sync(&self) -> hearth_core::Result<()> {
+        hearth_session::Store::sync(self)
     }
     fn read_all(&self) -> hearth_core::Result<Vec<Event>> {
         let mut events = Vec::new();

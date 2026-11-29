@@ -698,6 +698,12 @@ impl Server {
             }
         };
         let seq = store.append(event)?;
+        // The store groups its flushes (`Options::default`), so an append here
+        // is in the file but not yet on the device. This is the point where the
+        // row is about to be reported to a client as accepted, so it is the
+        // point that has to pay for durability: one flush per HTTP append, not
+        // one per turn event.
+        store.sync()?;
         // The folded view now predates this row. If it exists, extend it by
         // reading only the bytes this append added; a cache miss stays a miss
         // and the next reader folds from disk. On any uncertainty, drop the

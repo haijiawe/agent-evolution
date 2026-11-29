@@ -11,20 +11,72 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_core::event::FORMAT_VERSION;
 use hearth_core::{Error, ErrorKind, Event, Result};
 
 /// How often the store calls `fsync`.
 ///
-/// `sync_every <= 1` means every append, which is the default because losing
-/// the last record of a session is what the log exists to prevent. A larger
-/// value trades a window of loss for throughput in bulk imports.
-#[derive(Debug, Clone, Copy, Default)]
+/// `sync_every <= 1` means every append: nothing is ever exposed to a device
+/// crash except the line being written. A larger value groups the flushes, and
+/// the guarantee becomes "durable before the turn is reported complete" rather
+/// than "durable before `append` returns". Two costs disappear with it: the
+/// device flush latency per event (measured 220-290 µs on this machine's NVMe)
+/// and a wake-up of the filesystem journal per event.
+///
+/// What a grouped log still guarantees:
+///
+/// - **A process crash loses nothing.** Bytes accepted by `write` live in the
+///   page cache, survive the process, and are visible to any reader that opens
+///   the file. Only the device loses them.
+/// - **A completed turn is on the device.** The agent calls
+///   [`Store::sync`] after the turn's last record (`turn/end`), so a power cut
+///   cannot take back a turn the operator was told about.
+///
+/// What it no longer guarantees: a power cut, a bug check or a kernel panic
+/// can drop the records of a turn that had not finished, plus at most the last
+/// [`SYNC_INTERVAL_MS`] of a long turn. Those turns were never reported as
+/// complete, so no reader is told something false; the log is shorter, not
+/// wrong.
+#[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub sync_every: usize,
     pub no_fsync: bool,
+}
+
+/// The shipped policy: one flush per 64 records, or after 200 ms of a turn,
+/// whichever comes first. Chosen from the measured numbers (see the bench:
+/// `session_append_fsync` against `session_append_grouped`): 64 keeps a long
+/// tool-driven turn to a handful of flushes, and the interval bounds how much
+/// of an unfinished turn a power cut can take.
+pub const DEFAULT_SYNC_EVERY: usize = 64;
+
+/// How long a pending record may wait for a companion before it is flushed on
+/// its own. Only checked when another append arrives — there is no timer
+/// thread — so the hard guarantee is the turn-end [`Store::sync`], and this is
+/// the bound for a turn that keeps writing.
+pub const SYNC_INTERVAL_MS: u64 = 200;
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            sync_every: DEFAULT_SYNC_EVERY,
+            no_fsync: false,
+        }
+    }
+}
+
+impl Options {
+    /// Flush after every append. For callers that must not lose an unfinished
+    /// record to a device failure, such as a bulk import that a restart resumes
+    /// from a byte offset.
+    pub fn every_append() -> Options {
+        Options {
+            sync_every: 1,
+            no_fsync: false,
+        }
+    }
 }
 
 struct Inner {
@@ -39,6 +91,13 @@ struct Inner {
     seen_generation: u64,
     pending: usize,
     options: Options,
+    /// When the last `sync_data` returned. Only read when the policy groups
+    /// flushes; `append` compares it against [`SYNC_INTERVAL_MS`].
+    last_sync: Instant,
+    /// Reused for every encoded record. One session writes one file, so the
+    /// buffer never needs to grow past the largest event and stops the encoder
+    /// from allocating per append.
+    line: Vec<u8>,
 }
 
 /// The cross-process lock handle for one log, shared by every `Store` in this
@@ -180,6 +239,8 @@ impl Store {
                 seen_generation,
                 pending: 0,
                 options,
+                last_sync: Instant::now(),
+                line: Vec::new(),
             }),
             external_lock: AtomicBool::new(false),
             writer,
@@ -252,35 +313,60 @@ impl Store {
             known_len,
             pending,
             options,
+            last_sync,
+            line,
             ..
         } = &mut *inner;
         let file = file
             .as_mut()
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "store: append after close"))?;
 
-        let mut record = event.clone();
-        record.v = FORMAT_VERSION;
-        record.seq = *seq + 1;
-        if record.ts == 0 {
-            record.ts = now_millis()?;
-        }
-        if record.id.is_empty() {
-            record.id = hearth_core::new_id()?;
-        }
+        // The envelope is assigned here, on borrowed fields: cloning the event
+        // to stamp four members cost more than writing them did.
+        let assigned_seq = *seq + 1;
+        let ts = if event.ts == 0 {
+            now_millis()?
+        } else {
+            event.ts
+        };
+        let id = if event.id.is_empty() {
+            std::borrow::Cow::Owned(hearth_core::new_id()?)
+        } else {
+            std::borrow::Cow::Borrowed(event.id.as_str())
+        };
+        let record = hearth_core::event::RecordRef {
+            v: FORMAT_VERSION,
+            seq: assigned_seq,
+            id: &id,
+            ts,
+            session: &event.session,
+            turn: event.turn,
+            step: event.step,
+            typ: &event.typ,
+            payload: event.payload.as_ref(),
+        };
         record.validate()?;
-
-        let line = record.canonical()?;
-        file.write_all(line.as_bytes())?;
+        let bytes = record.write_into(line)?;
+        file.write_all(bytes)?;
         file.write_all(b"\n")?;
         // Advance the counter only after the bytes are in the file: a failed
         // write that still bumped `seq` would leave a hole in the log.
-        *seq = record.seq;
-        *known_len += line.len() as u64 + 1;
+        *seq = assigned_seq;
+        *known_len += bytes.len() as u64 + 1;
         *pending += 1;
 
-        if !options.no_fsync && (options.sync_every <= 1 || *pending >= options.sync_every) {
+        // Two flush triggers, one condition. `sync_every <= 1` keeps the old
+        // every-append behaviour and is checked first so a caller that asked
+        // for durability never waits on the clock. Otherwise the count decides
+        // in a burst and the interval decides in a turn that trickles.
+        let due_by_count = options.sync_every <= 1 || *pending >= options.sync_every;
+        let due_by_time = options.sync_every > 1
+            && *pending > 0
+            && last_sync.elapsed() >= Duration::from_millis(SYNC_INTERVAL_MS);
+        if !options.no_fsync && (due_by_count || due_by_time) {
             file.sync_data()?;
             *pending = 0;
+            *last_sync = Instant::now();
         }
         Ok(record.seq)
     }
@@ -433,12 +519,18 @@ impl Store {
     }
 
     /// Force the pending batch to disk. Safe to call when nothing is pending.
+    ///
+    /// This is the durability edge of the grouped policy: the agent calls it
+    /// after the turn's last record, so "the turn is finished" and "the turn is
+    /// on the device" become the same instant. A caller that reports a result
+    /// to a user or another process should sync first.
     pub fn sync(&self) -> Result<()> {
         let mut inner = self.lock();
         let Inner {
             file,
             pending,
             options,
+            last_sync,
             ..
         } = &mut *inner;
         let file = match file.as_mut() {
@@ -452,6 +544,7 @@ impl Store {
         }
         file.sync_data()?;
         *pending = 0;
+        *last_sync = Instant::now();
         Ok(())
     }
 
@@ -463,6 +556,7 @@ impl Store {
             file,
             pending,
             options,
+            last_sync,
             ..
         } = &mut *inner;
         let Some(handle) = file.take() else {
@@ -470,6 +564,7 @@ impl Store {
         };
         if !options.no_fsync {
             handle.sync_data()?;
+            *last_sync = Instant::now();
         }
         *pending = 0;
         Ok(())
@@ -823,6 +918,51 @@ fn refresh_locked(inner: &mut Inner) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_policy_groups_flushes() {
+        let shipped = Options::default();
+        assert_eq!(shipped.sync_every, DEFAULT_SYNC_EVERY);
+        assert!(shipped.sync_every > 1, "the default must group");
+        assert!(!shipped.no_fsync);
+        assert_eq!(Options::every_append().sync_every, 1);
+    }
+
+    #[test]
+    fn a_second_handle_reads_records_before_any_flush() {
+        // The grouped policy moved `fsync`, not `write`. A reader that opens
+        // the log while the writer is alive must see every appended record, or
+        // "a process crash loses nothing" would be false.
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-store-grouped-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+
+        let writer = Store::open(&path, Options::default()).expect("open writer");
+        for _ in 0..3 {
+            writer
+                .append(&Event::new("s1", hearth_core::EventType::USER_MESSAGE, None))
+                .expect("append");
+        }
+        // No `sync` and no `close`: the bytes are in the file, not yet on the
+        // device.
+        let reader = Store::open(&path, Options::default()).expect("open reader");
+        let mut seen = Vec::new();
+        reader
+            .read_from(0, |event| {
+                seen.push(event.seq);
+                Ok(())
+            })
+            .expect("read");
+        assert_eq!(seen, vec![1, 2, 3]);
+
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_refused_open_releases_its_repair_probe() {
