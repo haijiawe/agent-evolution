@@ -44,13 +44,14 @@ fn builtin_tools() -> Vec<Entry> {
 /// One line about a builtin, in the vocabulary of the person reading the panel.
 ///
 /// Returns a `&'static str` so every arm stays a literal: a `String` return type
-/// would force `.to_string()` onto seventeen arms to serve a caller that already
-/// owns the row it is building.
+/// would force every arm to allocate for a caller that already owns the row it
+/// is building.
 fn describe_tool(name: &str) -> &'static str {
     match name {
         "fs_read" => "读工作区里的文件",
         "fs_write" => "写工作区里的文件",
         "fs_edit" => "按精确匹配替换文件里的一段文字",
+        "fs_apply_patch" => "按 Codex 风格补丁协调地改多个文件；先试应用，全部通过才写盘",
         "fs_glob" => "按通配符找文件",
         "fs_grep" => "按正则搜索文件内容",
         "read_image" => "把一张图片读进对话（只在沙箱允许读它的路径范围内）",
@@ -59,9 +60,16 @@ fn describe_tool(name: &str) -> &'static str {
         "present" => "把一个文件交给操作者（登记路径，不改内容）",
         "todo_write" => "维护本轮的任务清单",
         "environment" => "读 .hearth/environment.json 的 setup / verify 声明（只读，不执行）",
+        "session_trace" => "按序号、类型或轮次读取当前会话的事件日志（只读）",
+        "checkpoint" => "在 .hearth/checkpoints/ 里建、列、恢复或丢弃工作区快照；写盘前自动快照",
+        "repo_map" => "只读地把工作区的定义与文件排成一张有预算的结构图",
+        "job" => "启动、观察或停止后台命令；作业随 harness 进程结束而失效",
         "browser_check" => {
             "用本机无头 Edge/Chrome 打开并核对一个本机页面，可截图、点按、读控制台错误"
         }
+        "browser_session" => "在同一个本机页面上连续导航、点按、输入、截图；进程重启即失",
+        "lsp" => "向已配置的语言服务器查询符号、定义、引用、悬停与诊断（只读）",
+        "pty" => "在本机 ConPTY 里开一个可交互的终端会话（仅 full-access、Windows）",
         "web_fetch" => "抓一个 URL 并抽成文本",
         "web_search" => "向已配置的搜索端点查询",
         "skill" => "按需读取一个技能",
@@ -359,6 +367,8 @@ mod tests {
             "present",
             "todo_write",
             "environment",
+            "checkpoint",
+            "repo_map",
         ] {
             assert!(
                 names.contains(&expected),

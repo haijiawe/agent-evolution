@@ -6,7 +6,7 @@
 
 编号从 08 开始，是因为 01–07 写在被本树取代的那棵 Go 树里，并在 2026-11-17 随它一起删除。保留这些编号而不是重新压实，是为了让既有引用（`docs/contracts/` 里、各 crate README 里、提交里的引用）仍能解析；这个目录里没有缺东西——本来就没有过 01 可丢。后面的文档提到某个已退役编号时，会说清楚这一点，并给出它实际指的是哪一节。
 
-`ls docs` 会显示 25 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
+`ls docs` 会显示 27 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
 
 ## 从这里开始
 
@@ -36,6 +36,7 @@
 | [18 Morrow 执行单](18-morrow-shell-execution.md) | 源码已固定到哪个提交、七个波次各改哪些文件、每波的命令与停止条件——实现者开工前读 | 部分执行：19 个模块完成、terminal 部分完成；未移植模块见执行单 §「对照」 |
 | [19 远端工作区](19-adr-remote-workspace.md) | 默认 `--ssh` 为什么只跑在一棵双方可写的活的共享树上、怎么接这棵树、只读远端树为什么被明确拒绝——远端模式操作者与后续实现者 | 已接受 (ADR-0006；共享树探测 `4ff8bd3` 已交付) |
 | [20 远端文件系统](20-adr-remote-filesystem.md) | `chat --ssh-fs`/`web --ssh-fs` 为什么把文件工具与浏览器文件面整体换成远端后端、哪些工具在远端模式缺席、路径边界与它不是什么——远端模式操作者与后续实现者 | 已接受 (ADR-0007；代码、库级 live test、真实 chat 回合与真实 web 文件面/终端/模型工具回合已交付) |
+| [22 agent PTY](22-adr-agent-pty.md) | PTY 为什么是 `hearth-exec` 的会话原语、为什么只在 Windows `full-access` 注册、Unix 与受限模式缺什么——后续实现者与运维 | 已接受 (ADR-0008；ConPTY 与真实 PowerShell 会话已交付；Unix typed unsupported) |
 
 ## 执行记录 —— 造了什么，以及证据
 
@@ -43,7 +44,7 @@
 | --- | --- | --- |
 | [10 agent 对齐](10-agent-parity.md) | 补齐 agent 缺口的波浪计划：范围、契约改动、每波的验收 | 已交付 (W1–W6、S1–S5、A–E、G1–G8、H1–H7) |
 | [12 子代理移植](12-subagent-port.md) | 深度子代理移植 (S1–S5) 交付了什么，含进程外 worker | 已交付 (S1–S5) |
-| [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | DSH 对标项已交付；编码 Agent 后端已补 environment/escalation/hooks/trace/eval/verify/pr 草稿与 PR 发布，并落地真实浏览器门禁（`tests/browser`）与本地/远端 `browser_check`（含显式 `allowRemote`）；远端 shell（SSH）、`chat --ssh-fs` 的远端文件工具与 `web --ssh-fs` 的远端文件面/终端/交付面板已落地，远端 `read_image`/`environment`/`present`/`worktree`/`browser_check` 与 opt-in `--ssh-sandbox` 也已补齐；仍欠 Firefox/Safari 与持久浏览器会话（§K） |
+| [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | DSH 对标项已交付；编码 Agent 后端已补 environment/escalation/hooks/trace/eval/verify/pr 草稿与 PR 发布，并落地真实浏览器门禁（`tests/browser`）与本地/远端 `browser_check`（含显式 `allowRemote`）；远端 shell（SSH）、`chat --ssh-fs` 的远端文件工具与 `web --ssh-fs` 的远端文件面/终端/交付面板已落地，远端 `read_image`/`environment`/`present`/`worktree`/`browser_check` 与 opt-in `--ssh-sandbox` 也已补齐；P1 的 `checkpoint`、`repo_map`、`lsp`、`browser_session`、`pty` 已落地；仍欠 Firefox/Safari（§K） |
 | [13 交接](13-handover.md) | 树现在站在哪、什么刻意没造、哪些坑已经吃掉过几个小时——给下一个接手的人 | 已交付 (状态截至 2026-11-21) |
 | [apps/desktop](../apps/desktop/README.md) | 包住 Web UI 的 Tauri 2 窗口：怎么启动服务、为什么是独立 workspace、为两个窗口创建缺陷付了多少代价——桌面壳负责人 | 已交付 |
 
@@ -51,6 +52,7 @@
 
 | 文档 | 回答什么问题、谁读 | 状态 |
 | --- | --- | --- |
+| [21 其他开源 agent](21-other-agents.md) | 除 DSH 外还该看谁、每种只借一件事——规划者 | 记录（2026-11-29） |
 | [dsh vs hearth](dsh-vs-hearth.md) | 两个代码库实际差在哪，按 rc.5 源码逐层对照——设计读者 | 已交付 |
 | [dsh 对比](dsh-comparison.md) | 装好的 rc.1 CLI 在这台机器上有多快、测量是怎么做的——性能主张，以及上文引用数字的出处 | 已交付（测量记录） |
 | [agent 对比](agent-comparison.md) | 两套 agent 循环差在哪——两个各自演化出来的设计 (DSH→forge-go→hearth) | 已交付 |

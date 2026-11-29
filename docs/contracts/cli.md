@@ -176,7 +176,7 @@ when a first argument is a prompt instead of a mistyped subcommand).
 ```text
 $ hearth chat "summarize internal/session"
 The session package owns the append-only event log…
-hearth chat: model=gpt-4o-mini sandbox=workspace-write tools=11 approve=never
+hearth chat: model=gpt-4o-mini sandbox=workspace-write tools=21 approve=never
 hearth chat: session=20260101-120000-a1b2c3
 hearth chat: log=C:\Users\Administrator\.hearth\sessions\20260101-120000-a1b2c3.jsonl
 hearth chat: turn=1 steps=1 reason=completed usage in=812 out=233 total=1045
@@ -343,39 +343,48 @@ the session log is opened; if that fails the command exits `1` with
 The same value is passed to the agent (recorded in `session/start`) and to the
 tool executor.
 
-Twelve tools are registered unconditionally when the host has Node 22 plus
-Chromium: the seven file/process tools (`fs_read`, `fs_write`, `fs_edit`,
-`fs_glob`, `fs_grep`, `shell`, `todo_write`), `read_image`, `worktree`,
-`environment`, `present` and `browser_check`; without that browser stack the
-first eleven are the set and `browser_check` is absent. Under `--ssh-fs` the
-unconditional set has different membership: the five remote `fs_*` tools,
-remote `read_image`, `environment`, `present`, `worktree`, and `shell` plus
-`todo_write`; `browser_check` joins as the twelfth only when the SSH host
-probes positive for Node 22 and `/usr/bin/google-chrome`, and the startup notes
-say why when it does not. The remote `worktree` creates a checkout under the
-remote `.hearth/worktrees/<name>`; `fs_*` stay rooted at the remote workspace,
+Fourteen tools are registered locally no matter what: the six file/process tools
+(`fs_read`, `fs_write`, `fs_edit`, `fs_apply_patch`, `fs_glob`, `fs_grep`),
+`read_image`, `shell`, `todo_write`, `environment`, `present`, `worktree`,
+`checkpoint` and `repo_map`. `job` joins when an enforcer is supplied, because a
+background command must not become a second way to run unconfined; `session_trace`
+and the three context tools join when a session log is supplied; `browser_check`
+and `browser_session` join when this machine has Node 22 plus Edge/Chrome/Chromium;
+`lsp` joins when `lsp.servers` has at least one usable server; `pty` joins only on
+Windows under `full-access`. Under `--ssh-fs` the unconditional set has different
+membership: the five remote `fs_*` tools, remote `read_image`, `environment`,
+`present`, `worktree`, `shell` and `todo_write`; `browser_check` joins only when
+the SSH host probes positive for Node 22 and `/usr/bin/google-chrome`, and the
+startup notes say why when it does not. `checkpoint`, `repo_map`, `lsp`,
+`browser_session` and `pty` do not join that set; `job` is absent too, because
+there is no local enforcer for it. The remote `worktree` creates a checkout under
+the remote `.hearth/worktrees/<name>`; `fs_*` stay rooted at the remote workspace,
 so the model enters the checkout with `shell`. The remote `present` still
 appends to the local data directory's manifest; its recorded path is
 `host:/workspace/...`, with `remote {target, workspace}` so the delivered-files
 panel can open it through the same remote file surface.
 
-The pipeline then adds whatever the M5 bridges and the configured platform capabilities contribute, so
-`tools={n}` on stderr — the count of everything in the registry — is at least
-twelve locally when `browser_check` is advertised (eleven without it) and at
-least eleven under `--ssh-fs` (twelve when the remote host passes the browser
-probe), and grows with configuration:
+The pipeline then adds whatever the M5 bridges and the configured platform
+capabilities contribute. `tools={n}` on stderr is the count of everything in the
+registry, bridges included, so it grows with configuration; the advertised tool
+list, not a memorised number, is the authority on what this turn can do.
 
-- three more on any surface that writes a session log — which is `hearth chat`
-  and `hearth web`, so a conversation advertises fourteen (fifteen when
-  `browser_check` is available): `compress`,
-  `decompress`, and `search_context` answer questions about the log being
-  written and never edit it (§4.0.3 of [`events-v1`](events-v1.md)). A caller
-  that hands wiring no log gets none of them, because a block is an address into
-  a specific log and a tool that cannot resolve one is a trap;
+- four more on any surface that writes a session log — which is `hearth chat`
+  and `hearth web`: `session_trace` reads the same append-only log, while
+  `compress`, `decompress`, and `search_context` answer questions about the log
+  being written and never edit it (§4.0.3 of [`events-v1`](events-v1.md)). A
+  caller that hands wiring no log gets none of them, because a block is an
+  address into a specific log and a tool that cannot resolve one is a trap;
 
-- `browser_check` when this machine has Node 22 and Edge/Chrome/Chromium. The
-  tool is absent otherwise: its runtime is a platform capability, and a tool
-  that can only fail would be a trap the model keeps falling into;
+- `browser_check` and `browser_session` when this machine has Node 22 and
+  Edge/Chrome/Chromium. The tools are absent otherwise: their runtime is a
+  platform capability, and a tool that can only fail would be a trap the model
+  keeps falling into;
+- `lsp` when `lsp.servers` has at least one server whose command exists; a
+  missing command means that server is skipped, not a tool that fails every call;
+- `pty` on Windows under `full-access` only. A confined mode has no enforcer that
+  can install an AppContainer before a ConPTY `CreateProcessW`, so it gets no
+  terminal rather than an unconfined one with a misleading label;
 
 - one tool per MCP tool, named `mcp__<server>__<tool>` with `_` escaped to `__`
   and `.` to `_dot_` (§5 of [`m5-surface`](m5-surface.md)), policy `ask` in every
@@ -399,27 +408,62 @@ model reads the tool list and knows what this turn can do. A bad `caFile` costs
 `--json` `tools` is the sorted name list of everything advertised, bridges
 included. A misconfigured MCP server or skill root is never fatal: that bridge
 contributes nothing and writes one warning to stderr. The table below is the
-policy for the eleven unconditional tools, the three that ride on a session log,
-and the conditional browser check.
+policy for the fourteen unconditional tools, the sandbox-gated `job`, the four
+that ride on a session log, and the conditional platform tools.
 
 | Tool | Sandbox policy `read-only` | `workspace-write` | `full-access` |
 | --- | --- | --- | --- |
-| `fs_read`, `fs_glob`, `fs_grep`, `read_image` | allow | allow | allow |
+| `fs_read`, `fs_glob`, `fs_grep`, `read_image`, `repo_map` | allow | allow | allow |
 | `environment` | allow | allow | allow |
-| `fs_write`, `fs_edit` | deny | allow inside the workspace | allow |
+| `fs_write`, `fs_edit`, `fs_apply_patch` | deny | allow inside the workspace | allow |
+| `checkpoint` | deny | allow | allow |
 | `todo_write` | deny | allow | allow |
 | `shell` | deny | allow inside the workspace | allow |
-| `browser_check` | **ask** | **ask** | allow |
+| `job` | deny | allow inside the workspace | allow |
+| `browser_check`, `browser_session` | **ask** | **ask** | allow |
+| `lsp` | **ask** | **ask** | allow |
+| `pty` | deny | deny | allow |
 | `worktree` | deny | **ask** | allow |
 | `present` | allow | allow | allow |
-| `compress`, `decompress`, `search_context` | allow | allow | allow |
+| `compress`, `decompress`, `search_context`, `session_trace` | allow | allow | allow |
 | `web_fetch`, `web_search` | **ask** | **ask** | allow |
 | anything not listed | deny | deny | allow |
 
 `workspace-write` either installs real filesystem confinement or refuses to
 start; `shell` is allowed because the enforcer, not the approval prompt, is the
-boundary. `worktree` still asks because it changes repository state outside the
+boundary. `job` is allowed for the same reason and is not registered without an
+enforcer; its children get the same confinement as `shell`. `worktree` still asks because it changes repository state outside the
 files the shell can reach.
+
+`job` has no event type of its own and no restart recovery. The log records the
+`tool/call` that started it and each `tool/result` that observed it, but the
+process table is memory in this harness: after a restart, `status` says the id
+is unknown, and a child that outlived the old process is not adoptable by the
+new one.
+
+`browser_session` is one persistent page per tool instance, driven by the same
+Node helper's `--serve` mode. `start` fails with `browser_session_exists` when a
+session is already live; `close`, Drop, or process exit kills both the helper
+and the browser. It accepts the same loopback/workspace `file://` URLs as
+`browser_check`, plus ordinary `http(s)` only with `allowRemote:true`; a
+screenshot path must stay inside the workspace. Its state is process-local: a
+restart loses the session, and no event type is invented for it.
+
+`lsp` is read-only and only starts servers named in `lsp.servers`. `symbols`,
+`definition`, `references`, `hover` and `diagnostics` are the actions; positions
+are 1-based lines and UTF-16 columns. `diagnostics` uses pull
+`textDocument/diagnostic`; a server without it yields `lsp_unsupported` rather
+than an empty diagnosis. A server whose command is missing is skipped before the
+tool is registered, and `doctor` warns instead of failing the build. Server
+stderr is discarded, not logged.
+
+`pty` is a real Windows ConPTY, not a pipe pretending to be a terminal:
+`start`/`read`/`write`/`resize`/`kill`/`status`/`list`, at most four sessions,
+output in `.hearth/pty/<id>.log` capped at 8 MiB and read by byte offset. It is
+registered only under `full-access` because the current Windows enforcer cannot
+be installed around the pseudoconsole `CreateProcessW`; `read-only` and
+`workspace-write` deny it explicitly. Unix returns a typed unsupported error
+until a PTY implementation exists there.
 
 `shell` also takes `escalate: true`. The argument does not change what the
 sandbox mode allows: under `read-only` the call is still denied, and under
@@ -451,7 +495,7 @@ the same unconfined proof to these six path tools whenever policy allows the
 call, without asking; the file tools then follow `shell` instead of keeping a
 second containment boundary.
 
-A twelfth tool, `goal_end`, is registered only when the turn belongs to a goal
+One more tool, `goal_end`, is registered only when the turn belongs to a goal
 loop (`hearth chat --goal`): it records the verdict the loop reads to decide
 whether to open another round. Its policy is `allow` in every mode, because
 ending a goal touches no file — gating it would make a confined turn unable to

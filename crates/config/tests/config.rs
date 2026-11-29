@@ -438,6 +438,34 @@ fn subagent_providers_round_trip_with_their_arguments() {
     assert_eq!(provider["timeoutSecs"], 900);
 }
 
+#[test]
+fn lsp_servers_are_parsed_and_a_missing_program_is_reported_not_registered() {
+    let dir = TempDir::new("lsp");
+    let command = std::env::current_exe()
+        .expect("current exe")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let path = dir.file(
+        "config.json",
+        &format!(
+            r#"{{"lsp": {{"servers": [
+                {{"name": "local", "language": "rust", "command": "{command}", "extensions": ["rs"]}},
+                {{"name": "ghost", "language": "rust", "command": "hearth-definitely-not-here", "extensions": ["rs"]}}
+            ]}}}}"#
+        ),
+    );
+    let cfg = load(&path);
+    assert_eq!(cfg.lsp.servers.len(), 2);
+    let usable = cfg.usable_lsp_servers();
+    assert_eq!(usable.len(), 1, "{:?}", cfg.lsp_warnings());
+    assert_eq!(usable[0].name, "local");
+    let warnings = cfg.lsp_warnings();
+    assert!(
+        warnings.iter().any(|warning| warning.contains("ghost")),
+        "{warnings:?}"
+    );
+}
+
 /// A default backend that names nothing registered would route every child to a
 /// name that no one answers. Refusing at load time means the operator finds out
 /// before the first delegation, not after.

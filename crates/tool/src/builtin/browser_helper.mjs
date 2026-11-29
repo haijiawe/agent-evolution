@@ -540,7 +540,229 @@ async function capture(cdp, file) {
 }
 
 // ---------------------------------------------------------------------------
-// Main
+// Persistent `--serve` mode
+// ---------------------------------------------------------------------------
+
+async function openSession(spec) {
+  workspaceRoot = typeof spec.workspace === 'string' ? spec.workspace : '';
+  const timeoutMs = Number.isInteger(spec.timeoutMs) ? spec.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hearth-browser-session-'));
+  try {
+    const browser = findBrowser(spec.browser);
+    const started = await startBrowser(browser, temp, timeoutMs);
+    const target = await pageTarget(started.port, timeoutMs);
+    const cdp = await connect(target.webSocketDebuggerUrl, timeoutMs);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Log.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: Number.isInteger(spec.width) ? spec.width : 1440,
+      height: Number.isInteger(spec.height) ? spec.height : 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    return { cdp, started, temp, browser, timeoutMs };
+  } catch (error) {
+    try {
+      fs.rmSync(temp, { recursive: true, force: true });
+    } catch {
+      // Best effort.
+    }
+    throw error;
+  }
+}
+
+function closeSession(session) {
+  if (!session) return;
+  try {
+    session.cdp?.send('Browser.close').catch(() => {});
+  } catch {
+    // Already closed.
+  }
+  session.cdp?.close();
+  killTree(session.started?.child);
+  try {
+    fs.rmSync(session.temp, { recursive: true, force: true });
+  } catch {
+    // Best effort.
+  }
+}
+
+async function snapshot(session, spec) {
+  const title = String(await session.cdp.evaluate('document.title || ""'));
+  const url = String(await session.cdp.evaluate('location.href'));
+  const text = String(await session.cdp.evaluate('(document.body?.innerText || "")'));
+  const selectors = [];
+  for (const selector of spec.selectors || []) {
+    const found = await session.cdp.evaluate(
+      `(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        if (!element) return null;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          visible: style.display !== 'none' && style.visibility !== 'hidden' && rect.width >= 1,
+          width: rect.width,
+          height: rect.height,
+          text: (element.innerText || '').slice(0, 500),
+        };
+      })()`,
+    );
+    selectors.push({ selector, ...(found || { visible: false }) });
+  }
+  return {
+    ok: true,
+    title,
+    url,
+    text: text.slice(0, Number.isInteger(spec.maxText) ? spec.maxText : 20_000),
+    selectors,
+  };
+}
+
+async function handleServeRequest(session, request) {
+  const action = request?.action;
+  const timeoutMs = Number.isInteger(request?.timeoutMs) ? request.timeoutMs : DEFAULT_TIMEOUT_MS;
+  if (action === 'start') {
+    if (session) closeSession(session);
+    const next = await openSession(request);
+    if (request.url) {
+      if (!isAllowedNavigation(request.url, request.allowRemote === true)) {
+        closeSession(next);
+        fail('browser_url_refused', `URL is not allowed: ${request.url}`);
+      }
+      const navigation = await next.cdp.send('Page.navigate', { url: request.url });
+      if (navigation.errorText) fail('browser_check_failed', `navigation failed: ${navigation.errorText}`);
+      await waitReady(next.cdp, timeoutMs);
+      await ensureAllowedNavigation(next.cdp, request.allowRemote === true);
+    }
+    return { session: next, response: { ok: true, status: 'started', pid: next.started.child.pid, browser: next.browser } };
+  }
+  if (!session) fail('browser_session_missing', 'start the browser session before using it');
+  if (action === 'navigate') {
+    if (typeof request.url !== 'string' || !request.url) fail('browser_bad_args', 'navigate needs url');
+    if (!isAllowedNavigation(request.url, request.allowRemote === true)) {
+      fail('browser_url_refused', `URL is not allowed: ${request.url}`);
+    }
+    const navigation = await session.cdp.send('Page.navigate', { url: request.url });
+    if (navigation.errorText) fail('browser_check_failed', `navigation failed: ${navigation.errorText}`);
+    await waitReady(session.cdp, timeoutMs);
+    const finalUrl = await ensureAllowedNavigation(session.cdp, request.allowRemote === true);
+    return { session, response: { ok: true, status: 'navigated', url: finalUrl } };
+  }
+  if (action === 'snapshot') {
+    return { session, response: await snapshot(session, request) };
+  }
+  if (action === 'click' || action === 'type' || action === 'press' || action === 'wait') {
+    await runAction(session.cdp, request, timeoutMs);
+    await ensureAllowedNavigation(session.cdp, request.allowRemote === true);
+    return { session, response: { ok: true, action } };
+  }
+  if (action === 'screenshot') {
+    if (typeof request.path !== 'string' || !request.path) fail('browser_bad_args', 'screenshot needs path');
+    // Rust's path resolver may pass a `\\?\C:\...` verbatim path; the helper's
+    // workspace root is the ordinary `C:\...` form. Compare after normalizing
+    // both, case-insensitively on Windows.
+    const normalize = (value) => {
+      let resolved = path.resolve(value);
+      if (IS_WINDOWS) {
+        if (resolved.startsWith('\\\\?\\')) resolved = resolved.slice(4);
+        resolved = resolved.toLowerCase();
+      }
+      return resolved;
+    };
+    const root = normalize(workspaceRoot);
+    const target = normalize(request.path);
+    const relative = path.relative(root, target);
+    if (relative === '' || path.isAbsolute(relative) || relative.startsWith('..')) {
+      fail(
+        'browser_check_failed',
+        `screenshot path is outside the workspace: ${JSON.stringify(request.path)} (root ${JSON.stringify(workspaceRoot)})`,
+      );
+    }
+    const bytes = await capture(session.cdp, request.path);
+    return { session, response: { ok: true, action: 'screenshot', path: request.path, bytes } };
+  }
+  if (action === 'status') {
+    return {
+      session,
+      response: {
+        ok: true,
+        pid: session.started.child.pid,
+        browser: session.browser,
+        title: String(await session.cdp.evaluate('document.title || ""')),
+        url: String(await session.cdp.evaluate('location.href')),
+      },
+    };
+  }
+  if (action === 'close') {
+    closeSession(session);
+    return { session: null, response: { ok: true, status: 'closed' } };
+  }
+  fail('browser_bad_args', `unknown action ${JSON.stringify(action)}`);
+}
+
+async function serveMode() {
+  const readline = await import('node:readline');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let session = null;
+  let idle = null;
+  const resetIdle = () => {
+    if (idle) clearTimeout(idle);
+    idle = setTimeout(() => {
+      closeSession(session);
+      session = null;
+      process.exit(0);
+    }, 10 * 60 * 1000);
+  };
+  process.on('exit', () => closeSession(session));
+  process.on('SIGTERM', () => {
+    closeSession(session);
+    process.exit(0);
+  });
+  process.on('SIGINT', () => {
+    closeSession(session);
+    process.exit(0);
+  });
+  resetIdle();
+  for await (const line of rl) {
+    resetIdle();
+    let request;
+    try {
+      request = JSON.parse(line);
+    } catch (error) {
+      process.stdout.write(`${JSON.stringify({ ok: false, code: 'browser_bad_args', message: `bad JSON: ${error.message}` })}\n`);
+      continue;
+    }
+    try {
+      const result = await handleServeRequest(session, request);
+      session = result.session;
+      process.stdout.write(`${JSON.stringify(result.response)}\n`);
+      if (request.action === 'close') {
+        if (idle) clearTimeout(idle);
+        process.exit(0);
+      }
+    } catch (error) {
+      const response = {
+        ok: false,
+        code: error.code || 'browser_check_failed',
+        message: error.message || String(error),
+      };
+      if (error.details) response.details = error.details;
+      process.stdout.write(`${JSON.stringify(response)}\n`);
+    }
+  }
+  closeSession(session);
+  process.exit(0);
+}
+
+// In `--serve` mode the helper stays alive and answers one JSON line per request.
+if (process.argv.includes('--serve')) {
+  await serveMode();
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------------------
+// One-shot mode (the original `browser_check` contract)
 // ---------------------------------------------------------------------------
 
 const report = { ok: false };

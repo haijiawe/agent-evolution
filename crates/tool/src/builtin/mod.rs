@@ -1,21 +1,32 @@
 //! The built-in tools and their small helpers.
 //!
-//! Eleven of them are registered in every turn; `browser_check` joins them when
-//! Node 22 and a Chromium browser are available; the rest depend on what the turn
-//! can actually do — network access, a data directory, a process runner, an open
-//! goal. A missing capability is a missing tool rather than a tool that fails at
-//! call time, so the tool list is a truthful answer to "what can this turn do".
+//! Fourteen are registered in every local turn; `session_trace` joins them when
+//! the turn has a log, `goal_end` when a goal loop is open, `browser_check` and
+//! `browser_session` when Node 22 and a Chromium browser are available, `lsp`
+//! when the operator named a language server, and `pty` only in full-access;
+//! the rest depend on what the turn can actually do — network access, a data
+//! directory, a process runner. A missing capability is a missing tool rather
+//! than a tool that fails at call time, so the tool list is a truthful answer
+//! to "what can this turn do".
 
 pub mod ask;
 pub mod browser;
+pub mod browser_session;
+pub mod checkpoint;
 pub mod danger;
 pub mod environment;
 pub mod fs;
 pub mod goal;
 pub mod image;
+pub mod job;
 pub mod lines;
+pub mod lsp;
+pub mod patch;
 pub mod present;
+pub mod pty;
 pub mod remote_fs;
+pub mod repo_map;
+pub mod session;
 pub mod shell;
 pub mod todo;
 pub mod web;
@@ -36,6 +47,15 @@ pub use browser::{
     BrowserCheck, RemoteBrowserCheck, CODE_BAD_URL, CODE_BROWSER_MISSING, CODE_CHECK_FAILED,
     CODE_RUNTIME_MISSING,
 };
+pub use browser_session::{
+    BrowserSessionTool, SESSION_CODE_EXISTS, SESSION_CODE_FAILED, SESSION_CODE_MISSING,
+    SESSION_CODE_RUNTIME,
+};
+pub use checkpoint::{
+    CheckpointTool, CHECKPOINT_BAD_ID, CHECKPOINT_BAD_MANIFEST, CHECKPOINT_CORRUPT,
+    CHECKPOINT_DUPLICATE, CHECKPOINT_FAILED, CHECKPOINT_NOT_FOUND, CHECKPOINT_OUTSIDE,
+    CHECKPOINT_PARTIAL, CHECKPOINT_TOO_LARGE,
+};
 pub use danger::{dangerous, Dangerous};
 pub use environment::{
     EnvironmentLoad, EnvironmentManifest, EnvironmentTool, RemoteEnvironmentTool,
@@ -44,12 +64,20 @@ pub use environment::{
 pub use fs::{FsEdit, FsGlob, FsGrep, FsRead, FsWrite, CODE_AMBIGUOUS, CODE_BINARY};
 pub use goal::{GoalEndTool, GOAL_META_KEY};
 pub use image::{ReadImageTool, ALLOWED_MEDIA_TYPES, MAX_IMAGE_BYTES};
+pub use job::JobTool;
+pub use lsp::{
+    LspTool, LSP_CODE_BAD_POSITION, LSP_CODE_FAILED, LSP_CODE_NO_SERVER, LSP_CODE_UNSUPPORTED,
+};
+pub use patch::FsApplyPatch;
 pub use present::{PresentTool, RemotePresentTool};
+pub use pty::PtyTool;
 pub use remote_fs::{
     RemoteEntry, RemoteFs, RemoteFsEdit, RemoteFsError, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
     RemoteFsReadImage, RemoteFsWrite, RemoteGit, RemoteKind, RemoteSearch, RemoteSearchHit,
     RemoteStat,
 };
+pub use repo_map::RepoMapTool;
+pub use session::SessionTrace;
 pub use shell::{
     shell_invocation, ShellTool, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND,
     SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
@@ -98,11 +126,23 @@ pub struct Options {
     /// has nothing to say in a turn nobody is looping over, and offering it
     /// would let the model believe a sentence it wrote stopped something.
     pub goal: bool,
+    /// The append-only log this turn appends to. When set, `session_trace` can
+    /// read earlier events; when absent the tool is not registered, because a
+    /// trace tool without a log has no address it can trust.
+    pub session_log: Option<PathBuf>,
     /// Headless browser verification is available: the command found Node 22
     /// and a Chromium browser. Detection lives in [`BrowserCheck::available`]
     /// so the tool list says the truth instead of advertising a tool that can
     /// only fail.
     pub browser: bool,
+    /// Operator-registered language servers. Empty (or absent) means no `lsp`
+    /// tool: a language server is a trusted local binary the operator named,
+    /// never something discovered from PATH on the model's behalf.
+    pub lsp: Option<crate::lsp::LspOptions>,
+    /// Whether a real terminal session may be started. The CLI sets this only
+    /// in `full-access`: the Windows enforcer cannot install an AppContainer
+    /// onto a ConPTY `CreateProcessW`, so a confined terminal would be a lie.
+    pub pty: bool,
     /// Somewhere a human can be reached. Without it ask_user is not registered:
     /// a question nobody can answer must be a missing tool, not a failing one.
     pub asker: Option<Arc<dyn Asker>>,
@@ -159,8 +199,11 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(FsRead),
             Arc::new(FsWrite),
             Arc::new(FsEdit),
+            Arc::new(FsApplyPatch),
+            Arc::new(CheckpointTool::new()),
             Arc::new(FsGlob),
             Arc::new(FsGrep),
+            Arc::new(RepoMapTool::new(limits)),
             Arc::new(ReadImageTool),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
@@ -176,6 +219,21 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     // Only while a loop is open. See `Options::goal`.
     if options.goal {
         tools.push(Arc::new(GoalEndTool::new(limits)));
+    }
+
+    // Only where there is a log to read. See `Options::session_log`.
+    if let Some(log) = &options.session_log {
+        tools.push(Arc::new(SessionTrace::new(limits, log.clone())));
+    }
+
+    // Jobs are local processes under the same enforcer as `shell`. Without a
+    // sandbox they are not registered: `job` is not another way to run a command
+    // unconfined. Remote file mode omits it too, rather than pretending a local
+    // process table governs a remote workspace.
+    if options.remote_fs.is_none() {
+        if let Some(sandbox) = &options.sandbox {
+            tools.push(Arc::new(JobTool::new(limits, Some(Arc::clone(sandbox)))));
+        }
     }
 
     if let Some(client) = &options.net {
@@ -203,6 +261,25 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     // so remote mode leaves it out.
     if options.browser && options.remote_fs.is_none() {
         tools.push(Arc::new(BrowserCheck::new()));
+        tools.push(Arc::new(BrowserSessionTool::new(limits)));
+    }
+
+    // A language server is a local platform capability with an explicit
+    // operator-supplied command. Remote file mode has no local workspace to
+    // initialise it against, so it is omitted there rather than silently
+    // pointing the server at the wrong tree.
+    if let Some(lsp) = &options.lsp {
+        if !lsp.servers.is_empty() && options.remote_fs.is_none() {
+            tools.push(Arc::new(LspTool::new(limits, lsp.servers.clone())));
+        }
+    }
+
+    // A terminal is a real pseudoconsole, not a pipe pair. It is only offered
+    // where the process is already unconfined (full-access); the Windows
+    // enforcer cannot be installed on ConPTY's raw CreateProcessW. Remote file
+    // mode has no local workspace to attach the terminal to.
+    if options.pty && options.remote_fs.is_none() {
+        tools.push(Arc::new(PtyTool::new(limits)));
     }
 
     if options.remote_fs.is_none() {

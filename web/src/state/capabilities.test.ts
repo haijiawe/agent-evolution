@@ -5,10 +5,17 @@ describe('groupOf', () => {
   it('groups the harness vocabulary by what each tool does', () => {
     expect(groupOf('fs_read')).toBe('files');
     expect(groupOf('fs_grep')).toBe('files');
+    expect(groupOf('checkpoint')).toBe('files');
+    expect(groupOf('repo_map')).toBe('files');
+    expect(groupOf('lsp')).toBe('files');
     expect(groupOf('shell')).toBe('process');
+    expect(groupOf('job')).toBe('process');
+    expect(groupOf('pty')).toBe('process');
     expect(groupOf('todo_write')).toBe('notes');
     expect(groupOf('present')).toBe('notes');
     expect(groupOf('web_fetch')).toBe('network');
+    expect(groupOf('browser_check')).toBe('network');
+    expect(groupOf('browser_session')).toBe('network');
     expect(groupOf('skill')).toBe('skills');
     expect(groupOf('subagent')).toBe('delegation');
     expect(groupOf('team')).toBe('platform');

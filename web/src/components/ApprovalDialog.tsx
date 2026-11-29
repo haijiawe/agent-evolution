@@ -39,7 +39,7 @@ function escalationKind(pending: PendingApproval): 'shell' | 'file' | null {
     return null;
   }
   if (pending.tool === 'shell') return 'shell';
-  if (['fs_read', 'fs_write', 'fs_edit', 'fs_glob', 'fs_grep', 'read_image'].includes(pending.tool)) return 'file';
+  if (['fs_read', 'fs_write', 'fs_edit', 'fs_apply_patch', 'fs_glob', 'fs_grep', 'read_image'].includes(pending.tool)) return 'file';
   return null;
 }
 

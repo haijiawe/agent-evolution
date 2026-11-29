@@ -67,6 +67,14 @@ describe('ToolCard', () => {
     expect(toolLabel('acme__deploy')).toBe('acme__deploy');
   });
 
+  it('names the P1 capabilities instead of leaking their wire names', () => {
+    expect(toolLabel('checkpoint')).toBe('文件快照');
+    expect(toolLabel('repo_map')).toBe('代码地图');
+    expect(toolLabel('lsp')).toBe('语言服务');
+    expect(toolLabel('browser_session')).toBe('浏览器会话');
+    expect(toolLabel('pty')).toBe('终端会话');
+  });
+
   it('renders the truncation marker the server set', () => {
     const view = mount(<ToolCard row={toolRow({ output: 'a\nb', truncated: true })} />);
     expect(view.container.textContent).toContain('已在 64 KiB 处截断');

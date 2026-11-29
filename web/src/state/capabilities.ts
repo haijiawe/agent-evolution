@@ -121,19 +121,28 @@ export function groupOf(name: string): CapabilityGroup {
     case 'fs_read':
     case 'fs_write':
     case 'fs_edit':
+    case 'fs_apply_patch':
     case 'fs_glob':
     case 'fs_grep':
+    case 'checkpoint':
+    case 'repo_map':
+    case 'lsp':
       return 'files';
     case 'shell':
+    case 'job':
+    case 'pty':
       return 'process';
     case 'worktree':
       return 'delegation';
     case 'todo_write':
     case 'present':
     case 'goal_end':
+    case 'session_trace':
       return 'notes';
     case 'web_fetch':
     case 'web_search':
+    case 'browser_check':
+    case 'browser_session':
       return 'network';
     case 'skill':
       return 'skills';

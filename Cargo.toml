@@ -49,6 +49,13 @@ windows-sys = { version = "0.52", features = [
     "Win32_Globalization",
     # ...and that console is asked for its output code page (GetConsoleOutputCP).
     "Win32_System_Console",
+    # ConPTY: CreateProcessW, the process/thread attribute list and process
+    # information live in Threading; CreatePipe in Pipes; SECURITY_ATTRIBUTES
+    # in Security. Feature flags, not a new dependency.
+    "Win32_System_Threading",
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Security",
 ] }
 
 [profile.release]

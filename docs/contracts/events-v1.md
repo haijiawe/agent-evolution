@@ -782,13 +782,15 @@ project's single source of truth - see `docs/14-adr-terminal.md`.
 
 ### 4.0.13 `tool/result` line changes
 
-Tools that write files — `fs_write`, `fs_edit` — say in `meta` which lines they touched.
+Tools that write files — `fs_write`, `fs_edit`, `fs_apply_patch` — say in `meta` which lines they touched.
 This is a fact about one tool call, not the workspace's diff against git, and it is not
 a replacement for `file/write`: to find out what a file looks like now, read the file.
 
 | `meta` member | type | when |
 |     |     |     |
-| `path` | string | the workspace-relative path this tool wrote |
+| `path` | string | the workspace-relative path this tool wrote; `fs_apply_patch` sets it only when the patch touched one file |
+| `files` | array | `fs_apply_patch` only: one `{path, change, lines}` entry per file; `change` is `add`, `update` or `delete` |
+| `added`, `removed` | number | `fs_apply_patch` only: totals across every file in the patch |
 | `lines` | object | only when the new text **and** the old text it replaced are both readable and comparable |
 | `lines.added`, `lines.removed` | number | how many lines went in and came out |
 | `lines.ranges` | array of `{from,to}` | contiguous changed runs in the **new** text, 1-based, inclusive, merged, at most 200; absent when none are left (a pure deletion) |

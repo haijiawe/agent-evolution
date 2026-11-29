@@ -173,13 +173,14 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
 
 ### 5.1 内置工具
 
-本构建注册的固定十一件（`GET /api/capabilities` 原样返回）：
+本构建在本地无条件注册的固定十四件（`GET /api/capabilities` 返回这份无条件清单）；`--ssh-fs` 把文件工具换成远端实现，成员另算：
 
 | 工具 | 做什么 |
 | --- | --- |
 | `fs_read` | 读工作区里的文件；可对一次工作区外读取请求审批 |
-| `fs_write` | 写工作区里的文件；可对一次工作区外写入请求审批 |
-| `fs_edit` | 按精确匹配替换文件里的一段文字；可对一次工作区外修改请求审批 |
+| `fs_write` | 写工作区里的文件；可对一次工作区外写入请求审批；写盘前自动快照 |
+| `fs_edit` | 按精确匹配替换文件里的一段文字；可对一次工作区外修改请求审批；写盘前自动快照 |
+| `fs_apply_patch` | 用 Codex 风格补丁协调地改多个文件；先试应用，全部通过才写盘；路径必须留在工作区；写盘前自动快照 |
 | `fs_glob` | 按通配符找文件；可对一次工作区外搜索请求审批 |
 | `fs_grep` | 按正则搜索文件内容；可对一次工作区外搜索请求审批 |
 | `read_image` | 把一张图片读进对话；可对一次工作区外读取请求审批 |
@@ -188,6 +189,14 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
 | `environment` | 读 `.hearth/environment.json` 里声明的 setup / maintenance / verify 命令，只读不执行 |
 | `present` | 把一个文件交给操作者（登记路径，不改内容） |
 | `worktree` | 在 git 里建、列、删工作树 |
+| `checkpoint` | 在 `.hearth/checkpoints/` 里建/列/恢复/丢弃工作区快照；文件工具写盘前自动调用，恢复是破坏性动作 |
+| `repo_map` | 只读地把工作区的定义与文件排成一张有预算的结构图；启发式，不是编译器索引 |
+
+`checkpoint` 的自动快照最多 64 个文件、单文件 32 MiB、合计 128 MiB，保留最近 64 份；快照外置在
+工作区里，但事件日志仍是唯一真相。`fs_write`/`fs_edit` 对“已批准的工作区外写”不快照，结果
+`meta.checkpointSkipped` 写 `outside_workspace`，因为快照只存工作区相对路径。`repo_map` 扫描
+源码扩展名，跳过 `.git`/`target`/`node_modules` 等目录，按引用计数与 `focus` 排序；`maxFiles`
+是展示上限，不是提前停止扫描的文件数上限，扫描本身受 64 MiB / 20 秒预算约束。
 
 `.hearth/environment.json` 是仓库自己的环境声明，不是可执行配置：
 
@@ -226,14 +235,19 @@ CI 或挂载变更后先确认两边仍是同一棵活树。它不审批、不�
 分支已在远端，报告会把两件事分开说。`--json` 的 `markdown` 字段就是那份草稿，`publish`
 记录推送与 PR 结果。
 
-另有六件**条件工具**，只有对应能力被配置时才注册——缺一个工具是可发现的，
+另有若干**条件工具**，只有对应能力被配置时才注册——缺一个工具是可发现的，
 一个永远失败的工具不是：
 
 | 工具 | 出现的条件 |
 | --- | --- |
+| `job` | 本机有执行沙箱且不是远端文件模式 |
+| `session_trace` | 这一轮有会话日志 |
 | `ask_user` | 这一轮配置了提问通道 |
 | `goal_end` | 会话在目标模式（目标模式下即使工作台白名单没写它，也会追加回来） |
 | `browser_check` | 本机有 Node 22 与 Edge/Chrome/Chromium |
+| `browser_session` | 同上；持久会话只在本机，进程重启即失 |
+| `lsp` | 配置了 `lsp.servers` 且至少一个服务器的命令可找到 |
+| `pty` | Windows + `full-access`（现有 enforcer 装不进 ConPTY 进程） |
 | `web_fetch` | 配置了 `net` |
 | `web_search` | 配置了搜索提供方 |
 | 子代理桥（`subagent` / `team`） | 注册了 runner |
@@ -252,6 +266,26 @@ Playwright/Puppeteer；`check.ps1 -Browser` 会在 Hearth 自己的界面门禁�
 `cargo run -p hearth-tool --example browser_check`，证明 Rust 包装、Node helper 与本机
 浏览器真的能一起工作。设 `HEARTH_BROWSER_REMOTE_URL` 时同一条示例会额外打开一个真实
 远程页面（门禁不会设置它，所以离线机器不受影响）。
+
+`browser_session` 是同一份 Node helper 的 `--serve` 模式：一个进程最多一个持久页面，
+动作是 `start`/`navigate`/`snapshot`/`click`/`type`/`press`/`screenshot`/`status`/`close`。
+URL 与截图路径沿用 `browser_check` 的规则；会话只活在当前 harness 进程里，`close` 或
+进程退出会杀掉 helper 和浏览器。它同样只在本地注册（`--ssh-fs` 不注册），默认只接受
+loopback 与工作区 `file://`，`allowRemote:true` 才放开普通 `http(s)`。
+
+`lsp` 只来自操作者显式配置的 `lsp.servers`，从不扫 PATH 自动发现；命令找不到的服务器
+在启动时被过滤并在 `doctor` 里警告。它只做只读动作：`symbols`、`definition`、
+`references`、`hover`、`diagnostics`，位置是 1-based 行与 UTF-16 列；`read-only` 与
+`workspace-write` 下策略是 `ask`，`full-access` 直接放行。`diagnostics` 只实现 pull
+`textDocument/diagnostic`，服务器不支持时返回 `lsp_unsupported`，不会伪装成“没有诊断”。
+语言服务器的 stderr 当前被丢弃，不进日志——这是本实现的已知缺口。
+
+`pty` 是 Windows ConPTY 上的真实终端，不是管道模拟：`start`/`read`/`write`/`resize`/
+`kill`/`status`/`list`，输出按字节偏移写到 `.hearth/pty/<id>.log`（8 MiB 封顶），最多
+4 个会话。它只在 `full-access` 注册，因为 Windows enforcer 需要重写
+`std::process::Command` 才能装 AppContainer，而 ConPTY 需要带 pseudoconsole 属性的
+`CreateProcessW`；与其给一个未受约束却自称受约束的终端，不如让它缺席。Unix 上
+`PtySession::start` 返回 typed unsupported，`doctor` 报 `skip`。
 
 ### 5.2 沙箱与审批
 

@@ -144,9 +144,16 @@ crate 都会报 `cl: D8050`；`check.ps1` 发现这种情况时会替你做。
 | `hearth "<prompt>"` | 裸提示是 `hearth chat "<prompt>"` 的简写 |
 
 `chat` 与 `web` 都从**同一个地方**（`crates/cli/src/wiring.rs`）构建工具集：
-十个常驻工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、`fs_grep`、`read_image`、`shell`、
-`todo_write`、`worktree`、`present`）与两个网络工具 `web_fetch`、`web_search`（构建不出来时**缺席**——
-缺席的工具能被发现，永远失败的工具不能）；每个已配置 MCP 服务声明的工具（各自一条 `ask` 规则，
+十四个本地常驻工具（`fs_read`、`fs_write`、`fs_edit`、`fs_apply_patch`、`fs_glob`、`fs_grep`、`read_image`、`shell`、
+`todo_write`、`environment`、`worktree`、`present`、`checkpoint`、`repo_map`）与两个网络工具 `web_fetch`、`web_search`
+（构建不出来时**缺席**——缺席的工具能被发现，永远失败的工具不能）。写入前，`fs_write`/`fs_edit`/`fs_apply_patch`
+会先让 `checkpoint` 在 `.hearth/checkpoints/` 留一份快照；`repo_map` 只读地把符号与文件排成一张有预算的结构图。
+本机有执行沙箱时再加一个 `job`：启动、观察或停止后台命令，作业表只活在当前 harness 进程里（重启即失），输出写到
+`.hearth/jobs/<id>.log`，8 MiB 封顶、可按字节偏移分页读；会话日志存在时再加一个只读的 `session_trace`，用来按序号、
+类型或轮次回看已经写下的事件；Node 22 与 Edge/Chrome/Chromium 都在时加 `browser_check`（一次性的页面检查）与
+`browser_session`（同一页面上的多步操作，进程本地、重启即失）；操作者在配置里点名语言服务器时加只读的 `lsp`；
+Windows 且 `full-access` 时加 `pty`（ConPTY 终端；沙箱模式拿不到它，因为现有 enforcer 装不进一个
+`CreateProcessW` 的 pseudoconsole 进程）。每个已配置 MCP 服务声明的工具（各自一条 `ask` 规则，
 因为它跑在 hearth 外面）；每个已加载插件声明的工具加 `<插件>.<工具>` 前缀（也是 `ask`：调用离开了本进程）；
 名册里有可召唤专家时的一个 `expert` 工具；`team.maxParallel > 0` 且名册里有团队时的一个 `team` 工具
 （`ask`，因为每个 worker 都花钱）；至少找到一个技能时的 `skill` 工具；`subagent.maxDepth > 0` 时的

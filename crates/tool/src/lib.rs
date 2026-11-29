@@ -12,6 +12,7 @@ pub mod batch;
 pub mod builtin;
 pub mod contract;
 pub mod executor;
+pub mod lsp;
 pub mod path;
 pub mod policy;
 pub mod registry;
@@ -24,13 +25,19 @@ pub use approval::{
 pub use asker::{AskRequest, Asker};
 pub use batch::{BatchCall, BATCH_MAX_CALLS, BATCH_TOOL, CODE_BATCH_NESTED, DEFAULT_BATCH_MAX};
 pub use builtin::{
-    all, dangerous, names, AskUserTool, Dangerous, EnvironmentLoad, EnvironmentManifest,
-    EnvironmentTool, FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, Options, PresentTool,
-    ReadImageTool, RemoteBrowserCheck, SearchConfig, ShellTool, TodoWriteTool, WebFetchTool,
-    WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED, CODE_AMBIGUOUS,
-    CODE_BAD_ENVIRONMENT, CODE_BINARY, CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH,
-    GOAL_META_KEY, MAX_IMAGE_BYTES, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND,
-    SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX, WEB_CODE_BAD_CONTENT,
+    all, dangerous, names, AskUserTool, BrowserSessionTool, CheckpointTool, Dangerous,
+    EnvironmentLoad, EnvironmentManifest, EnvironmentTool, FsApplyPatch, FsEdit, FsGlob, FsGrep,
+    FsRead, FsWrite, GoalEndTool, JobTool, LspTool, Options, PresentTool, PtyTool, ReadImageTool,
+    RemoteBrowserCheck, RepoMapTool, SearchConfig, SessionTrace, ShellTool, TodoWriteTool,
+    WebFetchTool, WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED,
+    CHECKPOINT_BAD_ID, CHECKPOINT_BAD_MANIFEST, CHECKPOINT_CORRUPT, CHECKPOINT_DUPLICATE,
+    CHECKPOINT_FAILED, CHECKPOINT_NOT_FOUND, CHECKPOINT_OUTSIDE, CHECKPOINT_PARTIAL,
+    CHECKPOINT_TOO_LARGE, CODE_AMBIGUOUS, CODE_BAD_ENVIRONMENT, CODE_BINARY,
+    CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH, GOAL_META_KEY, LSP_CODE_BAD_POSITION,
+    LSP_CODE_FAILED, LSP_CODE_NO_SERVER, LSP_CODE_UNSUPPORTED, MAX_IMAGE_BYTES,
+    SESSION_CODE_EXISTS, SESSION_CODE_FAILED, SESSION_CODE_MISSING, SESSION_CODE_RUNTIME,
+    SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
+    WEB_CODE_BAD_CONTENT,
 };
 pub use contract::{
     decode_args, Call, Meta, Result, Tool, CODE_CANCELLED, CODE_DENIED, CODE_IO_ERROR,
@@ -40,6 +47,7 @@ pub use executor::{
     Executor, ExecutorOptions, CODE_APPROVAL_FAILED, CODE_DENIED_REFUSED, CODE_NO_APPROVER,
     CODE_PANIC, CODE_UNKNOWN_TOOL,
 };
+pub use lsp::{LspOptions, LspServer};
 pub use path::{is_outside, rel, resolve, PathError};
 pub use policy::{
     approval_request, default_rules, merge, Rule, Rules, ACTION_ALLOW, ACTION_ASK, ACTION_DENY,
@@ -148,14 +156,16 @@ mod tests {
     }
 
     #[test]
-    fn every_turn_gets_the_same_eleven_tools_and_goals_add_a_twelfth() {
+    fn every_turn_gets_the_same_fourteen_tools_and_goals_add_one_more() {
         // "A turn" means no goal, no network, no process runner. The list is
         // sorted so a reviewer can diff it against the document.
         let registry = Registry::new(all(&Options::new(DefaultLimits)));
         assert_eq!(
             registry.names(),
             vec![
+                "checkpoint",
                 "environment",
+                "fs_apply_patch",
                 "fs_edit",
                 "fs_glob",
                 "fs_grep",
@@ -163,6 +173,7 @@ mod tests {
                 "fs_write",
                 "present",
                 "read_image",
+                "repo_map",
                 "shell",
                 "todo_write",
                 "worktree"
@@ -174,7 +185,9 @@ mod tests {
         assert_eq!(
             Registry::new(all(&options)).names(),
             vec![
+                "checkpoint",
                 "environment",
+                "fs_apply_patch",
                 "fs_edit",
                 "fs_glob",
                 "fs_grep",
@@ -183,11 +196,31 @@ mod tests {
                 "goal_end",
                 "present",
                 "read_image",
+                "repo_map",
                 "shell",
                 "todo_write",
                 "worktree"
             ]
         );
+    }
+
+    #[test]
+    fn lsp_requires_an_explicit_operator_configuration() {
+        let mut options = Options::new(DefaultLimits);
+        assert!(!names(&options).contains(&"lsp".to_string()));
+        options.lsp = Some(LspOptions {
+            servers: vec![LspServer {
+                name: "fake".into(),
+                language: "rust".into(),
+                command: "fake-lsp".into(),
+                args: Vec::new(),
+                extensions: vec!["rs".into()],
+                timeout_ms: 1000,
+            }],
+        });
+        let configured = names(&options);
+        assert!(configured.contains(&"lsp".to_string()), "{configured:?}");
+        assert_eq!(configured.len(), 15);
     }
 
     #[test]
@@ -197,7 +230,34 @@ mod tests {
         options.browser = true;
         let with_browser = names(&options);
         assert!(with_browser.contains(&"browser_check".to_string()));
-        assert_eq!(with_browser.len(), 12);
+        assert!(with_browser.contains(&"browser_session".to_string()));
+        assert_eq!(with_browser.len(), 16);
+    }
+
+    #[test]
+    fn pty_is_a_full_access_capability_not_a_default() {
+        let mut options = Options::new(DefaultLimits);
+        assert!(!names(&options).contains(&"pty".to_string()));
+        options.pty = true;
+        let with_pty = names(&options);
+        assert!(with_pty.contains(&"pty".to_string()));
+        assert_eq!(with_pty.len(), 15);
+    }
+
+    #[test]
+    fn session_trace_is_absent_without_a_log_and_adds_one_with_it() {
+        let options = Options::new(DefaultLimits);
+        assert!(!names(&options).contains(&"session_trace".to_string()));
+        assert_eq!(names(&options).len(), 14);
+
+        let mut options = Options::new(DefaultLimits);
+        options.session_log = Some(std::path::PathBuf::from("s.jsonl"));
+        let with_log = names(&options);
+        assert!(
+            with_log.contains(&"session_trace".to_string()),
+            "{with_log:?}"
+        );
+        assert_eq!(with_log.len(), 15, "{with_log:?}");
     }
 
     /// `goal_end` is the model's half of a conversation with the turn loop. With
@@ -300,6 +360,22 @@ mod tests {
         assert_eq!(
             result.meta.get("sandbox").and_then(|value| value.as_str()),
             Some("counting")
+        );
+    }
+
+    #[test]
+    fn jobs_require_an_enforcer_and_are_not_a_default() {
+        let bare = names(&Options::new(DefaultLimits));
+        assert!(!bare.contains(&"job".to_string()));
+
+        let mut options = Options::new(DefaultLimits);
+        options.sandbox = Some(Arc::new(CountingSandbox(Arc::new(
+            std::sync::atomic::AtomicUsize::new(0),
+        ))));
+        let confined = names(&options);
+        assert!(
+            confined.contains(&"job".to_string()),
+            "a sandboxed host gets the background job tool: {confined:?}"
         );
     }
 

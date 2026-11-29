@@ -692,13 +692,15 @@ id，都会在写出第一个事件之前失败。这就是让子会话挺过重
 
 ### 4.0.13 `tool/result` 的行改动
 
-会写文件的工具——`fs_write`、`fs_edit`——在 `meta` 里说出它碰过哪几行。这是
+会写文件的工具——`fs_write`、`fs_edit`、`fs_apply_patch`——在 `meta` 里说出它碰过哪几行。这是
 一次工具调用的事实，不是工作区对 git 的 diff，也不能替代 `file/write`：想知道
 一个文件现在长什么样，去读那个文件。
 
 | `meta` 成员 | 类型 | 何时出现 |
 |     |     |     |
-| `path` | string | 这个工具写的工作区相对路径 |
+| `path` | string | 这个工具写的工作区相对路径；`fs_apply_patch` 只在补丁只碰一个文件时设置 |
+| `files` | array | 仅 `fs_apply_patch`：每个文件一条 `{path, change, lines}`；`change` 为 `add`、`update` 或 `delete` |
+| `added`、`removed` | number | 仅 `fs_apply_patch`：整份补丁跨文件的总数 |
 | `lines` | object | 仅当新文本**与**被它替换的旧文本都读得出来、能比较时 |
 | `lines.added`、`lines.removed` | number | 进出了多少行 |
 | `lines.ranges` | `{from,to}` 的数组 | **新**文本里改动的连续段，从 1 起、闭区间、已合并，最多 200 段；一段都没留下时（纯删除）不出现 |

@@ -170,10 +170,17 @@ mod tests {
     #[test]
     fn builtin_declarations_match_their_side_effects() {
         let registry = Registry::new(crate::builtin::all(&crate::builtin::Options::default()));
-        for name in ["fs_read", "fs_glob", "fs_grep", "read_image"] {
+        for name in ["fs_read", "fs_glob", "fs_grep", "repo_map", "read_image"] {
             assert!(registry.parallel_safe(name), "{name} only observes");
         }
-        for name in ["fs_write", "fs_edit", "shell", "todo_write"] {
+        for name in [
+            "fs_write",
+            "fs_edit",
+            "fs_apply_patch",
+            "checkpoint",
+            "shell",
+            "todo_write",
+        ] {
             assert!(!registry.parallel_safe(name), "{name} has side effects");
         }
     }
@@ -183,7 +190,7 @@ mod tests {
     #[test]
     fn only_tools_that_can_stop_between_files_declare_a_deadline() {
         let registry = Registry::new(crate::builtin::all(&crate::builtin::Options::default()));
-        for name in ["fs_glob", "fs_grep"] {
+        for name in ["fs_glob", "fs_grep", "repo_map"] {
             let tool = registry.lookup(name).expect(name);
             assert!(
                 tool.timeout().is_some(),
@@ -194,6 +201,8 @@ mod tests {
             "fs_read",
             "fs_write",
             "fs_edit",
+            "fs_apply_patch",
+            "checkpoint",
             "shell",
             "todo_write",
             "present",
@@ -204,5 +213,37 @@ mod tests {
                 "{name} cannot stop safely, so it must not promise a budget"
             );
         }
+    }
+
+    #[test]
+    fn lsp_is_a_stateful_process_and_declares_its_own_wait() {
+        let mut options = crate::builtin::Options::default();
+        options.lsp = Some(crate::lsp::LspOptions {
+            servers: vec![crate::lsp::LspServer {
+                name: "fake".into(),
+                language: "rust".into(),
+                command: "fake-lsp".into(),
+                args: Vec::new(),
+                extensions: vec!["rs".into()],
+                timeout_ms: 1000,
+            }],
+        });
+        let registry = Registry::new(crate::builtin::all(&options));
+        let tool = registry.lookup("lsp").expect("lsp");
+        assert!(!tool.parallel_safe(), "a language server has process state");
+        assert_eq!(tool.timeout(), Some(std::time::Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn pty_is_stateful_and_has_no_deadline() {
+        let mut options = crate::builtin::Options::default();
+        options.pty = true;
+        let registry = Registry::new(crate::builtin::all(&options));
+        let tool = registry.lookup("pty").expect("pty");
+        assert!(!tool.parallel_safe(), "a terminal owns one process");
+        assert!(
+            tool.timeout().is_none(),
+            "a write or read must not be killed mid-way by a tool budget"
+        );
     }
 }

@@ -118,7 +118,7 @@ impl BrowserCheck {
     }
 }
 
-fn node_program() -> String {
+pub(crate) fn node_program() -> String {
     std::env::var("HEARTH_NODE").unwrap_or_else(|_| "node".to_string())
 }
 
@@ -144,7 +144,7 @@ fn node_is_new_enough() -> bool {
 /// The Chromium browser this machine will use. `HEARTH_BROWSER` wins; the
 /// fallback mirrors the helper's own discovery order so the tool list and the
 /// runtime agree.
-fn find_browser() -> Option<PathBuf> {
+pub(crate) fn find_browser() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(explicit) = std::env::var_os("HEARTH_BROWSER") {
         candidates.push(PathBuf::from(explicit));
@@ -843,7 +843,11 @@ fn helper_path() -> PathBuf {
 
 /// Accept loopback HTTP(S), ordinary HTTP(S) when `allow_remote` is set, and
 /// `file://` URLs that resolve under the workspace.
-fn validate_url(url: &str, workspace: &str, allow_remote: bool) -> std::result::Result<(), String> {
+pub(crate) fn validate_url(
+    url: &str,
+    workspace: &str,
+    allow_remote: bool,
+) -> std::result::Result<(), String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return Err("browser_check: url is required".into());

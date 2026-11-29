@@ -163,7 +163,7 @@ docs: docs/README.md
 ```text
 $ hearth chat "summarize internal/session"
 The session package owns the append-only event log…
-hearth chat: model=gpt-4o-mini sandbox=workspace-write tools=11 approve=never
+hearth chat: model=gpt-4o-mini sandbox=workspace-write tools=21 approve=never
 hearth chat: session=20260101-120000-a1b2c3
 hearth chat: log=C:\Users\Administrator\.hearth\sessions\20260101-120000-a1b2c3.jsonl
 hearth chat: turn=1 steps=1 reason=completed usage in=812 out=233 total=1045
@@ -302,18 +302,32 @@ stdout/stderr 的分工是契约：
 退出 `1`，而不是回退到一个空路径。同一个值被传给 agent（记录在 `session/start` 里）和工具
 执行器。
 
-`browser_check` 在主机有 Node 22 + Chromium 时，十二个工具是无条件注册的：七个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
-`fs_grep`、`shell`、`todo_write`）、`read_image`、`worktree`、`environment`、`present` 与 `browser_check`；没有那套浏览器时，前十一个就是集合，`browser_check` 缺席。`--ssh-fs` 下无条件集合成员不同：五个远端 `fs_*`、远端 `read_image`、`environment`、`present`、`worktree`，以及 `shell` 与 `todo_write`；只有 SSH 主机探测到 Node 22 与 `/usr/bin/google-chrome` 时，`browser_check` 才作为第十二个加入，否则启动说明会写明原因。远端 `worktree` 的 checkout 在远端 `.hearth/worktrees/<name>`，但 `fs_*` 的活动根不变，模型要用 `shell` 进入它。远端 `present` 仍把记录追加到本地 data directory 的 manifest，记录路径是 `host:/workspace/...`，并带 `remote {target, workspace}`，交付面板据此通过同一条远端文件面打开它。流水线随后再加上
-M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `tools={n}`——注册表里一切东西的
-计数——本地至少是十二（没有 `browser_check` 时十一）、`--ssh-fs` 下至少是十一（远端浏览器探测通过时十二），并随配置增长：
+本地无论什么配置都注册十四个工具：六个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_apply_patch`、`fs_glob`、`fs_grep`）、
+`read_image`、`shell`、`todo_write`、`environment`、`present`、`worktree`、`checkpoint` 与 `repo_map`。
+调用者提供执行器时 `job` 加入，后台命令不能成为绕过沙箱的第二条路；提供会话日志时 `session_trace`
+与三个上下文工具加入；本机有 Node 22 与 Edge/Chrome/Chromium 时 `browser_check` 与 `browser_session`
+加入；`lsp.servers` 至少有一个可用服务器时 `lsp` 加入；`pty` 只在 Windows `full-access` 加入。
+`--ssh-fs` 下无条件集合成员不同：五个远端 `fs_*`、远端 `read_image`、`environment`、`present`、
+`worktree`、`shell` 与 `todo_write`；只有 SSH 主机探测到 Node 22 与 `/usr/bin/google-chrome` 时，
+`browser_check` 才加入，否则启动说明会写明原因。`checkpoint`、`repo_map`、`lsp`、`browser_session`
+与 `pty` 不加入该集合；`job` 也缺席，因为本地没有可供它使用的执行器。远端 `worktree` 的
+checkout 在远端 `.hearth/worktrees/<name>`，但 `fs_*` 的活动根不变，模型要用 `shell` 进入它。
+远端 `present` 仍把记录追加到本地 data directory 的 manifest，记录路径是 `host:/workspace/...`，
+并带 `remote {target, workspace}`，交付面板据此通过同一条远端文件面打开它。流水线随后再加上
+M5 桥接与已配置的平台能力所贡献的东西。stderr 上的 `tools={n}` 是注册表里一切东西的计数，
+桥接包含在内，所以它随配置增长；这一轮能做什么，以宣告出来的工具清单为准，不是一个背下来的数字。
 
-- 任何会写会话日志的面上再加三个——也就是 `hearth chat` 与 `hearth web`，所以一段对话宣告
-  十四个（`browser_check` 可用时十五个）：`compress`、`decompress` 和 `search_context` 回答关于正在被写的那份日志的问题，且
-  永不编辑它（[`events-v1`](events-v1.md) §4.0.3）。一个不给 wiring 任何日志的调用者拿不到
-  它们中的任何一个，因为一个块是指向某份具体日志的地址，而一个解析不到日志的工具就是个陷阱；
+- 任何会写会话日志的面上再加四个——也就是 `hearth chat` 与 `hearth web`：`session_trace` 读同一份
+  append-only 日志，`compress`、`decompress` 和 `search_context` 回答关于正在被写的那份日志的
+  问题，且永不编辑它（[`events-v1`](events-v1.md) §4.0.3）。一个不给 wiring 任何日志的调用者
+  拿不到它们中的任何一个，因为一个块是指向某份具体日志的地址，而一个解析不到日志的工具就是个陷阱；
 
-- 当本机有 Node 22 与 Edge/Chrome/Chromium 时的 `browser_check`。否则这个工具缺席：它的运行时
-  是平台能力，一个只能失败的工具是模型会反复掉进去的陷阱；
+- 当本机有 Node 22 与 Edge/Chrome/Chromium 时的 `browser_check` 与 `browser_session`。否则这些
+  工具缺席：它们的运行时是平台能力，一个只能失败的工具是模型会反复掉进去的陷阱；
+- 当 `lsp.servers` 至少有一个命令存在的服务器时的 `lsp`；命令缺失的服务器被跳过，而不是变成一个
+  每次调用都失败的工具；
+- 只在 Windows `full-access` 下的 `pty`。受限模式没有能在 ConPTY `CreateProcessW` 之前装好
+  AppContainer 的执行器，所以它拿不到终端，而不是拿一个标签骗人的无约束终端；
 
 - 每个 MCP 工具一个工具，命名 `mcp__<server>__<tool>`，其中 `_` 转义为 `__`，`.` 转义为
   `_dot_`（[`m5-surface`](m5-surface.md) §5），任何模式下策略都是 `ask`；
@@ -332,26 +346,53 @@ M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `t
 能做什么。一个坏的 `caFile` 会让 `web_fetch` 和 `web_search` 缺席，并往 stderr 写一条警告。
 
 `--json` 的 `tools` 是所宣告的一切的排序名字列表，桥接包含在内。一个配置坏了的 MCP 服务器或
-技能根从来不是致命的：那个桥接不贡献任何东西，并往 stderr 写一条警告。下面的表是那十一个无条件
-工具、搭在会话日志上的那三个工具，以及条件式浏览器检查的策略。
+技能根从来不是致命的：那个桥接不贡献任何东西，并往 stderr 写一条警告。下面的表是那十四个无条件
+工具、受执行器门控的 `job`、搭在会话日志上的那四个工具，以及条件式平台工具的策略。
 
 | 工具 | 沙箱策略 `read-only` | `workspace-write` | `full-access` |
 | --- | --- | --- | --- |
-| `fs_read`、`fs_glob`、`fs_grep`、`read_image` | allow | allow | allow |
+| `fs_read`、`fs_glob`、`fs_grep`、`read_image`、`repo_map` | allow | allow | allow |
 | `environment` | allow | allow | allow |
-| `fs_write`、`fs_edit` | deny | allow，但仅限工作区内部 | allow |
+| `fs_write`、`fs_edit`、`fs_apply_patch` | deny | allow，但仅限工作区内部 | allow |
+| `checkpoint` | deny | allow | allow |
 | `todo_write` | deny | allow | allow |
 | `shell` | deny | allow，但仅限工作区内 | allow |
-| `browser_check` | **ask** | **ask** | allow |
+| `job` | deny | allow，但仅限工作区内 | allow |
+| `browser_check`、`browser_session` | **ask** | **ask** | allow |
+| `lsp` | **ask** | **ask** | allow |
+| `pty` | deny | deny | allow |
 | `worktree` | deny | **ask** | allow |
 | `present` | allow | allow | allow |
-| `compress`、`decompress`、`search_context` | allow | allow | allow |
+| `compress`、`decompress`、`search_context`、`session_trace` | allow | allow | allow |
 | `web_fetch`、`web_search` | **ask** | **ask** | allow |
 | 未列出的任何工具 | deny | deny | allow |
 
 `workspace-write` 要么装上真的文件系统约束，要么拒绝启动；`shell` 之所以 allow，是因为
-边界由执行器守住，不是由审批弹窗守住。`worktree` 仍然 ask，因为它改的是 shell 碰不到的
+边界由执行器守住，不是由审批弹窗守住。`job` 同理，且没有执行器时根本不注册；它的子进程
+和 `shell` 受同一层约束。`worktree` 仍然 ask，因为它改的是 shell 碰不到的
 仓库状态。
+
+`job` 没有自己的事件类型，也没有重启恢复。事件日志会记下启动它的那次 `tool/call` 和每次
+观察它的 `tool/result`，但作业表只存在于当前 harness 的内存里：重启后 `status` 会说不认识
+这个 id，而一个活过旧进程的子进程不能被新进程接管。
+
+`browser_session` 是每个工具实例一个持久页面，由同一份 Node helper 的 `--serve` 模式驱动。
+已有会话时 `start` 返回 `browser_session_exists`；`close`、Drop 或进程退出都会杀掉 helper
+与浏览器。它接受与 `browser_check` 相同的 loopback 与工作区 `file://` URL，只有
+`allowRemote:true` 才放开普通 `http(s)`；截图路径必须留在工作区内。会话状态是进程本地的：
+重启就丢，也不为它发明事件类型。
+
+`lsp` 是只读的，只启动 `lsp.servers` 点名的服务器。动作是 `symbols`、`definition`、
+`references`、`hover` 与 `diagnostics`；位置是 1-based 行与 UTF-16 列。`diagnostics` 走
+pull `textDocument/diagnostic`；服务器不支持时返回 `lsp_unsupported`，而不是一份空诊断。
+命令缺失的服务器在注册工具前就被跳过，`doctor` 只警告、不拒绝启动。服务器 stderr 被丢弃，
+不写日志。
+
+`pty` 是真实的 Windows ConPTY，不是假装终端的管道：`start`/`read`/`write`/`resize`/`kill`/
+`status`/`list`，最多四个会话，输出写到 `.hearth/pty/<id>.log`，8 MiB 封顶、按字节偏移读。
+它只在 `full-access` 注册，因为当前 Windows 执行器装不进 pseudoconsole 的
+`CreateProcessW`；`read-only` 与 `workspace-write` 显式 deny。Unix 在实现 PTY 之前返回
+typed unsupported。
 
 `shell` 还接受 `escalate: true`。这个参数不改变沙箱模式放行什么：在 `read-only` 下调用仍然
 被拒绝，在 `workspace-write` 下普通的 shell 调用仍然 allow。它做的事是把一次本来会 allow 的
@@ -376,7 +417,7 @@ M5 桥接与已配置的平台能力所贡献的东西，所以 stderr 上的 `t
 这条规则属于本地工具集：`--ssh-fs` 的远端 `read_image` 没有 `escalate`，因为本地审批对
 远端主机没有权威。
 
-第十二个工具 `goal_end` 只在轮次属于一个目标循环（`hearth chat --goal`）时才注册：它记录
+再多一个工具 `goal_end` 只在轮次属于一个目标循环（`hearth chat --goal`）时才注册：它记录
 那个循环读来决定是否开下一轮的判定。它在任何模式下策略都是 `allow`，因为结束一个目标不碰任何
 文件——把它拦起来，会让一个被限定的轮次无法停下那件它被要求完成的事。
 

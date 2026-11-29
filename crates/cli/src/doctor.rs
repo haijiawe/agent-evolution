@@ -228,6 +228,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         check_disk(&options),
         check_model(&options),
         check_mcp(&options),
+        check_lsp(&options),
         check_proxy(),
         check_pty(),
         check_office(),
@@ -634,6 +635,40 @@ fn check_mcp(options: &DoctorOptions<'_>) -> Check {
     )
 }
 
+fn check_lsp(options: &DoctorOptions<'_>) -> Check {
+    let Some(config) = options.config else {
+        return Check::new(
+            "lsp",
+            Status::Skip,
+            "no config: no language servers to report",
+        );
+    };
+    if config.lsp.servers.is_empty() {
+        return Check::new("lsp", Status::Skip, "no language servers configured");
+    }
+    let usable = config.usable_lsp_servers();
+    let warnings = config.lsp_warnings();
+    if warnings.is_empty() {
+        let names: Vec<&str> = usable.iter().map(|server| server.name.as_str()).collect();
+        Check::new(
+            "lsp",
+            Status::Ok,
+            format!("{} usable: {}", names.len(), names.join(", ")),
+        )
+    } else {
+        Check::new(
+            "lsp",
+            Status::Warn,
+            format!(
+                "{} configured, {} usable",
+                config.lsp.servers.len(),
+                usable.len()
+            ),
+        )
+        .with_hint(warnings.join("; "))
+    }
+}
+
 fn check_proxy() -> Check {
     const VARS: [&str; 4] = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY"];
     let mut set = Vec::new();
@@ -653,14 +688,19 @@ fn check_proxy() -> Check {
 
 fn check_pty() -> Check {
     match std::env::consts::OS {
-        "windows" | "linux" | "macos" => Check::new(
+        "windows" => Check::new(
+            "pty",
+            Status::Ok,
+            "ConPTY is wired; the pty tool is registered only in full-access because the \
+             Windows enforcer cannot install itself on a pseudoconsole process",
+        )
+        .with_hint("a Windows build older than 10 1809 has no CreatePseudoConsole; pty.start then reports unsupported"),
+        "linux" | "macos" => Check::new(
             "pty",
             Status::Skip,
-            "shell runs on pipes, not a pty: interactive programs will not render",
+            "pty is Windows-only today; Unix sessions return a typed unsupported error",
         )
-        .with_hint(
-            "ConPTY/pty is available on this platform and can be wired when a terminal is needed",
-        ),
+        .with_hint("shell still runs on pipes, so interactive programs will not render"),
         other => Check::new("pty", Status::Warn, format!("unsupported platform {other}"))
             .with_hint("interactive terminal will fall back to pipes"),
     }

@@ -1072,7 +1072,7 @@ fn unknown_command_is_exit_two_with_usage_on_stderr() {
 }
 
 #[test]
-fn doctor_json_has_the_stable_key_set_and_eleven_checks_in_order() {
+fn doctor_json_has_the_stable_key_set_and_twelve_checks_in_order() {
     let dir = TempDir::new("doctor-json");
     dir.write(
         "config.json",
@@ -1113,6 +1113,7 @@ fn doctor_json_has_the_stable_key_set_and_eleven_checks_in_order() {
             "disk",
             "model",
             "mcp",
+            "lsp",
             "proxy",
             "pty",
             "office"
@@ -1168,6 +1169,7 @@ fn doctor_text_table_names_the_same_checks_in_the_same_order() {
             "disk",
             "model",
             "mcp",
+            "lsp",
             "proxy",
             "pty",
             "office",
@@ -1207,7 +1209,7 @@ fn doctor_invalid_sandbox_config_is_exit_one_and_shows_fail() {
 }
 
 #[test]
-fn doctor_skips_unconfigured_model_mcp_and_pty_checks() {
+fn doctor_skips_unconfigured_model_mcp_and_lsp_but_reports_pty_on_windows() {
     let dir = TempDir::new("doctor-skips");
     dir.write("config.json", r#"{"model": "", "sandbox": "full-access"}"#);
     let _home = HearthHome::set(&dir);
@@ -1224,7 +1226,14 @@ fn doctor_skips_unconfigured_model_mcp_and_pty_checks() {
     };
     assert_eq!(status("model"), "skip");
     assert_eq!(status("mcp"), "skip");
-    assert_eq!(status("pty"), "skip");
+    assert_eq!(status("lsp"), "skip");
+    // PTY is a platform check, not a configuration one: on Windows it is wired
+    // even when full-access is the only mode that registers the tool.
+    if cfg!(windows) {
+        assert_eq!(status("pty"), "ok");
+    } else {
+        assert_eq!(status("pty"), "skip");
+    }
 }
 
 #[test]

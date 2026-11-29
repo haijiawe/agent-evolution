@@ -39,6 +39,7 @@ const PATH_TOOLS: &[&str] = &[
     "fs_read",
     "fs_write",
     "fs_edit",
+    "fs_apply_patch",
     "fs_glob",
     "fs_grep",
     "read_image",

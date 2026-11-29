@@ -2,7 +2,7 @@
 dir: crates/exec
 layer: L1
 role: process spawn, stdio capture, timeout, process-tree kill, sandbox hook
-public: [Command, Result, Runner, Pipe, Sandbox, DEFAULT_MAX_OUTPUT_BYTES, ENV_INHERIT, decode_console_bytes, decode_console_text]
+public: [Command, Result, Runner, Pipe, Sandbox, DEFAULT_MAX_OUTPUT_BYTES, ENV_INHERIT, decode_console_bytes, decode_console_text, PtyOptions, PtySession, PtyStatus]
 may_import: [hearth-core]
 must_not: [hearth-sandbox, hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-server, hearth-cli]
 gate: make arch
@@ -40,13 +40,20 @@ gate: make arch
 - `cmd_line`：Windows 原样命令行。非 Windows 上带非空 `cmd_line` 返回
   `ErrorKind::Refused`，绝不静默忽略；`cmd_line` 与 `args` 同时非空返回
   `ErrorKind::Invalid`。
-- `PTY`（Go 参考里的 `pty.go`）不在 M0 实现：当前 runner 只提供管道，
-  不假装是终端；需要交互式终端时另开 trait/实现，不能偷偷用管道模拟。
+- `PTY` 在 Windows 上由 `pty_windows.rs` 用真实 ConPTY 实现：`CreatePipe` 两对、
+  `CreatePseudoConsole`、带 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 的
+  `STARTUPINFOEXW`、`CreateProcessW`、`ResizePseudoConsole`、`ClosePseudoConsole`、
+  `TerminateProcess`。一个 reader 线程把合并输出交给 `Observer`。Unix 上
+  `PtySession::start` 返回 `ErrorKind::Refused`（typed unsupported），不会用管道
+  假装终端。`UpdateProcThreadAttribute` 的属性值必须直接是 `pseudo as *const c_void`，
+  不能是 `&pseudo`；`inputReadSide`/`outputWriteSide` 必须在 `CreateProcessW` 返回后
+  才关闭；子进程用 `STARTF_USESTDHANDLES` + 三个 null 标准句柄 + `bInheritHandles=FALSE`，
+  否则输出会打到父进程控制台。
 
 ## 依赖与边界
 
-只依赖 `hearth-core`（错误类型）、标准库，以及 Windows 上的 `windows-sys`（只用于
-`GetConsoleOutputCP`/`GetACP`/`GetOEMCP` 和 `MultiByteToWideChar` 这三类查询）。不得依赖
+只依赖 `hearth-core`（错误类型）、标准库，以及 Windows 上的 `windows-sys`（控制台代码页
+查询、`MultiByteToWideChar`，以及 ConPTY 需要的进程/管道/IO/安全特征）。不得依赖
 `hearth-sandbox`：沙箱通过 `Sandbox` trait 注入，exec 不需要知道 job object、Landlock 或
 Seatbelt 的存在。不得知道会话、LLM、工具策略或 HTTP。进程树终止由本 crate 自己负责（Windows
 Job Object，Unix 进程组），沙箱的 job object 是额外一层，不是替代品。

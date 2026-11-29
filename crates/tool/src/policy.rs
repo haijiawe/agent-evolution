@@ -285,6 +285,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("fs_read", "", ACTION_ALLOW),
                 Rule::new("fs_glob", "", ACTION_ALLOW),
                 Rule::new("fs_grep", "", ACTION_ALLOW),
+                // The map reads the workspace and nothing else; it is as safe as
+                // a read, so every mode can use it.
+                Rule::new("repo_map", "", ACTION_ALLOW),
                 // Reading an image is reading a file: it changes nothing, and
                 // the model can only act on it by asking for it explicitly.
                 Rule::new("read_image", "", ACTION_ALLOW),
@@ -292,6 +295,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // Reading the project's own declaration changes nothing; it is
                 // the same read `fs_read` would perform, with a fixed path.
                 Rule::new("environment", "", ACTION_ALLOW),
+                // The trace tool reads the log this turn already owns; it can
+                // neither write nor compact it, so no mode needs a prompt.
+                Rule::new("session_trace", "", ACTION_ALLOW),
                 // Asking a question changes nothing on disk. It is not a
                 // permission either — the approval prompt owns that — so no
                 // mode has a reason to gate it. The tool only exists where a
@@ -310,6 +316,18 @@ pub fn default_rules(mode: &str) -> Rules {
                 // loopback service; the URL check narrows where it may go, but
                 // the prompt is still the gate for starting it.
                 Rule::new("browser_check", "", ACTION_ASK),
+                // A persistent browser has the same URL confinement as the
+                // one-shot check, but it keeps state and can act repeatedly.
+                // The prompt is the gate in both confined modes.
+                Rule::new("browser_session", "", ACTION_ASK),
+                // A real terminal cannot be confined by the Windows enforcer.
+                // It is not registered in this mode; the explicit deny keeps a
+                // hand-written pack from accidentally re-enabling it.
+                Rule::new("pty", "", ACTION_DENY),
+                // A language server is an operator-registered local process
+                // outside the shell sandbox. It reads files, but it is also
+                // a new executable; the prompt is the gate for starting it.
+                Rule::new("lsp", "", ACTION_ASK),
             ],
             fallback: Decision::Deny,
             fallback_reason:
@@ -322,15 +340,26 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("fs_read", "", ACTION_ALLOW),
                 Rule::new("fs_glob", "", ACTION_ALLOW),
                 Rule::new("fs_grep", "", ACTION_ALLOW),
+                Rule::new("repo_map", "", ACTION_ALLOW),
                 Rule::new("read_image", "", ACTION_ALLOW),
                 Rule::new("todo_write", "", ACTION_ALLOW),
                 Rule::new("environment", "", ACTION_ALLOW),
+                Rule::new("session_trace", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
                 Rule::new("ask_user", "", ACTION_ALLOW),
                 // Ending a goal cannot touch anything outside the log.
                 Rule::new("goal_end", "", ACTION_ALLOW),
                 Rule::new("fs_write", PATH_ANY, ACTION_ALLOW),
                 Rule::new("fs_edit", PATH_ANY, ACTION_ALLOW),
+                // A patch names several paths, so it has no single `path`
+                // argument for a per-path rule to match. The tool itself
+                // refuses every path outside the workspace; this rule only
+                // decides that the write family is available in this mode.
+                Rule::new("fs_apply_patch", "", ACTION_ALLOW),
+                // A checkpoint writes only under `.hearth/checkpoints` and is
+                // the recovery point for the file tools above; read-only still
+                // has no reason to offer it.
+                Rule::new("checkpoint", "", ACTION_ALLOW),
                 // The sandbox, not the prompt, owns this boundary. `shell` runs
                 // inside the installed enforcer; workspace-write either confines
                 // writes to the workspace or refuses to start. Asking for every
@@ -338,10 +367,26 @@ pub fn default_rules(mode: &str) -> Rules {
                 // case worth seeing. Network tools below are different: they
                 // run in the harness, outside that enclosure.
                 Rule::new("shell", "", ACTION_ALLOW),
+                // A background command is still a command. It gets the same
+                // enforcer as `shell`, and the same mode gate: read-only does
+                // not get a second way to start one.
+                Rule::new("job", "", ACTION_ALLOW),
                 Rule::new("worktree", "", ACTION_ASK),
                 Rule::new("web_fetch", "", ACTION_ASK),
                 Rule::new("web_search", "", ACTION_ASK),
                 Rule::new("browser_check", "", ACTION_ASK),
+                // A persistent browser has the same URL confinement as the
+                // one-shot check, but it keeps state and can act repeatedly.
+                // The prompt is the gate in both confined modes.
+                Rule::new("browser_session", "", ACTION_ASK),
+                // A real terminal cannot be confined by the Windows enforcer.
+                // It is not registered in this mode; the explicit deny keeps a
+                // hand-written pack from accidentally re-enabling it.
+                Rule::new("pty", "", ACTION_DENY),
+                // A language server is an operator-registered local process
+                // outside the shell sandbox. It reads files, but it is also
+                // a new executable; the prompt is the gate for starting it.
+                Rule::new("lsp", "", ACTION_ASK),
             ],
             fallback: Decision::Deny,
             fallback_reason:
@@ -762,6 +807,90 @@ mod tests {
         );
         assert_eq!(
             default_rules("workspace-write").decide(&fs).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn session_trace_is_read_only_and_allowed_in_every_mode() {
+        let call = Call::new("c", "session_trace", serde_json::json!({}), "/ws");
+        for mode in ["read-only", "workspace-write", "full-access"] {
+            assert_eq!(
+                default_rules(mode).decide(&call).0,
+                Decision::Allow,
+                "session_trace only reads the log the turn already owns"
+            );
+        }
+    }
+
+    #[test]
+    fn job_follows_shell_and_is_denied_in_read_only() {
+        let call = Call::new("c", "job", serde_json::json!({"action": "list"}), "/ws");
+        assert_eq!(
+            default_rules("read-only").decide(&call).0,
+            Decision::Deny,
+            "read-only must not gain a second way to start a command"
+        );
+        assert_eq!(
+            default_rules("workspace-write").decide(&call).0,
+            Decision::Allow,
+            "workspace-write already allows shell, and job uses the same enforcer"
+        );
+        assert_eq!(
+            default_rules("full-access").decide(&call).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn lsp_is_a_prompted_platform_process_not_a_default() {
+        let call = Call::new("c", "lsp", serde_json::json!({"action": "symbols"}), "/ws");
+        assert_eq!(
+            default_rules("read-only").decide(&call).0,
+            Decision::Ask,
+            "a server is an external process even when the request only reads"
+        );
+        assert_eq!(
+            default_rules("workspace-write").decide(&call).0,
+            Decision::Ask
+        );
+        assert_eq!(
+            default_rules("full-access").decide(&call).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn repo_map_is_read_only_and_allowed_in_every_mode() {
+        let call = Call::new("c", "repo_map", serde_json::json!({}), "/ws");
+        for mode in ["read-only", "workspace-write", "full-access"] {
+            assert_eq!(
+                default_rules(mode).decide(&call).0,
+                Decision::Allow,
+                "repo_map only reads the workspace"
+            );
+        }
+    }
+
+    #[test]
+    fn checkpoint_is_a_workspace_write_capability_not_a_read_one() {
+        let call = Call::new(
+            "c",
+            "checkpoint",
+            serde_json::json!({"action": "list"}),
+            "/ws",
+        );
+        assert_eq!(
+            default_rules("read-only").decide(&call).0,
+            Decision::Deny,
+            "read-only must not gain a tool that writes recovery data"
+        );
+        assert_eq!(
+            default_rules("workspace-write").decide(&call).0,
+            Decision::Allow
+        );
+        assert_eq!(
+            default_rules("full-access").decide(&call).0,
             Decision::Allow
         );
     }

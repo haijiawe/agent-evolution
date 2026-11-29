@@ -40,14 +40,15 @@ import { loadImage, renderFactorySlot, t, useGroupAction, usePresentation } from
 
 /** 工具名 → DSH 的过程分类。表在本地维护：名字由 hearth 的工具注册表决定。 */
 const TOOL_ACTIVITY: Record<string, ProcessActivity> = {
-  read: 'read', read_file: 'read', fs_read: 'read',
+  read: 'read', read_file: 'read', fs_read: 'read', session_trace: 'read', repo_map: 'read',
   read_image: 'readImage',
   glob: 'search', grep: 'search', fs_glob: 'search', fs_grep: 'search', search_context: 'search',
   write: 'write', write_file: 'write', fs_write: 'write',
-  edit: 'edit', edit_file: 'edit', fs_edit: 'edit',
-  bash: 'commands', shell: 'commands', exec: 'commands',
-  web_search: 'webSearch',
-  fetch: 'webFetch', web_fetch: 'webFetch',
+  edit: 'edit', edit_file: 'edit', fs_edit: 'edit', fs_apply_patch: 'edit', checkpoint: 'edit',
+  bash: 'commands', shell: 'commands', exec: 'commands', job: 'commands', pty: 'commands',
+  lsp: 'code',
+  web_search: 'webSearch', browser_session: 'webSearch',
+  fetch: 'webFetch', web_fetch: 'webFetch', browser_check: 'webFetch',
   subagent: 'subagents', subagent_task: 'subagents',
   todo_write: 'plan', plan: 'plan',
   present: 'questions', question: 'questions',

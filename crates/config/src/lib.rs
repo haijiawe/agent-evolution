@@ -94,6 +94,47 @@ fn is_zero_i64(v: &i64) -> bool {
     *v == 0
 }
 
+/// One explicitly registered language server.
+///
+/// The command is the operator's statement that this binary is trusted. No
+/// server is discovered from `PATH`; an entry whose program cannot be found is
+/// dropped with a warning, so a name that looks configured never silently turns
+/// into a tool that cannot start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LspServerConfig {
+    pub name: String,
+    /// LSP `languageId`, for example `rust` or `typescript`.
+    pub language: String,
+    /// Program name or absolute path.
+    pub command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// File extensions without a leading dot, for example `["rs"]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// One request's timeout; zero means the tool default.
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub timeout_ms: i64,
+}
+
+impl LspServerConfig {
+    pub fn is_complete(&self) -> bool {
+        !self.name.trim().is_empty()
+            && !self.command.trim().is_empty()
+            && !self.extensions.is_empty()
+            && self.timeout_ms >= 0
+    }
+}
+
+/// The `"lsp"` object. Empty `servers` means the `lsp` tool does not exist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LspConfig {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<LspServerConfig>,
+}
+
 /// The `"mcp"` object.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -276,6 +317,8 @@ pub struct Config {
     pub mcp: MCPConfig,
     /// Skill roots.
     pub skills: SkillsConfig,
+    /// Operator-registered language servers. Empty means no `lsp` tool.
+    pub lsp: LspConfig,
     /// Subagent depth.
     pub subagent: SubagentConfig,
     /// Extra paths the sandboxed child may read or write.
@@ -341,6 +384,7 @@ impl Config {
             skills: SkillsConfig {
                 roots: vec![skills_root],
             },
+            lsp: LspConfig::default(),
             subagent: SubagentConfig::default(),
             sandbox_access: SandboxAccessConfig::default(),
             search: SearchConfig::default(),
@@ -425,6 +469,11 @@ impl Config {
         if let Some(skills) = raw.skills {
             if let Some(roots) = skills.roots {
                 self.skills.roots = roots;
+            }
+        }
+        if let Some(lsp) = raw.lsp {
+            if let Some(servers) = lsp.servers {
+                self.lsp.servers = servers;
             }
         }
         if let Some(subagent) = raw.subagent {
@@ -600,9 +649,66 @@ impl Config {
             .collect()
     }
 
+    /// The LSP entries that cannot be used, in declaration order. A duplicate
+    /// name is ambiguous; an empty command or extension list names nothing a
+    /// manager could start or select.
+    pub fn lsp_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (index, server) in self.lsp.servers.iter().enumerate() {
+            if !seen.insert(server.name.clone()) {
+                warnings.push(format!(
+                    "lsp.servers[{index}] repeats the name {:?}; the first one wins",
+                    server.name
+                ));
+            }
+            if server.name.trim().is_empty() {
+                warnings.push(format!("lsp.servers[{index}] has an empty name"));
+            }
+            if server.command.trim().is_empty() {
+                warnings.push(format!("lsp.servers[{index}] has an empty command"));
+            } else if !program_exists(&server.command) {
+                warnings.push(format!(
+                    "lsp.servers[{index}] ({}) command {:?} was not found; that server is disabled",
+                    server.name, server.command
+                ));
+            }
+            if server.extensions.is_empty() {
+                warnings.push(format!(
+                    "lsp.servers[{index}] ({}) has no extensions; no file can select it",
+                    server.name
+                ));
+            }
+            if server.timeout_ms < 0 {
+                warnings.push(format!(
+                    "lsp.servers[{index}] ({}) has a negative timeoutMs",
+                    server.name
+                ));
+            }
+        }
+        warnings
+    }
+
+    /// Entries a tool manager can actually start. Structurally complete, a
+    /// program this machine can find, and the first declaration of each name.
+    pub fn usable_lsp_servers(&self) -> Vec<&LspServerConfig> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.lsp
+            .servers
+            .iter()
+            .filter(|server| {
+                server.is_complete()
+                    && program_exists(&server.command)
+                    && seen.insert(server.name.clone())
+            })
+            .collect()
+    }
+
     /// Alias kept short for callers that treat every config warning the same.
     pub fn warnings(&self) -> Vec<String> {
-        self.mcp_warnings()
+        let mut warnings = self.mcp_warnings();
+        warnings.extend(self.lsp_warnings());
+        warnings
     }
 
     /// Entries that can be dialled, in declaration order. Exactly the entries
@@ -814,6 +920,51 @@ impl MCPServerConfig {
     }
 }
 
+/// Whether a language-server command can be executed as named.
+///
+/// A path is checked directly. A bare name is looked up in `PATH`, with the
+/// Windows executable extensions from `PATHEXT` (or `.exe`/`.cmd`/`.bat` when
+/// `PATHEXT` is absent). This is deliberately a file check, not a spawn: doctor
+/// and wiring must not start a language server just to decide whether it exists.
+fn program_exists(program: &str) -> bool {
+    let program = program.trim();
+    if program.is_empty() {
+        return false;
+    }
+    let path = Path::new(program);
+    if path.is_absolute() || program.contains('/') || program.contains('\\') {
+        return path.is_file();
+    }
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    let extensions: Vec<String> = if cfg!(windows) {
+        env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| extension.to_ascii_lowercase())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for directory in env::split_paths(&paths) {
+        let candidate = directory.join(program);
+        if candidate.is_file() {
+            return true;
+        }
+        if cfg!(windows) {
+            for extension in &extensions {
+                let candidate = directory.join(format!("{program}{extension}"));
+                if candidate.is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Package-level spelling of [`Config::load`], matching the Go `config.Load`.
 pub fn load(path: &Path) -> Result<Config> {
     Config::load(path)
@@ -885,6 +1036,7 @@ struct RawConfig {
     debug: Option<bool>,
     mcp: Option<RawMCPConfig>,
     skills: Option<RawSkillsConfig>,
+    lsp: Option<RawLspConfig>,
     subagent: Option<RawSubagentConfig>,
     sandbox_access: Option<RawSandboxAccessConfig>,
     search: Option<SearchConfig>,
@@ -904,6 +1056,12 @@ struct RawMCPConfig {
 #[serde(default, rename_all = "camelCase")]
 struct RawSkillsConfig {
     roots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawLspConfig {
+    servers: Option<Vec<LspServerConfig>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

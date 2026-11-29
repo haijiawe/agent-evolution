@@ -38,6 +38,12 @@
 # Agent runtime spill is per-machine and not source; `.hearth/environment.json`
 # still belongs to the project when it exists.
 /.hearth/spill/
+# Background job logs are process-local runtime output, not project source.
+/.hearth/jobs/
+# Pre-edit checkpoints are local recovery data for this machine, not source.
+/.hearth/checkpoints/
+# PTY transcripts are process-local runtime output, not project source.
+/.hearth/pty/
 # Design-skill runs are local evidence (screenshots and generated pages), not a
 # deliverable the repository carries.
 /ui-design-runs/

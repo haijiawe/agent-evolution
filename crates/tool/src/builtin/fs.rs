@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::builtin::checkpoint;
 use crate::builtin::lines;
 use crate::contract::{
     decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
@@ -248,6 +249,30 @@ impl Tool for FsWrite {
                 );
             }
         }
+        let checkpoint = if crate::path::rel(&call.workspace, &absolute).is_some() {
+            match checkpoint::before_write(
+                &call.workspace,
+                std::slice::from_ref(&rel),
+                "fs_write",
+            ) {
+                Ok(checkpoint) => Some(checkpoint),
+                Err(error) => {
+                    return Result::error(
+                        error.code(),
+                        format!(
+                            "fs_write: could not create a checkpoint before writing {rel:?}: {error}; nothing was written"
+                        ),
+                    )
+                }
+            }
+        } else {
+            // An approved escalation may name a path outside the workspace. The
+            // checkpoint store is workspace-scoped by design, so that write is
+            // explicit and un-undoable rather than silently pretending to be
+            // covered. The approval is the authorization; the lack of a
+            // checkpoint is reported below in the result.
+            None
+        };
         if let Some(parent) = absolute.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
                 return path_error("fs_write", &rel, err);
@@ -276,6 +301,11 @@ impl Tool for FsWrite {
         let mut result = Result::ok(format!("wrote {} bytes to {rel}", bytes.len()))
             .with_meta("bytes", json!(bytes.len()))
             .with_meta("path", json!(rel));
+        if let Some(checkpoint) = checkpoint {
+            result = result.with_meta("checkpoint", json!(checkpoint.id));
+        } else {
+            result = result.with_meta("checkpointSkipped", json!("outside_workspace"));
+        }
         if readable {
             if let Some(change) = lines::changed(previous, &args.content) {
                 result = result.with_meta("lines", change.to_json());
@@ -356,6 +386,25 @@ impl Tool for FsEdit {
             content.replacen(&args.old, &args.new, 1)
         };
         let replacements = if args.replace_all { count } else { 1 };
+        let checkpoint = if crate::path::rel(&call.workspace, &absolute).is_some() {
+            match checkpoint::before_write(
+                &call.workspace,
+                std::slice::from_ref(&rel),
+                "fs_edit",
+            ) {
+                Ok(checkpoint) => Some(checkpoint),
+                Err(error) => {
+                    return Result::error(
+                        error.code(),
+                        format!(
+                            "fs_edit: could not create a checkpoint before editing {rel:?}: {error}; nothing was written"
+                        ),
+                    )
+                }
+            }
+        } else {
+            None
+        };
         if let Err(err) = fs::write(&absolute, updated.as_bytes()) {
             return path_error("fs_edit", &rel, err);
         }
@@ -370,6 +419,11 @@ impl Tool for FsEdit {
         let mut result = Result::ok(format!("replaced {replacements} occurrence(s) in {rel}"))
             .with_meta("replacements", json!(replacements))
             .with_meta("path", json!(rel));
+        if let Some(checkpoint) = checkpoint {
+            result = result.with_meta("checkpoint", json!(checkpoint.id));
+        } else {
+            result = result.with_meta("checkpointSkipped", json!("outside_workspace"));
+        }
         // Both texts are in hand right here; the caller downstream will only
         // ever see the second one.
         if let Some(change) = lines::changed(&content, &updated) {
@@ -697,7 +751,7 @@ pub(crate) fn resolve_path(call: &Call, raw: &str) -> std::result::Result<PathBu
     }
 }
 
-fn display_path(call: &Call, path: &Path) -> String {
+pub(crate) fn display_path(call: &Call, path: &Path) -> String {
     crate::path::rel(&call.workspace, path).unwrap_or_else(|| crate::path::absolute_display(path))
 }
 
@@ -1192,6 +1246,106 @@ mod tests {
         assert!(!result.is_error, "{}", result.output);
         let meta = &result.meta;
         assert!(meta.get("lines").is_none(), "{meta:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_write_checkpoints_before_overwriting_and_restores_exactly() {
+        let dir = scratch("write-checkpoint");
+        fs::write(dir.join("a.txt"), "before\n").expect("seed");
+        let result = FsWrite.call(write_call(
+            &dir,
+            json!({"path": "a.txt", "content": "after\n"}),
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        let id = result.meta["checkpoint"]
+            .as_str()
+            .expect("checkpoint id")
+            .to_string();
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("written"),
+            "after\n"
+        );
+
+        let restore = checkpoint::CheckpointTool.call(Call {
+            id: "restore-1".into(),
+            name: "checkpoint".into(),
+            args: json!({"action": "restore", "id": id}),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        });
+        assert!(!restore.is_error, "{}", restore.output);
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("restored"),
+            "before\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restoring_a_checkpoint_deletes_a_file_that_did_not_exist_before() {
+        let dir = scratch("write-checkpoint-new");
+        let result = FsWrite.call(write_call(
+            &dir,
+            json!({"path": "fresh.txt", "content": "created\n"}),
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        let id = result.meta["checkpoint"]
+            .as_str()
+            .expect("checkpoint id")
+            .to_string();
+        assert!(dir.join("fresh.txt").exists());
+
+        let restore = checkpoint::CheckpointTool.call(Call {
+            id: "restore-2".into(),
+            name: "checkpoint".into(),
+            args: json!({"action": "restore", "id": id}),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        });
+        assert!(!restore.is_error, "{}", restore.output);
+        assert!(!dir.join("fresh.txt").exists(), "a new file must disappear");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_edit_checkpoints_before_replacing_and_restores_exactly() {
+        let dir = scratch("edit-checkpoint");
+        fs::write(dir.join("a.txt"), "old\n").expect("seed");
+        let call = Call {
+            id: "edit-1".into(),
+            name: "fs_edit".into(),
+            args: json!({"path": "a.txt", "old": "old", "new": "new"}),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        };
+        let result = FsEdit.call(call);
+        assert!(!result.is_error, "{}", result.output);
+        let id = result.meta["checkpoint"]
+            .as_str()
+            .expect("checkpoint id")
+            .to_string();
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("edited"),
+            "new\n"
+        );
+
+        let restore = checkpoint::CheckpointTool.call(Call {
+            id: "restore-3".into(),
+            name: "checkpoint".into(),
+            args: json!({"action": "restore", "id": id}),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        });
+        assert!(!restore.is_error, "{}", restore.output);
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("restored"),
+            "old\n"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

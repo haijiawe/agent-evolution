@@ -25,9 +25,11 @@ mod buffer;
 mod cmdline;
 mod encoding;
 mod env;
+mod pty;
 mod tree;
 
 pub use encoding::{decode_console_bytes, decode_console_text};
+pub use pty::{PtyOptions, PtySession, PtyStatus};
 
 use buffer::CappedBuffer;
 

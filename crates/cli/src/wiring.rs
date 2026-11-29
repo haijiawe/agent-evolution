@@ -79,9 +79,9 @@ pub type Notes = Vec<String>;
 /// Everything needed to build the tool set for one command.
 pub struct BuildOptions<'a> {
     pub cfg: &'a Config,
-    /// The log this turn appends to. `Some` registers the three context tools;
-    /// `None` leaves them out, because a block is an address into a specific
-    /// log and a tool that cannot resolve one is a trap.
+    /// The log this turn appends to. `Some` registers the four log tools
+    /// (`session_trace` and the three context tools); `None` leaves them out,
+    /// because a tool that cannot resolve one specific log is a trap.
     pub log: Option<PathBuf>,
     pub provider: Arc<dyn Provider>,
     pub model: String,
@@ -825,6 +825,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     let mut tool_options = hearth_tool::Options::new(options.limits);
     tool_options.data_dir = options.data_dir.clone();
     tool_options.goal = options.goal;
+    tool_options.session_log = options.log.clone();
     tool_options.asker = options.asker.clone();
     // The shell tool starts children; this is the enforcer they are submitted to.
     tool_options.sandbox = options.exec_sandbox.clone();
@@ -857,6 +858,41 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     tool_options.browser = hearth_tool::builtin::BrowserCheck::available();
     if !tool_options.browser {
         notes.push("browser_check disabled: Node 22 and Edge/Chrome/Chromium are required".into());
+    }
+    // A real terminal is a full-access capability on this platform. The
+    // Windows enforcer cannot install an AppContainer on ConPTY's raw
+    // CreateProcessW, so confined modes get no `pty` tool rather than a
+    // terminal that silently is not confined.
+    tool_options.pty = cfg!(windows)
+        && options.sandbox == "full-access"
+        && options.remote_fs.is_none()
+        && options.remote.is_none();
+    // Language servers are named by the operator, never discovered on the
+    // model's behalf. An empty list means no `lsp` tool at all.
+    let lsp_servers: Vec<hearth_tool::LspServer> = options
+        .cfg
+        .usable_lsp_servers()
+        .into_iter()
+        .map(|server| hearth_tool::LspServer {
+            name: server.name.clone(),
+            language: server.language.clone(),
+            command: server.command.clone(),
+            args: server.args.clone(),
+            extensions: server.extensions.clone(),
+            timeout_ms: if server.timeout_ms > 0 {
+                server.timeout_ms as u64
+            } else {
+                10_000
+            },
+        })
+        .collect();
+    if !lsp_servers.is_empty() {
+        tool_options.lsp = Some(hearth_tool::LspOptions {
+            servers: lsp_servers,
+        });
+    }
+    for warning in options.cfg.lsp_warnings() {
+        notes.push(warning);
     }
     match hearth_net::Client::new(hearth_net::ClientOptions {
         ca_file: options.cfg.ca_file.as_deref().map(PathBuf::from),
