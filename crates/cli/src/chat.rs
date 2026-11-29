@@ -270,6 +270,7 @@ fn load_config() -> std::result::Result<Config, i32> {
         }
         eprintln!("hearth: {err} (continuing without those servers)");
     }
+    crate::adopt_store_policy(&cfg);
     Ok(cfg)
 }
 
@@ -1373,7 +1374,7 @@ fn execute_turn(
     }
 
     let store = Arc::new(
-        Store::open(&log_path, hearth_session::Options::default())
+        Store::open(&log_path, hearth_session::store::configured())
             .map_err(|e| runtime_error_str(stderr, &format!("open session: {}", e.message())))?,
     );
 

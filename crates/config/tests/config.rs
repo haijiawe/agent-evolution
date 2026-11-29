@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hearth_config::{
-    Config, MCP_TRANSPORT_HTTP, MCP_TRANSPORT_STDIO, SANDBOX_FULL_ACCESS, SANDBOX_WORKSPACE_WRITE,
+    Config, FSYNC_EVERY, FSYNC_TURN, MCP_TRANSPORT_HTTP, MCP_TRANSPORT_STDIO, SANDBOX_FULL_ACCESS,
+    SANDBOX_WORKSPACE_WRITE,
 };
 use hearth_core::ErrorKind;
 
@@ -43,6 +44,28 @@ impl Drop for TempDir {
 
 fn load(path: &Path) -> Config {
     Config::load(path).expect("config loads")
+}
+
+#[test]
+fn store_fsync_defaults_to_turn_and_accepts_every() {
+    // `turn` groups flushes and forces one per turn; `every` pays a device
+    // flush per record. Absent means `turn`, because that is what the shipped
+    // policy measures and what a config file that never heard of this key gets.
+    let dir = TempDir::new("fsync");
+    let absent = load(&dir.file("absent.json", "{}"));
+    assert_eq!(absent.store.fsync, FSYNC_TURN);
+
+    let every = load(&dir.file("every.json", r#"{"store":{"fsync":"every"}}"#));
+    assert_eq!(every.store.fsync, FSYNC_EVERY);
+    assert!(every.validate().is_ok());
+
+    let bad = load(&dir.file("bad.json", r#"{"store":{"fsync":"sometimes"}}"#));
+    let error = bad.validate().expect_err("an unknown policy must be refused");
+    assert!(
+        error.message().contains("store.fsync"),
+        "{}",
+        error.message()
+    );
 }
 
 #[test]

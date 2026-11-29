@@ -107,7 +107,11 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
 - 配置：`<home>/config.json`。顶层键：
   `profile`、`model`、`ca_file`、`data_dir`、`sandbox`、`debug`、`mcp`、`skills`、
   `subagent`、`sandbox_access`、`search`、`plugins`、`experts`、`workbench`、`team`、
-  `endpoint`、`key`。
+  `store`、`endpoint`、`key`。
+- `store.fsync`：`turn`（默认）或 `every`。`turn` 把写盘攒成每 64 条一次、并且每轮
+  结束必落一次；`every` 每条都落。差别只在**未完成**的一轮遇到蓝屏/掉电时能丢多少，
+  进程自己崩了不丢（字节已在页缓存里）。本机实测两者 append 吞吐差约 15 倍
+  （[bench.md](bench.md)）。
 - 数据目录默认就是 home，典型内容：
 
   ```
@@ -124,6 +128,10 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
 1. 关于一个会话的每个事实，都是 `<dataDir>/sessions/<id>.jsonl` 里按顺序追加的一行，永不重写。
 2. 未知的事件**类型**是数据（跳过并计数）；未知的**版本**是错误（拒绝这个文件）。
 3. 该 fail closed 的地方就 fail closed，并说清你没做什么。
+
+落盘时机是这条法则的一部分：一条记录在被 `write` 之后就在文件里、任何读者都读得到，
+但「在设备上」是另一个时刻。出厂策略把落盘攒到一轮结束——所以一轮被报告为完成时它
+已经持久，而掉电只能拿走**还没完成**的那一轮（`store.fsync` 可改回每条一落）。
 
 当前构建认识 36 种事件（契约 [contracts/events-v1.md](contracts/events-v1.md)）：
 

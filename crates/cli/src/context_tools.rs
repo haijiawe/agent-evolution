@@ -45,7 +45,7 @@ pub const CODE_BAD_RANGE: &str = "bad_range";
 
 /// The store for one log. Opening is cheap; the file is only read when asked.
 fn open(log: &Path) -> CoreResult<Store> {
-    Store::open(log, hearth_session::Options::default())
+    Store::open(log, hearth_session::store::configured())
 }
 
 fn read_events(store: &Store) -> CoreResult<Vec<Event>> {

@@ -123,6 +123,11 @@ pub fn wants_help(args: &[String]) -> bool {
 pub fn default_data_dir() -> hearth_core::Result<PathBuf> {
     let path = hearth_config::default_path()?;
     let cfg = hearth_config::Config::load(&path)?;
+    // Every command that resolves a data directory may open a session log, and
+    // this is the only config read most of them do. Adopting here is what makes
+    // `store.fsync` reach `import`, `index` and the session subcommands without
+    // each of them loading the file a second time.
+    adopt_store_policy(&cfg);
     if cfg.data_dir.trim().is_empty() {
         return Err(hearth_core::Error::new(
             hearth_core::ErrorKind::Invalid,
@@ -130,6 +135,28 @@ pub fn default_data_dir() -> hearth_core::Result<PathBuf> {
         ));
     }
     Ok(PathBuf::from(cfg.data_dir.trim()))
+}
+
+/// Adopt the operator's `store.fsync` choice for this process.
+///
+/// Every entry point that loads a configuration and may open a session log
+/// calls this: `chat`, `web`, `verify`, `subagent`, `team`, `doctor`. The store
+/// open sites themselves are spread over a dozen functions with no `Config` in
+/// hand, so the choice is resolved once here and read back through
+/// [`hearth_session::configured`].
+///
+/// First call wins inside the session crate, which is what makes a command that
+/// loads the config twice (`chat --resume`) harmless.
+/// The store policy a configuration names.
+///
+/// Split from [`adopt_store_policy`] so the mapping from the file's string to
+/// the store's numbers can be tested without setting the process-wide policy.
+pub fn store_policy(cfg: &hearth_config::Config) -> hearth_session::Options {
+    hearth_session::policy_for_fsync(cfg.store.fsync == hearth_config::FSYNC_EVERY)
+}
+
+pub fn adopt_store_policy(cfg: &hearth_config::Config) {
+    hearth_session::set_policy(store_policy(cfg));
 }
 
 /// Explodes a Unix timestamp into UTC civil fields: `(year, month, day, hour,

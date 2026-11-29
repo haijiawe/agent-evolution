@@ -28,6 +28,15 @@ pub const SANDBOX_WORKSPACE_WRITE: &str = "workspace-write";
 /// No containment at all; the operator asked for it out loud.
 pub const SANDBOX_FULL_ACCESS: &str = "full-access";
 
+/// Durability policies for the session log, as `store.fsync` spells them.
+///
+/// `turn` groups flushes and forces one at every turn boundary; `every` pays a
+/// device flush per record. Neither changes what a reader sees after a clean
+/// exit — only how much of an *unfinished* turn a power cut can take.
+pub const FSYNC_TURN: &str = "turn";
+/// One flush per record. For hosts where power loss is routine.
+pub const FSYNC_EVERY: &str = "every";
+
 /// MCP transport names, spelled as the clients dial them.
 pub const MCP_TRANSPORT_STDIO: &str = "stdio";
 /// HTTP MCP transport.
@@ -323,6 +332,28 @@ impl Default for WebConfig {
     }
 }
 
+/// The `"store"` object: how the append-only log reaches the device.
+///
+/// This is the one setting that trades a measured factor for a durability
+/// window, so it is explicit rather than automatic: `turn` (the default) flushes
+/// once per 64 records and always at a turn boundary, `every` flushes each
+/// record. On the development machine the two differ by about 15× on the append
+/// path (see the bench's `session_append_shipped` row).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StoreConfig {
+    /// One of the `FSYNC_*` constants.
+    pub fsync: String,
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        StoreConfig {
+            fsync: FSYNC_TURN.to_string(),
+        }
+    }
+}
+
 /// User-level configuration stored in `$HEARTH_HOME/config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -363,6 +394,8 @@ pub struct Config {
     pub team: TeamConfig,
     /// Resident web-host capacity.
     pub web: WebConfig,
+    /// Session-log durability.
+    pub store: StoreConfig,
 }
 
 /// The search endpoint `web_search` posts to.
@@ -425,6 +458,7 @@ impl Config {
             },
             team: TeamConfig::default(),
             web: WebConfig::default(),
+            store: StoreConfig::default(),
         }
     }
 
@@ -566,6 +600,11 @@ impl Config {
                 self.web.resident_idle_secs = idle;
             }
         }
+        if let Some(store) = raw.store {
+            if let Some(fsync) = store.fsync {
+                self.store.fsync = fsync;
+            }
+        }
     }
 
     /// Check the values other packages assume are sound.
@@ -595,6 +634,21 @@ impl Config {
         }
         if self.data_dir.is_empty() {
             return Err(Error::new(ErrorKind::Invalid, "config: dataDir is empty"));
+        }
+        match self.store.fsync.as_str() {
+            FSYNC_TURN | FSYNC_EVERY => {}
+            "" => {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    "config: store.fsync is empty (want turn|every)",
+                ))
+            }
+            other => {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: invalid store.fsync {other:?} (want turn|every)"),
+                ))
+            }
         }
         if self.subagent.max_depth < 0 {
             return Err(Error::new(
@@ -1084,6 +1138,13 @@ struct RawConfig {
     workbench: Option<RawWorkbenchConfig>,
     team: Option<RawTeamConfig>,
     web: Option<RawWebConfig>,
+    store: Option<RawStoreConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawStoreConfig {
+    fsync: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

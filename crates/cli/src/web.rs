@@ -232,6 +232,7 @@ fn load_config(stderr: &mut dyn Write) -> std::result::Result<Config, i32> {
             "hearth web: {err} (continuing without those servers)"
         );
     }
+    crate::adopt_store_policy(&cfg);
     Ok(cfg)
 }
 
@@ -526,7 +527,7 @@ impl WebRunner {
     /// because a summary could not be produced.
     fn compact(&self, session_id: &str) -> Result<bool> {
         let path = self.server.path(session_id);
-        let store = hearth_session::Store::open(&path, hearth_session::Options::default())?;
+        let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
         let mut events: Vec<Event> = Vec::new();
         store.read_from(1, |event| {
             events.push(event.clone());

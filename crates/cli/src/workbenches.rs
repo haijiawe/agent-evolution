@@ -88,7 +88,7 @@ pub fn slug_in_force(log: &Path, fallback: &str) -> hearth_core::Result<String> 
         // Nothing has been written yet, so nothing has been recorded yet.
         return Ok(fallback.to_string());
     }
-    let store = hearth_session::Store::open(log, hearth_session::Options::default())?;
+    let store = hearth_session::Store::open(log, hearth_session::store::configured())?;
     let mut events: Vec<hearth_core::Event> = Vec::new();
     let read = store.read_from(1, |event| {
         events.push(event.clone());

@@ -30,7 +30,10 @@ pub use fork::{fork, ForkOptions, ForkResult};
 pub use projection::{
     Approval, AssistantCall, Counters, Message, Projection, Snapshot, ToolCall, Turn,
 };
-pub use store::{read_values, Options, Store, StoreLock, Tail};
+pub use store::{
+    configured, policy_for_fsync, read_values, set_policy, Options, Store, StoreLock, Tail,
+    DEFAULT_SYNC_EVERY, SYNC_INTERVAL_MS,
+};
 pub use view::{status, title_from_text, SessionView, TITLE_CHARS};
 
 // The envelope is shared vocabulary, not this crate's type: re-export it so a

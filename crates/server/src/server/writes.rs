@@ -116,7 +116,7 @@ impl Server {
         let log_path = self.session_path(&id);
         let _slot = self.session_lock(&id);
         let _guard = lock_slot(&_slot);
-        let store = Store::open(&log_path, hearth_session::store::Options::default())
+        let store = Store::open(&log_path, hearth_session::store::configured())
             .map_err(|error| CreateProblem::Internal(error.to_string()))?;
         let seq = store
             .append(&event)

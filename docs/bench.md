@@ -28,6 +28,7 @@
 | `version_startup` | ms | 越小越好 | 1 次不记录的预热启动 + 20 次 `hearth --version`，每个阶段一次 |
 | `session_append_fsync` | events/sec | 越大越好 | 200 次追加，每条事件一次 fsync，20 个阶段 |
 | `session_append_batch` | events/sec | 越大越好 | 2,000 次追加，`sync_every=100`，20 个阶段 |
+| `session_append_shipped` | events/sec | 越大越好 | 同上，但用 `Options::default()`——二进制真正出厂的那套策略 |
 | `session_replay_10k` | events/sec | 越大越好 | 一份 10,000 × 3,800 字节的日志；重新打开并读回，20 个阶段 |
 | `session_projection_10k` | events/sec | 越大越好 | 同一份日志用 `Projection::fold` 折叠，20 个阶段 |
 | `event_roundtrip` | ns/op | 越小越好 | 20 个阶段 × 1,000 次对一条 4KB 事件的规范编组加解析 |
@@ -36,11 +37,11 @@
 
 **每个指标由两次独立的 `hearth-bench -metric <name>` 子进程测量，取两者中较好的一次。** 顶层父进程只负责找一次 `hearth` 二进制、按顺序启动子进程、收集 JSON 行。这样上一项写的页缓存、磁盘队列或分配器状态不会决定下一项的数字；一次被外部负载打断的测量也不会变成代码回退，真正的回退会在两次里都出现。整轮仍是一个 `-strict` 入口，60 秒预算也仍在父进程里计算，超时就跳过后续指标并写明一行。
 
-容差**按行**存储：`session_append_fsync` 和 `session_append_batch` 是 `0.35`（35%），其余四个是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。
+容差**按行**存储：`session_append_fsync`、`session_append_batch` 和 `session_append_shipped` 是 `0.35`（35%），其余四个是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。
 
 设备噪声大的几行还可以在基线里写可选的绝对边界：
 
-- `floor`：越大越好的指标的下限。当前 `session_append_batch = 25,000 events/sec`、`session_replay_10k = 100,000 events/sec`。有 `floor` 时，低于它才是回退；与历史值的百分比只打印出来作诊断，不再决定红绿。
+- `floor`：越大越好的指标的下限。当前 `session_append_batch = 25,000 events/sec`、`session_append_shipped = 20,000 events/sec`、`session_replay_10k = 100,000 events/sec`。有 `floor` 时，低于它才是回退；与历史值的百分比只打印出来作诊断，不再决定红绿。`shipped` 这一行的意义是：只有当有人把默认策略改回每条一 fsync 时它才会掉下去，而那正是它要抓的。
 - `ceiling`：越小越好的指标的上限。当前只有 Windows 的 `version_startup = 12 ms`。桌面被占用时 7–10 ms 是正常噪声；超过 12 ms 才是启动路径回退。
 
 没有 `floor`/`ceiling` 的行仍按百分比容差比较。边界和容差一样是文档的一部分，不是命令行开关——改它要改基线并写清理由。
@@ -154,7 +155,7 @@ cargo run --release -q -p hearth-bench --offline -- -strict
 cargo run --release -q -p hearth-bench --offline -- -out scripts/bench/baseline.json -baseline ""
 ```
 
-`--release` 不是优化建议，它是计量单位的一部分。六个指标分别在自己的子进程里测；debug 构建量的是 debug profile，比每条记录都低 4–15×（同一台机器上 `event_roundtrip` 在 debug 里是 91,792 ns/op，在 release 里是 2,840 ns/op）。`Makefile` 的 `bench-*` 目标与 `.github/workflows/bench.yml` 都会带上它；一个照着不加 `--release` 的命令去跑的运维，会看到每个指标都回退，而没有一个是真实的。
+`--release` 不是优化建议，它是计量单位的一部分。每个指标都在自己的子进程里测；debug 构建量的是 debug profile，比每条记录都低 4–15×（同一台机器上 `event_roundtrip` 在 debug 里是 91,792 ns/op，在 release 里是 2,840 ns/op）。`Makefile` 的 `bench-*` 目标与 `.github/workflows/bench.yml` 都会带上它；一个照着不加 `--release` 的命令去跑的运维，会看到每个指标都回退，而没有一个是真实的。
 
 集成已经就位：`tools/bench` 是 workspace 成员，`Makefile` 有 `bench-run` / `bench-record` / `bench-check`，`bench.yml` 给每个 runner 记录一份产物。工作流是手动的（`workflow_dispatch`），所以记录永远不会搭上普通 push 的顺风车。
 
@@ -241,3 +242,38 @@ Windows 开发机（rustc 1.100.0，windows/amd64）在同一天复测了同一�
 3. 只有 `no-fsync` 也显著低于基线时，才去查 `crates/session` 的编码/分配路径；`event.clone()` 与 `canonical()` 是首要候选，fsync 语义不动。
 
 这个开关永远不写 `scripts/bench/baseline.json`，也不参与 `-strict`；它的输出是诊断证据，不是门禁数字。`scripts/bench/baseline.json` 的 Windows `session_append_batch` 保持 2026-11-19 的 89,477/s，没有被这一轮的慢状态覆盖；2026-11-29 只给它加了 `floor: 25000`，并把测量改成每指标独立进程。
+
+## 出厂策略：分组提交与借用编码（2026-11-29）
+
+上一节最后一句写的是「`event.clone()` 与 `canonical()` 是首要候选，fsync 语义不动」。这一轮把两件事都做了，其中 fsync 语义的改动是明确的取舍，不是顺手。
+
+**分组提交。** `Options::default()` 以前是 `sync_every = 0`（每条一次 `sync_data`）。现在攒到 64 条、或距上次刷盘满 200 ms 就落一次，另外三个边界强制落盘：`turn/end` 之后（`EventLog::sync`）、HTTP 把一行回给客户端之前、`close`。`Options::every_append()` 保留旧语义。
+
+丢什么、不丢什么：
+
+| 情况 | 结果 |
+| --- | --- |
+| 进程 panic / Ctrl-C / 被杀 | 一条不丢：`write` 返回的字节在页缓存里，另一个进程打开同一文件就读得到 |
+| 蓝屏 / 断电 / 内核 panic | 丢未完成那一轮的记录 + 长轮次最后 200 ms |
+| 正常退出 | `close` 落盘 |
+
+`store.fsync` 是回退开关：`turn`（默认）/ `every`。跑了 `hearth doctor` 验证两条路径——`every` 报 `OK config valid`，`sometimes` 报 `FAIL config: invalid store.fsync "sometimes" (want turn|every)`。
+
+**借用编码。** `append_to` 原来先 `event.clone()`（连 payload 的 `Value` 树），再走 `canonical()` 里的 `to_value` 建第二棵树，再序列化成 `String`。现在 `RecordRef` 借用 `&str`/`&Value`，按 `canonical` 的键序手写序列化进 `Inner.line` 这个复用缓冲。`canonical` 的排序来自 `BTreeMap`，这里的排序是手写的，所以 `crates/core/src/event.rs` 里有一个测试逐个 `EventType` 比对两种编码的字节，另外覆盖三个省略成员（`turn`/`step`/`payload` 缺席而不是 null）。
+
+同一台 Windows 开发机（rustc 1.100.0，release）：
+
+| 指标 | 改动前 | 改动后 |
+| --- | --- | --- |
+| `session_append_fsync` | 3,893–4,667 /s | 3,110–4,663 /s（不变，语义未动） |
+| `session_append_batch` | 45,761–78,833 /s | 38,127–47,931 /s |
+| `session_append_shipped` | （不存在） | 48,110–75,073 /s |
+| 纯编码（`-append-profile` 的 `no-fsync`） | 123,687 /s（8.1 µs） | 137,218 /s（7.3 µs） |
+| `session_replay_10k` | 137,935–142,011 /s | 134,992–146,500 /s |
+| `event_roundtrip` | 2,667–2,691 ns | 2,660–2,707 ns |
+
+`shipped` 与 `fsync` 的比值是本轮真正的数字：**3,110 → 48,110，约 15 倍**。`batch` 一行的区间没有变窄，说明这条指标的抖动仍然来自设备；`shipped` 因此也给了 `floor = 20,000`，它要抓的是「默认值被改回每条一 fsync」，不是设备快慢。
+
+**fat LTO 试过，退回了。** 构建 72.7 s → 115.4 s（+59%），`event_roundtrip` 4,703 → 4,562 ns、`session_replay_10k` 71,657 → 131,851 /s——方向相反，且两次都在本机当天 ±40% 的噪声里。测不出差别的优化不值得多付 59% 的构建时间，`lto` 保持 `thin`。
+
+一行提醒下一个接手的人：这一小时里 `session_append_fsync` 单次测得 694.8 /s，十分钟后同一棵树的静默重跑是 3,438 /s。机器上有并发写就会掉到 1/6，这不是代码。

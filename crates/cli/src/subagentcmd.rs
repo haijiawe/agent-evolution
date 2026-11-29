@@ -157,7 +157,9 @@ fn resolve_data_dir(opt: &Options) -> std::result::Result<PathBuf, i32> {
 /// commands because the data dir and model can be given on the command line.
 fn load_config() -> Option<hearth_config::Config> {
     let path = hearth_config::default_path().ok()?;
-    hearth_config::Config::load(&path).ok()
+    let cfg = hearth_config::Config::load(&path).ok()?;
+    crate::adopt_store_policy(&cfg);
+    Some(cfg)
 }
 
 /// The named backends from config, and whether each program can be found. The
@@ -814,7 +816,7 @@ mod tests {
         std::fs::create_dir_all(&sessions).expect("sessions dir");
         let session = "root-session-0001";
         let path = sessions.join(format!("{session}.jsonl"));
-        let store = hearth_session::Store::open(&path, hearth_session::Options::default())
+        let store = hearth_session::Store::open(&path, hearth_session::store::configured())
             .expect("store opens");
         store
             .append(&hearth_core::Event::new(

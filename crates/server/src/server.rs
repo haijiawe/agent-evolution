@@ -690,7 +690,7 @@ impl Server {
                 None => {
                     let store = Arc::new(Store::open(
                         path.clone(),
-                        hearth_session::store::Options::default(),
+                        hearth_session::store::configured(),
                     )?);
                     writers.insert(session_id.to_string(), Arc::clone(&store));
                     store

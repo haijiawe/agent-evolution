@@ -338,6 +338,7 @@ fn load_config(stderr: &mut dyn Write) -> Result<Config, i32> {
             return Err(EXIT_FAILURE);
         }
     }
+    crate::adopt_store_policy(&cfg);
     Ok(cfg)
 }
 

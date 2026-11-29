@@ -63,7 +63,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("s.jsonl");
-        let store = hearth_session::Store::open(&path, hearth_session::Options::default())
+        let store = hearth_session::Store::open(&path, hearth_session::store::configured())
             .expect("open store");
         for event in events {
             store.append(event).expect("append");

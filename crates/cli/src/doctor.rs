@@ -201,7 +201,10 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
 
     let loaded = Config::load(Path::new(&config_path));
     let (config, config_err) = match loaded {
-        Ok(cfg) => (Some(cfg), None),
+        Ok(cfg) => {
+            crate::adopt_store_policy(&cfg);
+            (Some(cfg), None)
+        }
         Err(err) => (None, Some(err)),
     };
     let workspace = std::env::current_dir()

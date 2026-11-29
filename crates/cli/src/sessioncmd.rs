@@ -152,7 +152,7 @@ fn run_archive(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) 
         );
         return EXIT_FAILURE;
     }
-    let store = match hearth_session::Store::open(&path, hearth_session::Options::default()) {
+    let store = match hearth_session::Store::open(&path, hearth_session::store::configured()) {
         Ok(store) => store,
         Err(err) => {
             let _ = writeln!(

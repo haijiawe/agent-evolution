@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use hearth_core::Result as CoreResult;
 use hearth_goal::{Action, CasOutcome, Goal, Status, StopReason};
-use hearth_session::{Options as StoreOptions, Store};
+use hearth_session::Store;
 
 use crate::{one_line, write_json, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 
@@ -140,7 +140,7 @@ fn open_for_write(path: &Path) -> CoreResult<Store> {
             )
         })?;
     }
-    Store::open(path, StoreOptions::default())
+    Store::open(path, hearth_session::store::configured())
 }
 
 /// Append one goal event, then drop the handle: see the module comment.
@@ -159,7 +159,7 @@ pub fn read_events(path: &Path) -> CoreResult<Vec<hearth_core::Event>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let store = Store::open(path, StoreOptions::default())?;
+    let store = Store::open(path, hearth_session::store::configured())?;
     let mut events = Vec::new();
     store.read_from(0, |event| {
         events.push(event.clone());
@@ -768,8 +768,8 @@ mod tests {
         let _ = start_goal(&path, "s", "ship P3", 5).expect("start");
 
         // Two independent handles on the same log, each folded before any write.
-        let entrant_a = Store::open(&path, StoreOptions::default()).expect("open a");
-        let entrant_b = Store::open(&path, StoreOptions::default()).expect("open b");
+        let entrant_a = Store::open(&path, hearth_session::Options::default()).expect("open a");
+        let entrant_b = Store::open(&path, hearth_session::Options::default()).expect("open b");
         let goal_a = open_goal(&path).expect("read a").expect("present");
         let goal_b = open_goal(&path).expect("read b").expect("present");
         assert_eq!(goal_a.revision, 0);
@@ -809,8 +809,8 @@ mod tests {
         let path = temp_dir("cas-overlap").join("s.jsonl");
         let _ = start_goal(&path, "s", "ship overlap", 5).expect("start");
         let stores = [
-            Arc::new(Store::open(&path, StoreOptions::default()).expect("open a")),
-            Arc::new(Store::open(&path, StoreOptions::default()).expect("open b")),
+            Arc::new(Store::open(&path, hearth_session::Options::default()).expect("open a")),
+            Arc::new(Store::open(&path, hearth_session::Options::default()).expect("open b")),
         ];
         let goal = open_goal(&path).expect("read").expect("present");
         assert_eq!(goal.revision, 0);

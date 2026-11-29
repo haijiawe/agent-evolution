@@ -182,6 +182,7 @@ fn config_for(opt: &Options) -> hearth_config::Config {
     if !opt.data_dir.trim().is_empty() {
         cfg.data_dir = opt.data_dir.trim().to_string();
     }
+    crate::adopt_store_policy(&cfg);
     cfg
 }
 

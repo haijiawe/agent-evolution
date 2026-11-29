@@ -79,6 +79,43 @@ impl Options {
     }
 }
 
+/// The policy this process resolved at startup.
+///
+/// The store is opened in a dozen places — CLI verbs, the HTTP routes, the goal
+/// fence — and none of them holds the `Config`. Threading it down would add an
+/// argument to ten functions to move one value that cannot differ per caller:
+/// one process has one operator, so one policy. `set_policy` runs once in
+/// wiring; every later open asks [`configured`].
+static POLICY: OnceLock<Options> = OnceLock::new();
+
+/// Adopt `options` for every `Store` opened after this call.
+///
+/// Returns false when a policy was already set. First writer wins on purpose: a
+/// test that opened a store before wiring ran keeps the built-in default rather
+/// than changing behaviour halfway through.
+pub fn set_policy(options: Options) -> bool {
+    POLICY.set(options).is_ok()
+}
+
+/// The policy in force, which is the built-in grouped one until wiring says
+/// otherwise.
+pub fn configured() -> Options {
+    POLICY.get().copied().unwrap_or_default()
+}
+
+/// Map the operator's `store.fsync` choice onto a policy.
+///
+/// `turn` is the default and means "durable when the turn is reported
+/// complete"; `every` buys a device flush per record at roughly a fifteenth of
+/// the append throughput (bench: `session_append_shipped`).
+pub fn policy_for_fsync(every: bool) -> Options {
+    if every {
+        Options::every_append()
+    } else {
+        Options::default()
+    }
+}
+
 struct Inner {
     file: Option<File>,
     path: PathBuf,

@@ -2195,7 +2195,7 @@ mod tests {
 
         let log_path = data_dir.join("s_hook.jsonl");
         let store = Arc::new(
-            hearth_session::Store::open(&log_path, hearth_session::Options::default())
+            hearth_session::Store::open(&log_path, hearth_session::store::configured())
                 .expect("open the store"),
         );
         let recorder = Arc::new(RecordingProvider::new());
@@ -2263,7 +2263,7 @@ mod tests {
 
         let log_path = data_dir.join("s_plain.jsonl");
         let store = Arc::new(
-            hearth_session::Store::open(&log_path, hearth_session::Options::default())
+            hearth_session::Store::open(&log_path, hearth_session::store::configured())
                 .expect("open the store"),
         );
         let recorder = Arc::new(RecordingProvider::new());
@@ -2683,7 +2683,7 @@ mod tests {
 
         let log_path = data_dir.join("s_tool_hook.jsonl");
         let store = Arc::new(
-            hearth_session::Store::open(&log_path, hearth_session::Options::default())
+            hearth_session::Store::open(&log_path, hearth_session::store::configured())
                 .expect("open the store"),
         );
         let runner = Arc::new(ToolHookRunner {
