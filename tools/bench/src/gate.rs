@@ -29,6 +29,10 @@ pub const FLOOR_BATCH: f64 = 25_000.0;
 pub const FLOOR_SHIPPED: f64 = 20_000.0;
 pub const FLOOR_REPLAY: f64 = 100_000.0;
 pub const CEILING_WINDOWS_STARTUP: f64 = 12.0;
+/// Opening a 40 MiB log reads its tail: 0.3-0.7 ms here, against 40 ms when the
+/// open still parsed every record. The ceiling is "the open is not walking the
+/// file", not a tight bound on a cheap operation.
+pub const CEILING_OPEN_10K: f64 = 5.0;
 
 pub fn default_floor(name: &str) -> Option<f64> {
     match name {
@@ -40,7 +44,9 @@ pub fn default_floor(name: &str) -> Option<f64> {
 }
 
 pub fn default_ceiling(name: &str, os: &str) -> Option<f64> {
-    if name == "version_startup" && os == "windows" {
+    if name == "session_open_10k" {
+        Some(CEILING_OPEN_10K)
+    } else if name == "version_startup" && os == "windows" {
         Some(CEILING_WINDOWS_STARTUP)
     } else {
         None
@@ -50,7 +56,10 @@ pub fn default_ceiling(name: &str, os: &str) -> Option<f64> {
 pub fn default_tolerance(name: &str) -> f64 {
     if matches!(
         name,
-        "session_append_fsync" | "session_append_batch" | "session_append_shipped"
+        "session_append_fsync"
+            | "session_append_batch"
+            | "session_append_shipped"
+            | "session_open_10k"
     ) {
         TOLERANCE_IO
     } else {
@@ -334,6 +343,7 @@ mod tests {
     fn default_tolerances_match_the_metric_table() {
         assert_eq!(default_tolerance("session_append_fsync"), 0.35);
         assert_eq!(default_tolerance("session_append_batch"), 0.35);
+        assert_eq!(default_tolerance("session_open_10k"), 0.35);
         for name in [
             "version_startup",
             "session_replay_10k",
@@ -349,6 +359,14 @@ mod tests {
         assert_eq!(default_floor("session_append_batch"), Some(FLOOR_BATCH));
         assert_eq!(default_floor("session_replay_10k"), Some(FLOOR_REPLAY));
         assert_eq!(default_floor("event_roundtrip"), None);
+        assert_eq!(
+            default_ceiling("session_open_10k", "windows"),
+            Some(CEILING_OPEN_10K)
+        );
+        assert_eq!(
+            default_ceiling("session_open_10k", "linux"),
+            Some(CEILING_OPEN_10K)
+        );
         assert_eq!(
             default_ceiling("version_startup", "windows"),
             Some(CEILING_WINDOWS_STARTUP)

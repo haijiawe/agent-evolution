@@ -1,4 +1,4 @@
-//! The six measurements. All session work goes through hearth-core and
+//! The eight measurements. All session work goes through hearth-core and
 //! hearth-session; everything else is std plus the workspace's JSON door.
 //!
 //! A "phase" is one timing sample. `value` is the fastest phase, and
@@ -211,6 +211,41 @@ pub fn session_append_shipped() -> Result<Stat, String> {
     append_throughput("shipped", options.sync_every, BATCH_APPENDS, options.no_fsync)
 }
 
+/// One `Store::open` on the 10,000 × 4 KiB log, per phase. Unit: milliseconds.
+///
+/// `session_replay_10k` includes the open, but its floor was set while the open
+/// still walked the whole file — putting that walk back costs 40 ms and the
+/// floor would not notice, because 148k events/sec is still above 100k. This
+/// row is what notices: ~0.4 ms with the tail scan, ~40 ms without it.
+pub fn session_open_10k() -> Result<Stat, String> {
+    let dir = temp_dir("open")?;
+    let path = dir.join("log.jsonl");
+    make_big_log(&path, "bench-open")?;
+    let mut samples = Vec::with_capacity(PHASES);
+    for _ in 0..PHASES {
+        let elapsed_ms = stats::measure_phase(|| {
+            let store = Store::open(
+                &path,
+                Options {
+                    sync_every: usize::MAX,
+                    no_fsync: true,
+                },
+            )
+            .map_err(|e| format!("bench: open: {e}"))?;
+            if store.last_seq() != LOG_EVENTS as u64 {
+                return Err(format!(
+                    "bench: open reported {} records",
+                    store.last_seq()
+                ));
+            }
+            Ok(())
+        })?;
+        samples.push(elapsed_ms);
+    }
+    let _ = fs::remove_dir_all(&dir);
+    Ok(stats::make_stat(&samples, "ms"))
+}
+
 /// Decompose `session_append_batch` into its three candidate costs.
 ///
 /// Same event size, same fresh-file-per-phase discipline as the gate metric; the
@@ -397,11 +432,12 @@ fn row(name: &str, unit: &str, stat: Stat) -> MetricRow {
 }
 
 /// Name and unit of every metric, in the order a run reports them.
-pub const METRICS: [(&str, &str); 7] = [
+pub const METRICS: [(&str, &str); 8] = [
     ("version_startup", "ms"),
     ("session_append_fsync", "events/sec"),
     ("session_append_batch", "events/sec"),
     ("session_append_shipped", "events/sec"),
+    ("session_open_10k", "ms"),
     ("session_replay_10k", "events/sec"),
     ("session_projection_10k", "events/sec"),
     ("event_roundtrip", "ns/op"),
@@ -439,6 +475,7 @@ pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
         "session_append_fsync" => session_append_fsync()?,
         "session_append_batch" => session_append_batch()?,
         "session_append_shipped" => session_append_shipped()?,
+        "session_open_10k" => session_open_10k()?,
         "session_replay_10k" => session_replay_10k()?,
         "session_projection_10k" => session_projection_10k()?,
         "event_roundtrip" => event_roundtrip()?,
@@ -447,7 +484,7 @@ pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
     Ok(row(name, unit, stat))
 }
 
-/// Run all six metrics, each in its own child process, skipping any that would
+/// Run every metric, each in its own child process, skipping any that would
 /// exceed the 60s budget.
 ///
 /// Why child processes: before this, `session_append_fsync` ran immediately

@@ -211,7 +211,14 @@ impl Store {
     ///
     /// The version check happens before any truncation. A v2 log is someone
     /// else's truth; rewriting even its torn tail would destroy data this
-    /// build cannot interpret, so refusal must be complete.
+    /// build cannot interpret, so the tail's version is decided before the file
+    /// is shortened.
+    ///
+    /// Only the tail is examined. A record the scan cannot read somewhere in
+    /// the middle is refused when a reader reaches it, with the file left
+    /// exactly as it was: walking the whole file at every open cost 40 ms on a
+    /// 40 MiB log, and the repair it bought was the deletion of every record
+    /// after the damage.
     ///
     /// Open does **not** acquire the lifetime writer lock: a read-only caller
     /// (list, search, a CLI inspection) must be able to open while a writer is
@@ -760,10 +767,171 @@ impl Tail {
     }
 }
 
+/// How much of the end of the log the tail scan reads on its first attempt.
+/// A record can be larger (payloads are unbounded), so the window doubles until
+/// it holds a whole line.
+const TAIL_WINDOW: u64 = 64 * 1024;
+
 /// Result of the open-time scan: `(last_seq, byte offset after the last
 /// complete record)`. A missing file is `(0, None)` and is created by the
 /// caller; a file that exists but has no complete record is `(0, Some(0))`.
+///
+/// The scan starts at the end. Opening a 40 MiB log used to parse every record
+/// into a `Value` to learn two numbers the last line already carries; that was
+/// 40 ms per open on this machine, paid by every CLI command and by every HTTP
+/// write that opens a store. The tail answers the same question: the last
+/// complete record holds the highest `seq` (the numbers are dense and append
+/// only), and everything after it is blank or torn.
+///
+/// The front scan remains for the case the tail cannot answer - a file whose
+/// last complete record is itself unreadable. That is a damaged file, and a
+/// byte-by-byte walk is the only honest way to find its last good prefix.
 fn scan_log(path: &Path) -> Result<(u64, Option<u64>)> {
+    match scan_tail(path)? {
+        Some((last_seq, good)) => Ok((last_seq, Some(good))),
+        None => scan_from_the_front(path),
+    }
+}
+
+fn grow_window(window: u64, size: u64) -> u64 {
+    window.saturating_mul(2).min(size)
+}
+
+/// `Some((last_seq, good))` when the end of the file settles the question,
+/// `None` when the caller must walk the whole file.
+fn scan_tail(path: &Path) -> Result<Option<(u64, u64)>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        // A missing file is the caller's to create; the front scan says so.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let size = file.metadata()?.len();
+    if size == 0 {
+        return Ok(Some((0, 0)));
+    }
+
+    let mut window = TAIL_WINDOW;
+    'window: loop {
+        let start = size.saturating_sub(window);
+        let mut buf = vec![0u8; (size - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf)?;
+
+        // A record without its newline is a torn write; the good prefix stops
+        // at the last newline, and everything past it is what `open` truncates.
+        let region_end = if buf.last() == Some(&b'\n') {
+            size
+        } else if let Some(index) = buf.iter().rposition(|&byte| byte == b'\n') {
+            start + index as u64 + 1
+        } else if start > 0 {
+            window = grow_window(window, size);
+            continue 'window;
+        } else {
+            // One unterminated line and nothing else: nothing to salvage here.
+            return Ok(None);
+        };
+
+        let body = &buf[..(region_end - start) as usize];
+        let mut end = body.len();
+        loop {
+            if end == 0 {
+                if start > 0 {
+                    window = grow_window(window, size);
+                    continue 'window;
+                }
+                // Blank lines all the way down: a valid, empty prefix.
+                return Ok(Some((0, region_end)));
+            }
+            let line_end = end - 1;
+            let line_start = body[..line_end]
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(0, |index| index + 1);
+            let line = &body[line_start..line_end];
+            if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                end = line_start;
+                continue;
+            }
+            if line_start == 0 && start > 0 {
+                // The record starts before the window; read more of it.
+                window = grow_window(window, size);
+                continue 'window;
+            }
+            let Ok(text) = std::str::from_utf8(line) else {
+                return Ok(None);
+            };
+            return match scan_line(path, text.trim())? {
+                Some(seq) => Ok(Some((seq, region_end))),
+                None => Ok(None),
+            };
+        }
+    }
+}
+
+/// The envelope checks every scan has always made, on one line. `Ok(None)`
+/// means "the valid prefix ends before this line"; an unsupported version is
+/// an error, because it must be refused before anything is truncated.
+fn scan_line(path: &Path, text: &str) -> Result<Option<u64>> {
+    let tree: serde_json::Value = match serde_json::from_str(text) {
+        Ok(tree) => tree,
+        Err(_) => return Ok(None),
+    };
+    match tree.get("v").and_then(serde_json::Value::as_u64) {
+        Some(v) if v == FORMAT_VERSION as u64 => {}
+        Some(v) => {
+            return Err(Error::new(
+                ErrorKind::UnsupportedVersion,
+                format!(
+                    "store: unsupported event version v{v} in {}; this build reads v{FORMAT_VERSION}",
+                    path.display()
+                ),
+            ))
+        }
+        None => {
+            return Err(Error::new(
+                ErrorKind::UnsupportedVersion,
+                format!(
+                    "store: record without a version in {}; this build reads v{FORMAT_VERSION}",
+                    path.display()
+                ),
+            ))
+        }
+    }
+
+    // Cheap envelope check: enough to know whether this line is a committed
+    // event before trusting its seq. Payload members are deliberately not
+    // inspected here.
+    let seq = tree
+        .get("seq")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let id = tree
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let session = tree
+        .get("session")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let typ = tree
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let ts = tree
+        .get("ts")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    if seq == 0 || id.is_empty() || session.is_empty() || typ.is_empty() || ts <= 0 {
+        return Ok(None);
+    }
+    Ok(Some(seq))
+}
+
+/// The original open-time scan: read the whole file, stop at the first line
+/// that is not a committed record, truncate the rest. Kept for the damaged
+/// files the tail scan refuses to judge, and used by nothing else.
+fn scan_from_the_front(path: &Path) -> Result<(u64, Option<u64>)> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, None)),
@@ -796,61 +964,13 @@ fn scan_log(path: &Path) -> Result<(u64, Option<u64>)> {
             continue;
         }
 
-        let tree: serde_json::Value = match serde_json::from_str(text) {
-            Ok(tree) => tree,
-            Err(_) => break,
-        };
-        match tree.get("v").and_then(serde_json::Value::as_u64) {
-            Some(v) if v == FORMAT_VERSION as u64 => {}
-            Some(v) => {
-                return Err(Error::new(
-                    ErrorKind::UnsupportedVersion,
-                    format!(
-                        "store: unsupported event version v{v} in {}; this build reads v{FORMAT_VERSION}",
-                        path.display()
-                    ),
-                ))
+        match scan_line(path, text)? {
+            Some(seq) => {
+                last_seq = seq;
+                good = pos as u64;
             }
-            None => {
-                return Err(Error::new(
-                    ErrorKind::UnsupportedVersion,
-                    format!(
-                        "store: record without a version in {}; this build reads v{FORMAT_VERSION}",
-                        path.display()
-                    ),
-                ))
-            }
+            None => break,
         }
-
-        // Cheap envelope check: enough to know whether this line is a
-        // committed event before trusting its seq. Payload members are
-        // deliberately not inspected here.
-        let seq = tree
-            .get("seq")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let id = tree
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let session = tree
-            .get("session")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let typ = tree
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let ts = tree
-            .get("ts")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
-        if seq == 0 || id.is_empty() || session.is_empty() || typ.is_empty() || ts <= 0 {
-            break;
-        }
-
-        last_seq = seq;
-        good = pos as u64;
     }
     Ok((last_seq, Some(good)))
 }

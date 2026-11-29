@@ -36,7 +36,7 @@ impl Default for Options {
 pub fn usage() -> String {
     "usage: hearth-bench [flags]\n\
        \n\
-       Runs six metrics and prints p50/p95, the fastest-phase value and its tolerance.\n\
+       Runs every metric and prints p50/p95, the fastest-phase value and its tolerance.\n\
        \n\
        Flags (Go oracle compatible):\n\
        \x20 -out <path>          merge this run into the baseline document at <path>\n\

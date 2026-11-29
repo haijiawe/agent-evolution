@@ -346,7 +346,21 @@ impl Event {
     }
 
     /// Parse one line of a log.
+    ///
+    /// The well-formed case is one pass: `from_str::<Event>` reads straight
+    /// into the struct, where the two-pass route below builds a `Value` tree
+    /// and then walks it again. On a 4 KiB record that is 1.6 µs -> 0.9 µs.
+    ///
+    /// Everything else keeps the old route, because the error kinds and their
+    /// messages are part of the contract ("unsupported version" must not turn
+    /// into "missing field"), and only it produces them.
     pub fn parse_line(line: &str) -> Result<Event> {
+        if let Ok(event) = serde_json::from_str::<Event>(line) {
+            if event.v == FORMAT_VERSION {
+                event.validate()?;
+                return Ok(event);
+            }
+        }
         let tree: Value = serde_json::from_str(line).map_err(|e| {
             Error::new(ErrorKind::Json, format!("invalid JSON: {e}")).with_source(e)
         })?;

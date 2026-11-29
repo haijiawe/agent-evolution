@@ -29,6 +29,7 @@
 | `session_append_fsync` | events/sec | 越大越好 | 200 次追加，每条事件一次 fsync，20 个阶段 |
 | `session_append_batch` | events/sec | 越大越好 | 2,000 次追加，`sync_every=100`，20 个阶段 |
 | `session_append_shipped` | events/sec | 越大越好 | 同上，但用 `Options::default()`——二进制真正出厂的那套策略 |
+| `session_open_10k` | ms | 越小越好 | 同一份 10,000 × 3,800 字节日志重新打开一次（`Store::open`），20 个阶段 |
 | `session_replay_10k` | events/sec | 越大越好 | 一份 10,000 × 3,800 字节的日志；重新打开并读回，20 个阶段 |
 | `session_projection_10k` | events/sec | 越大越好 | 同一份日志用 `Projection::fold` 折叠，20 个阶段 |
 | `event_roundtrip` | ns/op | 越小越好 | 20 个阶段 × 1,000 次对一条 4KB 事件的规范编组加解析 |
@@ -37,12 +38,12 @@
 
 **每个指标由两次独立的 `hearth-bench -metric <name>` 子进程测量，取两者中较好的一次。** 顶层父进程只负责找一次 `hearth` 二进制、按顺序启动子进程、收集 JSON 行。这样上一项写的页缓存、磁盘队列或分配器状态不会决定下一项的数字；一次被外部负载打断的测量也不会变成代码回退，真正的回退会在两次里都出现。整轮仍是一个 `-strict` 入口，60 秒预算也仍在父进程里计算，超时就跳过后续指标并写明一行。
 
-容差**按行**存储：`session_append_fsync`、`session_append_batch` 和 `session_append_shipped` 是 `0.35`（35%），其余四个是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。
+容差**按行**存储：`session_append_fsync`、`session_append_batch`、`session_append_shipped` 和 `session_open_10k` 是 `0.35`（35%），其余四个是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。
 
 设备噪声大的几行还可以在基线里写可选的绝对边界：
 
 - `floor`：越大越好的指标的下限。当前 `session_append_batch = 25,000 events/sec`、`session_append_shipped = 20,000 events/sec`、`session_replay_10k = 100,000 events/sec`。有 `floor` 时，低于它才是回退；与历史值的百分比只打印出来作诊断，不再决定红绿。`shipped` 这一行的意义是：只有当有人把默认策略改回每条一 fsync 时它才会掉下去，而那正是它要抓的。
-- `ceiling`：越小越好的指标的上限。当前只有 Windows 的 `version_startup = 12 ms`。桌面被占用时 7–10 ms 是正常噪声；超过 12 ms 才是启动路径回退。
+- `ceiling`：越小越好的指标的上限。当前 Windows 的 `version_startup = 12 ms`，以及所有平台的 `session_open_10k = 5 ms`。桌面被占用时 7–10 ms 是正常噪声；超过 12 ms 才是启动路径回退。打开一份 40 MiB 日志现在是 0.24 ms 量级，5 ms 这条线要抓的是「有人把全量扫描放回来了」，不是毫秒级抖动。
 
 没有 `floor`/`ceiling` 的行仍按百分比容差比较。边界和容差一样是文档的一部分，不是命令行开关——改它要改基线并写清理由。
 
@@ -277,3 +278,35 @@ Windows 开发机（rustc 1.100.0，windows/amd64）在同一天复测了同一�
 **fat LTO 试过，退回了。** 构建 72.7 s → 115.4 s（+59%），`event_roundtrip` 4,703 → 4,562 ns、`session_replay_10k` 71,657 → 131,851 /s——方向相反，且两次都在本机当天 ±40% 的噪声里。测不出差别的优化不值得多付 59% 的构建时间，`lto` 保持 `thin`。
 
 一行提醒下一个接手的人：这一小时里 `session_append_fsync` 单次测得 694.8 /s，十分钟后同一棵树的静默重跑是 3,438 /s。机器上有并发写就会掉到 1/6，这不是代码。
+
+## 打开日志不再重读全文（2026-11-29，第二轮）
+
+`session_replay_10k` 一直稳定在 135k–148k events/sec，看上去没有可动的地方。把它拆开才看到这个数字有一半不在解析上：`Store::open` 会把整个文件读进内存、逐行 `serde_json::from_str::<Value>`，只为了得到两个数——`last_seq` 和「最后一条完整记录的结束偏移」。在 10,000 × 4 KiB 的日志上，那是开一次 39–41 ms；而把它读回十个事件只要 45 ms。也就是说，「重新打开一份会话」有一半时间花在回答一个尾部一行就能回答的问题。
+
+改动在 `crates/session/src/store.rs`：
+
+- `scan_log` 先从文件末尾读一个 64 KiB 窗口，找最后一个完整行，用与从前完全相同的包封检查（版本、`seq`/`id`/`session`/`type`/`ts`）解析它，得到 `last_seq` 与 good 偏移。窗口装不下一整行（记录可以比 64 KiB 大）就翻倍，直到装下或者到达文件头。
+- 尾部读不懂时回落到原来那份从头扫描的实现（`scan_from_the_front`），逐字节找最后一个好前缀。所以「被撕裂的尾行会被截断」这条语义没有变，`unsupported_version_in_the_middle_also_refuses` 也仍然在 open 时拒绝，而不是等到读的时候。
+- 有一处行为确实变了，而且是变好：**损坏若发生在文件中间**，旧实现会从那一行起把后面的好记录全部截掉；现在 open 成功、`read_from` 在那一行报错，文件一个字节不动。旧行为是静默的数据删除，新行为是 fail closed，`a_damaged_record_in_the_middle_is_refused_not_silently_truncated` 钉着它。
+
+同一台机器、同一份 40 MiB 日志（一次性探针，未进树）：
+
+| 阶段 | 改动前 | 改动后 |
+| --- | --- | --- |
+| `Store::open` | 38.6–40.9 ms | 0.32–0.72 ms |
+| `read_from` 每条 | 4.5–4.6 µs | 4.0–4.1 µs |
+
+第二处改动在 `crates/core/src/event.rs`：`Event::parse_line` 先走一遍 `serde_json::from_str::<Event>`，成功且 `v` 对就直接返回；否则回落到原来的「先建 `Value` 再 `from_value`」——版本错误的 kind 与文案是契约的一部分，只有那条路能原样产出。4 KiB 记录上 1.64 → 0.92 µs（`from_slice` 口径）。
+
+bench 自己在同一轮的对照（`cargo run --offline --release -q -p hearth-bench --`，rustc 1.100.0）：
+
+| 指标 | 改动前 | 改动后 |
+| --- | --- | --- |
+| `session_replay_10k` | 148,230 /s | 342,758 /s（+131%） |
+| `session_projection_10k` | 84,630 /s | 113,412 /s（+34%） |
+| `event_roundtrip` | 2,849 ns | 2,170 ns（−24%） |
+| `session_open_10k`（新） | （不存在） | 0.234–0.242 ms |
+
+`session_replay_10k` 的 floor 是 100,000，而「把全量扫描放回来」正好落在 148k 附近——这条 floor 抓不住这次回退。所以加了第八个指标 `session_open_10k`（ms，`ceiling = 5`），量的就是 `Store::open` 本身；基线里 windows/amd64 那一行是 2026-11-29 补的（三次 0.234 / 0.235 / 0.242 ms，取 0.24），其余平台在各自记录之前会显示成 NEW，不影响红绿。
+
+`session_append_*` 三行这一轮没有动，区间仍在设备噪声里：同一天单独复测 `batch = 48,415 /s`、`shipped = 67,834 /s`、`fsync = 3,145 /s`。

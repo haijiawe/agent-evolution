@@ -101,6 +101,16 @@
           "floor": 25000
         },
         {
+          "name": "session_open_10k",
+          "unit": "ms",
+          "value": 0.24,
+          "samples": 20,
+          "p50": 0.25,
+          "p95": 0.29,
+          "tolerance": 0.35,
+          "ceiling": 5
+        },
+        {
           "name": "session_replay_10k",
           "unit": "events/sec",
           "value": 148230.059,

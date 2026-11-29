@@ -1303,3 +1303,114 @@ fn tail_reads_only_new_records_and_leaves_a_partial_line_for_later() {
     assert_eq!(third.len(), 1, "the completed line is read exactly once");
     assert_eq!(third[0]["seq"], 3);
 }
+
+#[test]
+fn a_record_larger_than_the_tail_window_still_opens_with_the_right_seq() {
+    // The tail scan reads 64 KiB and grows until it holds a whole line. A
+    // single record bigger than that window is the case the growth loop and
+    // the "line starts before the window" branch exist for.
+    let dir = TempDir::new("tail-window");
+    let path = dir.join("big.jsonl");
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    store
+        .append(&event(1, "session/start", 0, 0, json!({"model": "m"})))
+        .unwrap();
+    let big = "y".repeat(200_000);
+    store
+        .append(&event(2, "user/message", 1, 0, json!({ "text": big })))
+        .unwrap();
+    store.close().unwrap();
+    let size = fs::metadata(&path).unwrap().len();
+
+    let reopened = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(reopened.last_seq(), 2);
+    assert_eq!(
+        fs::metadata(&path).unwrap().len(),
+        size,
+        "a complete log must not be truncated"
+    );
+    let next = event(3, "turn/start", 1, 0, json!({}));
+    assert_eq!(reopened.append(&next).unwrap(), 3);
+}
+
+#[test]
+fn trailing_blank_lines_are_part_of_the_valid_prefix() {
+    let dir = TempDir::new("tail-blank");
+    let path = dir.join("blank.jsonl");
+    let mut text = String::new();
+    for record in [
+        event(1, "session/start", 0, 0, json!({"model": "m"})),
+        event(2, "turn/start", 1, 0, json!({})),
+    ] {
+        text.push_str(&record.canonical().unwrap());
+        text.push('\n');
+    }
+    text.push('\n');
+    text.push('\n');
+    fs::write(&path, text.as_bytes()).unwrap();
+
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(store.last_seq(), 2);
+    assert_eq!(
+        fs::metadata(&path).unwrap().len(),
+        text.len() as u64,
+        "blank lines are not a torn tail and must survive"
+    );
+}
+
+#[test]
+fn a_damaged_record_in_the_middle_is_refused_not_silently_truncated() {
+    // Open used to walk the file from the front and truncate everything after
+    // the first unreadable line. The tail scan cannot see the middle, so it no
+    // longer destroys those records: the damage surfaces on read, with the file
+    // still exactly as it was. Refusing beats quietly deleting good records.
+    let dir = TempDir::new("damaged-middle");
+    let path = dir.join("damaged.jsonl");
+    let first = event(1, "session/start", 0, 0, json!({"model": "m"}));
+    let third = event(3, "turn/start", 1, 0, json!({}));
+    let text = format!(
+        "{}\nnot json at all\n{}\n",
+        first.canonical().unwrap(),
+        third.canonical().unwrap()
+    );
+    fs::write(&path, text.as_bytes()).unwrap();
+
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    let error = store
+        .read_from(0, |_| Ok(()))
+        .expect_err("the damaged line must surface");
+    assert_eq!(error.kind(), ErrorKind::Json);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        text.as_bytes(),
+        "a refused read must not rewrite the log"
+    );
+}
