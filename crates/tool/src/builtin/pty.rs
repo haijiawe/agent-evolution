@@ -480,23 +480,23 @@ impl Tool for PtyTool {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "pty".into(),
-            description: "Run a real terminal session (Windows ConPTY) when an interactive program needs a TTY instead of pipes: start, read, write, resize, kill, status, list. Output is appended to a workspace log and read by byte offset, so a chatty session cannot grow without bound. Sessions are process-local and capped; only available in full-access, because the Windows sandbox cannot install itself on a pseudoconsole process. Prefer `shell` for ordinary commands."
+            description: "Run a real terminal (Windows ConPTY) when a program needs a TTY instead of pipes. Actions: start, read, write, resize, kill, status, list. Output appends to a workspace log read by byte offset, so a chatty session cannot grow without bound. Sessions are process-local and capped, and only offered in full-access because the Windows sandbox cannot install itself on a pseudoconsole. Prefer shell for ordinary commands."
                 .into(),
             schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {"type": "string", "enum": ["start", "read", "write", "resize", "kill", "status", "list"]},
-                    "id": {"type": "string", "description": "Session id returned by start."},
-                    "command": {"type": "string", "description": "Executable; defaults to powershell.exe on Windows."},
+                    "id": {"type": "string", "description": "Session id from start."},
+                    "command": {"type": "string", "description": "Executable. Default: powershell.exe."},
                     "args": {"type": "array", "items": {"type": "string"}, "maxItems": 64},
-                    "dir": {"type": "string", "description": "Working directory inside the workspace. Default: workspace root."},
-                    "cols": {"type": "integer", "minimum": 1, "maximum": 32767, "description": "Terminal width. Default: 120."},
-                    "rows": {"type": "integer", "minimum": 1, "maximum": 32767, "description": "Terminal height. Default: 30."},
-                    "text": {"type": "string", "description": "Bytes to write for action=write."},
-                    "submit": {"type": "boolean", "description": "Append Enter (CR) after text for action=write. Default: true."},
-                    "from": {"type": "integer", "minimum": 0, "description": "Byte offset for action=read. Default: 0."},
-                    "maxBytes": {"type": "integer", "minimum": 1, "maximum": 524288, "description": "Read window for action=read. Default: 65536."}
+                    "dir": {"type": "string", "description": "Working directory inside the workspace. Default: root."},
+                    "cols": {"type": "integer", "minimum": 1, "maximum": 32767, "description": "Default 120."},
+                    "rows": {"type": "integer", "minimum": 1, "maximum": 32767, "description": "Default 30."},
+                    "text": {"type": "string", "description": "Bytes to write."},
+                    "submit": {"type": "boolean", "description": "Append Enter after text. Default: true."},
+                    "from": {"type": "integer", "minimum": 0, "description": "Byte offset. Default 0."},
+                    "maxBytes": {"type": "integer", "minimum": 1, "maximum": 524288, "description": "Read window. Default 65536."}
                 }
             }),
         }

@@ -202,29 +202,30 @@ impl Tool for BrowserCheck {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "browser_check".into(),
-            description: "Open a page in headless Edge/Chrome and verify it. \
-                By default only loopback http(s) URLs (localhost, 127.0.0.1, [::1]) or \
-                file:// URLs inside the workspace are accepted. Set allowRemote true to \
-                check an ordinary http(s) site; file:// and other schemes stay refused. \
-                Returns the title, visible selectors, required text, action results, \
-                optional screenshot under the workspace, and console errors. \
-                Requires Node 22 and Edge/Chrome on this machine. This is a check, not a \
-                persistent browser: every call gets a fresh throw-away profile."
+            description: "Open a page in headless Edge/Chrome and verify it: title, visible \
+                selectors, required text, action results, optional screenshot under the \
+                workspace, and console errors.\n\n\
+                URLs: loopback http(s) (localhost, 127.0.0.1, [::1]) or file:// inside the \
+                workspace by default; set allowRemote for an ordinary http(s) site. Other \
+                schemes stay refused.\n\n\
+                A check, not a browser: every call gets a throw-away profile and starts fresh. \
+                Use browser_session when several actions must share one page. Requires Node 22 \
+                and Edge/Chrome on this machine."
                 .into(),
             schema: json!({
                 "type":"object",
                 "properties":{
-                    "url":{"type":"string","description":"Loopback http(s) URL, workspace file:// URL, or an http(s) URL with allowRemote true."},
-                    "allowRemote":{"type":"boolean","description":"Allow an ordinary http(s) URL instead of only loopback. Default: false."},
+                    "url":{"type":"string","description":"Loopback http(s), workspace file://, or http(s) with allowRemote."},
+                    "allowRemote":{"type":"boolean","description":"Allow an ordinary http(s) URL. Default false."},
                     "selectors":{"type":"array","items":{"type":"string"},"maxItems":50,"description":"CSS selectors that must exist and be visible."},
                     "text":{"type":"array","items":{"type":"string"},"maxItems":50,"description":"Exact strings that must appear in document.body.innerText."},
-                    "actions":{"type":"array","maxItems":20,"description":"Ordered actions: {action:\"wait\",selector,...}, {action:\"click\",selector}, {action:\"type\",selector,text}, {action:\"press\",key}.","items":{"type":"object"}},
-                    "screenshot":{"type":"string","description":"Workspace-relative PNG path; omit for no screenshot."},
-                    "width":{"type":"integer","minimum":320,"maximum":4096,"description":"Viewport width. Default: 1440."},
-                    "height":{"type":"integer","minimum":320,"maximum":4096,"description":"Viewport height. Default: 900."},
-                    "timeoutMs":{"type":"integer","minimum":1000,"maximum":60000,"description":"Whole check timeout. Default: 15000."},
-                    "failOnConsoleError":{"type":"boolean","description":"Fail when the page logs an error. Default: true."},
-                    "allowConsole":{"type":"array","items":{"type":"string"},"description":"Error text or URL fragments to ignore in the console."}
+                    "actions":{"type":"array","maxItems":20,"description":"Ordered steps: {action:\"wait\",selector}, {action:\"click\",selector}, {action:\"type\",selector,text}, {action:\"press\",key}.","items":{"type":"object"}},
+                    "screenshot":{"type":"string","description":"Workspace-relative PNG path."},
+                    "width":{"type":"integer","minimum":320,"maximum":4096,"description":"Default 1440."},
+                    "height":{"type":"integer","minimum":320,"maximum":4096,"description":"Default 900."},
+                    "timeoutMs":{"type":"integer","minimum":1000,"maximum":60000,"description":"Whole check. Default 15000."},
+                    "failOnConsoleError":{"type":"boolean","description":"Default true."},
+                    "allowConsole":{"type":"array","items":{"type":"string"},"description":"Error text or URL fragments to ignore."}
                 },
                 "required":["url"]
             }),

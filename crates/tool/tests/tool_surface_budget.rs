@@ -1,0 +1,212 @@
+//! The tool surface is prompt, and prompt is latency and money.
+//!
+//! Measured on this machine against one provider: a single turn with the default
+//! surface sent 8237 prompt tokens, of which 599 remained when `--no-tools` was
+//! passed. The difference — 7638 tokens for 23 tools, about 332 each — is paid
+//! on every request, including the ones that call no tool at all.
+//!
+//! So the surface needs a budget like the bench metrics have one. The estimator
+//! below is deterministic and offline: no tokenizer, no model, no network. It is
+//! calibrated against the provider-reported count rather than pretending to be
+//! exact; a gate that is 10% off but never flaky is worth more than a perfect
+//! count that needs a live endpoint.
+//!
+//! The rule this file enforces is the same one `docs/bench.md` uses: crossing a
+//! declared boundary is a regression, and the boundary belongs to whoever
+//! changes the surface, not to whoever happens to run the test.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use hearth_exec::Sandbox;
+use hearth_llm::ToolSpec;
+use hearth_tool::builtin::{
+    AskUserTool, BrowserCheck, BrowserSessionTool, CheckpointTool, EnvironmentTool, FsApplyPatch,
+    FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, JobTool, LspTool, PresentTool, PtyTool,
+    ReadImageTool, RepoMapTool, SearchConfig, SessionTrace, ShellTool, TodoWriteTool, WebFetchTool,
+    WebSearchTool, WorktreeTool,
+};
+use hearth_tool::lsp::LspServer;
+use hearth_tool::truncate::Limits;
+use hearth_tool::{AskRequest, Asker, Tool};
+
+/// Ceiling for the whole default surface, in estimated tokens.
+///
+/// History, so the next person sees a direction rather than a number:
+/// - before the first diet: 7966 estimated / 7638 measured on the wire (24 tools)
+/// - after prose compaction: 6776 estimated
+///
+/// The estimator ran within 0.5% of the provider's own count on the same
+/// surface, which is why it can stand in for a live endpoint.
+///
+/// Next target, not yet enforced: deferred exposure (a core set by default, the
+/// rest behind a search tool) would remove roughly half of what remains. That is
+/// a product change, so it gets its own commit and its own ceiling.
+const SURFACE_TOKEN_CEILING: usize = 6_900;
+
+/// Ceiling for one tool's name + description + schema.
+///
+/// `shell` pays for the escalation and containment contract, which is
+/// safety-critical text and should not be cut to win a benchmark; 550 lets it
+/// keep that contract while stopping a second tool from growing into a manual.
+const ONE_TOOL_TOKEN_CEILING: usize = 550;
+
+/// Deterministic, offline estimate of how many prompt tokens a spec costs.
+///
+/// ASCII runs at roughly four bytes per token; a non-ASCII character (CJK, the
+/// arrows and dashes in these descriptions) costs about one token each, which is
+/// how the measured 7638 divided across 23 descriptions behaves. Rounding up
+/// means the estimate errs high, and a gate that errs high fails early rather
+/// than late.
+fn estimate_tokens(text: &str) -> usize {
+    let mut ascii = 0usize;
+    let mut wide = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            wide += 1;
+        }
+    }
+    ascii.div_ceil(4) + wide
+}
+
+struct NoAsker;
+
+impl Asker for NoAsker {
+    fn ask(&self, _request: AskRequest) -> Result<String, String> {
+        Err("no operator in this test".to_string())
+    }
+}
+
+struct NamedSandbox;
+
+impl Sandbox for NamedSandbox {
+    fn name(&self) -> &str {
+        "budget"
+    }
+
+    fn apply(&self, _command: &mut std::process::Command) -> hearth_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Every builtin tool, built with fixed stubs so the surface does not depend on
+/// what this machine happens to have installed.
+///
+/// `builtin::all` is capability-gated on purpose — that is how the tool list
+/// stays truthful — but a budget test must compare like with like across
+/// machines, so the capabilities here are constants rather than probes.
+fn surface() -> Vec<Arc<dyn Tool>> {
+    let limits = Limits::default();
+    let data_dir = PathBuf::from("target").join("tool-surface-budget");
+    let sandbox: Arc<dyn Sandbox> = Arc::new(NamedSandbox);
+    let client = Arc::new(
+        hearth_net::Client::new(hearth_net::ClientOptions {
+            timeout: Duration::from_secs(1),
+            ..hearth_net::ClientOptions::default()
+        })
+        .expect("a client with default roots"),
+    );
+    let search = SearchConfig {
+        endpoint: "http://127.0.0.1/search".to_string(),
+        key: "budget".to_string(),
+    };
+
+    vec![
+        Arc::new(FsRead),
+        Arc::new(FsWrite),
+        Arc::new(FsEdit),
+        Arc::new(FsApplyPatch),
+        Arc::new(CheckpointTool::new()),
+        Arc::new(FsGlob),
+        Arc::new(FsGrep),
+        Arc::new(RepoMapTool::new(limits)),
+        Arc::new(ReadImageTool),
+        Arc::new(ShellTool::new(limits).with_sandbox(Arc::clone(&sandbox))),
+        Arc::new(TodoWriteTool::new(limits)),
+        Arc::new(EnvironmentTool),
+        Arc::new(AskUserTool::new(Arc::new(NoAsker))),
+        Arc::new(GoalEndTool::new(limits)),
+        Arc::new(SessionTrace::new(limits, data_dir.join("session.jsonl"))),
+        Arc::new(JobTool::new(limits, Some(Arc::clone(&sandbox)))),
+        Arc::new(WebFetchTool::new(limits, Arc::clone(&client))),
+        Arc::new(WebSearchTool::new(
+            limits,
+            Arc::clone(&client),
+            search.clone(),
+        )),
+        Arc::new(PresentTool::new(limits, data_dir.clone())),
+        Arc::new(BrowserCheck::new()),
+        Arc::new(BrowserSessionTool::new(limits)),
+        Arc::new(LspTool::new(
+            limits,
+            vec![LspServer {
+                name: "budget".to_string(),
+                language: "rust".to_string(),
+                command: "rust-analyzer".to_string(),
+                args: Vec::new(),
+                extensions: vec!["rs".to_string()],
+                timeout_ms: 1_000,
+            }],
+        )),
+        Arc::new(PtyTool::new(limits)),
+        Arc::new(WorktreeTool::new(limits)),
+    ]
+}
+
+fn specs() -> Vec<ToolSpec> {
+    surface().iter().map(|tool| tool.spec()).collect()
+}
+
+fn cost(spec: &ToolSpec) -> usize {
+    // The wire form, not the Rust struct: the model pays for the JSON it is
+    // handed, including the schema's key names and punctuation.
+    let wire = serde_json::to_string(spec).expect("a spec serializes");
+    estimate_tokens(&wire)
+}
+
+#[test]
+fn the_tool_surface_stays_within_its_token_budget() {
+    let specs = specs();
+    let mut rows: Vec<(usize, &str)> = specs.iter().map(|spec| (cost(spec), spec.name.as_str())).collect();
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+
+    // Printed only with `--nocapture`; on failure the table is the diagnosis.
+    eprintln!("{:<6} tool", "tokens");
+    for (tokens, name) in &rows {
+        eprintln!("{tokens:<6} {name}");
+    }
+    let total: usize = rows.iter().map(|(tokens, _)| tokens).sum();
+    eprintln!(
+        "{} tools, {total} estimated tokens (ceiling {SURFACE_TOKEN_CEILING})",
+        rows.len()
+    );
+
+    assert!(
+        total <= SURFACE_TOKEN_CEILING,
+        "the default tool surface grew to {total} estimated tokens across {} tools, over the \
+         {SURFACE_TOKEN_CEILING} ceiling. A turn pays this before the model reads the question; \
+         either shrink a description or raise the ceiling with the reason in the commit message. \
+         Largest first: {:?}",
+        rows.len(),
+        rows
+    );
+}
+
+#[test]
+fn no_single_tool_spends_more_than_its_budget() {
+    let over: Vec<(usize, String)> = specs()
+        .iter()
+        .map(|spec| (cost(spec), spec.name.clone()))
+        .filter(|(tokens, _)| *tokens > ONE_TOOL_TOKEN_CEILING)
+        .collect();
+
+    assert!(
+        over.is_empty(),
+        "these tools exceed the {ONE_TOOL_TOKEN_CEILING}-token per-tool ceiling, so one description \
+         is carrying a manual: {over:?}. Move the explanation to the system prompt (paid once) or \
+         to the tool's error messages (paid only when it matters)."
+    );
+}

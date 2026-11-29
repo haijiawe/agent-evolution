@@ -767,14 +767,12 @@ impl Tool for RemoteWorktreeTool {
             self.fs.target()
         );
         let description = format!(
-            "Create, list and remove isolated copies of the remote workspace, one git worktree per turn.\n\n\
-When to use: a turn needs to edit, build or experiment on the --ssh-fs host without dirtying its main checkout, or two remote jobs must not see each other's uncommitted changes. The copy is a git worktree of the remote repository on its own branch, at <remote-workspace>/.hearth/worktrees/<name>. It carries committed content only: untracked files are not there, nothing is stashed, and results are not merged back.\n\n\
-How to use the checkout: the remote `fs_*` tools stay rooted at the --ssh-workspace directory, so they cannot enter a worktree. Use the `shell` tool with `cd <path>` to run commands there. The printed path is the remote absolute path.\n\n\
-Actions: create (needs name) runs `git worktree add .hearth/worktrees/<name> -b <name>` in the remote workspace and returns the absolute path and branch. list runs `git worktree list --porcelain` and prints only worktrees under that directory, one line each: name<TAB>path<TAB>branch. remove (needs name) runs `git worktree remove --force <path>`, which discards uncommitted changes there.\n\n\
-Name: required for create and remove, at most 64 characters from A-Z a-z 0-9 . _ - ; it becomes both a directory name and a branch name, so \".\" and \"..\" and anything with a path separator are rejected before git runs.\n\n\
-Failures: every failure is is_error, including a missing remote git, a workspace that is not a repository, a taken name and any non-zero git exit. The message includes the remote git output.\n\n\
-{containment}\n\n\
-Example arguments:\n{{\"action\":\"create\",\"name\":\"turn-1\"}}\n{{\"action\":\"list\"}}\n{{\"action\":\"remove\",\"name\":\"turn-1\"}}"
+            "Create, list or remove an isolated checkout of the remote workspace, one git worktree per turn.\n\n\
+When to use: edit, build or experiment on the --ssh-fs host without dirtying its main checkout, or keep two remote jobs from seeing each other's uncommitted changes. The copy is a git worktree on its own branch at <remote-workspace>/.hearth/worktrees/<name>: committed content only — untracked files are absent, nothing is stashed, and results are not merged back.\n\n\
+How to reach it: the remote fs_* tools stay rooted at --ssh-workspace and cannot enter a worktree, so run commands there with the shell tool and `cd <path>`. The printed path is the remote absolute path.\n\n\
+Actions: create needs name and returns the absolute path and branch; list prints name<TAB>path<TAB>branch for worktrees under that directory; remove needs name and discards uncommitted changes there with `git worktree remove --force`, so commit first.\n\n\
+Name: 1-64 characters from A-Z a-z 0-9 . _ - , not \".\" or \"..\"; it becomes both the directory and the branch name.\n\n\
+Every failure is is_error and carries git's own message; read it before retrying.\n\n{containment}"
         );
         ToolSpec {
             name: "worktree".to_string(),
@@ -897,14 +895,12 @@ impl Tool for WorktreeTool {
             None => "Process: git runs with the user's own privileges and can read or write any repository the user can reach. Nothing here confines it.".to_string(),
         };
         let description = format!(
-            "Create, list and remove isolated copies of the workspace, one git worktree per turn.\n\n\
-When to use: a turn needs to edit, build or experiment without dirtying the main workspace, or two turns must not see each other's uncommitted changes. The copy is a git worktree, so no files are copied: it is a second checkout of the same repository on its own branch, at <workspace>/.hearth/worktrees/<name>. Commits made there are ordinary commits of that repository. Use it for \"change this code but leave my working tree alone\"; do not use it as a backup or to copy files.\n\n\
-When not to use: the workspace is not a git repository (the call fails and says so), or the job is one file that fs_read/fs_edit can handle in place. A worktree carries committed content only: untracked files are not there, nothing is stashed, and results are not merged back. The branch is yours to merge from the main workspace with the shell tool.\n\n\
-Actions: create (needs name) runs `git worktree add .hearth/worktrees/<name> -b <name>` in the workspace and returns the absolute path and the branch. list runs `git worktree list --porcelain` and prints only the worktrees under that directory, one line each: name<TAB>path<TAB>branch; a repository with none prints that fact instead of an empty answer. remove (needs name) runs `git worktree remove --force <path>`, which discards uncommitted changes in that worktree, so commit or copy anything you want to keep first.\n\n\
-Name: required for create and remove, at most 64 characters from A-Z a-z 0-9 . _ - ; it becomes both a directory name and a branch name, so \".\" and \"..\" and anything with a path separator are rejected before git runs.\n\n\
-Failures: unlike the shell tool, there is no \"the command ran and returned non-zero\" case here: an action either happened or it did not, so every failure is is_error. A missing git, a workspace that is not a repository, an unknown action, a taken name and any non-zero git exit all include git's own message; read it before retrying.\n\n\
-{containment}\n\n\
-Example arguments:\n{{\"action\":\"create\",\"name\":\"turn-1\"}}\n{{\"action\":\"list\"}}\n{{\"action\":\"remove\",\"name\":\"turn-1\"}}"
+            "Create, list or remove an isolated checkout of the workspace, one git worktree per turn.\n\n\
+When to use: edit, build or experiment without dirtying the main working tree, or keep two turns from seeing each other's uncommitted changes. The copy is a git worktree on its own branch at <workspace>/.hearth/worktrees/<name>: committed content only — untracked files are absent, nothing is stashed, and results are not merged back. Merge the branch yourself with the shell tool.\n\n\
+When not to use: the workspace is not a git repository (the call fails and says so), or the job is one file fs_edit can handle in place. Not a backup and not a way to copy files.\n\n\
+Actions: create needs name and returns the absolute path and branch; list prints name<TAB>path<TAB>branch for worktrees under that directory; remove needs name and discards uncommitted changes there with `git worktree remove --force`, so commit first.\n\n\
+Name: 1-64 characters from A-Z a-z 0-9 . _ - , not \".\" or \"..\"; it becomes both the directory and the branch name.\n\n\
+Every failure is is_error and carries git's own message; read it before retrying.\n\n{containment}"
         );
         ToolSpec {
             name: "worktree".to_string(),
@@ -1373,15 +1369,12 @@ mod tests {
         assert_eq!(spec.schema["additionalProperties"], json!(false));
 
         let description = &spec.description;
+        // The budget diet moved the exact git command lines into the code and
+        // kept the facts a caller must know before running one: where the
+        // checkout lands, what it does not carry, and that failures are data.
         assert!(description.contains(".hearth/worktrees/"), "{description}");
-        assert!(description.contains("git worktree add"), "{description}");
         assert!(
-            description.contains("git worktree list --porcelain"),
-            "{description}"
-        );
-        assert!(description.contains("Example arguments"), "{description}");
-        assert!(
-            description.contains("{\"action\":\"create\",\"name\":\"turn-1\"}"),
+            description.contains("committed content only"),
             "{description}"
         );
         assert!(description.contains("is_error"), "{description}");

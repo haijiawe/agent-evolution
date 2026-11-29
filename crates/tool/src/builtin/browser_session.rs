@@ -204,19 +204,19 @@ impl Tool for BrowserSessionTool {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "browser_session".into(),
-            description: "Drive one persistent headless browser for multi-step page work: start, navigate, snapshot, click, type, press, screenshot, status, close. This is local-only and lives in this harness process; restarting Hearth loses it. It follows browser_check's URL rules: loopback or workspace file:// by default, ordinary http(s) only with allowRemote true. Screenshots stay under the workspace. Use browser_check for a one-shot pass/fail check; use this only when several actions must share one page.".into(),
+            description: "Drive one persistent headless browser for multi-step page work.\n\nActions: start (url), navigate (url), snapshot, click (selector), type (selector, text), press (key), screenshot (path), status, close.\n\nLocal to this harness process: restarting Hearth loses the session. URL rules match browser_check — loopback or workspace file:// by default, ordinary http(s) only with allowRemote — and screenshots stay under the workspace. Use browser_check for a one-shot pass/fail check; use this only when several actions must share one page.".into(),
             schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {"type": "string", "enum": ["start", "navigate", "snapshot", "click", "type", "press", "screenshot", "status", "close"]},
-                    "url": {"type": "string", "description": "URL for start or navigate."},
+                    "url": {"type": "string", "description": "For start or navigate."},
                     "allowRemote": {"type": "boolean", "description": "Allow an ordinary http(s) URL. Default false."},
-                    "selector": {"type": "string", "description": "CSS selector for click, type, or snapshot."},
+                    "selector": {"type": "string", "description": "CSS selector for click, type or snapshot."},
                     "selectors": {"type": "array", "items": {"type": "string"}, "maxItems": 50, "description": "Selectors to report in snapshot."},
                     "text": {"type": "string", "description": "Text for type."},
-                    "key": {"type": "string", "description": "Key name for press, for example Enter."},
-                    "path": {"type": "string", "description": "Workspace-relative PNG path for screenshot."},
+                    "key": {"type": "string", "description": "Key name for press, e.g. Enter."},
+                    "path": {"type": "string", "description": "Workspace-relative PNG path."},
                     "width": {"type": "integer", "minimum": 320, "maximum": 4096},
                     "height": {"type": "integer", "minimum": 320, "maximum": 4096},
                     "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 60000},

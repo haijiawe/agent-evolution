@@ -77,28 +77,11 @@ impl PresentTool {
 
 impl Tool for PresentTool {
     fn spec(&self) -> ToolSpec {
-        let description = format!(
-            "Hand the operator a file that already exists on disk, so they can open it themselves. \
-             Presenting is a handoff, not a transfer: the file is not copied, its contents are not \
-             read, and nothing is added to the conversation except the path and the size.\n\n\
-             When to use: you produced a report, an image, a document, an archive, a spreadsheet, a \
-             log or any other artifact that is meant to be opened with a viewer, and the user should \
-             see it or download it. Use it at the end of the job that created the file, after the \
-             command or fs_write that produced it succeeded.\n\n\
-             When not to use: to show short text, a code snippet, a diff or an explanation — put that \
-             in your reply instead. Do not use it to read a file back: it returns no contents. Do not \
-             use it for a file outside the workspace: it refuses those rather than copying them in.\n\n\
-             What it does: checks that {MANIFEST_NAME} can record the file (inside the data directory, \
-             or `<workspace>/.hearth` when none is configured), then appends one JSON line \
-             {{\"ts\":<unix millis>,\"path\":<absolute path>,\"size\":<bytes>,\"description\":<text>}} \
-             to the manifest. A refused call (missing path, a directory, more than 8 MiB) records \
-             nothing and says why, so read the error instead of retrying the same arguments.\n\n\
-             The path may be relative to the workspace root or absolute, but it must resolve inside \
-             the workspace, symlinks and `..` included, and it must be a regular file. Empty files \
-             are accepted and called out in the result.\n\n\
-             Example arguments:\n\
-             {{\"path\":\"reports/q3-summary.md\",\"description\":\"Q3 summary report with the revenue table\"}}"
-        );
+        let description = "Hand the operator a file that already exists on disk so they can open it. A handoff, not a transfer: the file is not copied, its contents are not read, and only the path and size enter the conversation.\n\n\
+             When to use: you produced a report, an image, a document, an archive or a log meant to be opened or downloaded, and the command or fs_write that created it succeeded.\n\n\
+             When not to use: short text, a code snippet or a diff belongs in your reply; this returns no contents, so it cannot read a file back; a file outside the workspace is refused rather than copied in.\n\n\
+             The path may be relative to the workspace root or absolute, but it must resolve inside the workspace — symlinks and `..` included — and be a regular file of at most 8 MiB. A refusal records nothing and says why, so read the error instead of retrying the same arguments."
+        .to_string();
         hearth_llm::ToolSpec {
             name: "present".to_string(),
             description,
@@ -1147,16 +1130,20 @@ mod tests {
             "{}",
             spec.description
         );
-        // The documented call must still be valid JSON after the format! that
-        // builds the description: a stray brace would teach the model a bad
-        // argument shape.
-        let example = "{\"path\":\"reports/q3-summary.md\",\"description\":\"Q3 summary report with the revenue table\"}";
+        // The budget diet removed the worked example from the description, so
+        // what a caller can still learn from the spec is the refusal rules. They
+        // are the part a model gets wrong: retrying a path that was never going
+        // to be accepted.
         assert!(
-            spec.description.contains(example),
-            "the example arguments are documented verbatim: {}",
+            description.contains("8 mib"),
+            "the size limit is stated where a caller reads it: {}",
             spec.description
         );
-        serde_json::from_str::<serde_json::Value>(example).expect("the documented example is JSON");
+        assert!(
+            description.contains("inside the workspace"),
+            "containment is stated: {}",
+            spec.description
+        );
     }
 
     #[test]

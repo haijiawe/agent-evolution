@@ -582,17 +582,17 @@ impl Tool for JobTool {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "job".into(),
-            description: "Start and observe a background command. Use this for a long build, test suite, server, or watcher that must keep running while the turn continues; use shell when you need the result before the next step.\n\nActions: start (command, optional description, timeout_ms), list, status (id), output (id, optional from byte offset and max_bytes), kill (id). Every answer says that jobs are process-local: a harness restart loses the table, and a running child may outlive it. Kill requests are observed by the runner on its next poll; do not claim a job is gone until status says killed or exited. Output is a byte-addressed log capped at 8 MiB; use from=next to page through it.\n\nExample: {\"action\":\"start\",\"command\":\"cargo test --offline\",\"description\":\"full test suite\"}".into(),
+            description: "Start and observe a background command.\n\nUse this for a long build, test suite, server or watcher that must keep running while the turn continues; use shell when you need the result before the next step.\n\nActions: start (command, optional description, timeout_ms), list, status (id), output (id, optional from byte offset and max_bytes), kill (id).\n\nJobs are process-local: a harness restart loses the table, and a running child may outlive it. A kill is observed by the runner on its next poll, so do not call a job gone until status says killed or exited. Output is a byte-addressed log capped at 8 MiB; page it with from=next.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
-                    "action":{"type":"string","enum":["start","list","status","output","kill"],"description":"What to do with the job table."},
-                    "id":{"type":"string","description":"Job id returned by start; required by status, output and kill."},
+                    "action":{"type":"string","enum":["start","list","status","output","kill"],"description":"What to do."},
+                    "id":{"type":"string","description":"From start; required by status, output, kill."},
                     "command":{"type":"string","description":"Command line for start."},
-                    "description":{"type":"string","description":"Short human-readable label for start."},
-                    "timeout_ms":{"type":"integer","description":"Optional deadline for start, in milliseconds; 0 means no deadline."},
-                    "from":{"type":"integer","description":"Byte offset for output; defaults to 0."},
-                    "max_bytes":{"type":"integer","description":"Maximum bytes for output; defaults to 65536 and caps at 524288."}
+                    "description":{"type":"string","description":"Short label for start."},
+                    "timeout_ms":{"type":"integer","description":"Deadline for start, ms; 0 means none."},
+                    "from":{"type":"integer","description":"Byte offset for output. Default 0."},
+                    "max_bytes":{"type":"integer","description":"Output cap. Default 65536, max 524288."}
                 },
                 "required":["action"],
                 "additionalProperties":false

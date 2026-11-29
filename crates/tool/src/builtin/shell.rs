@@ -98,13 +98,13 @@ impl Tool for ShellTool {
         let remote = self.remote.as_ref();
         let containment = match remote {
             Some(remote) => format!(
-                "Remote SSH: every command is sent with OpenSSH to the host {:?} and runs there under the remote account in the directory {:?}. Hearth installs no local sandbox on that process, so the remote host and its account are the only boundary; do not claim workspace-write containment for a remote command. A timeout stops the local ssh client, but Hearth does not enumerate or kill the remote process tree, so a command that survives its session may keep running. The fs.* tools in this build still read and write the local workspace, so the remote directory must be the same live, writable tree by some arrangement outside Hearth (a shared mount or a running bidirectional sync); a one-time clone or a read-only remote tree is not enough.",
+                "Remote SSH: commands go through OpenSSH to {:?} in {:?} under the remote account. Hearth installs no local sandbox there, so that host and account are the only boundary — do not claim workspace-write containment. A timeout stops the ssh client, not the remote process tree. The local fs_* tools still write the local workspace, so the remote directory must be the same live tree by some arrangement outside Hearth (a shared mount or a two-way sync); a one-time clone is not enough.",
                 remote.target(),
                 remote.workspace()
             ),
             None => match &self.sandbox {
                 Some(sandbox) => format!(
-                    "Sandboxed: every command is submitted to the {} enforcer before the process starts, so the sandbox mode decides which filesystem paths and network endpoints the command can reach. If the enforcer refuses the process, nothing runs and the call reports that refusal instead of output. Do not assume a specific limit beyond what the sandbox mode promises.",
+                    "Sandboxed by {}: the enforcer runs before the process starts, so the sandbox mode decides which paths and endpoints it can reach, and a refusal means nothing ran. Do not claim a limit beyond what the mode promises.",
                     sandbox.name()
                 ),
                 None => "Not sandboxed: once the policy layer allows the call, the command runs with the user's own privileges and can read, write or delete anything the user can, and reach the network. This tool contains nothing. Do not claim otherwise, and do not run commands you would not run yourself.".to_string(),
@@ -118,10 +118,10 @@ impl Tool for ShellTool {
         let escalation_line = if remote.is_some() {
             "Escalation: not available on a remote SSH shell. Commands already run outside Hearth's local sandbox; there is no second boundary to remove. A call with \"escalate\": true is refused."
         } else {
-            "Escalation: if the sandbox refuses a command that genuinely needs a path or network outside the workspace, retry it once with \"escalate\": true. That asks the operator for one unsandboxed run of this exact command; if approved it runs with the operator's full privileges, and if refused nothing runs. Never use it to avoid an ordinary approval, and never claim the sandbox still applies after an approved escalation."
+            "Escalation: when the sandbox refuses a command that genuinely needs a path or network outside the workspace, retry once with \"escalate\": true — one operator decision for this exact command, full privileges if approved, nothing if refused. Never use it to skip an ordinary approval, and never claim the sandbox still applies afterwards."
         };
         let description = format!(
-            "Run a command line in the workspace shell and return its combined output.\n\nWhen to use: builds, test suites, package managers, git, and any other job that only exists as a CLI command. Use the fs.* tools to read and edit files instead: their arguments are structured, they enforce workspace containment, and their effects are easier for the user to audit.\n\n{shell_line} The command line reaches the shell exactly as written, so quotes and the metacharacters inside them (&, |, <, >) are delivered verbatim, not re-escaped.\n\nExit status is data, not an error: a non-zero exit returns normally, with the code on the first line and Meta.exitCode set, so a failing test run is something you read and act on. Only a timeout, a cancellation, or a shell that could not start is reported as an error.\n\n{escalation_line}\n\n{containment}\n\nEnvironment: the child gets a minimal environment (PATH, HOME, TEMP, SystemRoot, ...), not the harness's full environment, so credentials held by the harness are not exposed to the command. On a remote SSH shell, OpenSSH itself receives the same minimal variables plus SSH_AUTH_SOCK.\n\nWindows: quotes are not a problem — write them as you would in a terminal, and a quoted path with spaces works. A line break still is: cmd.exe ends the command at the first one and quietly runs only the first line, so chain steps with && (or &), or make separate calls, or put multi-line scripts in a .cmd file and run that file.\n\nExample arguments:\n{{\"command\":\"go test ./...\",\"timeout_ms\":120000,\"description\":\"Run the full test suite\"}}"
+            "Run a command line in the workspace shell and return its combined output.\n\nWhen to use: builds, tests, package managers, git, or any job that exists only as a CLI. Read and edit files with fs_* instead: structured arguments, workspace containment, an auditable effect.\n\n{shell_line} Windows: quotes work as in a terminal, a line break does not — cmd.exe stops at the first one and runs only that line, so chain with && or use a .cmd file.\n\nExit status is data: a non-zero exit returns normally with the code on the first line and Meta.exitCode set. Only a timeout, a cancellation, or a shell that could not start is an error.\n\n{escalation_line}\n\n{containment}\n\nEnvironment: a minimal set (PATH, HOME, TEMP, SystemRoot, ...), never the harness's credentials; over SSH, OpenSSH also gets SSH_AUTH_SOCK."
         );
         hearth_llm::ToolSpec {
             name: "shell".into(),
@@ -129,10 +129,10 @@ impl Tool for ShellTool {
             schema: json!({
                 "type":"object",
                 "properties":{
-                    "command":{"type":"string","description":"Command line to run. Parsed by cmd.exe on Windows and by /bin/sh elsewhere, so prefer sh-compatible syntax. Empty or whitespace-only is rejected."},
-                    "timeout_ms":{"type":"integer","description":"Timeout in milliseconds for the whole command, including its child processes. Defaults to 120000; values above 600000 are clamped to 600000 and the output says so. A value of 0 or less means the default."},
-                    "description":{"type":"string","description":"Short human-readable label for the command (5-10 words), shown in the transcript and in the approval prompt. It does not affect execution."},
-                    "escalate":{"type":"boolean","description":"Set true only when the sandbox refused a command that genuinely needs a path or network outside the workspace. The operator is asked once; if approved, this one command runs without the sandbox. A refusal means nothing runs."}
+                    "command":{"type":"string","description":"Command line; sh syntax, cmd.exe on Windows. Empty is rejected."},
+                    "timeout_ms":{"type":"integer","description":"Whole-command timeout in ms. Default 120000, clamp 600000; 0 means default."},
+                    "description":{"type":"string","description":"5-10 word label for the transcript and approval prompt."},
+                    "escalate":{"type":"boolean","description":"Only after a sandbox refusal that needs a path or network outside the workspace. One operator decision; a refusal runs nothing."}
                 },
                 "required":["command"],
                 "additionalProperties":false
