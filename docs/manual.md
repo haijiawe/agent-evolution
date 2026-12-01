@@ -1,11 +1,10 @@
 # hearth 说明书
 
-> 这份文档回答两件事：**这个项目是什么**，以及**它的 agent 能做什么**。
-> 它不是决策记录（`docs/08`–`docs/16`），也不是交接（[13-handover.md](13-handover.md)）；
-> 它是一份面向使用者的导览。当这份文档和代码、契约、实测不一致时，以那三者为事实来源，
-> 并把不一致当成这份文档的 bug。
+> 本文档面向使用者和维护者，说明 hearth 的定位、技术栈、运行方式、能力边界与验证方法。
+> 它不是决策记录（`docs/08`–`docs/16`），也不是交接文档（[13-handover.md](13-handover.md)）。
+> 当本文档与代码、契约或实测结果不一致时，以代码、契约和实测为准，并将差异视为文档缺陷。
 
-## 1. 一句话
+## 1. 概述
 
 `hearth` 是一个本地编程 Agent 宿主：一个可执行文件、一条只追加的事件日志、一个只监听
 loopback 的 HTTP/WebSocket 服务，以及一层可选的图形外壳。工具跑在沙箱里，每个动作先过策略、
@@ -17,10 +16,25 @@ loopback 的 HTTP/WebSocket 服务，以及一层可选的图形外壳。工具�
 | Web 构建 | Node 26.14.0 LTS；浏览器 helper 的运行时下限仍是 Node 22+ |
 | 产品 crate | 26 个（分层见第 8 节），另有 2 个门禁 crate |
 | 版本 | `hearth --version` → `hearth 0.0.0-dev ... windows/amd64 rustc 1.100.1` |
-| 跟踪文件 / 提交 | 1508 个文件、165 个提交（2026-12-02） |
+| 跟踪文件 / 提交 | 1508 个文件；提交数随 `sync.cjs` 同步变化，以 `git rev-list --count HEAD` 为准 |
 | 出身 | Go 树 `forge-go` 的 Rust 重写；Go 树于 2026-11-17 删除，行为判据冻结在 `tests/` 与 `docs/contracts/` |
 
-## 2. 五分钟上手
+### 1.1 技术栈
+
+| 层 | 选型 | 说明 |
+| --- | --- | --- |
+| 核心语言 | Rust 2021，MSRV 1.100.1，MSVC，离线构建 | 同步阻塞模型；不引入 async runtime |
+| 服务端 | 内置 HTTP/1.1 + WebSocket 服务 | 只监听 loopback；每连接一个线程 |
+| 数据层 | 只追加 JSONL 事件日志；可重建 SQLite 索引（FTS5） | 日志是唯一真相；索引删除后可重建 |
+| 模型接入 | OpenAI-compatible、Anthropic Messages、Gemini、Responses；SSE 流式 | provider 契约集中在 `hearth-llm` |
+| Web 前端 | React 19.3.1、TypeScript 7.0.2、Vite 8.3.8、Vitest 5.1.0 | 不使用 UI/CSS 框架；自研虚拟列表；Monaco 编辑器 |
+| 桌面壳 | Tauri 2 | 独立 Cargo workspace；不进入 `check.ps1` |
+| 沙箱 | Windows Job Object + AppContainer；Linux Landlock；macOS `sandbox-exec` | 约束不足时 fail closed |
+| 构建与 CI | Cargo/MSVC/offline；Node 26.14.0；GitHub Actions | Rust 1.100.1 为最低工具链 |
+
+选型遵循三条约束：单机运行、可离线构建、可审计。事件日志是唯一真相，SQLite 只做可重建索引；服务端保持同步阻塞模型，不引入 async runtime；前端不引入 UI/CSS 框架，构建产物在编译期嵌入二进制。
+
+## 2. 快速开始
 
 ### 2.1 构建
 
@@ -250,7 +264,7 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   plugins/  skills/  experts/  workbenches/   各类扩展的扫描根
   ```
 
-## 3. 数据：事件日志是唯一的真相
+## 3. 数据模型：只追加事件日志
 
 三条法则（[../AGENTS.md](../AGENTS.md)）：
 
@@ -286,7 +300,7 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
 
 `index.db` 是派生数据：删掉什么都不会丢，`hearth index --rebuild` 从日志重新推导。
 
-## 4. agent 的一轮里发生什么
+## 4. 单轮执行流程
 
 1. **组装上下文**：工作台系统提示词 + 工作区根的 `AGENTS.md`（缺省回退 `CLAUDE.md`，
    上限 32 KiB，注入块带 `<!-- project instructions:AGENTS.md -->` 标记）+ 收窄后的
@@ -850,9 +864,7 @@ image/audio/video 还原成 `ContentPart`，`diff` 仍按文本引用处理。We
 
 ### 8.3 前端
 
-`web/package.json`：React 19.3.1、Vite 8.3.8、vitest 5.1.0、Monaco 0.54、
-`@tanstack/react-virtual`；依赖清单只有四项运行时依赖。界面“依赖为零”是一项决策，
-不是疏忽：要加 npm 依赖得先有决策记录。
+`web/package.json`：React 19.3.1、TypeScript 7.0.2、Vite 8.3.8、vitest 5.1.0、Monaco 0.54、`@tanstack/react-virtual`；除字体资源外只有四项功能依赖。界面不引入 UI 框架或 CSS 框架是一项决策，不是疏忽：要加功能依赖得先有决策记录。
 
 ### 8.4 契约与语料
 
@@ -926,7 +938,7 @@ node scripts/sync.cjs --no-commit             # 只推送并对齐当前 HEAD
 
 排比一行标题长的信息一律用 `--message-file`：反引号、引号和空行在文件里能活下来。
 
-## 11. 诚实的边界
+## 11. 边界与未实现项
 
 这份说明书同样要说清**没做什么**：
 
