@@ -9,13 +9,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hearth_cli::{reorder_flags, run, USAGE};
 
-const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
+const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -190,6 +191,215 @@ impl MockApi {
 
     fn finish(self) {
         self.handle.join().expect("mock server thread");
+    }
+}
+
+/// One scripted answer. Anything left unscripted is a text reply, so a test
+/// that only cares about cache counters does not have to script at all.
+enum Reply {
+    Text,
+    ToolCall { name: String, args: String },
+}
+
+/// A scripted OpenAI-compatible endpoint. It reports `prompt_cache_hit_tokens:
+/// 90` from the second request on (zero for the first). That is enough to prove
+/// the whole path — request bytes → provider usage → `llm/call` → `hearth
+/// trace` — without a network or a credential.
+struct FakeLlm {
+    url: String,
+    host: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    script: Arc<Mutex<std::collections::VecDeque<Reply>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl FakeLlm {
+    fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fake llm");
+        let port = listener.local_addr().expect("fake llm address").port();
+        listener
+            .set_nonblocking(true)
+            .expect("fake llm nonblocking");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let script: Arc<Mutex<std::collections::VecDeque<Reply>>> =
+            Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&requests);
+        let answers = Arc::clone(&script);
+        let end = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !end.load(Ordering::Relaxed) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut reader = BufReader::new(stream.try_clone().expect("fake llm stream clone"));
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                let cached = {
+                    let mut seen = seen.lock().unwrap_or_else(|p| p.into_inner());
+                    seen.push(String::from_utf8_lossy(&body).into_owned());
+                    if seen.len() == 1 {
+                        0
+                    } else {
+                        90
+                    }
+                };
+                let reply = answers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop_front()
+                    .unwrap_or(Reply::Text);
+                let (delta, finish) = match reply {
+                    Reply::Text => (
+                        serde_json::json!({"choices":[{"index":0,"delta":{"content":"ok"}}]}),
+                        "stop",
+                    ),
+                    Reply::ToolCall { name, args } => (
+                        serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                            {"index":0,"id":"call_1","function":{"name":name,"arguments":args}}
+                        ]}}]}),
+                        "tool_calls",
+                    ),
+                };
+                let mut response = String::from(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                response.push_str(&format!("data: {delta}\n\n"));
+                response.push_str(&format!(
+                    "data: {}\n\n",
+                    serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]})
+                ));
+                response.push_str(&format!(
+                    "data: {}\n\n",
+                    serde_json::json!({"choices":[],"usage":{
+                        "prompt_tokens":100,"completion_tokens":2,"prompt_cache_hit_tokens":cached
+                    }})
+                ));
+                response.push_str("data: [DONE]\n\n");
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        FakeLlm {
+            url: format!("http://127.0.0.1:{port}/v1"),
+            host: format!("127.0.0.1:{port}"),
+            requests,
+            script,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn base_url(&self) -> &str {
+        &self.url
+    }
+
+    fn host(&self) -> &str {
+        &self.host
+    }
+
+    fn count(&self) -> usize {
+        self.requests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
+    /// Make the next request answer with a tool call instead of text.
+    fn script_tool_call(&self, name: &str, args: &str) {
+        self.script
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(Reply::ToolCall {
+                name: name.to_string(),
+                args: args.to_string(),
+            });
+    }
+}
+
+impl Drop for FakeLlm {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The smallest HTTP client these tests need: one request, one response, no
+/// keep-alive. The server answers JSON with `Content-Length`, so reading to EOF
+/// after `Connection: close` yields the body without a chunk decoder.
+fn web_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: &str,
+    extra_headers: &str,
+    body: &str,
+) -> (u16, String) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect web");
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Hearth-Protocol: 1\r\nAuthorization: Bearer {token}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .expect("write web request");
+    let mut raw = String::new();
+    let _ = stream.read_to_string(&mut raw);
+    let status = raw
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    (status, body)
+}
+
+fn free_loopback_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind for a free port");
+    listener.local_addr().expect("free port").port()
+}
+
+/// Kills the served process even when an assertion fails mid-test.
+struct WebChild(std::process::Child);
+
+impl Drop for WebChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -423,6 +633,144 @@ fn trace_reads_one_log_and_refuses_a_missing_one() {
     assert_eq!(code, 1);
     assert!(stdout.is_empty());
     assert!(stderr.contains("no such session log"), "{stderr}");
+}
+
+#[test]
+fn trace_counts_prefix_breaks_and_the_cache_hit_ratio() {
+    let dir = TempDir::new("trace-prefix");
+    fs::create_dir_all(dir.path.join("sessions")).expect("sessions dir");
+    let log = dir.path.join("sessions").join("s2.jsonl");
+    fs::write(
+        &log,
+        [
+            r#"{"v":1,"seq":1,"id":"e1","ts":1,"session":"s2","type":"session/start","payload":{"workspace":".","model":"m"}}"#,
+            r#"{"v":1,"seq":2,"id":"e2","ts":2,"session":"s2","turn":1,"step":1,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":1,"tools":2,"systemBytes":10,"systemFingerprint":"aaa"}}"#,
+            r#"{"v":1,"seq":3,"id":"e3","ts":3,"session":"s2","turn":1,"step":1,"type":"llm/call","payload":{"model":"m","messages":2,"tools":["read","shell"]}}"#,
+            r#"{"v":1,"seq":4,"id":"e4","ts":4,"session":"s2","turn":1,"step":1,"type":"assistant/message","payload":{"text":"hi","stopReason":"stop","usage":{"inputTokens":1000,"outputTokens":5,"cacheReadTokens":900,"uncachedInputTokens":100}}}"#,
+            r#"{"v":1,"seq":5,"id":"e5","ts":5,"session":"s2","turn":1,"step":2,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":3,"tools":2,"systemBytes":10,"systemFingerprint":"aaa"}}"#,
+            r#"{"v":1,"seq":6,"id":"e6","ts":6,"session":"s2","turn":1,"step":2,"type":"llm/call","payload":{"model":"m","messages":4,"tools":["read","shell"]}}"#,
+            r#"{"v":1,"seq":7,"id":"e7","ts":7,"session":"s2","turn":1,"step":3,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":5,"tools":3,"systemBytes":10,"systemFingerprint":"aaa"}}"#,
+            r#"{"v":1,"seq":8,"id":"e8","ts":8,"session":"s2","turn":1,"step":3,"type":"llm/call","payload":{"model":"m","messages":6,"tools":["read","shell","present"]}}"#,
+            r#"{"v":1,"seq":9,"id":"e9","ts":9,"session":"s2","turn":1,"step":4,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":7,"tools":3,"systemBytes":10,"systemFingerprint":"aaa"}}"#,
+            r#"{"v":1,"seq":10,"id":"e10","ts":10,"session":"s2","turn":1,"step":4,"type":"llm/call","payload":{"model":"m","messages":3,"tools":["read","shell","present"]}}"#,
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("write log");
+    let dir_arg = dir.path.to_str().expect("utf8 temp path");
+
+    let (code, stdout, stderr) = run_cli(&["trace", "s2", "--summary", "--data-dir", dir_arg]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(
+            "cache policy automatic/shared (api.openai.com); history rewrite not allowed"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "prefix 1 breaks (first turn 1 step 3: tools +present)  compaction 1  requests 4"
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.contains("hit=0.90"), "{stdout}");
+
+    let (code, stdout, stderr) = run_cli(&["trace", "s2", "--json", "--data-dir", dir_arg]);
+    assert_eq!(code, 0, "{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(value["summary"]["provider"], "api.openai.com");
+    let tokens = &value["summary"]["tokens"];
+    assert_eq!(tokens["cacheRead"], 900);
+    assert_eq!(tokens["uncachedInput"], 100);
+    let hit = tokens["hit"].as_f64().expect("hit is a number");
+    assert!((hit - 0.9).abs() < 1e-9, "hit {hit}");
+    let prefix = &value["summary"]["prefix"];
+    assert_eq!(prefix["requests"], 4);
+    assert_eq!(prefix["breaks"], 1);
+    assert_eq!(prefix["compaction"], 1);
+    assert_eq!(prefix["first"]["reason"], "tools +present");
+    assert_eq!(prefix["first"]["turn"], 1);
+    assert_eq!(prefix["first"]["step"], 3);
+}
+
+#[test]
+fn trace_says_unknown_instead_of_zero_when_nothing_was_measured() {
+    let dir = TempDir::new("trace-unknown");
+    fs::create_dir_all(dir.path.join("sessions")).expect("sessions dir");
+    let log = dir.path.join("sessions").join("s3.jsonl");
+    fs::write(
+        &log,
+        [
+            r#"{"v":1,"seq":1,"id":"e1","ts":1,"session":"s3","type":"session/start","payload":{"workspace":".","model":"m"}}"#,
+            r#"{"v":1,"seq":2,"id":"e2","ts":2,"session":"s3","turn":1,"step":1,"type":"request/context","payload":{"provider":"api.example.test","model":"m","messages":1,"tools":0,"systemBytes":10,"systemFingerprint":"aaa"}}"#,
+            r#"{"v":1,"seq":3,"id":"e3","ts":3,"session":"s3","turn":1,"step":1,"type":"assistant/message","payload":{"text":"hi","stopReason":"stop","usage":{"inputTokens":10,"outputTokens":2}}}"#,
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("write log");
+
+    let (code, stdout, stderr) = run_cli(&[
+        "trace",
+        "s3",
+        "--summary",
+        "--data-dir",
+        dir.path.to_str().expect("utf8 temp path"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("hit=unknown"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "cache policy unknown/unknown (api.example.test); history rewrite not allowed"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("prefix unknown (no llm/call records; drift not measured)"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn trace_sees_an_edited_tool_description_and_stays_silent_when_it_cannot() {
+    let dir = TempDir::new("trace-tools-edited");
+    fs::create_dir_all(dir.path.join("sessions")).expect("sessions dir");
+    let log = dir.path.join("sessions").join("s4.jsonl");
+    fs::write(
+        &log,
+        [
+            r#"{"v":1,"seq":1,"id":"e1","ts":1,"session":"s4","type":"session/start","payload":{"workspace":".","model":"m"}}"#,
+            r#"{"v":1,"seq":2,"id":"e2","ts":2,"session":"s4","turn":1,"step":1,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":1,"tools":1,"systemBytes":10,"systemFingerprint":"aaa","toolsFingerprint":"t1"}}"#,
+            r#"{"v":1,"seq":3,"id":"e3","ts":3,"session":"s4","turn":1,"step":1,"type":"llm/call","payload":{"model":"m","messages":2,"tools":["read"]}}"#,
+            r#"{"v":1,"seq":4,"id":"e4","ts":4,"session":"s4","turn":1,"step":2,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":3,"tools":1,"systemBytes":10,"systemFingerprint":"aaa","toolsFingerprint":"t1"}}"#,
+            r#"{"v":1,"seq":5,"id":"e5","ts":5,"session":"s4","turn":1,"step":2,"type":"llm/call","payload":{"model":"m","messages":4,"tools":["read"]}}"#,
+            r#"{"v":1,"seq":6,"id":"e6","ts":6,"session":"s4","turn":1,"step":3,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":5,"tools":1,"systemBytes":10,"systemFingerprint":"aaa","toolsFingerprint":"t2"}}"#,
+            r#"{"v":1,"seq":7,"id":"e7","ts":7,"session":"s4","turn":1,"step":3,"type":"llm/call","payload":{"model":"m","messages":6,"tools":["read"]}}"#,
+            // A log written before `toolsFingerprint` existed: absence is "not
+            // recorded", never "unchanged", so this row must not add a break.
+            r#"{"v":1,"seq":8,"id":"e8","ts":8,"session":"s4","turn":1,"step":4,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":7,"tools":1,"systemBytes":10,"systemFingerprint":"aaa"}}"#,
+            r#"{"v":1,"seq":9,"id":"e9","ts":9,"session":"s4","turn":1,"step":4,"type":"llm/call","payload":{"model":"m","messages":8,"tools":["read"]}}"#,
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("write log");
+
+    let (code, stdout, stderr) = run_cli(&[
+        "trace",
+        "s4",
+        "--json",
+        "--data-dir",
+        dir.path.to_str().expect("utf8 temp path"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    let prefix = &value["summary"]["prefix"];
+    assert_eq!(prefix["requests"], 4);
+    assert_eq!(prefix["breaks"], 1, "{stdout}");
+    assert_eq!(prefix["first"]["reason"], "tools edited");
+    assert_eq!(prefix["first"]["step"], 3);
 }
 
 #[test]
@@ -1051,6 +1399,19 @@ fn version_is_a_fast_path_that_does_not_read_a_broken_config() {
 }
 
 #[test]
+fn mcp_help_prints_its_usage_and_missing_command_is_usage_error() {
+    let (code, stdout, stderr) = run_cli(&["mcp", "--help"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("hearth mcp login <server>"), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["mcp"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("hearth mcp login <server>"), "{stderr}");
+}
+
+#[test]
 fn help_prints_the_usage_text_without_a_config() {
     let dir = TempDir::new("help");
     let _home = HearthHome::set(&dir);
@@ -1332,4 +1693,268 @@ fn subagent_list_of_a_missing_session_is_a_failure_not_an_empty_table() {
     assert_eq!(code, 1);
     assert!(stdout.is_empty(), "no table on failure: {stdout}");
     assert!(stderr.contains("no such session log"), "{stderr}");
+}
+/// A transient trim and a refused one are different facts, and each gets its own
+/// line; a session that never trimmed gets neither.
+#[test]
+fn trace_reports_the_request_trim_and_the_refused_one() {
+    let dir = TempDir::new("trace-prune");
+    fs::create_dir_all(dir.path.join("sessions")).expect("sessions dir");
+    let log = dir.path.join("sessions").join("s3.jsonl");
+    fs::write(
+        &log,
+        [
+            r#"{"v":1,"seq":1,"id":"e1","ts":1,"session":"s3","type":"session/start","payload":{"workspace":".","model":"m"}}"#,
+            r#"{"v":1,"seq":2,"id":"e2","ts":2,"session":"s3","turn":1,"step":1,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":4,"tools":2,"systemBytes":10,"systemFingerprint":"aaa","pruned":2,"prunedBytes":340}}"#,
+            r#"{"v":1,"seq":3,"id":"e3","ts":3,"session":"s3","turn":1,"step":2,"type":"request/context","payload":{"provider":"api.openai.com","model":"m","messages":5,"tools":2,"systemBytes":10,"systemFingerprint":"aaa","pruneBlocked":true}}"#,
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("write log");
+    let dir_arg = dir.path.to_str().expect("utf8 temp path");
+
+    let (code, stdout, stderr) = run_cli(&["trace", "s3", "--summary", "--data-dir", dir_arg]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("prune 1 requests trimmed 2 results -340 bytes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("prune blocked on 1 requests (policy forbids history rewrite)"),
+        "{stdout}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["trace", "s3", "--json", "--data-dir", dir_arg]);
+    assert_eq!(code, 0, "{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    let prune = &value["summary"]["prune"];
+    assert_eq!(prune["requests"], 1);
+    assert_eq!(prune["results"], 2);
+    assert_eq!(prune["bytesSaved"], 340);
+    assert_eq!(prune["blockedRequests"], 1);
+}
+#[test]
+fn cache_probe_refuses_to_spend_tokens_without_yes() {
+    let (code, stdout, stderr) = run_cli(&["cache", "probe", "--model", "probe-model"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.contains("would probe probe-model"), "{stdout}");
+    assert!(stdout.contains("this spends tokens"), "{stdout}");
+}
+
+#[test]
+fn cache_probe_rejects_a_window_that_does_not_increase() {
+    let (code, _stdout, stderr) = run_cli(&["cache", "probe", "--model", "m", "--wait", "30m,25m"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("must increase"), "{stderr}");
+}
+
+#[test]
+fn a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace() {
+    let dir = TempDir::new("chat-cache");
+    let fake = FakeLlm::start();
+    let home = dir.path.to_str().expect("utf8 temp path").to_string();
+    let _env = EnvVars::set(&[
+        ("HEARTH_HOME", Some(home.as_str())),
+        ("HEARTH_BASE_URL", Some(fake.base_url())),
+        ("HEARTH_API_KEY", Some("test-key")),
+    ]);
+
+    let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--session", "c1", "hello"]);
+    assert_eq!(code, 0, "first turn: {stderr}");
+    let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--resume", "c1", "again"]);
+    assert_eq!(code, 0, "second turn: {stderr}");
+    assert_eq!(fake.count(), 2, "one provider request per turn");
+
+    let (code, stdout, stderr) = run_cli(&["trace", "c1", "--data-dir", home.as_str()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("cacheRead=90"), "{stdout}");
+    assert!(stdout.contains("uncachedInput=110"), "{stdout}");
+    assert!(stdout.contains("hit=0.45"), "{stdout}");
+    assert!(stdout.contains("prefix 0 breaks"), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "cache policy unknown/unknown ({}); history rewrite not allowed",
+            fake.host()
+        )),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_trim_on_a_line_that_allows_it_reaches_the_wire_and_the_trace() {
+    let dir = TempDir::new("chat-prune");
+    let fake = FakeLlm::start();
+    fake.script_tool_call("fs_read", r#"{"path":"tests/cli.rs"}"#);
+    let host = fake.host().to_string();
+    dir.write(
+        "config.json",
+        &format!(
+            "{{\"model\":\"fake\",\"cache\":{{\"providers\":[{{\"host\":\"{host}\",\"mode\":\"automatic\",\"scope\":\"shared\",\"allowsHistoryRewrite\":true}}],\"prune\":{{\"enabled\":true,\"keepRecent\":0,\"maxOutputBytes\":128}}}}}}"
+        ),
+    );
+    let home = dir.path.to_str().expect("utf8 temp path").to_string();
+    let _env = EnvVars::set(&[
+        ("HEARTH_HOME", Some(home.as_str())),
+        ("HEARTH_BASE_URL", Some(fake.base_url())),
+        ("HEARTH_API_KEY", Some("test-key")),
+    ]);
+
+    let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--session", "p1", "read it"]);
+    assert_eq!(code, 0, "first turn: {stderr}");
+    let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--resume", "p1", "thanks"]);
+    assert_eq!(code, 0, "second turn: {stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["trace", "p1", "--data-dir", home.as_str()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "cache policy automatic/shared ({host}); history rewrite allowed"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("prune 1 requests trimmed 1 results"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("prune blocked"), "{stdout}");
+}
+
+#[test]
+fn a_declared_cache_policy_reaches_the_trace() {
+    let dir = TempDir::new("chat-cache-declared");
+    let fake = FakeLlm::start();
+    let host = fake.host().to_string();
+    dir.write(
+        "config.json",
+        &format!(
+            "{{\"model\":\"fake\",\"cache\":{{\"providers\":[{{\"host\":\"{host}\",\"mode\":\"automatic\",\"scope\":\"shared\"}}]}}}}"
+        ),
+    );
+    let home = dir.path.to_str().expect("utf8 temp path").to_string();
+    let _env = EnvVars::set(&[
+        ("HEARTH_HOME", Some(home.as_str())),
+        ("HEARTH_BASE_URL", Some(fake.base_url())),
+        ("HEARTH_API_KEY", Some("test-key")),
+    ]);
+
+    let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--session", "c2", "hello"]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["trace", "c2", "--data-dir", home.as_str()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "cache policy automatic/shared ({host}); history rewrite not allowed"
+        )),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn web_turns_apply_the_declared_cache_policy() {
+    let home = TempDir::new("web-cache-home");
+    let ws = TempDir::new("web-cache-ws");
+    let fake = FakeLlm::start();
+    let host = fake.host().to_string();
+    home.write(
+        "config.json",
+        &format!(
+            "{{\"model\":\"fake\",\"cache\":{{\"providers\":[{{\"host\":\"{host}\",\"mode\":\"automatic\",\"scope\":\"shared\"}}]}}}}"
+        ),
+    );
+
+    let port = free_loopback_port();
+    let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
+    let child = Command::new(env!("CARGO_BIN_EXE_hearth"))
+        .args([
+            "web",
+            "--addr",
+            &format!("127.0.0.1:{port}"),
+            "--no-browser",
+            "--model",
+            "fake",
+            "--workspace",
+            &workspace,
+            "--approve",
+            "never",
+        ])
+        .env("HEARTH_HOME", &home.path)
+        .env("HEARTH_BASE_URL", fake.base_url())
+        .env("HEARTH_API_KEY", "test-key")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn hearth web");
+    let _child = WebChild(child);
+
+    // Ready once the token file exists and a request is answered.
+    let token_path = home.path.join("token");
+    let mut token = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if token.is_empty() {
+            token = fs::read_to_string(&token_path)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+        }
+        if !token.is_empty() {
+            let (status, _) = web_request(port, "GET", "/api/capabilities", &token, "", "");
+            if status == 200 {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hearth web did not become ready on 127.0.0.1:{port}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = web_request(
+        port,
+        "POST",
+        "/api/sessions",
+        &token,
+        "",
+        &format!("{{\"workspace\":{workspace:?},\"model\":\"fake\"}}"),
+    );
+    assert_eq!(status, 201, "{body}");
+    let created: serde_json::Value = serde_json::from_str(&body).expect("create-session json");
+    let session = created["session"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+
+    let (status, body) = web_request(
+        port,
+        "POST",
+        &format!("/api/sessions/{session}/messages"),
+        &token,
+        "Idempotency-Key: web-cache-1\r\n",
+        "{\"text\":\"hello\"}",
+    );
+    assert_eq!(status, 202, "{body}");
+
+    let log = home.path.join("sessions").join(format!("{session}.jsonl"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("\"type\":\"assistant/message\"") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no assistant message in {log:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let text = fs::read_to_string(&log).expect("read session log");
+    // The config declared this host; the row the web turn wrote must say so.
+    // A surface that forgot to resolve `[cache]` would write `unknown` here.
+    assert!(
+        text.contains("\"cacheMode\":\"automatic\"") && text.contains("\"cacheScope\":\"shared\""),
+        "{text}"
+    );
 }

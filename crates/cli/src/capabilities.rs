@@ -55,6 +55,8 @@ fn describe_tool(name: &str) -> &'static str {
         "fs_glob" => "按通配符找文件",
         "fs_grep" => "按正则搜索文件内容",
         "read_image" => "把一张图片读进对话（只在沙箱允许读它的路径范围内）",
+        "read_pdf" => "提取 PDF 的文本层（可按页读取；加密拒绝，扫描件会说明没有文本）",
+        "read_media" => "读取音频/视频的容器、时长、编码与分辨率；抽帧需 ffmpeg，转写需操作者配置 ASR 命令，attach 可把整文件交给支持的模型",
         "shell" => "在工作区里跑一条命令；可请求一次审批后的无沙箱执行，输出受截断限制",
         "worktree" => "在 git 里建、列、删工作树",
         "present" => "把一个文件交给操作者（登记路径，不改内容）",
@@ -63,7 +65,7 @@ fn describe_tool(name: &str) -> &'static str {
         "session_trace" => "按序号、类型或轮次读取当前会话的事件日志（只读）",
         "checkpoint" => "在 .hearth/checkpoints/ 里建、列、恢复或丢弃工作区快照；写盘前自动快照",
         "repo_map" => "只读地把工作区的定义与文件排成一张有预算的结构图",
-        "job" => "启动、观察或停止后台命令；作业随 harness 进程结束而失效",
+        "job" => "启动、观察或停止后台命令；有 `hearth job daemon` 时跨 harness 存活，否则随进程结束而失效",
         "browser_check" => {
             "用本机无头 Edge/Chrome 打开并核对一个本机页面，可截图、点按、读控制台错误"
         }
@@ -362,6 +364,8 @@ mod tests {
             "fs_glob",
             "fs_grep",
             "read_image",
+            "read_media",
+            "read_pdf",
             "shell",
             "worktree",
             "present",

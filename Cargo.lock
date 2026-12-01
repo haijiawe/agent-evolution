@@ -178,6 +178,7 @@ dependencies = [
 name = "hearth-agent"
 version = "0.1.0"
 dependencies = [
+ "hearth-context",
  "hearth-core",
  "hearth-llm",
  "hearth-session",
@@ -188,6 +189,7 @@ dependencies = [
 name = "hearth-bench"
 version = "0.1.0"
 dependencies = [
+ "hearth-agent",
  "hearth-core",
  "hearth-session",
  "serde",
@@ -214,6 +216,7 @@ dependencies = [
  "hearth-net",
  "hearth-plugin",
  "hearth-protocol",
+ "hearth-runtime",
  "hearth-sandbox",
  "hearth-schedule",
  "hearth-server",
@@ -357,6 +360,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hearth-runtime"
+version = "0.1.0"
+dependencies = [
+ "hearth-agent",
+ "hearth-config",
+ "hearth-context",
+ "hearth-core",
+ "hearth-exec",
+ "hearth-experts",
+ "hearth-llm",
+ "hearth-mcp",
+ "hearth-net",
+ "hearth-plugin",
+ "hearth-session",
+ "hearth-skill",
+ "hearth-subagent",
+ "hearth-team",
+ "hearth-tool",
+ "hearth-workbench",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hearth-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -441,6 +468,7 @@ dependencies = [
 name = "hearth-tool"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "hearth-core",
  "hearth-exec",
  "hearth-llm",

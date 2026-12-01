@@ -9,10 +9,11 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use hearth_net::{Client, ClientOptions};
+use hearth_net::{Client, ClientOptions, Proxy};
 
 /// A one-shot HTTP server: each accepted connection is answered by `handler`,
 /// which receives the request head and returns the raw bytes to write.
@@ -118,6 +119,17 @@ fn a_get_returns_the_body_and_the_status() {
     assert_eq!(answer.text(), "hello");
     assert_eq!(answer.header("content-type"), Some("text/plain"));
     assert_eq!(served.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn connect_falls_through_to_the_ipv4_address_when_localhost_resolves_ipv6_first() {
+    let (base, _) = serve(1, |_, _| response("200 OK", &[], "v4"));
+    let port = base.rsplit(':').next().expect("port");
+    let client = Client::new(ClientOptions::default()).expect("client");
+    let answer = client
+        .get(&format!("http://localhost:{port}/"))
+        .expect("the second resolved address should be tried");
+    assert_eq!(answer.text(), "v4");
 }
 
 /// A 404 is data: the client returns it instead of failing, because only the
@@ -232,11 +244,143 @@ fn a_chunked_body_with_a_trailer_is_finished_cleanly() {
 /// The credential must not follow a redirect to a different origin: that is the
 /// whole reason it travels in a header instead of the URL.
 #[test]
-fn a_cross_origin_redirect_drops_the_authorization_header() {
+fn caller_headers_replace_the_default_user_agent_and_accept() {
+    let (base, _) = serve(1, |_, head| {
+        let lower = head.to_ascii_lowercase();
+        assert_eq!(
+            lower.matches("user-agent:").count(),
+            1,
+            "a duplicate User-Agent is rejected by some search hosts: {head}"
+        );
+        assert!(lower.contains("user-agent: browser-shaped"), "{head}");
+        assert!(lower.contains("accept: text/html"), "{head}");
+        assert!(!lower.contains("accept: */*"), "{head}");
+        response("200 OK", &[], "ok")
+    });
+    let client = Client::new(ClientOptions::default()).expect("client");
+    let answer = client
+        .get_with_headers(
+            &base,
+            &[
+                ("User-Agent".to_string(), "browser-shaped".to_string()),
+                ("Accept".to_string(), "text/html".to_string()),
+            ],
+        )
+        .expect("get");
+    assert_eq!(answer.text(), "ok");
+}
+
+#[test]
+fn a_plain_http_proxy_sees_an_absolute_target_and_proxy_authorization() {
+    let (base, _) = serve(1, |_, head| {
+        assert!(
+            head.starts_with("GET http://example.test/path?q=1 HTTP/1.1"),
+            "a plain proxy needs the absolute form: {head:?}"
+        );
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("proxy-authorization: basic ywxpy2u6c2vjcmv0"),
+            "the proxy credentials must be encoded: {head:?}"
+        );
+        response("200 OK", &[], "via-proxy")
+    });
+    let address = base.trim_start_matches("http://");
+    let proxy = Proxy::parse(&format!("http://alice:secret@{address}")).expect("proxy");
+    let client = Client::new(ClientOptions {
+        proxy: Some(proxy),
+        ..ClientOptions::default()
+    })
+    .expect("client");
+    let answer = client
+        .get("http://example.test/path?q=1")
+        .expect("the mock proxy should answer");
+    assert_eq!(answer.text(), "via-proxy");
+}
+
+#[test]
+fn an_https_proxy_gets_connect_and_then_tls_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+    let address = listener.local_addr().expect("addr");
+    let (head_sender, head_receiver) = mpsc::channel();
+    let (byte_sender, byte_receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let head = read_head(&mut stream);
+        head_sender.send(head).ok();
+        let _ = stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        let mut first = [0u8; 1];
+        let read = stream.read(&mut first).unwrap_or(0);
+        byte_sender.send((read, first[0])).ok();
+    });
+
+    let proxy = Proxy::parse(&format!("http://{address}")).expect("proxy");
+    let client = Client::new(ClientOptions {
+        proxy: Some(proxy),
+        timeout: Duration::from_secs(5),
+        ..ClientOptions::default()
+    })
+    .expect("client");
+    // The mock proxy closes after the first TLS byte, so the handshake must
+    // fail; what matters is that CONNECT happened before any TLS byte.
+    let _ = client.get("https://example.test/");
+    let head = head_receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("proxy request head");
+    assert!(
+        head.starts_with("CONNECT example.test:443 HTTP/1.1"),
+        "got {head:?}"
+    );
+    let (read, first) = byte_receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first tunnel byte");
+    assert_eq!(read, 1, "the client must start TLS after a 2xx CONNECT");
+    assert_eq!(first, 0x16, "the first TLS record is a handshake");
+}
+
+#[test]
+fn a_silent_proxy_hits_the_deadline_instead_of_hanging() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+    let address = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        thread::sleep(Duration::from_secs(2));
+        drop(stream);
+    });
+
+    let proxy = Proxy::parse(&format!("http://{address}")).expect("proxy");
+    let client = Client::new(ClientOptions {
+        proxy: Some(proxy),
+        timeout: Duration::from_millis(300),
+        ..ClientOptions::default()
+    })
+    .expect("client");
+    let started = Instant::now();
+    let error = client
+        .get("https://example.test/")
+        .expect_err("a proxy that never answers must not succeed");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the CONNECT handshake must respect the request deadline"
+    );
+    assert!(
+        error.message().contains("proxy CONNECT"),
+        "the error should name the CONNECT step: {}",
+        error.message()
+    );
+}
+
+#[test]
+fn a_cross_origin_redirect_drops_credentials_but_keeps_browser_headers() {
     let other = TcpListener::bind("127.0.0.1:0").expect("bind other");
     let other_address = other.local_addr().expect("addr");
     let saw_authorization = Arc::new(AtomicUsize::new(0));
+    let saw_user_agent = Arc::new(AtomicUsize::new(0));
     let flag = Arc::clone(&saw_authorization);
+    let ua_flag = Arc::clone(&saw_user_agent);
     thread::spawn(move || {
         let Ok((mut stream, _)) = other.accept() else {
             return;
@@ -244,6 +388,12 @@ fn a_cross_origin_redirect_drops_the_authorization_header() {
         let head = read_head(&mut stream);
         if head.to_ascii_lowercase().contains("authorization:") {
             flag.fetch_add(1, Ordering::SeqCst);
+        }
+        if head
+            .to_ascii_lowercase()
+            .contains("user-agent: hearth-test")
+        {
+            ua_flag.fetch_add(1, Ordering::SeqCst);
         }
         let _ = stream.write_all(&response("200 OK", &[], "other"));
     });
@@ -259,7 +409,10 @@ fn a_cross_origin_redirect_drops_the_authorization_header() {
     let answer = client
         .post_json_with_headers(
             &format!("{base}/start"),
-            &[("Authorization".to_string(), "Bearer secret".to_string())],
+            &[
+                ("Authorization".to_string(), "Bearer secret".to_string()),
+                ("User-Agent".to_string(), "hearth-test".to_string()),
+            ],
             b"{}",
         )
         .expect("post");
@@ -268,5 +421,10 @@ fn a_cross_origin_redirect_drops_the_authorization_header() {
         saw_authorization.load(Ordering::SeqCst),
         0,
         "the bearer token reached a host it was not meant for"
+    );
+    assert_eq!(
+        saw_user_agent.load(Ordering::SeqCst),
+        1,
+        "a browser-shaped header should survive a country-host redirect"
     );
 }

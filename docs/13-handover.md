@@ -4,6 +4,8 @@
 
 这里的每一条都在本机上测过。凡是在本机测不了的主张，它就写明测不了，而不是猜。
 
+**读法：** 这是交接那一刻的切片，数字与「没接 / 未做」都会过期；本文各节按时间追加，后面的结论盖住前面的。当前状态看 [README.md](README.md) 的索引与各 ADR，不要拿这份当现状。
+
 ## 这是什么
 
 `hearth` 是一个本地优先的编码 agent harness：一个 Rust 二进制，在一条只追加的事件日志上驱动模型，外加由同一个二进制提供的本地 Web UI。关于一个会话的每一个事实都是 `<dataDir>/sessions/<id>.jsonl` 里的一行，按顺序，永不重写——见 [../AGENTS.md](../AGENTS.md) 里的三条法则。
@@ -117,6 +119,8 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
   代价要说清：**第一次**在机器上跑受约束的子进程，AppContainer 要重写祖先目录的 DACL，本机实测 60–90 秒（`hearth: sandbox: granting read access to C:\Users\…\AppData\Local for the first time (11685 ms)` 这样几行），之后同一条命令暖跑 200 毫秒级。这笔钱原本按**工作区**付：祖先的 traverse ACE 授给每工作区自己的 package SID（profile 名按工作区路径哈希，`hearth.sandbox.{hash:016x}`），所以每个新工作区的第一条命令都要再等一次，e2e 用例就是被这一分钟拖到 120 秒超时上炸的。现在祖先的 traverse ACE 改授给一个本项目所有容器共享的 capability SID（`S-1-15-3-2048-40`），而工作区与 `sandboxAccess` 里的每个路径本身仍只授给那个工作区自己的 package SID——**数据隔离没变，只有「穿过祖先目录」从每工作区一次变成每机器一次**（验收测试量到第一块新工作区 61 秒、第二块 5 秒内，改前同样的第二块要再付一遍）。这个 capability 不单独给予任何访问权：它只出现在 traverse ACE 上，而 traverse 只让人走到路径、不能列目录或读文件。剩下的账是每台机器第一次的那一分钟，它发生在子进程里，所以会算进那条命令的耗时（`shell` 工具默认 120 秒超时仍然够，但一台更慢的机器上这笔账要和命令本身抢同一份预算）。
 
+  `%TEMP%` 的写授权是第二个按工作区付费的地方，修法不是共享 capability。旧行为把 `%TEMP%` 授给每工作区自己的 package SID、带 `SUB_CONTAINERS_AND_OBJECTS_INHERIT`：每来一个新工作区，Windows 就重写整个临时目录子树的继承，并永久多一条该工作区的 ACE。本机 `Get-Acl %TEMP%` 量到 **282 条 ACE，其中 278 条是 `S-1-15-2-*` package SID**，单次授权 **80–100 秒**，两条并行 shell e2e 因此卡在 120 秒线上。先试过把 `%TEMP%` 授给一个所有容器共享的 capability：`windows_reads_are_granted_only_where_asked` 立刻抓到它让容器读到了本该被拒的临时文件，于是放弃。现在的做法是**每工作区私有 scratch**：`run_in_container` 看到 `extra_write` 里的 `%TEMP%` 时，改用 `%TEMP%\hearth-scratch\<profile-hash>`，只把这个小目录按工作区 SID 授权，并通过显式 Unicode 环境块把子进程的 `TEMP`/`TMP` 指过去。`%TEMP%` 根的 DACL 不再被改，新工作区不再产生新 ACE；本机遗留的 282 条 ACE 不会自动清理，但不再增长。验收：12 条 e2e **2.95 秒**，scratch 写测试 **0.14 秒**，而旧路径单次授权 80–100 秒；未授权 `%TEMP%` 文件的拒绝测试也恢复通过。
+
 ### 工作台（能力包）
 
 一个会话跑在哪个能力包下，现在是日志里的事实，而不是进程启动时的一个开关：
@@ -136,7 +140,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 - **DSH 聊天件的最后两件（2026-11-23）**：`StatsPills`（回合统计小条）已逐字搬进 `web/src/vendor/chat/chat/`，配套补了 `contract/turn-metrics.ts` 与三个替身类型（`agent-types` 的 InboxState、`token-meter` 的 TokenUsageProjection、`session-stats` 的空导出），`PerformanceUsageMode` 按原件从 `'summary'|'detailed'` 改成 `'compact'|'detailed'`。它能编译但**没有接线**：它读 `ChatSnapshot.legacy.nodes`，节点要带回合号与步骤时间轴，而我们的行投影不产生这两个字段——硬接会让「3 轮 5 步」变成编出来的数。`ChatView` 试搬过，`tsc` 报 114 行，全是同一类缺口：分页（`loadOlder`/`loadThrough`）、分组视图 `views.grouped('chat')`、整日志投影（`turnOutline`/`inbox`）、划词交互、会话级滚动位置存储——补齐要么喂假值，要么先搬 DSH 的会话/投影层，等于换掉我们的事件流架构，所以撤出并记为阻塞，六行依赖面表在 [16-chat-ui-port.md](16-chat-ui-port.md) §4.15。留一条教训：删 `ChatView.module.css` 会让已接线的 `ChatNodeSeat`/`RunningStatus` 一起挂；恢复要从 HEAD 取，从解包目录原样拷回会把改名回退 38 处。
 
-  `StatsPills` 随后**接上了**：新增 `web/src/state/sessionStats.ts` 把行投影折成原件认的两种节点，新增 `web/src/components/ChatStatsBar.tsx` 把它挂在 composer 上方（DSH 的 dock 位置），只接活动条——轮数取 `turn/start`、步数取已落定的 `assistant/message`、模型用时取它的 `durationMs`、工具用时取 `tool/result.meta.durationMs`；首 token 时刻本树没记，`firstTokenTime` 一律 `null`，于是 TTFT 与解码速度留空而不是算错。**用量条没接**：契约里 `usage.inputTokens` 没写是否已含缓存读取，两种读法差一个 `cacheReadTokens` 的量级，接上去就是猜。真机读数「2 轮 · 17 步 / 模型用时 35.2 秒 / 工具用时 25.1 秒」，与脚本直接读 jsonl 重算的 `turns=2, steps=17, llmMs=35193, toolMs=25063` 逐项一致。web 65 文件 / 711 测试、`check.ps1` 绿（Rust 1627），细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.16/§6.11。
+  `StatsPills` 随后**接上了**：新增 `web/src/state/sessionStats.ts` 把行投影折成原件认的两种节点，新增 `web/src/components/ChatStatsBar.tsx` 把它挂在 composer 上方（DSH 的 dock 位置），只接活动条——轮数取 `turn/start`、步数取已落定的 `assistant/message`、模型用时取它的 `durationMs`、工具用时取 `tool/result.meta.durationMs`；首 token 时刻当时本树没记（2026-11-30 已补：`assistant/message.firstTokenMs`，契约 §4.0.20；旧日志仍留空），`firstTokenTime` 一律 `null`，于是 TTFT 与解码速度留空而不是算错。**用量条没接**：契约里 `usage.inputTokens` 没写是否已含缓存读取，两种读法差一个 `cacheReadTokens` 的量级，接上去就是猜。真机读数「2 轮 · 17 步 / 模型用时 35.2 秒 / 工具用时 25.1 秒」，与脚本直接读 jsonl 重算的 `turns=2, steps=17, llmMs=35193, toolMs=25063` 逐项一致。web 65 文件 / 711 测试、`check.ps1` 绿（Rust 1627），细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.16/§6.11。
 
   **用量条与思考随后都接上了（同一天，2026-11-23）**：两件「搬了没数据」的件不是靠猜填平的，是先补数据面再接线。思考走 `assistant/message.reasoning`（`crates/llm/src/sse.rs` 早就在解析 `reasoning_content`，但 `crates/agent` 从来没落盘；现在 `consume`/`StreamOut` 累加，payload 可选写入，**永不并进 `text`**，且「正文或思考任一流出就不重试」——否则一次重试会把同一段思考写两遍）。用量走 `Usage.uncachedInputTokens`：SSE 侧 `prompt_tokens - cache_read`（只在 `prompt_tokens > 0` 时做），缺省含义写死为「没报」而不是零，`usage_payload` 对 `Some(0)` 也照写（全都命中是事实，不是缺失），CLI 的 `--json` 只在每一步都报了它时才给（否则那个和是看起来精确的下界）。前端会话级 `tokenUsageOf` 与回合级 `TurnTail` 用同一条规则：**任一条拆不开就一个桶都不给**，宁可这条用量条不画。真机（假 provider 发 `prompt_tokens=100` + `cached_tokens=40`，即含命中口径）14 条断言全 PASS：思考披露默认收起、点开有全文；用量条 `120 tokens · 缓存命中 40%`，对话框四行 `输入（未命中缓存）60 / 缓存读取 40 / 输出 20`；回合尾写 `120 tokens` 而不是 `140`。web 65 文件 / **727** 测试、`check.ps1` 绿（Rust **1633** / 118 套），`bin/hearth.exe` SHA-256 `41E8B1CD…`，细节见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.17/§6.12。
 
@@ -150,13 +154,17 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 参考实现（DSH）的 `executeToolBatch` 会按每个工具的执行模式分组、默认 10 路并发；hearth 原本 `run_tools` 严格一条一条跑。补的方式不是把并发当成默认，而是让**工具自己声明**能不能重叠：
 
-- **声明面**：`crates/tool/src/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/cli/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner.rs` 的 `ChildToolRunner`）。只有六个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
+- **声明面**：`crates/tool/src/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
 - **调度**：`crates/agent/src/agent.rs` 的 `run_tools` 把**连续**的 safe 调用切段交给新方法 `run_group`，后者按 `Options::max_parallel`（新常量 `DEFAULT_MAX_PARALLEL = 10`）`chunks` 分块，每块用 `std::thread::scope` 起线程、再按句柄顺序 `join`。不安全的调用是屏障：它两侧的调用不会重叠，所以「写之后读」的顺序一定成立。
 - **顺序是契约不是副产品**：结果按**调用顺序**落日志，而不是完成顺序。有一条测试专门钉这件事（慢 200ms / 中 40ms / 快 1ms 三个读，完成顺序是倒的，日志里的 `callId` 仍是 `slow,fast,fastest`）。
 - **任一条返回错误时**：同组里已经发出的调用不撤回（只有只读工具会被标成 safe，所以代价是「多发了几次读」）；工具 panic 只让那一条变成 `Refused`，不带走整轮。审批仍是串行的——`Approver` 在调用线程上问人，并行组里混进需要审批的调用时它自己排队。
 - **测试**：`crates/agent/tests/parallel_tools.rs` 五条（三条读真的重叠、结果按调用序、不安全调用永不重叠、宽度上限生效、宽度为 1 就是老的串行循环），`crates/tool/src/registry.rs` 两条（声明来自工具本身且未知名是 false；内置工具的声明与副作用一致）。整个 workspace 从 1633 涨到 1640 通过 / 119 套。
 - **还差的**：参考实现能在批次里记录「跳过」（中止后未执行的调用各留一行）与「提前结束」（某一工具宣告整轮收工），hearth 这两件都没有——中止时未开始的调用直接不跑、不留行。这一条写进了 `docs/agent-gaps.md` 的 I 节，与 `ask_user`、重复调用提醒、每工具超时、spill、自动压缩并列。
 ### agent 能力补齐：重复调用提醒（2026-11-23）
+
+> 2026-11-29 补记：本节记录的是当时只有 advisory 的形状；`RepeatGuard::note` 后来改成
+> `observe`，并加了第 12 次起 `repeat_refused` 的拒跑。历史保留不追改，现行说明见
+> `docs/agent-gaps.md` I 节。
 
 模型偶尔会拿一模一样的参数反复调同一个工具。参考实现在第 3/5/8 次给一句提示，不拒绝任何调用；这一版原来什么都没有，于是它可能一路重复到步数上限。
 
@@ -222,7 +230,7 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 
 - **批次结算**：工具结果 `meta.conclude == true`（`crates/agent/src/payload.rs` 的 `CONCLUDE_META`）就宣告整轮结束，同一步里排在后面的调用逐条写成 `tool/result`：`is_error: true`、`code: "skipped"`、`output` 说明是前面哪一条结算了这一轮。没跑不是失败，所以靠 code 区分而不是靠 `is_error`。取消走同一条写结果的路径（`CODE_CANCELLED`）——以前那条路径直接 `return Err`，会把后面的结果丢在日志外，留下有 call 没 result 的孤儿。结果槽位是 `Vec<Option<Result>>`，收尾仍为空就 `Refused`：按构造不可达，但拒绝比编造一条结果好。
 - **batch 工具**：在**执行器里**展开（`crates/tool/src/batch.rs` + `Executor::expand_batch`），不是注册表里的普通工具。注册表里的工具拿不到执行器，要拿就形成 `Registry → Tool → Registry` 的环；让执行器自己展开，环不存在，而且「每条子调用走同一道门」是结构上成立的：策略、审批、预算、spill 全都照常生效。上限 20 条（`ExecutorOptions::batch_max`，0 表示不提供），嵌套 `batch` 直接拒，子调用串行——它们会触发审批，而一个人只能按顺序回答。
-- **计划模式**：`Options::plan_mode` 是 `Arc<AtomicBool>`（HTTP 线程翻开关、执行线程读），**故意不落日志**：重启回到普通模式，丢一把没执行的锁比显示一把没人执行的锁诚实。开启的回合里 `step` 只广告 `PLAN_TOOLS` 那 6 个读取工具，并临时追加一条 `PLAN_BRIEF` system 消息（不落盘）；`run_tools` 对白名单外的调用不执行，直接写一条 `plan_read_only` 的 `tool/result`。白名单用名字而不是能力查询，没列上的一律拒，失败方向是「不写」；`batch` 故意不在里面，因为它能藏嵌套写。
+- **计划模式**：`Options::plan_mode` 是 `Arc<AtomicBool>`（HTTP 线程翻开关、执行线程读），**故意不落日志**：重启回到普通模式，丢一把没执行的锁比显示一把没人执行的锁诚实。开启的回合里 `step` 只广告 `PLAN_TOOLS` 那 7 个读取工具，并临时追加一条 `PLAN_BRIEF` system 消息（不落盘）；`run_tools` 对白名单外的调用不执行，直接写一条 `plan_read_only` 的 `tool/result`。白名单用名字而不是能力查询，没列上的一律拒，失败方向是「不写」；`batch` 故意不在里面，因为它能藏嵌套写。
 - **开关随消息走**：`PostMessageRequest.plan` → `TurnContext.plan` → 宿主 `set_plan_mode`。不做成「单独一条开关路由」的原因是服务端的 runner 只在回合运行期间存在（`shared.runners` 进来又删掉），没有常驻对象可寻；做成每轮设置也顺手解决了一个更难的问题——只读模式不会莫名其妙地延续到下一条消息。前端是 composer 工具条上的「计划模式」胶囊（`aria-pressed`），只在这一条消息上生效。
 - **测试**：`crates/agent/tests/batch_settle.rs` 3 条（结算停住同批、取消后三条结果齐全且第三条 `cancelled`、普通批次不受影响）；`crates/agent/tests/plan_mode.rs` 3 条（写工具不广告也不执行、同一回合不开就照旧写、`PLAN_BRIEF` 不进日志）；`crates/tool/src/lib.rs` 6 条 batch 用例（两条跑通带行头、未接线时工具不存在、spec 只在确有工具时出现、三种畸形参数、嵌套拒、一条失败不牵连其他）；`crates/server/tests/server_features.rs` 1 条（`plan:true` 到达 runner，省略即 false）；`web/src/components/Composer.test.tsx` 1 条（胶囊默认关、按下后发送带 `plan:true`）。
 - **顺带修掉的脆弱点**：两处测试用「工具条里第一个 `type=button`」找停止按钮，计划模式胶囊加进来后它们找到了别人。停止按钮现在有 `composer-stop` 类名，测试按类名找——按位置找的选择器，只要工具条里多一个按钮就会以看不懂的方式红。
@@ -271,7 +279,7 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 - 比 CI 的 ubuntu 镜像更老的内核、比 runner 更老的 macOS 版本，都没有测。
 - ETXTBSY 的 spawn 重试只在 CI 的 ubuntu 上验证过。Windows 与 macOS 走的是直通分支，所以本地门禁绿只证明"没有回归"，不证明"重试有效"。
 - `scripts/sync.cjs` 依赖 API 的元数据能精确复现一个提交对象。如果 GitHub 改了那个格式，它会 fail closed（不移动分支），需要的是新的候选格式，不是手改 SHA。
-- 移植期间没有对示例模型端点做过真实请求；provider 是对着脚本化的本地服务器演练的（完整清单见 [../README.md](../README.md) 的 "Real limits"）。2026-11-23 有了一个例外：两轮真模型任务走本机 OpenAI 兼容网关的 `http://127.0.0.1`，模型是真的，但 TLS 与根证书那一段仍然没被真实端点验证过（见下文「能力验证」）。
+- 移植期间没有对示例模型端点做过真实请求；provider 是对着脚本化的本地服务器演练的（完整清单见 [../README.md](../README.md) 的 "Real limits"）。2026-11-23 有了一个例外：两轮真模型任务走本机 OpenAI 兼容网关的 `http://127.0.0.1`，模型是真的，但 TLS 与根证书那一段仍然没被真实端点验证过（见下文「能力验证」）。2026-11-30 又用同一网关跑通 Anthropic Messages、Gemini 与 OpenAI Responses 三条线（工具调用、usage、缓存读数与首 token 都在真实回合里出现），四条线仍全部走明文 loopback。
 - **`web/src/api/protocol.ts` 不再是生成的。** 它镜像 `crates/protocol/src/protocol.rs`，两者必须在同一个提交里改；过去生成它的 Go 生成器没有跟过来。两份冻结文档（[contracts/m6-surface.md](contracts/m6-surface.md) 与 [contracts/api.md](contracts/api.md) §1）里仍然写着 `go run ./scripts/gen-protocol`，因为它们描述的是 Go oracle，而它们正是对着它冻结的；那些不是给本树的指令。
 
 ## 已经吃掉过某人几个小时的坑

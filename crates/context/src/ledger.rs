@@ -41,11 +41,21 @@ impl Ledger {
     pub fn from_events(events: &[Event]) -> Result<Ledger> {
         let mut ledger = Ledger::new();
         for event in events {
-            if let Some(block) = wire::parse_block(event)? {
-                ledger.insert(block)?;
-            }
+            ledger.push(event)?;
         }
         Ok(ledger)
+    }
+
+    /// Folds one record into the ledger.
+    ///
+    /// Streaming readers use this instead of collecting a log into a `Vec`
+    /// first: a block only needs the `context/compressed` records, so the rest
+    /// of the history can be dropped as soon as it has been seen.
+    pub fn push(&mut self, event: &Event) -> Result<()> {
+        if let Some(block) = wire::parse_block(event)? {
+            self.insert(block)?;
+        }
+        Ok(())
     }
 
     pub fn blocks(&self) -> &[Block] {

@@ -34,6 +34,24 @@ pub trait ToolRunner: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
     fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult>;
 
+    /// Run the same call against a different workspace. A runner that can
+    /// retarget file tools must override this; the default keeps the historical
+    /// single-workspace behaviour for runners whose tools cannot move.
+    ///
+    /// Subagents use this: the child owns a git worktree, and a parent-owned
+    /// `fs_write` must write there, not into the parent's tree.
+    fn run_in(&self, call: ToolCall, _workspace: &str) -> hearth_core::Result<ToolResult> {
+        self.run(call)
+    }
+
+    /// The verify group this runner wants run after a successful edit, when the
+    /// embedding application opted into `verify.afterEdit`. `None` is the
+    /// honest default for a runner that owns no verify tool. The child tool
+    /// adapter asks this instead of guessing from a parent config it cannot see.
+    fn auto_verify(&self) -> Option<String> {
+        None
+    }
+
     /// Whether `run` may be called concurrently with another call from the same
     /// step that also answers `true`.
     ///
@@ -84,6 +102,15 @@ pub trait EventLog: Send + Sync {
         }
         Ok(None)
     }
+
+    /// Byte position just past the last complete line, when the log knows one.
+    ///
+    /// This is the cheap starting point for a resident cursor: it avoids a
+    /// full replay just to learn where the tail begins. A log that cannot
+    /// report byte positions says `None`, and callers fall back to a full fold.
+    fn tail_offset(&self) -> hearth_core::Result<Option<u64>> {
+        Ok(None)
+    }
 }
 
 impl EventLog for hearth_session::Store {
@@ -110,5 +137,8 @@ impl EventLog for hearth_session::Store {
         f: &mut dyn FnMut(&Event) -> hearth_core::Result<()>,
     ) -> hearth_core::Result<Option<u64>> {
         hearth_session::Store::read_after(self, offset, f).map(Some)
+    }
+    fn tail_offset(&self) -> hearth_core::Result<Option<u64>> {
+        hearth_session::Store::tail_offset(self).map(Some)
     }
 }

@@ -4,10 +4,16 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use hearth_agent::{Agent, Options, Target, TURN_CANCELLED, TURN_COMPLETED, TURN_ERROR};
-use hearth_llm::{Delta, ToolCallDelta, Usage};
+use hearth_agent::{
+    inbox::{self, Inbox, Msg},
+    Agent, EventLog, Hook, HookCall, HookOutcome, InboxCursor, Options, Target, ToolResult,
+    ToolRunner, TURN_CANCELLED, TURN_COMPLETED, TURN_ERROR,
+};
+use hearth_core::{Event, Result as CoreResult};
+use hearth_llm::{Delta, Message, ToolCall, ToolCallDelta, ToolSpec, Usage};
 use serde_json::json;
 
 use common::{
@@ -22,6 +28,13 @@ const SYSTEM: &str = "you are a test assistant";
 
 fn fixed_clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
     Arc::new(|| 1_000)
+}
+
+/// A clock that advances on every read, so a test can tell the request start,
+/// the first streamed delta, and the finished message apart.
+fn ticking_clock(step: i64) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+    let now = Arc::new(AtomicI64::new(1_000));
+    Arc::new(move || now.fetch_add(step, Ordering::SeqCst))
 }
 
 /// One step that emits a tool call and stops with `tool_calls`.
@@ -253,6 +266,91 @@ fn http_start_without_system_gets_one_session_system_row() {
     assert_eq!(
         payload.get("systemTruncated").and_then(|v| v.as_bool()),
         Some(false)
+    );
+}
+
+/// A hook that rewrites the system block changes what `request/context`
+/// fingerprints, while `session/system` keeps saying what was configured. Both
+/// facts are true, and only the first describes the bytes on the wire — before
+/// this, a hook-layer rewrite of the prefix left no trace in the drift count.
+#[test]
+fn a_hook_rewritten_system_moves_the_context_digest_but_not_the_session_one() {
+    let path = temp_log("hook-system-digest");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(final_step(
+        "done",
+    ))]));
+    let mut opt = Options::new(provider, Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.clock = fixed_clock();
+    opt.hooks.push(Hook::new("redactor", |call| match call {
+        HookCall::PreStep { messages, .. } => {
+            let mut next = messages.to_vec();
+            next[0] = Message::system("you are a redacted assistant");
+            Ok(HookOutcome::Messages(next))
+        }
+        _ => Ok(HookOutcome::Unchanged),
+    }));
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (_result, error) = agent.run("ping");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+
+    let events = read_all(&open_store(&path));
+    let context = events
+        .iter()
+        .find(|e| e.typ == "request/context")
+        .and_then(|e| e.payload.as_ref())
+        .expect("request/context payload");
+    assert_eq!(
+        context.get("systemBytes").and_then(|v| v.as_u64()),
+        Some("you are a redacted assistant".len() as u64),
+        "the row describes the block that was sent"
+    );
+    assert_eq!(
+        context.get("systemFingerprint").and_then(|v| v.as_str()),
+        Some(hearth_core::fingerprint(b"you are a redacted assistant").as_str()),
+        "the digest is taken from the request, not from the configuration"
+    );
+    assert_ne!(
+        context.get("systemFingerprint").and_then(|v| v.as_str()),
+        Some(hearth_core::fingerprint(SYSTEM.as_bytes()).as_str()),
+        "a rewritten system block must not look like the configured one"
+    );
+}
+
+/// A per-run system override reaches the wire for that turn only; the next
+/// ordinary turn still sends the configured prompt. The resident web host uses
+/// this to rank memory against the current message without rebuilding the agent
+/// or leaking one turn's ranking into the next.
+#[test]
+fn a_per_turn_system_override_does_not_change_the_next_turn() {
+    let path = temp_log("per-turn-system");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(final_step("first")),
+        Response::Deltas(final_step("second")),
+    ]));
+    let provider_dyn: Arc<dyn hearth_llm::Provider> = Arc::clone(&provider) as _;
+    let mut opt = Options::new(provider_dyn, Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (_result, error) = agent.run_with_system("ping", Some("memory ranked for ping"));
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    let (_result, error) = agent.run("again");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+
+    let requests = provider.requests();
+    assert_eq!(
+        requests[0].messages.first().map(|m| m.content.as_str()),
+        Some("memory ranked for ping")
+    );
+    assert_eq!(
+        requests[1].messages.first().map(|m| m.content.as_str()),
+        Some(SYSTEM),
+        "the override must not become the configured prompt"
     );
 }
 
@@ -1129,6 +1227,128 @@ fn a_queued_turn_survives_in_the_log_until_kick_runs_it() {
 }
 
 #[test]
+fn a_pending_fold_sees_a_row_appended_after_the_first_call() {
+    let path = temp_log("inbox-cursor");
+    let store: Arc<dyn hearth_agent::EventLog> = Arc::new(open_store(&path));
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut opt = Options::new(provider, Arc::clone(&store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    let agent = Agent::new(opt).expect("new agent");
+
+    assert!(agent.pending().expect("first pending").is_empty());
+
+    let first = Msg::new("queued after the fold").expect("first id");
+    store
+        .append(&inbox::enqueue(
+            SESSION,
+            Target::NextTurn,
+            &Inbox::default(),
+            &first,
+        ))
+        .expect("append first");
+    let pending = agent.pending().expect("second pending");
+    assert_eq!(pending.next_turn.len(), 1);
+    assert_eq!(pending.next_turn[0].text, first.text);
+
+    let second = Msg::new("queued later").expect("second id");
+    store
+        .append(&inbox::enqueue(
+            SESSION,
+            Target::NextTurn,
+            &pending,
+            &second,
+        ))
+        .expect("append second");
+    let pending = agent.pending().expect("third pending");
+    assert_eq!(
+        pending.next_turn.len(),
+        2,
+        "the cursor must add only the new row, not replay the first"
+    );
+    assert_eq!(pending.next_turn[0].text, first.text);
+    assert_eq!(pending.next_turn[1].text, second.text);
+}
+
+/// A log whose prefix can be truncated between calls, without a second file
+/// handle. The cursor only needs `tail_offset` and `read_after`; the byte unit
+/// is this double's record count, which is enough to exercise the rewind.
+struct RewindableLog {
+    events: Mutex<Vec<Event>>,
+}
+
+impl RewindableLog {
+    fn new(events: Vec<Event>) -> Self {
+        Self {
+            events: Mutex::new(events),
+        }
+    }
+
+    fn truncate(&self, len: usize) {
+        self.events.lock().expect("log").truncate(len);
+    }
+}
+
+impl EventLog for RewindableLog {
+    fn append(&self, event: &Event) -> CoreResult<u64> {
+        let mut events = self.events.lock().expect("log");
+        events.push(event.clone());
+        Ok(events.len() as u64)
+    }
+
+    fn last_seq(&self) -> u64 {
+        self.events.lock().expect("log").len() as u64
+    }
+
+    fn read_all(&self) -> CoreResult<Vec<Event>> {
+        Ok(self.events.lock().expect("log").clone())
+    }
+
+    fn read_after(
+        &self,
+        offset: u64,
+        visit: &mut dyn FnMut(&Event) -> CoreResult<()>,
+    ) -> CoreResult<Option<u64>> {
+        let events = self.events.lock().expect("log");
+        for event in events.iter().skip(offset as usize) {
+            visit(event)?;
+        }
+        Ok(Some(events.len() as u64))
+    }
+
+    fn tail_offset(&self) -> CoreResult<Option<u64>> {
+        Ok(Some(self.events.lock().expect("log").len() as u64))
+    }
+}
+
+#[test]
+fn a_truncated_log_drops_the_cached_inbox_and_replays_the_new_prefix() {
+    let first = Msg::new("only survivor").expect("first id");
+    let first_event = inbox::enqueue(SESSION, Target::NextTurn, &Inbox::default(), &first);
+    let log = RewindableLog::new(vec![first_event]);
+    let mut cursor = InboxCursor::new();
+
+    let pending = cursor.pending(&log).expect("first fold");
+    assert_eq!(pending.next_turn.len(), 1);
+
+    let second = Msg::new("lost by truncation").expect("second id");
+    let second_event = inbox::enqueue(SESSION, Target::NextTurn, &pending, &second);
+    log.append(&second_event).expect("append second");
+    assert_eq!(
+        cursor.pending(&log).expect("second fold").next_turn.len(),
+        2
+    );
+
+    log.truncate(1);
+    let pending = cursor.pending(&log).expect("after truncation");
+    assert_eq!(
+        pending.next_turn.len(),
+        1,
+        "a tail before the cursor must discard the cached queue, not append to it"
+    );
+    assert_eq!(pending.next_turn[0].text, first.text);
+}
+
+#[test]
 fn a_prompt_queued_in_one_process_is_pending_in_the_next() {
     let path = temp_log("inbox-second-process");
     {
@@ -1642,5 +1862,514 @@ fn a_step_without_reasoning_has_no_member() {
     assert!(
         payload.get("reasoning").is_none(),
         "empty reasoning must not be written"
+    );
+}
+
+/// A tool whose result is long enough that a 32-byte cap is a real saving.
+struct LongTool;
+
+impl hearth_agent::ToolRunner for LongTool {
+    fn specs(&self) -> Vec<hearth_llm::ToolSpec> {
+        vec![hearth_llm::ToolSpec {
+            name: "echo".into(),
+            description: "Echo the input at length".into(),
+            schema: json!({"type": "object"}),
+        }]
+    }
+    fn run(&self, _call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+        Ok(hearth_agent::ToolResult {
+            output: "y".repeat(400),
+            ..Default::default()
+        })
+    }
+}
+
+fn prune_options() -> Option<hearth_agent::PruneOptions> {
+    Some(hearth_agent::PruneOptions {
+        keep_recent: 0,
+        max_output_bytes: 32,
+    })
+}
+
+/// The trim is a property of the request: turn 2 sends a shortened result while
+/// the log keeps the whole one, and the row says how much was cut.
+#[test]
+fn a_trimmed_result_reaches_the_wire_but_not_the_log() {
+    let path = temp_log("prune-wire");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(tool_call_step()),
+        Response::Deltas(final_step("done")),
+    ]));
+    let mut opt = Options::new(
+        provider.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    opt.tools = Some(Arc::new(LongTool));
+    opt.clock = fixed_clock();
+    // A line that permits the rewrite. (Both hosts in the built-in table deny
+    // it: an automatic-cache line reuses the prefix it was given.)
+    opt.cache = hearth_llm::CachePolicy {
+        allows_history_rewrite: true,
+        ..hearth_llm::UNKNOWN
+    };
+    opt.prune = prune_options();
+    let (_, error) = Agent::new(opt).expect("new agent").run("ping");
+    assert!(error.is_none(), "turn 1 failed: {:?}", error);
+
+    let provider2 = Arc::new(ScriptedProvider::new(vec![Response::Deltas(final_step(
+        "again",
+    ))]));
+    let mut opt2 = Options::new(
+        provider2.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt2.system = SYSTEM.into();
+    opt2.tools = Some(Arc::new(LongTool));
+    opt2.clock = fixed_clock();
+    opt2.cache = hearth_llm::CachePolicy {
+        allows_history_rewrite: true,
+        ..hearth_llm::UNKNOWN
+    };
+    opt2.prune = prune_options();
+    let (result, error) = Agent::new(opt2).expect("new agent").run("again");
+    assert!(error.is_none(), "turn 2 failed: {:?}", error);
+    assert_eq!(result.turn, 2);
+
+    // What the provider saw: the result was shortened, not dropped.
+    let requests = provider2.requests();
+    let tool_message = requests[0]
+        .messages
+        .iter()
+        .find(|m| m.role == hearth_llm::Role::Tool)
+        .expect("turn 2 carries the tool result");
+    assert!(
+        tool_message.content.len() < 400,
+        "result went out untrimmed ({} bytes)",
+        tool_message.content.len()
+    );
+    assert!(tool_message.content.contains("[pruned"));
+
+    // What the log kept: every byte of it. A trim that rewrote the record would
+    // make the next process see a session that never happened.
+    let events = read_all(&open_store(&path));
+    let full = "y".repeat(400);
+    assert!(
+        events.iter().any(|e| serde_json::to_string(&e.payload)
+            .expect("payload to json")
+            .contains(&full)),
+        "the log no longer holds the untrimmed result"
+    );
+
+    // What the row says: one result, and a saving that matches the wire.
+    let trimmed = events
+        .iter()
+        .find(|e| {
+            e.typ == "request/context" && e.payload.as_ref().and_then(|p| p.get("pruned")).is_some()
+        })
+        .expect("a request row reports the trim");
+    let payload = trimmed.payload.as_ref().expect("payload");
+    assert_eq!(payload.get("pruned").and_then(|v| v.as_u64()), Some(1));
+    assert!(
+        payload
+            .get("prunedBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            > 300
+    );
+}
+
+/// A line that forbids history rewrites gets the knife taken away, and the row
+/// says so instead of looking like a trim that found nothing.
+#[test]
+fn a_line_that_forbids_rewrites_reports_the_prune_as_blocked() {
+    let path = temp_log("prune-blocked");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(tool_call_step()),
+        Response::Deltas(final_step("done")),
+    ]));
+    let mut opt = Options::new(
+        provider.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    opt.tools = Some(Arc::new(LongTool));
+    opt.clock = fixed_clock();
+    // The built-in table says OpenAI's line does not allow a rewrite.
+    opt.cache = hearth_llm::policy_for("api.openai.com");
+    opt.prune = prune_options();
+    let (_, error) = Agent::new(opt).expect("new agent").run("ping");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+
+    let events = read_all(&open_store(&path));
+    let rows: Vec<_> = events
+        .iter()
+        .filter(|e| e.typ == "request/context")
+        .collect();
+    assert!(!rows.is_empty());
+    for row in rows {
+        let payload = row.payload.as_ref().expect("payload");
+        assert_eq!(
+            payload.get("pruneBlocked").and_then(|v| v.as_bool()),
+            Some(true),
+            "a refused prune must be visible: {}",
+            payload
+        );
+        assert!(payload.get("pruned").is_none(), "nothing may be trimmed");
+    }
+}
+
+/// The 12th identical call in one turn is refused before it reaches the runner,
+/// and the log says so in the same place a real result would be.
+#[test]
+fn the_twelfth_identical_call_is_refused_not_run() {
+    let path = temp_log("repeat-refusal");
+    let mut deltas = Vec::new();
+    for index in 0..13 {
+        deltas.push(Delta {
+            tool_call: Some(ToolCallDelta {
+                index,
+                id: format!("call_{index}"),
+                name: "echo".into(),
+                args_fragment: "{\"x\":1}".into(),
+            }),
+            ..Default::default()
+        });
+    }
+    deltas.push(Delta {
+        stop_reason: Some("tool_calls".into()),
+        ..Default::default()
+    });
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(deltas),
+        Response::Deltas(final_step("done")),
+    ]));
+    let tools = Arc::new(EchoTool::new());
+    let mut opt = Options::new(
+        provider.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    opt.tools = Some(tools.clone());
+    opt.clock = fixed_clock();
+    let (result, error) = Agent::new(opt).expect("new agent").run("go");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.reason, TURN_COMPLETED);
+    assert_eq!(
+        tools.call_count(),
+        11,
+        "the 12th and 13th calls must never reach the runner"
+    );
+
+    let events = read_all(&open_store(&path));
+    let results: Vec<&hearth_core::Event> = events
+        .iter()
+        .filter(|e| e.typ == hearth_core::EventType::TOOL_RESULT.as_str())
+        .collect();
+    assert_eq!(results.len(), 13, "every call still gets a result");
+    let refused: Vec<&&hearth_core::Event> = results
+        .iter()
+        .filter(|e| {
+            e.payload
+                .as_ref()
+                .and_then(|p| p.get("code"))
+                .and_then(|c| c.as_str())
+                == Some("repeat_refused")
+        })
+        .collect();
+    assert_eq!(
+        refused.len(),
+        2,
+        "only the calls past the limit are refused"
+    );
+    let payload = refused[0].payload.as_ref().expect("payload");
+    assert_eq!(payload.get("ok"), Some(&json!(false)));
+    assert!(
+        payload
+            .get("output")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .contains("12 times"),
+        "the refusal names the count: {}",
+        payload
+    );
+}
+
+/// The first output delta leaves a measurable decode window on the message:
+/// request start -> first token is `firstTokenMs`, and the rest of
+/// `durationMs` is the decode time the UI divides output tokens by.
+#[test]
+fn first_token_ms_records_the_decode_window() {
+    let path = temp_log("first-token");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
+        Delta {
+            text: "po".into(),
+            ..Default::default()
+        },
+        Delta {
+            text: "ng".into(),
+            ..Default::default()
+        },
+        Delta {
+            usage: Some(Usage {
+                input_tokens: 11,
+                output_tokens: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("stop".into()),
+            ..Default::default()
+        },
+    ])]));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.clock = ticking_clock(10);
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("ping");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.text, "pong");
+
+    let events = read_all(&open_store(&path));
+    let message = events
+        .iter()
+        .find(|e| e.typ == hearth_core::EventType::ASSISTANT_MESSAGE.as_str())
+        .expect("assistant/message");
+    let payload = message.payload.as_ref().expect("payload");
+    let first = payload
+        .get("firstTokenMs")
+        .and_then(|value| value.as_i64())
+        .expect("firstTokenMs");
+    let duration = payload
+        .get("durationMs")
+        .and_then(|value| value.as_i64())
+        .expect("durationMs");
+    assert!(first > 0, "first token must be measured: {payload}");
+    assert!(
+        first <= duration,
+        "the first token cannot be after the completed message: {payload}"
+    );
+}
+
+/// A runner whose result asks the loop to write a progress row. The payload is
+/// deliberately dirty: a plugin may do the same, and the loop must sanitize it.
+struct ProgressStub;
+
+impl ToolRunner for ProgressStub {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "progress".into(),
+            description: "Report progress".into(),
+            schema: json!({"type": "object"}),
+        }]
+    }
+    fn run(&self, _call: ToolCall) -> hearth_core::Result<ToolResult> {
+        Ok(ToolResult {
+            output: "progress recorded".into(),
+            meta: Some(json!({
+                "progress": {"text": "  halfway  ", "percent": 101, "injected": true}
+            })),
+            ..Default::default()
+        })
+    }
+}
+
+struct BatchProgressStub;
+
+impl ToolRunner for BatchProgressStub {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "batch".into(),
+            description: "Run several calls".into(),
+            schema: json!({"type": "object"}),
+        }]
+    }
+    fn run(&self, _call: ToolCall) -> hearth_core::Result<ToolResult> {
+        Ok(ToolResult {
+            output: "batch ok".into(),
+            meta: Some(json!({
+                "progress": [
+                    {"text": "  first  ", "percent": 10},
+                    {"text": "second", "percent": 20}
+                ]
+            })),
+            ..Default::default()
+        })
+    }
+}
+
+/// A batch forwards progress from its nested calls as an array; each valid row
+/// becomes its own event, and an invalid member does not poison the others.
+#[test]
+fn batch_progress_emits_one_row_per_nested_report() {
+    let path = temp_log("batch-progress");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(vec![
+            Delta {
+                tool_call: Some(ToolCallDelta {
+                    index: 0,
+                    id: "call_b".into(),
+                    name: "batch".into(),
+                    args_fragment: "{}".into(),
+                }),
+                ..Default::default()
+            },
+            Delta {
+                stop_reason: Some("tool_calls".into()),
+                ..Default::default()
+            },
+        ]),
+        Response::Deltas(final_step("done")),
+    ]));
+    let mut opt = Options::new(
+        provider,
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    opt.tools = Some(Arc::new(BatchProgressStub));
+    opt.clock = fixed_clock();
+    let (_, error) = Agent::new(opt).expect("new agent").run("go");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+
+    let events = read_all(&open_store(&path));
+    let rows: Vec<_> = events
+        .iter()
+        .filter(|event| event.typ == "progress/update")
+        .filter_map(|event| event.payload.as_ref())
+        .collect();
+    assert_eq!(rows.len(), 2, "expected two progress rows: {rows:?}");
+    assert_eq!(rows[0].get("text"), Some(&json!("first")));
+    assert_eq!(rows[0].get("percent"), Some(&json!(10)));
+    assert_eq!(rows[1].get("text"), Some(&json!("second")));
+}
+
+/// A progress row is written by the loop, right after its tool result, with only
+/// the contract members kept — and it never becomes a message the model sees.
+#[test]
+fn progress_meta_writes_a_row_after_the_result_and_stays_out_of_history() {
+    let path = temp_log("progress-meta");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(vec![
+            Delta {
+                tool_call: Some(ToolCallDelta {
+                    index: 0,
+                    id: "call_1".into(),
+                    name: "progress".into(),
+                    args_fragment: "{\"text\":\"halfway\"}".into(),
+                }),
+                ..Default::default()
+            },
+            Delta {
+                stop_reason: Some("tool_calls".into()),
+                ..Default::default()
+            },
+        ]),
+        Response::Deltas(final_step("done")),
+    ]));
+    let mut opt = Options::new(
+        provider.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    opt.tools = Some(Arc::new(ProgressStub));
+    opt.clock = fixed_clock();
+    let (result, error) = Agent::new(opt).expect("new agent").run("go");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.reason, TURN_COMPLETED);
+
+    let events = read_all(&open_store(&path));
+    let result_at = events
+        .iter()
+        .position(|e| e.typ == hearth_core::EventType::TOOL_RESULT.as_str())
+        .expect("a tool result");
+    let progress_at = events
+        .iter()
+        .position(|e| e.typ == "progress/update")
+        .expect("a progress row");
+    assert_eq!(
+        progress_at,
+        result_at + 1,
+        "the row follows the result it explains"
+    );
+    let payload = events[progress_at].payload.as_ref().expect("payload");
+    assert_eq!(payload.get("text"), Some(&json!("halfway")));
+    assert_eq!(payload.get("percent"), None, "101 is not a percent");
+    assert_eq!(payload.get("injected"), None, "unknown members are dropped");
+
+    let requests = provider.requests();
+    assert_eq!(
+        requests[1].messages.len(),
+        4,
+        "system, user, assistant call, tool result — a progress message would be a fifth: {:?}",
+        requests[1].messages
+    );
+    let history = serde_json::to_string(&requests[1].messages).expect("serialize history");
+    assert!(
+        history.contains("progress recorded") && !history.contains("\"content\":\"halfway\""),
+        "the model sees the tool result, never the row: {history}"
+    );
+}
+
+/// The output cap is a request member, not a suggestion: it must reach the
+/// provider on the first request and stay absent when the operator left it at
+/// the provider default.
+#[test]
+fn max_tokens_reaches_the_provider_only_when_configured() {
+    let path = temp_log("max-tokens");
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(final_step(
+        "done",
+    ))]));
+    let mut opt = Options::new(
+        provider.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    opt.max_tokens = Some(128);
+    let (_, error) = Agent::new(opt).expect("new agent").run("go");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(provider.requests()[0].max_tokens, Some(128));
+
+    let path = temp_log("max-tokens-default");
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(final_step(
+        "done",
+    ))]));
+    let mut opt = Options::new(
+        provider.clone(),
+        Arc::new(open_store(&path)),
+        MODEL,
+        SESSION,
+        WORKSPACE,
+    );
+    opt.system = SYSTEM.into();
+    let (_, error) = Agent::new(opt).expect("new agent").run("go");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(
+        provider.requests()[0].max_tokens,
+        None,
+        "the default must stay the provider's default"
     );
 }

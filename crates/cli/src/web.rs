@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use hearth_agent::{Agent, EventLog, Options as AgentOptions, ProviderSummarizer};
 use hearth_config::Config;
 use hearth_core::{event::parse_log, Event, EventType, Result};
-use hearth_llm::{Client as LlmClient, Options as LlmOptions, Provider};
+use hearth_llm::Provider;
 use hearth_protocol::decision;
 use hearth_protocol::{CreateSessionRequest, CreateSessionResponse};
 use hearth_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
@@ -318,12 +318,13 @@ struct WebAsker {
     session: String,
     path: PathBuf,
     cancel: hearth_agent::Cancel,
+    calls: crate::chat::CallLocator,
 }
 
 impl hearth_tool::Asker for WebAsker {
     fn ask(&self, request: hearth_tool::AskRequest) -> std::result::Result<String, String> {
         let id = crate::chat::approval_id()?;
-        let (turn, step) = crate::chat::call_turn_step(self.log.as_ref(), &request.call.id);
+        let (turn, step) = self.calls.locate(&request.call.id);
         let args = if request.call.args.is_null() {
             json!({})
         } else {
@@ -528,27 +529,31 @@ impl WebRunner {
     fn compact(&self, session_id: &str) -> Result<bool> {
         let path = self.server.path(session_id);
         let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
-        let mut events: Vec<Event> = Vec::new();
+        // Plan from a streaming pass: turn spans and call/result pairs are
+        // metadata, so there is no reason to hold every payload just to count
+        // rows and decide a range.
+        let mut planner = hearth_session::CompactionPlanner::new(0);
+        let mut count = 0u64;
         store.read_from(1, |event| {
-            events.push(event.clone());
+            count += 1;
+            planner.push(event)
+        })?;
+        let plan = planner.finish();
+        if count < WEB_COMPACT_MESSAGE_EVENTS || plan.is_empty() {
+            drop(store);
+            return Ok(false);
+        }
+        // A second pass keeps only the range the plan replaces. Release the file
+        // handle before asking the server to append: two handles on one log are
+        // two seq counters, which is the bug this split exists to avoid.
+        let mut covered: Vec<Event> = Vec::new();
+        store.read_from(1, |event| {
+            if event.seq >= plan.from && event.seq <= plan.to {
+                covered.push(event.clone());
+            }
             Ok(())
         })?;
-        // Release the file handle before asking the server to append: two handles on
-        // one log are two seq counters, which is the bug this split exists to avoid.
         drop(store);
-
-        if (events.len() as u64) < WEB_COMPACT_MESSAGE_EVENTS {
-            return Ok(false);
-        }
-        let plan = hearth_session::plan_compaction(&events, 0)?;
-        if plan.is_empty() {
-            return Ok(false);
-        }
-        let covered: Vec<Event> = events
-            .iter()
-            .filter(|event| event.seq >= plan.from && event.seq <= plan.to)
-            .cloned()
-            .collect();
         let summarizer =
             ProviderSummarizer::new(Some(Arc::clone(&self.provider)), self.model.clone());
         // No fallback text: a summary that is not the model's words would become the
@@ -561,17 +566,12 @@ impl WebRunner {
         if summary.trim().is_empty() {
             return Ok(false);
         }
-        let payload = json!({
-            "summary": summary,
-            "replaces": {"from": plan.from, "to": plan.to},
-        });
-        let event = Event::new(
-            session_id.to_string(),
-            EventType::COMPACTION_SUMMARY,
-            Some(payload),
-        );
-        self.server.append_event(session_id, &event)?;
-        Ok(true)
+        // The plan and the append are separate reads: another turn can plan the
+        // same range before this one writes. The server checks the range again
+        // under the session write lock, so only the first summary lands and the
+        // second caller gets `false` instead of a duplicate record.
+        self.server
+            .append_compaction_summary(session_id, plan.from, plan.to, &summary)
     }
 }
 
@@ -713,6 +713,11 @@ struct ResidentHost {
     /// turn: a switch appends a row, and the row is what tells the next turn that
     /// this object is stale.
     workbench: String,
+    /// The pack and base system are kept so the host can rebuild the prompt with
+    /// memory ranked against each turn's message without rebuilding the agent.
+    pack: hearth_workbench::Workbench,
+    base_system: String,
+    workspace: String,
     /// Number of turns holding a lease on this host. The cache must not evict
     /// a host between `host_for` returning it and `turn` taking its lock: the
     /// Arc would keep the turn alive while the next turn built a second agent
@@ -750,7 +755,17 @@ impl ResidentHost {
         // second turn of a session would begin already cancelled, which is the
         // kind of bug that only shows up after an operator presses stop once.
         self.cancel.reset();
-        let _ = self.agent.run(text);
+        // Memory ranking depends on the message being answered, so the resident
+        // host recomputes the prompt for this turn only. The agent keeps its
+        // configured prompt; `run_with_system` takes this string for one run.
+        let system = crate::memory_prompt::system_with_memory_query(
+            Some(&self.pack),
+            &self.base_system,
+            data_dir,
+            &self.workspace,
+            text,
+        );
+        let _ = self.agent.run_with_system(text, Some(&system));
         // A session can accumulate work while this turn ran: a background
         // subagent's answer is a `next-turn` message, another process's steer is
         // a `next-step` one, and a second POST is accepted while the first turn
@@ -877,12 +892,17 @@ impl WebRunner {
             remote_fs: self.remote_fs.clone(),
             exec_sandbox: self.exec_sandbox.clone(),
             approver,
+            mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
+            memory: Some(Arc::new(crate::memory_tool::MemoryTool::new(
+                self.env.data_dir.clone(),
+            ))),
             limits: DefaultLimits,
             system: self.env.system.clone(),
             parent_session: session_id.to_string(),
             goal: false,
             workbench: Some(pack),
             asker: Some(Arc::new(WebAsker {
+                calls: crate::chat::CallLocator::new(Arc::clone(&log)),
                 log: Arc::clone(&log),
                 session: session_id.to_string(),
                 path: log_path.clone(),
@@ -897,8 +917,13 @@ impl WebRunner {
         })?;
         note_diagnostics(&self.env.data_dir, &wired.notes);
         let executor = wired.executor();
-        let tools: Option<Arc<dyn hearth_agent::ToolRunner>> =
-            Some(Arc::new(ToolRunnerAdapter { executor }));
+        let auto_verify = (self.env.cfg.verify.after_edit
+            && executor.specs().iter().any(|spec| spec.name == "verify"))
+        .then(|| self.env.cfg.verify.only.clone());
+        let tools: Option<Arc<dyn hearth_agent::ToolRunner>> = Some(Arc::new(ToolRunnerAdapter {
+            executor,
+            auto_verify,
+        }));
 
         let slot: Arc<Mutex<Option<TurnContext>>> = Arc::new(Mutex::new(None));
         let delta_slot = Arc::clone(&slot);
@@ -939,11 +964,17 @@ impl WebRunner {
         opts.on_delta = Some(on_delta);
         opts.steering = Some(steering);
         opts.cancel = cancel.clone();
-        opts.provider_name = self.provider_name.clone();
+        // Same section, same resolution as the CLI turn: a config that turns the
+        // trim on must mean the same thing on both surfaces, or it is a lie on
+        // one of them. The call also sets `provider_name`, so the label and the
+        // policy cannot describe different hosts.
+        crate::cachewire::apply(&mut opts, self.env.cfg.as_ref(), &self.provider_name);
+        crate::contextwire::apply(&mut opts, self.env.cfg.as_ref());
+        opts.dispatch = crate::telemetry::dispatch(session_id, &self.model, &self.provider_name);
         // The web surface sent no system prompt at all before workbenches existed;
         // the pack's body is the first one it sends. `system_for` keeps any base
         // prompt below a separator so neither half can be read as the other.
-        opts.system = crate::wiring::system_with_memory(
+        opts.system = crate::memory_prompt::system_with_memory(
             Some(pack),
             &self.env.system,
             &self.env.data_dir,
@@ -966,6 +997,9 @@ impl WebRunner {
             slot,
             lock: Mutex::new(()),
             workbench: slug,
+            pack: pack.clone(),
+            base_system: self.env.system.clone(),
+            workspace: self.workspace.clone(),
             in_flight: AtomicUsize::new(0),
             _wired: wired,
         });
@@ -1160,17 +1194,12 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         );
     }
 
-    // The loop cannot see an endpoint through `Arc<dyn Provider>`, so the host is
-    // captured here while the client is still concrete. It is a label for
-    // `request/context`, not a routing decision.
-    let (provider, provider_name): (Arc<dyn Provider>, String) =
-        match LlmClient::new(LlmOptions::default()) {
-            Ok(client) => {
-                let label = crate::provider_label(client.base_url());
-                (Arc::new(client), label)
-            }
-            Err(e) => return runtime_error(stderr, &format!("no LLM provider: {}", e.message())),
-        };
+    // The label names the primary endpoint; fallback routes are only visited
+    // when it cannot open a stream, and that fact is in the error if they fail.
+    let (provider, provider_name): (Arc<dyn Provider>, String) = match crate::build_provider(&cfg) {
+        Ok(built) => built,
+        Err(e) => return runtime_error(stderr, &format!("no LLM provider: {}", e.message())),
+    };
 
     let sandbox_raw = if opts.sandbox.trim().is_empty() {
         cfg.sandbox.as_str()

@@ -1201,20 +1201,38 @@ fn repo_from_remote(remote: &str) -> Option<String> {
 }
 
 fn read_session(path: &Path, expected_session: &str) -> Result<SessionData, String> {
-    let (events, partial_tail) = crate::tracecmd::read_records(path, expected_session)?;
-    if events.is_empty() {
+    let mut stream = crate::tracecmd::RecordStream::open(path, expected_session)?;
+    let mut projection = Projection::new();
+    let mut goal = hearth_goal::GoalFold::new();
+    let mut count = 0usize;
+    let mut first_seq = None;
+    let mut last_seq = None;
+    let mut first_ts = 0i64;
+    let mut last_ts = 0i64;
+    let mut archived = false;
+    while let Some(event) = stream.next()? {
+        if count == 0 {
+            first_seq = Some(event.seq);
+            first_ts = event.ts;
+        }
+        last_seq = Some(event.seq);
+        last_ts = event.ts;
+        count += 1;
+        archived |= event.typ == hearth_core::EventType::SESSION_ARCHIVED.as_str();
+        projection
+            .apply(&event)
+            .map_err(|err| one_line(err.message()))?;
+        goal.push(&event);
+    }
+    if count == 0 {
         return Err(format!(
             "session {expected_session} has an empty log; nothing to describe"
         ));
     }
-    let snapshot = Projection::project(&events).map_err(|err| one_line(err.message()))?;
-    let first_ts = events.first().map(|event| event.ts).unwrap_or(0);
-    let last_ts = events.last().map(|event| event.ts).unwrap_or(first_ts);
-    let archived = events
-        .iter()
-        .any(|event| event.typ == hearth_core::EventType::SESSION_ARCHIVED.as_str());
+    let partial_tail = stream.partial_tail();
+    let snapshot = projection.snapshot();
     let view = SessionView::from_snapshot(&snapshot, first_ts, last_ts, archived);
-    let goal = hearth_goal::fold(&events).map(goal_info);
+    let goal = goal.finish().map(goal_info);
     let request = first_user_text(&snapshot);
     let outcome = last_assistant_text(&snapshot);
     let mut title = view.title.trim().to_string();
@@ -1237,9 +1255,9 @@ fn read_session(path: &Path, expected_session: &str) -> Result<SessionData, Stri
         steps: snapshot.counters.steps,
         messages: snapshot.counters.messages,
         tool_calls: snapshot.counters.tool_calls,
-        events: events.len(),
-        first_seq: events.first().map(|event| event.seq),
-        last_seq: events.last().map(|event| event.seq),
+        events: count,
+        first_seq,
+        last_seq,
         partial_tail,
         archived,
         goal,

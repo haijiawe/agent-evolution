@@ -11,6 +11,7 @@ name = "hearth-bench"
 path = "src/main.rs"
 
 [dependencies]
+hearth-agent = { path = "../../crates/agent" }
 hearth-core = { path = "../../crates/core" }
 hearth-session = { path = "../../crates/session" }
 serde = { workspace = true, features = ["derive"] }

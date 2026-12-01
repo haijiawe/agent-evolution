@@ -60,7 +60,9 @@ fn store_fsync_defaults_to_turn_and_accepts_every() {
     assert!(every.validate().is_ok());
 
     let bad = load(&dir.file("bad.json", r#"{"store":{"fsync":"sometimes"}}"#));
-    let error = bad.validate().expect_err("an unknown policy must be refused");
+    let error = bad
+        .validate()
+        .expect_err("an unknown policy must be refused");
     assert!(
         error.message().contains("store.fsync"),
         "{}",
@@ -222,6 +224,57 @@ fn transport_is_inferred_from_command_or_url() {
 }
 
 #[test]
+fn mcp_oauth_is_opt_in_and_rejects_plain_http_off_loopback() {
+    let dir = TempDir::new("mcp-oauth");
+    let good = dir.file(
+        "good.json",
+        r#"{
+            "mcp": {"servers": [{
+                "name": "remote",
+                "url": "https://mcp.example.test/mcp",
+                "oauth": {"clientId": "client", "scopes": ["mcp.read"]}
+            }]}
+        }"#,
+    );
+    let config = load(&good);
+    config.validate().expect("explicit HTTPS OAuth is valid");
+    let server = &config.mcp.servers[0];
+    assert!(server.oauth.as_ref().expect("oauth").is_configured());
+
+    let discovery = dir.file(
+        "discovery.json",
+        r#"{"mcp":{"servers":[{"name":"remote","url":"https://mcp.example.test/mcp","oauth":{}}]}}"#,
+    );
+    let config = load(&discovery);
+    config
+        .validate()
+        .expect("an empty object requests discovery");
+    assert!(!config.mcp.servers[0]
+        .oauth
+        .as_ref()
+        .expect("oauth")
+        .is_configured());
+
+    let plain = dir.file(
+        "plain.json",
+        r#"{"mcp":{"servers":[{"name":"remote","url":"https://mcp.example.test/mcp","oauth":{"tokenUrl":"http://mcp.example.test/token"}}]}}"#,
+    );
+    let err = load(&plain)
+        .validate()
+        .expect_err("a token over plain HTTP is refused off loopback");
+    assert!(format!("{err}").contains("oauth.tokenUrl must be HTTPS"));
+
+    let stdio = dir.file(
+        "stdio.json",
+        r#"{"mcp":{"servers":[{"name":"local","command":["server"],"oauth":{}}]}}"#,
+    );
+    let err = load(&stdio)
+        .validate()
+        .expect_err("OAuth is an HTTP transport feature");
+    assert!(format!("{err}").contains("only supported for transport"));
+}
+
+#[test]
 fn empty_data_dir_falls_back_to_the_default() {
     let dir = TempDir::new("empty-data");
     let path = dir.file("config.json", r#"{"dataDir": ""}"#);
@@ -282,6 +335,88 @@ fn ca_file_is_omitted_from_json_when_absent() {
     assert!(
         !object.contains_key("caFile"),
         "an unset caFile must not serialize"
+    );
+}
+
+#[test]
+fn provider_parses_from_config_json_and_round_trips() {
+    let dir = TempDir::new("provider");
+    let path = dir.file("config.json", r#"{"provider": "anthropic"}"#);
+    let config = load(&path);
+    assert_eq!(config.provider, "anthropic");
+    config.validate().expect("anthropic is a known dialect");
+
+    let value = serde_json::to_value(&config).expect("config serializes");
+    assert_eq!(value["provider"], "anthropic");
+}
+
+#[test]
+fn an_unknown_provider_is_rejected_at_load_time() {
+    let dir = TempDir::new("provider-typo");
+    let path = dir.file("config.json", r#"{"provider": "anthropik"}"#);
+    let config = load(&path);
+    let error = config.validate().expect_err("a typo must not fall back");
+    assert!(
+        error.message().contains("invalid provider"),
+        "unexpected error: {}",
+        error.message()
+    );
+}
+
+#[test]
+fn an_absent_provider_keeps_the_environment_fallback() {
+    let config = Config::defaults();
+    assert!(config.provider.is_empty());
+}
+
+#[test]
+fn duckduckgo_search_needs_no_endpoint_and_is_valid() {
+    let dir = TempDir::new("search-ddg");
+    let path = dir.file("config.json", r#"{"search": {"provider": "duckduckgo"}}"#);
+    let config = load(&path);
+    assert_eq!(config.search.provider, "duckduckgo");
+    config
+        .validate()
+        .expect("the built-in provider needs no endpoint");
+
+    // A bare, explicitly present section selects the built-in provider; an
+    // absent section means the tool stays absent.
+    let bare = load(&dir.file("bare.json", r#"{"search": {}}"#));
+    assert_eq!(bare.search.provider, "duckduckgo");
+    bare.validate().expect("a bare section is valid");
+    assert!(!Config::defaults().search.provider.eq("duckduckgo"));
+
+    let bing = load(&dir.file("bing.json", r#"{"search": {"provider": "bing"}}"#));
+    assert_eq!(bing.search.provider, "bing");
+    bing.validate()
+        .expect("the Bing provider needs no endpoint");
+}
+
+#[test]
+fn a_json_search_provider_without_an_endpoint_is_refused() {
+    let dir = TempDir::new("search-json-no-endpoint");
+    let path = dir.file("config.json", r#"{"search": {"provider": "json"}}"#);
+    let config = load(&path);
+    let error = config
+        .validate()
+        .expect_err("a JSON search needs an endpoint");
+    assert!(
+        error.message().contains("search.endpoint is empty"),
+        "unexpected error: {}",
+        error.message()
+    );
+}
+
+#[test]
+fn an_unknown_search_provider_is_refused() {
+    let dir = TempDir::new("search-typo");
+    let path = dir.file("config.json", r#"{"search": {"provider": "ddg-html"}}"#);
+    let config = load(&path);
+    let error = config.validate().expect_err("a typo must not fall back");
+    assert!(
+        error.message().contains("invalid search.provider"),
+        "unexpected error: {}",
+        error.message()
     );
 }
 
@@ -609,4 +744,326 @@ fn an_absent_or_empty_web_object_keeps_the_defaults() {
     let config = load(&path);
     assert_eq!(config.web.max_resident_sessions, 64);
     assert_eq!(config.web.resident_idle_secs, 1800);
+}
+#[test]
+fn a_cache_declaration_is_read_and_the_trim_is_off_by_default() {
+    let dir = TempDir::new("cache-section");
+    let path = dir.file(
+        "config.json",
+        r#"{"cache":{"providers":[{"host":"gateway.example.com","mode":"explicit","scope":"account","ttlMs":300000,"staticPrefix":true,"allowsHistoryRewrite":true}],"prune":{"enabled":true,"keepRecent":2,"maxOutputBytes":1024}}}"#,
+    );
+    let config = load(&path);
+    config
+        .validate()
+        .expect("a well-formed declaration is valid");
+    let decl = &config.cache.providers[0];
+    assert_eq!(decl.host, "gateway.example.com");
+    assert_eq!(decl.mode, hearth_config::CACHE_MODE_EXPLICIT);
+    assert_eq!(decl.ttl_ms, Some(300_000));
+    assert!(decl.allows_history_rewrite);
+    assert!(config.cache.prune.enabled);
+    assert_eq!(config.cache.prune.keep_recent, 2);
+
+    // No section at all: a trim nobody asked for must stay off, and the policy
+    // lookup keeps using the built-in table.
+    let plain = load(&dir.file("plain.json", "{}"));
+    assert!(plain.cache.providers.is_empty());
+    assert!(!plain.cache.prune.enabled);
+    assert_eq!(plain.cache.prune.max_output_bytes, 2048);
+}
+
+#[test]
+fn a_cache_declaration_typo_is_refused_instead_of_silently_downgraded() {
+    let dir = TempDir::new("cache-typo");
+    let path = dir.file(
+        "config.json",
+        r#"{"cache":{"providers":[{"host":"gateway.example.com","mode":"auto"}]}}"#,
+    );
+    let err = load(&path).validate().expect_err("auto is not a mode");
+    assert_eq!(err.kind(), ErrorKind::Invalid);
+    assert!(
+        err.message()
+            .contains("not one of automatic|explicit|unknown"),
+        "{}",
+        err.message()
+    );
+}
+
+#[test]
+fn two_declarations_for_one_host_and_a_zero_byte_cap_are_both_refused() {
+    let dir = TempDir::new("cache-dupes");
+    let twice = dir.file(
+        "twice.json",
+        r#"{"cache":{"providers":[{"host":"a.example"},{"host":"A.Example"}]}}"#,
+    );
+    let err = load(&twice).validate().expect_err("one host, one row");
+    assert!(err.message().contains("twice"), "{}", err.message());
+
+    let zero = dir.file(
+        "zero.json",
+        r#"{"cache":{"prune":{"enabled":true,"maxOutputBytes":0}}}"#,
+    );
+    let err = load(&zero)
+        .validate()
+        .expect_err("a zero cap trims nothing");
+    assert!(
+        err.message().contains("maxOutputBytes"),
+        "{}",
+        err.message()
+    );
+}
+
+#[test]
+fn a_subscription_preset_fills_its_public_client_and_endpoints() {
+    let dir = TempDir::new("oauth-preset");
+    let anthropic = load(&dir.file("anthropic.json", r#"{"oauth":{"preset":"anthropic"}}"#));
+    anthropic.validate().expect("anthropic preset is complete");
+    assert!(anthropic.oauth.is_configured());
+    let a = anthropic.oauth.resolved();
+    assert_eq!(a.preset, "anthropic");
+    assert_eq!(a.token_url, "https://platform.claude.com/v1/oauth/token");
+    assert_eq!(a.client_id, "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
+    assert_eq!(a.token_style, "json");
+    assert!(a.authorize_url.contains("claude.ai/oauth/authorize"));
+
+    let codex = load(&dir.file("codex.json", r#"{"oauth":{"preset":"openai-codex"}}"#));
+    codex.validate().expect("codex preset is complete");
+    let c = codex.oauth.resolved();
+    assert_eq!(c.client_id, "app_EMoamEEZ73f0CkXaXp7hrann");
+    assert_eq!(c.authorize_url, "https://auth.openai.com/oauth/authorize");
+    assert_eq!(
+        c.device_token_url,
+        "https://auth.openai.com/api/accounts/deviceauth/token"
+    );
+
+    let openrouter = load(&dir.file("openrouter.json", r#"{"oauth":{"preset":"openrouter"}}"#));
+    openrouter
+        .validate()
+        .expect("openrouter needs no client id");
+    assert_eq!(
+        openrouter.oauth.resolved().token_url,
+        "https://openrouter.ai/api/v1/auth/keys"
+    );
+
+    let copilot = load(&dir.file("copilot.json", r#"{"oauth":{"preset":"github-copilot"}}"#));
+    copilot.validate().expect("copilot preset is complete");
+    let p = copilot.oauth.resolved();
+    assert_eq!(p.client_id, "Iv1.b507a08c87ecfe98");
+    assert_eq!(
+        p.device_authorization_url,
+        "https://github.com/login/device/code"
+    );
+    assert_eq!(p.token_url, "https://github.com/login/oauth/access_token");
+    assert_eq!(
+        p.copilot_token_url,
+        "https://api.github.com/copilot_internal/v2/token"
+    );
+    assert_eq!(p.scope, "read:user");
+
+    let workbuddy = load(&dir.file(
+        "workbuddy.json",
+        r#"{"oauth":{"preset":"workbuddy","region":"cn"}}"#,
+    ));
+    workbuddy
+        .validate()
+        .expect("workbuddy needs neither a client id nor a token url");
+    let w = workbuddy.oauth.resolved();
+    assert_eq!(w.preset, "workbuddy");
+    assert_eq!(w.region, "cn");
+
+    let relayone = load(&dir.file("relayone.json", r#"{"oauth":{"preset":"relayone"}}"#));
+    relayone
+        .validate()
+        .expect("an API-key preset needs no oauth endpoints");
+    assert_eq!(relayone.oauth.resolved().preset, "relayone");
+
+    let minimax = load(&dir.file("minimax.json", r#"{"oauth":{"preset":"minimax-code"}}"#));
+    minimax
+        .validate()
+        .expect("MiniMax Code has a public device client");
+    let m = minimax.oauth.resolved();
+    assert_eq!(m.preset, "minimax-code");
+    assert_eq!(m.client_id, "mcode-public");
+    assert_eq!(m.audience, "agent-backend");
+    assert_eq!(
+        m.device_authorization_url,
+        "https://account.minimax.cn/oauth2/device/code"
+    );
+    assert_eq!(m.token_url, "https://account.minimax.cn/oauth2/token");
+
+    let glm = load(&dir.file(
+        "glm.json",
+        r#"{"provider":"glm-coding-plan","oauth":{"preset":"glm-coding-plan"}}"#,
+    ));
+    glm.validate()
+        .expect("GLM Coding Plan uses its own browser flow");
+    let g = glm.oauth.resolved();
+    assert_eq!(g.preset, "glm-coding-plan");
+    assert_eq!(g.region, "cn");
+
+    let glm_key = load(&dir.file(
+        "glm-key.json",
+        r#"{"provider":"glm-coding-plan-key","oauth":{"preset":"glm-coding-plan-key"}}"#,
+    ));
+    glm_key
+        .validate()
+        .expect("the Coding Plan key variant needs no oauth endpoints");
+    assert_eq!(glm_key.oauth.resolved().preset, "glm-coding-plan-key");
+
+    for (alias, canonical) in [
+        ("qwen-token-plan", "qianwen-token-plan"),
+        ("bailian-token-plan", "alibaba-token-plan"),
+        ("ark", "volcengine-ark"),
+        ("step-plan", "step-code"),
+    ] {
+        let cfg = load(&dir.file(
+            &format!("{alias}.json"),
+            &format!(r#"{{"oauth":{{"preset":"{alias}"}}}}"#),
+        ));
+        cfg.validate().expect("API-key alias is valid");
+        assert_eq!(cfg.oauth.resolved().preset, canonical);
+    }
+
+    // Every static-key line must be selectable through both `provider` and
+    // `oauth.preset`; neither spelling needs an OAuth client registration.
+    for id in [
+        "claude-api",
+        "cline-pass",
+        "command-code",
+        "opendesign",
+        "glm-coding-plan-key",
+        "glm-coding-plan-key-intl",
+        "qianwen-token-plan",
+        "alibaba-token-plan",
+        "tencent-tokenhub",
+        "xiaomi-mimo",
+        "volcengine-ark",
+        "qianfan-token-plan",
+        "longcat",
+        "opencode-go",
+        "ollama",
+        "step-code",
+    ] {
+        let cfg = load(&dir.file(
+            &format!("{id}.json"),
+            &format!(r#"{{"provider":"{id}","oauth":{{"preset":"{id}"}}}}"#),
+        ));
+        cfg.validate().expect("API-key line is a valid provider");
+        assert_eq!(cfg.oauth.resolved().preset, id);
+    }
+
+    let typo = load(&dir.file("typo.json", r#"{"oauth":{"preset":"claude-code"}}"#));
+    let err = typo
+        .validate()
+        .expect_err("unknown preset is a config error");
+    assert!(err.message().contains("oauth.preset"), "{}", err.message());
+}
+
+#[test]
+fn base_url_reads_from_config_json_and_round_trips() {
+    let dir = TempDir::new("base-url");
+    let cfg = load(&dir.file("config.json", r#"{"baseUrl":"https://gateway.example/v1"}"#));
+    assert_eq!(cfg.base_url, "https://gateway.example/v1");
+}
+
+#[test]
+fn oauth_is_off_until_a_client_id_is_present() {
+    let dir = TempDir::new("oauth-default");
+    let plain = load(&dir.file("plain.json", "{}"));
+    assert!(!plain.oauth.is_configured());
+    plain.validate().expect("empty oauth is valid");
+
+    let valid = load(&dir.file(
+        "valid.json",
+        r#"{"oauth":{"clientId":"client-1","tokenUrl":"https://id.example/token","deviceAuthorizationUrl":"https://id.example/device","scope":"read write","tokenFile":"auth/token.json"}}"#,
+    ));
+    valid.validate().expect("a complete device client is valid");
+    assert!(valid.oauth.is_configured());
+    assert_eq!(valid.oauth.scope, "read write");
+}
+
+#[test]
+fn oauth_refuses_a_partial_client_and_plain_http_off_loopback() {
+    let dir = TempDir::new("oauth-partial");
+    let no_client = load(&dir.file(
+        "no-client.json",
+        r#"{"oauth":{"tokenUrl":"https://id.example/token","deviceAuthorizationUrl":"https://id.example/device"}}"#,
+    ));
+    let err = no_client.validate().expect_err("client id is required");
+    assert!(err.message().contains("clientId"), "{}", err.message());
+
+    let plain_http = load(&dir.file(
+        "http.json",
+        r#"{"oauth":{"clientId":"client-1","tokenUrl":"http://id.example/token","deviceAuthorizationUrl":"http://id.example/device"}}"#,
+    ));
+    let err = plain_http.validate().expect_err("token over HTTP leaks");
+    assert!(err.message().contains("HTTPS"), "{}", err.message());
+
+    let no_flow = load(&dir.file(
+        "no-flow.json",
+        r#"{"oauth":{"clientId":"client-1","tokenUrl":"https://id.example/token"}}"#,
+    ));
+    let err = no_flow.validate().expect_err("one flow is required");
+    assert!(
+        err.message().contains("deviceAuthorizationUrl"),
+        "{}",
+        err.message()
+    );
+}
+
+#[test]
+fn verify_after_edit_is_opt_in_and_validates_its_group() {
+    let dir = TempDir::new("verify");
+    let default = load(&dir.file("default.json", "{}"));
+    assert!(!default.verify.after_edit);
+    assert_eq!(default.verify.only, "test");
+
+    let enabled = load(&dir.file(
+        "enabled.json",
+        r#"{"verify":{"afterEdit":true,"only":"lint"}}"#,
+    ));
+    assert!(enabled.verify.after_edit);
+    assert_eq!(enabled.verify.only, "lint");
+    assert!(enabled.validate().is_ok());
+
+    let bad = load(&dir.file(
+        "bad.json",
+        r#"{"verify":{"afterEdit":true,"only":"deploy"}}"#,
+    ));
+    let err = bad.validate().expect_err("unknown verify group");
+    assert!(err.message().contains("verify.only"), "{}", err.message());
+}
+
+#[test]
+fn fallback_routes_are_ordered_named_and_validated() {
+    let dir = TempDir::new("fallback");
+    let good = load(&dir.file(
+        "good.json",
+        r#"{"fallback":[
+            {"name":"backup","provider":"anthropic","model":"claude-x","baseUrl":"https://api.example/v1","apiKeyEnv":"BACKUP_KEY"}
+        ]}"#,
+    ));
+    assert_eq!(good.fallback.len(), 1);
+    assert_eq!(good.fallback[0].name, "backup");
+    assert!(good.validate().is_ok());
+
+    let unnamed = load(&dir.file("unnamed.json", r#"{"fallback":[{"name":""}]}"#));
+    let err = unnamed.validate().expect_err("a route needs a name");
+    assert!(err.message().contains("name"), "{}", err.message());
+
+    let duplicate = load(&dir.file(
+        "duplicate.json",
+        r#"{"fallback":[{"name":"a"},{"name":"A"}]}"#,
+    ));
+    let err = duplicate.validate().expect_err("names must be unique");
+    assert!(err.message().contains("twice"), "{}", err.message());
+
+    let plain_http = load(&dir.file(
+        "http.json",
+        r#"{"fallback":[{"name":"a","baseUrl":"http://api.example/v1"}]}"#,
+    ));
+    let err = plain_http
+        .validate()
+        .expect_err("a key must not travel over plain HTTP");
+    assert!(err.message().contains("https"), "{}", err.message());
 }

@@ -229,6 +229,21 @@ fn a_ledger_folds_from_a_log_and_survives_a_replay() {
 }
 
 #[test]
+fn a_ledger_folds_one_pushed_record_at_a_time() {
+    let block = block(1, 2);
+    let log = [
+        event(1, EventType::USER_MESSAGE, serde_json::json!({"text": "a"})),
+        compressed(3, &block),
+    ];
+    let mut streamed = Ledger::new();
+    for event in &log {
+        streamed.push(event).expect("pushes");
+    }
+    let collected = Ledger::from_events(&log).expect("folds");
+    assert_eq!(streamed.blocks(), collected.blocks());
+}
+
+#[test]
 fn a_malformed_block_event_is_an_error_not_a_skip() {
     let broken = event(
         1,

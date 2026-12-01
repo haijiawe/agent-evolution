@@ -409,7 +409,20 @@ impl Projection {
     /// read path; `fold` remains available when the intermediate projection's
     /// counters are needed.
     pub fn project(events: &[Event]) -> Result<Snapshot> {
-        Ok(Projection::fold(events)?.snapshot())
+        Ok(Projection::fold(events)?.into_snapshot())
+    }
+
+    /// Fold a store's log straight into a snapshot.
+    ///
+    /// The store reads one line at a time and hands each `Event` to `apply`;
+    /// nothing keeps the parsed events alive after the callback returns. This
+    /// is the product resume path: `Store::read_from` used to load the whole
+    /// file, and `EventLog::read_all` then cloned every event before
+    /// `Projection::project` even started folding.
+    pub fn from_store(store: &crate::store::Store) -> Result<Snapshot> {
+        let mut projection = Projection::new();
+        store.read_from(0, |event| projection.apply(event))?;
+        Ok(projection.into_snapshot())
     }
 
     pub fn apply(&mut self, event: &Event) -> Result<()> {
@@ -430,15 +443,20 @@ impl Projection {
                 if !event.session.is_empty() {
                     self.session_id = event.session.clone();
                 }
-                self.model = first_non_empty(&[payload.model.as_str(), self.model.as_str()]);
-                self.profile = first_non_empty(&[payload.profile.as_str(), self.profile.as_str()]);
-                self.cwd = first_non_empty(&[
-                    payload.workspace.as_str(),
-                    payload.cwd.as_str(),
-                    self.cwd.as_str(),
-                ]);
-                self.workbench =
-                    first_non_empty(&[payload.workbench.as_str(), self.workbench.as_str()]);
+                if !payload.model.is_empty() {
+                    self.model = payload.model;
+                }
+                if !payload.profile.is_empty() {
+                    self.profile = payload.profile;
+                }
+                if !payload.workspace.is_empty() {
+                    self.cwd = payload.workspace;
+                } else if !payload.cwd.is_empty() {
+                    self.cwd = payload.cwd;
+                }
+                if !payload.workbench.is_empty() {
+                    self.workbench = payload.workbench;
+                }
             }
             "session/renamed" => {
                 let payload: SessionRenamedPayload = decode(event)?;
@@ -480,7 +498,7 @@ impl Projection {
                     step: event.step,
                     seq: event.seq,
                     ts: event.ts,
-                    text: first_non_empty(&[payload.text.as_str(), payload.content.as_str()]),
+                    text: take_first_non_empty([payload.text, payload.content]),
                     attachments: payload.attachments,
                     ..Message::default()
                 });
@@ -504,7 +522,7 @@ impl Projection {
                     ]);
                 }
                 if !payload.model.is_empty() {
-                    self.model = payload.model.clone();
+                    self.model = payload.model;
                 }
                 self.push_message(Message {
                     kind: MESSAGE_ASSISTANT.to_string(),
@@ -512,16 +530,16 @@ impl Projection {
                     step: event.step,
                     seq: event.seq,
                     ts: event.ts,
-                    text: first_non_empty(&[payload.text.as_str(), payload.content.as_str()]),
+                    text: take_first_non_empty([payload.text, payload.content]),
                     ..Message::default()
                 });
             }
             "tool/call" => {
                 let payload: ToolCallPayload = decode(event)?;
-                let call_id = first_non_empty(&[
-                    payload.call_id_camel.as_str(),
-                    payload.call_id_snake.as_str(),
-                    payload.id.as_str(),
+                let call_id = take_first_non_empty([
+                    payload.call_id_camel,
+                    payload.call_id_snake,
+                    payload.id,
                 ]);
                 let call_id = if call_id.is_empty() {
                     format!("seq-{}", event.seq)
@@ -531,7 +549,7 @@ impl Projection {
                 if self.call_index.contains_key(&call_id) {
                     return Ok(());
                 }
-                let name = first_non_empty(&[payload.name.as_str(), payload.tool_name.as_str()]);
+                let name = take_first_non_empty([payload.name, payload.tool_name]);
                 let index = self.tool_calls.len();
                 self.tool_calls.push(ToolCall {
                     call_id: call_id.clone(),
@@ -548,18 +566,17 @@ impl Projection {
             }
             "tool/result" => {
                 let payload: ToolResultPayload = decode(event)?;
-                let call_id = first_non_empty(&[
-                    payload.call_id_camel.as_str(),
-                    payload.call_id_snake.as_str(),
-                    payload.id.as_str(),
+                let call_id = take_first_non_empty([
+                    payload.call_id_camel,
+                    payload.call_id_snake,
+                    payload.id,
                 ]);
                 let call_id = if call_id.is_empty() {
                     format!("seq-{}", event.seq)
                 } else {
                     call_id
                 };
-                let error_code =
-                    first_non_empty(&[payload.error_code_snake.as_str(), payload.code.as_str()]);
+                let error_code = take_first_non_empty([payload.error_code_snake, payload.code]);
                 let status = if !error_code.is_empty()
                     || !payload.error.is_empty()
                     || payload.ok == Some(false)
@@ -568,13 +585,10 @@ impl Projection {
                 } else {
                     CALL_OK
                 };
-                let mut output = first_non_empty(&[
-                    payload.output.as_str(),
-                    payload.text.as_str(),
-                    payload.content.as_str(),
-                ]);
+                let mut output =
+                    take_first_non_empty([payload.output, payload.text, payload.content]);
                 if output.is_empty() && status == CALL_ERROR {
-                    output = payload.error.clone();
+                    output = payload.error;
                 }
                 let is_error = status == CALL_ERROR;
 
@@ -633,10 +647,10 @@ impl Projection {
             }
             "approval/request" => {
                 let payload: ApprovalRequestPayload = decode(event)?;
-                let id = first_non_empty(&[
-                    payload.approval_id_camel.as_str(),
-                    payload.id.as_str(),
-                    payload.approval_id_snake.as_str(),
+                let id = take_first_non_empty([
+                    payload.approval_id_camel,
+                    payload.id,
+                    payload.approval_id_snake,
                 ]);
                 let id = if id.is_empty() {
                     format!("seq-{}", event.seq)
@@ -646,17 +660,14 @@ impl Projection {
                 if self.approval_index.contains_key(&id) {
                     return Ok(());
                 }
-                let call_id = first_non_empty(&[
-                    payload.call_id_camel.as_str(),
-                    payload.call_id_snake.as_str(),
-                ]);
+                let call_id = take_first_non_empty([payload.call_id_camel, payload.call_id_snake]);
                 let index = self.pending_approvals.len();
                 self.pending_approvals.push(Approval {
                     id: id.clone(),
                     call_id,
                     kind: payload.kind,
                     title: payload.title,
-                    detail: first_non_empty(&[payload.detail.as_str(), payload.reason.as_str()]),
+                    detail: take_first_non_empty([payload.detail, payload.reason]),
                     turn: event.turn,
                     seq: event.seq,
                     ts: event.ts,
@@ -701,7 +712,7 @@ impl Projection {
                     turn: event.turn,
                     seq: event.seq,
                     ts: event.ts,
-                    text: first_non_empty(&[payload.text.as_str(), payload.summary.as_str()]),
+                    text: take_first_non_empty([payload.text, payload.summary]),
                     ..Message::default()
                 });
             }
@@ -713,7 +724,7 @@ impl Projection {
                     step: event.step,
                     seq: event.seq,
                     ts: event.ts,
-                    text: first_non_empty(&[payload.message.as_str(), payload.error.as_str()]),
+                    text: take_first_non_empty([payload.message, payload.error]),
                     is_error: true,
                     ..Message::default()
                 });
@@ -745,17 +756,47 @@ impl Projection {
             messages: self.messages.clone(),
             tool_calls: self.tool_calls.clone(),
             pending_approvals: self.pending_approvals.clone(),
-            counters: Counters {
-                turns: self.turns.len(),
-                steps: self.steps,
-                messages: self.messages.len(),
-                tool_calls: self.tool_calls.len(),
-                prompt_tokens: self.prompt_tokens,
-                completion_tokens: self.completion_tokens,
-                total_tokens: self.prompt_tokens + self.completion_tokens,
-                skipped: self.skipped,
-                duplicates: self.duplicates,
-            },
+            counters: self.counters(),
+        }
+    }
+
+    /// Consume the projection and move its vectors into the snapshot.
+    ///
+    /// `project` is the common read path: it folds a log and immediately drops
+    /// the projection. Calling `snapshot` there deep-copied every message and
+    /// tool result (including their 4 KiB texts) only to throw the source away
+    /// on the next line. This is the same shape with ownership transfer.
+    pub fn into_snapshot(self) -> Snapshot {
+        let counters = self.counters();
+        Snapshot {
+            session_id: self.session_id,
+            model: self.model,
+            profile: self.profile,
+            workbench: self.workbench,
+            renamed_to: self.renamed_to,
+            cwd: self.cwd,
+            ended: self.ended,
+            end_reason: self.end_reason,
+            last_seq: self.last_seq,
+            turns: self.turns,
+            messages: self.messages,
+            tool_calls: self.tool_calls,
+            pending_approvals: self.pending_approvals,
+            counters,
+        }
+    }
+
+    fn counters(&self) -> Counters {
+        Counters {
+            turns: self.turns.len(),
+            steps: self.steps,
+            messages: self.messages.len(),
+            tool_calls: self.tool_calls.len(),
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            total_tokens: self.prompt_tokens + self.completion_tokens,
+            skipped: self.skipped,
+            duplicates: self.duplicates,
         }
     }
 
@@ -872,7 +913,11 @@ fn decode<T: DeserializeOwned + Default>(event: &Event) -> Result<T> {
     match &event.payload {
         None => Ok(T::default()),
         Some(Value::Null) => Ok(T::default()),
-        Some(value) => serde_json::from_value(value.clone()).map_err(|e| {
+        // Borrow the tree instead of cloning it. The old `from_value(value.clone())`
+        // copied the whole payload — on a 4 KiB message that is the largest
+        // allocation in projection — only to deserialize it into owned fields
+        // that copy the strings a second time. `&Value` is a Deserializer too.
+        Some(value) => T::deserialize(value).map_err(|e| {
             Error::new(
                 ErrorKind::Invalid,
                 format!(
@@ -891,6 +936,17 @@ fn first_non_empty(values: &[&str]) -> String {
         .find(|value| !value.is_empty())
         .map(|value| (*value).to_string())
         .unwrap_or_default()
+}
+
+/// Take the first non-empty string instead of copying it out of a payload
+/// that is about to be dropped.
+fn take_first_non_empty<const N: usize>(values: [String; N]) -> String {
+    for value in values {
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    String::new()
 }
 
 fn first_non_zero(values: &[i64]) -> i64 {

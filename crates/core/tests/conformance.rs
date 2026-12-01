@@ -104,11 +104,14 @@ fn every_case_file_is_present() {
     // mid-session switch readable at all — a second row, not an edit of the first.
     // The command case is the fourteenth: the UI's slash commands added
     // `command/run`, a row for an act by the person that never reaches the model.
+    // The progress case is the fifteenth: a tool result carrying `meta.progress`
+    // makes the loop append `progress/update`, a fact for the operator that must
+    // never be replayed into the model's history.
     let found = cases();
     assert_eq!(
         found.len(),
-        38,
-        "expected 38 conformance cases, found {}: {:?}",
+        39,
+        "expected 39 conformance cases, found {}: {:?}",
         found.len(),
         found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
     );

@@ -1,4 +1,4 @@
-//! process spawn, tree kill, sandbox hook.
+//! process spawn, tree kill, sandbox hook, desktop input/capture.
 //!
 //! Layer L1. The crate knows how to start one child process, capture a bounded
 //! amount of its output, and guarantee that the whole process tree is gone when
@@ -23,12 +23,15 @@ pub use hearth_core::{Error, ErrorKind};
 
 mod buffer;
 mod cmdline;
+pub mod computer;
 mod encoding;
 mod env;
+pub mod process;
 mod pty;
 mod tree;
 
 pub use encoding::{decode_console_bytes, decode_console_text};
+pub use process::process_alive;
 pub use pty::{PtyOptions, PtySession, PtyStatus};
 
 use buffer::CappedBuffer;

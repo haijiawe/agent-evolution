@@ -133,12 +133,16 @@ export type FrameKind =
  */
 export const AttachmentFile = "file" as const;
 export const AttachmentImage = "image" as const;
+export const AttachmentAudio = "audio" as const;
+export const AttachmentVideo = "video" as const;
 export const AttachmentDiff = "diff" as const;
 
 /** The closed set of AttachmentKind values this protocol defines. */
 export type AttachmentKind =
   | typeof AttachmentFile
   | typeof AttachmentImage
+  | typeof AttachmentAudio
+  | typeof AttachmentVideo
   | typeof AttachmentDiff;
 
 /**

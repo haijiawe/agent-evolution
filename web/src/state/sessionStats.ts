@@ -8,9 +8,9 @@
 // - 一步的耗时来自 assistant/message 的 durationMs（契约 §4.0 里写明）。
 // - 一次工具调用的耗时来自 tool/result 的 meta.durationMs；那个字段是可选的，
 //   没记就整条不算，绝不用「结果到达时刻减现在」之类的猜测补上。
-// - 首 token 时刻本树没有记（SSE 只在结束时落一条 assistant/message），所以
-//   firstTokenTime 一律 null；原件对 null 的处理是「TTFT 与解码速度留空」，
-//   那正是我们该显示的东西。
+// - 首 token 时刻来自 `assistant/message.firstTokenMs`（契约 §4.0.20），
+//   是写者从请求开始量到第一个输出增量的毫秒数。旧日志没有这个成员：
+//   那一步的 TTFT 与解码速度留空，绝不拿整次调用的时长冒充解码时长。
 //
 // 已知边界：工具行的 ts 是**调用**那一刻（合并结果行时保留调用行的时间戳），
 // 所以结束时刻按 ts + meta.durationMs 算。若某个窗口是从半途开始的、只有结果行，
@@ -44,12 +44,16 @@ export function statsNodesOf(rows: readonly Row[]): LegacyConversationNode[] {
       if (row.streaming) continue;
       const timing = row.durationMs === undefined
         ? undefined
-        : {
+        : (() => {
             // 结束时刻减去作者记下的时长，就是这一步开始等模型的那一刻。
-            stepStartTime: Math.max(0, row.ts - row.durationMs),
-            firstTokenTime: null,
-            completedTime: row.ts,
-          };
+            const stepStartTime = Math.max(0, row.ts - row.durationMs);
+            // 首 token 只可能落在这次调用之内；越界的记录按结束时刻夹住，
+            // 不产生一个负的解码窗口。
+            const firstTokenTime = row.firstTokenMs === undefined
+              ? null
+              : stepStartTime + Math.min(row.firstTokenMs, row.durationMs);
+            return { stepStartTime, firstTokenTime, completedTime: row.ts };
+          })();
       nodes.push({
         kind: 'assistant',
         turn,
@@ -115,4 +119,55 @@ export function tokenUsageOf(rows: readonly Row[]): TokenUsageProjection | undef
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
   };
+}
+
+/**
+ * 本次会话对缓存的「经营事实」，全部照抄 `request/context` 行，不重算：
+ *
+ * - 策略取**最后一次**声明过策略的请求（中途换线路或改配置时，界面跟最新的走）。
+ * - 早于 `cacheMode` 字段的旧日志只计入 `undeclared`；不拿内置表替它编一个策略
+ *   ——那张表在 CLI 的 `trace` 里，前端没有第二份。
+ * - 裁剪与拒绝都是请求的属性：次数与字节直接相加，没记就是 0（这里的 0 是真的
+ *   0 次请求裁过，不是「不知道」——因为 `pruned` 只在裁了才写）。
+ * - 断裂次数**不在这里算**。前缀是否漂移要看相邻请求的指纹与历史构造，那是
+ *   `hearth trace` 的判断；前端另写一份只会得到第二个答案。
+ *
+ * @param rows 行投影（顺序即事件顺序）。
+ * @returns 没有任何 `request/context` 行时 undefined，界面据此不画。
+ */
+export interface CacheFacts {
+  mode?: string;
+  scope?: string;
+  rewrite?: boolean;
+  provider?: string;
+  /** Requests that recorded a policy. */
+  requests: number;
+  /** Requests written before the policy members existed. */
+  undeclared: number;
+  pruned: number;
+  prunedBytes: number;
+  blocked: number;
+}
+
+export function cacheFactsOf(rows: readonly Row[]): CacheFacts | undefined {
+  let seen = false;
+  const facts: CacheFacts = { requests: 0, undeclared: 0, pruned: 0, prunedBytes: 0, blocked: 0 };
+  for (const row of rows) {
+    if (row.kind !== 'context') continue;
+    seen = true;
+    if (row.provider !== undefined) facts.provider = row.provider;
+    if (row.cacheMode === undefined) {
+      facts.undeclared += 1;
+    } else {
+      facts.requests += 1;
+      // Later requests win: the badge describes the line as it is now.
+      facts.mode = row.cacheMode;
+      if (row.cacheScope !== undefined) facts.scope = row.cacheScope;
+      if (row.cacheRewrite !== undefined) facts.rewrite = row.cacheRewrite;
+    }
+    facts.pruned += row.pruned ?? 0;
+    facts.prunedBytes += row.prunedBytes ?? 0;
+    if (row.pruneBlocked === true) facts.blocked += 1;
+  }
+  return seen ? facts : undefined;
 }

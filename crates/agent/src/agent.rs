@@ -8,12 +8,16 @@
 //! the frozen events-v1 order; the envelope step is 1-based while payload
 //! indices stay 0-based.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hearth_core::{Error, ErrorKind, Event, EventType, Result};
-use hearth_llm::{Aggregator, ContentPart, Message, Provider, Request, Stream, ToolCall, Usage};
+use hearth_core::{truncate_utf8, Error, ErrorKind, Event, EventType, Result};
+use hearth_llm::{
+    Aggregator, CachePolicy, ContentPart, Message, Provider, Request, Stream, ToolCall, Usage,
+    UNKNOWN,
+};
 use hearth_session::{Projection, Snapshot};
 use serde_json::{json, Map, Value};
 
@@ -30,6 +34,7 @@ use crate::payload::{
     usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, MAX_SYSTEM_BYTES,
     STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
 };
+use crate::repeat::Decision;
 use crate::tool::{EventLog, ToolResult, ToolRunner};
 
 /// Callback receiving each streamed text fragment.
@@ -63,8 +68,69 @@ pub const CONTEXT_BLOCK_META: &str = "contextBlock";
 /// started and under what name, but only the loop may write the parent log, so
 /// the tool hands back the row and the loop appends it.
 pub const SUBAGENT_CATALOG_META: &str = "subagentCatalog";
+/// The member of a tool result's `meta` that asks the loop to append a
+/// `progress/update` record.
+///
+/// The tool cannot append it itself — the loop is the only writer — and a hook
+/// must not be able to forge or erase it, so this key is control state and not
+/// user data. Unlike a tool result, the row never enters model history: the
+/// model already has the result that confirms the update.
+pub const PROGRESS_META: &str = "progress";
+/// Bytes one `progress/update` row may carry, as §4.0.19 states.
+pub const MAX_PROGRESS_BYTES: usize = 512;
 /// Deterministic clock returning epoch milliseconds (injectable for goldens).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// How far a request may shrink the tool results it carries. Only results that
+/// are on the log, and only ones whose assistant call is on the log too, are
+/// candidates: an orphan result is never touched, because shortening it would
+/// hide the only record of what the tool said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PruneOptions {
+    /// Tool results kept at full length, counting back from the newest.
+    pub keep_recent: usize,
+    /// Byte cap for each older result; the rest is replaced by a marker.
+    pub max_output_bytes: usize,
+}
+
+/// How the loop decides that the next request is too large.
+///
+/// A zero `compact_at_tokens` disables this path; the byte threshold in
+/// [`Options::compact_after_bytes`] remains the fallback. An operator who knows
+/// the model's window turns token mode on, and the loop then charges messages,
+/// tool schemas and images with [`crate::budget::request_tokens`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextBudget {
+    /// The model's context window, when the operator stated it. Zero means
+    /// unknown; the value is diagnostic and is not used to guess a budget.
+    pub window_tokens: usize,
+    /// Estimated input tokens that trigger compaction. Zero disables token mode.
+    pub compact_at_tokens: usize,
+    /// Tokens charged per image part. Zero is treated as one by the estimator.
+    pub image_tokens: usize,
+}
+
+impl Default for ContextBudget {
+    fn default() -> Self {
+        Self {
+            window_tokens: 0,
+            compact_at_tokens: 0,
+            image_tokens: crate::budget::DEFAULT_IMAGE_TOKENS,
+        }
+    }
+}
+
+/// What one turn's prune pass did, for `request/context` and for `hearth trace`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// Results shortened in the request history.
+    pub results: usize,
+    /// Bytes those results would have carried untrimmed.
+    pub bytes_saved: usize,
+    /// A prune was configured but the cache policy forbids rewriting history,
+    /// so nothing was touched. Reported rather than silently doing nothing.
+    pub blocked: bool,
+}
 
 /// Everything [`Agent::run`] needs. No hidden global state; callers own every
 /// collaborator and can swap a fake provider or a deterministic clock.
@@ -91,6 +157,13 @@ pub struct Options {
     /// this many bytes. Zero means the loop never compacts by itself and only
     /// the model's own `compress` call or an operator's manual compaction runs.
     pub compact_after_bytes: usize,
+    /// Token-based compaction, used instead of [`Options::compact_after_bytes`]
+    /// when `compact_at_tokens` is non-zero. The estimate is conservative and
+    /// includes the tool table; see [`crate::budget`].
+    pub context: ContextBudget,
+    /// Sent as `max_tokens` on every request. `None` leaves the provider default
+    /// in place, which is what every pre-existing caller did.
+    pub max_tokens: Option<i64>,
     /// Plan mode: the turn may only look, never touch. Shared rather than a
     /// plain `bool` because the surface that flips it (the HTTP route) and the
     /// loop that enforces it are different threads on one resident agent.
@@ -127,6 +200,15 @@ pub struct Options {
     /// the caller supplies (usually the host of the configured base URL). Empty
     /// means "not stated" and the row omits the field rather than guessing.
     pub provider_name: String,
+    /// What this line's prompt cache promises. The loop reads exactly one bit —
+    /// `allows_history_rewrite` — and only when [`Options::prune`] is set.
+    /// [`UNKNOWN`] is the default and denies the rewrite: a line whose cache
+    /// behaviour was never measured is not a licence to spend a full-price
+    /// prefix rebuild (ADR-0009 §3).
+    pub cache: CachePolicy,
+    /// Trim old tool results for the wire only. `None` means the history goes
+    /// out exactly as the log folded it.
+    pub prune: Option<PruneOptions>,
 }
 
 impl Options {
@@ -151,6 +233,8 @@ impl Options {
             max_retries: 2,
             max_parallel: DEFAULT_MAX_PARALLEL,
             compact_after_bytes: DEFAULT_COMPACT_AFTER_BYTES,
+            context: ContextBudget::default(),
+            max_tokens: None,
             plan_mode: Arc::new(AtomicBool::new(false)),
             prompt_recorded: false,
             steering: None,
@@ -163,6 +247,8 @@ impl Options {
             clock: Arc::new(wall_clock_ms),
             cancel: Cancel::default(),
             provider_name: String::new(),
+            cache: UNKNOWN,
+            prune: None,
         }
     }
 }
@@ -203,6 +289,8 @@ fn request_bytes(history: &[Message]) -> usize {
             total += match part {
                 ContentPart::Text(text) => text.len(),
                 ContentPart::Image { media_type, data } => media_type.len() + data.len(),
+                ContentPart::Audio { media_type, data } => media_type.len() + data.len(),
+                ContentPart::Video { media_type, data } => media_type.len() + data.len(),
             };
         }
     }
@@ -234,11 +322,13 @@ pub const DEFAULT_COMPACT_AFTER_BYTES: usize = 512 * 1024;
 /// that nothing is touched yet. `batch` is refused on purpose - it can hide a
 /// write inside a nested call the executor dispatches, and the loop cannot see
 /// through it.
-pub const PLAN_TOOLS: [&str; 6] = [
+pub const PLAN_TOOLS: [&str; 8] = [
     "fs_read",
     "fs_glob",
     "fs_grep",
     "read_image",
+    "read_media",
+    "read_pdf",
     "web_fetch",
     "web_search",
 ];
@@ -250,6 +340,12 @@ pub fn plan_allows(name: &str) -> bool {
 
 /// Code on a `tool/result` for a call a plan-mode turn refused to run.
 pub const CODE_PLAN_READ_ONLY: &str = "plan_read_only";
+
+/// Code on a `tool/result` for a call the repeat guard refused to run.
+///
+/// Its own code, not `plan_read_only`: a reader must be able to tell "this turn
+/// may not write" from "this exact call has been asked for too many times".
+pub const CODE_REPEAT_REFUSED: &str = "repeat_refused";
 
 /// The result code for a `batch` call refused because tool hooks are installed.
 /// The executor expands batch calls internally, so the agent-layer `pre-tool` /
@@ -315,6 +411,10 @@ pub struct Agent {
     /// events/second that is 1.8 s of work at 100k events, spent before the
     /// first byte reaches the model.
     folded: Mutex<Option<Folded>>,
+    /// The fold cursor behind [`Agent::pending`]. Same rule as [`Folded`]:
+    /// derived state that advances only by records the log handed over, so a
+    /// restart or a second process is still the truth.
+    inbox: Mutex<InboxCursor>,
     /// FNV-1a of the system prompt, computed once at construction. It is a
     /// change detector, not a checksum of trust: it lets `request/context` say
     /// "these two requests carried the same prompt" without spending eight
@@ -325,6 +425,92 @@ pub struct Agent {
     /// `session/system` on the first turn. The flag keeps that lookup off every
     /// later turn while still re-checking after a restart.
     system_checked: AtomicBool,
+}
+
+/// A resident fold cursor over `agent/inbox` rows.
+///
+/// The inbox itself lives in the log. This only remembers the last complete
+/// line folded and the queue that prefix produced, so a steady-state
+/// [`Agent::pending`] reads what was appended instead of the whole session.
+/// Every advance comes from [`EventLog::read_after`]; the cursor is never
+/// allowed to invent a queue the log does not contain.
+#[derive(Default)]
+pub struct InboxCursor {
+    inbox: Inbox,
+    offset: Option<u64>,
+}
+
+impl InboxCursor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fold the queue as of now, reusing the prefix already folded.
+    pub fn pending(&mut self, log: &dyn EventLog) -> Result<Inbox> {
+        if let Some(offset) = self.offset {
+            // Reconcile against the file's tail before applying anything: an
+            // offset past EOF means the queue we hold describes a prefix that
+            // no longer exists, and a log that cannot report a tail must not be
+            // read with an offset it will ignore.
+            let tail = match log.tail_offset() {
+                Ok(Some(tail)) => tail,
+                _ => {
+                    let (inbox, offset) = fold_inbox(log, 0)?;
+                    self.inbox = inbox.clone();
+                    self.offset = offset;
+                    return Ok(inbox);
+                }
+            };
+            if tail == offset {
+                return Ok(self.inbox.clone());
+            }
+            if tail < offset {
+                self.inbox = Inbox::default();
+                self.offset = Some(0);
+            }
+
+            let start = self.offset.unwrap_or(0);
+            let mut inbox = self.inbox.clone();
+            let next = log.read_after(start, &mut |event| {
+                crate::inbox::apply(&mut inbox, event);
+                Ok(())
+            })?;
+            if let Some(next) = next {
+                self.inbox = inbox;
+                self.offset = Some(next);
+                return Ok(self.inbox.clone());
+            }
+            // The log claimed a tail but then could not report a cursor. Drop
+            // the cache and let the next call start from zero.
+            self.offset = None;
+            return Ok(inbox);
+        }
+
+        let (inbox, offset) = fold_inbox(log, 0)?;
+        self.inbox = inbox.clone();
+        self.offset = offset;
+        Ok(inbox)
+    }
+}
+
+fn fold_inbox(log: &dyn EventLog, offset: u64) -> Result<(Inbox, Option<u64>)> {
+    let mut inbox = Inbox::default();
+    let next = log.read_after(offset, &mut |event| {
+        crate::inbox::apply(&mut inbox, event);
+        Ok(())
+    })?;
+    Ok((inbox, next))
+}
+
+/// Fold the `agent/inbox` rows out of a log from byte zero, without
+/// materialising the log.
+///
+/// A resident agent uses [`InboxCursor`] and only reads the tail after its
+/// first call; this helper is the cold-start shape and the reference path used
+/// when comparing a full replay with the cursor.
+pub fn pending_from_log(log: &dyn EventLog) -> Result<Inbox> {
+    let (inbox, _) = fold_inbox(log, 0)?;
+    Ok(inbox)
 }
 
 impl Agent {
@@ -354,6 +540,7 @@ impl Agent {
             last_tools: Mutex::new(Vec::new()),
             phase: AtomicU8::new(PHASE_IDLE),
             folded: Mutex::new(None),
+            inbox: Mutex::new(InboxCursor::new()),
             system_fingerprint,
             system_checked: AtomicBool::new(false),
         })
@@ -385,9 +572,11 @@ impl Agent {
     // the *resident* shape on top, so a caller that wants a queue gets one that
     // survives a restart instead of one that dies with the process.
     //
-    // The queue lives in the log (`agent/inbox` rows), never in a field here.
-    // That is deliberate: an in-process deque would be a second copy of the
-    // truth, and the whole point is that a second process can pick the work up.
+    // The queue itself lives in the log (`agent/inbox` rows). The only field
+    // here is `InboxCursor`, a fold cursor over that log: every call reconciles
+    // it against the file's tail, and a restart begins from nothing. That is
+    // deliberate: an in-process deque would be a second copy of the truth, and
+    // the whole point is that a second process can pick the work up.
 
     /// The phase a resident loop is in.
     pub fn phase(&self) -> &'static str {
@@ -416,8 +605,8 @@ impl Agent {
 
     /// The pending queues, folded out of the log.
     pub fn pending(&self) -> Result<Inbox> {
-        let events = self.opt.log.read_all()?;
-        Ok(crate::inbox::fold(&events))
+        let mut cursor = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        cursor.pending(self.opt.log.as_ref())
     }
 
     /// Queue a message for a later turn or step.
@@ -509,24 +698,39 @@ impl Agent {
     /// result: a cancelled or failed turn still carries its partial text and
     /// reason, and the `turn/end` event is always written.
     pub fn run(&self, text: &str) -> (RunResult, Option<Error>) {
+        self.run_with_system(text, None)
+    }
+
+    /// Run one turn with a system prompt that applies to this run only.
+    ///
+    /// The resident web host builds its prompt once, but memory ranking depends
+    /// on the user's current message. This seam lets that host rank without
+    /// rebuilding the agent (and without mutating the prompt every later turn
+    /// would inherit). `None` keeps the configured `Options.system`.
+    pub fn run_with_system(
+        &self,
+        text: &str,
+        system_override: Option<&str>,
+    ) -> (RunResult, Option<Error>) {
         // The phase moves in memory only, not on the log: a resident loop's
         // liveness is not part of a session's history, and writing two rows per
         // turn would put a diagnostic in every golden file for no reader's
         // benefit. run_maintenance is the one caller that does record a phase,
         // because there the phase is the whole point.
         let previous = self.phase.swap(PHASE_RUNNING, Ordering::SeqCst);
-        let out = self.run_adopted(text);
+        let out = self.run_adopted(text, system_override);
         self.phase.store(previous, Ordering::SeqCst);
         out
     }
 
     /// The body of one turn. Split out so the phase is restored at exactly one
     /// place instead of at every early return.
-    fn run_adopted(&self, text: &str) -> (RunResult, Option<Error>) {
+    fn run_adopted(&self, text: &str, system_override: Option<&str>) -> (RunResult, Option<Error>) {
+        let system = system_override.unwrap_or(&self.opt.system);
         if let Err(e) = self.ensure_session() {
             return (RunResult::default(), Some(e));
         }
-        let snap = match self.snapshot() {
+        let mut snap = match self.snapshot() {
             Ok(s) => s,
             Err(e) => return (RunResult::default(), Some(e)),
         };
@@ -539,9 +743,15 @@ impl Agent {
         // The same builder runs twice when a compaction happens below: once for
         // the history as the log stands, and once after the summary is appended.
         let build = |snapshot: &Snapshot| match &self.opt.attachments {
-            Some(hook) => to_llm_messages_hiding(snapshot, &self.opt.system, hook.as_ref(), &hide),
-            None => to_llm_messages_hiding(snapshot, &self.opt.system, &|_| Vec::new(), &hide),
+            Some(hook) => to_llm_messages_hiding(snapshot, system, hook.as_ref(), &hide),
+            None => to_llm_messages_hiding(snapshot, system, &|_| Vec::new(), &hide),
         };
+        // Trimming happens on the snapshot, before any builder sees it: every
+        // wrapper above `to_llm_messages` and every hook downstream then agree
+        // on one history, and the log stays untouched — the trim is a property
+        // of this request, not a fact about the session. That is why it is not
+        // recorded as `context/compressed`; it is a wire-level view.
+        let mut pruned = self.prune_snapshot(&mut snap);
         let mut history = build(&snap);
 
         // PromptRecorded: adopt the turn the HTTP layer already opened instead
@@ -571,12 +781,33 @@ impl Agent {
         // of the next turn; doing it inside the step loop would need a second
         // history builder and could drop a tool call whose result is still in
         // flight.
-        if self.opt.compact_after_bytes > 0
-            && request_bytes(&history) > self.opt.compact_after_bytes
+        // Two thresholds can request the same operation. Bytes remain the
+        // fallback for every caller that has not stated a window; tokens are
+        // the honest choice when the operator has, because tool schemas and
+        // CJK text do not scale with bytes the way ASCII prose does.
+        let over_tokens = self.opt.context.compact_at_tokens > 0 && {
+            let tools = self
+                .opt
+                .tools
+                .as_ref()
+                .map(|runner| runner.specs())
+                .unwrap_or_default();
+            crate::budget::request_tokens(&history, &tools, self.opt.context.image_tokens)
+                > self.opt.context.compact_at_tokens
+        };
+        if (self.opt.compact_after_bytes > 0
+            && request_bytes(&history) > self.opt.compact_after_bytes)
+            || over_tokens
         {
             match self.compact_now() {
                 Ok(true) => match self.snapshot() {
-                    Ok(fresh) => history = build(&fresh),
+                    // A summary replaces the older half, so the prune pass runs
+                    // again on what is left: the counts reported from here on
+                    // describe the history this request actually carries.
+                    Ok(mut fresh) => {
+                        pruned = self.prune_snapshot(&mut fresh);
+                        history = build(&fresh);
+                    }
                     Err(e) => return (RunResult::default(), Some(e)),
                 },
                 // Nothing was replaceable (the tail is all there is) or the
@@ -600,7 +831,7 @@ impl Agent {
             repeats: crate::repeat::annotate(&mut history),
             plan: self.plan_mode(),
         };
-        let steps = self.steps(turn, &mut history, &mut flags);
+        let steps = self.steps(turn, &mut history, &mut flags, pruned);
         let reason = turn_reason(steps.stop);
         // Serial listeners run at the boundary between the last step and the
         // turn's own close: this is the one place a listener may need to finish
@@ -672,19 +903,24 @@ impl Agent {
         if self.opt.system.is_empty() || self.system_checked.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let already = self.opt.log.read_all()?.iter().any(|event| {
+        let mut already = false;
+        self.opt.log.read_after(0, &mut |event| {
             if event.typ != EventType::SESSION_START.as_str()
                 && event.typ != EventType::SESSION_SYSTEM.as_str()
             {
-                return false;
+                return Ok(());
             }
-            event
+            if event
                 .payload
                 .as_ref()
                 .and_then(|payload| payload.get("system"))
                 .and_then(Value::as_str)
                 .is_some_and(|system| !system.is_empty())
-        });
+            {
+                already = true;
+            }
+            Ok(())
+        })?;
         if !already {
             let (kept, truncated) = clip_system(&self.opt.system, MAX_SYSTEM_BYTES);
             let mut payload = Map::new();
@@ -784,19 +1020,29 @@ impl Agent {
     /// nothing to compact, and a summarizer that failed has already said so on
     /// the log.
     fn compact_now(&self) -> Result<bool> {
-        let events = self.opt.log.read_all()?;
-        let plan = hearth_session::plan_compaction(&events, 0)?;
+        // Planning is a streaming fold: the selector needs turn spans and
+        // call/result pairs, not payloads. This is the one reader that cannot
+        // avoid touching the whole log, but it no longer has to keep it alive.
+        let mut planner = hearth_session::CompactionPlanner::new(0);
+        self.opt.log.read_after(0, &mut |event| {
+            planner.push(event)?;
+            Ok(())
+        })?;
+        let plan = planner.finish();
         if plan.is_empty() {
             return Ok(false);
         }
         // Exactly the events the plan covers, in log order: the summary replaces
         // that range and nothing else, so handing it the whole log would
-        // describe events the record does not claim.
-        let covered: Vec<Event> = events
-            .iter()
-            .filter(|event| event.seq >= plan.from && event.seq <= plan.to)
-            .cloned()
-            .collect();
+        // describe events the record does not claim. A second pass clones only
+        // this range; the first pass kept no events alive.
+        let mut covered: Vec<Event> = Vec::new();
+        self.opt.log.read_after(0, &mut |event| {
+            if event.seq >= plan.from && event.seq <= plan.to {
+                covered.push(event.clone());
+            }
+            Ok(())
+        })?;
         self.emit(
             0,
             0,
@@ -928,7 +1174,81 @@ impl Agent {
 
     // ---- step loop --------------------------------------------------------
 
-    fn steps(&self, turn: u32, history: &mut Vec<Message>, flags: &mut TurnFlags) -> StepsOut {
+    /// Shorten this snapshot's old tool results in place, and say what happened.
+    ///
+    /// Nothing is touched unless a prune is configured. A configured prune on a
+    /// line whose cache policy forbids history rewrites comes back `blocked`
+    /// instead of acting: there the trim saves context bytes but makes the
+    /// provider rebuild the whole cached prefix at full price, which costs more
+    /// than it saves (ADR-0009 §3). Saying "blocked" is the point — an operator
+    /// who turned the knob deserves to know the line refused it.
+    fn prune_snapshot(&self, snap: &mut Snapshot) -> Pruned {
+        let Some(opts) = self.opt.prune else {
+            return Pruned::default();
+        };
+        if !self.opt.cache.allows_history_rewrite {
+            return Pruned {
+                blocked: true,
+                ..Pruned::default()
+            };
+        }
+        let outputs: Vec<hearth_context::ToolOutput> = snap
+            .messages
+            .iter()
+            .filter(|m| m.kind == hearth_session::projection::MESSAGE_TOOL && !m.call_id.is_empty())
+            .map(|m| hearth_context::ToolOutput {
+                seq: m.seq,
+                call_id: m.call_id.clone(),
+                output: m.text.clone(),
+            })
+            .collect();
+        // A result whose call is not on the log is an orphan; the context crate
+        // refuses to trim those, and the set is built the same way the history
+        // builder builds it so the two cannot drift.
+        let mut paired: BTreeSet<String> = BTreeSet::new();
+        for m in &snap.messages {
+            if m.kind == hearth_session::projection::MESSAGE_ASSISTANT {
+                for call in &m.tool_calls {
+                    paired.insert(call.id.clone());
+                }
+            }
+        }
+        let trims = hearth_context::prune_tool_outputs(
+            &outputs,
+            &paired,
+            opts.keep_recent,
+            opts.max_output_bytes,
+        );
+        let mut bytes_saved = 0usize;
+        let mut applied = 0usize;
+        for trim in &trims {
+            if let Some(m) = snap.messages.iter_mut().find(|m| m.seq == trim.seq) {
+                // The marker itself costs bytes, so a short result can come back
+                // bigger than it went in. A trim that does not save is not a
+                // trim; leave the record alone and do not count it.
+                let saved = m.text.len().saturating_sub(trim.output.len());
+                if saved == 0 {
+                    continue;
+                }
+                m.text = trim.output.clone();
+                bytes_saved += saved;
+                applied += 1;
+            }
+        }
+        Pruned {
+            results: applied,
+            bytes_saved,
+            blocked: false,
+        }
+    }
+
+    fn steps(
+        &self,
+        turn: u32,
+        history: &mut Vec<Message>,
+        flags: &mut TurnFlags,
+        pruned: Pruned,
+    ) -> StepsOut {
         let mut text = String::new();
         for index in 0..self.opt.max_steps {
             if self.opt.cancel.is_cancelled() {
@@ -996,7 +1316,7 @@ impl Agent {
             }
 
             let step_no = index as u32; // 0-based payload index, same as step()
-            let out = self.step(turn, step_no, history, flags.plan);
+            let out = self.step(turn, step_no, history, flags.plan, pruned);
             text.push_str(&out.text);
             if !out.text.is_empty() || !out.calls.is_empty() {
                 let mut m = Message::assistant(&out.text);
@@ -1107,7 +1427,14 @@ impl Agent {
         }
     }
 
-    fn step(&self, turn: u32, index: u32, history: &[Message], plan: bool) -> StepOut {
+    fn step(
+        &self,
+        turn: u32,
+        index: u32,
+        history: &[Message],
+        plan: bool,
+        pruned: Pruned,
+    ) -> StepOut {
         let step_no = index + 1; // envelope step is 1-based; payload index stays 0-based
         self.cur_turn.store(turn, Ordering::SeqCst);
         self.cur_step.store(step_no, Ordering::SeqCst);
@@ -1168,6 +1495,7 @@ impl Agent {
             model: self.opt.model.clone(),
             messages,
             tools: specs,
+            max_tokens: self.opt.max_tokens,
             ..Request::default()
         };
 
@@ -1217,6 +1545,31 @@ impl Agent {
         // prompt is fingerprinted rather than repeated: it is already on
         // `session/start`, and a per-step copy would be the largest row in the
         // log for the smallest amount of new information.
+        //
+        // The digest is taken from the block the request actually leads with,
+        // not from `opt.system`: both hook seams rewrite `messages` after the
+        // history is built, so the configured prompt's digest would describe an
+        // intent. A rewrite of the system block rewrites the cached prefix, and
+        // that must be visible. `session/system` keeps reporting the configured
+        // prompt, which is the other fact.
+        let (system_bytes, system_fingerprint) = match req.messages.first() {
+            Some(message) if message.role == hearth_llm::Role::System => (
+                message.content.len(),
+                hearth_core::fingerprint(message.content.as_bytes()),
+            ),
+            // No system block above the prefix. Absence is one fact with one
+            // digest, not a missing measurement.
+            _ => (0, hearth_core::fingerprint(b"")),
+        };
+        //
+        // The tool table gets its own digest because a name list cannot see an
+        // edited description, and that edit rewrites the cached prefix just as
+        // surely as adding a tool.
+        let tools_fingerprint = if req.tools.is_empty() {
+            String::new()
+        } else {
+            hearth_llm::tools_fingerprint(&req.tools)
+        };
         let _ = self.emit(
             turn,
             step_no,
@@ -1228,8 +1581,11 @@ impl Agent {
                 req.temperature,
                 req.max_tokens,
                 &req.stop,
-                self.opt.system.len(),
-                &self.system_fingerprint,
+                system_bytes,
+                &system_fingerprint,
+                &tools_fingerprint,
+                pruned,
+                &self.opt.cache,
             ),
         );
         let _ = self.emit(
@@ -1239,13 +1595,24 @@ impl Agent {
         );
 
         let started = (self.opt.clock)();
-        let streamed = self.stream(&req);
+        // The first visible output delta is what makes a decode speed
+        // measurable. It is passed back separately instead of living on
+        // `StreamOut`, so the error paths keep returning one shape.
+        let mut first_token_ms = None;
+        let streamed = self.stream(&req, started, &mut first_token_ms);
         let duration_ms = (self.opt.clock)() - started;
 
         let mut payload = Map::new();
         payload.insert("text".into(), json!(streamed.text));
         payload.insert("stopReason".into(), json!(streamed.stop));
         payload.insert("durationMs".into(), json!(duration_ms));
+        // Zero is not a measurement here: the clock's resolution is one
+        // millisecond, so an unmeasurable first token leaves the member out.
+        if let Some(first) = first_token_ms {
+            if first > 0 && first <= duration_ms {
+                payload.insert("firstTokenMs".into(), json!(first));
+            }
+        }
         if streamed.usage.total() > 0 {
             payload.insert("usage".into(), usage_payload(&streamed.usage));
         }
@@ -1301,13 +1668,15 @@ impl Agent {
         reason.to_string()
     }
 
-    fn stream(&self, req: &Request) -> StreamOut {
+    fn stream(&self, req: &Request, started: i64, first_token_ms: &mut Option<i64>) -> StreamOut {
         let mut text = String::new();
         // Reasoning is collected separately from text: it is recorded on the
         // message, never mixed into the answer the user sees.
         let mut reasoning = String::new();
         let mut usage = Usage::default();
         for attempt in 0..=self.opt.max_retries {
+            // A retry starts a new attempt: only its own first delta counts.
+            *first_token_ms = None;
             let mut agg = Aggregator::new();
             // A stream that fails to open is a provider failure like any other.
             let stream = match self.opt.provider.stream(req) {
@@ -1369,7 +1738,7 @@ impl Agent {
                 }
             };
 
-            let consumed = self.consume(stream, &mut agg, &mut usage);
+            let consumed = self.consume(stream, &mut agg, &mut usage, started, first_token_ms);
             text.push_str(&consumed.text);
             reasoning.push_str(&consumed.reasoning);
             if consumed.cancelled {
@@ -1510,6 +1879,8 @@ impl Agent {
         stream: Box<dyn Stream>,
         agg: &mut Aggregator,
         usage: &mut Usage,
+        started: i64,
+        first_token_ms: &mut Option<i64>,
     ) -> Consumed {
         let mut closer = StreamClose {
             stream,
@@ -1530,6 +1901,19 @@ impl Agent {
             }
             match closer.stream.recv() {
                 Ok(Some(delta)) => {
+                    // Any first output delta counts: visible text, reasoning,
+                    // or a tool-call fragment. A usage-only or stop-only delta
+                    // is bookkeeping, not generation.
+                    if first_token_ms.is_none()
+                        && (!delta.text.is_empty()
+                            || !delta.reasoning.is_empty()
+                            || delta.tool_call.is_some())
+                    {
+                        let elapsed = (self.opt.clock)() - started;
+                        if elapsed > 0 {
+                            *first_token_ms = Some(elapsed);
+                        }
+                    }
                     if !delta.text.is_empty() {
                         text.push_str(&delta.text);
                         if let Some(cb) = &self.opt.on_text {
@@ -1633,8 +2017,12 @@ impl Agent {
     /// A tool may set them; a decorator may not, or a plugin could append
     /// `context/compressed` or `subagent/catalog` records and end a turn without
     /// the tool that owns those facts ever having run.
-    const CONTROL_META_KEYS: [&'static str; 3] =
-        [CONCLUDE_META, CONTEXT_BLOCK_META, SUBAGENT_CATALOG_META];
+    const CONTROL_META_KEYS: [&'static str; 4] = [
+        CONCLUDE_META,
+        CONTEXT_BLOCK_META,
+        SUBAGENT_CATALOG_META,
+        PROGRESS_META,
+    ];
 
     fn control_meta(result: &ToolResult) -> Map<String, Value> {
         let mut control = Map::new();
@@ -1708,6 +2096,19 @@ impl Agent {
         let mut concluded_by: Option<usize> = None;
         let mut cancelled = false;
         let mut next = 0;
+        // The repeat guard is decided once per call, in call order, before
+        // anything runs. Counting requests rather than executions is what lets a
+        // replay of the log reach the same counts: a plan refusal and a hook veto
+        // also leave a `tool/result`, so `annotate` counts them too.
+        let mut advisories: Vec<Option<String>> = vec![None; calls.len()];
+        let mut refused: Vec<Option<usize>> = vec![None; calls.len()];
+        for (index, call) in calls.iter().enumerate() {
+            match flags.repeats.observe(&call.name, &call.args) {
+                Decision::Refuse(count) => refused[index] = Some(count),
+                Decision::Advisory(note) => advisories[index] = Some(note),
+                Decision::Silent => {}
+            }
+        }
         while next < calls.len() {
             if self.opt.cancel.is_cancelled() {
                 cancelled = true;
@@ -1730,6 +2131,15 @@ impl Agent {
                 next += 1;
                 continue;
             }
+            // The repeat guard's refusal comes after the two mode/policy
+            // refusals: those say *why this turn* cannot run the call, which is
+            // more useful than "you asked too often". The count was already
+            // taken either way, so the log and a replay agree.
+            if let Some(count) = refused[next] {
+                outcomes[next] = Some(Ok(repeat_refusal(&calls[next].name, count)));
+                next += 1;
+                continue;
+            }
             let end = if tools.parallel_safe(&calls[next].name) {
                 let mut end = next + 1;
                 while end < calls.len() && tools.parallel_safe(&calls[end].name) {
@@ -1744,6 +2154,11 @@ impl Agent {
             // gets a result; it simply never reaches the runner.
             let mut allowed: Vec<usize> = Vec::with_capacity(end - next);
             for index in next..end {
+                // A call the guard refused never reaches a hook: a veto on a call
+                // that will not run is a decision about nothing.
+                if refused[index].is_some() {
+                    continue;
+                }
                 if self.opt.hooks.is_empty() {
                     allowed.push(index);
                     continue;
@@ -1852,7 +2267,7 @@ impl Agent {
 
         let mut msgs = Vec::with_capacity(calls.len());
         let mut parts: Vec<ContentPart> = Vec::new();
-        for (call, slot) in calls.iter().zip(outcomes) {
+        for (index, (call, slot)) in calls.iter().zip(outcomes).enumerate() {
             let res = match slot {
                 Some(result) => result?,
                 // Unreachable by construction: every slot is either filled by a
@@ -1881,6 +2296,16 @@ impl Agent {
                     m.insert("meta".into(), meta.clone());
                 }
             }
+            // Mark the log row so a cold replay can rebuild the same trust
+            // boundary. Without this the live copy was wrapped and the history
+            // rebuilt after a restart was not, which made the boundary depend on
+            // whether the process had restarted.
+            if crate::untrusted::is_untrusted(&call.name) {
+                let meta = m.entry("meta").or_insert_with(|| Value::Object(Map::new()));
+                if let Value::Object(meta) = meta {
+                    meta.insert("untrusted".into(), Value::Bool(true));
+                }
+            }
             self.emit(turn, step, (EventType::TOOL_RESULT, Value::Object(m)))?;
             // A tool may ask the loop to write a record it is not allowed to
             // write itself. `compress` is the only such tool today: it knows the
@@ -1897,6 +2322,11 @@ impl Agent {
                     .filter(|value| value.is_object())
                 {
                     self.emit(turn, step, (EventType::SUBAGENT_CATALOG, row.clone()))?;
+                }
+                if let Some(row) = meta.get(PROGRESS_META) {
+                    for row in progress_rows(row) {
+                        self.emit(turn, step, (EventType::PROGRESS_UPDATE, row))?;
+                    }
                 }
             }
             if res.code == CODE_CANCELLED {
@@ -1917,12 +2347,15 @@ impl Agent {
                 res.output
             };
             // The log keeps what the tool produced; the model copy also carries
-            // the advisory when this is the 3rd/5th/8th identical call. The next
-            // turn rebuilds history from the log and re-derives the same text.
-            let output = match flags.repeats.note(&call.name, &call.args) {
+            // the advisory when this is the 3rd/5th/8th identical call. It was
+            // decided before the call ran, because the guard counts requests, not
+            // results. The next turn rebuilds history from the log and re-derives
+            // the same text.
+            let output = match advisories[index].take() {
                 Some(note) => format!("{output}\n\n{note}"),
                 None => output,
             };
+            let output = crate::untrusted::wrap(&call.name, output);
             msgs.push(Message::tool_result(&call.id, output));
             if !res.parts.is_empty() {
                 parts.extend(res.parts);
@@ -1936,7 +2369,7 @@ impl Agent {
         if !parts.is_empty() {
             history.push(
                 Message::user(format!(
-                    "[{} image(s) returned by the tool call(s) above]",
+                    "[{} media part(s) returned by the tool call(s) above]",
                     parts.len()
                 ))
                 .with_parts(parts),
@@ -2012,6 +2445,48 @@ fn concluded(result: &ToolResult) -> bool {
         .unwrap_or(false)
 }
 
+/// Turn a tool's `meta.progress` into a row §4.0.19 can describe, or `None`.
+///
+/// A malformed value writes no row rather than a row a reader would have to
+/// guess about: `text` must be a non-blank string (clipped the same way the
+/// builtin clips, so a plugin gets the same contract), and `percent` must be a
+/// non-negative integer no greater than 100. Only the two contract members are
+/// kept; anything else the tool put in the object is dropped, so a plugin
+/// cannot grow the payload behind the contract's back.
+fn progress_row(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let text = object.get("text")?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let text = if text.len() > MAX_PROGRESS_BYTES {
+        format!(
+            "{}…",
+            truncate_utf8(text, MAX_PROGRESS_BYTES - '…'.len_utf8())
+        )
+    } else {
+        text.to_string()
+    };
+    let mut row = Map::new();
+    row.insert("text".into(), json!(text));
+    if let Some(percent) = object.get("percent").and_then(Value::as_u64) {
+        if percent <= 100 {
+            row.insert("percent".into(), json!(percent));
+        }
+    }
+    Some(Value::Object(row))
+}
+
+/// A tool result may carry one progress object, or an array when a `batch`
+/// forwarded progress from several nested calls. Both shapes produce rows; an
+/// unknown member in the array is skipped, not treated as a batch failure.
+fn progress_rows(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Array(rows) => rows.iter().filter_map(progress_row).collect(),
+        _ => progress_row(value).into_iter().collect(),
+    }
+}
+
 /// The result the loop writes for a call plan mode refused to run.
 ///
 /// `is_error` is true because the model asked for something that did not happen:
@@ -2025,6 +2500,26 @@ fn plan_refusal(name: &str) -> ToolResult {
         ),
         is_error: true,
         code: CODE_PLAN_READ_ONLY.to_string(),
+        truncated: false,
+        meta: None,
+        parts: Vec::new(),
+    }
+}
+
+/// The result the loop writes for a call the repeat guard refused to run.
+///
+/// The output names the count and the limit and points at the earlier results:
+/// a refusal that does not say what to do next just moves the loop one step
+/// over. `is_error` is true because the call did not run; the code keeps this
+/// distinct from a tool that failed on its own.
+fn repeat_refusal(name: &str, count: usize) -> ToolResult {
+    ToolResult {
+        output: format!(
+            "repeat guard: `{name}` was not run. This exact call has now been asked for {count} times since the last user message (limit {}); the earlier results are above. Read them, change the arguments, or stop and say what is blocking you.",
+            crate::repeat::REFUSE_AT
+        ),
+        is_error: true,
+        code: CODE_REPEAT_REFUSED.to_string(),
         truncated: false,
         meta: None,
         parts: Vec::new(),

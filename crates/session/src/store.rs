@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -390,13 +390,16 @@ impl Store {
             payload: event.payload.as_ref(),
         };
         record.validate()?;
-        let bytes = record.write_into(line)?;
-        file.write_all(bytes)?;
-        file.write_all(b"\n")?;
+        record.write_into(line)?;
+        // One write per record, newline included: the old path issued a second
+        // `write_all` for this byte, and that syscall is a measurable share of
+        // the no-fsync append path on a 4 KiB record.
+        line.push(b'\n');
+        file.write_all(line)?;
         // Advance the counter only after the bytes are in the file: a failed
         // write that still bumped `seq` would leave a hole in the log.
         *seq = assigned_seq;
-        *known_len += bytes.len() as u64 + 1;
+        *known_len += line.len() as u64;
         *pending += 1;
 
         // Two flush triggers, one condition. `sync_every <= 1` keeps the old
@@ -429,27 +432,27 @@ impl Store {
             .as_mut()
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "store: read after close"))?;
         file.seek(SeekFrom::Start(0))?;
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)?;
-        // A reader can now open while another writer is live (open only takes
-        // the sidecar lock to repair), so the tail may be a half-written line.
-        // A record without its newline is not a record; ignore it rather than
-        // failing the whole read.
-        if data.last() != Some(&b'\n') {
-            match data.iter().rposition(|&byte| byte == b'\n') {
-                Some(last) => data.truncate(last + 1),
-                None => return Ok(()),
+        // Line-at-a-time: the old implementation read the whole file into one
+        // Vec before parsing and held every Event (and its payload) alive for
+        // the caller. The callback only needs one record at a time, so this is
+        // the same rule with bounded memory.
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = reader.read_until(b'\n', &mut line)?;
+            if read == 0 {
+                break;
             }
-        }
-
-        for chunk in data.split(|&b| b == b'\n') {
-            if chunk.iter().all(|b| b.is_ascii_whitespace()) {
+            // A record without its newline is not a record: another process may
+            // be midway through the append, or the file was torn.
+            if line.last() != Some(&b'\n') {
+                break;
+            }
+            line.pop();
+            let Some(event) = parse_record(&line)? else {
                 continue;
-            }
-            let text = std::str::from_utf8(chunk).map_err(|e| {
-                Error::new(ErrorKind::Json, format!("store: log is not UTF-8: {e}"))
-            })?;
-            let event = Event::parse_line(text.trim())?;
+            };
             if event.seq >= after_seq {
                 f(&event)?;
             }
@@ -484,28 +487,73 @@ impl Store {
         // Reads seek; writes do not care where the cursor is, because the file
         // is opened `append(true)` and every write goes to the end regardless.
         file.seek(SeekFrom::Start(offset))?;
-        let mut data = Vec::new();
-        std::io::Read::by_ref(file)
-            .take(end - offset)
-            .read_to_end(&mut data)?;
-
+        // `take` freezes the byte range visible to this read. A writer in
+        // another process may append while we read; those bytes belong to the
+        // next cursor, not this one.
+        let mut reader = BufReader::new(file).take(end - offset);
+        let mut line = Vec::new();
         let mut position = offset;
-        let mut start = 0usize;
-        while let Some(rel) = data[start..].iter().position(|&b| b == b'\n') {
-            let stop = start + rel;
-            let text = &data[start..stop];
-            start = stop + 1;
-            position = offset + start as u64;
-            if text.iter().all(|b| b.is_ascii_whitespace()) {
-                continue;
+        loop {
+            line.clear();
+            let read = reader.read_until(b'\n', &mut line)?;
+            if read == 0 {
+                break;
             }
-            let line = std::str::from_utf8(text).map_err(|e| {
-                Error::new(ErrorKind::Json, format!("store: log is not UTF-8: {e}"))
-            })?;
-            let event = Event::parse_line(line.trim())?;
+            // Leave a trailing partial line for the next call. It is either an
+            // in-flight append or a torn tail that `open` will repair.
+            if line.last() != Some(&b'\n') {
+                break;
+            }
+            position += read as u64;
+            line.pop();
+            let Some(event) = parse_record(&line)? else {
+                continue;
+            };
             f(&event)?;
         }
         Ok(position)
+    }
+
+    /// Byte position just past the last complete line.
+    ///
+    /// A trailing partial line is not a record, so the cursor stays before it
+    /// and the next [`Store::read_after`] can pick it up whole once the writer
+    /// finishes. This is a bounded backward scan, not a replay: it only looks
+    /// for the last `\n` in the file.
+    pub fn tail_offset(&self) -> Result<u64> {
+        let mut inner = self.lock();
+        let file = inner
+            .file
+            .as_mut()
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "store: read after close"))?;
+        let len = file.metadata()?.len();
+        if len == 0 {
+            return Ok(0);
+        }
+
+        // The common case is a complete final newline; one byte is enough.
+        let mut last = [0u8; 1];
+        file.seek(SeekFrom::Start(len - 1))?;
+        file.read_exact(&mut last)?;
+        if last[0] == b'\n' {
+            return Ok(len);
+        }
+
+        let mut end = len;
+        let mut buf = [0u8; 4096];
+        while end > 0 {
+            let start = end.saturating_sub(buf.len() as u64);
+            let want = (end - start) as usize;
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut buf[..want])?;
+            for i in (0..want).rev() {
+                if buf[i] == b'\n' {
+                    return Ok(start + i as u64 + 1);
+                }
+            }
+            end = start;
+        }
+        Ok(0)
     }
 
     pub fn last_seq(&self) -> u64 {
@@ -624,11 +672,23 @@ impl Store {
     }
 }
 
-/// Read every complete record as a JSON value, refusing the whole file when a
-/// record carries a version this build does not understand.
+/// Parse one complete log line (newline already removed), skipping blank lines.
 ///
-/// This is the reader the server must use instead of `serde_json::from_str`
-/// per line. Two rules are deliberately different from a plain JSON scan:
+/// UTF-8 and JSON errors keep the same kind and wording the line-oriented
+/// readers used before; only the allocation shape changed.
+fn parse_record(line: &[u8]) -> Result<Option<Event>> {
+    if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(line)
+        .map_err(|e| Error::new(ErrorKind::Json, format!("store: log is not UTF-8: {e}")))?;
+    Ok(Some(Event::parse_line(text.trim())?))
+}
+
+/// Feed every complete record to `visit`, one at a time, refusing the whole
+/// file when a record carries a version this build does not understand.
+///
+/// Two rules are deliberately different from a plain JSON scan:
 ///
 /// - A trailing line without `\n` is torn, not a record. It is ignored so a
 ///   reader never applies half an append.
@@ -639,15 +699,31 @@ impl Store {
 /// Malformed JSON (a torn or foreign line) is skipped: the type is data, but a
 /// version is a contract. Payload members are not validated here; callers that
 /// need an [`Event`] use `Event::from_value`.
-pub fn read_values(path: impl AsRef<Path>) -> Result<Vec<serde_json::Value>> {
+///
+/// The scan deliberately cannot stop early. A record a caller does not need may
+/// still carry an unknown version, and refusing to read the rest of the file
+/// would turn a version error into a partial success. Callers that only need a
+/// window keep their own bounded buffer instead of stopping the reader.
+pub fn visit_values<F>(path: impl AsRef<Path>, mut visit: F) -> Result<()>
+where
+    F: FnMut(serde_json::Value) -> Result<()>,
+{
     let path = path.as_ref();
-    let content = std::fs::read_to_string(path)?;
-    let mut out = Vec::new();
-    for line in content.split_inclusive('\n') {
-        if !line.ends_with('\n') {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        let read = reader.read_until(b'\n', &mut raw)?;
+        if read == 0 {
             break;
         }
-        let text = line.trim();
+        if raw.last() != Some(&b'\n') {
+            break;
+        }
+        let text = std::str::from_utf8(&raw).map_err(|error| {
+            Error::new(ErrorKind::Json, format!("store: log is not UTF-8: {error}"))
+        })?;
+        let text = text.trim();
         if text.is_empty() {
             continue;
         }
@@ -676,13 +752,58 @@ pub fn read_values(path: impl AsRef<Path>) -> Result<Vec<serde_json::Value>> {
                 ))
             }
         }
-        out.push(value);
+        visit(value)?;
     }
+    Ok(())
+}
+
+/// The values whose `seq` is greater than `after`, in file order, stopping
+/// after `limit` of them. The whole file is still scanned so a later record
+/// cannot hide an unknown version; only the returned window is held in memory.
+pub fn read_values_after(
+    path: impl AsRef<Path>,
+    after: u64,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    visit_values(path, |value| {
+        if out.len() < limit {
+            let seq = value.get("seq").and_then(serde_json::Value::as_u64);
+            if seq.is_some_and(|seq| seq > after) {
+                out.push(value);
+            }
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
+/// The last `limit` values whose `seq` is less than `before`, in file order.
+/// Memory is bounded by `limit`, not by the log.
+pub fn read_values_before(
+    path: impl AsRef<Path>,
+    before: u64,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>> {
+    let mut out: std::collections::VecDeque<serde_json::Value> =
+        std::collections::VecDeque::with_capacity(limit.min(1024));
+    visit_values(path, |value| {
+        if limit > 0 {
+            let seq = value.get("seq").and_then(serde_json::Value::as_u64);
+            if seq.is_some_and(|seq| seq < before) {
+                if out.len() == limit {
+                    out.pop_front();
+                }
+                out.push_back(value);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out.into())
+}
+
 /// A cursor over a growing log, for a resident reader such as the WebSocket
-/// tail. Unlike [`read_values`], each call reads only bytes after the last
+/// tail. Unlike [`visit_values`], each call reads only bytes after the last
 /// complete line, so a 25 ms poll does not re-parse the whole session.
 pub struct Tail {
     file: File,
@@ -883,9 +1004,9 @@ fn scan_line(path: &Path, text: &str) -> Result<Option<u64>> {
             return Err(Error::new(
                 ErrorKind::UnsupportedVersion,
                 format!(
-                    "store: unsupported event version v{v} in {}; this build reads v{FORMAT_VERSION}",
-                    path.display()
-                ),
+                "store: unsupported event version v{v} in {}; this build reads v{FORMAT_VERSION}",
+                path.display()
+            ),
             ))
         }
         None => {
@@ -1101,7 +1222,11 @@ mod tests {
         let writer = Store::open(&path, Options::default()).expect("open writer");
         for _ in 0..3 {
             writer
-                .append(&Event::new("s1", hearth_core::EventType::USER_MESSAGE, None))
+                .append(&Event::new(
+                    "s1",
+                    hearth_core::EventType::USER_MESSAGE,
+                    None,
+                ))
                 .expect("append");
         }
         // No `sync` and no `close`: the bytes are in the file, not yet on the

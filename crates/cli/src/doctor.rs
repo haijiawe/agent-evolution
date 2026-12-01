@@ -678,7 +678,7 @@ fn check_proxy() -> Check {
     for name in VARS {
         if let Ok(value) = std::env::var(name) {
             if !value.is_empty() {
-                set.push(format!("{name}={value}"));
+                set.push(format!("{name}={}", redact_proxy(&value)));
             }
         }
     }
@@ -686,6 +686,18 @@ fn check_proxy() -> Check {
         Check::new("proxy", Status::Ok, "none set")
     } else {
         Check::new("proxy", Status::Ok, set.join(" "))
+    }
+}
+
+/// A proxy URL may carry `user:password@`; doctor output must not copy it into a
+/// log or a support screenshot.
+fn redact_proxy(value: &str) -> String {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return value.to_string();
+    };
+    match rest.rsplit_once('@') {
+        Some((_, host)) => format!("{scheme}://***@{host}"),
+        None => value.to_string(),
     }
 }
 
@@ -1084,4 +1096,21 @@ fn read_status(stream: &mut dyn Read) -> Result<u16, HeadError> {
         .ok_or_else(|| HeadError::Transport("response has no status code".into()))?
         .parse::<u16>()
         .map_err(|e| HeadError::Transport(format!("bad status code: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_proxy;
+
+    #[test]
+    fn proxy_credentials_are_not_printed_by_doctor() {
+        assert_eq!(
+            redact_proxy("http://alice:secret@127.0.0.1:7890"),
+            "http://***@127.0.0.1:7890"
+        );
+        assert_eq!(
+            redact_proxy("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+    }
 }

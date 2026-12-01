@@ -30,11 +30,11 @@
 //! nobody will run.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 use hearth_core::Event;
-use hearth_goal::{Action, Goal};
+use hearth_goal::{Action, Goal, GoalFold};
 use serde::{Deserialize, Serialize};
 
 /// Why [`read`] could not answer.
@@ -84,6 +84,9 @@ pub struct GoalView {
 }
 
 /// Fold a list of events into the answer. Pure: no I/O, no clock, no lock.
+/// The production route folds streaming; this slice form is kept for the
+/// projection tests.
+#[cfg(test)]
 pub fn report(events: &[Event]) -> Reply {
     Reply {
         goal: hearth_goal::fold(events).as_ref().map(view),
@@ -106,22 +109,11 @@ pub fn read(path: &Path) -> Result<Reply, Problem> {
     if !metadata.is_file() {
         return Err(Problem::NotFound);
     }
-    let content = fs::read_to_string(path).map_err(|_| Problem::Read)?;
-    let events = events_in(&content);
-    if events.is_empty() {
-        // A log with no record this build can read is "no such session"
-        // everywhere else in this server (`fold_session`), and two routes
-        // disagreeing about whether a session exists is worse than agreeing
-        // about an empty file.
-        return Err(Problem::NotFound);
-    }
-    Ok(report(&events))
-}
-
-/// The records of one log, skipping the lines this build cannot read.
-fn events_in(content: &str) -> Vec<Event> {
-    let mut events = Vec::new();
-    for line in content.lines() {
+    let file = fs::File::open(path).map_err(|_| Problem::Read)?;
+    let mut fold = GoalFold::new();
+    let mut saw_event = false;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|_| Problem::Read)?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -134,10 +126,20 @@ fn events_in(content: &str) -> Vec<Event> {
             if event.seq == 0 {
                 continue;
             }
-            events.push(event);
+            saw_event = true;
+            fold.push(&event);
         }
     }
-    events
+    if !saw_event {
+        // A log with no record this build can read is "no such session"
+        // everywhere else in this server (`fold_session`), and two routes
+        // disagreeing about whether a session exists is worse than agreeing
+        // about an empty file.
+        return Err(Problem::NotFound);
+    }
+    Ok(Reply {
+        goal: fold.finish().as_ref().map(view),
+    })
 }
 
 /// Project one folded goal, taking the next round from `next_action`.

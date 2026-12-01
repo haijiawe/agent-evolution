@@ -21,9 +21,10 @@ pub mod view;
 pub use blobs::{is_valid_name, Blobs};
 pub use compact::{
     compact, compact_log, is_already_compacted, is_empty_summary, is_invalid_log, is_invalid_plan,
-    last_compacted_span, open_compaction, plan_compaction, CompactPlan, Summarizer,
-    TruncatingSummarizer, DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES, ERR_ALREADY_COMPACTED,
-    ERR_EMPTY_SUMMARY, ERR_INVALID_LOG, ERR_INVALID_PLAN,
+    last_compacted_span, open_compaction, plan_compaction, plan_compaction_from_store,
+    summary_range, CompactPlan, CompactionPlanner, Summarizer, TruncatingSummarizer,
+    DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES, ERR_ALREADY_COMPACTED, ERR_EMPTY_SUMMARY,
+    ERR_INVALID_LOG, ERR_INVALID_PLAN,
 };
 pub use decision::{Decision, DecisionWatcher};
 pub use fork::{fork, ForkOptions, ForkResult};
@@ -31,8 +32,8 @@ pub use projection::{
     Approval, AssistantCall, Counters, Message, Projection, Snapshot, ToolCall, Turn,
 };
 pub use store::{
-    configured, policy_for_fsync, read_values, set_policy, Options, Store, StoreLock, Tail,
-    DEFAULT_SYNC_EVERY, SYNC_INTERVAL_MS,
+    configured, policy_for_fsync, read_values_after, read_values_before, set_policy, visit_values,
+    Options, Store, StoreLock, Tail, DEFAULT_SYNC_EVERY, SYNC_INTERVAL_MS,
 };
 pub use view::{status, title_from_text, SessionView, TITLE_CHARS};
 

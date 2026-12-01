@@ -39,6 +39,9 @@ Flags:
   --json            print one JSON object instead of the human report
   --list            list the task names and what each one exercises
   --task <name>     run only this task (also accepts --task=<name>)
+  --live            use the configured real provider instead of the scripted one
+  --model <id>      model override for --live
+  --live-task <n>   run only this live task (read_file|write_file|answer)
   --keep            keep each task's temporary workspace and data dir
   -h, --help        print this message
 
@@ -52,6 +55,9 @@ struct Options {
     list: bool,
     task: Option<String>,
     keep: bool,
+    live: bool,
+    model: String,
+    live_task: Option<String>,
 }
 
 fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
@@ -59,6 +65,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut list = false;
     let mut task: Option<String> = None;
     let mut keep = false;
+    let mut live = false;
+    let mut model = String::new();
+    let mut live_task: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -67,6 +76,23 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             "--json" => json = true,
             "--list" => list = true,
             "--keep" => keep = true,
+            "--live" => live = true,
+            "--model" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(stderr, "hearth eval: --model needs a value\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                };
+                model = value.clone();
+                index += 1;
+            }
+            "--live-task" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(stderr, "hearth eval: --live-task needs a value\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                };
+                live_task = Some(value.clone());
+                index += 1;
+            }
             "--task" => {
                 let Some(value) = args.get(index) else {
                     let _ = writeln!(stderr, "hearth eval: --task needs a value\n\n{USAGE}");
@@ -128,11 +154,21 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         );
         return Err(EXIT_USAGE);
     }
+    if !live && (!model.trim().is_empty() || live_task.is_some()) {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --model and --live-task require --live\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
     Ok(Options {
         json,
         list,
         task,
         keep,
+        live,
+        model,
+        live_task,
     })
 }
 
@@ -147,6 +183,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     };
     if options.list {
         return render_task_list(&options, stdout, stderr);
+    }
+    if options.live {
+        return run_live(&options, stdout, stderr);
     }
     let selected = match select_tasks(options.task.as_deref(), stderr) {
         Ok(tasks) => tasks,
@@ -241,6 +280,24 @@ struct Report {
 }
 
 fn render_task_list(options: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    if options.live {
+        if options.json {
+            let doc = TaskList {
+                tasks: live_tasks()
+                    .iter()
+                    .map(|task| TaskInfo {
+                        name: task.name,
+                        description: task.description,
+                    })
+                    .collect(),
+            };
+            return crate::write_json(stdout, stderr, "eval", &doc);
+        }
+        for task in live_tasks() {
+            let _ = writeln!(stdout, "{:<22} {}", task.name, task.description);
+        }
+        return EXIT_OK;
+    }
     if options.json {
         let doc = TaskList {
             tasks: tasks()
@@ -282,6 +339,240 @@ fn render_human(stdout: &mut dyn Write, reports: &[Report], passed: usize, total
         }
     }
     let _ = writeln!(stdout, "{passed}/{total} tasks passed");
+}
+
+/// One real-model task. The scripted tasks above assert exact tool timing; a
+/// live model is allowed to answer differently, so these assert the outcome
+/// (the file exists, the answer is right), not a fixed call count.
+struct LiveTask {
+    name: &'static str,
+    description: &'static str,
+    prompt: &'static str,
+    final_contains: &'static str,
+    check: fn(&Path) -> Result<(), String>,
+}
+
+fn live_tasks() -> Vec<LiveTask> {
+    vec![
+        LiveTask {
+            name: "read_file",
+            description: "the model reads a fixture through a real tool and answers with its word",
+            prompt: "Read notes.txt with the read tool and tell me the single word in it.",
+            final_contains: "hearth",
+            check: no_check,
+        },
+        LiveTask {
+            name: "write_file",
+            description: "the model writes alpha.txt through a real file tool",
+            prompt: "Write the exact text alpha followed by a newline into alpha.txt using the write tool, then say written.",
+            final_contains: "",
+            check: wrote_alpha,
+        },
+        LiveTask {
+            name: "answer",
+            description: "a plain answer with no tool call",
+            prompt: "What is 6 times 7? Answer with the number only.",
+            final_contains: "42",
+            check: no_check,
+        },
+    ]
+}
+
+fn run_live(options: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    let path = match hearth_config::default_path() {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let cfg = match hearth_config::Config::load(&path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let model = if options.model.trim().is_empty() {
+        cfg.model.trim().to_string()
+    } else {
+        options.model.trim().to_string()
+    };
+    if model.is_empty() {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: no model configured; pass --model or set config.json model"
+        );
+        return EXIT_USAGE;
+    }
+    let (provider, _label) = match crate::build_provider(&cfg) {
+        Ok(provider) => provider,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: provider: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let mut selected = live_tasks();
+    if let Some(name) = options.live_task.as_deref() {
+        if !selected.iter().any(|task| task.name == name) {
+            let known = selected
+                .iter()
+                .map(|task| task.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                stderr,
+                "hearth eval: unknown live task {:?}; known: {known}",
+                one_line(name)
+            );
+            return EXIT_USAGE;
+        }
+        selected.retain(|task| task.name == name);
+    }
+    let mut reports = Vec::with_capacity(selected.len());
+    for task in &selected {
+        reports.push(run_live_task(
+            task,
+            &model,
+            Arc::clone(&provider),
+            options.keep,
+        ));
+    }
+    let passed = reports.iter().filter(|report| report.passed).count();
+    let total = reports.len();
+    if options.json {
+        let doc = EvalReport {
+            passed,
+            total,
+            tasks: &reports,
+        };
+        let code = crate::write_json(stdout, stderr, "eval", &doc);
+        if code != EXIT_OK {
+            return code;
+        }
+    } else {
+        render_human(stdout, &reports, passed, total);
+    }
+    if passed == total {
+        EXIT_OK
+    } else {
+        EXIT_FAILURE
+    }
+}
+
+fn run_live_task(task: &LiveTask, model: &str, provider: Arc<dyn Provider>, keep: bool) -> Report {
+    let base = unique_base();
+    let mut report = match run_live_task_inner(task, model, provider, &base) {
+        Ok(report) => report,
+        Err(message) => failed_live_report(task, message),
+    };
+    if keep {
+        report.kept_dir = Some(base.to_string_lossy().into_owned());
+    } else {
+        let _ = fs::remove_dir_all(&base);
+    }
+    report
+}
+
+fn failed_live_report(task: &LiveTask, message: String) -> Report {
+    Report {
+        task: task.name,
+        passed: false,
+        steps: 0,
+        tool_calls: 0,
+        tool_errors: 0,
+        requests: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        elapsed_ms: 0,
+        model_ms: 0,
+        final_text: String::new(),
+        error: Some(message.clone()),
+        failures: vec![message],
+        kept_dir: None,
+    }
+}
+
+fn run_live_task_inner(
+    task: &LiveTask,
+    model: &str,
+    provider: Arc<dyn Provider>,
+    base: &Path,
+) -> Result<Report, String> {
+    let workspace = base.join("workspace");
+    let data_dir = base.join("data");
+    fs::create_dir_all(&workspace).map_err(|err| format!("create live workspace: {err}"))?;
+    fs::create_dir_all(&data_dir).map_err(|err| format!("create live data dir: {err}"))?;
+    fs::write(workspace.join("notes.txt"), "hearth\n")
+        .map_err(|err| format!("write live fixture: {err}"))?;
+
+    let log_path = data_dir.join("sessions").join("s_live_eval.jsonl");
+    if let Some(sessions) = log_path.parent() {
+        fs::create_dir_all(sessions).map_err(|err| format!("create live sessions: {err}"))?;
+    }
+    let store = Arc::new(
+        Store::open(
+            &log_path,
+            StoreOptions {
+                no_fsync: true,
+                ..StoreOptions::default()
+            },
+        )
+        .map_err(|err| format!("open live log: {}", err.message()))?,
+    );
+    let mut options = AgentOptions::new(
+        provider,
+        Arc::clone(&store) as Arc<dyn EventLog>,
+        model,
+        format!("s_live_eval_{}", task.name),
+        workspace.to_string_lossy().into_owned(),
+    );
+    options.system =
+        "You are running a small live eval task. Use a tool when the task names one.".to_string();
+    options.tools = Some(make_tools(&workspace, &data_dir));
+    options.max_steps = 10;
+    options.dispatch = crate::telemetry::dispatch("s_live_eval", model, "live-eval");
+    let agent =
+        Agent::new(options).map_err(|err| format!("build live agent: {}", err.message()))?;
+
+    let started = Instant::now();
+    let (result, error) = agent.run(task.prompt);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let stats = read_log(&store)?;
+    let steps = result.steps;
+
+    let mut failures = Vec::new();
+    if let Some(err) = &error {
+        failures.push(format!("agent error: {}", err.message()));
+    }
+    if result.reason != "completed" {
+        failures.push(format!("reason is {}", result.reason));
+    }
+    if !task.final_contains.is_empty() && !result.text.contains(task.final_contains) {
+        failures.push(format!(
+            "final text {:?} lacks {:?}",
+            result.text, task.final_contains
+        ));
+    }
+    if let Err(message) = (task.check)(&workspace) {
+        failures.push(message);
+    }
+    Ok(Report {
+        task: task.name,
+        passed: failures.is_empty(),
+        steps,
+        tool_calls: stats.tool_calls,
+        tool_errors: stats.tool_errors,
+        requests: stats.requests,
+        input_tokens: stats.input_tokens,
+        output_tokens: stats.output_tokens,
+        elapsed_ms,
+        model_ms: stats.model_ms,
+        final_text: result.text,
+        error: error.as_ref().map(|err| err.message().to_string()),
+        failures,
+        kept_dir: None,
+    })
 }
 
 /// One scripted model step. The provider queue is per task, so a tool step and
@@ -437,6 +728,7 @@ struct LogStats {
     events: usize,
     tool_calls: usize,
     tool_errors: usize,
+    requests: usize,
     input_tokens: i64,
     output_tokens: i64,
     model_ms: i64,
@@ -615,6 +907,7 @@ fn read_log(store: &Store) -> Result<LogStats, String> {
                 stats.tool_errors += 1;
             }
             if event.typ == EventType::ASSISTANT_MESSAGE.0 {
+                stats.requests += 1;
                 if let Some(payload) = event.payload.as_ref() {
                     stats.model_ms += payload
                         .get("durationMs")
@@ -877,6 +1170,18 @@ mod tests {
         assert_eq!(value["passed"], 4);
         assert_eq!(value["total"], 4);
         assert_eq!(value["tasks"].as_array().expect("tasks").len(), 4);
+    }
+
+    #[test]
+    fn live_flags_require_live_and_live_list_names_real_tasks() {
+        let (code, _stdout, stderr) = run_cli(&["--model", "x"]);
+        assert_eq!(code, 2);
+        assert!(stderr.contains("require --live"), "{stderr}");
+        let (code, stdout, stderr) = run_cli(&["--list", "--live"]);
+        assert_eq!(code, 0, "{stderr}");
+        for name in ["read_file", "write_file", "answer"] {
+            assert!(stdout.contains(name), "missing {name}: {stdout}");
+        }
     }
 
     #[test]

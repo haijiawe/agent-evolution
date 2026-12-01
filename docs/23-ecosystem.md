@@ -62,7 +62,7 @@ hearth market remove <name>
 这棵树不宣称“全局最快”。它承诺的是：**每个性能主张都能用树里的工具在同一种机器上复现，并且门禁知道自己在容忍什么。**
 
 ```bash
-make bench-run          # 跑六项指标，和 scripts/bench/baseline.json 对比
+make bench-run          # 跑十项指标，和 scripts/bench/baseline.json 对比
 make bench-record       # 记录当前平台的一条基线
 make bench-check        # 门禁：回归超过容差就非零退出
 cargo run --release -q -p hearth-bench -- -append-profile
@@ -105,7 +105,7 @@ make check
 
 1. **跨命令 daemon**：让 `hearth` 的短命令连到同一个宿主，复用工具与 MCP 连接；需要先定义 daemon 的生命周期、权限边界和日志归属。
 2. **Provider 适配器注册表**：现在 provider 是构造时注入的 trait object；把它变成可注册的适配器，第三方才能在不改核心的情况下接自己的模型网关。
-3. **工具密集型 loop benchmark**：现有六项测的是存储与编码；缺一项“多工具、多轮、带流式”的端到端指标，才能支撑“agent 循环性能”的主张。
+3. **工具密集型 loop benchmark**：现有十项测的是存储、编码和读路径；缺一项“多工具、多轮、带流式”的端到端指标，才能支撑“agent 循环性能”的主张。
 4. **会话迁移工具**：独立命令，读旧事件、写新结构、保留原始日志；先有工具再有自动迁移。
 5. **OpenTelemetry 导出**：把 turn、工具调用、审批等待变成 span；只导出元数据，不导出提示词与用户内容。
 

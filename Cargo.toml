@@ -10,7 +10,7 @@ members = ["crates/*", "tools/archcheck", "tools/bench", "tests/e2e", "tests/ws"
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.100.1"
 license = "MIT"
 
 # The dependency budget. Every entry answers "why not the standard library".
@@ -56,6 +56,9 @@ windows-sys = { version = "0.52", features = [
     "Win32_System_Pipes",
     "Win32_System_IO",
     "Win32_Security",
+    # OAuth token files are encrypted with the current Windows user's DPAPI key
+    # (crates/cli/src/oauth.rs); CryptProtectData lives here.
+    "Win32_Security_Cryptography",
 ] }
 
 [profile.release]

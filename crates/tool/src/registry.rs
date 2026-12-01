@@ -48,6 +48,25 @@ impl Registry {
         tools.insert(name, tool);
     }
 
+    /// Add `tool` or replace the entry already under its name.
+    ///
+    /// Replacing is for a surface that is refreshed in place — an MCP server
+    /// whose `tools/list` changed — not for wiring, where a duplicate is a
+    /// mistake. The caller must own the name; passing a builtin's name here
+    /// would shadow it.
+    pub fn upsert_arc(&self, tool: Arc<dyn Tool>) -> Option<Arc<dyn Tool>> {
+        let name = tool.spec().name;
+        assert!(!name.is_empty(), "tool: upsert: empty Spec().Name()");
+        let mut tools = self.tools.write().unwrap_or_else(|err| err.into_inner());
+        tools.insert(name, tool)
+    }
+
+    /// Remove one entry by name. Returns the tool that was there, if any.
+    pub fn remove(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        let mut tools = self.tools.write().unwrap_or_else(|err| err.into_inner());
+        tools.remove(name)
+    }
+
     pub fn lookup(&self, name: &str) -> Option<Arc<dyn Tool>> {
         let tools = self.tools.read().unwrap_or_else(|err| err.into_inner());
         tools.get(name).cloned()
@@ -103,6 +122,22 @@ mod tests {
         fn call(&self, _call: Call) -> Result {
             Result::ok(self.0)
         }
+    }
+
+    #[test]
+    fn upsert_replaces_in_place_and_remove_reports_what_left() {
+        let registry = Registry::new(vec![Arc::new(Named("a")) as Arc<dyn Tool>]);
+        assert!(registry.upsert_arc(Arc::new(Named("a"))).is_some());
+        assert_eq!(registry.len(), 1);
+        assert!(registry.remove("a").is_some());
+        assert!(registry.remove("a").is_none());
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "empty Spec().Name()")]
+    fn upsert_rejects_an_empty_name() {
+        Registry::default().upsert_arc(Arc::new(Named("")));
     }
 
     #[test]
@@ -248,6 +283,23 @@ mod tests {
         assert!(
             tool.timeout().is_none(),
             "a write or read must not be killed mid-way by a tool budget"
+        );
+    }
+
+    #[test]
+    fn computer_is_absent_by_default_and_serial_when_enabled() {
+        let off = crate::builtin::Options::default();
+        assert!(!crate::builtin::names(&off).contains(&"computer".to_string()));
+
+        let on = crate::builtin::Options {
+            computer: true,
+            ..Default::default()
+        };
+        let registry = Registry::new(crate::builtin::all(&on));
+        let tool = registry.lookup("computer").expect("computer");
+        assert!(
+            !tool.parallel_safe(),
+            "the real pointer is one shared resource"
         );
     }
 }

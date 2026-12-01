@@ -15,7 +15,7 @@ use hearth_core::{new_id, now_millis, Error, ErrorKind, Event, EventType, Result
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crate::projection::Projection;
@@ -79,35 +79,24 @@ where
         return Err(Error::new(ErrorKind::Conflict, ERR_FORK_TARGET_EXISTS));
     }
 
-    let parent = read_fork_parent(&options.parent_path)?;
-    let parent_id = parent
-        .first()
-        .map(|event| event.session.clone())
-        .ok_or_else(|| Error::new(ErrorKind::Invalid, ERR_FORK_PARENT_INVALID))?;
-
-    let cut = fork_cut(&parent, options.at)?;
-    let prefix = &parent[..cut];
+    let parent = scan_fork_parent(&options.parent_path, options.at)?;
+    let parent_id = parent.parent_id.clone();
+    let snapshot = fork_projection(&options.parent_path, parent.cut)?;
 
     // Fold the prefix before writing anything: a fork that cannot be projected
     // (mid-turn point, malformed history) must not leave a target file behind.
-    let mut projection = Projection::new();
-    for event in prefix {
-        projection.apply(event)?;
-    }
-    let snapshot = projection.snapshot();
     if snapshot.turns.iter().any(|turn| turn.end_seq == 0) {
         return Err(Error::new(ErrorKind::Invalid, ERR_FORK_POINT_MID_TURN));
     }
 
-    let at_seq = prefix.last().map(|event| event.seq).unwrap_or(0);
+    let at_seq = parent.at_seq;
     let now = now_millis();
-    let mut output: Vec<Event> = Vec::with_capacity(prefix.len() + 1);
 
     // The branch value is the index of the first parent record the child still
     // has to copy: 1 when the parent's own session/start became the child's
     // head, 0 when a fresh head was synthesised in front of every parent record.
-    let copy_from = if prefix[0].typ == EventType::SESSION_START.as_str() {
-        let mut head = prefix[0].clone();
+    let (head, copy_from) = if parent.first.typ == EventType::SESSION_START.as_str() {
+        let mut head = parent.first.clone();
         head.seq = 1;
         // The id is copied, not minted: events-v1 §4.1 allows exactly two
         // envelope changes per copied record (session and seq), and says why —
@@ -116,13 +105,12 @@ where
         // appears in two logs is not a collision.
         head.session = options.target_id.clone();
         head.payload = Some(fork_head_payload(
-            &prefix[0].payload,
+            &parent.first.payload,
             &parent_id,
             at_seq,
             now,
         )?);
-        output.push(head);
-        1
+        (head, 1)
     } else {
         // A parent that starts with a turn is still a readable v1 log (the
         // projection synthesises a turn for `turn/end`), but a child needs a
@@ -147,78 +135,57 @@ where
         head.seq = 1;
         head.ts = now;
         head.id = new_id()?;
-        output.push(head);
         // No record was consumed for the head: every parent record is history
         // the child must keep.
-        0
+        (head, 0)
     };
 
-    for event in &prefix[copy_from..] {
-        let mut copied = event.clone();
-        copied.seq = output.len() as u64 + 1;
-        // Two envelope changes only: session and seq. The id, timestamp, turn,
-        // step, type and payload are the parent's bytes — that is what makes a
-        // forked record attributable to the record it came from.
-        copied.session = options.target_id.clone();
-        output.push(copied);
-    }
-
-    let bytes = write_fork_log(&options.target_path, &output)?;
+    let (bytes, events) = write_fork_log(
+        &options.target_path,
+        &head,
+        &options.parent_path,
+        copy_from,
+        parent.cut,
+        &options.target_id,
+    )?;
     Ok(ForkResult {
         session_id: options.target_id.clone(),
         parent_id,
         forked_at_seq: at_seq,
-        events: output.len(),
+        events,
         bytes,
     })
 }
 
-/// Read a parent log. A torn final line is not an error: it was never a
-/// record, so the copy simply stops before it. A version that is not v1 is an
-/// error and nothing is written — that is the one case where guessing would
-/// corrupt a child.
-fn read_fork_parent(path: &Path) -> Result<Vec<Event>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::new(ErrorKind::NotFound, ERR_FORK_PARENT_MISSING))
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+/// What a streaming scan of the parent established: the first record (for the
+/// copied head), the cut, and the last sequence the cut covers.
+struct ForkParent {
+    first: Event,
+    parent_id: String,
+    cut: usize,
+    at_seq: u64,
+}
 
-    let mut events: Vec<Event> = Vec::new();
+/// Scan a parent log without keeping it. Density, duplicate ids and the format
+/// version are checked over the whole file, not only up to the cut: a fork that
+/// ignores a corrupt tail would claim a prefix the parent itself cannot replay.
+/// A torn final line is not an error: it was never a record.
+fn scan_fork_parent(path: &Path, at: u64) -> Result<ForkParent> {
+    let mut reader = BufReader::new(open_fork_parent(path)?);
+    let mut line = Vec::new();
+    let mut events = 0usize;
+    let mut first: Option<Event> = None;
+    let mut cut: Option<(usize, u64)> = None;
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut start = 0usize;
-    while start < data.len() {
-        let Some(relative) = data[start..].iter().position(|&b| b == b'\n') else {
-            // Unterminated final line: a writer died mid-record. Everything
-            // before it is a valid prefix; the fragment was never an event.
-            break;
-        };
-        let end = start + relative;
-        let line = &data[start..end];
-        start = end + 1;
-        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
-            continue;
-        }
-        let text = match std::str::from_utf8(line) {
-            Ok(text) => text,
-            Err(_) => break,
-        };
-        let event = match Event::parse_line(text) {
-            Ok(event) => event,
-            Err(e) if e.kind() == ErrorKind::UnsupportedVersion => return Err(e),
-            Err(_) => break,
-        };
-        if event.seq != events.len() as u64 + 1 {
+
+    while let Some(event) = next_fork_event(&mut reader, &mut line)? {
+        let want = events as u64 + 1;
+        if event.seq != want {
             return Err(Error::new(
                 ErrorKind::Invalid,
                 format!(
-                    "{ERR_FORK_PARENT_INVALID}: seq {} is not dense at index {}",
-                    event.seq,
-                    events.len()
+                    "{ERR_FORK_PARENT_INVALID}: seq {} is not dense at index {events}",
+                    event.seq
                 ),
             ));
         }
@@ -228,31 +195,102 @@ fn read_fork_parent(path: &Path) -> Result<Vec<Event>> {
                 format!("{ERR_FORK_PARENT_INVALID}: duplicate event id {}", event.id),
             ));
         }
-        events.push(event);
+        if first.is_none() {
+            first = Some(event.clone());
+        }
+        events += 1;
+        if at == 0 {
+            if event.typ == EventType::TURN_END.as_str() {
+                cut = Some((events, event.seq));
+            }
+        } else if event.seq == at {
+            cut = Some((events, event.seq));
+        }
     }
-    if events.is_empty() {
+
+    let Some(first) = first else {
         return Err(Error::new(ErrorKind::Invalid, ERR_FORK_PARENT_INVALID));
-    }
-    Ok(events)
+    };
+    let (cut, at_seq) = match cut {
+        Some(cut) => cut,
+        None if at == 0 => return Err(Error::new(ErrorKind::Invalid, ERR_FORK_NO_POINT)),
+        None => return Err(Error::new(ErrorKind::Invalid, ERR_FORK_POINT_MISSING)),
+    };
+    Ok(ForkParent {
+        parent_id: first.session.clone(),
+        first,
+        cut,
+        at_seq,
+    })
 }
 
-/// Number of records to copy. `at == 0` uses the last turn/end, which is the
-/// only default that cannot split a turn.
-fn fork_cut(events: &[Event], at: u64) -> Result<usize> {
-    if at == 0 {
-        for (index, event) in events.iter().enumerate().rev() {
-            if event.typ == EventType::TURN_END.as_str() {
-                return Ok(index + 1);
+/// Fold only the prefix being copied. This is a second pass on purpose: the
+/// first pass has to see the whole log for the version and density checks, and
+/// the projection must not see records after the cut.
+fn fork_projection(path: &Path, cut: usize) -> Result<crate::projection::Snapshot> {
+    let mut reader = BufReader::new(open_fork_parent(path)?);
+    let mut line = Vec::new();
+    let mut projection = Projection::new();
+    for _ in 0..cut {
+        let Some(event) = next_fork_event(&mut reader, &mut line)? else {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!("{ERR_FORK_PARENT_INVALID}: log ended before the fork point"),
+            ));
+        };
+        projection.apply(&event)?;
+    }
+    Ok(projection.snapshot())
+}
+
+fn open_fork_parent(path: &Path) -> Result<File> {
+    match File::open(path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(Error::new(ErrorKind::NotFound, ERR_FORK_PARENT_MISSING))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// One complete record, or `None` at EOF, a torn tail, or the first record that
+/// is not part of the readable prefix. An unsupported version is the exception:
+/// it is never treated as a prefix boundary.
+fn next_fork_event(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> Result<Option<Event>> {
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', line)? == 0 {
+            return Ok(None);
+        }
+        let has_newline = line.last() == Some(&b'\n');
+        let raw = if has_newline {
+            &line[..line.len() - 1]
+        } else {
+            &line[..]
+        };
+        let Ok(text) = std::str::from_utf8(raw) else {
+            return Ok(None);
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            // A final whitespace-only fragment is not a record either. Keep
+            // reading only when the line was actually terminated.
+            if has_newline {
+                continue;
             }
+            return Ok(None);
         }
-        return Err(Error::new(ErrorKind::Invalid, ERR_FORK_NO_POINT));
-    }
-    for (index, event) in events.iter().enumerate() {
-        if event.seq == at {
-            return Ok(index + 1);
+        if !has_newline {
+            // A writer can be between `write` and the newline. The fragment was
+            // never an event, so the readable prefix ends before it.
+            return Ok(None);
         }
+        return match Event::parse_line(text) {
+            Ok(event) => Ok(Some(event)),
+            Err(e) if e.kind() == ErrorKind::UnsupportedVersion => Err(e),
+            Err(_) => Ok(None),
+        };
     }
-    Err(Error::new(ErrorKind::Invalid, ERR_FORK_POINT_MISSING))
 }
 
 fn fork_head_payload(
@@ -280,7 +318,14 @@ fn fork_head_payload(
     Ok(Value::Object(map))
 }
 
-fn write_fork_log(path: &Path, events: &[Event]) -> Result<u64> {
+fn write_fork_log(
+    path: &Path,
+    head: &Event,
+    parent_path: &Path,
+    copy_from: usize,
+    cut: usize,
+    target_id: &str,
+) -> Result<(u64, usize)> {
     let file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -288,7 +333,7 @@ fn write_fork_log(path: &Path, events: &[Event]) -> Result<u64> {
         }
         Err(e) => return Err(e.into()),
     };
-    let result = write_all_lines(file, events);
+    let result = write_fork_stream(file, head, parent_path, copy_from, cut, target_id);
     if result.is_err() {
         // A half-written child would be indistinguishable from a torn log that
         // was once valid. Remove it so the caller can retry cleanly.
@@ -297,16 +342,52 @@ fn write_fork_log(path: &Path, events: &[Event]) -> Result<u64> {
     result
 }
 
-fn write_all_lines(file: File, events: &[Event]) -> Result<u64> {
+fn write_fork_stream(
+    file: File,
+    head: &Event,
+    parent_path: &Path,
+    copy_from: usize,
+    cut: usize,
+    target_id: &str,
+) -> Result<(u64, usize)> {
     let mut writer = BufWriter::new(file);
     let mut bytes = 0u64;
-    for event in events {
-        let line = event.canonical()?;
-        writer.write_all(line.as_bytes())?;
-        writer.write_all(b"\n")?;
-        bytes += line.len() as u64 + 1;
+    let mut events = 0usize;
+    write_fork_event(&mut writer, head, &mut bytes)?;
+    events += 1;
+
+    if copy_from < cut {
+        let mut reader = BufReader::new(open_fork_parent(parent_path)?);
+        let mut line = Vec::new();
+        for index in 0..cut {
+            let Some(mut event) = next_fork_event(&mut reader, &mut line)? else {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("{ERR_FORK_PARENT_INVALID}: log ended before the fork point"),
+                ));
+            };
+            if index < copy_from {
+                continue;
+            }
+            event.seq = events as u64 + 1;
+            // Two envelope changes only: session and seq. The id, timestamp,
+            // turn, step, type and payload are the parent's bytes — that is what
+            // makes a forked record attributable to the record it came from.
+            event.session = target_id.to_string();
+            write_fork_event(&mut writer, &event, &mut bytes)?;
+            events += 1;
+        }
     }
+
     writer.flush()?;
     writer.get_ref().sync_all()?;
-    Ok(bytes)
+    Ok((bytes, events))
+}
+
+fn write_fork_event(writer: &mut BufWriter<File>, event: &Event, bytes: &mut u64) -> Result<()> {
+    let line = event.canonical()?;
+    writer.write_all(line.as_bytes())?;
+    writer.write_all(b"\n")?;
+    *bytes += line.len() as u64 + 1;
+    Ok(())
 }

@@ -3,7 +3,7 @@ name = "hearth-ws"
 description = "Language-neutral golden WebSocket transcript runner for the Rust port"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "UNLICENSED"
 publish = false
 

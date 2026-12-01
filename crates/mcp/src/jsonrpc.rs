@@ -10,6 +10,7 @@ pub(crate) struct WireMessage {
     pub jsonrpc: Option<String>,
     pub id: Option<Value>,
     pub method: Option<String>,
+    pub params: Option<Value>,
     pub result: Option<Value>,
     pub error: Option<WireError>,
 }

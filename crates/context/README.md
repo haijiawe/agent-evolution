@@ -30,7 +30,7 @@ gate: cargo test -p hearth-context --offline
 
 ## 依赖与边界
 
-只依赖 `hearth-core`（事件、错误、id）。不读日志、不读文件、不起进程、不碰模型——把块应用到历史上是调用方的事（CLI 的 `crates/cli/src/bridges.rs` 附近），因为只有调用方手里有日志。
+只依赖 `hearth-core`（事件、错误、id）。不读日志、不读文件、不起进程、不碰模型——把块应用到历史上是调用方的事（CLI 的 `crates/runtime/src/bridges.rs` 附近），因为只有调用方手里有日志。
 
 三条规则都是"日志是唯一真相"的推论：
 

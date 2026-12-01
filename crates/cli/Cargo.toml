@@ -35,6 +35,7 @@ hearth-workbench = { path = "../workbench" }
 hearth-team = { path = "../team" }
 hearth-market = { path = "../market" }
 hearth-context = { path = "../context" }
+hearth-runtime = { path = "../runtime" }
 getrandom.workspace = true
 ctrlc = "3.4"
 serde.workspace = true

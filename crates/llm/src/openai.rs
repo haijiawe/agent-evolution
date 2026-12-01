@@ -21,7 +21,7 @@ use crate::sse::{
     api_error_code, clip, decode_api_error, decode_event, payloads, pe, provider_error_with,
     SseReader, DONE_TOKEN, ERR_CLOSED, ERR_MISSING_DONE,
 };
-use crate::{ContentPart, Delta, Message, Provider, ProviderError, Request, Stream};
+use crate::{CachePolicy, ContentPart, Delta, Message, Provider, ProviderError, Request, Stream};
 
 #[allow(unused_imports)]
 pub use crate::sse::{
@@ -96,7 +96,7 @@ fn parse_ca_pem(bytes: &[u8], path: &Path) -> Result<Vec<CertificateDer<'static>
                 return Err(ca_error(
                     ErrorKind::Invalid,
                     format!("llm openai: invalid CA PEM in {}: {e}", path.display()),
-                ))
+                ));
             }
         }
     }
@@ -127,16 +127,107 @@ fn ca_error(kind: ErrorKind, message: String) -> Error {
     )
 }
 
+/// Which wire dialect a client speaks. The transport (TCP/TLS, HTTP framing,
+/// cancellation) is shared; only the request shape, endpoint and SSE decoder
+/// differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    OpenAi,
+    Anthropic,
+    Gemini,
+    Responses,
+    /// ChatGPT's Codex endpoint speaks Responses but wants `store:false`, a
+    /// ChatGPT account header, and the `/responses` path under its own base.
+    Codex,
+}
+
+impl Api {
+    fn from_env() -> Self {
+        match std::env::var("HEARTH_PROVIDER")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "anthropic" | "claude" => Api::Anthropic,
+            "gemini" | "google" => Api::Gemini,
+            "responses" | "openai-responses" => Api::Responses,
+            "codex" | "openai-codex" => Api::Codex,
+            _ => Api::OpenAi,
+        }
+    }
+}
+
 /// Provider construction options. Non-empty fields win over environment
 /// variables; keys are trimmed before use.
-#[derive(Debug, Clone, Default)]
+///
+/// `api_key_provider` is the OAuth-shaped seam: when present it is called for
+/// every request, so a short-lived access token can be refreshed without
+/// rebuilding the client. It returns an error string rather than a crate error
+/// because this module does not know how the token is stored.
+#[derive(Default)]
 pub struct Options {
     pub base_url: String,
     pub api_key: String,
+    /// Called once per request when set; its return value replaces `api_key`.
+    pub api_key_provider:
+        Option<Arc<dyn Fn() -> std::result::Result<String, String> + Send + Sync>>,
+    /// Called once per request when set; its return value replaces `base_url`.
+    /// GitHub Copilot's token carries the account-specific API host, so a
+    /// long-lived client cannot pin it at construction time.
+    pub base_url_provider:
+        Option<Arc<dyn Fn() -> std::result::Result<String, String> + Send + Sync>>,
+    /// Prepended as a system message for the Anthropic dialect when the
+    /// credential is a subscription OAuth token. Claude Code's OAuth accepts
+    /// only requests that identify themselves as the official client.
+    pub system_prefix: String,
+    /// Extra request headers, written after the built-in auth headers. Used by
+    /// vendor subscription endpoints (`anthropic-beta`, `OpenAI-Beta`,
+    /// `originator`) that are not part of any public OpenAI-compatible shape.
+    pub extra_headers: Vec<(String, String)>,
+    /// `None` means `HEARTH_PROVIDER` (default OpenAI-compatible).
+    pub api: Option<Api>,
     /// Optional PEM file holding extra root certificates, such as a private CA.
     /// The certificates are added to the pinned `webpki-roots` bundle, never
     /// substituted for it.
     pub ca_file: Option<PathBuf>,
+    /// What this line's cache promises. Only `Explicit` changes the wire: the
+    /// Anthropic dialect then marks up to three breakpoints (system, tool table,
+    /// last message). `UNKNOWN` and `Automatic` send exactly the old bytes.
+    pub cache: CachePolicy,
+}
+
+impl Clone for Options {
+    fn clone(&self) -> Self {
+        Self {
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            api_key_provider: self.api_key_provider.clone(),
+            base_url_provider: self.base_url_provider.clone(),
+            system_prefix: self.system_prefix.clone(),
+            extra_headers: self.extra_headers.clone(),
+            api: self.api,
+            ca_file: self.ca_file.clone(),
+            cache: self.cache,
+        }
+    }
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() { "" } else { "<set>" },
+            )
+            .field("api_key_provider", &self.api_key_provider.is_some())
+            .field("base_url_provider", &self.base_url_provider.is_some())
+            .field("api", &self.api)
+            .field("ca_file", &self.ca_file)
+            .field("cache", &self.cache)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -151,8 +242,14 @@ struct ParsedUrl {
 pub struct Client {
     base_url: String,
     api_key: String,
+    api_key_provider: Option<Arc<dyn Fn() -> std::result::Result<String, String> + Send + Sync>>,
+    base_url_provider: Option<Arc<dyn Fn() -> std::result::Result<String, String> + Send + Sync>>,
+    system_prefix: String,
+    extra_headers: Vec<(String, String)>,
+    api: Api,
     endpoint: ParsedUrl,
     tls_roots: rustls::RootCertStore,
+    cache: CachePolicy,
 }
 
 impl Client {
@@ -188,8 +285,14 @@ impl Client {
         Ok(Self {
             base_url: base.trim_end_matches('/').to_string(),
             api_key,
+            api_key_provider: options.api_key_provider,
+            base_url_provider: options.base_url_provider,
+            system_prefix: options.system_prefix,
+            extra_headers: options.extra_headers,
+            api: options.api.unwrap_or_else(Api::from_env),
             endpoint,
             tls_roots,
+            cache: options.cache,
         })
     }
 
@@ -198,16 +301,59 @@ impl Client {
         &self.base_url
     }
 
-    fn request_path(&self) -> String {
-        let prefix = self.endpoint.path.trim_end_matches('/');
-        format!("{prefix}/chat/completions")
+    /// Resolve the credential for this request. A token provider runs here, not
+    /// in `new`, so a long-lived `hearth web` process cannot pin an expired
+    /// access token for its whole lifetime.
+    fn auth_key(&self) -> Result<String> {
+        match &self.api_key_provider {
+            Some(provider) => {
+                provider().map_err(|message| transport_error(&format!("oauth token: {message}")))
+            }
+            None => Ok(self.api_key.clone()),
+        }
     }
 
-    fn send(&self, payload: &[u8], closed: Arc<AtomicBool>) -> Result<Connected> {
-        let transport = transport_for_scheme(&self.endpoint.scheme);
-        let host = host_without_port(&self.endpoint.authority);
-        let port =
-            port_from_authority(&self.endpoint.authority).unwrap_or(self.endpoint.default_port);
+    /// Resolve the endpoint for this request. GitHub Copilot's API host lives
+    /// in the short-lived token, so it is parsed after the token refresh rather
+    /// than pinned in [`Client::new`].
+    fn endpoint_for_request(&self) -> Result<ParsedUrl> {
+        match &self.base_url_provider {
+            Some(provider) => {
+                let base = provider()
+                    .map_err(|message| transport_error(&format!("oauth base URL: {message}")))?;
+                parse_base_url(base.trim().trim_end_matches('/'))
+            }
+            None => Ok(self.endpoint.clone()),
+        }
+    }
+
+    fn request_path(&self, endpoint: &ParsedUrl, request: &Request) -> String {
+        let prefix = endpoint.path.trim_end_matches('/');
+        match self.api {
+            Api::OpenAi => format!("{prefix}/chat/completions"),
+            Api::Anthropic => format!("{prefix}/messages"),
+            Api::Responses => format!("{prefix}/responses"),
+            Api::Codex => format!("{prefix}/responses"),
+            Api::Gemini => {
+                let model = request
+                    .model
+                    .strip_prefix("models/")
+                    .unwrap_or(&request.model);
+                format!("{prefix}/models/{model}:streamGenerateContent?alt=sse")
+            }
+        }
+    }
+
+    fn send(
+        &self,
+        endpoint: &ParsedUrl,
+        path: &str,
+        payload: &[u8],
+        closed: Arc<AtomicBool>,
+    ) -> Result<Connected> {
+        let transport = transport_for_scheme(&endpoint.scheme);
+        let host = host_without_port(&endpoint.authority);
+        let port = port_from_authority(&endpoint.authority).unwrap_or(endpoint.default_port);
         let address = format!("{host}:{port}");
         let mut addresses = match address.to_socket_addrs() {
             Ok(iter) => iter,
@@ -236,16 +382,59 @@ impl Client {
         };
 
         let mut request = Vec::with_capacity(payload.len() + 512);
+        let api_key = self.auth_key()?;
+        let oauth = self.api_key_provider.is_some();
         let header = format!(
-            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
-            self.request_path(),
-            self.endpoint.authority,
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+            endpoint.authority,
             payload.len()
         );
         request.extend_from_slice(header.as_bytes());
-        if !self.api_key.is_empty() {
-            let auth = format!("Authorization: Bearer {}\r\n", self.api_key);
-            request.extend_from_slice(auth.as_bytes());
+        match self.api {
+            Api::OpenAi | Api::Responses | Api::Codex => {
+                if !api_key.is_empty() {
+                    let auth = format!("Authorization: Bearer {}\r\n", api_key);
+                    request.extend_from_slice(auth.as_bytes());
+                }
+            }
+            Api::Anthropic => {
+                if !api_key.is_empty() {
+                    // An OAuth access token is a bearer credential; an API key
+                    // is the provider's own `x-api-key`. Sending the wrong one
+                    // yields a 401 that looks like a bad token.
+                    let auth = if oauth {
+                        format!("Authorization: Bearer {}\r\n", api_key)
+                    } else {
+                        format!("x-api-key: {}\r\n", api_key)
+                    };
+                    request.extend_from_slice(auth.as_bytes());
+                }
+                request.extend_from_slice(b"anthropic-version: 2023-06-01\r\n");
+            }
+            Api::Gemini => {
+                if !api_key.is_empty() {
+                    let auth = if oauth {
+                        format!("Authorization: Bearer {}\r\n", api_key)
+                    } else {
+                        format!("x-goog-api-key: {}\r\n", api_key)
+                    };
+                    request.extend_from_slice(auth.as_bytes());
+                }
+            }
+        }
+        if self.api == Api::Codex {
+            request.extend_from_slice(b"OpenAI-Beta: responses=experimental\r\n");
+            request.extend_from_slice(b"originator: hearth\r\n");
+            if let Some(account) = jwt_chatgpt_account(&api_key) {
+                let header = format!("chatgpt-account-id: {account}\r\n");
+                request.extend_from_slice(header.as_bytes());
+            }
+        }
+        for (name, value) in &self.extra_headers {
+            request.extend_from_slice(name.as_bytes());
+            request.extend_from_slice(b": ");
+            request.extend_from_slice(value.as_bytes());
+            request.extend_from_slice(b"\r\n");
         }
         request.extend_from_slice(b"\r\n");
         request.extend_from_slice(payload);
@@ -357,11 +546,11 @@ impl TlsStream {
                 return Err(io::Error::new(
                     IoErrorKind::UnexpectedEof,
                     "TLS peer closed",
-                ))
+                ));
             }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), IoErrorKind::WouldBlock | IoErrorKind::TimedOut) => {
-                return Ok(())
+                return Ok(());
             }
             Err(e) => return Err(e),
         }
@@ -437,6 +626,19 @@ struct Connected {
 impl Client {
     /// Open a stream as its concrete type, so callers can obtain a [`Canceller`].
     pub fn stream_open(&self, request: &Request) -> Result<OpenAiStream> {
+        // Claude Code's subscription endpoint checks for its client identity in
+        // the system prompt. Add it at the wire edge so the agent's transcript
+        // and the session log keep only the user's own instructions.
+        let prefixed = if self.api == Api::Anthropic && !self.system_prefix.trim().is_empty() {
+            let mut owned = request.clone();
+            owned
+                .messages
+                .insert(0, Message::system(self.system_prefix.clone()));
+            Some(owned)
+        } else {
+            None
+        };
+        let request = prefixed.as_ref().unwrap_or(request);
         if let Err(validation) = request.validate() {
             let error = pe(
                 CODE_INVALID_REQUEST,
@@ -449,7 +651,14 @@ impl Client {
             return Err(provider_error_with(ErrorKind::Invalid, error));
         }
 
-        let payload = match encode_request(request) {
+        let payload = match self.api {
+            Api::OpenAi => encode_request(request),
+            Api::Anthropic => crate::anthropic::encode_request(request, self.cache),
+            Api::Gemini => crate::gemini::encode_request(request),
+            Api::Responses => crate::responses::encode_request(request, None),
+            Api::Codex => crate::responses::encode_request(request, Some(false)),
+        };
+        let payload = match payload {
             Ok(payload) => payload,
             Err(e) => {
                 let error = pe(
@@ -465,7 +674,9 @@ impl Client {
         };
 
         let closed = Arc::new(AtomicBool::new(false));
-        let mut connected = self.send(&payload, closed.clone())?;
+        let endpoint = self.endpoint_for_request()?;
+        let path = self.request_path(&endpoint, request);
+        let mut connected = self.send(&endpoint, &path, &payload, closed.clone())?;
         if !(200..=299).contains(&connected.status) {
             let mut body = vec![0u8; MAX_ERROR_BODY + 1];
             let read = connected.body.read(&mut body).unwrap_or(0);
@@ -480,6 +691,8 @@ impl Client {
         Ok(OpenAiStream {
             reader: SseReader::new(connected.body),
             canceller: canceller.clone(),
+            api: self.api,
+            gemini_tool_index: 0,
             queue: VecDeque::new(),
             terminal: None,
             done: false,
@@ -527,6 +740,8 @@ enum Terminal {
 pub struct OpenAiStream {
     reader: SseReader<HttpBody<BufReader<ConnectionStream>>>,
     canceller: Canceller,
+    api: Api,
+    gemini_tool_index: usize,
     queue: VecDeque<Delta>,
     terminal: Option<Terminal>,
     done: bool,
@@ -608,9 +823,41 @@ impl Stream for OpenAiStream {
                     self.done = true;
                     break;
                 }
-                match decode_event(payload) {
+                let terminal = match self.api {
+                    Api::OpenAi => false,
+                    Api::Anthropic => crate::anthropic::is_terminal(payload),
+                    Api::Gemini => {
+                        // Gemini has no `[DONE]`: `finishReason` says the answer
+                        // is complete, but a final `usageMetadata` chunk may
+                        // still follow. Mark EOF acceptable and keep reading.
+                        if crate::gemini::is_terminal(payload) {
+                            self.done = true;
+                        }
+                        false
+                    }
+                    Api::Responses => crate::responses::is_terminal(payload),
+                    Api::Codex => crate::responses::is_terminal(payload),
+                };
+                let decoded = match self.api {
+                    Api::OpenAi => decode_event(payload),
+                    Api::Anthropic => crate::anthropic::decode_event(payload),
+                    Api::Gemini => {
+                        let mut index = self.gemini_tool_index;
+                        let result = crate::gemini::decode_event(payload, &mut index);
+                        self.gemini_tool_index = index;
+                        result
+                    }
+                    Api::Responses => crate::responses::decode_event(payload),
+                    Api::Codex => crate::responses::decode_event(payload),
+                };
+                match decoded {
                     Ok(deltas) => self.queue.extend(deltas),
                     Err(e) => return Err(self.fail(e)),
+                }
+                if terminal {
+                    finished = true;
+                    self.done = true;
+                    break;
                 }
             }
             if !self.queue.is_empty() {
@@ -794,6 +1041,21 @@ impl<R: Read> Read for HttpBody<R> {
             }
         }
     }
+}
+
+/// OpenAI Codex puts the ChatGPT account id in an access-token claim. The
+/// client parses it only to send `chatgpt-account-id`; it does not verify the
+/// signature because the token came from a TLS token endpoint.
+fn jwt_chatgpt_account(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = hearth_core::codec::base64_url_decode(payload)?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("https://api.openai.com/auth")?
+        .get("chatgpt_account_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 fn parse_base_url(base: &str) -> Result<ParsedUrl> {
@@ -1121,9 +1383,41 @@ fn encode_parts(message: &Message) -> Value {
                     "image_url": {"url": encode_message_image_uri(media_type, data)},
                 }));
             }
+            ContentPart::Audio { media_type, data } => match audio_format(media_type) {
+                Some(format) => parts.push(json!({
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": hearth_core::codec::base64_encode_padded(data),
+                        "format": format,
+                    },
+                })),
+                None => parts.push(json!({
+                    "type": "text",
+                    "text": format!(
+                        "[audio {media_type} omitted: OpenAI input_audio accepts wav or mp3]"
+                    ),
+                })),
+            },
+            // Chat Completions has no standard inline-video part. A note is
+            // honest; inventing `video_url` would fail on real OpenAI models.
+            ContentPart::Video { .. } => {
+                parts
+                    .push(json!({"type": "text", "text": part.omitted("OpenAI Chat Completions")}));
+            }
         }
     }
     Value::Array(parts)
+}
+
+/// The `format` field of an OpenAI `input_audio` part. Only the two spellings
+/// the API documents are mapped; anything else is refused by the caller rather
+/// than sent as a guessed container name.
+fn audio_format(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        _ => None,
+    }
 }
 
 #[derive(Serialize)]

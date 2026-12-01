@@ -89,12 +89,16 @@ a bug, not contract. `hearth` does not use exit code `1` for "unknown command".
 | `hearth index [flags]` | — | stats, hits or JSON on stdout | `0`, `1` or `2` |
 | `hearth goal <command>` | — | the goal id, a status block, or JSON on stdout | `0`, `1` or `2` |
 | `hearth schedule <command>` | — | a task id, a table, occurrences or JSON on stdout | `0`, `1` or `2` |
+| `hearth job daemon [flags]` | — | a daemon startup line or JSON on stdout; request logs go to stderr | `0`, `1` or `2` |
+| `hearth job stop [flags]` | — | a stopped line or JSON on stdout | `0`, `1` or `2` |
 | `hearth plugin <command>` | — | a generated skeleton, a manifest listing, a handshake, tool output or a doctor report on stdout | `0`, `1` or `2` |
 | `hearth expert <command>` | — | a roster table, one prompt, or JSON on stdout | `0`, `1` or `2` |
 | `hearth skill <command>` | — | a skill table, one skill body, or JSON on stdout | `0`, `1` or `2` |
 | `hearth subagent <command>` | — | children of a session, the tree below one, name resolution, timing, resume, interrupt, backends, or the worker | `0`, `1` or `2` |
 | `hearth team <command>` | — | team listings, a worker report, or a board description on stdout | `0`, `1` or `2` |
 | `hearth market <command>` | — | installed bundles, search hits, an install result or drift on stdout | `0`, `1` or `2` |
+| `hearth auth <command>` | — | a login URL/code, a status line, or a logout confirmation on stdout; diagnostics on stderr | `0`, `1` or `2` |
+| `hearth mcp <command>` | — | an authorization URL, a status block, or a logout confirmation on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `hearth help` | `-h`, `--help`, no arguments at all | usage text on stdout | `0` |
 | `hearth doctor` | — | human-readable check report on stdout | `0` or `1` |
 | `hearth doctor --json` | — | JSON report on stdout | `0` or `1` |
@@ -139,6 +143,9 @@ usage:
   hearth web [flags]            serve the browser UI on loopback
   hearth session <command>      operate on a session log without running a turn
   hearth trace <sessionId>      summarize one session log for debugging
+  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)
+  hearth auth <command>         log in to an OAuth provider (login|status|logout)
+  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)
   hearth eval [flags]           run the deterministic agent-loop eval
   hearth verify [flags]         run the repository's declared verify commands
   hearth pr [flags]             render a PR draft from a session log
@@ -146,6 +153,8 @@ usage:
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
   hearth schedule <command>     record recurring prompts and run the ones due
+  hearth job daemon [flags]     run the background-job host for a workspace
+  hearth job stop [flags]       ask that host to stop and wait for it
   hearth plugin <command>       inspect the installed plugin set
   hearth expert <command>       list or show the expert roster
   hearth skill <command>        list or show the skills the model was offered
@@ -159,7 +168,7 @@ docs: docs/README.md
 ```
 
 Exactly: the first line uses an em dash (U+2014), there is a blank line after it,
-twenty-one two-space-indented command lines padded so descriptions start in the same
+twenty-four two-space-indented command lines padded so descriptions start in the same
 column, a blank line, then the `docs:` line. The block ends with a single `\n`.
 Nothing is written to stderr, and no config or filesystem access happens.
 
@@ -241,13 +250,15 @@ completion tokens, `total` is their sum (cache tokens are not included).
 | `--no-tools` | bool | `false` | Start the session with no tools at all: the request advertises none ("Tools and approvals", below). Combining it with any `--approve` value other than `never` is a usage error, exit `2`. |
 | `--json` | bool | `false` | Write one report object on stdout instead of streaming (below). Diagnostics still go to stderr. |
 | `--resume <id>` | string | — | Continue the existing session `<id>` instead of starting a new one: the next turn number is one greater than the highest turn in the log, and the model sees the prior conversation. Refused (exit `1`) for an unknown id, a log waiting for an approval, or a session another process is writing. Mutually exclusive with `--fork` and `--session`. |
+| `--continue` | bool | `false` | Resume the newest session whose `session/start.workspace` names the current working directory. The lookup reads only the first record of each `sessions/*.jsonl`; malformed logs and logs from other trees are skipped. No match is exit `1`: `hearth chat: --continue found no session in this workspace`. Mutually exclusive with `--session`, `--resume` and `--fork`. |
+| `--cache-friendly` | bool | `false` | Cache-hygiene preset: it skips the compaction pass like `--no-compact`, and before the first request it compares the current `systemFingerprint` / `toolsFingerprint` with the newest `request/context` row of the session, printing `hearth chat: cache: prefix unchanged (…)` or `hearth chat: cache: prefix drift: …`. It does not choose or continue a session — pair it with `--continue` or `--resume` for that — does not change the provider's declared cache mode, and sends no extra requests. |
 | `--fork <id>` | string | — | Copy the session `<id>` up to its last `turn/end` into a new session and run the turn there; the parent log is never modified. `--session` names the copy (default: a generated id). Mutually exclusive with `--resume`. |
 | `--sandbox` | string enum | config `sandbox` | Containment mode for this process: `read-only`, `workspace-write` or `full-access`. Any other value is a usage error: exit `2`, `hearth chat: invalid --sandbox "…": use read-only, workspace-write or full-access`, decided before any file access. A mode this host cannot enforce exits `1` before the turn with `sandbox: mode "…" cannot be enforced on this host: …`. A mode that is only partly enforced prints one warning line (§2.8). |
-| `--ssh <target>` | string | — | Send `shell` commands to an OpenSSH destination (`user@host` or an alias from `~/.ssh/config`) instead of starting them locally. Requires `--ssh-workspace` and `--sandbox full-access`: the remote process is outside Hearth's local sandbox, so a contained mode would overstate what is enforced (exit `2`). OpenSSH runs with `BatchMode=yes` and `StrictHostKeyChecking=yes`; a missing host key or key is an error, never a prompt. By default `fs_*` and `read_image` still use the local workspace. Before the first turn, a two-way marker probe under `.hearth` checks that both sides see the same tree; a mismatch exits `1` rather than pretending the trees are shared. Both sides must be writable: a read-only remote tree exits `1` with `remote workspace is not writable` and is not supported. With `--ssh-fs` the five `fs_*` tools operate on the remote host instead; see that row. |
+| `--ssh <target>` | string | — | Send `shell` commands to an OpenSSH destination (`user@host` or an alias from `~/.ssh/config`) instead of starting them locally. Requires `--ssh-workspace` and `--sandbox full-access`: the remote process is outside Hearth's local sandbox, so a contained mode would overstate what is enforced (exit `2`). OpenSSH runs with `BatchMode=yes` and `StrictHostKeyChecking=yes`; a missing host key or key is an error, never a prompt. By default `fs_*`, `read_image`, `read_media` and `read_pdf` still use the local workspace. Before the first turn, a two-way marker probe under `.hearth` checks that both sides see the same tree; a mismatch exits `1` rather than pretending the trees are shared. Both sides must be writable: a read-only remote tree exits `1` with `remote workspace is not writable` and is not supported. With `--ssh-fs` the five `fs_*` tools operate on the remote host instead; see that row. |
 | `--ssh-workspace <dir>` | string | — | Absolute POSIX directory on the SSH host where each command runs (`cd <dir> && /bin/sh -lc <command>`). Must be given together with `--ssh`; without `--ssh-fs`, the remote tree must be the same live, writable tree as the local workspace by a shared mount or an operator-managed bidirectional sync. A one-time clone or a one-way sync is not enough. |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | Non-default OpenSSH port, `1..65535`; requires `--ssh` and `--ssh-workspace`. OpenSSH receives `-p <n>`. |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | Identity file for OpenSSH (`-i <path>`); requires `--ssh` and `--ssh-workspace`. The path is read by OpenSSH, not by Hearth. |
-| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search, terminal and the delivered-files panel's open action onto the same remote tree. The remote set also includes `read_image` (8 MiB, image parts, history re-read over SSH), `environment` (reads the remote `.hearth/environment.json`), `present` (checks a remote regular file and records `host:/workspace/...` plus `remote {target, workspace}` in the local manifest), `worktree` (remote `git worktree add/list/remove`; the checkout is entered with `shell`, because `fs_*` stay rooted at the remote workspace), and `browser_check` when the host has Node 22 plus Chromium: the helper, request and screenshot stay on the remote host and the report carries `remoteTarget`/`screenshotRemotePath`; otherwise the tool is absent and the startup notes say why. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*`, `read_image`, `environment` and `present` are not registered for `chat`; `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
+| `--ssh-fs` | bool | `false` | Move `fs_read`, `fs_write`, `fs_edit`, `fs_glob` and `fs_grep` onto the `--ssh-workspace` host instead of the local workspace. For `chat`, this is the whole `fs_*` set; for `web`, it additionally moves the browser file tree, open/save/revert, diff, search, terminal and the delivered-files panel's open action onto the same remote tree. The remote set also includes `read_image` (8 MiB, image parts, history re-read over SSH), `read_media` (same container parser over remote edges; `attach` up to 8 MiB; no `frames`/`transcript`), `environment` (reads the remote `.hearth/environment.json`), `verify` (reads that manifest and runs the declared commands on the same host), `present` (checks a remote regular file and records `host:/workspace/...` plus `remote {target, workspace}` in the local manifest), `worktree` (remote `git worktree add/list/remove`; the checkout is entered with `shell`, because `fs_*` stay rooted at the remote workspace), and `browser_check` when the host has Node 22 plus Chromium: the helper, request and screenshot stay on the remote host and the report carries `remoteTarget`/`screenshotRemotePath`; otherwise the tool is absent and the startup notes say why. `read_pdf` is local-only and is not registered in this mode, so there is no remote PDF reader; the remote `read_media` reads the file edges and can `attach` a whole file up to 8 MiB, but does not run `frames` or `transcript`, so there is no remote ffmpeg/ASR. Requires `--ssh`, `--ssh-workspace` and `--sandbox full-access`. In this mode the local `fs_*`, `read_image`, `read_media`, `read_pdf`, `environment` and `present` are not registered for `chat` (the remote `read_media` replaces the local one); `shell` is the remote escape hatch. The startup probe checks only that the remote workspace is writable (`check_remote_workspace`), not that a local tree is shared. A missing or unwritable remote workspace exits `1` with `remote workspace ... is not writable`. |
 | `--ssh-sandbox` | bool | `false` | Ask for a real remote command sandbox, separate from `--sandbox` (which must still be `full-access` because it governs local tools). Probes the SSH host for `bubblewrap` and runs each `shell` command under `bwrap --ro-bind / / --bind <workspace> <workspace> --tmpfs /tmp --dev /dev --proc /proc --unshare-pid --die-with-parent --new-session`, with `HOME=<workspace>/.hearth/sandbox-home` and `TMPDIR=/tmp`. A command deadline becomes a remote `/usr/bin/timeout -k 2 <seconds>`; the local SSH deadline is three seconds later only as a disconnected-client backstop. `remoteSandbox:"bubblewrap"` and `remoteSandboxFilesystem`/`remoteSandboxProcessTree` are recorded in tool meta. If the probe fails, `shell` returns `remote_sandbox_unavailable` and does not start the command; it never silently falls back to the unconfined remote account. Requires `--ssh` and `--ssh-workspace`. It does not isolate the network and does not constrain the browser terminal or the `fs_*` path checks. |
 | `--no-compact` | bool | `false` | Skip the compaction pass that runs before the turn (§2.3 "Compaction"). |
 
@@ -343,20 +354,21 @@ the session log is opened; if that fails the command exits `1` with
 The same value is passed to the agent (recorded in `session/start`) and to the
 tool executor.
 
-Fourteen tools are registered locally no matter what: the six file/process tools
+Eighteen tools are registered locally no matter what: the six file/process tools
 (`fs_read`, `fs_write`, `fs_edit`, `fs_apply_patch`, `fs_glob`, `fs_grep`),
-`read_image`, `shell`, `todo_write`, `environment`, `present`, `worktree`,
-`checkpoint` and `repo_map`. `job` joins when an enforcer is supplied, because a
+`read_image`, `read_pdf`, `read_media`, `shell`, `todo_write`, `progress`, `environment`, `verify`, `present`,
+`worktree`, `checkpoint` and `repo_map`. `job` joins when an enforcer is supplied, because a
 background command must not become a second way to run unconfined; `session_trace`
 and the three context tools join when a session log is supplied; `browser_check`
 and `browser_session` join when this machine has Node 22 plus Edge/Chrome/Chromium;
 `lsp` joins when `lsp.servers` has at least one usable server; `pty` joins only on
 Windows under `full-access`. Under `--ssh-fs` the unconditional set has different
-membership: the five remote `fs_*` tools, remote `read_image`, `environment`,
-`present`, `worktree`, `shell` and `todo_write`; `browser_check` joins only when
+membership: the five remote `fs_*` tools, remote `read_image`, remote `read_media`, `environment`,
+`verify`, `present`, `progress`, `worktree`, `shell` and `todo_write`; `verify` reads the
+remote manifest and runs the declared commands on the same host; `browser_check` joins only when
 the SSH host probes positive for Node 22 and `/usr/bin/google-chrome`, and the
 startup notes say why when it does not. `checkpoint`, `repo_map`, `lsp`,
-`browser_session` and `pty` do not join that set; `job` is absent too, because
+`browser_session`, `pty`, and local `read_media`/`read_pdf` do not join that set; `job` is absent too, because
 there is no local enforcer for it. The remote `worktree` creates a checkout under
 the remote `.hearth/worktrees/<name>`; `fs_*` stay rooted at the remote workspace,
 so the model enters the checkout with `shell`. The remote `present` still
@@ -392,7 +404,7 @@ list, not a memorised number, is the authority on what this turn can do.
 - `skill` when `skills.roots` yields at least one usable `SKILL.md`;
 - `subagent` when `subagent.maxDepth` is greater than zero;
 - `web_fetch` when a network client could be built, and `web_search` as well when
-  `search.endpoint` is set (§2.5);
+  `search.endpoint` is set or `search.provider` is `duckduckgo`/`bing` (§2.5);
 - `present` always, because every command has a data directory to log a
   presented file in;
 - one tool per plugin tool, named `<plugin>.<tool>`, when `plugins.enabled` lists
@@ -408,26 +420,40 @@ model reads the tool list and knows what this turn can do. A bad `caFile` costs
 `--json` `tools` is the sorted name list of everything advertised, bridges
 included. A misconfigured MCP server or skill root is never fatal: that bridge
 contributes nothing and writes one warning to stderr. The table below is the
-policy for the fourteen unconditional tools, the sandbox-gated `job`, the four
-that ride on a session log, and the conditional platform tools.
+policy for the eighteen unconditional tools, the sandbox-gated `job`, the four
+that ride on a session log, the conditional platform tools, and the `skill`
+and `subagent` bridges.
 
 | Tool | Sandbox policy `read-only` | `workspace-write` | `full-access` |
 | --- | --- | --- | --- |
-| `fs_read`, `fs_glob`, `fs_grep`, `read_image`, `repo_map` | allow | allow | allow |
+| `fs_read`, `fs_glob`, `fs_grep`, `read_image`, `read_pdf`, `read_media`, `repo_map` | allow | allow | allow |
 | `environment` | allow | allow | allow |
 | `fs_write`, `fs_edit`, `fs_apply_patch` | deny | allow inside the workspace | allow |
 | `checkpoint` | deny | allow | allow |
 | `todo_write` | deny | allow | allow |
+| `progress` | allow | allow | allow |
 | `shell` | deny | allow inside the workspace | allow |
 | `job` | deny | allow inside the workspace | allow |
+| `verify` | **ask** | allow inside the workspace | allow |
 | `browser_check`, `browser_session` | **ask** | **ask** | allow |
 | `lsp` | **ask** | **ask** | allow |
 | `pty` | deny | deny | allow |
 | `worktree` | deny | **ask** | allow |
 | `present` | allow | allow | allow |
 | `compress`, `decompress`, `search_context`, `session_trace` | allow | allow | allow |
+| `skill` | allow | allow | allow |
+| `subagent` | **ask** | **ask** | **ask** |
 | `web_fetch`, `web_search` | **ask** | **ask** | allow |
 | anything not listed | deny | deny | allow |
+
+`read_media` is `allow` for container metadata only. When the call asks for
+`frames` or `transcript`, both confined modes turn it into **ask**: those
+actions start an operator-supplied ffmpeg or ASR command, which is a process,
+not a file read. `full-access` leaves them allowed like every other command.
+`attach` returns the whole file (at most 8 MiB) as an Audio/Video part; it is
+still a read, so it follows the same row. Gemini accepts audio and video
+inline; OpenAI Chat and Responses accept WAV/MP3 audio; Anthropic and the
+OpenAI video path get an explicit omission note in the prompt.
 
 `workspace-write` either installs real filesystem confinement or refuses to
 start; `shell` is allowed because the enforcer, not the approval prompt, is the
@@ -435,11 +461,13 @@ boundary. `job` is allowed for the same reason and is not registered without an
 enforcer; its children get the same confinement as `shell`. `worktree` still asks because it changes repository state outside the
 files the shell can reach.
 
-`job` has no event type of its own and no restart recovery. The log records the
-`tool/call` that started it and each `tool/result` that observed it, but the
-process table is memory in this harness: after a restart, `status` says the id
-is unknown, and a child that outlived the old process is not adoptable by the
-new one.
+`job` has no event type of its own. Each job writes a manifest at
+`.hearth/jobs/<id>.json` and a log at `.hearth/jobs/<id>.log`; `list`, `status`
+and `output` read those manifests after a restart. A record owned by an earlier
+process is reported as `orphaned`, never as `running` or `exited`; a child that
+outlived the old process is not adoptable, resumable or killable by the new one.
+The manifest is recovery metadata, not a daemon: there is no cross-process
+registry and no live handle.
 
 `browser_session` is one persistent page per tool instance, driven by the same
 Node helper's `--serve` mode. `start` fails with `browser_session_exists` when a
@@ -477,11 +505,11 @@ approved call skips the sandbox for that command only, reports
 `meta.escalated=true` and `meta.sandbox="none"`, and prefixes its output with
 `[escalated]`. A refusal leaves nothing running; a later call asks again.
 
-The six path-taking file tools (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`,
-`fs_grep`, `read_image`) also accept `escalate: true`, but only for one exact
+The eight path-taking file tools (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`,
+`fs_grep`, `read_image`, `read_media`, `read_pdf`) also accept `escalate: true`, but only for one exact
 path outside the workspace. This is the local set: the `--ssh-fs` remote
-`read_image` has no `escalate`, because a local approval prompt has no authority
-on the remote host. Under `workspace-write` that path turns the normal
+`read_image` and `read_media` have no `escalate`, because a local approval prompt has no authority
+on the remote host; `read_pdf` is not registered remotely at all. Under `workspace-write` that path turns the normal
 decision into exactly one `ask`; a path inside the workspace with the flag does
 not ask, and `read-only` keeps its deny. An explicit rule that denies the tool
 still wins over the escalation. On an affirmative answer the executor sets the
@@ -491,7 +519,7 @@ same `Call.approved_escalation` proof, and the tool resolves that one path with
 `read_image` records the absolute `meta.imagePath` and
 `meta.outsideWorkspace=true`; a later turn re-reads that path only when the
 result carries the host-written flag. Under `full-access` the executor grants
-the same unconfined proof to these six path tools whenever policy allows the
+the same unconfined proof to these eight path tools whenever policy allows the
 call, without asking; the file tools then follow `shell` instead of keeping a
 second containment boundary.
 
@@ -1018,11 +1046,20 @@ instead.
 
 ### 2.10 `hearth eval [flags]`
 
-Runs the deterministic agent-loop eval. The provider is scripted, not a real
-model: it exercises the real turn loop, append-only session log, tool registry,
-executor, policy, and the event rows a later reader folds. It makes no network
-or model call and reads no config or data directory. It is not a model
-benchmark; the numbers say nothing about a model's planning.
+Runs the deterministic agent-loop eval. By default the provider is scripted,
+not a real model: it exercises the real turn loop, append-only session log, tool
+registry, executor, policy, and the event rows a later reader folds. It makes no
+network or model call and reads no config or data directory. That default is not
+a model benchmark; the numbers say nothing about a model's planning.
+
+`--live` is the opposite trade: it reads the operator's config, builds the
+configured provider (including fallback routes), and runs the named live tasks
+through the same real agent, session store, tool registry, and file tools. It
+does make network/model calls and may spend tokens. The live tasks assert
+outcomes (a file exists, an answer is right), never a fixed tool-call count,
+because a live model is allowed to reach the same outcome another way. Nothing
+here is a statistically meaningful model benchmark; it is a smoke test that the
+real provider, the real loop, and the tools agree.
 
 ```text
 hearth eval [flags]
@@ -1031,15 +1068,22 @@ hearth eval [flags]
 | Flag | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
-| `--list` | bool | `false` | List the task names and descriptions; run nothing. |
+| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--live`, list the live tasks. |
 | `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. |
+| `--live` | bool | `false` | Use the configured real provider instead of the scripted one. |
+| `--model <id>` | string | config `model` | Model override for `--live`. Requires `--live`. |
+| `--live-task <n>` | string | all live tasks | Run only this live task: `read_file`, `write_file`, or `answer`. Requires `--live`. |
 | `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 
-The tasks are:
+The scripted tasks are:
 `read_one_file` (tool result is fed back), `write_one_file` (the file really
 exists), `tool_error_is_visible` (a missing file is a visible tool error), and
 `answer_without_tool` (a plain final answer).
+
+The live tasks are `read_file` (read a fixture through a real tool and answer
+with its word), `write_file` (write `alpha.txt` through a real file tool), and
+`answer` (a plain answer, no tool required).
 
 Without `--json`, each task prints one line:
 
@@ -1053,7 +1097,7 @@ followed by an indented `- <failure>` for every failed check, and a final
 basis.
 
 `--list` prints one line per task (`name`, padded, then description).
-`--list --json` is a single object:
+`--list --live` lists the live tasks instead. `--list --json` is a single object:
 
 ```json
 {"tasks": [{"name": "read_one_file", "description": "..."}]}
@@ -1070,7 +1114,8 @@ string or `null`; `failures` is an array (empty on success). `--task` and
 - **stderr**: `hearth eval: <message>`, one line, prefixed.
 - **Exit `0`**: every selected task passed. **`1`**: at least one task failed,
   including a setup failure. **`2`**: usage error (unknown flag, missing or empty
-  `--task` value, unknown task name, or `--list` together with `--task`).
+  `--task` value, unknown task name, `--model`/`--live-task` without `--live`,
+  unknown live task, or `--list` together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 
@@ -1363,6 +1408,208 @@ invented. Usage errors never produce JSON.
   invalid `--base`, publish-only flags without `--publish`, `--publish` without
   a base branch, invalid `--repo`/`--api`, SSH flags without `--verify` or
   without their pair, an invalid `--ssh-port`, or an unexpected positional).
+
+### 2.13 `hearth auth <command>`
+
+OAuth 2.0 login for a provider that accepts bearer access tokens. A preset may
+supply the public client registration; otherwise the operator supplies it in
+`oauth` in `config.json`.
+
+| Subcommand | Behaviour | Exit |
+| --- | --- | --- |
+| `login [--device\|--code] [--no-browser] [--manual-code]` | Runs RFC 8628 device authorization, or the loopback authorization-code + PKCE flow when only `authorizeUrl` is set. `--manual-code` uses the provider's copy-code redirect and reads `code#state` from stdin instead of binding a loopback port. Prints the URL (and user code) before waiting; `--no-browser` never tries to open one. The `workbuddy` and `glm-coding-plan` presets use browser flows of their own; API-key lines store `HEARTH_API_KEY`. | `0` logged in, `1` provider/IO failure, `2` bad flags |
+| `status` | Prints `not logged in`, or the token's expiry/scope and file path. No network. | `0`, or `1` for an unreadable token file |
+| `logout` | Removes the token file; an absent file is still `0`. | `0` or `1` |
+
+Configuration: `oauth.preset` selects any built-in subscription id from
+`crates/config/src/subscription.rs` and fills that subscription's public endpoints
+and client id when the line uses OAuth. The catalog also fixes the wire dialect
+and default base URL for both `oauth.preset` and `provider`; adding an API-key
+line does not require a client registration. Without a preset, `oauth.clientId` and
+`oauth.tokenUrl` are required; one of `oauth.deviceAuthorizationUrl` or
+`oauth.authorizeUrl` selects the flow. `oauth.scope`, `oauth.audience`,
+`oauth.clientSecret`, `oauth.redirectUri`, `oauth.copilotTokenUrl` and
+`oauth.tokenStyle` (`form` or `json`) are optional. `redirectUri` must be
+`http://127.0.0.1:<port>/<path>` or `http://localhost:<port>/<path>`; port `0`
+binds an ephemeral port. Endpoints must be HTTPS except loopback (tests).
+`oauth.tokenFile` defaults to `<dataDir>/oauth.json`.
+
+The token file holds the refresh token. It is written atomically and, on Unix,
+mode `0600`; on Windows it is encrypted with the current user's DPAPI key. The
+access token is resolved once per LLM request, not once per process, so an
+expired token is refreshed by the request that needs it. Refresh is serialized
+by an in-process mutex and a `<token>.lock` file lock, so two `hearth web`
+processes cannot rotate the same refresh token twice. Only `accessToken` is sent
+to the provider; no command prints it. A provider that expects
+`Authorization: Bearer` gets one even on the Anthropic or Gemini dialect; a
+static API key keeps `x-api-key`/`x-goog-api-key`.
+
+The `anthropic` preset adds the Claude Code identity system prefix and the
+`anthropic-beta`/`user-agent`/`x-app` headers its subscription endpoint checks.
+`hearth auth login --manual-code` uses Anthropic's copy-code redirect
+(`https://platform.claude.com/oauth/code/callback`), prints the URL, and reads
+the pasted `code#state` from stdin, so a remote shell never needs a loopback
+port. The `openai-codex` preset uses ChatGPT's `/backend-api/codex/responses`,
+reads `chatgpt_account_id` from the access-token claim into
+`chatgpt-account-id`, and sets `store:false`. The `openrouter` preset exchanges
+a code for a permanent API key and has no refresh token. API-key lines in the
+catalog (`relayone`, `opencode-zen`, `claude-api`, `cline-pass`, `command-code`,
+`opendesign`, `qianwen-token-plan`, `alibaba-token-plan`, `tencent-tokenhub`,
+`glm-coding-plan-key`, `glm-coding-plan-key-intl`, `xiaomi-mimo`,
+`volcengine-ark`, `qianfan-token-plan`, `longcat`, `opencode-go`,
+`ollama`, `step-code`, plus their regional variants) work the same way:
+`hearth auth login` reads `HEARTH_API_KEY` once and stores it in the token file,
+and later requests use that file before the environment variable. `claude-api`
+speaks Anthropic Messages without the Claude Code OAuth identity headers;
+`opencode-zen` speaks Responses; the rest speak OpenAI Chat Completions. The
+`workbuddy` preset has no OAuth
+client id or RFC 8628 token URL; it creates a browser state at
+`<backend>/v2/plugin/auth/state`, polls `<backend>/v2/plugin/auth/token`, and
+refreshes at `<backend>/v2/plugin/auth/token/refresh` with `x-refresh-token`
+and `x-auth-refresh-source`. The token file also carries `domain` and `backend`.
+CN defaults to `https://copilot.tencent.com` / `www.codebuddy.cn`; a
+`region: intl` selection uses `https://www.workbuddy.ai`. Chat requests carry the CodeBuddy
+identity headers; the international deployment additionally needs the
+conversation-id header group, generated when the client is built.
+
+The `glm-coding-plan` and `glm-coding-plan-intl` presets also have no RFC 6749
+endpoints. `hearth auth login` posts `{provider: "bigmodel"|"zai"}` to
+`https://zcode.z.ai/api/v1/oauth/cli/init`, prints the returned `authorize_url`,
+polls `GET .../oauth/cli/poll/{flow_id}` with the same 64-hex bearer, then
+exchanges the returned OAuth access token for a Coding Plan key
+(`{apiKeyId}.{secretKey}`) through the business plane. The CN business plane
+uses the raw access token; the international one first exchanges it at
+`/api/auth/z/login`. The key is created under the name
+`hearth-glm-coding-plan` and stored as the token file's `accessToken`; its
+`expiresAt` is zero because the key has no expiry field. The `-key` and
+`-key-intl` variants skip the browser flow and store `HEARTH_API_KEY`.
+
+The `minimax-code` and `minimax-code-global` presets use RFC 8628 device
+authorization against `account.minimax.cn` / `account.minimax.io` with the
+public client `mcode-public`, scope `agent.default`, audience `agent-backend`,
+and PKCE S256: the challenge is sent with the device request, the verifier with
+every token poll and refresh. The model surface is Anthropic Messages at
+`https://agent.minimax.cn/mavis/api/v1/llm/v1` (`.../minimax.io/...` globally),
+with `anthropic-beta: interleaved-thinking-2025-05-14` and
+`user-agent: MiniMaxAgent`; it does not receive the Claude Code system prefix.
+
+The `github-copilot` preset runs GitHub's device flow with the public client id
+and scope `read:user`, then exchanges the GitHub access token at
+`oauth.copilotTokenUrl` for a short-lived Copilot token. The GitHub token is
+kept as the refresh token; expiry uses `expires_at` (Unix seconds), not
+`expires_in`. The Copilot response's `proxy-ep` selects the API host
+(`proxy.` becomes `api.`), falling back to
+`https://api.individual.githubcopilot.com`. Requests carry the published editor
+and integration headers. An explicit `baseUrl`/`HEARTH_BASE_URL` pins the host
+and disables the token-provided one.
+
+---
+
+### 2.14 `hearth mcp <command>`
+
+OAuth 2.0 for one HTTP MCP server. This is separate from `hearth auth`:
+the token belongs to an MCP endpoint, not to a model provider, and the MCP
+client only ever receives the resulting `Authorization` header.
+
+```text
+hearth mcp login <server> [--no-browser] [--manual]
+hearth mcp status <server>
+hearth mcp logout <server>
+```
+
+`login` reads `mcp.servers[].oauth`. An empty object asks for RFC 9728
+protected-resource metadata and RFC 8414 authorization-server metadata; explicit
+`authorizationUrl`/`tokenUrl` skip discovery, and `registrationUrl`/`clientId`
+choose dynamic registration or a pre-registered public client. If no well-known
+document names an authorization server, an unauthenticated request that answers
+`401` with `WWW-Authenticate: Bearer resource_metadata="..."` supplies the
+metadata URL; a `405` or `200` is not a challenge and is ignored. Without
+`clientId`, the CLI posts an RFC 7591 registration request with the bound
+loopback redirect URI. The browser flow is authorization code + PKCE S256 with a
+loopback callback on `127.0.0.1`/`::1`/`localhost`; `--no-browser` prints the URL
+and still waits for the callback. `--manual` prints the URL, frees the loopback
+port, and reads one line from stdin: the full redirect URL with `code` and
+`state`. A bare code, a missing state, or a state that does not match this
+login is refused, because without it a pasted response cannot be tied to the
+request this process started.
+
+```json
+{
+  "mcp": {
+    "servers": [
+      {
+        "name": "remote",
+        "url": "https://mcp.example.test/mcp",
+        "oauth": {}
+      }
+    ]
+  }
+}
+```
+
+The token is written to `<dataDir>/mcp-oauth/<server>.json` by default (or
+`oauth.tokenFile`), encrypted with DPAPI on Windows and mode `0600` elsewhere.
+It is refreshed before expiry; a missing token or failed discovery skips that
+server and records a note rather than sending an anonymous request. Refresh and
+login serialize on `<token>.lock`; a wait over 30 seconds fails instead of
+blocking forever, and the lock file is left in place because another process may
+still hold it. OAuth is
+valid only for `transport: "http"`; a stdio server with an `oauth` section is a
+config validation error.
+
+- **stdout**: the authorization URL and a login/status/logout line. The access
+  token is never printed.
+- **stderr**: `hearth mcp: <message>`, one line, prefixed.
+- **Exit `0`**: the command completed. **`1`**: no such server, no OAuth section,
+  discovery/registration/exchange failed, or the token cannot be read.
+  **`2`**: usage error (unknown subcommand, missing/extra server name, unknown
+  option, or `--no-browser`/`--manual` outside `login`).
+
+---
+
+### 2.15 `hearth job daemon [flags]`, `hearth job stop [flags]`
+
+Runs or stops the workspace-scoped owner for background jobs. It is explicit:
+no tool call starts it, and without it the `job` tool remains process-local.
+
+```text
+hearth job daemon [--workspace <dir>] [--sandbox <mode>] [--detach] [--json]
+hearth job stop [--workspace <dir>] [--json]
+```
+
+The daemon writes `<workspace>/.hearth/jobs/daemon.json` with its pid, canonical
+workspace, sandbox name and a heartbeat every second, and consumes request files
+under `<workspace>/.hearth/jobs/requests`. While its pid is alive and the
+heartbeat is at most five seconds old, a `job` start or kill from any harness
+process for the same workspace and the same sandbox name is submitted to it
+instead of being owned by that harness. A stale heartbeat or a different
+sandbox name is not adopted: the job stays process-local, or is reported as
+`orphaned`, rather than claiming a live handle this process does not have.
+
+`--detach` starts a copy with null standard streams and returns after the child
+pid is visible and alive; it is implemented on Windows only. The daemon holds
+the enforcer built for `--sandbox` (default: `config.json`'s `sandbox`) and the
+same `grants` paths as `chat`, so a daemon started in one mode is not reused by
+a tool set in another. Stopping the daemon cancels the jobs it owns but cannot
+promise their children are gone; the manifests keep the last observed state.
+
+`hearth job stop` reads the existing manifest and writes one `stop` request; it
+accepts only `--workspace` and `--json`, because the daemon's sandbox was fixed
+when it started. It waits up to five seconds for the manifest's pid to exit. A
+timeout is exit `1` and says the request may still be acted on later; it never
+claims a daemon stopped.
+
+- **stdout**: the daemon startup line, or one JSON object after `--detach
+  --json` with `pid`, `workspace` and `sandbox`; `stop` prints a stopped line or
+  `{"stopped":true,"workspace":"..."}`.
+- **stderr**: `hearth job daemon: <message>` for its own lifecycle and request
+  handling. Request files are deleted after handling; an unreadable request is
+  deleted and logged.
+- **Exit `0`**: the daemon stopped cleanly, or a detached child was confirmed.
+  **`1`**: config/sandbox failure, another live daemon for the workspace, a
+  detached child that did not publish a live manifest, or a `stop` that timed
+  out. **`2`**: usage error (unknown flag, missing value, unknown sandbox mode,
+  or a `stop` with `--sandbox`/`--detach`).
 
 ---
 

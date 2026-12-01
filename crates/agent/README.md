@@ -3,7 +3,7 @@ dir: crates/agent
 layer: L2
 role: one-turn agent loop and transcript summarizer; owns event ordering and the consumer-owned tool hook
 public: [hearth-agent]
-may_import: [hearth-core, hearth-llm, hearth-session]
+may_import: [hearth-core, hearth-llm, hearth-session, hearth-context]
 must_not: [hearth-tool, hearth-server, hearth-cli]
 gate: cargo run -q -p archcheck --offline
 ---
@@ -18,7 +18,7 @@ gate: cargo run -q -p archcheck --offline
 
 ## 依赖与边界
 
-只依赖 hearth-core（事件与错误）、hearth-llm（冻结的 provider 契约）、hearth-session（store 与投影）和 serde_json。绝不导入 hearth-tool 或任何更高层；工具由 `ToolRunner` 提供。历史永远从日志重建——本 crate 不保存会话真相的第二份副本。没有 async 运行时，没有新依赖，没有 unsafe。
+只依赖 hearth-core（事件与错误）、hearth-llm（冻结的 provider 契约）、hearth-session（store 与投影）、hearth-context（工具结果修剪的纯函数）和 serde_json。绝不导入 hearth-tool 或任何更高层；工具由 `ToolRunner` 提供。历史永远从日志重建——本 crate 不保存会话真相的第二份副本。没有 async 运行时，没有新依赖，没有 unsafe。
 
 ## 不要做
 
@@ -30,4 +30,5 @@ gate: cargo run -q -p archcheck --offline
 - 不要把工具调用或推理内容送给摘要器所用的模型。
 - 不要退回到编造的摘要文本。
 - 不要允许观察者反驳改写者：listener 绝不能改变循环发出的内容——那是 `Hooks` 的事，而且它有记录。
-- 不要加 `hearth-tool` 依赖，也不要改 `Cargo.toml` / `architecture.yaml`。
+- 不要加 `hearth-tool` 依赖，也（不经 `may_import` 声明）不要改 `Cargo.toml` / `architecture.yaml`。
+- 不要把修剪写进日志：Options::prune 只缩短**这次请求**携带的工具结果（在快照上就地改），日志与 	ool/result 记录一个字节都不动；持久压缩是 context/compressed，语义不同。Options::cache.allows_history_rewrite 为假时必须拒绝修剪并在 equest/context.pruneBlocked 上说出来。

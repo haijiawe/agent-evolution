@@ -25,19 +25,21 @@ pub use approval::{
 pub use asker::{AskRequest, Asker};
 pub use batch::{BatchCall, BATCH_MAX_CALLS, BATCH_TOOL, CODE_BATCH_NESTED, DEFAULT_BATCH_MAX};
 pub use builtin::{
-    all, dangerous, names, AskUserTool, BrowserSessionTool, CheckpointTool, Dangerous,
-    EnvironmentLoad, EnvironmentManifest, EnvironmentTool, FsApplyPatch, FsEdit, FsGlob, FsGrep,
-    FsRead, FsWrite, GoalEndTool, JobTool, LspTool, Options, PresentTool, PtyTool, ReadImageTool,
-    RemoteBrowserCheck, RepoMapTool, SearchConfig, SessionTrace, ShellTool, TodoWriteTool,
-    WebFetchTool, WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED,
-    CHECKPOINT_BAD_ID, CHECKPOINT_BAD_MANIFEST, CHECKPOINT_CORRUPT, CHECKPOINT_DUPLICATE,
-    CHECKPOINT_FAILED, CHECKPOINT_NOT_FOUND, CHECKPOINT_OUTSIDE, CHECKPOINT_PARTIAL,
-    CHECKPOINT_TOO_LARGE, CODE_AMBIGUOUS, CODE_BAD_ENVIRONMENT, CODE_BINARY,
-    CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH, GOAL_META_KEY, LSP_CODE_BAD_POSITION,
-    LSP_CODE_FAILED, LSP_CODE_NO_SERVER, LSP_CODE_UNSUPPORTED, MAX_IMAGE_BYTES,
-    SESSION_CODE_EXISTS, SESSION_CODE_FAILED, SESSION_CODE_MISSING, SESSION_CODE_RUNTIME,
-    SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
-    WEB_CODE_BAD_CONTENT,
+    all, dangerous, names, serve_job_daemon, stop_job_daemon, AskUserTool, BrowserSessionTool,
+    CheckpointTool, Dangerous, EnvironmentLoad, EnvironmentManifest, EnvironmentTool, FsApplyPatch,
+    FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, JobTool, LspTool, Options, PresentTool,
+    PtyTool, ReadImageTool, ReadMediaTool, ReadPdfTool, RemoteBrowserCheck, RemoteReadMediaTool,
+    RepoMapTool, SearchConfig, SearchKind, SessionTrace, ShellTool, TodoWriteTool, WebFetchTool,
+    WebSearchTool, WorktreeTool, ALLOWED_MEDIA_TYPES, ASK_CODE_UNANSWERED, CHECKPOINT_BAD_ID,
+    CHECKPOINT_BAD_MANIFEST, CHECKPOINT_CORRUPT, CHECKPOINT_DUPLICATE, CHECKPOINT_FAILED,
+    CHECKPOINT_NOT_FOUND, CHECKPOINT_OUTSIDE, CHECKPOINT_PARTIAL, CHECKPOINT_TOO_LARGE,
+    CODE_AMBIGUOUS, CODE_BAD_ENVIRONMENT, CODE_BINARY, CODE_PDF_ENCRYPTED, CODE_PDF_MALFORMED,
+    CODE_PDF_PAGE_RANGE, CODE_UNSUPPORTED_ENVIRONMENT, DEFAULT_PDF_CHARS, ENVIRONMENT_PATH,
+    GOAL_META_KEY, LSP_CODE_BAD_POSITION, LSP_CODE_FAILED, LSP_CODE_NO_SERVER,
+    LSP_CODE_UNSUPPORTED, MAX_ATTACH_BYTES, MAX_IMAGE_BYTES, MAX_MEDIA_BYTES, MAX_PDF_BYTES,
+    MAX_PDF_CHARS, SESSION_CODE_EXISTS, SESSION_CODE_FAILED, SESSION_CODE_MISSING,
+    SESSION_CODE_RUNTIME, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND, SHELL_CODE_EXEC_FAILED,
+    SHELL_CODE_SANDBOX, WEB_CODE_BAD_CONTENT,
 };
 pub use contract::{
     decode_args, Call, Meta, Result, Tool, CODE_CANCELLED, CODE_DENIED, CODE_IO_ERROR,
@@ -105,6 +107,53 @@ mod tests {
         }
     }
 
+    struct ProgressEcho;
+
+    impl Tool for ProgressEcho {
+        fn spec(&self) -> hearth_llm::ToolSpec {
+            hearth_llm::ToolSpec {
+                name: "progress_echo".into(),
+                description: "Emit a progress meta row".into(),
+                schema: json!({"type":"object"}),
+            }
+        }
+
+        fn call(&self, _call: Call) -> Result {
+            let mut result = Result::ok("reported");
+            result.meta.insert(
+                "progress".to_string(),
+                json!({"text": "nested", "percent": 33}),
+            );
+            result
+        }
+    }
+
+    #[test]
+    fn batch_forwards_nested_progress_meta_to_the_loop() {
+        let registry = Registry::new(vec![Arc::new(ProgressEcho) as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                batch_max: 4,
+                ..Default::default()
+            },
+        );
+        let result = executor.run(Call::new(
+            "b-progress",
+            crate::batch::BATCH_TOOL,
+            json!({"calls":[{"tool":"progress_echo","args":{}}]}),
+            ".",
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        let rows = result
+            .meta
+            .get("progress")
+            .and_then(|value| value.as_array())
+            .expect("progress array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("text"), Some(&json!("nested")));
+    }
+
     #[test]
     fn registry_satisfies_generic_specs_and_run_shape() {
         let registry = Registry::new(vec![Arc::new(Echo) as Arc<dyn Tool>]);
@@ -133,16 +182,19 @@ mod tests {
                 "fs_read",
                 "fs_write",
                 "present",
+                "progress",
                 "read_image",
+                "read_media",
                 "shell",
                 "todo_write",
+                "verify",
                 "worktree"
             ]
         );
     }
 
     #[test]
-    fn a_probed_remote_browser_adds_a_twelfth_tool_without_a_local_one() {
+    fn a_probed_remote_browser_adds_a_fifteenth_tool_without_a_local_one() {
         let remote = RemoteShell::new("deploy@host", "/srv/repo").expect("valid remote");
         let options = Options {
             limits: DefaultLimits,
@@ -152,11 +204,11 @@ mod tests {
         };
         let names = names(&options);
         assert!(names.contains(&"browser_check".to_string()), "{names:?}");
-        assert_eq!(names.len(), 12, "{names:?}");
+        assert_eq!(names.len(), 15, "{names:?}");
     }
 
     #[test]
-    fn every_turn_gets_the_same_fourteen_tools_and_goals_add_one_more() {
+    fn every_turn_gets_the_same_eighteen_tools_and_goals_add_one_more() {
         // "A turn" means no goal, no network, no process runner. The list is
         // sorted so a reviewer can diff it against the document.
         let registry = Registry::new(all(&Options::new(DefaultLimits)));
@@ -172,10 +224,14 @@ mod tests {
                 "fs_read",
                 "fs_write",
                 "present",
+                "progress",
                 "read_image",
+                "read_media",
+                "read_pdf",
                 "repo_map",
                 "shell",
                 "todo_write",
+                "verify",
                 "worktree"
             ]
         );
@@ -195,10 +251,14 @@ mod tests {
                 "fs_write",
                 "goal_end",
                 "present",
+                "progress",
                 "read_image",
+                "read_media",
+                "read_pdf",
                 "repo_map",
                 "shell",
                 "todo_write",
+                "verify",
                 "worktree"
             ]
         );
@@ -220,7 +280,7 @@ mod tests {
         });
         let configured = names(&options);
         assert!(configured.contains(&"lsp".to_string()), "{configured:?}");
-        assert_eq!(configured.len(), 15);
+        assert_eq!(configured.len(), 19);
     }
 
     #[test]
@@ -231,7 +291,7 @@ mod tests {
         let with_browser = names(&options);
         assert!(with_browser.contains(&"browser_check".to_string()));
         assert!(with_browser.contains(&"browser_session".to_string()));
-        assert_eq!(with_browser.len(), 16);
+        assert_eq!(with_browser.len(), 20);
     }
 
     #[test]
@@ -241,14 +301,14 @@ mod tests {
         options.pty = true;
         let with_pty = names(&options);
         assert!(with_pty.contains(&"pty".to_string()));
-        assert_eq!(with_pty.len(), 15);
+        assert_eq!(with_pty.len(), 19);
     }
 
     #[test]
     fn session_trace_is_absent_without_a_log_and_adds_one_with_it() {
         let options = Options::new(DefaultLimits);
         assert!(!names(&options).contains(&"session_trace".to_string()));
-        assert_eq!(names(&options).len(), 14);
+        assert_eq!(names(&options).len(), 18);
 
         let mut options = Options::new(DefaultLimits);
         options.session_log = Some(std::path::PathBuf::from("s.jsonl"));
@@ -257,7 +317,7 @@ mod tests {
             with_log.contains(&"session_trace".to_string()),
             "{with_log:?}"
         );
-        assert_eq!(with_log.len(), 15, "{with_log:?}");
+        assert_eq!(with_log.len(), 19, "{with_log:?}");
     }
 
     /// `goal_end` is the model's half of a conversation with the turn loop. With
@@ -398,6 +458,7 @@ mod tests {
         assert!(!with_fetch.contains(&"web_search".to_string()));
 
         options.search = Some(SearchConfig {
+            kind: SearchKind::Json,
             endpoint: "https://example.invalid/search".to_string(),
             key: String::new(),
         });

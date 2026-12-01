@@ -65,7 +65,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | 缺口 | 决策 | 理由（以及落败的备选） |
 | --- | --- | --- |
 | `web_fetch`、`web_search`、市场抓取 | **Rust**，新的 L1 crate `hearth-net` | TLS 已经在预算里了（`rustls`+`ring`+`webpki-roots`）。把 `crates/llm/src/openai.rs` 里那个阻塞 HTTP 客户端的通用部分抽出来。*落败：* 单独一个 Go 辅助程序——没有吞吐量论据，而且会把工具链翻倍 |
-| `web_search` 后端 | **可配置端点**，不内置抓取 | 搜索需要一个服务；无 key 的 HTML 抓取会静默坏掉。配置键 `search.endpoint`/`search.key`，缺了 ⇒ 工具带着清楚的报错拒绝（fail closed） |
+| `web_search` 后端 | **可配置端点 + 可选内置 DuckDuckGo/Bing HTML** | 通用端点仍是 `search.endpoint`/`search.key`；额外提供免 key 的 `search.provider:"duckduckgo"` 或 `"bing"`，但默认不启用——无 key 的 HTML 抓取会随页面改版静默坏掉，而且查询会离开本机，必须由操作者显式打开。JSON 端点、DDG 页面、Bing 页面、非 JSON 回复、无结果链接都有测试 |
 | `read_image` | **Rust**，P4 完成 | `Message` 多了 `parts: Vec<ContentPart>`（`serde(skip)`，所以冻结的契约 JSON 逐字节不变），OpenAI 构造器发出带 `data:` URI 的 `{"type":"image_url"}`，`read_image` 通过 `Result.parts` 返回字节——永不走日志，日志里留的是 `meta.imagePath`/`mediaType`/`bytes`，后续轮次重新读文件。端到端实测：第二个请求体里含 `data:image/png;base64,…`，21 行的日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片 |
 | `worktree` | **Rust**，shell 出去调 `git` | `crates/tool/src/builtin/shell.rs` 已经通过 `hearth-exec` spawn，所以树杀和沙箱免费继承 |
 | `present` | **Rust**，很小 | 写一份 Web UI 会读的 manifest；没有新依赖 |
@@ -354,7 +354,7 @@ Node 自己的记账对得上，也解释了钱花在哪：`rss 55.9 MB`、
 - **一次协议改动。** 帧需要一个插件 id，因为一条 stdout 流会承载好几个插件的应答。`PROTOCOL.md` 今天没有这个字段。
 
 **启用一个插件就立刻为它付费，不管有没有被调用。**
-`crates/cli/src/wiring.rs:808-840` 在 wiring 期间加载 `plugins.enabled` 里的每个名字，因为模型在第一次请求之前就需要工具 schema，而那些 schema 来自活管道上的 `tools/list`。延迟 spawn 需要一份带失效故事的缓存工具列表；那是一个设计决策，不是疏忽，本文不做。
+`crates/runtime/src/wiring.rs:808-840` 在 wiring 期间加载 `plugins.enabled` 里的每个名字，因为模型在第一次请求之前就需要工具 schema，而那些 schema 来自活管道上的 `tools/list`。延迟 spawn 需要一份带失效故事的缓存工具列表；那是一个设计决策，不是疏忽，本文不做。
 
 **这对 §2.6 有什么影响。** 建议对一两个插件仍然成立，而上面的内存列现在是它的一部分。它改变的是剩余工作的*优先级*：选 Python 而不是 TypeScript，每个插件省 11.6 MB 私有；而共享一个解释器每插件省约 12.5 MB，原生插件省 18.4 MB——所以**在这条轴上，进程架构压过语言选择**，而一个必须常驻的插件是 `exec` 或 WASM 最强的理由。
 
@@ -384,7 +384,7 @@ Node 自己的记账对得上，也解释了钱花在哪：`rss 55.9 MB`、
   `tools={n}` … is at least seven"；
 - `crates/tool/README.md:16` —— 七个名字，逐个拼出来；
 - `crates/tool/src/builtin/mod.rs:1` 与 `:21` —— 模块文档与 `all()`；
-- `crates/cli/src/wiring.rs:14` —— "the frozen seven names"。
+- `crates/runtime/src/wiring.rs:14` —— "the frozen seven names"。
 
 ## 4. 为什么事件日志不需要升版本
 

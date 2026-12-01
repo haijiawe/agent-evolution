@@ -19,7 +19,9 @@ use serde_json::{json, Value};
 use hearth_session::decision::DecisionWatcher;
 use hearth_session::fork::{fork, ForkOptions, ERR_FORK_POINT_MID_TURN};
 use hearth_session::projection::{Projection, TURN_ABORTED};
-use hearth_session::store::{Options, Store, Tail};
+use hearth_session::store::{
+    read_values_after, read_values_before, visit_values, Options, Store, Tail,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -323,6 +325,30 @@ fn unsupported_version_refuses_without_touching_the_file() {
 }
 
 #[test]
+fn a_paged_read_still_refuses_a_later_unknown_version() {
+    let dir = TempDir::new("version-after-window");
+    let path = dir.join("mixed.jsonl");
+    let mut text = String::new();
+    for seq in 1..=5 {
+        text.push_str(
+            &event(seq, "user/message", 1, 0, json!({"text": seq}))
+                .canonical()
+                .unwrap(),
+        );
+        text.push('\n');
+    }
+    text.push_str("{\"v\":2,\"seq\":6,\"id\":\"e6\",\"ts\":6,\"session\":\"s1\",\"type\":\"turn/start\",\"payload\":{}}\n");
+    fs::write(&path, text.as_bytes()).unwrap();
+
+    let error = read_values_after(&path, 0, 1).expect_err("the late v2 must still refuse the file");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedVersion);
+    assert!(
+        read_values_after(&path, 0, 0).is_err(),
+        "a zero-length page must not bypass the version gate"
+    );
+}
+
+#[test]
 fn unsupported_version_in_the_middle_also_refuses() {
     let dir = TempDir::new("version-mid");
     let path = dir.join("mixed.jsonl");
@@ -374,6 +400,81 @@ fn append_assigns_dense_sequences_and_read_from_filters() {
         })
         .unwrap();
     assert_eq!(seen, vec![3, 4, 5, 6]);
+    store.close().unwrap();
+}
+
+#[test]
+fn value_readers_take_only_the_window_they_need() {
+    let dir = TempDir::new("value-window");
+    let path = dir.join("window.jsonl");
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    for i in 1..=5 {
+        store
+            .append(&event(0, "user/message", 1, 0, json!({ "text": i })))
+            .unwrap();
+    }
+    store.close().unwrap();
+
+    let after = read_values_after(&path, 2, 2).unwrap();
+    let after_seqs: Vec<u64> = after
+        .iter()
+        .map(|value| value["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(after_seqs, vec![3, 4]);
+
+    let before = read_values_before(&path, 5, 2).unwrap();
+    let before_seqs: Vec<u64> = before
+        .iter()
+        .map(|value| value["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(before_seqs, vec![3, 4]);
+
+    let mut visited = 0;
+    visit_values(&path, |_| {
+        visited += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(visited, 5, "every complete record must be visited");
+}
+
+#[test]
+fn project_from_store_streams_the_same_snapshot() {
+    let dir = TempDir::new("streamed-project");
+    let path = dir.join("streamed.jsonl");
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .unwrap();
+    for event in synthetic_events() {
+        store.append(&event).unwrap();
+    }
+
+    let streamed = Projection::from_store(&store).expect("stream projection");
+    let mut events = Vec::new();
+    store
+        .read_from(0, |event| {
+            events.push(event.clone());
+            Ok(())
+        })
+        .unwrap();
+    let materialized = Projection::project(&events).expect("materialized projection");
+    assert_eq!(
+        canonical(&streamed).unwrap(),
+        canonical(&materialized).unwrap(),
+        "streaming and materialized folds must produce the same snapshot"
+    );
     store.close().unwrap();
 }
 
@@ -610,6 +711,75 @@ fn read_from_ignores_a_torn_tail_written_after_open() {
         })
         .unwrap();
     assert_eq!(seen, vec![1], "the partial trailing record is not consumed");
+}
+
+#[test]
+fn tail_offset_stops_before_a_partial_line() {
+    let dir = TempDir::new("tail-offset");
+    let path = dir.join("tail.jsonl");
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: 0,
+            no_fsync: true,
+        },
+    )
+    .expect("open store");
+
+    let first = event(1, "session/start", 0, 0, json!({"model": "m"}));
+    store.append(&first).expect("append first");
+    assert_eq!(
+        store.tail_offset().expect("tail after first"),
+        fs::metadata(&path).unwrap().len(),
+        "a complete final newline is the tail"
+    );
+
+    let second = event(2, "turn/start", 1, 0, json!({}));
+    let text = second.canonical().expect("canonical second");
+    let before_partial = fs::metadata(&path).unwrap().len();
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open partial");
+        file.write_all(text.as_bytes()).expect("write partial");
+        file.flush().expect("flush partial");
+    }
+    assert_eq!(
+        store.tail_offset().expect("tail before partial"),
+        before_partial,
+        "a line without its newline is not a record"
+    );
+
+    let mut seen = Vec::new();
+    let same = store
+        .read_after(before_partial, |event| {
+            seen.push(event.seq);
+            Ok(())
+        })
+        .expect("read partial");
+    assert!(seen.is_empty(), "half a record is not consumed");
+    assert_eq!(same, before_partial, "the cursor must not advance");
+
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("finish partial");
+        file.write_all(b"\n").expect("write newline");
+        file.flush().expect("flush newline");
+    }
+    seen.clear();
+    let moved = store
+        .read_after(same, |event| {
+            seen.push(event.seq);
+            Ok(())
+        })
+        .expect("read completed line");
+    assert_eq!(seen, vec![2], "the completed record is read once");
+    assert!(moved > same);
 }
 
 #[test]
@@ -989,6 +1159,30 @@ fn fork_from_torn_parent_copies_only_complete_records() {
         fs::read(&parent_path).unwrap().len(),
         before + br#"{"v":1,"seq":6,"id":"torn""#.len()
     );
+}
+
+#[test]
+fn fork_refuses_a_version_it_cannot_read_after_the_cut() {
+    let dir = TempDir::new("fork-later-version");
+    let parent_path = dir.join("parent.jsonl");
+    write_parent_log(&parent_path, 1);
+    let mut text = fs::read_to_string(&parent_path).unwrap();
+    text.push_str(
+        r#"{"v":2,"seq":6,"id":"future","ts":1700000000000,"session":"parent","type":"turn/end","payload":{}}"#,
+    );
+    text.push('\n');
+    fs::write(&parent_path, text).unwrap();
+
+    let target_path = dir.join("child.jsonl");
+    let error = fork(&ForkOptions {
+        parent_path,
+        target_path: target_path.clone(),
+        target_id: "child".to_string(),
+        at: 0,
+    })
+    .expect_err("a later format version must refuse the whole parent");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedVersion);
+    assert!(!target_path.exists());
 }
 
 #[test]

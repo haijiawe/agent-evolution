@@ -43,6 +43,12 @@ pub const WORKTREE_CODE_NOT_A_REPO: &str = "not_a_git_repo";
 pub const WORKTREE_CODE_BAD_CONTENT: &str = "bad_content";
 /// The target path is already taken.
 pub const WORKTREE_CODE_NAME_EXISTS: &str = "already_exists";
+/// The parent or child checkout has uncommitted work, so a merge or reclaim
+/// would either hide it or discard it.
+pub const WORKTREE_CODE_DIRTY: &str = "worktree_dirty";
+/// The branch is not fully contained in the current HEAD, so reclaim must not
+/// delete it.
+pub const WORKTREE_CODE_UNMERGED: &str = "worktree_unmerged";
 /// The sandbox enforcer refused to start git.
 pub const WORKTREE_CODE_SANDBOX: &str = "sandbox_refused";
 
@@ -66,6 +72,10 @@ pub struct WorktreeTool {
     limits: Limits,
     runner: Option<Arc<dyn Runner + Send + Sync>>,
     sandbox: Option<Arc<dyn Sandbox>>,
+    /// The harness's own worktree root (`<dataDir>/worktrees`), where a
+    /// subagent's isolated checkout lives. The tool can list, merge and reclaim
+    /// those too, even though they sit outside the workspace.
+    extra_root: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +98,14 @@ impl WorktreeTool {
             limits,
             runner: None,
             sandbox: None,
+            extra_root: None,
         }
+    }
+
+    /// Also manage the harness's subagent worktrees at `root`.
+    pub fn with_extra_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.extra_root = Some(root.into());
+        self
     }
 
     pub fn with_runner(mut self, runner: Arc<dyn Runner + Send + Sync>) -> Self {
@@ -248,6 +265,49 @@ impl WorktreeTool {
         )
     }
 
+    /// Resolve a name to the primary workspace checkout or, for a subagent
+    /// worktree, the harness root. The primary wins when both exist so a model
+    /// can never redirect an action by creating a same-named directory.
+    fn path_for(&self, workspace: &Path, name: &str) -> PathBuf {
+        let primary = worktree_path(workspace, name);
+        if primary.exists() {
+            return primary;
+        }
+        if let Some(root) = &self.extra_root {
+            let candidate = root.join(name);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+        primary
+    }
+
+    /// The branch a worktree is actually on.
+    ///
+    /// A subagent worktree is created as `hearth/<name>`, and an operator may
+    /// rename any branch later; assuming the worktree name is the branch name
+    /// would merge or delete the wrong ref. Ask git instead.
+    fn branch_of(&self, path: &Path, action: &str) -> std::result::Result<String, Result> {
+        let argv = ["rev-parse", "--abbrev-ref", "HEAD"];
+        let executed = self.run_git(path, &argv)?;
+        if executed.exit_code != 0 {
+            return Err(self.git_failure(action, &argv, &executed, ""));
+        }
+        let branch = String::from_utf8_lossy(&executed.stdout).trim().to_string();
+        if branch.is_empty() || branch == "HEAD" {
+            return Err(self.bounded(
+                true,
+                WORKTREE_CODE_GIT_FAILED,
+                format!(
+                    "worktree: the checkout at {} is not on a branch (detached HEAD), so there is no branch to {action}.\n[hint] check out a branch there first\n",
+                    path.display()
+                ),
+                vec![("path", json!(path.to_string_lossy()))],
+            ));
+        }
+        Ok(branch)
+    }
+
     fn create(&self, workspace: &Path, name: &str) -> Result {
         let path = worktree_path(workspace, name);
         let path_text = path.to_string_lossy().into_owned();
@@ -332,7 +392,7 @@ impl WorktreeTool {
             Err(message) => return self.bad_content(&message, &text),
         };
 
-        let roots = worktree_roots(workspace);
+        let roots = worktree_roots(workspace, self.extra_root.as_deref());
         let total = entries.len();
         let mut lines: Vec<String> = Vec::new();
         for entry in &entries {
@@ -352,9 +412,12 @@ impl WorktreeTool {
         lines.sort();
 
         let count = lines.len();
-        let root = worktree_root(workspace);
+        let mut root = worktree_root(workspace).display().to_string();
+        if let Some(extra) = &self.extra_root {
+            root.push_str(&format!(" and {}", extra.display()));
+        }
         let output = if lines.is_empty() {
-            let mut output = format!("no worktrees under {}\n", root.display());
+            let mut output = format!("no worktrees under {root}\n");
             if total > 0 {
                 output.push_str(&format!(
                     "(git reports {total} worktree(s) elsewhere; only this directory is listed)\n"
@@ -370,7 +433,7 @@ impl WorktreeTool {
     }
 
     fn remove(&self, workspace: &Path, name: &str) -> Result {
-        let path = worktree_path(workspace, name);
+        let path = self.path_for(workspace, name);
         let path_text = path.to_string_lossy().into_owned();
         let argv = ["worktree", "remove", "--force", path_text.as_str()];
         let executed = match self.run_git(workspace, &argv) {
@@ -424,6 +487,191 @@ impl WorktreeTool {
             output.push('\n');
         }
         self.bounded(false, "", output, vec![("path", json!(path_text))])
+    }
+
+    /// Merge the worktree's branch into the branch the parent is on.
+    ///
+    /// Only a clean parent and a clean child are accepted: an uncommitted change
+    /// has no commit for git to merge, and merging over a dirty parent makes the
+    /// resulting tree impossible to attribute. A conflict is reported with git's
+    /// own output; this call never resolves or aborts it.
+    fn merge(&self, workspace: &Path, name: &str) -> Result {
+        let path = self.path_for(workspace, name);
+        let path_text = path.to_string_lossy().into_owned();
+        if !path_exists(&path) {
+            return self.bounded(
+                true,
+                CODE_NOT_FOUND,
+                format!(
+                    "worktree: no worktree named {name:?} at {path_text}; nothing was merged.\n[hint] run {{\"action\":\"list\"}} to see the registered worktrees\n"
+                ),
+                vec![("name", json!(name))],
+            );
+        }
+        let parent_status = match self.run_git(workspace, &["status", "--porcelain"]) {
+            Ok(executed) if executed.exit_code == 0 => executed,
+            Ok(executed) => {
+                return self.git_failure("merge", &["status", "--porcelain"], &executed, "")
+            }
+            Err(result) => return result,
+        };
+        if !clean_except_untracked_hearth(&String::from_utf8_lossy(&parent_status.stdout)) {
+            return self.bounded(
+                true,
+                WORKTREE_CODE_DIRTY,
+                format!(
+                    "worktree: the parent checkout has uncommitted changes; {name:?} was not merged.\n[hint] commit or stash the parent first, so the merge result has one attributable base. Untracked files under .hearth/ (the tool's own worktrees) are ignored; tracked .hearth/ changes are not\n"
+                ),
+                vec![("name", json!(name))],
+            );
+        }
+        let child_status = match self.run_git(&path, &["status", "--porcelain"]) {
+            Ok(executed) if executed.exit_code == 0 => executed,
+            Ok(executed) => {
+                return self.git_failure("merge", &["status", "--porcelain"], &executed, "")
+            }
+            Err(result) => return result,
+        };
+        if !String::from_utf8_lossy(&child_status.stdout)
+            .trim()
+            .is_empty()
+        {
+            return self.bounded(
+                true,
+                WORKTREE_CODE_DIRTY,
+                format!(
+                    "worktree: {name:?} has uncommitted changes, and a merge only carries commits; nothing was merged.\n[hint] commit them on the worktree's branch in {path_text}, then retry\n"
+                ),
+                vec![("name", json!(name))],
+            );
+        }
+        let branch = match self.branch_of(&path, "merge") {
+            Ok(branch) => branch,
+            Err(result) => return result,
+        };
+        let argv = ["merge", "--no-ff", "--no-edit", branch.as_str()];
+        let executed = match self.run_git(workspace, &argv) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if executed.exit_code != 0 {
+            return self.git_failure(
+                "merge",
+                &argv,
+                &executed,
+                "[state] if git stopped on a conflict the parent is still mid-merge; resolve it and commit, or run `git merge --abort`, before retrying",
+            );
+        }
+        let mut output = format!(
+            "merged worktree {name:?} (branch {branch}) into the current branch\npath: {path_text}\ncommand: git {}\n",
+            argv.join(" ")
+        );
+        let details = git_output_text(&executed);
+        if !details.is_empty() {
+            output.push('\n');
+            output.push_str("[git]\n");
+            output.push_str(&details);
+            output.push('\n');
+        }
+        output.push_str(&format!(
+            "[hint] the worktree is kept for review; reclaim it with {{\"action\":\"reclaim\",\"name\":{name:?}}} once the merged result is accepted\n"
+        ));
+        self.bounded(false, "", output, vec![("name", json!(name))])
+    }
+
+    /// Remove a worktree whose branch is already fully merged. Uncommitted work
+    /// and unmerged commits are refused, not discarded: `remove` remains the
+    /// explicit destructive action.
+    fn reclaim(&self, workspace: &Path, name: &str) -> Result {
+        let path = self.path_for(workspace, name);
+        let path_text = path.to_string_lossy().into_owned();
+        if !path_exists(&path) {
+            return self.bounded(
+                true,
+                CODE_NOT_FOUND,
+                format!(
+                    "worktree: no worktree named {name:?} at {path_text}; nothing was reclaimed.\n[hint] run {{\"action\":\"list\"}} to see the registered worktrees\n"
+                ),
+                vec![("name", json!(name))],
+            );
+        }
+        let status = match self.run_git(&path, &["status", "--porcelain"]) {
+            Ok(executed) if executed.exit_code == 0 => executed,
+            Ok(executed) => {
+                return self.git_failure("reclaim", &["status", "--porcelain"], &executed, "")
+            }
+            Err(result) => return result,
+        };
+        if !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
+            return self.bounded(
+                true,
+                WORKTREE_CODE_DIRTY,
+                format!(
+                    "worktree: {name:?} has uncommitted changes; reclaim will not discard them.\n[hint] commit them first, or use {{\"action\":\"remove\",\"name\":{name:?}}} if you really mean to discard them\n"
+                ),
+                vec![("name", json!(name))],
+            );
+        }
+        let branch_name = match self.branch_of(&path, "reclaim") {
+            Ok(branch) => branch,
+            Err(result) => return result,
+        };
+        let merged = match self.run_git(
+            workspace,
+            &["merge-base", "--is-ancestor", branch_name.as_str(), "HEAD"],
+        ) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if merged.exit_code != 0 {
+            return self.bounded(
+                true,
+                WORKTREE_CODE_UNMERGED,
+                format!(
+                    "worktree: branch {branch_name:?} is not an ancestor of HEAD; reclaim will not delete unmerged commits.\n[hint] merge it first with {{\"action\":\"merge\",\"name\":{name:?}}}, or keep the worktree for review\n"
+                ),
+                vec![("name", json!(name))],
+            );
+        }
+        let argv = ["worktree", "remove", "--force", path_text.as_str()];
+        let executed = match self.run_git(workspace, &argv) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if executed.exit_code != 0 {
+            return self.git_failure("reclaim", &argv, &executed, "");
+        }
+        let branch = ["branch", "-d", branch_name.as_str()];
+        let branch_executed = match self.run_git(workspace, &branch) {
+            Ok(executed) => executed,
+            Err(result) => return result,
+        };
+        if branch_executed.exit_code != 0 {
+            return self.git_failure(
+                "reclaim",
+                &branch,
+                &branch_executed,
+                &format!(
+                    "[state] the worktree at {path_text} was removed, but branch {branch_name} still exists because git refused to delete it; the work is not lost"
+                ),
+            );
+        }
+        let mut output = format!(
+            "reclaimed worktree {name:?}\npath: {path_text}\nbranch: {branch_name} (deleted)\n"
+        );
+        let details = git_output_text(&executed);
+        if !details.is_empty() {
+            output.push('\n');
+            output.push_str("[git]\n");
+            output.push_str(&details);
+            output.push('\n');
+        }
+        self.bounded(
+            false,
+            "",
+            output,
+            vec![("name", json!(name)), ("path", json!(path_text))],
+        )
     }
 }
 
@@ -895,10 +1143,10 @@ impl Tool for WorktreeTool {
             None => "Process: git runs with the user's own privileges and can read or write any repository the user can reach. Nothing here confines it.".to_string(),
         };
         let description = format!(
-            "Create, list or remove an isolated checkout of the workspace, one git worktree per turn.\n\n\
-When to use: edit, build or experiment without dirtying the main working tree, or keep two turns from seeing each other's uncommitted changes. The copy is a git worktree on its own branch at <workspace>/.hearth/worktrees/<name>: committed content only — untracked files are absent, nothing is stashed, and results are not merged back. Merge the branch yourself with the shell tool.\n\n\
+            "Create, list, remove, merge or reclaim an isolated checkout of the workspace, one git worktree per turn.\n\n\
+When to use: edit, build or experiment without dirtying the main working tree, or keep two turns from seeing each other's uncommitted changes. The copy is a git worktree on its own branch at <workspace>/.hearth/worktrees/<name>, or under <dataDir>/worktrees/<name> for a subagent: committed content only — untracked files are absent and nothing is stashed. A child that committed on the branch can be merged back explicitly; uncommitted changes are never merged.\n\n\
 When not to use: the workspace is not a git repository (the call fails and says so), or the job is one file fs_edit can handle in place. Not a backup and not a way to copy files.\n\n\
-Actions: create needs name and returns the absolute path and branch; list prints name<TAB>path<TAB>branch for worktrees under that directory; remove needs name and discards uncommitted changes there with `git worktree remove --force`, so commit first.\n\n\
+Actions: create needs name and returns the absolute path and branch; list prints name<TAB>path<TAB>branch for worktrees under that directory; remove needs name and discards uncommitted changes there with `git worktree remove --force`, so commit first; merge needs name, requires clean parent and child checkouts, and merges the branch into the current branch with `git merge --no-ff`; reclaim needs name and removes it only when the child is clean and its branch is already an ancestor of HEAD.\n\n\
 Name: 1-64 characters from A-Z a-z 0-9 . _ - , not \".\" or \"..\"; it becomes both the directory and the branch name.\n\n\
 Every failure is is_error and carries git's own message; read it before retrying.\n\n{containment}"
         );
@@ -910,8 +1158,8 @@ Every failure is is_error and carries git's own message; read it before retrying
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["create", "list", "remove"],
-                        "description": "What to do: create a worktree, list the ones under <workspace>/.hearth/worktrees/, or remove one."
+                        "enum": ["create", "list", "remove", "merge", "reclaim"],
+                        "description": "What to do: create a worktree, list the ones under <workspace>/.hearth/worktrees/, remove one destructively, merge its branch into the current branch, or reclaim a clean already-merged one."
                     },
                     "name": {
                         "type": "string",
@@ -934,7 +1182,7 @@ Every failure is is_error and carries git's own message; read it before retrying
             Err(result) => return result,
         };
         match args.action.trim().to_ascii_lowercase().as_str() {
-            "create" | "remove" => {
+            "create" | "remove" | "merge" | "reclaim" => {
                 // Validation happens before any path is built or any process
                 // starts: a rejected name never reaches git as an argument.
                 if let Err(reason) = validate_name(&args.name) {
@@ -945,17 +1193,18 @@ Every failure is is_error and carries git's own message; read it before retrying
                         ),
                     );
                 }
-                if args.action.trim().eq_ignore_ascii_case("create") {
-                    self.create(&workspace, &args.name)
-                } else {
-                    self.remove(&workspace, &args.name)
+                match args.action.trim().to_ascii_lowercase().as_str() {
+                    "create" => self.create(&workspace, &args.name),
+                    "remove" => self.remove(&workspace, &args.name),
+                    "merge" => self.merge(&workspace, &args.name),
+                    _ => self.reclaim(&workspace, &args.name),
                 }
             }
             "list" => self.list(&workspace),
             other => Result::error(
                 ERR_BAD_ARGS,
                 format!(
-                    "worktree: unknown action {other:?}; use \"create\", \"list\" or \"remove\" (for example {{\"action\":\"list\"}})"
+                    "worktree: unknown action {other:?}; use \"create\", \"list\", \"remove\", \"merge\" or \"reclaim\" (for example {{\"action\":\"list\"}})"
                 ),
             ),
         }
@@ -1108,19 +1357,58 @@ fn fold_case(text: &str) -> String {
     }
 }
 
-/// Every spelling of `<workspace>/.hearth/worktrees` that git might print: the
-/// path as given, and its canonical form (git reports resolved paths, so a
-/// symlinked workspace or a short name would otherwise never match).
-fn worktree_roots(workspace: &Path) -> Vec<String> {
+/// Is `git status --porcelain` clean apart from untracked entries under
+/// `.hearth/`?
+///
+/// The tool creates `<workspace>/.hearth/worktrees/...`, so a literal "empty
+/// status" would make `merge` permanently refuse. Excluding the whole `.hearth`
+/// path is too broad: a tracked file there is real work. This ignores only `??`
+/// entries whose path is exactly `.hearth` or starts with `.hearth/`.
+fn clean_except_untracked_hearth(status: &str) -> bool {
+    for line in status.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() < 2 {
+            return false;
+        }
+        let (code, rest) = line.split_at(2);
+        let path = rest.trim_start().trim_matches('"');
+        if code == "??" && (path == ".hearth" || path.starts_with(".hearth/")) {
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+/// Every spelling of the worktree roots git might print: the workspace root and,
+/// when configured, the harness's subagent root. Each is included as given and
+/// canonicalised, because git reports resolved paths and a symlinked directory
+/// or a short name would otherwise never match.
+fn worktree_roots(workspace: &Path, extra: Option<&Path>) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
     let mut bases = vec![workspace.to_path_buf()];
     if let Ok(canonical) = std::fs::canonicalize(workspace) {
         bases.push(canonical);
     }
-    let mut roots: Vec<String> = Vec::new();
     for base in bases {
         let root = fold_case(&trim_path_text(&worktree_root(&base).to_string_lossy()));
         if !root.is_empty() && !roots.contains(&root) {
             roots.push(root);
+        }
+    }
+    if let Some(extra) = extra {
+        let mut bases = vec![extra.to_path_buf()];
+        if let Ok(canonical) = std::fs::canonicalize(extra) {
+            bases.push(canonical);
+        }
+        for base in bases {
+            let root = fold_case(&trim_path_text(&base.to_string_lossy()));
+            if !root.is_empty() && !roots.contains(&root) {
+                roots.push(root);
+            }
         }
     }
     roots
@@ -1362,7 +1650,7 @@ mod tests {
         assert_eq!(spec.schema["type"], json!("object"));
         assert_eq!(
             spec.schema["properties"]["action"]["enum"],
-            json!(["create", "list", "remove"])
+            json!(["create", "list", "remove", "merge", "reclaim"])
         );
         assert_eq!(spec.schema["properties"]["name"]["type"], json!("string"));
         assert_eq!(spec.schema["required"], json!(["action"]));
@@ -1373,6 +1661,10 @@ mod tests {
         // kept the facts a caller must know before running one: where the
         // checkout lands, what it does not carry, and that failures are data.
         assert!(description.contains(".hearth/worktrees/"), "{description}");
+        assert!(
+            description.contains("<dataDir>/worktrees/"),
+            "a subagent root is discoverable from the tool text: {description}"
+        );
         assert!(
             description.contains("committed content only"),
             "{description}"
@@ -1444,6 +1736,209 @@ mod tests {
             listed.output
         );
         assert_eq!(listed.meta.get("count"), Some(&json!(0)));
+
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn a_committed_worktree_merges_and_then_reclaims() {
+        if !git_works() {
+            println!(
+                "skipping a_committed_worktree_merges_and_then_reclaims: git is not available"
+            );
+            return;
+        }
+        let workspace = scratch("merge");
+        init_repo(&workspace);
+        let worktree = workspace.join(".hearth").join("worktrees").join("wt-merge");
+
+        let created = tool().call(call(
+            &workspace,
+            json!({"action":"create","name":"wt-merge"}),
+        ));
+        assert!(!created.is_error, "create failed: {}", created.output);
+        std::fs::write(worktree.join("child.txt"), "from the child\n").expect("write");
+        git(&worktree, &["add", "child.txt"]);
+        git(&worktree, &["commit", "-q", "-m", "child work"]);
+
+        let merged = tool().call(call(
+            &workspace,
+            json!({"action":"merge","name":"wt-merge"}),
+        ));
+        assert!(!merged.is_error, "merge failed: {}", merged.output);
+        assert!(workspace.join("child.txt").exists(), "{}", merged.output);
+
+        let reclaimed = tool().call(call(
+            &workspace,
+            json!({"action":"reclaim","name":"wt-merge"}),
+        ));
+        assert!(!reclaimed.is_error, "reclaim failed: {}", reclaimed.output);
+        assert!(!worktree.exists(), "{} should be gone", worktree.display());
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "wt-merge"])
+            .current_dir(&workspace)
+            .output()
+            .expect("git branch");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+            "the reclaimed branch must be deleted"
+        );
+
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn a_subagent_worktree_outside_the_workspace_can_be_merged_and_reclaimed() {
+        if !git_works() {
+            println!("skipping a_subagent_worktree_outside_the_workspace_can_be_merged_and_reclaimed: git is not available");
+            return;
+        }
+        let workspace = scratch("subagent-wt");
+        init_repo(&workspace);
+        let extra = scratch("subagent-root");
+        std::fs::create_dir_all(&extra).expect("create extra root");
+        let path = extra.join("child");
+        let path_text = path.to_string_lossy().into_owned();
+        git(
+            &workspace,
+            &["worktree", "add", "-b", "hearth/child", path_text.as_str()],
+        );
+        std::fs::write(path.join("child.txt"), "from the subagent\n").expect("write");
+        git(&path, &["add", "child.txt"]);
+        git(&path, &["commit", "-q", "-m", "subagent work"]);
+
+        let tool = WorktreeTool::new(Limits::default()).with_extra_root(extra.clone());
+        let listed = tool.call(call(&workspace, json!({"action":"list"})));
+        assert!(!listed.is_error, "list failed: {}", listed.output);
+        assert!(
+            listed.output.contains("child\t") && listed.output.contains("hearth/child"),
+            "{}",
+            listed.output
+        );
+
+        let merged = tool.call(call(&workspace, json!({"action":"merge","name":"child"})));
+        assert!(!merged.is_error, "merge failed: {}", merged.output);
+        assert!(workspace.join("child.txt").exists(), "{}", merged.output);
+
+        let reclaimed = tool.call(call(&workspace, json!({"action":"reclaim","name":"child"})));
+        assert!(!reclaimed.is_error, "reclaim failed: {}", reclaimed.output);
+        assert!(!path.exists(), "{} should be gone", path.display());
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "hearth/child"])
+            .current_dir(&workspace)
+            .output()
+            .expect("git branch");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+            "the reclaimed branch must be deleted"
+        );
+
+        let _ = std::fs::remove_dir_all(&workspace);
+        let _ = std::fs::remove_dir_all(&extra);
+    }
+
+    #[test]
+    fn untracked_dot_hearth_is_ignored_but_tracked_changes_are_not() {
+        assert!(clean_except_untracked_hearth(
+            "?? .hearth/\n?? .hearth/worktrees/wt\n"
+        ));
+        assert!(!clean_except_untracked_hearth(" M .hearth/state.json\n"));
+        assert!(!clean_except_untracked_hearth("?? notes.txt\n"));
+        assert!(!clean_except_untracked_hearth("A  .hearth/new.txt\n"));
+    }
+
+    #[test]
+    fn merge_refuses_a_tracked_change_under_dot_hearth() {
+        if !git_works() {
+            println!(
+                "skipping merge_refuses_a_tracked_change_under_dot_hearth: git is not available"
+            );
+            return;
+        }
+        let workspace = scratch("hearth-tracked");
+        init_repo(&workspace);
+        std::fs::create_dir_all(workspace.join(".hearth")).expect("create .hearth");
+        std::fs::write(workspace.join(".hearth").join("state.txt"), "one\n").expect("write");
+        git(&workspace, &["add", ".hearth/state.txt"]);
+        git(&workspace, &["commit", "-q", "-m", "track hearth state"]);
+
+        let created = tool().call(call(
+            &workspace,
+            json!({"action":"create","name":"wt-hearth"}),
+        ));
+        assert!(!created.is_error, "create failed: {}", created.output);
+        let worktree = workspace
+            .join(".hearth")
+            .join("worktrees")
+            .join("wt-hearth");
+        std::fs::write(worktree.join("child.txt"), "child\n").expect("write");
+        git(&worktree, &["add", "child.txt"]);
+        git(&worktree, &["commit", "-q", "-m", "child work"]);
+
+        std::fs::write(workspace.join(".hearth").join("state.txt"), "two\n").expect("modify");
+        let merged = tool().call(call(
+            &workspace,
+            json!({"action":"merge","name":"wt-hearth"}),
+        ));
+        assert!(merged.is_error, "{}", merged.output);
+        assert_eq!(merged.code, WORKTREE_CODE_DIRTY, "{}", merged.output);
+        assert!(
+            !workspace.join("child.txt").exists(),
+            "a dirty parent must stop the merge before it changes the tree"
+        );
+
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn reclaim_refuses_unmerged_work_and_merge_refuses_a_dirty_child() {
+        if !git_works() {
+            println!("skipping reclaim_refuses_unmerged_work_and_merge_refuses_a_dirty_child: git is not available");
+            return;
+        }
+        let workspace = scratch("reclaim-guard");
+        init_repo(&workspace);
+        let worktree = workspace.join(".hearth").join("worktrees").join("wt-guard");
+
+        let created = tool().call(call(
+            &workspace,
+            json!({"action":"create","name":"wt-guard"}),
+        ));
+        assert!(!created.is_error, "create failed: {}", created.output);
+
+        // Uncommitted child work is not merged, and reclaim must not delete it.
+        std::fs::write(worktree.join("draft.txt"), "uncommitted\n").expect("write");
+        let merged = tool().call(call(
+            &workspace,
+            json!({"action":"merge","name":"wt-guard"}),
+        ));
+        assert!(merged.is_error, "{}", merged.output);
+        assert_eq!(merged.code, WORKTREE_CODE_DIRTY, "{}", merged.output);
+
+        let reclaimed = tool().call(call(
+            &workspace,
+            json!({"action":"reclaim","name":"wt-guard"}),
+        ));
+        assert!(reclaimed.is_error, "{}", reclaimed.output);
+        assert_eq!(reclaimed.code, WORKTREE_CODE_DIRTY, "{}", reclaimed.output);
+        assert!(
+            worktree.join("draft.txt").exists(),
+            "reclaim must not discard uncommitted work"
+        );
+
+        // A committed but unmerged branch is also refused.
+        git(&worktree, &["add", "draft.txt"]);
+        git(&worktree, &["commit", "-q", "-m", "draft"]);
+        let reclaimed = tool().call(call(
+            &workspace,
+            json!({"action":"reclaim","name":"wt-guard"}),
+        ));
+        assert!(reclaimed.is_error, "{}", reclaimed.output);
+        assert_eq!(
+            reclaimed.code, WORKTREE_CODE_UNMERGED,
+            "{}",
+            reclaimed.output
+        );
 
         let _ = std::fs::remove_dir_all(&workspace);
     }

@@ -432,6 +432,13 @@ fn run_chat(
         .arg(prompt)
         .current_dir(workspace)
         .env("HEARTH_HOME", home)
+        // The sandbox's default read grants are derived from the OS home, not
+        // HEARTH_HOME. A developer's real `~/.rustup` can be large enough that a
+        // fresh workspace's package SID spends the whole command timeout adding
+        // an inheritable ACE to it. Point the child at the same empty home the
+        // test created, so the suite is independent of the machine it runs on.
+        .env("USERPROFILE", home)
+        .env("HOME", home)
         .env("HEARTH_BASE_URL", &provider.base_url)
         .env("HEARTH_API_KEY", API_KEY)
         .output()
@@ -751,6 +758,9 @@ fn start_web(home: &Path, workspace: &Path, provider: &FakeProvider) -> WebInfo 
         .arg("127.0.0.1:0")
         .current_dir(workspace)
         .env("HEARTH_HOME", home)
+        // See `run_chat`: the sandbox reads the OS home for its default grants.
+        .env("USERPROFILE", home)
+        .env("HOME", home)
         .env("HEARTH_BASE_URL", &provider.base_url)
         .env("HEARTH_API_KEY", API_KEY)
         .stdout(Stdio::null())

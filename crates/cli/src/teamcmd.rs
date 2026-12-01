@@ -389,15 +389,14 @@ fn run_team(
     // One provider and one runner for the whole dispatch: the workers share the
     // model and the data directory, and a per-worker provider would multiply the
     // TLS handshakes for no gain.
-    let provider: Arc<dyn hearth_llm::Provider> =
-        match hearth_llm::Client::new(hearth_llm::Options::default()) {
-            Ok(client) => Arc::new(client),
-            Err(err) => {
-                let _ = writeln!(stderr, "hearth team: no LLM provider: {}", err.message());
-                return EXIT_FAILURE;
-            }
-        };
     let cfg = config_for(opt);
+    let (provider, _label) = match crate::build_provider(&cfg) {
+        Ok(provider) => provider,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth team: no LLM provider: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
     let workspace = workspace_dir();
     let model = if opt.model.trim().is_empty() {
         cfg.model.clone()

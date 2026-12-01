@@ -22,7 +22,6 @@
 use std::path::{Path, PathBuf};
 
 use hearth_context::{Block, Ledger, ERR_OVERLAP};
-use hearth_core::event::Event;
 use hearth_core::ids::new_id;
 use hearth_core::{Error, Result as CoreResult};
 use hearth_llm::ToolSpec;
@@ -48,17 +47,10 @@ fn open(log: &Path) -> CoreResult<Store> {
     Store::open(log, hearth_session::store::configured())
 }
 
-fn read_events(store: &Store) -> CoreResult<Vec<Event>> {
-    let mut events = Vec::new();
-    store.read_from(0, |event| {
-        events.push(event.clone());
-        Ok(())
-    })?;
-    Ok(events)
-}
-
 fn ledger_of(store: &Store) -> CoreResult<Ledger> {
-    Ledger::from_events(&read_events(store)?)
+    let mut ledger = Ledger::new();
+    store.read_from(0, |event| ledger.push(event))?;
+    Ok(ledger)
 }
 
 fn block_payload(block: &Block) -> Value {
@@ -286,16 +278,14 @@ impl Tool for DecompressTool {
                 );
             }
         };
-        let events = match read_events(&store) {
-            Ok(events) => events,
-            Err(err) => return failed(err),
-        };
         let mut lines = Vec::new();
-        for event in events.iter().filter(|event| block.covers(event.seq)) {
-            match event.canonical() {
-                Ok(line) => lines.push(line),
-                Err(err) => return failed(err),
+        if let Err(err) = store.read_from(0, |event| {
+            if block.covers(event.seq) {
+                lines.push(event.canonical()?);
             }
+            Ok(())
+        }) {
+            return failed(err);
         }
         let header = format!(
             "block {} covers seq {}..{} ({} record(s), summary {} bytes)",
@@ -311,16 +301,9 @@ impl Tool for DecompressTool {
             .with_meta("blockId", json!(block.id))
             .with_meta("from", json!(block.from))
             .with_meta("to", json!(block.to))
-            .with_meta("records", json!(lines_len(&block, &events)))
+            .with_meta("records", json!(lines.len()))
             .with_meta("truncated", json!(truncated))
     }
-}
-
-fn lines_len(block: &Block, events: &[Event]) -> usize {
-    events
-        .iter()
-        .filter(|event| block.covers(event.seq))
-        .count()
 }
 
 // ---- search_context -------------------------------------------------------
@@ -420,8 +403,7 @@ pub fn block_from_result(meta: &serde_json::Map<String, Value>) -> Option<Value>
 /// Every block this log records, oldest first.
 pub fn blocks(log: &Path) -> CoreResult<Vec<Block>> {
     let store = open(log)?;
-    let events = read_events(&store)?;
-    Ok(Ledger::from_events(&events)?.blocks().to_vec())
+    Ok(ledger_of(&store)?.blocks().to_vec())
 }
 
 /// A predicate answering "is this seq behind a block?" for one turn.
@@ -446,7 +428,7 @@ pub fn hidden_hook(log: &Path) -> impl Fn(u64) -> bool + Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_core::event::EventType;
+    use hearth_core::event::{Event, EventType};
 
     fn scratch(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hearth-ctx-{label}-{}", std::process::id()));

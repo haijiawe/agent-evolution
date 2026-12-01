@@ -10,4 +10,5 @@ license.workspace = true
 hearth-core = { path = "../core" }
 hearth-session = { path = "../session" }
 hearth-llm = { path = "../llm" }
+hearth-context = { path = "../context" }
 serde_json.workspace = true

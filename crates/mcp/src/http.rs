@@ -6,19 +6,28 @@ use std::io::{self, BufRead, BufReader, ErrorKind as IoErrorKind, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use rustls_pki_types::ServerName;
 
 use crate::jsonrpc::{self, WireMessage};
-use crate::{Conn, Error, Logger, Server};
+use crate::{Conn, Error, Logger, Notification, Server};
 
 pub(crate) const MAX_RESPONSE_BYTES: usize = 8 << 20;
 const MAX_ERROR_BODY: usize = 4 << 10;
 const MAX_HEADER_BYTES: usize = 64 << 10;
 const SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+const MAX_NOTIFICATIONS: usize = 128;
+const MAX_NOTIFICATION_PARAMS_BYTES: usize = 64 << 10;
+/// Long-lived GET streams are optional in Streamable HTTP. The read timeout is
+/// a liveness check, not a deadline for the stream: a silent server is retried
+/// with a fresh GET instead of pinning this process forever.
+const LISTEN_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const LISTEN_RECONNECT_MIN: Duration = Duration::from_millis(250);
+const LISTEN_RECONNECT_MAX: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 struct Url {
@@ -143,6 +152,15 @@ impl Write for NetStream {
     }
 }
 
+impl NetStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            NetStream::Plain(stream) => stream.set_read_timeout(timeout),
+            NetStream::Tls(stream) => stream.sock.set_read_timeout(timeout),
+        }
+    }
+}
+
 enum BodyMode {
     Chunked(usize),
     Length(u64),
@@ -228,6 +246,12 @@ impl<R: BufRead> BodyReader<R> {
         }
         self.mode = BodyMode::Chunked(size);
         Ok(())
+    }
+}
+
+impl BodyReader<BufReader<NetStream>> {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.inner.get_ref().set_read_timeout(timeout)
     }
 }
 
@@ -328,6 +352,11 @@ impl<R: BufRead> Read for BodyReader<R> {
     }
 }
 
+/// A GET SSE body after HTTP body framing (chunked or length-delimited) has
+/// been removed. `BufReader` is the outer layer because `SseReader` needs
+/// `BufRead`, while `BodyReader` itself only implements `Read`.
+type GetBody = BufReader<BodyReader<BufReader<NetStream>>>;
+
 fn read_capped<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     let mut buffer = [0u8; 8 << 10];
@@ -351,16 +380,24 @@ struct HttpResponse {
     reader: BufReader<NetStream>,
 }
 
+/// Shared between the request path and the optional GET listener thread.
+#[derive(Default)]
+struct HttpState {
+    session: Mutex<String>,
+    protocol: Mutex<String>,
+    notifications: Mutex<Vec<Notification>>,
+    gone: Mutex<Option<String>>,
+    closed: AtomicBool,
+    listener_started: AtomicBool,
+}
+
 struct HttpConn {
     name: String,
     url: Url,
     headers: Vec<(String, String)>,
-    session: Mutex<String>,
-    protocol: Mutex<String>,
-    gone: Mutex<Option<String>>,
+    state: Arc<HttpState>,
     tls: Option<Arc<ClientConfig>>,
     logger: Arc<dyn Logger>,
-    closed: AtomicBool,
 }
 
 pub(crate) fn dial_http(server: &Server, logger: &Arc<dyn Logger>) -> Result<Arc<dyn Conn>, Error> {
@@ -398,13 +435,24 @@ pub(crate) fn dial_http(server: &Server, logger: &Arc<dyn Logger>) -> Result<Arc
         name: server.label(),
         url,
         headers,
-        session: Mutex::new(String::new()),
-        protocol: Mutex::new(String::new()),
-        gone: Mutex::new(None),
+        state: Arc::new(HttpState::default()),
         tls,
         logger: logger.clone(),
-        closed: AtomicBool::new(false),
     }))
+}
+
+fn compact_params(params: serde_json::Value) -> serde_json::Value {
+    let bytes = serde_json::to_vec(&params)
+        .map(|body| body.len())
+        .unwrap_or(0);
+    if bytes <= MAX_NOTIFICATION_PARAMS_BYTES {
+        return params;
+    }
+    serde_json::json!({
+        "truncated": true,
+        "bytes": bytes,
+        "note": format!("notification params exceeded {MAX_NOTIFICATION_PARAMS_BYTES} bytes"),
+    })
 }
 
 fn remaining_ms(deadline: Instant) -> u64 {
@@ -415,78 +463,50 @@ fn remaining_ms(deadline: Instant) -> u64 {
         .min(u128::from(u32::MAX)) as u64
 }
 
-impl HttpConn {
-    fn mark_gone(&self, reason: &str) {
-        if let Ok(mut gone) = self.gone.lock() {
-            if gone.is_none() {
-                *gone = Some(reason.to_string());
-            }
+fn push_notification(state: &HttpState, method: String, params: serde_json::Value) {
+    let params = compact_params(params);
+    let Ok(mut queue) = state.notifications.lock() else {
+        return;
+    };
+    if queue.len() >= MAX_NOTIFICATIONS {
+        queue.remove(0);
+    }
+    queue.push(Notification { method, params });
+}
+
+fn mark_gone(state: &HttpState, reason: &str) {
+    if let Ok(mut gone) = state.gone.lock() {
+        if gone.is_none() {
+            *gone = Some(reason.to_string());
         }
+    }
+}
+
+fn gone_reason(state: &HttpState) -> Option<String> {
+    state.gone.lock().ok().and_then(|g| g.clone()).or_else(|| {
+        if state.closed.load(Ordering::Acquire) {
+            Some("client closed".to_string())
+        } else {
+            None
+        }
+    })
+}
+
+impl HttpConn {
+    fn push_notification(&self, method: String, params: serde_json::Value) {
+        push_notification(&self.state, method, params);
+    }
+
+    fn mark_gone(&self, reason: &str) {
+        mark_gone(&self.state, reason);
     }
 
     fn gone_reason(&self) -> Option<String> {
-        self.gone.lock().ok().and_then(|g| g.clone()).or_else(|| {
-            if self.closed.load(Ordering::Acquire) {
-                Some("client closed".to_string())
-            } else {
-                None
-            }
-        })
+        gone_reason(&self.state)
     }
 
     fn connect(&self, deadline: Instant) -> Result<NetStream, Error> {
-        let address = (self.url.host.as_str(), self.url.port)
-            .to_socket_addrs()
-            .map_err(|e| Error::Config(format!("server {:?}: resolve host: {e}", self.name)))?
-            .next()
-            .ok_or_else(|| Error::Config(format!("server {:?}: no address for host", self.name)))?;
-        let timeout = Duration::from_millis(remaining_ms(deadline).max(1));
-        let tcp = TcpStream::connect_timeout(&address, timeout).map_err(|e| {
-            if e.kind() == IoErrorKind::TimedOut {
-                Error::timeout(format!("server {:?}: TCP connect timed out", self.name))
-            } else {
-                Error::gone(format!("server {:?}: connect: {e}", self.name))
-            }
-        })?;
-        let _ = tcp.set_read_timeout(Some(timeout));
-        let _ = tcp.set_write_timeout(Some(timeout));
-        let _ = tcp.set_nodelay(true);
-        let Some(config) = self.tls.clone() else {
-            return Ok(NetStream::Plain(tcp));
-        };
-        let server_name = if let Ok(ip) = self.url.host.parse::<IpAddr>() {
-            ServerName::IpAddress(ip.into())
-        } else {
-            ServerName::try_from(self.url.host.clone()).map_err(|e| {
-                Error::Config(format!("server {:?}: invalid TLS host: {e}", self.name))
-            })?
-        };
-        let connection = ClientConnection::new(config, server_name)
-            .map_err(|e| Error::Config(format!("server {:?}: TLS client: {e}", self.name)))?;
-        let mut stream = StreamOwned::new(connection, tcp);
-        while stream.conn.is_handshaking() {
-            if remaining_ms(deadline) == 0 {
-                return Err(Error::timeout(format!(
-                    "server {:?}: TLS handshake timed out",
-                    self.name
-                )));
-            }
-            match stream.conn.complete_io(&mut stream.sock) {
-                Ok(_) => {}
-                Err(e)
-                    if e.kind() == IoErrorKind::TimedOut || e.kind() == IoErrorKind::WouldBlock =>
-                {
-                    if remaining_ms(deadline) == 0 {
-                        return Err(Error::timeout(format!(
-                            "server {:?}: TLS handshake timed out",
-                            self.name
-                        )));
-                    }
-                }
-                Err(e) => return Err(Error::gone(format!("server {:?}: TLS: {e}", self.name))),
-            }
-        }
-        Ok(NetStream::Tls(Box::new(stream)))
+        connect_stream(&self.name, &self.url, self.tls.clone(), deadline)
     }
 
     fn post(&self, deadline: Instant, payload: &[u8]) -> Result<HttpResponse, Error> {
@@ -494,8 +514,18 @@ impl HttpConn {
             return Err(Error::gone(reason.to_string()));
         }
         let mut stream = self.connect(deadline)?;
-        let session = self.session.lock().map(|s| s.clone()).unwrap_or_default();
-        let protocol = self.protocol.lock().map(|s| s.clone()).unwrap_or_default();
+        let session = self
+            .state
+            .session
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let protocol = self
+            .state
+            .protocol
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
         let mut request = Vec::with_capacity(payload.len() + 512);
         request.extend_from_slice(format!("POST {} HTTP/1.1\r\n", self.url.path).as_bytes());
         request.extend_from_slice(format!("Host: {}\r\n", self.url.authority).as_bytes());
@@ -573,7 +603,7 @@ impl HttpConn {
         }
         if let Some(id) = headers.get(SESSION_HEADER) {
             if !id.is_empty() {
-                if let Ok(mut session) = self.session.lock() {
+                if let Ok(mut session) = self.state.session.lock() {
                     *session = id.to_string();
                 }
             }
@@ -658,11 +688,20 @@ impl HttpConn {
                     continue;
                 }
             };
-            if message.method.is_some() {
-                self.logger.debug(&format!(
-                    "mcp: server {:?}: ignoring stream notification",
-                    self.name
-                ));
+            if let Some(method) = message.method {
+                if message.id.as_ref().is_none_or(serde_json::Value::is_null) {
+                    let params = message.params.unwrap_or(serde_json::Value::Null);
+                    self.push_notification(method, params);
+                } else {
+                    // A server-initiated request is not a notification. This
+                    // client has no sampling/elicitation surface to answer it,
+                    // so it must not be mistaken for an update and replayed to
+                    // the model as if the server had only told us something.
+                    self.logger.debug(&format!(
+                        "mcp: server {:?}: ignoring server request {method}",
+                        self.name
+                    ));
+                }
                 continue;
             }
             match jsonrpc::parse_id(message.id.as_ref()) {
@@ -673,6 +712,259 @@ impl HttpConn {
                 )),
             }
         }
+    }
+}
+
+fn connect_stream(
+    name: &str,
+    url: &Url,
+    tls: Option<Arc<ClientConfig>>,
+    deadline: Instant,
+) -> Result<NetStream, Error> {
+    let address = (url.host.as_str(), url.port)
+        .to_socket_addrs()
+        .map_err(|e| Error::Config(format!("server {name:?}: resolve host: {e}")))?
+        .next()
+        .ok_or_else(|| Error::Config(format!("server {name:?}: no address for host")))?;
+    let timeout = Duration::from_millis(remaining_ms(deadline).max(1));
+    let tcp = TcpStream::connect_timeout(&address, timeout).map_err(|e| {
+        if e.kind() == IoErrorKind::TimedOut {
+            Error::timeout(format!("server {name:?}: TCP connect timed out"))
+        } else {
+            Error::gone(format!("server {name:?}: connect: {e}"))
+        }
+    })?;
+    let _ = tcp.set_read_timeout(Some(timeout));
+    let _ = tcp.set_write_timeout(Some(timeout));
+    let _ = tcp.set_nodelay(true);
+    let Some(config) = tls else {
+        return Ok(NetStream::Plain(tcp));
+    };
+    let server_name = if let Ok(ip) = url.host.parse::<IpAddr>() {
+        ServerName::IpAddress(ip.into())
+    } else {
+        ServerName::try_from(url.host.clone())
+            .map_err(|e| Error::Config(format!("server {name:?}: invalid TLS host: {e}")))?
+    };
+    let connection = ClientConnection::new(config, server_name)
+        .map_err(|e| Error::Config(format!("server {name:?}: TLS client: {e}")))?;
+    let mut stream = StreamOwned::new(connection, tcp);
+    while stream.conn.is_handshaking() {
+        if remaining_ms(deadline) == 0 {
+            return Err(Error::timeout(format!(
+                "server {name:?}: TLS handshake timed out"
+            )));
+        }
+        match stream.conn.complete_io(&mut stream.sock) {
+            Ok(_) => {}
+            Err(e) if e.kind() == IoErrorKind::TimedOut || e.kind() == IoErrorKind::WouldBlock => {
+                if remaining_ms(deadline) == 0 {
+                    return Err(Error::timeout(format!(
+                        "server {name:?}: TLS handshake timed out"
+                    )));
+                }
+            }
+            Err(e) => return Err(Error::gone(format!("server {name:?}: TLS: {e}"))),
+        }
+    }
+    Ok(NetStream::Tls(Box::new(stream)))
+}
+
+fn read_head(reader: &mut BufReader<NetStream>, name: &str) -> Result<(u16, Headers), Error> {
+    let mut status_line = String::new();
+    let read = reader.read_line(&mut status_line)?;
+    if read == 0 {
+        return Err(Error::gone(format!(
+            "server {name:?}: connection closed before status line"
+        )));
+    }
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| {
+            Error::protocol(format!(
+                "server {name:?}: malformed HTTP status line {:?}",
+                status_line.trim()
+            ))
+        })?;
+    let mut headers = Headers::default();
+    let mut header_bytes = status_line.len();
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line)?;
+        if read == 0 {
+            break;
+        }
+        header_bytes += line.len();
+        if header_bytes > MAX_HEADER_BYTES {
+            return Err(Error::protocol(format!(
+                "server {name:?}: headers too large"
+            )));
+        }
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push(name.trim(), value.trim());
+        }
+    }
+    Ok((status, headers))
+}
+
+fn open_get_stream(
+    name: &str,
+    url: &Url,
+    headers: &[(String, String)],
+    tls: Option<Arc<ClientConfig>>,
+    state: &HttpState,
+) -> Result<Option<GetBody>, Error> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = connect_stream(name, url, tls, deadline)?;
+    let session = state.session.lock().map(|s| s.clone()).unwrap_or_default();
+    let protocol = state.protocol.lock().map(|s| s.clone()).unwrap_or_default();
+    let mut request = Vec::with_capacity(512);
+    request.extend_from_slice(format!("GET {} HTTP/1.1\r\n", url.path).as_bytes());
+    request.extend_from_slice(format!("Host: {}\r\n", url.authority).as_bytes());
+    request.extend_from_slice(b"Connection: close\r\n");
+    request.extend_from_slice(b"Accept: text/event-stream\r\n");
+    request.extend_from_slice(b"Cache-Control: no-cache\r\n");
+    for (header, value) in headers {
+        if header == SESSION_HEADER && !session.is_empty() {
+            continue;
+        }
+        if header == PROTOCOL_HEADER && !protocol.is_empty() {
+            continue;
+        }
+        request.extend_from_slice(format!("{header}: {value}\r\n").as_bytes());
+    }
+    if !session.is_empty() {
+        request.extend_from_slice(format!("Mcp-Session-Id: {session}\r\n").as_bytes());
+    }
+    if !protocol.is_empty() {
+        request.extend_from_slice(format!("MCP-Protocol-Version: {protocol}\r\n").as_bytes());
+    }
+    request.extend_from_slice(b"\r\n");
+    stream
+        .write_all(&request)
+        .map_err(|e| Error::gone(format!("server {name:?}: GET notification stream: {e}")))?;
+    stream.flush().map_err(Error::from)?;
+
+    let mut reader = BufReader::with_capacity(8 << 10, stream);
+    let (status, response_headers) = read_head(&mut reader, name)?;
+    if status != 200 {
+        return Ok(None);
+    }
+    let is_sse = response_headers
+        .get("content-type")
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case("text/event-stream")
+        })
+        .unwrap_or(false);
+    if !is_sse {
+        return Ok(None);
+    }
+    // SSE is often chunked. Strip the HTTP body framing before handing bytes to
+    // the SSE parser; otherwise chunk-size lines look like malformed events.
+    // The byte limit is effectively unbounded because a GET stream is long
+    // lived; one event is still capped by `SseReader`.
+    let body = BodyReader::new(reader, &response_headers, usize::MAX / 2);
+    body.set_read_timeout(Some(LISTEN_READ_TIMEOUT))
+        .map_err(Error::from)?;
+    Ok(Some(BufReader::new(body)))
+}
+
+fn read_notification_stream(
+    name: &str,
+    mut reader: GetBody,
+    state: &HttpState,
+    logger: &Arc<dyn Logger>,
+) {
+    let mut sse = crate::sse::SseReader::new(&mut reader);
+    loop {
+        if state.closed.load(Ordering::Acquire) || gone_reason(state).is_some() {
+            return;
+        }
+        match sse.next_event() {
+            Ok(Some(event)) => {
+                let message = match jsonrpc::parse_message(event.as_bytes()) {
+                    Ok(message) => message,
+                    Err(err) => {
+                        logger.warn(&format!(
+                            "mcp: server {name:?}: ignoring malformed GET event: {err}"
+                        ));
+                        continue;
+                    }
+                };
+                if let Some(method) = message.method {
+                    if message.id.as_ref().is_none_or(serde_json::Value::is_null) {
+                        let params = message.params.unwrap_or(serde_json::Value::Null);
+                        push_notification(state, method, params);
+                    } else {
+                        logger.debug(&format!(
+                            "mcp: server {name:?}: ignoring server request {method} on GET stream"
+                        ));
+                    }
+                }
+            }
+            Ok(None) => return,
+            Err(err) => {
+                logger.debug(&format!(
+                    "mcp: server {name:?}: notification GET stream ended: {err}"
+                ));
+                return;
+            }
+        }
+    }
+}
+
+fn listen_for_notifications(
+    name: String,
+    url: Url,
+    headers: Vec<(String, String)>,
+    tls: Option<Arc<ClientConfig>>,
+    state: Arc<HttpState>,
+    logger: Arc<dyn Logger>,
+) {
+    let mut backoff = LISTEN_RECONNECT_MIN;
+    loop {
+        if state.closed.load(Ordering::Acquire) || gone_reason(&state).is_some() {
+            return;
+        }
+        let session = state.session.lock().map(|s| s.clone()).unwrap_or_default();
+        if session.is_empty() {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        match open_get_stream(&name, &url, &headers, tls.clone(), &state) {
+            Ok(Some(reader)) => {
+                backoff = LISTEN_RECONNECT_MIN;
+                read_notification_stream(&name, reader, &state, &logger);
+            }
+            Ok(None) => {
+                logger.debug(&format!(
+                    "mcp: server {:?}: no long-lived GET notification stream",
+                    name
+                ));
+                return;
+            }
+            Err(err) => {
+                logger.debug(&format!(
+                    "mcp: server {:?}: notification GET failed: {err}",
+                    name
+                ));
+            }
+        }
+        if state.closed.load(Ordering::Acquire) || gone_reason(&state).is_some() {
+            return;
+        }
+        thread::sleep(backoff);
+        backoff = (backoff * 2).min(LISTEN_RECONNECT_MAX);
     }
 }
 
@@ -711,13 +1003,42 @@ impl Conn for HttpConn {
     }
 
     fn set_protocol(&self, version: &str) {
-        if let Ok(mut protocol) = self.protocol.lock() {
+        if let Ok(mut protocol) = self.state.protocol.lock() {
             *protocol = version.to_string();
         }
     }
 
+    fn start_notifications(&self) {
+        if self.state.listener_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let state = Arc::clone(&self.state);
+        let name = self.name.clone();
+        let url = self.url.clone();
+        let headers = self.headers.clone();
+        let tls = self.tls.clone();
+        let logger = Arc::clone(&self.logger);
+        let spawned = thread::Builder::new()
+            .name("hearth-mcp-http".to_string())
+            .spawn(move || listen_for_notifications(name, url, headers, tls, state, logger));
+        if let Err(err) = spawned {
+            self.logger.warn(&format!(
+                "mcp: server {:?}: could not start notification listener: {err}",
+                self.name
+            ));
+        }
+    }
+
+    fn take_notifications(&self) -> Vec<Notification> {
+        self.state
+            .notifications
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
+    }
+
     fn close(&self) -> Result<(), Error> {
-        if self.closed.swap(true, Ordering::AcqRel) {
+        if self.state.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
         self.mark_gone("client closed");
@@ -741,6 +1062,21 @@ mod tests {
             .with_no_client_auth();
         let name = ServerName::try_from("localhost".to_string()).expect("valid server name");
         assert!(ClientConnection::new(Arc::new(config), name).is_ok());
+    }
+
+    #[test]
+    fn oversized_notification_params_are_marked_instead_of_kept() {
+        let small = compact_params(serde_json::json!({"uri":"file:///a"}));
+        assert_eq!(small["uri"], serde_json::json!("file:///a"));
+        let large = compact_params(
+            serde_json::json!({"body":"x".repeat(MAX_NOTIFICATION_PARAMS_BYTES + 1)}),
+        );
+        assert_eq!(large["truncated"], serde_json::json!(true));
+        assert_eq!(
+            large.get("body"),
+            None,
+            "the oversized body must not survive in the queue"
+        );
     }
 
     #[test]

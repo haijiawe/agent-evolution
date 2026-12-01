@@ -1,25 +1,27 @@
 ---
 dir: tools/bench
 layer: L3
-role: six-metric performance harness and per-platform baseline gate
+role: ten-metric performance harness and per-platform baseline gate
 public: [hearth-bench binary, baseline JSON shape, five flags, gate policy]
-may_import: [hearth-core, hearth-session, serde, serde_json]
-must_not: [edit crates/**, edit Makefile, edit Cargo.toml, add third-party crates, tokio]
+may_import: [hearth-agent, hearth-core, hearth-session, serde, serde_json]
+must_not: [edit crates/**, edit Makefile, edit root Cargo.toml, add third-party crates, tokio]
 gate: cargo fmt -p hearth-bench -- --check && cargo clippy -p hearth-bench --all-targets --offline -- -D warnings && cargo test -p hearth-bench --offline
 ---
 
 # hearth-bench
 
-退役 Go 树的 `scripts/bench` 的 Rust 版本。六项指标、一份基线文档、一条规矩：
+退役 Go 树的 `scripts/bench` 的 Rust 版本。十项指标、一份基线文档、一条规矩：
 **只有 `-strict` 会让回归失败**。
 
 ## 做什么
 
-- 测六项：`version_startup`（毫秒，越低越好）、`session_append_fsync`、
-  `session_append_batch`、`session_replay_10k`、`session_projection_10k`
-  （事件/秒，越高越好）、`event_roundtrip`（纳秒/次，越低越好）。
+- 测十项：`version_startup`（毫秒，越低越好）、`session_append_fsync`、
+  `session_append_batch`、`session_append_shipped`、`session_open_10k`
+  （毫秒，越低越好）、`session_replay_10k`、`session_projection_10k`、
+  `session_inbox_10k`、`session_turn_facts_10k`（事件/秒，越高越好）、
+  `event_roundtrip`（纳秒/次，越低越好）。
 - 每项跑 20 个阶段（编解码那项 5 个）。公开 p50、p95 以及**最快**那一阶段的值；
-  容差就写在每个值旁边：两个 append 指标（fsync/batch）是 0.35，其余是 0.10。
+  容差就写在每个值旁边：I/O 那四项是 0.35，其余是 0.10。
 - 把一次运行并入一份语言中立的基线文档，按 `os`/`arch` 索引，并且**只**比较
   当前平台那一条记录。
 
@@ -30,7 +32,7 @@ $env:HEARTH_BENCH_OFFLINE = "1"   # 只在离线的开发机上需要
 cargo run --release -q -p hearth-bench --offline -- -out scripts/bench/baseline.json -baseline ""
 ```
 
-`--release` 是测量本身的一部分，不是「快一点」的提示：六项里有四项跑在这个进程内，
+`--release` 是测量本身的一部分，不是「快一点」的提示：多数指标跑在这个进程内，
 debug 构建会比 release 基线低 4–15 倍（同一台机器上 `event_roundtrip` 是
 91,792 对 2,840 ns/op）。
 
@@ -51,11 +53,14 @@ bench 工作流失败的方式。
 
 ## 依赖与边界
 
-- 所有会话相关工作都经 `hearth-core`（`Event`、`EventType`、规范 JSON）与
-  `hearth-session`（`Store`、`Options`、`Projection`）。没有新增第三方依赖：
+- 所有会话相关工作都经 `hearth-core`（`Event`、`EventType`、规范 JSON）、
+  `hearth-session`（`Store`、`Options`、`Projection`）和 `hearth-agent`
+  （`InboxCursor`、`turn_facts`）。没有新增第三方依赖：
   `serde`/`serde_json` 是工作区既有条目，只用于基线文档和那个 4 KB 报文。
-- `Projection::fold` 取代了 Go 的 `session.Project(path)`：日志被显式读取，
-  而且这次读取算在计时区间内。
+- `Projection::from_store` 取代了 Go 的 `session.Project(path)`：日志被逐行读取，
+  折叠时不再保留整份 `Event` 列表；这次读取算在计时区间内。`session_inbox_10k`
+  和 `session_turn_facts_10k` 同样把整份日志算进计时，因为它们量的是读路径；
+  `session_inbox_10k` 是 `InboxCursor` 的冷启动，稳定态只读尾部新增的行。
 - `hearth` 二进制的位置从 `cargo build --message-format=json` 里取，所以自定义
   `CARGO_TARGET_DIR` 也能用。工具会向上找到同时有 `Cargo.toml` 与
   `architecture.yaml` 的目录当作仓库根。

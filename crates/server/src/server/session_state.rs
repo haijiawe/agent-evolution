@@ -263,18 +263,13 @@ pub(super) fn decode_cursor(text: &str) -> Option<(i64, String)> {
 }
 
 pub(super) fn read_raw_events(path: &Path, after: u64, limit: usize) -> Result<Vec<(u64, Value)>> {
-    let values = read_values(path)?;
+    let values = read_values_after(path, after, limit)?;
     let mut out = Vec::new();
     for value in values {
-        if out.len() >= limit {
-            break;
-        }
         let Some(seq) = value.get("seq").and_then(Value::as_u64) else {
             continue;
         };
-        if seq > after {
-            out.push((seq, value));
-        }
+        out.push((seq, value));
     }
     Ok(out)
 }
@@ -284,18 +279,13 @@ pub(super) fn read_raw_events_before(
     before: u64,
     limit: usize,
 ) -> Result<Vec<(u64, Value)>> {
-    let values = read_values(path)?;
+    let values = read_values_before(path, before, limit)?;
     let mut out = Vec::new();
     for value in values {
         let Some(seq) = value.get("seq").and_then(Value::as_u64) else {
             continue;
         };
-        if seq < before {
-            out.push((seq, value));
-        }
-    }
-    if out.len() > limit {
-        out = out.split_off(out.len() - limit);
+        out.push((seq, value));
     }
     Ok(out)
 }

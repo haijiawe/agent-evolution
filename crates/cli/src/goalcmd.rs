@@ -15,7 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use hearth_core::Result as CoreResult;
-use hearth_goal::{Action, CasOutcome, Goal, Status, StopReason};
+use hearth_goal::{Action, CasOutcome, Goal, GoalFold, Status, StopReason};
 use hearth_session::Store;
 
 use crate::{one_line, write_json, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
@@ -155,7 +155,11 @@ fn append(path: &Path, event: &hearth_core::Event) -> CoreResult<()> {
 /// A missing log is not an error here: "no goal" and "no session" are the same
 /// answer to `hearth goal status`, and the caller says which session it looked
 /// at so the operator can spot a typo.
-pub fn read_events(path: &Path) -> CoreResult<Vec<hearth_core::Event>> {
+///
+/// Production callers fold the log in place; this materialising form exists
+/// only for tests that need to inspect individual records.
+#[cfg(test)]
+fn read_events(path: &Path) -> CoreResult<Vec<hearth_core::Event>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -170,8 +174,16 @@ pub fn read_events(path: &Path) -> CoreResult<Vec<hearth_core::Event>> {
 
 /// The goal a session is pursuing, if the log holds one.
 pub fn open_goal(path: &Path) -> CoreResult<Option<Goal>> {
-    let events = read_events(path)?;
-    Ok(hearth_goal::fold(&events))
+    if !path.exists() {
+        return Ok(None);
+    }
+    let store = Store::open(path, hearth_session::store::configured())?;
+    let mut fold = GoalFold::new();
+    store.read_from(0, |event| {
+        fold.push(event);
+        Ok(())
+    })?;
+    Ok(fold.finish())
 }
 
 /// What this turn's tools said about the goal, if anything.

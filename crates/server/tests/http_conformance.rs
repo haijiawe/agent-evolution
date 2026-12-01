@@ -801,7 +801,7 @@ impl World {
         );
         self.vars.insert(
             "OVERSIZED_DATA".to_string(),
-            Value::String("x".repeat((1 << 20) + 1)),
+            Value::String("x".repeat((11 << 20) + 1)),
         );
         self.setup(&case.setup, &case.name);
 

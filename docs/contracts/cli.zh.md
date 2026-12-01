@@ -83,12 +83,16 @@ hearth <command> [flags]
 | `hearth index [flags]` | — | stdout 上的统计、命中或 JSON | `0`、`1` 或 `2` |
 | `hearth goal <command>` | — | stdout 上的目标 id、状态块或 JSON | `0`、`1` 或 `2` |
 | `hearth schedule <command>` | — | stdout 上的任务 id、表格、发生时刻或 JSON | `0`、`1` 或 `2` |
+| `hearth job daemon [flags]` | — | stdout 上的守护进程启动行或 JSON；请求日志输出到 stderr | `0`、`1` 或 `2` |
+| `hearth job stop [flags]` | — | stdout 上的停止行或 JSON | `0`、`1` 或 `2` |
 | `hearth plugin <command>` | — | stdout 上生成的骨架、清单列举、握手、工具输出或 doctor 报告 | `0`、`1` 或 `2` |
 | `hearth expert <command>` | — | stdout 上的名册表格、一条提示词或 JSON | `0`、`1` 或 `2` |
 | `hearth skill <command>` | — | stdout 上的技能表格、一份技能正文或 JSON | `0`、`1` 或 `2` |
 | `hearth subagent <command>` | — | 一个会话的子会话、某个会话之下的树、名字解析、耗时、恢复、中断、后端，或者 worker | `0`、`1` 或 `2` |
 | `hearth team <command>` | — | stdout 上的团队列举、worker 报告或工作板描述 | `0`、`1` 或 `2` |
 | `hearth market <command>` | — | stdout 上已安装的 bundle、搜索命中、安装结果或漂移 | `0`、`1` 或 `2` |
+| `hearth auth <command>` | — | stdout 上的登录 URL/码、状态行或登出确认；诊断输出到 stderr | `0`、`1` 或 `2` |
+| `hearth mcp <command>` | — | stdout 上的授权 URL、状态块或登出确认；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth help` | `-h`, `--help`、完全不带参数 | stdout 上的用法文本 | `0` |
 | `hearth doctor` | — | stdout 上给人读的检查报告 | `0` 或 `1` |
 | `hearth doctor --json` | — | stdout 上的 JSON 报告 | `0` 或 `1` |
@@ -129,6 +133,9 @@ usage:
   hearth web [flags]            serve the browser UI on loopback
   hearth session <command>      operate on a session log without running a turn
   hearth trace <sessionId>      summarize one session log for debugging
+  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)
+  hearth auth <command>         log in to an OAuth provider (login|status|logout)
+  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)
   hearth eval [flags]           run the deterministic agent-loop eval
   hearth verify [flags]         run the repository's declared verify commands
   hearth pr [flags]             render a PR draft from a session log
@@ -136,6 +143,8 @@ usage:
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
   hearth schedule <command>     record recurring prompts and run the ones due
+  hearth job daemon [flags]     run the background-job host for a workspace
+  hearth job stop [flags]       ask that host to stop and wait for it
   hearth plugin <command>       inspect the installed plugin set
   hearth expert <command>       list or show the expert roster
   hearth skill <command>        list or show the skills the model was offered
@@ -148,7 +157,7 @@ usage:
 docs: docs/README.md
 ```
 
-精确地说：第一行用的是 em dash（U+2014），其后有一个空行；二十一条缩进两个空格的命令行，用填充
+精确地说：第一行用的是 em dash（U+2014），其后有一个空行；二十五条缩进两个空格的命令行，用填充
 让描述都从同一列开始；然后一个空行，最后是 `docs:` 那行。整块以一个 `\n` 结尾。不会往 stderr
 写任何东西，也不会发生任何配置或文件系统访问。
 
@@ -219,13 +228,15 @@ stdout/stderr 的分工是契约：
 | `--no-tools` | bool | `false` | 让会话完全不带工具启动：请求不宣告任何工具（见下文“工具与审批”）。把它与 `never` 之外的任何 `--approve` 值组合都是用法错误，退出 `2`。 |
 | `--json` | bool | `false` | 在 stdout 上写一个报告对象，而不是流式输出（见下文）。诊断仍然去 stderr。 |
 | `--resume <id>` | string | — | 继续已存在的会话 `<id>`，而不是新起一个：下一个轮次号是日志里最高的轮次号加一，且模型能看到之前的对话。id 未知、日志在等待审批、或者另一个进程正在写这个会话时拒绝（退出 `1`）。与 `--fork` 和 `--session` 互斥。 |
+| `--continue` | bool | `false` | 继续当前工作区里最新的会话：只读每个 `sessions/*.jsonl` 的第一条 `session/start`，比较 `workspace`；格式坏掉或属于别的工作区的日志跳过。找不到时退出 `1`：`hearth chat: --continue found no session in this workspace`。与 `--session`、`--resume`、`--fork` 互斥。 |
+| `--cache-friendly` | bool | `false` | 缓存卫生预设：像 `--no-compact` 一样跳过压缩；第一次请求前把当前 `systemFingerprint` / `toolsFingerprint` 与该会话最新一条 `request/context` 比较，打印 `hearth chat: cache: prefix unchanged (…)` 或 `hearth chat: cache: prefix drift: …`。它不选会话、不续会话，要复用同一会话就与 `--continue` 或 `--resume` 连用；也不改线路声明的缓存模式、不额外发请求。 |
 | `--fork <id>` | string | — | 把会话 `<id>` 复制到它最后一个 `turn/end` 为止，形成一个新会话，并在那里跑这一轮；父日志永远不会被修改。`--session` 给这份拷贝命名（默认：生成的 id）。与 `--resume` 互斥。 |
 | `--sandbox` | string 枚举 | 配置里的 `sandbox` | 本进程的限定模式：`read-only`、`workspace-write` 或 `full-access`。任何其他值都是用法错误：退出 `2`，`hearth chat: invalid --sandbox "…": use read-only, workspace-write or full-access`，这个判定发生在任何文件访问之前。本机无法强制执行的模式会在这一轮开始前退出 `1`，并给出 `sandbox: mode "…" cannot be enforced on this host: …`。只被部分强制执行的模式会打印一行警告（§2.8）。 |
-| `--ssh <target>` | string | — | 把 `shell` 命令发给一个 OpenSSH 目标（`user@host` 或 `~/.ssh/config` 里的别名），而不是在本机启动。必须同时给 `--ssh-workspace` 且 `--sandbox full-access`：远端进程不在 Hearth 的本地沙箱里，受限模式会夸大实际强制的东西（退出 `2`）。OpenSSH 以 `BatchMode=yes` 和 `StrictHostKeyChecking=yes` 运行；缺 host key 或密钥是报错，绝不变成提示。默认情况下 `fs_*` 与 `read_image` 仍使用本地工作区。第一轮开始前，会在 `.hearth` 下双向写一个标记并检查对端可见；不一致时退出 `1`，不会假装两边是同一棵树。两边都必须可写：只读远端树会以 `remote workspace is not writable` 退出 `1`，不被支持。带 `--ssh-fs` 时五个 `fs_*` 工具改操作远端主机；见该行。 |
+| `--ssh <target>` | string | — | 把 `shell` 命令发给一个 OpenSSH 目标（`user@host` 或 `~/.ssh/config` 里的别名），而不是在本机启动。必须同时给 `--ssh-workspace` 且 `--sandbox full-access`：远端进程不在 Hearth 的本地沙箱里，受限模式会夸大实际强制的东西（退出 `2`）。OpenSSH 以 `BatchMode=yes` 和 `StrictHostKeyChecking=yes` 运行；缺 host key 或密钥是报错，绝不变成提示。默认情况下 `fs_*`、`read_image`、`read_media` 与 `read_pdf` 仍使用本地工作区。第一轮开始前，会在 `.hearth` 下双向写一个标记并检查对端可见；不一致时退出 `1`，不会假装两边是同一棵树。两边都必须可写：只读远端树会以 `remote workspace is not writable` 退出 `1`，不被支持。带 `--ssh-fs` 时五个 `fs_*` 工具改操作远端主机；见该行。 |
 | `--ssh-workspace <dir>` | string | — | SSH 主机上运行每条命令的绝对 POSIX 目录（`cd <dir> && /bin/sh -lc <command>`）。必须与 `--ssh` 同时给出；没有 `--ssh-fs` 时，远端树必须通过共享挂载或操作者管理的双向同步与本地工作区是同一棵活的可写树。一次性克隆或单向同步不够。 |
 | `--ssh-port <n>` | integer | `~/.ssh/config` | 非默认 OpenSSH 端口，`1..65535`；需要 `--ssh` 与 `--ssh-workspace`。OpenSSH 收到 `-p <n>`。 |
 | `--ssh-identity <path>` | string | `~/.ssh/config` | OpenSSH 的身份文件（`-i <path>`）；需要 `--ssh` 与 `--ssh-workspace`。该路径由 OpenSSH 读取，Hearth 不读。 |
-| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索、终端与交付面板的“打开”动作移到同一棵远端树。远端集合还包括 `read_image`（8 MiB、返回 image part、下一轮经 SSH 重读）、`environment`（读远端 `.hearth/environment.json`）、`present`（校验远端常规文件后把 `host:/workspace/...` 与 `remote {target, workspace}` 记进本地 manifest）、`worktree`（远端 `git worktree add/list/remove`；checkout 要用 `shell` 进入，因为 `fs_*` 仍固定在远端工作区），以及远端主机有 Node 22 + Chromium 时的 `browser_check`：helper、请求与截图都留在远端，报告带 `remoteTarget`/`screenshotRemotePath`；否则该工具缺席，启动说明会写明原因。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*`、`read_image`、`environment`、`present` 不注册；`shell` 是远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
+| `--ssh-fs` | bool | `false` | 把 `fs_read`、`fs_write`、`fs_edit`、`fs_glob` 和 `fs_grep` 移到 `--ssh-workspace` 主机，而不是本地工作区。`chat` 下这是整套 `fs_*`；`web` 下还会把浏览器文件树、打开/保存/还原、diff、搜索、终端与交付面板的“打开”动作移到同一棵远端树。远端集合还包括 `read_image`（8 MiB、返回 image part、下一轮经 SSH 重读）、`read_media`（同一套容器解析读远端文件头尾；`attach` 可带 ≤8 MiB 整文件；不跑 `frames`/`transcript`）、`environment`（读远端 `.hearth/environment.json`）、`verify`（读同一份远端清单并在同一主机执行声明命令）、`present`（校验远端常规文件后把 `host:/workspace/...` 与 `remote {target, workspace}` 记进本地 manifest）、`worktree`（远端 `git worktree add/list/remove`；checkout 要用 `shell` 进入，因为 `fs_*` 仍固定在远端工作区），以及远端主机有 Node 22 + Chromium 时的 `browser_check`：helper、请求与截图都留在远端，报告带 `remoteTarget`/`screenshotRemotePath`；否则该工具缺席，启动说明会写明原因。`read_pdf` 只在本地注册，此模式下没有远端 PDF 读取器；远端 `read_media` 不跑 ffmpeg/ASR。需要 `--ssh`、`--ssh-workspace` 与 `--sandbox full-access`。此模式下 `chat` 的本地 `fs_*`、`read_image`、`read_media`、`read_pdf`、`environment`、`present` 不注册（远端 `read_media` 替代本地实现）；`shell` 是远端兜底。启动探测只检查远端工作区可写（`check_remote_workspace`），不要求本地共享树。远端工作区缺失或不可写时退出 `1`，错误以 `remote workspace ... is not writable` 说明。 |
 | `--ssh-sandbox` | bool | `false` | 要求一个真正的远端命令沙箱，与 `--sandbox` 分开（后者仍必须是 `full-access`，因为它管的是本地工具）。探测 SSH 主机上的 `bubblewrap`，把每条 `shell` 命令放进 `bwrap --ro-bind / / --bind <workspace> <workspace> --tmpfs /tmp --dev /dev --proc /proc --unshare-pid --die-with-parent --new-session`，`HOME=<workspace>/.hearth/sandbox-home`、`TMPDIR=/tmp`。命令的 deadline 变成远端 `/usr/bin/timeout -k 2 <seconds>`；本地 SSH 的 deadline 晚三秒，只作为客户端断线的兜底。工具 meta 记 `remoteSandbox:"bubblewrap"` 与 `remoteSandboxFilesystem`/`remoteSandboxProcessTree`。探测失败时 `shell` 返回 `remote_sandbox_unavailable`，不启动命令；绝不静默退回无约束的远端账户。需要 `--ssh` 与 `--ssh-workspace`。它不隔离网络，也不约束浏览器终端或 `fs_*` 的路径检查。 |
 | `--no-compact` | bool | `false` | 跳过这一轮开始前跑的那一趟压缩（§2.3“压缩”）。 |
 
@@ -302,15 +313,15 @@ stdout/stderr 的分工是契约：
 退出 `1`，而不是回退到一个空路径。同一个值被传给 agent（记录在 `session/start` 里）和工具
 执行器。
 
-本地无论什么配置都注册十四个工具：六个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_apply_patch`、`fs_glob`、`fs_grep`）、
-`read_image`、`shell`、`todo_write`、`environment`、`present`、`worktree`、`checkpoint` 与 `repo_map`。
+本地无论什么配置都注册十八个工具：六个文件/进程工具（`fs_read`、`fs_write`、`fs_edit`、`fs_apply_patch`、`fs_glob`、`fs_grep`）、
+`read_image`、`read_media`、`read_pdf`、`shell`、`todo_write`、`progress`、`environment`、`verify`、`present`、`worktree`、`checkpoint` 与 `repo_map`。
 调用者提供执行器时 `job` 加入，后台命令不能成为绕过沙箱的第二条路；提供会话日志时 `session_trace`
 与三个上下文工具加入；本机有 Node 22 与 Edge/Chrome/Chromium 时 `browser_check` 与 `browser_session`
 加入；`lsp.servers` 至少有一个可用服务器时 `lsp` 加入；`pty` 只在 Windows `full-access` 加入。
-`--ssh-fs` 下无条件集合成员不同：五个远端 `fs_*`、远端 `read_image`、`environment`、`present`、
-`worktree`、`shell` 与 `todo_write`；只有 SSH 主机探测到 Node 22 与 `/usr/bin/google-chrome` 时，
-`browser_check` 才加入，否则启动说明会写明原因。`checkpoint`、`repo_map`、`lsp`、`browser_session`
-与 `pty` 不加入该集合；`job` 也缺席，因为本地没有可供它使用的执行器。远端 `worktree` 的
+`--ssh-fs` 下无条件集合成员不同：五个远端 `fs_*`、远端 `read_image`、远端 `read_media`、`environment`、`verify`、`present`、
+`progress`、`worktree`、`shell` 与 `todo_write`；`verify` 读远端清单并在同一主机执行声明命令；只有 SSH 主机探测到 Node 22 与 `/usr/bin/google-chrome` 时，
+`browser_check` 才加入，否则启动说明会写明原因。`checkpoint`、`repo_map`、`lsp`、`browser_session`、
+`pty`、本地 `read_media` 与 `read_pdf` 不加入该集合；`job` 也缺席，因为本地没有可供它使用的执行器。远端 `worktree` 的
 checkout 在远端 `.hearth/worktrees/<name>`，但 `fs_*` 的活动根不变，模型要用 `shell` 进入它。
 远端 `present` 仍把记录追加到本地 data directory 的 manifest，记录路径是 `host:/workspace/...`，
 并带 `remote {target, workspace}`，交付面板据此通过同一条远端文件面打开它。流水线随后再加上
@@ -333,8 +344,8 @@ M5 桥接与已配置的平台能力所贡献的东西。stderr 上的 `tools={n
   `_dot_`（[`m5-surface`](m5-surface.md) §5），任何模式下策略都是 `ask`；
 - 当 `skills.roots` 产出至少一个可用的 `SKILL.md` 时的 `skill`；
 - 当 `subagent.maxDepth` 大于零时的 `subagent`；
-- 当网络客户端能被构建出来时的 `web_fetch`，以及当 `search.endpoint` 被设置时（§2.5）的
-  `web_search`；
+- 当网络客户端能被构建出来时的 `web_fetch`，以及当 `search.endpoint` 被设置或
+  `search.provider` 为 `duckduckgo`/`bing` 时（§2.5）的 `web_search`；
 - 永远有的 `present`，因为每个命令都有一个数据目录来记录一个被展示的文件；
 - 当 `plugins.enabled` 列出一个能加载的插件时，每个插件工具一个工具，命名
   `<plugin>.<tool>`；任何模式下策略都是 `ask`；
@@ -346,35 +357,49 @@ M5 桥接与已配置的平台能力所贡献的东西。stderr 上的 `tools={n
 能做什么。一个坏的 `caFile` 会让 `web_fetch` 和 `web_search` 缺席，并往 stderr 写一条警告。
 
 `--json` 的 `tools` 是所宣告的一切的排序名字列表，桥接包含在内。一个配置坏了的 MCP 服务器或
-技能根从来不是致命的：那个桥接不贡献任何东西，并往 stderr 写一条警告。下面的表是那十四个无条件
-工具、受执行器门控的 `job`、搭在会话日志上的那四个工具，以及条件式平台工具的策略。
+技能根从来不是致命的：那个桥接不贡献任何东西，并往 stderr 写一条警告。下面的表是那十八个无条件
+工具、受执行器门控的 `job`、搭在会话日志上的那四个工具、条件式平台工具，以及 `skill` 与
+`subagent` 两个桥接的策略。
 
 | 工具 | 沙箱策略 `read-only` | `workspace-write` | `full-access` |
 | --- | --- | --- | --- |
-| `fs_read`、`fs_glob`、`fs_grep`、`read_image`、`repo_map` | allow | allow | allow |
+| `fs_read`、`fs_glob`、`fs_grep`、`read_image`、`read_pdf`、`read_media`、`repo_map` | allow | allow | allow |
 | `environment` | allow | allow | allow |
 | `fs_write`、`fs_edit`、`fs_apply_patch` | deny | allow，但仅限工作区内部 | allow |
 | `checkpoint` | deny | allow | allow |
 | `todo_write` | deny | allow | allow |
+| `progress` | allow | allow | allow |
 | `shell` | deny | allow，但仅限工作区内 | allow |
 | `job` | deny | allow，但仅限工作区内 | allow |
+| `verify` | **ask** | allow，但仅限工作区内 | allow |
 | `browser_check`、`browser_session` | **ask** | **ask** | allow |
 | `lsp` | **ask** | **ask** | allow |
 | `pty` | deny | deny | allow |
 | `worktree` | deny | **ask** | allow |
 | `present` | allow | allow | allow |
 | `compress`、`decompress`、`search_context`、`session_trace` | allow | allow | allow |
+| `skill` | allow | allow | allow |
+| `subagent` | **ask** | **ask** | **ask** |
 | `web_fetch`、`web_search` | **ask** | **ask** | allow |
 | 未列出的任何工具 | deny | deny | allow |
+
+`read_media` 的 `allow` 只覆盖容器元数据。调用里带 `frames` 或 `transcript` 时，
+两种受限模式都会把它变成 **ask**：这两个动作会启动操作者提供的 ffmpeg 或 ASR 命令，
+那是进程而不是文件读。`full-access` 与其他命令一样保持 allow。`attach` 把整个文件
+（最多 8 MiB）作为 Audio/Video part 返回；它仍是读，所以沿用同一行。Gemini 原生收
+音频和视频，OpenAI Chat/Responses 原生收 WAV/MP3 音频；Anthropic 与 OpenAI 的视频
+路径会在提示词里写一条明确的 omission 注记。
 
 `workspace-write` 要么装上真的文件系统约束，要么拒绝启动；`shell` 之所以 allow，是因为
 边界由执行器守住，不是由审批弹窗守住。`job` 同理，且没有执行器时根本不注册；它的子进程
 和 `shell` 受同一层约束。`worktree` 仍然 ask，因为它改的是 shell 碰不到的
 仓库状态。
 
-`job` 没有自己的事件类型，也没有重启恢复。事件日志会记下启动它的那次 `tool/call` 和每次
-观察它的 `tool/result`，但作业表只存在于当前 harness 的内存里：重启后 `status` 会说不认识
-这个 id，而一个活过旧进程的子进程不能被新进程接管。
+`job` 没有自己的事件类型。每个作业在 `.hearth/jobs/<id>.json` 写一份 manifest，在
+`.hearth/jobs/<id>.log` 写日志；重启后 `list`、`status` 与 `output` 会读这些 manifest。
+属于旧进程的记录一律报成 `orphaned`，绝不报 `running` 或 `exited`；活过旧进程的子进程不能被
+新进程接管、resume 或 kill。manifest 是恢复元数据，不是 daemon：没有跨进程 registry，也没有
+live handle。
 
 `browser_session` 是每个工具实例一个持久页面，由同一份 Node helper 的 `--serve` 模式驱动。
 已有会话时 `start` 返回 `browser_session_exists`；`close`、Drop 或进程退出都会杀掉 helper
@@ -403,19 +428,20 @@ typed unsupported。
 `meta.escalated=true` 与 `meta.sandbox="none"`，并在输出前加 `[escalated]`。拒绝则什么都不
 跑；下一次调用会重新问。
 
-六个带路径的文件工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
-`fs_grep`、`read_image`）也接受 `escalate: true`，但只针对一个确切的工作区外路径。在
+八个带路径的文件工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
+`fs_grep`、`read_image`、`read_media`、`read_pdf`）也接受 `escalate: true`，但只针对一个确切的工作区外路径。在
 `workspace-write` 下，这个路径会把正常判定变成恰好一次 `ask`；工作区内路径
 带这个 flag 不会询问，`read-only` 保持拒绝。操作者规则里显式的 deny 仍然
 优先于升级。肯定回答后，执行器设置同一个 `Call.approved_escalation` 证明，
 工具用 `path::resolve_unconfined` 解析那一个路径；没有证明时返回
 `escalation_requires_approval`，不读也不写。获批的 `read_image` 会把绝对路径
 写进 `meta.imagePath`，并标 `meta.outsideWorkspace=true`；后续轮次只有在这份
-宿主写入的标记存在时才重读该路径。在 `full-access` 下，策略允许后执行器会直接给这六种路径工具
+宿主写入的标记存在时才重读该路径。`read_pdf` 用同一份证明读取工作区外 PDF，但不产生
+下一轮需要重读的像素。在 `full-access` 下，策略允许后执行器会直接给这八种路径工具
 同一个无界证明，不弹审批；文件工具就此跟随 `shell`，不再保留第二道工作区包含。
 
-这条规则属于本地工具集：`--ssh-fs` 的远端 `read_image` 没有 `escalate`，因为本地审批对
-远端主机没有权威。
+这条规则属于本地工具集：`--ssh-fs` 的远端 `read_image` 与 `read_media` 都没有 `escalate`，因为本地审批对
+远端主机没有权威；`read_pdf` 在该模式下根本不注册。
 
 再多一个工具 `goal_end` 只在轮次属于一个目标循环（`hearth chat --goal`）时才注册：它记录
 那个循环读来决定是否开下一轮的判定。它在任何模式下策略都是 `allow`，因为结束一个目标不碰任何
@@ -877,9 +903,16 @@ JSON 对象有 `session`、`path`、`summary`，以及——除非 `--summary`�
 
 ### 2.10 `hearth eval [flags]`
 
-运行确定性的 agent 循环评测。provider 是脚本化的，不是真实模型：它走的是真实的轮次循环、
+运行确定性的 agent 循环评测。默认 provider 是脚本化的，不是真实模型：它走的是真实的轮次循环、
 只追加会话日志、工具注册表、执行器、策略，以及后来读者折叠的事件行。它不访问网络，也不
-调用模型；不读配置或数据目录。它不是模型 benchmark；它报出的数字说明不了模型的规划能力。
+调用模型；不读配置或数据目录。这个默认模式不是模型 benchmark；它报出的数字说明不了模型的
+规划能力。
+
+`--live` 是相反的取舍：读操作者的配置，构造配置里的真实 provider（含 fallback 线路），
+把命名的 live 任务跑过同一套真实 agent、会话存储、工具注册表与文件工具。它确实会访问
+网络/模型，可能花 token。live 任务判定的是结果（文件存在、答案正确），从不判定固定的
+工具调用次数，因为真实模型可以用另一条路得到同样的结果。这里仍然不是统计意义上的模型
+benchmark；它是一次冒烟测试，证明真实 provider、真实循环与工具彼此说得上话。
 
 ```text
 hearth eval [flags]
@@ -888,14 +921,20 @@ hearth eval [flags]
 | 旗标 | 类型 | 默认 | 含义 |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
-| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。 |
+| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--live` 时列出 live 任务。 |
 | `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。 |
+| `--live` | bool | `false` | 使用配置里的真实 provider，而不是脚本化 provider。 |
+| `--model <id>` | string | 配置 `model` | `--live` 的模型覆盖。必须与 `--live` 同用。 |
+| `--live-task <n>` | string | 全部 live 任务 | 只跑这个 live 任务：`read_file`、`write_file` 或 `answer`。必须与 `--live` 同用。 |
 | `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
 | `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
 
-任务有：`read_one_file`（工具结果被喂回模型）、`write_one_file`（文件真的存在）、
+脚本化任务有：`read_one_file`（工具结果被喂回模型）、`write_one_file`（文件真的存在）、
 `tool_error_is_visible`（缺文件是可见的工具错误）、`answer_without_tool`（没有工具调用的
 普通最终答复）。
+
+live 任务有：`read_file`（通过真实工具读夹具并回答里面的词）、`write_file`（通过真实文件
+工具写 `alpha.txt`）、`answer`（普通回答，不要求工具）。
 
 不加 `--json` 时，每个任务打印一行：
 
@@ -906,7 +945,8 @@ PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
 每个失败的检查后面跟一条缩进的 `- <failure>`，最后一行是 `<passed>/<total> tasks passed`。
 带 `--keep` 时，每个任务还会打印 `  kept: <path>`；不带时，临时目录会被尽力删除。
 
-`--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --json` 是一个对象：
+`--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --live` 改为列出 live
+任务。`--list --json` 是一个对象：
 
 ```json
 {"tasks": [{"name": "read_one_file", "description": "..."}]}
@@ -921,8 +961,8 @@ PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
 - **stdout**：给人读的报告、任务列表，或者一个 JSON 文档。
 - **stderr**：`hearth eval: <message>`，一行，带前缀。
 - **退出 `0`**：选中的每个任务都通过。**`1`**：至少一个任务失败，包括准备阶段失败。
-  **`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名，或者 `--list` 与
-  `--task` 同用）。
+  **`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、`--model`/`--live-task`
+  未与 `--live` 同用、未知 live 任务，或者 `--list` 与 `--task` 同用）。
 
 ### 2.11 `hearth verify [flags]`
 
@@ -1169,6 +1209,173 @@ Markdown，并把原因放进 `publish.error`；顶层 `error` 仍留给会话/g
   （`--session` 缺失或为空、非法 id、未知 flag、缺值、非法 `--sandbox`、非法 `--timeout-ms`、
   非法 `--base`、publish 专用旗标没有 `--publish`、`--publish` 没有 base 分支、非法
   `--repo`/`--api`、SSH 旗标没有 `--verify` 或没有成对给出、非法 `--ssh-port`，或者意外的位置参数）。
+
+### 2.13 `hearth auth <command>`
+
+给接受 bearer access token 的提供方做 OAuth 2.0 登录。预置可以填入公开的客户端
+注册；不用预置时，客户端注册由操作者在 `config.json` 的 `oauth` 段里给出。
+
+| 子命令 | 行为 | 退出 |
+| --- | --- | --- |
+| `login [--device\|--code] [--no-browser] [--manual-code]` | 跑 RFC 8628 设备授权；只配了 `authorizeUrl` 时跑回环授权码 + PKCE。`--manual-code` 使用提供方的 copy-code 回调，从 stdin 读 `code#state`，不绑定回环端口。等待前先打印 URL（和设备码）；`--no-browser` 不会尝试打开浏览器。`workbuddy` 与 `glm-coding-plan` 预置改用各自的浏览器流程；API-key 线路只保存 `HEARTH_API_KEY`。 | `0` 已登录，`1` 提供方/IO 失败，`2` flag 错误 |
+| `status` | 打印 `not logged in`，或 token 的过期时间/scope 与文件路径。不联网。 | `0`，token 文件读不了时 `1` |
+| `logout` | 删除 token 文件；文件本来不存在也算 `0`。 | `0` 或 `1` |
+
+配置：`oauth.preset` 可选 `crates/config/src/subscription.rs` 里的任意内置订阅 id；
+OAuth 线路会填入该订阅登录的公开端点与 client id，目录同时为 `oauth.preset` 和
+`provider` 固定 wire 协议与默认 base URL。API-key 线路不需要 client 注册。
+不用预置时，`oauth.clientId` 与
+`oauth.tokenUrl` 必填；`oauth.deviceAuthorizationUrl` 或 `oauth.authorizeUrl` 二选一
+决定流程。`oauth.scope`、`oauth.audience`、`oauth.clientSecret`、
+`oauth.redirectUri`、`oauth.copilotTokenUrl`、`oauth.tokenStyle`（`form` 或 `json`）可选。`redirectUri` 必须是
+`http://127.0.0.1:<port>/<path>` 或 `http://localhost:<port>/<path>`；端口 `0` 表示
+临时端口。除回环（测试）外，端点必须 HTTPS。`oauth.tokenFile` 默认是
+`<dataDir>/oauth.json`。
+
+token 文件里含 refresh token。写入是原子的，Unix 上权限 `0600`；Windows 上用当前
+用户的 DPAPI 加密。access token 在**每次 LLM 请求**前解析，而不是每个进程一次，所以过期
+token 由需要它的那次请求刷新。刷新由同进程互斥锁和 `<token>.lock` 文件锁串行化，两个
+`hearth web` 进程不会把同一个 refresh token 轮换两次。只有 `accessToken` 会发给提供方；
+任何命令都不打印它。即使走 Anthropic 或 Gemini 方言，OAuth token 也发
+`Authorization: Bearer`；静态 API key 仍走 `x-api-key`/`x-goog-api-key`。
+
+`anthropic` 预置会补 Claude Code 身份 system 前缀和订阅端点要检查的
+`anthropic-beta`/`user-agent`/`x-app` 头。`hearth auth login --manual-code` 使用
+Anthropic 的 copy-code 回调（`https://platform.claude.com/oauth/code/callback`），
+打印 URL 后从 stdin 读取粘贴的 `code#state`，因此远程 shell 不需要回环端口。
+`openai-codex` 预置走 ChatGPT 的
+`/backend-api/codex/responses`，从 access token 的 claim 里取 `chatgpt_account_id`
+放进 `chatgpt-account-id`，并带 `store:false`。`openrouter` 预置用授权码换一个永久
+API key，没有 refresh token。目录里的 API-key 线路（`relayone`、`opencode-zen`、
+`claude-api`、`cline-pass`、`command-code`、`opendesign`、`qianwen-token-plan`、
+`alibaba-token-plan`、`tencent-tokenhub`、`glm-coding-plan-key`、`glm-coding-plan-key-intl`、
+`xiaomi-mimo`、`volcengine-ark`、`qianfan-token-plan`、`longcat`、`opencode-go`、`ollama`、
+`step-code` 及地区变体）
+都走同一条路径：`hearth auth login` 读取一次 `HEARTH_API_KEY` 并存进 token 文件，
+之后的请求优先用这个文件，再回退到环境变量。`claude-api` 走 Anthropic Messages，
+但不带 Claude Code 的 OAuth 身份头；`opencode-zen` 走 Responses；其余走 OpenAI Chat
+Completions。`workbuddy` 预置没有 OAuth client id，也没有 RFC 8628
+token URL；它在 `<backend>/v2/plugin/auth/state` 创建浏览器 state，轮询
+`<backend>/v2/plugin/auth/token`，刷新走 `<backend>/v2/plugin/auth/token/refresh`，
+带 `x-refresh-token` 与 `x-auth-refresh-source`。token 文件同时保存 `domain` 与
+`backend`。CN 默认 `https://copilot.tencent.com` / `www.codebuddy.cn`；`region: intl`
+用 `https://www.workbuddy.ai`。chat 请求带 CodeBuddy 身份头；国际部署还要一组
+conversation-id 头，在构造客户端时生成。
+
+`glm-coding-plan` 与 `glm-coding-plan-intl` 同样没有 RFC 6749 端点。`hearth auth login`
+向 `https://zcode.z.ai/api/v1/oauth/cli/init` POST
+`{provider: "bigmodel"|"zai"}`，打印返回的 `authorize_url`，用同一个 64 位十六进制
+bearer 轮询 `GET .../oauth/cli/poll/{flow_id}`，再把 OAuth access token 在业务面换成
+Coding Plan key（`{apiKeyId}.{secretKey}`）。国区业务面直接用裸 access token；国际区先到
+`/api/auth/z/login` 换业务 JWT。key 以 `hearth-glm-coding-plan` 为名创建，并作为 token
+文件的 `accessToken` 保存；`expiresAt` 为 0，因为 key 没有过期字段。`-key` 与
+`-key-intl` 变体跳过浏览器流程，只保存 `HEARTH_API_KEY`。
+
+`minimax-code` 与 `minimax-code-global` 对 `account.minimax.cn` /
+`account.minimax.io` 跑 RFC 8628 设备码，公开 client 为 `mcode-public`，scope
+`agent.default`，audience `agent-backend`，并带 PKCE S256：challenge 随设备请求发送，
+verifier 随每次 token 轮询和刷新发送。模型面是 Anthropic Messages，base 为
+`https://agent.minimax.cn/mavis/api/v1/llm/v1`（国际区 `.../minimax.io/...`），
+请求带 `anthropic-beta: interleaved-thinking-2025-05-14` 与
+`user-agent: MiniMaxAgent`，不带 Claude Code 的 system 前缀。
+
+`github-copilot` 预置用公开 client id 和 `read:user` scope 跑 GitHub 设备码，然后用
+GitHub access token 到 `oauth.copilotTokenUrl` 换短期 Copilot token。GitHub token
+保存在 refresh token 里；过期时间用 `expires_at`（Unix 秒），不是 `expires_in`。
+Copilot 响应里的 `proxy-ep` 决定 API host（`proxy.` 换成 `api.`），缺省回落到
+`https://api.individual.githubcopilot.com`。请求带公开的编辑器与集成头。显式
+`baseUrl`/`HEARTH_BASE_URL` 会钉住 host，并关闭 token 提供的动态地址。
+
+---
+
+### 2.14 `hearth mcp <command>`
+
+给一个 HTTP MCP server 做 OAuth 2.0。它和 `hearth auth` 分开：token 属于 MCP 端点，
+不属于模型 provider；MCP 客户端只接收最终的 `Authorization` 头。
+
+```text
+hearth mcp login <server> [--no-browser] [--manual]
+hearth mcp status <server>
+hearth mcp logout <server>
+```
+
+`login` 读 `mcp.servers[].oauth`。空对象表示按 RFC 9728 读 protected-resource
+元数据、再按 RFC 8414 读 authorization-server 元数据；显式
+`authorizationUrl`/`tokenUrl` 跳过发现，`registrationUrl`/`clientId` 选择动态注册
+或预注册公开 client。如果没有任何 well-known 文档给出 authorization server，一次未认证
+请求返回 `401` 且带 `WWW-Authenticate: Bearer resource_metadata="..."` 时，该 URL 就是
+元数据地址；`405` 或 `200` 不算挑战，忽略。没有 `clientId` 时，CLI 用实际绑定的回环 redirect URI 发
+RFC 7591 注册请求。浏览器流程是授权码 + PKCE S256，回调只监听
+`127.0.0.1`/`::1`/`localhost`；`--no-browser` 只打印 URL，仍然等待回调。`--manual`
+打印 URL 后释放回环端口，从 stdin 读一行完整 redirect URL（含 `code` 与 `state`）。只给
+code、少了 state、或 state 与本次登录不符都会被拒绝：没有 state，粘贴回来的响应无法
+证明属于本进程发起的那次授权。
+
+```json
+{
+  "mcp": {
+    "servers": [
+      {
+        "name": "remote",
+        "url": "https://mcp.example.test/mcp",
+        "oauth": {}
+      }
+    ]
+  }
+}
+```
+
+token 默认写到 `<dataDir>/mcp-oauth/<server>.json`（或 `oauth.tokenFile`），
+Windows 用 DPAPI 加密，其它平台 `0600`。过期前自动 refresh；没有 token 或发现失败
+时跳过该 server 并记一条 note，不会发匿名请求。refresh 与登录用 `<token>.lock`
+串行化：等待超过 30 秒就报错，不会无限阻塞；锁文件保留在原处，因为另一个进程可能
+仍持有它。OAuth 只对 `transport: "http"`
+有效；stdio server 配了 `oauth` 是配置校验错误。
+
+- **stdout**：授权 URL，以及登录/状态/登出的一行结果。access token 永不打印。
+- **stderr**：`hearth mcp: <message>`，一行，带前缀。
+- **退出 `0`**：命令完成。**`1`**：server 不存在、没有 oauth 段、发现/注册/换码失败，
+  或 token 读不出来。**`2`**：用法错误（未知子命令、server 名缺失或多余、未知选项，
+  或在 `login` 之外用 `--no-browser`/`--manual`）。
+
+---
+
+### 2.15 `hearth job daemon [flags]`、`hearth job stop [flags]`
+
+为一个工作区运行或停止后台 job 的长期所有者。它是显式的：没有任何工具调用会启动它；
+没有它时，`job` 工具仍是进程内的。
+
+```text
+hearth job daemon [--workspace <dir>] [--sandbox <mode>] [--detach] [--json]
+hearth job stop [--workspace <dir>] [--json]
+```
+
+守护进程把 pid、规范化后的工作区、sandbox 名写入
+`<workspace>/.hearth/jobs/daemon.json`，并每秒写一次心跳；它消费
+`<workspace>/.hearth/jobs/requests` 下的请求文件。只要 pid 仍存活、心跳不超过五秒，
+任何 harness 进程对同一工作区、同一 sandbox 名的 `job` 启动或 kill 都会提交给它，
+而不是由那个 harness 持有。过期心跳或不同的 sandbox 名不会被接管：job 保持进程内，
+或被报告为 `orphaned`，绝不声称一个本进程没有的活句柄。
+
+`--detach` 启动一个标准流为空的副本，等子进程 pid 可见且仍存活后返回；只在 Windows
+实现。守护进程持有为 `--sandbox` 构建的 enforcer（默认取 `config.json` 的 `sandbox`）
+以及与 `chat` 相同的 `grants` 路径，所以用一种模式启动的守护进程不会被另一种模式的
+工具集复用。停止守护进程会取消它持有的 job，但不能保证子进程已经消失；manifest
+保留最后观察到的状态。
+
+`hearth job stop` 读取现有 manifest 并写入一个 `stop` 请求；它只接受 `--workspace` 与
+`--json`，因为守护进程的 sandbox 在启动时就已固定。它最多等五秒，看 manifest 里的 pid
+退出。超时是退出 `1`，并说明请求之后仍可能被执行；绝不声称守护进程已经停止。
+
+- **stdout**：守护进程启动行；`--detach --json` 时是一个带 `pid`、`workspace` 与
+  `sandbox` 的 JSON 对象；`stop` 打印停止行或
+  `{"stopped":true,"workspace":"..."}`。
+- **stderr**：`hearth job daemon: <message>`，用于自身生命周期与请求处理。请求文件
+  处理后被删除；读不出来的请求也会被删除并记录。
+- **退出 `0`**：守护进程干净停止，或确认了一个 detached 子进程。**`1`**：配置/
+  sandbox 失败、同一工作区已有活守护进程、detached 子进程没有发布活 manifest，或
+  `stop` 超时。**`2`**：用法错误（未知 flag、缺值、未知 sandbox 模式，或
+  `stop` 带了 `--sandbox`/`--detach`）。
 
 ---
 

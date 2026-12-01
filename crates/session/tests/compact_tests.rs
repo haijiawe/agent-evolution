@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 
 use hearth_session::compact::{
     compact, compact_log, is_already_compacted, is_empty_summary, is_invalid_log, is_invalid_plan,
-    last_compacted_span, open_compaction, plan_compaction, Summarizer, TruncatingSummarizer,
-    DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES,
+    last_compacted_span, open_compaction, plan_compaction, plan_compaction_from_store, Summarizer,
+    TruncatingSummarizer, DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES,
 };
 use hearth_session::projection::{Projection, MESSAGE_SUMMARY};
 use hearth_session::store::{Options, Store};
@@ -108,6 +108,45 @@ fn seeded(dir: &TempDir, turns: u32) -> Store {
         append_turn(&store, turn);
     }
     store
+}
+
+#[test]
+fn streaming_plan_matches_the_slice_plan() {
+    let dir = TempDir::new("plan-stream");
+    let store = Store::open(dir.join("events.jsonl"), Options::default()).expect("open store");
+    append(&store, "session/start", 0, 0, json!({"cwd": "/work"}));
+    // A tool pair that spans turns makes the atomic rules matter, not just the
+    // keep-window arithmetic.
+    append(&store, "turn/start", 1, 0, json!({"number": 1}));
+    append(
+        &store,
+        "tool/call",
+        1,
+        0,
+        json!({"callId": "c1", "tool": "fs_read"}),
+    );
+    append(&store, "turn/end", 1, 1, json!({"reason": "completed"}));
+    append(&store, "turn/start", 2, 0, json!({"number": 2}));
+    append(
+        &store,
+        "tool/result",
+        2,
+        1,
+        json!({"callId": "c1", "ok": true}),
+    );
+    append(&store, "turn/end", 2, 1, json!({"reason": "completed"}));
+    append_turn(&store, 3);
+    append_turn(&store, 4);
+    append_turn(&store, 5);
+
+    let events = read_all(&store);
+    let slice = plan_compaction(&events, 0).expect("slice plan");
+    let streamed = plan_compaction_from_store(&store, 0).expect("streamed plan");
+    assert_eq!(slice, streamed);
+    assert_eq!(
+        plan_compaction(&events, 1).expect("slice plan"),
+        plan_compaction_from_store(&store, 1).expect("streamed plan")
+    );
 }
 
 #[test]

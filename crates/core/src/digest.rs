@@ -41,8 +41,18 @@ pub fn fingerprint(bytes: &[u8]) -> String {
 /// this costs no new code; `sha2` would have put a second implementation of the
 /// same function in the same binary.
 pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&sha256_bytes(bytes))
+}
+
+/// SHA-256 over the bytes as the raw 32-byte digest.
+///
+/// The hex form is for logs; OAuth PKCE needs the bytes because it base64urls
+/// the digest rather than printing it.
+pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-    hex_lower(digest.as_ref())
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
 /// A streaming SHA-256, for a file too large to hold twice in memory.

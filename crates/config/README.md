@@ -2,7 +2,7 @@
 dir: crates/config
 layer: L0
 role: config file, home directory, defaults, and MCP entry validation warnings
-public: [Config, SandboxAccessConfig, MCPServerConfig, MCPConfig, MCPConfigError, SkillsConfig, SubagentConfig, SubagentProviderConfig, PluginsConfig, ExpertsConfig, TeamConfig, load, home_dir, default_path, plugin_root, expert_roots, SANDBOX_READ_ONLY, SANDBOX_WORKSPACE_WRITE, SANDBOX_FULL_ACCESS]
+public: [Config, SandboxAccessConfig, MCPServerConfig, MCPOAuthConfig, MCPConfig, MCPConfigError, SkillsConfig, SubagentConfig, SubagentProviderConfig, PluginsConfig, ExpertsConfig, TeamConfig, load, home_dir, default_path, plugin_root, expert_roots, subscription, SANDBOX_READ_ONLY, SANDBOX_WORKSPACE_WRITE, SANDBOX_FULL_ACCESS]
 may_import: [hearth-core]
 must_not: [hearth-exec, hearth-sandbox, hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-server, hearth-cli]
 gate: make arch
@@ -21,16 +21,33 @@ MCP 条目的错误不会让整份配置加载失败：坏条目被跳过并记�
 
 - `Config`：`defaults()`, `load(&Path)`, `validate()`, `ensure_data_dir()`, `warnings()`,
   `mcp_warnings()`, `usable_mcp_servers()`, `skill_roots()`, `sandbox_allow_net()`；字段
-  `profile`, `model`, `data_dir`, `sandbox`, `sandbox_access`, `debug`, `mcp`, `skills`,
-  `subagent`。
-- `MCPServerConfig` / `MCPConfig` / `SkillsConfig` / `SubagentConfig`：与 Go 配置相同的
-  JSON 形状（`servers`, `roots`, `maxDepth`, `timeoutMs` 等）。
+  `profile`, `model`, `provider`, `ca_file`, `data_dir`, `sandbox`, `sandbox_access`, `debug`, `mcp`, `skills`,
+  `subagent`, `verify`, `fallback`。
+- `MCPServerConfig` / `MCPOAuthConfig` / `MCPConfig` / `SkillsConfig` / `SubagentConfig`：与 Go 配置相同的
+  JSON 形状（`servers`, `roots`, `maxDepth`, `timeoutMs` 等）。`MCPOAuthConfig` 的
+  `oauth` 为空对象时表示让 CLI 做发现；它只放端点、client 和 scope，token 不在配置里。
 - `SandboxAccessConfig`：`sandboxAccess` 对象，三个成员 `read`、`write`、`network`。
   `read`/`write` 是对沙箱默认授权的整体替换（显式空列表表示“什么都不额外授权”）；
   `network` 是布尔值，决定沙箱子进程能不能用网络，缺省即 `false`。
   三个成员都是 `Option`，因为“没写”和“写了 false/空列表”必须可区分：
   前者落到默认值，后者是操作者的明确决定。`sandbox_allow_net()` 是读 `network` 的
   唯一入口——它把“缺省”和“显式 false”收敛成同一个有效答案 `false`。
+- `CacheConfig` / `CacheProviderConfig` / `PruneConfig`：`cache` 段。前者是
+  `providers`（按 host 覆盖内置缓存表）加 `prune`（请求级工具结果修剪，默认关）。
+  这里只做**解析与校验**：`mode`/`scope` 只接受文档里的拼写，同一 host 不许声明两次，
+  `maxOutputBytes` 为 0 且启用即报错。把段落翻成 `hearth_llm::CachePolicy` 是
+  `hearth-cli` 的 `cachewire`——本 crate 是 L0，不能 import LLM crate。
+- `VerifyConfig`：`verify` 段。`afterEdit` 默认 `false`；开启后 `hearth-cli` 在
+  `fs_write`/`fs_edit`/`fs_apply_patch` 成功后自动调用 `verify`。`only` 默认 `test`，
+  接受空（all）、`all`、`test`、`lint`、`build`；其他拼写在 `validate()` 报错。
+- `SearchConfig`：`provider`（空/`json`/`duckduckgo`/`bing`）、`endpoint`、`key`。
+  `duckduckgo` 与 `bing` 是免 key 的内置 HTML 页面；它们不会因为没有 endpoint 而消失。
+  空 provider + 空 endpoint 仍然表示“没有 `web_search`”，默认不会把查询发出去。
+- `subscription`：内置订阅线路目录。每条线路固定 `id`、wire 协议、默认 base URL 和认证
+  方式；`OAuthConfig::resolved()` 与 `hearth auth login` 都读这一张表。API-key 线路不需要
+  OAuth 注册，`hearth auth login` 只把 `HEARTH_API_KEY` 存进 token 文件。
+  `glm-coding-plan` 与 `workbuddy` 是没有 RFC 6749 端点的浏览器流，`oauth.rs` 为它们各留
+  一条分支；`minimax-code` 仍是标准设备码，只是设备请求多带 PKCE。
 - `home_dir()` 与 `default_path()`：先看 `HEARTH_HOME`，否则用户主目录下的 `.hearth`。
 - 沙箱模式常量 `SANDBOX_READ_ONLY`、`SANDBOX_WORKSPACE_WRITE`、`SANDBOX_FULL_ACCESS`。
 

@@ -36,6 +36,7 @@ fn ctx() -> CallContext {
         cancel: Default::default(),
         parent_session_id: "parent-1".into(),
         workspace: String::new(),
+        ..CallContext::default()
     }
 }
 

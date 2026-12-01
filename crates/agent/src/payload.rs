@@ -28,7 +28,15 @@ pub const CODE_SKIPPED: &str = "skipped";
 /// Meta key a tool result may carry to end the turn at this point:
 /// `{"conclude": true}`. The loop never invents it.
 pub const CONCLUDE_META: &str = "conclude";
-pub const MAX_SYSTEM_BYTES: usize = 8 << 10;
+/// Cap on the system body written to `session/start` / `session/system`.
+///
+/// This is a log-size bound, not a model-context bound: the request itself
+/// carries the full prompt regardless. It was 8 KiB, which cut a 13 KiB
+/// `AGENTS.md`-bearing prompt before the log could replay it even though the
+/// request had sent every byte. 128 KiB leaves room for the 32 KiB project
+/// instruction cap plus a normal workbench prompt, while still refusing to let
+/// an accidental megabyte become one event.
+pub const MAX_SYSTEM_BYTES: usize = 128 << 10;
 
 /// Map the provider's own stop vocabulary onto the harness vocabulary.
 pub fn normalize_stop(stop: Option<&str>) -> &'static str {
@@ -173,6 +181,10 @@ pub fn request_header(
 /// itself already sits on `session/start`, so repeating it per step would make
 /// this row as large as the thing it describes.
 ///
+/// Both digests describe the request **as sent** — after the hook seams have had
+/// their say — because that is the prefix a provider caches. `session/system`
+/// records what was configured; the two rows answer different questions.
+///
 /// `provider` and `provider_name` are the caller's, not ours: the loop does not
 /// know what endpoint a `Provider` talks to, and inventing a name here would be
 /// a guess written into a log.
@@ -191,6 +203,9 @@ pub fn request_context(
     stop: &[String],
     system_bytes: usize,
     system_fingerprint: &str,
+    tools_fingerprint: &str,
+    pruned: crate::agent::Pruned,
+    policy: &hearth_llm::CachePolicy,
 ) -> (EventType, Value) {
     let mut m = Map::new();
     if !provider.is_empty() {
@@ -210,6 +225,30 @@ pub fn request_context(
     }
     m.insert("systemBytes".into(), json!(system_bytes));
     m.insert("systemFingerprint".into(), json!(system_fingerprint));
+    // Only when the request actually carried a table. A tool-less request has
+    // no table to describe, and a constant digest on every such row would be
+    // weight for nothing.
+    if !tools_fingerprint.is_empty() {
+        m.insert("toolsFingerprint".into(), json!(tools_fingerprint));
+    }
+    // The policy this request was actually built under. `hearth trace` prefers
+    // these three members over its own built-in table, because a log has to be
+    // readable on a machine that never saw the operator's `[cache]` section:
+    // re-deriving the policy there would make the same bytes mean two things.
+    m.insert("cacheMode".into(), json!(policy.mode.label()));
+    m.insert("cacheScope".into(), json!(policy.scope.label()));
+    m.insert("cacheRewrite".into(), json!(policy.allows_history_rewrite));
+    // The trim is a property of this request, not of the session, so it is
+    // reported here and nowhere else. Absent means "the history went out as the
+    // log folded it" — which is also what a reader sees in a log written before
+    // the knob existed.
+    if pruned.results > 0 {
+        m.insert("pruned".into(), json!(pruned.results));
+        m.insert("prunedBytes".into(), json!(pruned.bytes_saved));
+    }
+    if pruned.blocked {
+        m.insert("pruneBlocked".into(), json!(true));
+    }
     (EventType::REQUEST_CONTEXT, Value::Object(m))
 }
 
@@ -275,5 +314,24 @@ mod tests {
         let value = usage_payload(&usage);
         assert!(value.get("uncachedInputTokens").is_none());
         assert_eq!(value["inputTokens"], json!(11));
+    }
+
+    #[test]
+    fn a_project_instruction_sized_system_survives_the_log_cap() {
+        // 32 KiB AGENTS.md + a normal prompt used to cross the old 8 KiB cap;
+        // the request carried the bytes while the log could not replay them.
+        let body = "x".repeat(48 * 1024);
+        let (kept, truncated) = clip_system(&body, MAX_SYSTEM_BYTES);
+        assert!(!truncated, "48 KiB must fit the 128 KiB log cap");
+        assert_eq!(kept.len(), body.len());
+    }
+
+    #[test]
+    fn a_megabyte_system_is_still_clipped_at_a_rune_boundary() {
+        let body = format!("{}é", "x".repeat(MAX_SYSTEM_BYTES));
+        let (kept, truncated) = clip_system(&body, MAX_SYSTEM_BYTES);
+        assert!(truncated);
+        assert!(kept.len() <= MAX_SYSTEM_BYTES);
+        assert!(kept.is_char_boundary(kept.len()));
     }
 }

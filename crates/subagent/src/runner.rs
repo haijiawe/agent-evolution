@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::backend::Backend;
 use crate::child::{open_child_log, read_child_facts, reopen_child_log, write_end, ChildRun};
-use crate::descriptor::Mode;
+use crate::descriptor::{Mode, ToolFilter};
 use crate::lock::ChildLock;
 use crate::options::{Options, DEFAULT_MAX_ACTIVE, DEFAULT_MAX_DEPTH};
 use crate::structured::{GuardedTool, StructuredOutputTool, STRUCTURED_OUTPUT_TOOL};
@@ -46,6 +46,14 @@ pub struct CallContext {
     pub parent_session_id: String,
     /// Overrides `Options::workspace` when non-empty.
     pub workspace: String,
+    /// A per-call tool restriction. When set it replaces `Options::tool_filter`
+    /// for this child only; when absent the runner-level filter applies.
+    pub tool_filter: Option<ToolFilter>,
+    /// The persona recorded on the child descriptor for this call.
+    pub persona: Option<String>,
+    /// Run this child in a fresh git worktree. The parent tree must be clean;
+    /// setup fails closed rather than silently sharing a writable tree.
+    pub isolate: bool,
 }
 
 /// A counting semaphore with a cancellable wait: up to `capacity` children run
@@ -415,11 +423,24 @@ impl Runner {
         } else {
             system_override.trim().to_string()
         };
-        let workspace = if ctx.workspace.is_empty() {
+        let mut workspace = if ctx.workspace.is_empty() {
             self.options.workspace.clone()
         } else {
             ctx.workspace.clone()
         };
+        let worktree = if ctx.isolate {
+            let name = format!("{}-{}", std::process::id(), (self.options.now)());
+            let tree = crate::worktree::create(&self.options.data_dir, &workspace, &name)?;
+            workspace = tree.path.to_string_lossy().into_owned();
+            Some(tree)
+        } else {
+            None
+        };
+        let tool_filter = ctx
+            .tool_filter
+            .clone()
+            .or_else(|| self.options.tool_filter.clone());
+        let persona = ctx.persona.clone().or_else(|| self.options.persona.clone());
         let parent = if ctx.parent_session_id.is_empty() {
             self.options.parent_session_id.clone()
         } else {
@@ -464,7 +485,7 @@ impl Runner {
             return Ok(out);
         }
 
-        let (mut out, store) = open_child_log(
+        let opened = open_child_log(
             &self.options,
             &workspace,
             &model,
@@ -473,7 +494,22 @@ impl Runner {
             depth,
             mode,
             label,
-        )?;
+            tool_filter.as_ref(),
+            persona.as_deref(),
+        );
+        let (mut out, store) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                if let Some(tree) = &worktree {
+                    let _ = tree.discard();
+                }
+                return Err(error);
+            }
+        };
+        out.worktree = worktree
+            .as_ref()
+            .map(|tree| tree.path.to_string_lossy().into_owned());
+        out.worktree_branch = worktree.as_ref().map(|tree| tree.branch.clone());
 
         // Reserve a sibling name against the parent catalog and prepare the row
         // the parent loop will append. This is a read of the parent log plus a
@@ -495,7 +531,13 @@ impl Runner {
             }
         }
 
-        let tools = self.child_tools(&out.id, &workspace, schema.as_ref(), depth)?;
+        let tools = self.child_tools(
+            &out.id,
+            &workspace,
+            schema.as_ref(),
+            depth,
+            tool_filter.as_ref(),
+        )?;
 
         let store = Arc::new(store);
         let log: Arc<dyn EventLog> = store.clone();
@@ -548,6 +590,9 @@ impl Runner {
         // rests between turns). A one-shot child is done the moment it ends.
         if mode == Mode::OneShot {
             write_end(&store, &out.id, reason, out.turns)?;
+        }
+        if let Some(tree) = &worktree {
+            out.worktree_diff = tree.diff(64 * 1024).ok();
         }
         Ok(out)
     }
@@ -610,9 +655,18 @@ impl Runner {
         } else {
             system_override.trim().to_string()
         };
-        let workspace = self.options.workspace.clone();
+        let workspace = if out.workspace.is_empty() {
+            self.options.workspace.clone()
+        } else {
+            out.workspace.clone()
+        };
+        let tool_filter = out
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| descriptor.tool_filter.clone())
+            .or_else(|| self.options.tool_filter.clone());
 
-        let tools = self.child_tools(&out.id, &workspace, None, out.depth)?;
+        let tools = self.child_tools(&out.id, &workspace, None, out.depth, tool_filter.as_ref())?;
         let store = Arc::new(store);
         let log: Arc<dyn EventLog> = store.clone();
         let mut agent_opt = hearth_agent::Options::new(
@@ -671,6 +725,7 @@ impl Runner {
         workspace: &str,
         structured_schema: Option<&Value>,
         child_depth: usize,
+        tool_filter: Option<&ToolFilter>,
     ) -> Result<Option<Arc<dyn ToolRunner>>> {
         let parent = self.options.tools.as_ref().map(Arc::clone);
         if parent.is_none() && structured_schema.is_none() {
@@ -681,48 +736,66 @@ impl Runner {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
 
         if let Some(parent) = &parent {
-            for spec in parent.specs() {
-                if spec.name == TOOL_NAME {
-                    continue;
-                }
+            let specs: Vec<ToolSpec> = parent
+                .specs()
+                .into_iter()
+                .filter(|spec| spec.name != TOOL_NAME)
+                .filter(|spec| {
+                    tool_filter
+                        .map(|filter| filter.allows(&spec.name))
+                        .unwrap_or(true)
+                })
+                .collect();
+            // The child may not inherit a tool the parent filtered out. Auto
+            // verify is a child convenience, not a way around the descriptor:
+            // if `verify` was not allowed, the child does not run it either.
+            let verify_allowed = specs.iter().any(|spec| spec.name == "verify");
+            for spec in specs {
                 let inner: Arc<dyn Tool> = Arc::new(AdaptedTool {
                     spec,
                     runner: Arc::clone(parent),
+                    workspace: workspace.to_string(),
+                    verify_allowed,
                 });
                 tools.push(guard(inner, terminated.as_ref()));
             }
 
-            let nested_opt = Options {
-                provider: Arc::clone(&self.options.provider),
-                data_dir: self.options.data_dir.clone(),
-                workspace: self.options.workspace.clone(),
-                model: self.options.model.clone(),
-                system: self.options.system.clone(),
-                tools: Some(Arc::clone(parent)),
-                max_steps: self.options.max_steps,
-                depth: child_depth,
-                max_depth: self.max_depth,
-                max_active: self.options.max_active,
-                parent_session_id: self_id.to_string(),
-                parent_log: Some(crate::child::child_log_path(
-                    &self.options.data_dir,
-                    self_id,
-                )),
-                clock: Arc::clone(&self.options.clock),
-                now: Arc::clone(&self.options.now),
-                logger: Arc::clone(&self.options.logger),
-                policy: self.options.policy.clone(),
-                limits: self.options.limits,
-                canceller: self.options.canceller.clone(),
-                structured_schema: None,
-                // A nested child runs inside whichever process this runner is in,
-                // so it never re-delegates to an external backend.
-                backend: None,
-                providers: crate::providers::Providers::new(),
-                backend_name: None,
-            };
-            let nested = Arc::new(Runner::new(nested_opt)?);
-            tools.push(guard(nested.tool(), terminated.as_ref()));
+            let delegate_allowed = tool_filter.map(|f| f.allows(TOOL_NAME)).unwrap_or(true);
+            if delegate_allowed {
+                let nested_opt = Options {
+                    provider: Arc::clone(&self.options.provider),
+                    data_dir: self.options.data_dir.clone(),
+                    workspace: self.options.workspace.clone(),
+                    model: self.options.model.clone(),
+                    system: self.options.system.clone(),
+                    tools: Some(Arc::clone(parent)),
+                    max_steps: self.options.max_steps,
+                    depth: child_depth,
+                    max_depth: self.max_depth,
+                    max_active: self.options.max_active,
+                    parent_session_id: self_id.to_string(),
+                    parent_log: Some(crate::child::child_log_path(
+                        &self.options.data_dir,
+                        self_id,
+                    )),
+                    clock: Arc::clone(&self.options.clock),
+                    now: Arc::clone(&self.options.now),
+                    logger: Arc::clone(&self.options.logger),
+                    policy: self.options.policy.clone(),
+                    limits: self.options.limits,
+                    persona: self.options.persona.clone(),
+                    tool_filter: tool_filter.cloned(),
+                    canceller: self.options.canceller.clone(),
+                    structured_schema: None,
+                    // A nested child runs inside whichever process this runner is in,
+                    // so it never re-delegates to an external backend.
+                    backend: None,
+                    providers: crate::providers::Providers::new(),
+                    backend_name: None,
+                };
+                let nested = Arc::new(Runner::new(nested_opt)?);
+                tools.push(guard(nested.tool(), terminated.as_ref()));
+            }
         }
 
         if let (Some(schema), Some(flag)) = (structured_schema, terminated.as_ref()) {
@@ -739,6 +812,259 @@ impl Runner {
             limits: self.options.limits,
             workspace: workspace.to_string(),
         })))
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+    use hearth_agent::ToolResult;
+    use hearth_llm::Request;
+    use serde_json::json;
+
+    struct NoProvider;
+
+    impl hearth_llm::Provider for NoProvider {
+        fn stream(&self, _request: &Request) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
+            Err(Error::new(ErrorKind::Refused, "no model in this test"))
+        }
+    }
+
+    struct ParentTools;
+
+    impl hearth_agent::ToolRunner for ParentTools {
+        fn specs(&self) -> Vec<ToolSpec> {
+            ["fs_read", "fs_write", TOOL_NAME]
+                .into_iter()
+                .map(|name| ToolSpec {
+                    name: name.to_string(),
+                    description: String::new(),
+                    schema: json!({"type":"object"}),
+                })
+                .collect()
+        }
+
+        fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult> {
+            Ok(ToolResult {
+                output: call.name,
+                is_error: false,
+                code: String::new(),
+                truncated: false,
+                meta: None,
+                parts: Vec::new(),
+            })
+        }
+    }
+
+    fn runner(tools: Arc<dyn hearth_agent::ToolRunner>) -> Arc<Runner> {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-subagent-filter-{}-{}",
+            std::process::id(),
+            hearth_core::now_millis()
+        ));
+        let mut options = Options::new(
+            Arc::new(NoProvider),
+            &dir,
+            dir.to_string_lossy().into_owned(),
+            "model",
+        );
+        options.tools = Some(tools);
+        Arc::new(Runner::new(options).expect("runner"))
+    }
+
+    #[test]
+    fn a_child_tool_filter_removes_tools_the_persona_did_not_allow() {
+        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ParentTools);
+        let runner = runner(parent);
+        let filter = ToolFilter {
+            allow: Some(vec!["fs_read".into()]),
+            deny: None,
+        };
+        let child = runner
+            .child_tools("child", "ws", None, 1, Some(&filter))
+            .expect("tools")
+            .expect("a registry");
+        let names: Vec<String> = child.specs().into_iter().map(|spec| spec.name).collect();
+        assert_eq!(names, vec!["fs_read"]);
+        assert!(
+            !names.iter().any(|name| name == TOOL_NAME),
+            "a denied subagent tool must not be advertised"
+        );
+    }
+
+    #[test]
+    fn no_filter_keeps_the_old_inherit_everything_behaviour() {
+        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ParentTools);
+        let runner = runner(parent);
+        let child = runner
+            .child_tools("child", "ws", None, 1, None)
+            .expect("tools")
+            .expect("a registry");
+        let names: Vec<String> = child.specs().into_iter().map(|spec| spec.name).collect();
+        assert!(names.contains(&"fs_read".to_string()));
+        assert!(names.contains(&"fs_write".to_string()));
+        assert!(names.contains(&TOOL_NAME.to_string()));
+    }
+
+    #[test]
+    fn a_child_file_tool_runs_in_the_child_worktree_not_the_parent() {
+        use std::sync::Mutex;
+
+        struct WorkspaceParent {
+            seen: Arc<Mutex<String>>,
+        }
+        impl hearth_agent::ToolRunner for WorkspaceParent {
+            fn specs(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec {
+                    name: "fs_write".to_string(),
+                    description: String::new(),
+                    schema: json!({"type":"object"}),
+                }]
+            }
+            fn run(&self, _call: ToolCall) -> hearth_core::Result<ToolResult> {
+                panic!("the child must retarget the workspace, not reuse the parent root")
+            }
+            fn run_in(&self, _call: ToolCall, workspace: &str) -> hearth_core::Result<ToolResult> {
+                *self.seen.lock().expect("seen") = workspace.to_string();
+                Ok(ToolResult {
+                    output: "written".to_string(),
+                    ..ToolResult::default()
+                })
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(String::new()));
+        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(WorkspaceParent {
+            seen: Arc::clone(&seen),
+        });
+        let runner = runner(parent);
+        let filter = ToolFilter {
+            allow: Some(vec!["fs_write".into()]),
+            deny: None,
+        };
+        let child = runner
+            .child_tools("child", "/tmp/child-worktree", None, 1, Some(&filter))
+            .expect("tools")
+            .expect("a registry");
+        let result = child
+            .run(ToolCall {
+                id: "c1".to_string(),
+                name: "fs_write".to_string(),
+                args: json!({"path": "a.txt", "content": "x"}),
+            })
+            .expect("call");
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(&*seen.lock().expect("seen"), "/tmp/child-worktree");
+    }
+
+    #[test]
+    fn a_child_edit_auto_verifies_only_when_verify_was_advertised() {
+        use std::sync::Mutex;
+
+        struct VerifyingParent {
+            calls: Arc<Mutex<Vec<(String, String)>>>,
+        }
+        impl hearth_agent::ToolRunner for VerifyingParent {
+            fn specs(&self) -> Vec<ToolSpec> {
+                ["fs_write", "verify"]
+                    .into_iter()
+                    .map(|name| ToolSpec {
+                        name: name.to_string(),
+                        description: String::new(),
+                        schema: json!({"type":"object"}),
+                    })
+                    .collect()
+            }
+            fn run(&self, _call: ToolCall) -> hearth_core::Result<ToolResult> {
+                panic!("a child must go through run_in")
+            }
+            fn run_in(&self, call: ToolCall, workspace: &str) -> hearth_core::Result<ToolResult> {
+                self.calls
+                    .lock()
+                    .expect("calls")
+                    .push((call.name.clone(), workspace.to_string()));
+                let mut result = ToolResult {
+                    output: call.name.clone(),
+                    ..ToolResult::default()
+                };
+                if call.name == "verify" {
+                    assert_eq!(call.args, json!({"only":"test"}));
+                    result.output = "auto-verify-ran".into();
+                    result.meta = Some(json!({"present": true}));
+                }
+                Ok(result)
+            }
+            fn auto_verify(&self) -> Option<String> {
+                Some("test".into())
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(VerifyingParent {
+            calls: Arc::clone(&calls),
+        });
+        let runner = runner(parent);
+        let filter = ToolFilter {
+            allow: Some(vec!["fs_write".into(), "verify".into()]),
+            deny: None,
+        };
+        let child = runner
+            .child_tools("child", "/tmp/child-worktree", None, 1, Some(&filter))
+            .expect("tools")
+            .expect("a registry");
+        let result = child
+            .run(ToolCall {
+                id: "c1".to_string(),
+                name: "fs_write".to_string(),
+                args: json!({"path":"a.txt","content":"x"}),
+            })
+            .expect("call");
+        assert!(!result.is_error, "{}", result.output);
+        assert!(result.output.contains("[auto verify]"), "{}", result.output);
+        assert!(
+            result.output.contains("auto-verify-ran"),
+            "{}",
+            result.output
+        );
+        assert_eq!(
+            result
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("autoVerify"))
+                .and_then(|meta| meta.get("ran")),
+            Some(&json!(true))
+        );
+        let seen = calls.lock().expect("calls");
+        assert_eq!(seen.len(), 2, "edit then verify: {seen:?}");
+        assert_eq!(seen[1].0, "verify");
+        assert_eq!(seen[1].1, "/tmp/child-worktree");
+        drop(seen);
+
+        let only_edit = ToolFilter {
+            allow: Some(vec!["fs_write".into()]),
+            deny: None,
+        };
+        let filtered = runner
+            .child_tools("child", "/tmp/child-worktree", None, 1, Some(&only_edit))
+            .expect("tools")
+            .expect("a registry");
+        let result = filtered
+            .run(ToolCall {
+                id: "c2".to_string(),
+                name: "fs_write".to_string(),
+                args: json!({"path":"a.txt","content":"x"}),
+            })
+            .expect("call");
+        assert!(!result.is_error);
+        assert!(
+            !result.output.contains("[auto verify]"),
+            "{}",
+            result.output
+        );
+        assert_eq!(
+            result.meta.as_ref().and_then(|meta| meta.get("autoVerify")),
+            None
+        );
     }
 }
 
@@ -759,52 +1085,53 @@ fn guard(inner: Arc<dyn Tool>, terminated: Option<&Arc<AtomicBool>>) -> Arc<dyn 
 /// with that same `callId`. Only the last successful submission can exist
 /// because the guard rejects every later call.
 fn read_structured(store: &hearth_session::Store) -> Option<Value> {
-    let mut events: Vec<hearth_core::Event> = Vec::new();
+    let mut accepted: std::collections::HashSet<String> = std::collections::HashSet::new();
     if store
         .read_from(0, |event: &hearth_core::Event| {
-            events.push(event.clone());
+            if event.typ.as_str() != EventType::TOOL_RESULT.as_str() {
+                return Ok(());
+            }
+            if let Some(payload) = &event.payload {
+                let is_submission =
+                    payload.get("tool").and_then(Value::as_str) == Some(STRUCTURED_OUTPUT_TOOL);
+                let ok = payload.get("ok").and_then(Value::as_bool) == Some(true);
+                if is_submission && ok {
+                    if let Some(call_id) = payload.get("callId").and_then(Value::as_str) {
+                        accepted.insert(call_id.to_string());
+                    }
+                }
+            }
             Ok(())
         })
         .is_err()
     {
         return None;
     }
-
-    let mut accepted: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for event in &events {
-        if event.typ.as_str() != EventType::TOOL_RESULT.as_str() {
-            continue;
-        }
-        if let Some(payload) = &event.payload {
-            let is_submission =
-                payload.get("tool").and_then(Value::as_str) == Some(STRUCTURED_OUTPUT_TOOL);
-            let ok = payload.get("ok").and_then(Value::as_bool) == Some(true);
-            if is_submission && ok {
-                if let Some(call_id) = payload.get("callId").and_then(Value::as_str) {
-                    accepted.insert(call_id.to_string());
-                }
-            }
-        }
-    }
     if accepted.is_empty() {
         return None;
     }
 
     let mut structured = None;
-    for event in &events {
-        if event.typ.as_str() != EventType::TOOL_CALL.as_str() {
-            continue;
-        }
-        if let Some(payload) = &event.payload {
-            if payload.get("tool").and_then(Value::as_str) != Some(STRUCTURED_OUTPUT_TOOL) {
-                continue;
+    if store
+        .read_from(0, |event: &hearth_core::Event| {
+            if event.typ.as_str() != EventType::TOOL_CALL.as_str() {
+                return Ok(());
             }
-            if let Some(call_id) = payload.get("callId").and_then(Value::as_str) {
-                if accepted.contains(call_id) {
-                    structured = payload.get("args").cloned();
+            if let Some(payload) = &event.payload {
+                if payload.get("tool").and_then(Value::as_str) != Some(STRUCTURED_OUTPUT_TOOL) {
+                    return Ok(());
+                }
+                if let Some(call_id) = payload.get("callId").and_then(Value::as_str) {
+                    if accepted.contains(call_id) {
+                        structured = payload.get("args").cloned();
+                    }
                 }
             }
-        }
+            Ok(())
+        })
+        .is_err()
+    {
+        return None;
     }
     structured
 }
@@ -815,6 +1142,52 @@ fn read_structured(store: &hearth_session::Store) -> Option<Value> {
 struct AdaptedTool {
     spec: ToolSpec,
     runner: Arc<dyn ToolRunner>,
+    workspace: String,
+    /// Whether this child's filtered tool list advertises `verify`. The parent
+    /// runner's auto-verify group is only used when this is true.
+    verify_allowed: bool,
+}
+
+fn is_edit_tool(name: &str) -> bool {
+    matches!(name, "fs_write" | "fs_edit" | "fs_apply_patch")
+}
+
+/// Append one already-run verify result to the edit that triggered it. The edit
+/// stays successful even when verify fails: the model needs both facts, not a
+/// rewritten history.
+fn with_auto_verify(
+    mut result: hearth_tool::Result,
+    verify: hearth_tool::Result,
+) -> hearth_tool::Result {
+    if verify
+        .meta
+        .get("present")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        result.meta.insert(
+            "autoVerify".into(),
+            serde_json::json!({"ran": false, "reason": "no environment manifest"}),
+        );
+        return result;
+    }
+    if !verify.output.trim().is_empty() {
+        result.output.push_str("\n\n[auto verify]\n");
+        result.output.push_str(&verify.output);
+        if !result.output.ends_with('\n') {
+            result.output.push('\n');
+        }
+    }
+    result.truncated |= verify.truncated;
+    result.meta.insert(
+        "autoVerify".into(),
+        serde_json::json!({
+            "ran": true,
+            "isError": verify.is_error,
+            "code": verify.code,
+        }),
+    );
+    result
 }
 
 impl Tool for AdaptedTool {
@@ -823,12 +1196,14 @@ impl Tool for AdaptedTool {
     }
 
     fn call(&self, call: ToolCallInput) -> hearth_tool::Result {
+        let call_id = call.id.clone();
+        let tool_name = call.name.clone();
         let tc = ToolCall {
             id: call.id,
             name: call.name,
             args: call.args,
         };
-        match self.runner.run(tc) {
+        let mut result = match self.runner.run_in(tc, &self.workspace) {
             Ok(r) => hearth_tool::Result {
                 output: r.output,
                 truncated: r.truncated,
@@ -850,7 +1225,41 @@ impl Tool for AdaptedTool {
                 };
                 hearth_tool::Result::error(code, e.message())
             }
+        };
+        if !result.is_error && self.verify_allowed && is_edit_tool(&tool_name) {
+            if let Some(only) = self.runner.auto_verify() {
+                let verify = ToolCall {
+                    id: format!("{call_id}#verify"),
+                    name: "verify".into(),
+                    args: serde_json::json!({"only": only}),
+                };
+                match self.runner.run_in(verify, &self.workspace) {
+                    Ok(v) => {
+                        let verify = hearth_tool::Result {
+                            output: v.output,
+                            truncated: v.truncated,
+                            is_error: v.is_error,
+                            code: v.code,
+                            meta: v
+                                .meta
+                                .as_ref()
+                                .and_then(serde_json::Value::as_object)
+                                .cloned()
+                                .unwrap_or_default(),
+                            parts: v.parts,
+                        };
+                        result = with_auto_verify(result, verify);
+                    }
+                    Err(e) => {
+                        result.meta.insert(
+                            "autoVerify".into(),
+                            serde_json::json!({"ran": false, "reason": e.message()}),
+                        );
+                    }
+                }
+            }
         }
+        result
     }
 }
 

@@ -19,7 +19,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 
 ## 东西都在哪
 
-二十五个 crate，四层。`architecture.yaml` 是权威；下面这张表是同一份信息，外加
+二十六个 crate，四层。`architecture.yaml` 是权威；下面这张表是同一份信息，外加
 每个 crate 的用途——因为层号不能告诉你一个新文件该放哪一格。
 
 | 层 | Crate | 它拥有什么 |
@@ -48,6 +48,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | L2 | `crates/team` | 共享工作板、并行 worker、任务图 |
 | L2 | `crates/context` | 压缩块、裁剪、账本 |
 | L3 | `crates/server` | HTTP/1.1 + WebSocket，全部路由 |
+| L3 | `crates/runtime` | 可复用 agent 装配层：桥、上下文工具与 tool wiring |
 | L3 | `crates/cli` | `hearth` 二进制与它的子命令 |
 
 不是 crate、但同样是这张地图一部分的东西：
@@ -73,7 +74,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | 加一个 wire 类型 | `crates/protocol/src/protocol.rs` **和** `web/src/api/protocol.ts` | 没有生成器；漂移是静默的 |
 | 加一个事件类型 | 五处，缺一处就有一条谎：`EventType::ALL`、`docs/contracts/events-v1.md` 的目录表行与 §4 小节、`tests/conformance/cases/events/` 一个用例、`crates/core/tests/conformance.rs` 的用例计数、`docs/README.md` 的语料计数 | 法则 2 让类型可加，而用例才是证明；`crates/core/tests/contract.rs` 会替你核对表格与计数 |
 | 加一个平台集成 | 新的 L1 或 L2 crate | crate 才是边界；模块不是 |
-| 加一个由操作者打开的能力 | 一个 `Config` 段 + `wiring.rs`，绝不默认开启 | 缺一个工具是可发现的；一个永远失败的工具不是 |
+| 加一个由操作者打开的能力 | 一个 `Config` 段 + `runtime/src/wiring.rs`，绝不默认开启 | 缺一个工具是可发现的；一个永远失败的工具不是 |
 | 加一个界面面板 | `web/src/components/`，不先问就不加 npm 依赖 | 那份预算是一份决策记录 |
 
 分层图不是建议。`architecture.yaml` 声明它，边指向上层时 `make arch` 会让构建失败。
@@ -102,14 +103,14 @@ JSON-RPC 方法名不会被误判；指向已退役的 Go 树或 DSH 仓库的�
 
 两条环境事实，都实测过，都不可商量：
 
-- **构建路径必须是 ASCII。** 这份检出在 `D:\hearth`，所以树内的默认 `target/` 就行，
-  什么都不用设。如果你把树搬到路径里带非 ASCII 字符的地方，先把
-  `CARGO_TARGET_DIR` 指到一个 ASCII 目录——否则每个编 C 的 crate（bundled 的
-  rusqlite、ring）都会以 `cl: D8050 ... 未能将命令行放入调试记录中` 失败。
+- **构建路径必须是 ASCII。** 不要假定 checkout 路径。先看当前路径是否含非 ASCII
+  字符；如果有，先把 `CARGO_TARGET_DIR` 指到一个 ASCII 目录——否则每个编 C 的 crate
+  （bundled 的 rusqlite、ring）都会以 `cl: D8050 ... 未能将命令行放入调试记录中`
+  失败。`check.ps1` 会在检测到非 ASCII 路径时自动设置；直接跑 `cargo` 时须自己设。
   `.cargo/config.toml` 解释了为什么这个设置不写在文件里。
 - **只用 MSVC，且离线。** GNU 工具链装了但是坏的（`dlltool.exe: program not
-  found`），而且 crates.io 不可达；`--offline` 读的是
-  `D:\Rust\.cargo\config.toml` 里的 rsproxy 镜像。
+  found`），而且 crates.io 不可达；`--offline` 依赖 `$env:CARGO_HOME` 下已经配置好的
+  镜像或缓存。先确认 `$env:CARGO_HOME`，不要假定固定盘符。
 
 ## 推送
 

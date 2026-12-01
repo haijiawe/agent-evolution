@@ -94,6 +94,30 @@ fn main() {
                     );
                 } else if mode.contains("initrefuse") {
                     error(&mut out, &id, -32_000, "initialize refused");
+                } else if mode.contains("changes") {
+                    result(
+                        &mut out,
+                        &id,
+                        json!({
+                            "protocolVersion":"2025-06-18",
+                            "serverInfo":{"name":"fake","version":"1.2.3"},
+                            "capabilities":{
+                                "tools":{"listChanged":true},
+                                "resources":{"subscribe":true,"listChanged":true},
+                                "prompts":{"listChanged":true}
+                            }
+                        }),
+                    );
+                } else if mode.contains("surfaces") {
+                    result(
+                        &mut out,
+                        &id,
+                        json!({
+                            "protocolVersion":"2025-06-18",
+                            "serverInfo":{"name":"fake","version":"1.2.3"},
+                            "capabilities":{"tools":{},"resources":{},"prompts":{}}
+                        }),
+                    );
                 } else {
                     result(
                         &mut out,
@@ -104,6 +128,84 @@ fn main() {
                         }),
                     );
                 }
+            }
+            "resources/list" => {
+                result(
+                    &mut out,
+                    &id,
+                    json!({
+                        "resources":[
+                            {"uri":"file:///notes.txt","name":"notes","description":"notes","mimeType":"text/plain"},
+                            {"uri":"file:///image.png","name":"image","mimeType":"image/png"}
+                        ]
+                    }),
+                );
+            }
+            "resources/read" => {
+                let uri = request
+                    .get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if uri.ends_with("image.png") {
+                    result(
+                        &mut out,
+                        &id,
+                        json!({"contents":[{"uri":uri,"mimeType":"image/png","blob":"aGk="}]}),
+                    );
+                } else {
+                    result(
+                        &mut out,
+                        &id,
+                        json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":"the notes body"}]}),
+                    );
+                }
+            }
+            "resources/subscribe" => {
+                let uri = request
+                    .get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                result(&mut out, &id, json!({}));
+                send(
+                    &mut out,
+                    &json!({
+                        "jsonrpc":"2.0",
+                        "method":"notifications/resources/updated",
+                        "params":{"uri":uri}
+                    }),
+                );
+            }
+            "resources/unsubscribe" => {
+                result(&mut out, &id, json!({}));
+            }
+            "prompts/list" => {
+                result(
+                    &mut out,
+                    &id,
+                    json!({"prompts":[
+                        {"name":"review","description":"review a diff","arguments":[
+                            {"name":"path","description":"file to review","required":true}
+                        ]}
+                    ]}),
+                );
+            }
+            "prompts/get" => {
+                let name = request
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                result(
+                    &mut out,
+                    &id,
+                    json!({
+                        "description": format!("prompt {name}"),
+                        "messages":[{"role":"user","content":{"type":"text","text":"review this"}}]
+                    }),
+                );
             }
             "notifications/initialized" | "notifications/cancelled" => {}
             "tools/list" => {
@@ -157,7 +259,15 @@ fn main() {
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                 match name.as_str() {
-                    "echo" => result(&mut out, &id, text_result(arguments.to_string())),
+                    "echo" => {
+                        if mode.contains("changes") {
+                            send(
+                                &mut out,
+                                &json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                            );
+                        }
+                        result(&mut out, &id, text_result(arguments.to_string()))
+                    }
                     "env" => {
                         let mut entries: Vec<String> = std::env::vars()
                             .map(|(key, value)| format!("{key}={value}"))

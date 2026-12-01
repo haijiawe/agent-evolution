@@ -1,13 +1,13 @@
-//! Tool wiring shared by `hearth chat` and `hearth web`: the built-ins plus the
-//! three bridges that reach outside this process (MCP servers, installed
-//! skills, subagent delegation).
+//! Tool wiring shared by every host: the built-ins plus the bridges that reach
+//! outside this process (MCP servers, installed skills, subagent delegation,
+//! plugins, experts and teams).
 //!
-//! This lives in the CLI crate, not in `hearth-tool`, because it is the only
+//! This lives in `hearth-runtime`, not in `hearth-tool`, because it is the
 //! place that knows all three of "what the operator configured", "which
-//! process owns the MCP children" and "who is allowed to approve". The Go build
-//! had the same split (`cmd/forge/mcp.go`, `tools.go`) for the same reason: a
-//! library that dialled would have to own the process lifecycle, the restart
-//! policy and the shutdown of every child it spawned.
+//! process owns the MCP children" and "who is allowed to approve". The host
+//! supplies those as `BuildOptions`; the runtime owns the resulting registry,
+//! policy and child-process lifecycle. A library that dialled without owning
+//! the lifecycle would leak MCP children on every restart.
 //!
 //! Ordering matters and is deliberate:
 //!
@@ -24,14 +24,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use hearth_config::Config;
 use hearth_llm::{Provider, ToolSpec};
 use hearth_mcp::{CallResult, Client, Content, Server as McpServer, ToolDef, Transport};
 use hearth_skill::{scan, Set as SkillSet, Skill};
 use hearth_tool::{
-    decode_args, effective_limits, merge, resolve, truncate, Call, Executor, ExecutorOptions,
+    decode_args, effective_limits, resolve, truncate, Call, Decision, Executor, ExecutorOptions,
     Limits, Meta, Policy, Registry, Result as ToolResult, Rules, Tool, ACTION_ASK, CODE_IO_ERROR,
     CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE, CODE_TIMEOUT, ERR_BAD_ARGS,
 };
@@ -76,6 +76,18 @@ const SKILL_TOOL_SCHEMA: &str = r#"{
 /// without capturing a process's stderr.
 pub type Notes = Vec<String>;
 
+/// Host-provided MCP OAuth lookup. The interactive browser/loopback login lives
+/// in the host (today, `hearth-cli`); the reusable runtime only asks for a token.
+pub trait McpAuth: Send + Sync {
+    fn access_token(
+        &self,
+        oauth: &hearth_config::MCPOAuthConfig,
+        server: &str,
+        data_dir: &str,
+        ca_file: Option<&str>,
+    ) -> std::result::Result<String, String>;
+}
+
 /// Everything needed to build the tool set for one command.
 pub struct BuildOptions<'a> {
     pub cfg: &'a Config,
@@ -111,6 +123,12 @@ pub struct BuildOptions<'a> {
     /// `None` means no human is available; every `ask` is refused by the
     /// executor, which is the intended unattended behaviour.
     pub approver: Option<Arc<dyn hearth_tool::Approver>>,
+    /// Host-provided MCP OAuth. `None` means a configured OAuth server is
+    /// skipped with a note instead of starting an interactive login here.
+    pub mcp_auth: Option<Arc<dyn McpAuth>>,
+    /// An optional memory tool. The CLI passes its server-backed implementation;
+    /// a host without one simply does not register the capability.
+    pub memory: Option<Arc<dyn Tool>>,
     pub limits: Limits,
     pub system: String,
     pub parent_session: String,
@@ -127,6 +145,76 @@ pub struct BuildOptions<'a> {
     /// `ask_user` tool at all: with nobody reachable, offering the tool would
     /// only teach the model to fail in a way that looks like a policy problem.
     pub asker: Option<Arc<dyn hearth_tool::Asker>>,
+}
+
+/// The operator's rules plus the bridge rules wiring discovered at startup.
+///
+/// The bridge half is behind a lock because an MCP server can add a tool after
+/// the session started. `Rules` itself is immutable, and rebuilding the whole
+/// policy would leave every already-built executor on the old copy; this
+/// wrapper lets new remote tools ask without losing the base mode.
+struct OverlayPolicy {
+    base: Rules,
+    extra: Arc<RwLock<Vec<hearth_tool::Rule>>>,
+}
+
+impl OverlayPolicy {
+    fn new(base: Rules, extra: Arc<RwLock<Vec<hearth_tool::Rule>>>) -> Self {
+        Self { base, extra }
+    }
+}
+
+/// Append one bridge rule unless the exact rule is already there.
+fn push_bridge_rule(extra: &Arc<RwLock<Vec<hearth_tool::Rule>>>, rule: hearth_tool::Rule) {
+    let mut rules = extra
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if rules.iter().any(|existing| {
+        existing.tool == rule.tool && existing.path == rule.path && existing.action == rule.action
+    }) {
+        return;
+    }
+    rules.push(rule);
+}
+
+impl Policy for OverlayPolicy {
+    fn decide(&self, call: &Call) -> (Decision, String) {
+        // Bridge rules are checked first, the order `merge` used: a remote
+        // tool's `ask` must beat the sandbox mode's `allow`.
+        let rules = self
+            .extra
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for rule in rules.iter() {
+            if rule.tool != "*" && rule.tool != call.name {
+                continue;
+            }
+            // Every bridge rule is name-only today. A path rule here would
+            // silently match every call, so skip it rather than widen it.
+            if !rule.path.is_empty() {
+                continue;
+            }
+            let decision = match rule.action.as_str() {
+                hearth_tool::ACTION_ALLOW => Decision::Allow,
+                hearth_tool::ACTION_ASK => Decision::Ask,
+                hearth_tool::ACTION_DENY => Decision::Deny,
+                _ => continue,
+            };
+            return (
+                decision,
+                format!(
+                    "bridge rule {:?} -> {} for tool {:?}",
+                    rule.tool, rule.action, call.name
+                ),
+            );
+        }
+        drop(rules);
+        self.base.decide(call)
+    }
+
+    fn escalation_is_redundant(&self) -> bool {
+        self.base.escalation_is_redundant()
+    }
 }
 
 /// The result of wiring: a registry the loop reads specs from, the policy that
@@ -311,6 +399,585 @@ impl Tool for McpTool {
                 out.meta = meta;
                 out
             }
+        }
+    }
+}
+
+/// One MCP resource surface behind one tool per server.
+struct McpResourceTool {
+    client: Arc<Mutex<Box<dyn Client>>>,
+    server: String,
+    spec: ToolSpec,
+    limits: Limits,
+}
+
+impl Tool for McpResourceTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn call(&self, call: Call) -> ToolResult {
+        let uri = call
+            .args
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if uri.is_empty() {
+            return ToolResult::error(ERR_BAD_ARGS, "mcp_resource: \"uri\" is required");
+        }
+        let mut guard = match self.client.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match guard.read_resource(uri) {
+            Ok(contents) => {
+                if contents.is_empty() {
+                    return ToolResult::ok(format!(
+                        "mcp_resource: server {:?} returned no content for {uri:?}",
+                        self.server
+                    ))
+                    .with_meta("server", json!(self.server))
+                    .with_meta("uri", json!(uri));
+                }
+                let mut text = String::new();
+                for content in &contents {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&content.as_text());
+                }
+                let (text, cut) = truncate(&text, effective_limits(self.limits));
+                let mut out = ToolResult::ok(text);
+                out.truncated = cut;
+                out.meta.insert("server".into(), json!(self.server));
+                out.meta.insert("uri".into(), json!(uri));
+                out.meta.insert("blocks".into(), json!(contents.len()));
+                out
+            }
+            Err(err) => ToolResult::error(
+                CODE_MCP_CALL_FAILED,
+                format!("mcp_resource: server {:?}: {err}", self.server),
+            ),
+        }
+    }
+}
+
+/// One MCP change-notification surface. The protocol delivers these
+/// asynchronously; this tool is where the model drains them. It is deliberately
+/// polling rather than hot-swapping the registry: a tool list that changes
+/// under a running turn would let the model call a tool that was never in the
+/// request it just sent.
+struct McpNotificationTool {
+    client: Arc<Mutex<Box<dyn Client>>>,
+    server: String,
+    spec: ToolSpec,
+    limits: Limits,
+}
+
+impl Tool for McpNotificationTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn call(&self, call: Call) -> ToolResult {
+        let action = call
+            .args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let mut guard = match self.client.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match action {
+            "poll" => {
+                let notes = guard.notifications();
+                let mut lines = Vec::new();
+                for note in notes.iter().take(50) {
+                    lines.push(format!("- {}", note.render()));
+                }
+                if notes.len() > 50 {
+                    lines.push(format!(
+                        "- ... and {} more; poll again after this batch",
+                        notes.len() - 50
+                    ));
+                }
+                let body = if lines.is_empty() {
+                    format!(
+                        "mcp_changes: server {:?} has no queued notifications",
+                        self.server
+                    )
+                } else {
+                    format!(
+                        "mcp_changes: {} notification(s) from server {:?}:\n{}",
+                        notes.len(),
+                        self.server,
+                        lines.join("\n")
+                    )
+                };
+                let (body, cut) = truncate(&body, effective_limits(self.limits));
+                let mut out = ToolResult::ok(body);
+                out.truncated = cut;
+                out.meta.insert("server".into(), json!(self.server));
+                out.meta.insert("action".into(), json!("poll"));
+                out.meta.insert("count".into(), json!(notes.len()));
+                out.meta.insert(
+                    "notifications".into(),
+                    serde_json::to_value(&notes).unwrap_or(Value::Null),
+                );
+                out
+            }
+            "subscribe" | "unsubscribe" => {
+                let uri = call
+                    .args
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if uri.is_empty() {
+                    return ToolResult::error(
+                        ERR_BAD_ARGS,
+                        format!("mcp_changes: action={action} requires \"uri\""),
+                    );
+                }
+                let result = if action == "subscribe" {
+                    guard.subscribe(uri)
+                } else {
+                    guard.unsubscribe(uri)
+                };
+                match result {
+                    Ok(()) => ToolResult::ok(format!(
+                        "mcp_changes: {action}d {uri:?} on server {:?}\nNotifications are queued in this process; use action=poll to read them.",
+                        self.server
+                    ))
+                    .with_meta("server", json!(self.server))
+                    .with_meta("action", json!(action))
+                    .with_meta("uri", json!(uri)),
+                    Err(err) => ToolResult::error(
+                        CODE_MCP_CALL_FAILED,
+                        format!("mcp_changes: server {:?}: {err}", self.server),
+                    ),
+                }
+            }
+            other => ToolResult::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "mcp_changes: unknown action {other:?}; use poll, subscribe or unsubscribe"
+                ),
+            ),
+        }
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+}
+
+/// Re-read one MCP server's `tools/list` and update the live registry.
+///
+/// The loop asks the registry for specs before every request, so a tool added
+/// here is advertised from the next request without restarting the session.
+/// Removal is immediate: a tool the server withdrew disappears from the
+/// registry, and a call already in flight keeps the `Arc` it looked up.
+struct McpRefreshTool {
+    client: Arc<Mutex<Box<dyn Client>>>,
+    server: String,
+    registry: Arc<Registry>,
+    extra: Arc<RwLock<Vec<hearth_tool::Rule>>>,
+    /// Full bridge names this server's tool surface owned at the previous
+    /// refresh. Only these may be removed; another server's tools share the
+    /// registry but not this set.
+    known: Arc<Mutex<BTreeSet<String>>>,
+    /// Resource URIs this server listed at the previous refresh, so a refresh
+    /// can say what it added and removed instead of just "changed".
+    resource_known: Arc<Mutex<BTreeSet<String>>>,
+    /// Prompt names this server listed at the previous refresh.
+    prompt_known: Arc<Mutex<BTreeSet<String>>>,
+    /// Which lists the server promised can change. A surface that did not
+    /// declare `listChanged` is not re-read: re-reading it would turn a
+    /// notification bridge into a polling loop the server never agreed to.
+    surfaces: McpSurfaces,
+    resource_name: String,
+    prompt_name: String,
+    /// Whether this server got the bridge name. A duplicate server name can
+    /// lose it to the first server, and the loser must not steal it back.
+    owns_resource: bool,
+    owns_prompt: bool,
+    /// Names this server has already spent on resources, prompts, changes and
+    /// refresh. A remote tool with the same short name must not overwrite them.
+    reserved: BTreeSet<String>,
+    spec: ToolSpec,
+    limits: Limits,
+}
+
+/// `(total, added, removed, skipped)` from a tool-list refresh.
+type ToolRefresh = (usize, Vec<String>, Vec<String>, Vec<String>);
+/// `(total, added, removed)` from a resource or prompt refresh.
+type ListRefresh = (usize, Vec<String>, Vec<String>);
+
+impl McpRefreshTool {
+    fn apply_tools(&self, defs: Vec<ToolDef>) -> ToolRefresh {
+        let mut next: BTreeSet<String> = BTreeSet::new();
+        let mut added = Vec::new();
+        let mut skipped = Vec::new();
+        for def in defs {
+            let remote = def.name.trim().to_string();
+            if remote.is_empty() {
+                continue;
+            }
+            let name = mcp_tool_name(&self.server, &remote);
+            if !next.insert(name.clone()) {
+                continue;
+            }
+            if self.reserved.contains(&name) {
+                skipped.push(remote);
+                continue;
+            }
+            let tool = McpTool {
+                client: Arc::clone(&self.client),
+                server: self.server.clone(),
+                remote: remote.clone(),
+                spec: mcp_spec(&name, &self.server, &remote, &def),
+                name: name.clone(),
+                limits: self.limits,
+            };
+            let existed = self.registry.upsert_arc(Arc::new(tool)).is_some();
+            if !existed {
+                added.push(name.clone());
+                push_bridge_rule(&self.extra, hearth_tool::Rule::new(name, "", ACTION_ASK));
+            }
+        }
+
+        let mut removed = Vec::new();
+        let mut known = match self.known.lock() {
+            Ok(known) => known,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for old in known.iter() {
+            if next.contains(old) {
+                continue;
+            }
+            if self.registry.remove(old).is_some() {
+                removed.push(old.clone());
+            }
+        }
+        let total = next.len();
+        *known = next;
+        (total, added, removed, skipped)
+    }
+
+    fn apply_resources(&self, list: Vec<hearth_mcp::ResourceDef>) -> ListRefresh {
+        let next: BTreeSet<String> = list
+            .iter()
+            .map(|resource| resource.uri.trim().to_string())
+            .filter(|uri| !uri.is_empty())
+            .collect();
+        let existed = self.registry.lookup(&self.resource_name).is_some();
+        if next.is_empty() {
+            if existed {
+                self.registry.remove(&self.resource_name);
+            }
+        } else if self.owns_resource {
+            let tool = McpResourceTool {
+                client: Arc::clone(&self.client),
+                server: self.server.clone(),
+                spec: mcp_resource_spec(&self.resource_name, &self.server, &list),
+                limits: self.limits,
+            };
+            self.registry.upsert_arc(Arc::new(tool));
+            if !existed {
+                push_bridge_rule(
+                    &self.extra,
+                    hearth_tool::Rule::new(self.resource_name.clone(), "", ACTION_ASK),
+                );
+            }
+        }
+        let mut known = match self.resource_known.lock() {
+            Ok(known) => known,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let added: Vec<String> = next.difference(&known).cloned().collect();
+        let removed: Vec<String> = known.difference(&next).cloned().collect();
+        let total = next.len();
+        *known = next;
+        (total, added, removed)
+    }
+
+    fn apply_prompts(&self, list: Vec<hearth_mcp::PromptDef>) -> ListRefresh {
+        let next: BTreeSet<String> = list
+            .iter()
+            .map(|prompt| prompt.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let existed = self.registry.lookup(&self.prompt_name).is_some();
+        if next.is_empty() {
+            if existed {
+                self.registry.remove(&self.prompt_name);
+            }
+        } else if self.owns_prompt {
+            let tool = McpPromptTool {
+                client: Arc::clone(&self.client),
+                server: self.server.clone(),
+                spec: mcp_prompt_spec(&self.prompt_name, &self.server, &list),
+                limits: self.limits,
+                prompts: list,
+            };
+            self.registry.upsert_arc(Arc::new(tool));
+            if !existed {
+                push_bridge_rule(
+                    &self.extra,
+                    hearth_tool::Rule::new(self.prompt_name.clone(), "", ACTION_ASK),
+                );
+            }
+        }
+        let mut known = match self.prompt_known.lock() {
+            Ok(known) => known,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let added: Vec<String> = next.difference(&known).cloned().collect();
+        let removed: Vec<String> = known.difference(&next).cloned().collect();
+        let total = next.len();
+        *known = next;
+        (total, added, removed)
+    }
+}
+
+impl Tool for McpRefreshTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn call(&self, _call: Call) -> ToolResult {
+        let mut guard = match self.client.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut attempted = 0usize;
+        let mut problems = Vec::new();
+        let mut tools: Option<ToolRefresh> = None;
+        if self.surfaces.tools {
+            attempted += 1;
+            match guard.tools() {
+                Ok(defs) => tools = Some(self.apply_tools(defs)),
+                Err(err) => problems.push(format!("tools/list: {err}")),
+            }
+        }
+        let mut resources: Option<ListRefresh> = None;
+        if self.surfaces.resources {
+            attempted += 1;
+            match guard.resources() {
+                Ok(list) => resources = Some(self.apply_resources(list)),
+                Err(err) => problems.push(format!("resources/list: {err}")),
+            }
+        }
+        let mut prompts: Option<ListRefresh> = None;
+        if self.surfaces.prompts {
+            attempted += 1;
+            match guard.prompts() {
+                Ok(list) => prompts = Some(self.apply_prompts(list)),
+                Err(err) => problems.push(format!("prompts/list: {err}")),
+            }
+        }
+        drop(guard);
+
+        let mut body = format!("mcp_refresh: server {:?}", self.server);
+        if let Some((total, added, removed, skipped)) = &tools {
+            body.push_str(&format!(
+                " now lists {total} tool(s); {} added, {} removed.",
+                added.len(),
+                removed.len()
+            ));
+            if !added.is_empty() {
+                body.push_str(&format!("\nAdded: {}", added.join(", ")));
+            }
+            if !removed.is_empty() {
+                body.push_str(&format!("\nRemoved: {}", removed.join(", ")));
+            }
+            if !skipped.is_empty() {
+                body.push_str(&format!(
+                    "\nSkipped (name already used by a bridge surface): {}",
+                    skipped.join(", ")
+                ));
+            }
+        } else if !self.surfaces.tools {
+            body.push_str(" (tools not refreshed)");
+        }
+        if let Some((total, added, removed)) = &resources {
+            body.push_str(&format!(
+                "\nResources: {total} now; {} added, {} removed.",
+                added.len(),
+                removed.len()
+            ));
+            if !added.is_empty() {
+                body.push_str(&format!("\nResource added: {}", added.join(", ")));
+            }
+            if !removed.is_empty() {
+                body.push_str(&format!("\nResource removed: {}", removed.join(", ")));
+            }
+        }
+        if let Some((total, added, removed)) = &prompts {
+            body.push_str(&format!(
+                "\nPrompts: {total} now; {} added, {} removed.",
+                added.len(),
+                removed.len()
+            ));
+            if !added.is_empty() {
+                body.push_str(&format!("\nPrompt added: {}", added.join(", ")));
+            }
+            if !removed.is_empty() {
+                body.push_str(&format!("\nPrompt removed: {}", removed.join(", ")));
+            }
+        }
+        if !problems.is_empty() {
+            body.push_str(&format!("\nNot refreshed: {}", problems.join("; ")));
+        }
+        body.push_str(
+            "\nNew tools are advertised from the next model request. Resource and prompt lists changed here take effect on the next request too; a surface this server did not declare as changeable stays fixed until restart.",
+        );
+        let (body, cut) = truncate(&body, effective_limits(self.limits));
+
+        if attempted > 0 && problems.len() == attempted {
+            return ToolResult::error(CODE_MCP_CALL_FAILED, body);
+        }
+        let mut out = ToolResult::ok(body)
+            .with_meta("server", json!(self.server))
+            .with_meta("surfaces", {
+                let mut names = Vec::new();
+                if self.surfaces.tools {
+                    names.push("tools");
+                }
+                if self.surfaces.resources {
+                    names.push("resources");
+                }
+                if self.surfaces.prompts {
+                    names.push("prompts");
+                }
+                json!(names)
+            });
+        if let Some((total, added, removed, _)) = tools {
+            out = out
+                .with_meta("total", json!(total))
+                .with_meta("added", json!(added))
+                .with_meta("removed", json!(removed));
+        }
+        if let Some((total, added, removed)) = resources {
+            out = out.with_meta(
+                "resources",
+                json!({"total": total, "added": added, "removed": removed}),
+            );
+        }
+        if let Some((total, added, removed)) = prompts {
+            out = out.with_meta(
+                "prompts",
+                json!({"total": total, "added": added, "removed": removed}),
+            );
+        }
+        out.truncated = cut;
+        out
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+}
+
+/// One MCP prompt surface behind one tool per server.
+struct McpPromptTool {
+    client: Arc<Mutex<Box<dyn Client>>>,
+    server: String,
+    spec: ToolSpec,
+    limits: Limits,
+    prompts: Vec<hearth_mcp::PromptDef>,
+}
+
+fn missing_required_prompt_args(prompt: &hearth_mcp::PromptDef, arguments: &Value) -> Vec<String> {
+    let Some(values) = arguments.as_object() else {
+        return prompt
+            .arguments
+            .iter()
+            .filter(|arg| arg.required)
+            .map(|arg| arg.name.clone())
+            .collect();
+    };
+    prompt
+        .arguments
+        .iter()
+        .filter(|arg| arg.required)
+        .filter(|arg| match values.get(&arg.name) {
+            None | Some(Value::Null) => true,
+            Some(_) => false,
+        })
+        .map(|arg| arg.name.clone())
+        .collect()
+}
+
+impl Tool for McpPromptTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn call(&self, call: Call) -> ToolResult {
+        let name = call
+            .args
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if name.is_empty() {
+            return ToolResult::error(ERR_BAD_ARGS, "mcp_prompt: \"name\" is required");
+        }
+        let arguments = match call.args.get("arguments") {
+            None => json!({}),
+            Some(value @ Value::Object(_)) => value.clone(),
+            Some(_) => {
+                return ToolResult::error(
+                    ERR_BAD_ARGS,
+                    "mcp_prompt: \"arguments\" must be an object",
+                )
+            }
+        };
+        let Some(prompt) = self.prompts.iter().find(|prompt| prompt.name == name) else {
+            let available: Vec<&str> = self.prompts.iter().map(|p| p.name.as_str()).collect();
+            return ToolResult::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "mcp_prompt: server {:?} has no prompt {:?}; available: {}",
+                    self.server,
+                    name,
+                    available.join(", ")
+                ),
+            );
+        };
+        let missing = missing_required_prompt_args(prompt, &arguments);
+        if !missing.is_empty() {
+            return ToolResult::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "mcp_prompt: prompt {:?} requires argument(s): {}",
+                    name,
+                    missing.join(", ")
+                ),
+            );
+        }
+        let mut guard = match self.client.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match guard.prompt(name, arguments) {
+            Ok(prompt) => {
+                let (text, cut) = truncate(&prompt.as_text(), effective_limits(self.limits));
+                let mut out = ToolResult::ok(text);
+                out.truncated = cut;
+                out.meta.insert("server".into(), json!(self.server));
+                out.meta.insert("prompt".into(), json!(name));
+                out
+            }
+            Err(err) => ToolResult::error(
+                CODE_MCP_CALL_FAILED,
+                format!("mcp_prompt: server {:?}: {err}", self.server),
+            ),
         }
     }
 }
@@ -703,6 +1370,11 @@ impl hearth_subagent::Logger for NoteLogger {
 /// Wires the frozen `Executor` into the agent's `ToolRunner` boundary.
 struct ExecutorRunner {
     executor: Executor,
+    /// `Some(only)` when the parent opted into auto verify and its registry
+    /// actually carries `verify`. A subagent tool adapter reads this through
+    /// `ToolRunner::auto_verify` and runs it only when the child's filtered tool
+    /// list also advertises `verify`.
+    auto_verify: Option<String>,
 }
 
 impl hearth_agent::ToolRunner for ExecutorRunner {
@@ -714,21 +1386,55 @@ impl hearth_agent::ToolRunner for ExecutorRunner {
         self.executor.parallel_safe(name)
     }
 
+    fn auto_verify(&self) -> Option<String> {
+        self.auto_verify.clone()
+    }
+
     fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
         let input = Call::from_tool_call(&call, self.executor.workspace());
-        let out = self.executor.run(input);
-        Ok(hearth_agent::ToolResult {
-            output: out.output,
-            is_error: out.is_error,
-            code: out.code,
-            truncated: out.truncated,
-            meta: if out.meta.is_empty() {
-                None
-            } else {
-                Some(Value::Object(out.meta))
-            },
-            parts: out.parts,
-        })
+        Ok(agent_result(self.executor.run(input)))
+    }
+
+    fn run_in(
+        &self,
+        call: hearth_llm::ToolCall,
+        workspace: &str,
+    ) -> hearth_core::Result<hearth_agent::ToolResult> {
+        let input = Call::from_tool_call(&call, workspace);
+        Ok(agent_result(
+            self.executor
+                .with_workspace(workspace.to_string())
+                .run(input),
+        ))
+    }
+}
+
+/// The auto-verify group a subagent/team runner should expose. The child only
+/// runs it when its own filtered tool list advertises `verify`; this function
+/// decides whether the parent has both the opt-in and the tool at all.
+fn auto_verify_group(registry: &Registry, cfg: &Config) -> Option<String> {
+    if !cfg.verify.after_edit {
+        return None;
+    }
+    registry
+        .specs()
+        .iter()
+        .any(|spec| spec.name == "verify")
+        .then(|| cfg.verify.only.clone())
+}
+
+fn agent_result(out: hearth_tool::Result) -> hearth_agent::ToolResult {
+    hearth_agent::ToolResult {
+        output: out.output,
+        is_error: out.is_error,
+        code: out.code,
+        truncated: out.truncated,
+        meta: if out.meta.is_empty() {
+            None
+        } else {
+            Some(Value::Object(out.meta))
+        },
+        parts: out.parts,
     }
 }
 
@@ -759,54 +1465,10 @@ pub fn system_for(pack: Option<&hearth_workbench::Workbench>, base: &str) -> Str
     out
 }
 
-/// The system prompt with the memories the model is allowed to see.
-///
-/// The memory file is shared with the UI; reading it here is what makes
-/// "remember" more than a notebook. The injection is bounded (the newest
-/// entries win) because an unbounded notebook would grow every request forever.
-/// A read failure appends nothing: a broken memory file is an unavailable
-/// convenience, not a reason to refuse the turn.
-pub fn system_with_memory(
-    pack: Option<&hearth_workbench::Workbench>,
-    base: &str,
-    data_dir: &std::path::Path,
-    workspace: &str,
-) -> String {
-    let mut out = system_for(pack, base);
-    let mut entries = Vec::new();
-    for (scope, workspace) in [
-        (hearth_protocol::memory_scope::PROJECT, workspace),
-        (hearth_protocol::memory_scope::GLOBAL, ""),
-    ] {
-        if let Ok(list) = hearth_server::memory_route::report(data_dir, scope, workspace) {
-            entries.extend(list.entries);
-        }
-    }
-    entries.sort_by_key(|entry| entry.seq);
-    let mut lines = Vec::new();
-    let mut budget = 2000usize;
-    for entry in entries.iter().rev() {
-        let text = entry.text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        let line = format!("- [{}] {}", entry.scope, text);
-        if line.chars().count() > budget {
-            break;
-        }
-        budget -= line.chars().count();
-        lines.push(line);
-    }
-    if !lines.is_empty() {
-        lines.reverse();
-        out.push_str("\n\n<!-- memory -->\n\n## Remembered facts\n\n");
-        out.push_str(&lines.join("\n"));
-        out.push_str(
-            "\n\nUse the `memory` tool to recall more, remember a new fact, or forget one.",
-        );
-    }
-    out
-}
+// The system prompt with the repository's standing instructions and the
+// memories the model is allowed to see is a host adapter: it needs the
+// host-owned memory storage and project-instruction reader. The reusable
+// runtime only keeps the pure workbench composition in [`system_for`].
 
 /// Builds the full tool set for one command.
 ///
@@ -867,6 +1529,12 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         && options.sandbox == "full-access"
         && options.remote_fs.is_none()
         && options.remote.is_none();
+    // The same rule for the real desktop: full-access on Windows only. It is a
+    // local capability, so a remote file surface gets no `computer` tool.
+    tool_options.computer = cfg!(windows)
+        && options.sandbox == "full-access"
+        && options.remote_fs.is_none()
+        && options.remote.is_none();
     // Language servers are named by the operator, never discovered on the
     // model's behalf. An empty list means no `lsp` tool at all.
     let lsp_servers: Vec<hearth_tool::LspServer> = options
@@ -902,8 +1570,26 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             let client = Arc::new(client);
             tool_options.net = Some(Arc::clone(&client));
             let endpoint = options.cfg.search.endpoint.trim();
-            if !endpoint.is_empty() {
+            let provider = options.cfg.search.provider.trim().to_ascii_lowercase();
+            let kind = if provider == "duckduckgo" || provider == "ddg" {
+                Some(hearth_tool::SearchKind::DuckDuckGo)
+            } else if provider == "bing" {
+                Some(hearth_tool::SearchKind::Bing)
+            } else if !endpoint.is_empty() {
+                Some(hearth_tool::SearchKind::Json)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let endpoint = if !endpoint.is_empty() {
+                    endpoint
+                } else if provider == "bing" {
+                    "https://www.bing.com/search"
+                } else {
+                    "https://html.duckduckgo.com/html/"
+                };
                 tool_options.search = Some(hearth_tool::SearchConfig {
+                    kind,
                     endpoint: endpoint.to_string(),
                     key: options.cfg.search.key.clone(),
                 });
@@ -917,18 +1603,24 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     }
 
     let mut registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
-    // Memory is a durable capability, not a workbench-specific one: the model
-    // must be able to recall a fact in whichever pack it is running. It only
-    // touches the data directory, so every sandbox mode may allow it.
-    registry.register_arc(Arc::new(crate::memory_tool::MemoryTool::new(
-        options.data_dir.clone(),
-    )));
+    // Memory is optional here: the CLI passes its server-backed tool, while a
+    // host without memory simply does not offer the capability. It is still a
+    // normal tool, so it gets an allow rule in every sandbox mode.
+    let mut bridge_rules: Vec<hearth_tool::Rule> = Vec::new();
+    if let Some(memory) = options.memory.clone() {
+        let memory_name = memory.spec().name;
+        registry.register_arc(memory);
+        bridge_rules.push(hearth_tool::Rule::new(
+            memory_name,
+            "",
+            hearth_tool::ACTION_ALLOW,
+        ));
+    }
     let mut clients: Vec<Arc<Mutex<Box<dyn Client>>>> = Vec::new();
-    let mut bridge_rules: Vec<hearth_tool::Rule> = vec![hearth_tool::Rule::new(
-        crate::memory_tool::NAME,
-        "",
-        hearth_tool::ACTION_ALLOW,
-    )];
+    // The live half of the policy. MCP refresh tools append a rule here when a
+    // server reveals a tool after startup; the overlay reads it on every call.
+    let shared_bridge_rules: Arc<RwLock<Vec<hearth_tool::Rule>>> =
+        Arc::new(RwLock::new(Vec::new()));
 
     // --- Context (addressable compression) ---------------------------------
     // These three read and describe the session log, so they are registered only
@@ -952,17 +1644,50 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     // --- MCP ---------------------------------------------------------------
     let mut contributed: BTreeSet<String> = BTreeSet::new();
     for server in options.cfg.usable_mcp_servers() {
+        let mut headers: Vec<String> = server
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        if let Some(oauth) = server.oauth.as_ref() {
+            let Some(auth) = options.mcp_auth.as_ref() else {
+                notes.push(format!(
+                    "mcp server skipped: {:?}: oauth: no host MCP auth",
+                    server.name
+                ));
+                continue;
+            };
+            match auth.access_token(
+                oauth,
+                &server.name,
+                &options.cfg.data_dir,
+                options.cfg.ca_file.as_deref(),
+            ) {
+                Ok(token) => {
+                    // OAuth is the configured credential for this server. Do
+                    // not send two Authorization headers if the operator also
+                    // left one in `headers`.
+                    headers.retain(|header| {
+                        !header.to_ascii_lowercase().starts_with("authorization:")
+                    });
+                    headers.push(format!("Authorization: Bearer {token}"));
+                }
+                Err(err) => {
+                    notes.push(format!(
+                        "mcp server skipped: {:?}: oauth: {err}",
+                        server.name
+                    ));
+                    continue;
+                }
+            }
+        }
         let mut spec = McpServer {
             name: server.name.clone(),
             transport: transport_of(server.effective_transport()),
             command: server.command.clone(),
             env: server.env.clone(),
             url: server.url.clone(),
-            headers: server
-                .headers
-                .iter()
-                .map(|(name, value)| format!("{name}: {value}"))
-                .collect(),
+            headers,
             timeout_ms: if server.timeout_ms > 0 {
                 server.timeout_ms as u64
             } else {
@@ -982,14 +1707,17 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 continue;
             }
         };
-        if let Err(err) = client.initialize() {
-            notes.push(format!(
-                "mcp server skipped: {:?}: initialize: {err}",
-                server.name
-            ));
-            let _ = client.close();
-            continue;
-        }
+        let info = match client.initialize() {
+            Ok(info) => info,
+            Err(err) => {
+                notes.push(format!(
+                    "mcp server skipped: {:?}: initialize: {err}",
+                    server.name
+                ));
+                let _ = client.close();
+                continue;
+            }
+        };
         let defs = match client.tools() {
             Ok(defs) => defs,
             Err(err) => {
@@ -1001,8 +1729,77 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 continue;
             }
         };
+        // Resources and prompts are negotiated surfaces, not guesses: only ask
+        // when the server declared them. A method-level failure stays a note,
+        // because one broken surface must not remove the server's tools.
+        let mut resources = Vec::new();
+        if info.capabilities.get("resources").is_some() {
+            match client.resources() {
+                Ok(list) => resources = list,
+                Err(err) => notes.push(format!(
+                    "mcp server {:?}: resources/list failed: {err}",
+                    server.name
+                )),
+            }
+        }
+        let mut prompts = Vec::new();
+        if info.capabilities.get("prompts").is_some() {
+            match client.prompts() {
+                Ok(list) => prompts = list,
+                Err(err) => notes.push(format!(
+                    "mcp server {:?}: prompts/list failed: {err}",
+                    server.name
+                )),
+            }
+        }
         let handle: Arc<Mutex<Box<dyn Client>>> = Arc::new(Mutex::new(client));
         clients.push(Arc::clone(&handle));
+        let mut surfaces = McpSurfaces::of(&info.capabilities);
+        let has_resources = info.capabilities.get("resources").is_some();
+        let has_prompts = info.capabilities.get("prompts").is_some();
+        let has_changes = mcp_change_surface(&info.capabilities);
+        let resource_name = format!(
+            "{MCP_NAME_PREFIX}{}__resources",
+            escape_mcp_name(&server.name)
+        );
+        let prompt_name = format!(
+            "{MCP_NAME_PREFIX}{}__prompts",
+            escape_mcp_name(&server.name)
+        );
+        let changes_name = format!(
+            "{MCP_NAME_PREFIX}{}__changes",
+            escape_mcp_name(&server.name)
+        );
+        let refresh_name = format!(
+            "{MCP_NAME_PREFIX}{}__refresh",
+            escape_mcp_name(&server.name)
+        );
+        let mut reserved: BTreeSet<String> = BTreeSet::new();
+        // Claim bridge names before remote tools, whether or not the list is
+        // empty right now. A remote tool that happens to be called `resources`
+        // must not take the name a later `resources/list` refresh needs.
+        let owns_resource = has_resources && contributed.insert(resource_name.clone());
+        if has_resources {
+            reserved.insert(resource_name.clone());
+        }
+        let owns_prompt = has_prompts && contributed.insert(prompt_name.clone());
+        if has_prompts {
+            reserved.insert(prompt_name.clone());
+        }
+        // A bridge this server could not claim belongs to another server with
+        // the same escaped name; refreshing it would overwrite the winner.
+        surfaces.resources &= owns_resource;
+        surfaces.prompts &= owns_prompt;
+        let owns_changes = has_changes && contributed.insert(changes_name.clone());
+        if has_changes {
+            reserved.insert(changes_name.clone());
+        }
+        let owns_refresh = surfaces.any() && contributed.insert(refresh_name.clone());
+        if surfaces.any() {
+            reserved.insert(refresh_name.clone());
+        }
+
+        let mut server_tools: BTreeSet<String> = BTreeSet::new();
         for def in defs {
             let remote = def.name.trim().to_string();
             if remote.is_empty() {
@@ -1015,6 +1812,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 // two entries with one name, and registration panics on that.
                 continue;
             }
+            server_tools.insert(name.clone());
             let tool = McpTool {
                 client: Arc::clone(&handle),
                 server: server.name.clone(),
@@ -1028,6 +1826,150 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             // leaves this process and the operator should see it first. The
             // rule is prepended by `merge`, so it beats the mode defaults.
             bridge_rules.push(hearth_tool::Rule::new(name, "", ACTION_ASK));
+        }
+
+        if owns_resource && !resources.is_empty() {
+            registry.register_arc(Arc::new(McpResourceTool {
+                client: Arc::clone(&handle),
+                server: server.name.clone(),
+                spec: mcp_resource_spec(&resource_name, &server.name, &resources),
+                limits: options.limits,
+            }));
+            bridge_rules.push(hearth_tool::Rule::new(
+                resource_name.clone(),
+                "",
+                ACTION_ASK,
+            ));
+        }
+        let resource_known: BTreeSet<String> = resources
+            .iter()
+            .map(|resource| resource.uri.trim().to_string())
+            .filter(|uri| !uri.is_empty())
+            .collect();
+
+        if owns_prompt && !prompts.is_empty() {
+            registry.register_arc(Arc::new(McpPromptTool {
+                client: Arc::clone(&handle),
+                server: server.name.clone(),
+                spec: mcp_prompt_spec(&prompt_name, &server.name, &prompts),
+                limits: options.limits,
+                prompts: prompts.clone(),
+            }));
+            bridge_rules.push(hearth_tool::Rule::new(prompt_name.clone(), "", ACTION_ASK));
+        }
+        let prompt_known: BTreeSet<String> = prompts
+            .iter()
+            .map(|prompt| prompt.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+
+        if owns_changes {
+            let subscribable = info
+                .capabilities
+                .get("resources")
+                .and_then(|resources| resources.get("subscribe"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut actions = vec!["poll"];
+            if subscribable {
+                actions.push("subscribe");
+                actions.push("unsubscribe");
+            }
+            let mut hints = Vec::new();
+            if surfaces.tools {
+                hints.push(
+                    "`notifications/tools/list_changed`: the tool list changed; call the refresh bridge.",
+                );
+            }
+            if surfaces.resources {
+                hints.push(
+                    "`notifications/resources/list_changed`: the resource list changed; call the refresh bridge.",
+                );
+            }
+            if surfaces.prompts {
+                hints.push(
+                    "`notifications/prompts/list_changed`: the prompt list changed; call the refresh bridge.",
+                );
+            }
+            let hint_text = if hints.is_empty() {
+                "This server declared no `listChanged` capability, so a list change requires restarting the session.".to_string()
+            } else {
+                hints.join(" ")
+            };
+            let description = format!(
+                "Read change notifications queued by the MCP server {:?}, or subscribe to one resource URI when the server declared `resources.subscribe`. A poll drains the queue; it does not replay. {hint_text} The server runs outside hearth; every call asks for approval.",
+                server.name
+            );
+            let schema = json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": actions },
+                    "uri": { "type": "string", "description": "Required by subscribe and unsubscribe." }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            });
+            registry.register_arc(Arc::new(McpNotificationTool {
+                client: Arc::clone(&handle),
+                server: server.name.clone(),
+                spec: ToolSpec {
+                    name: changes_name.clone(),
+                    description,
+                    schema,
+                },
+                limits: options.limits,
+            }));
+            bridge_rules.push(hearth_tool::Rule::new(changes_name.clone(), "", ACTION_ASK));
+        }
+
+        // A `listChanged` declaration is a promise that the list can move. The
+        // registry and both bridge specs are live, so one explicit refresh is
+        // enough; without any such promise the bridge would be a button that
+        // can only fail.
+        if owns_refresh {
+            let mut lists = Vec::new();
+            if surfaces.tools {
+                lists.push("tool");
+            }
+            if surfaces.resources {
+                lists.push("resource");
+            }
+            if surfaces.prompts {
+                lists.push("prompt");
+            }
+            let description = format!(
+                "Re-read the {} list(s) of the MCP server {:?} and update this session. Use after a change notification from `{}`. New tools and list entries take effect on the next model request; removed tools disappear immediately. A surface the server did not declare as changeable is left alone. The server runs outside hearth; every call asks for approval.",
+                lists.join(" and "),
+                server.name,
+                changes_name
+            );
+            let schema = json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            });
+            registry.register_arc(Arc::new(McpRefreshTool {
+                client: Arc::clone(&handle),
+                server: server.name.clone(),
+                registry: Arc::clone(&registry),
+                extra: Arc::clone(&shared_bridge_rules),
+                known: Arc::new(Mutex::new(server_tools)),
+                resource_known: Arc::new(Mutex::new(resource_known)),
+                prompt_known: Arc::new(Mutex::new(prompt_known)),
+                surfaces,
+                resource_name: resource_name.clone(),
+                prompt_name: prompt_name.clone(),
+                owns_resource,
+                owns_prompt,
+                reserved: reserved.clone(),
+                spec: ToolSpec {
+                    name: refresh_name.clone(),
+                    description,
+                    schema,
+                },
+                limits: options.limits,
+            }));
+            bridge_rules.push(hearth_tool::Rule::new(refresh_name.clone(), "", ACTION_ASK));
         }
     }
 
@@ -1215,6 +2157,15 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 }
                 if !set.skills.is_empty() {
                     registry.register(skill_tool(set, options.limits));
+                    // The skill tool only reads the operator-configured skill
+                    // roots. Like memory, it must stay available in every
+                    // sandbox mode; without this rule the confined modes fall
+                    // through to `deny` and advertise a tool that cannot run.
+                    bridge_rules.push(hearth_tool::Rule::new(
+                        SKILL_TOOL_NAME,
+                        "",
+                        hearth_tool::ACTION_ALLOW,
+                    ));
                 }
             }
             Err(err) => notes.push(format!("skill: scan: {}", err.message())),
@@ -1298,12 +2249,14 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
 
     // --- Policy ------------------------------------------------------------
     let base = hearth_tool::default_rules(&options.sandbox);
-    let extra = if bridge_rules.is_empty() {
-        None
-    } else {
-        Some(Rules::from_rules(bridge_rules))
-    };
-    let policy: Arc<dyn Policy> = Arc::new(merge(Some(&base), extra.as_ref()));
+    {
+        let mut shared = shared_bridge_rules
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *shared = bridge_rules;
+    }
+    let policy: Arc<dyn Policy> =
+        Arc::new(OverlayPolicy::new(base, Arc::clone(&shared_bridge_rules)));
 
     // --- Team tool (registered now that the policy exists) -------------------
     if team_wanted
@@ -1328,7 +2281,16 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                     options.cfg.team.max_parallel as usize,
                     options.limits,
                 );
-                registry.register_arc(Arc::new(tool));
+                // A member's `expert` is expanded only when a roster exists;
+                // without one the plain tool stays, exactly like `subagent`,
+                // and the schema does not advertise a field it would ignore.
+                match &expert_set {
+                    Some(set) => registry.register_arc(Arc::new(bridges::ExpertAwareTeam::new(
+                        Arc::new(tool.with_expert_field()),
+                        set.clone(),
+                    ))),
+                    None => registry.register_arc(Arc::new(tool)),
+                }
             }
             Err(err) => notes.push(format!("team tool skipped: {}", err.message())),
         }
@@ -1342,6 +2304,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             .as_ref()
             .is_none_or(|set| set.contains(hearth_subagent::TOOL_NAME))
     {
+        let auto_verify = auto_verify_group(&registry, options.cfg);
         let parent_runner: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ExecutorRunner {
             executor: Executor::new(
                 Arc::clone(&registry),
@@ -1354,6 +2317,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                     batch_max: hearth_tool::DEFAULT_BATCH_MAX,
                 },
             ),
+            auto_verify,
         });
         let mut sub = hearth_subagent::Options::new(
             Arc::clone(&options.provider),
@@ -1409,7 +2373,20 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         match hearth_subagent::Runner::new(sub) {
             Ok(runner) => {
                 let runner = Arc::new(runner);
-                registry.register_arc(runner.tool());
+                let tool = runner.tool();
+                match &expert_set {
+                    Some(set) => registry.register_arc(Arc::new(
+                        bridges::ExpertAwareSubagent::new(tool, set.clone()),
+                    )),
+                    None => registry.register_arc(tool),
+                }
+                // A child is another model call, so enabling `maxDepth` makes
+                // the tool exist but does not pre-approve every delegation.
+                // Gate it exactly like `team`: ask in every sandbox mode.
+                push_bridge_rule(
+                    &shared_bridge_rules,
+                    hearth_tool::Rule::new(hearth_subagent::TOOL_NAME, "", hearth_tool::ACTION_ASK),
+                );
             }
             Err(err) => notes.push(format!("subagent tool skipped: {}", err.message())),
         }
@@ -1462,6 +2439,7 @@ fn build_worker_runner(
     policy: Arc<dyn Policy>,
     logger: NoteLogger,
 ) -> hearth_core::Result<Arc<hearth_subagent::Runner>> {
+    let auto_verify = auto_verify_group(&registry, options.cfg);
     let parent_runner: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ExecutorRunner {
         executor: Executor::new(
             registry,
@@ -1474,6 +2452,7 @@ fn build_worker_runner(
                 batch_max: hearth_tool::DEFAULT_BATCH_MAX,
             },
         ),
+        auto_verify,
     });
     let mut sub = hearth_subagent::Options::new(
         Arc::clone(&options.provider),
@@ -1506,6 +2485,45 @@ fn transport_of(value: &str) -> Transport {
     }
 }
 
+/// Whether a server declared any change surface this client can expose. The
+/// capability is read, not guessed: a server that only has `resources: {}` may
+/// answer `resources/list` and still never emit an update.
+fn mcp_change_surface(capabilities: &Value) -> bool {
+    hearth_mcp::change_surface(capabilities)
+}
+
+/// Which of one server's lists promised that they can change. MCP lets each
+/// surface opt in separately; treating one `listChanged` as if it covered the
+/// others would re-read a list the server never said was dynamic.
+#[derive(Clone, Copy, Debug, Default)]
+struct McpSurfaces {
+    tools: bool,
+    resources: bool,
+    prompts: bool,
+}
+
+impl McpSurfaces {
+    fn of(capabilities: &Value) -> Self {
+        Self {
+            tools: mcp_list_changed(capabilities, "tools"),
+            resources: mcp_list_changed(capabilities, "resources"),
+            prompts: mcp_list_changed(capabilities, "prompts"),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.tools || self.resources || self.prompts
+    }
+}
+
+fn mcp_list_changed(capabilities: &Value, surface: &str) -> bool {
+    capabilities
+        .get(surface)
+        .and_then(|value| value.get("listChanged"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 fn mcp_spec(name: &str, server: &str, remote: &str, def: &ToolDef) -> ToolSpec {
     let description = def.description.trim();
     let text = if description.is_empty() {
@@ -1527,6 +2545,80 @@ fn mcp_spec(name: &str, server: &str, remote: &str, def: &ToolDef) -> ToolSpec {
     }
 }
 
+fn mcp_resource_spec(name: &str, server: &str, resources: &[hearth_mcp::ResourceDef]) -> ToolSpec {
+    let mut lines = Vec::new();
+    for resource in resources.iter().take(40) {
+        let label = if resource.name.trim().is_empty() {
+            resource.uri.clone()
+        } else {
+            format!("{} ({})", resource.uri, resource.name.trim())
+        };
+        lines.push(format!("- {label}"));
+    }
+    let description = format!(
+        "Read a resource exposed by the MCP server {:?}. Available resources:\n{}\n\nThe server runs outside hearth; every call asks for approval.",
+        server,
+        lines.join("\n")
+    );
+    let uris: Vec<&str> = resources.iter().map(|r| r.uri.as_str()).collect();
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "uri": { "type": "string", "enum": uris }
+        },
+        "required": ["uri"],
+        "additionalProperties": false
+    });
+    ToolSpec {
+        name: name.to_string(),
+        description,
+        schema,
+    }
+}
+
+fn mcp_prompt_spec(name: &str, server: &str, prompts: &[hearth_mcp::PromptDef]) -> ToolSpec {
+    let mut lines = Vec::new();
+    let names: Vec<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
+    for prompt in prompts.iter().take(40) {
+        let args: Vec<String> = prompt
+            .arguments
+            .iter()
+            .map(|arg| {
+                if arg.required {
+                    arg.name.clone()
+                } else {
+                    format!("{}?", arg.name)
+                }
+            })
+            .collect();
+        let suffix = if args.is_empty() {
+            String::new()
+        } else {
+            format!(" args: {}", args.join(", "))
+        };
+        lines.push(format!("- {}{}", prompt.name, suffix));
+    }
+    let description = format!(
+        "Fetch a prompt template exposed by the MCP server {:?}, filling its arguments. Available prompts:\n{}\n\nThe server runs outside hearth; every call asks for approval.",
+        server,
+        lines.join("\n")
+    );
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "enum": names },
+            "arguments": { "type": "object", "additionalProperties": true }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    });
+    ToolSpec {
+        name: name.to_string(),
+        description,
+        schema,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1539,10 +2631,14 @@ mod tests {
 
     /// A client stand-in that records the calls it received.
     struct FakeClient {
-        tools: Vec<ToolDef>,
+        tools: Arc<Mutex<Vec<ToolDef>>>,
+        resources: Arc<Mutex<Vec<hearth_mcp::ResourceDef>>>,
+        prompts: Arc<Mutex<Vec<hearth_mcp::PromptDef>>>,
         answer: std::result::Result<CallResult, String>,
         calls: Arc<Mutex<Vec<(String, Value)>>>,
         closed: Arc<Mutex<bool>>,
+        notifications: Vec<hearth_mcp::Notification>,
+        subscriptions: Arc<Mutex<Vec<String>>>,
     }
 
     impl Client for FakeClient {
@@ -1550,11 +2646,79 @@ mod tests {
             Ok(hearth_mcp::ServerInfo {
                 name: "fake".into(),
                 version: "1".into(),
+                capabilities: json!({}),
             })
         }
 
+        fn resources(&mut self) -> std::result::Result<Vec<hearth_mcp::ResourceDef>, McpError> {
+            Ok(self.resources.lock().expect("resources lock").clone())
+        }
+
+        fn read_resource(
+            &mut self,
+            uri: &str,
+        ) -> std::result::Result<Vec<hearth_mcp::ResourceContent>, McpError> {
+            if self
+                .resources
+                .lock()
+                .expect("resources lock")
+                .iter()
+                .any(|resource| resource.uri == uri)
+            {
+                Ok(vec![hearth_mcp::ResourceContent {
+                    uri: uri.into(),
+                    text: Some(format!("content of {uri}")),
+                    ..hearth_mcp::ResourceContent::default()
+                }])
+            } else {
+                Err(McpError::protocol("no such resource"))
+            }
+        }
+
+        fn subscribe(&mut self, uri: &str) -> std::result::Result<(), McpError> {
+            self.subscriptions
+                .lock()
+                .expect("subscriptions lock")
+                .push(format!("subscribe:{uri}"));
+            Ok(())
+        }
+
+        fn unsubscribe(&mut self, uri: &str) -> std::result::Result<(), McpError> {
+            self.subscriptions
+                .lock()
+                .expect("subscriptions lock")
+                .push(format!("unsubscribe:{uri}"));
+            Ok(())
+        }
+
+        fn notifications(&mut self) -> Vec<hearth_mcp::Notification> {
+            std::mem::take(&mut self.notifications)
+        }
+
+        fn prompts(&mut self) -> std::result::Result<Vec<hearth_mcp::PromptDef>, McpError> {
+            Ok(self.prompts.lock().expect("prompts lock").clone())
+        }
+
+        fn prompt(
+            &mut self,
+            name: &str,
+            _arguments: Value,
+        ) -> std::result::Result<hearth_mcp::PromptResult, McpError> {
+            if self
+                .prompts
+                .lock()
+                .expect("prompts lock")
+                .iter()
+                .any(|prompt| prompt.name == name)
+            {
+                Ok(hearth_mcp::PromptResult::default())
+            } else {
+                Err(McpError::protocol("no such prompt"))
+            }
+        }
+
         fn tools(&mut self) -> std::result::Result<Vec<ToolDef>, McpError> {
-            Ok(self.tools.clone())
+            Ok(self.tools.lock().expect("tools lock").clone())
         }
 
         fn call(&mut self, name: &str, args: Value) -> std::result::Result<CallResult, McpError> {
@@ -1577,10 +2741,14 @@ mod tests {
 
         fn clone_handle(&self) -> Box<dyn Client> {
             Box::new(FakeClient {
-                tools: self.tools.clone(),
+                tools: Arc::clone(&self.tools),
+                resources: Arc::clone(&self.resources),
+                prompts: Arc::clone(&self.prompts),
                 answer: self.answer.clone(),
                 calls: Arc::clone(&self.calls),
                 closed: Arc::clone(&self.closed),
+                notifications: self.notifications.clone(),
+                subscriptions: Arc::clone(&self.subscriptions),
             })
         }
     }
@@ -1591,10 +2759,14 @@ mod tests {
     fn tool_over(answer: std::result::Result<CallResult, String>) -> (McpTool, RecordedCalls) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let client = FakeClient {
-            tools: Vec::new(),
+            tools: Arc::new(Mutex::new(Vec::new())),
+            resources: Arc::new(Mutex::new(Vec::new())),
+            prompts: Arc::new(Mutex::new(Vec::new())),
             answer,
             calls: Arc::clone(&calls),
             closed: Arc::new(Mutex::new(false)),
+            notifications: Vec::new(),
+            subscriptions: Arc::new(Mutex::new(Vec::new())),
         };
         let name = mcp_tool_name("files", "read.file");
         let def = ToolDef {
@@ -1611,6 +2783,239 @@ mod tests {
             limits: DefaultLimits,
         };
         (tool, calls)
+    }
+
+    /// One remote definition with a real input schema, so the bridge spec is
+    /// not the empty fallback.
+    fn mcp_def(name: &str) -> ToolDef {
+        ToolDef {
+            name: name.into(),
+            description: format!("the {name} tool"),
+            input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+        }
+    }
+
+    #[test]
+    fn a_refresh_replaces_the_live_registry_and_adds_an_ask_rule() {
+        let old = mcp_tool_name("files", "old");
+        let new = mcp_tool_name("files", "new");
+        let refresh_name = format!("{MCP_NAME_PREFIX}files__refresh");
+        let tools = Arc::new(Mutex::new(vec![mcp_def("old")]));
+        let client = FakeClient {
+            tools: Arc::clone(&tools),
+            resources: Arc::new(Mutex::new(Vec::new())),
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            answer: Ok(CallResult::default()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            closed: Arc::new(Mutex::new(false)),
+            notifications: Vec::new(),
+            subscriptions: Arc::new(Mutex::new(Vec::new())),
+        };
+        let handle: Arc<Mutex<Box<dyn Client>>> =
+            Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>));
+        let registry = Arc::new(Registry::default());
+        let old_def = mcp_def("old");
+        registry.register_arc(Arc::new(McpTool {
+            client: Arc::clone(&handle),
+            server: "files".into(),
+            remote: "old".into(),
+            spec: mcp_spec(&old, "files", "old", &old_def),
+            name: old.clone(),
+            limits: DefaultLimits,
+        }));
+        let extra = Arc::new(RwLock::new(vec![hearth_tool::Rule::new(
+            old.clone(),
+            "",
+            ACTION_ASK,
+        )]));
+        let known = Arc::new(Mutex::new(BTreeSet::from([old.clone()])));
+        let refresh = McpRefreshTool {
+            client: Arc::clone(&handle),
+            server: "files".into(),
+            registry: Arc::clone(&registry),
+            extra: Arc::clone(&extra),
+            known,
+            resource_known: Arc::new(Mutex::new(BTreeSet::new())),
+            prompt_known: Arc::new(Mutex::new(BTreeSet::new())),
+            surfaces: McpSurfaces {
+                tools: true,
+                resources: false,
+                prompts: false,
+            },
+            resource_name: format!("{MCP_NAME_PREFIX}files__resources"),
+            prompt_name: format!("{MCP_NAME_PREFIX}files__prompts"),
+            owns_resource: false,
+            owns_prompt: false,
+            reserved: BTreeSet::new(),
+            spec: ToolSpec {
+                name: refresh_name.clone(),
+                description: "refresh".into(),
+                schema: json!({"type":"object"}),
+            },
+            limits: DefaultLimits,
+        };
+
+        // The server withdrew `old` and revealed `new`.
+        *tools.lock().expect("tools lock") = vec![mcp_def("new")];
+        let out = refresh.call(Call::new("c1", &refresh_name, json!({}), "/workspace"));
+        assert!(!out.is_error, "{}", out.output);
+        assert!(out.output.contains("1 added, 1 removed"), "{}", out.output);
+        assert!(
+            registry.lookup(&old).is_none(),
+            "the withdrawn tool must go"
+        );
+        assert!(registry.lookup(&new).is_some(), "the new tool must be live");
+
+        let policy =
+            OverlayPolicy::new(hearth_tool::default_rules("read-only"), Arc::clone(&extra));
+        let (decision, reason) =
+            policy.decide(&Call::new("c2", &new, json!({"path": "x"}), "/workspace"));
+        assert_eq!(decision, Decision::Ask, "{reason}");
+
+        // A second refresh sees the same list and changes nothing.
+        let again = refresh.call(Call::new("c3", &refresh_name, json!({}), "/workspace"));
+        assert!(!again.is_error, "{}", again.output);
+        assert!(
+            again.output.contains("0 added, 0 removed"),
+            "{}",
+            again.output
+        );
+    }
+
+    #[test]
+    fn list_changed_is_read_per_surface_instead_of_inferred() {
+        let only_tools = McpSurfaces::of(&json!({
+            "tools": {"listChanged": true},
+            "resources": {},
+            "prompts": {"listChanged": false}
+        }));
+        assert!(only_tools.tools);
+        assert!(!only_tools.resources);
+        assert!(!only_tools.prompts);
+        assert!(only_tools.any());
+
+        let none = McpSurfaces::of(&json!({"resources": {"subscribe": true}}));
+        assert!(!none.any());
+    }
+
+    #[test]
+    fn a_refresh_rebuilds_resource_and_prompt_bridges_when_their_lists_change() {
+        let resource_name = format!("{MCP_NAME_PREFIX}files__resources");
+        let prompt_name = format!("{MCP_NAME_PREFIX}files__prompts");
+        let refresh_name = format!("{MCP_NAME_PREFIX}files__refresh");
+        let resources = Arc::new(Mutex::new(Vec::new()));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let client = FakeClient {
+            tools: Arc::new(Mutex::new(Vec::new())),
+            resources: Arc::clone(&resources),
+            prompts: Arc::clone(&prompts),
+            answer: Ok(CallResult::default()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            closed: Arc::new(Mutex::new(false)),
+            notifications: Vec::new(),
+            subscriptions: Arc::new(Mutex::new(Vec::new())),
+        };
+        let handle: Arc<Mutex<Box<dyn Client>>> =
+            Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>));
+        let registry = Arc::new(Registry::default());
+        let extra = Arc::new(RwLock::new(Vec::new()));
+        let refresh = McpRefreshTool {
+            client: Arc::clone(&handle),
+            server: "files".into(),
+            registry: Arc::clone(&registry),
+            extra: Arc::clone(&extra),
+            known: Arc::new(Mutex::new(BTreeSet::new())),
+            resource_known: Arc::new(Mutex::new(BTreeSet::new())),
+            prompt_known: Arc::new(Mutex::new(BTreeSet::new())),
+            surfaces: McpSurfaces {
+                tools: false,
+                resources: true,
+                prompts: true,
+            },
+            resource_name: resource_name.clone(),
+            prompt_name: prompt_name.clone(),
+            owns_resource: true,
+            owns_prompt: true,
+            reserved: BTreeSet::new(),
+            spec: ToolSpec {
+                name: refresh_name.clone(),
+                description: "refresh".into(),
+                schema: json!({"type":"object"}),
+            },
+            limits: DefaultLimits,
+        };
+
+        *resources.lock().expect("resources lock") = vec![hearth_mcp::ResourceDef {
+            uri: "file:///notes/a.md".into(),
+            name: "a".into(),
+            ..hearth_mcp::ResourceDef::default()
+        }];
+        *prompts.lock().expect("prompts lock") = vec![hearth_mcp::PromptDef {
+            name: "review".into(),
+            arguments: vec![hearth_mcp::PromptArgument {
+                name: "code".into(),
+                required: true,
+                ..hearth_mcp::PromptArgument::default()
+            }],
+            ..hearth_mcp::PromptDef::default()
+        }];
+
+        let out = refresh.call(Call::new("c1", &refresh_name, json!({}), "/workspace"));
+        assert!(!out.is_error, "{}", out.output);
+        assert!(
+            out.output.contains("Resources: 1 now; 1 added, 0 removed."),
+            "{}",
+            out.output
+        );
+        assert!(
+            out.output.contains("Prompts: 1 now; 1 added, 0 removed."),
+            "{}",
+            out.output
+        );
+
+        let resource = registry.lookup(&resource_name).expect("resource bridge");
+        let spec = resource.spec();
+        assert!(
+            spec.description.contains("file:///notes/a.md"),
+            "{}",
+            spec.description
+        );
+        assert_eq!(
+            spec.schema["properties"]["uri"]["enum"],
+            json!(["file:///notes/a.md"])
+        );
+        let prompt = registry.lookup(&prompt_name).expect("prompt bridge");
+        let spec = prompt.spec();
+        assert!(
+            spec.description.contains("review args: code"),
+            "{}",
+            spec.description
+        );
+        assert_eq!(spec.schema["properties"]["name"]["enum"], json!(["review"]));
+
+        let policy =
+            OverlayPolicy::new(hearth_tool::default_rules("read-only"), Arc::clone(&extra));
+        for name in [&resource_name, &prompt_name] {
+            let (decision, reason) = policy.decide(&Call::new("c2", name, json!({}), "/workspace"));
+            assert_eq!(decision, Decision::Ask, "{name}: {reason}");
+        }
+
+        resources.lock().expect("resources lock").clear();
+        prompts.lock().expect("prompts lock").clear();
+        let out = refresh.call(Call::new("c3", &refresh_name, json!({}), "/workspace"));
+        assert!(!out.is_error, "{}", out.output);
+        assert!(
+            out.output.contains("Resources: 0 now; 0 added, 1 removed."),
+            "{}",
+            out.output
+        );
+        assert!(
+            out.output.contains("Prompts: 0 now; 0 added, 1 removed."),
+            "{}",
+            out.output
+        );
+        assert!(registry.lookup(&resource_name).is_none());
+        assert!(registry.lookup(&prompt_name).is_none());
     }
 
     #[test]
@@ -1725,6 +3130,73 @@ mod tests {
             json!({}),
             "an MCP call with no arguments still needs an object"
         );
+    }
+
+    #[test]
+    fn change_notifications_are_polled_once_and_subscriptions_are_recorded() {
+        let subscriptions = Arc::new(Mutex::new(Vec::new()));
+        let client = FakeClient {
+            tools: Arc::new(Mutex::new(Vec::new())),
+            resources: Arc::new(Mutex::new(Vec::new())),
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            answer: Ok(CallResult::default()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            closed: Arc::new(Mutex::new(false)),
+            notifications: vec![hearth_mcp::Notification {
+                method: "notifications/tools/list_changed".into(),
+                params: Value::Null,
+            }],
+            subscriptions: Arc::clone(&subscriptions),
+        };
+        let tool = McpNotificationTool {
+            client: Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>)),
+            server: "files".into(),
+            spec: ToolSpec {
+                name: "mcp__files__changes".into(),
+                description: "changes".into(),
+                schema: json!({"type":"object"}),
+            },
+            limits: DefaultLimits,
+        };
+        let polled = tool.call(Call::new(
+            "c1",
+            &tool.spec.name,
+            json!({"action":"poll"}),
+            ".",
+        ));
+        assert!(!polled.is_error, "{}", polled.output);
+        assert!(polled.output.contains("notifications/tools/list_changed"));
+        assert_eq!(polled.meta.get("count").and_then(Value::as_u64), Some(1));
+
+        let again = tool.call(Call::new(
+            "c2",
+            &tool.spec.name,
+            json!({"action":"poll"}),
+            ".",
+        ));
+        assert!(!again.is_error);
+        assert!(again.output.contains("no queued notifications"));
+        assert_eq!(again.meta.get("count").and_then(Value::as_u64), Some(0));
+
+        let subscribed = tool.call(Call::new(
+            "c3",
+            &tool.spec.name,
+            json!({"action":"subscribe","uri":"file:///notes.txt"}),
+            ".",
+        ));
+        assert!(!subscribed.is_error, "{}", subscribed.output);
+        assert_eq!(
+            subscriptions.lock().expect("subscriptions").as_slice(),
+            &["subscribe:file:///notes.txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn change_surface_is_read_from_capabilities_not_from_the_surface_existing() {
+        assert!(!mcp_change_surface(&json!({"resources":{}})));
+        assert!(mcp_change_surface(&json!({"resources":{"subscribe":true}})));
+        assert!(mcp_change_surface(&json!({"prompts":{"listChanged":true}})));
+        assert!(!mcp_change_surface(&json!({"prompts":{"subscribe":true}})));
     }
 
     fn skill(name: &str, description: &str, dir: &str) -> Skill {
@@ -1883,6 +3355,8 @@ mod tests {
             // is nothing for an enforcer to confine.
             exec_sandbox: None,
             approver: None,
+            mcp_auth: None,
+            memory: None,
             limits: DefaultLimits,
             system: String::new(),
             parent_session: String::new(),
@@ -2459,6 +3933,64 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_tool_is_allowed_in_every_sandbox_mode() {
+        let dir = scratch("skill-policy");
+        let skill_dir = dir.join("skills").join("audit-demo");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: audit-demo\ndescription: a policy probe\n---\n\n# Probe\n",
+        )
+        .expect("write skill");
+
+        let mut cfg = Config::defaults();
+        cfg.skills.roots = vec![dir.join("skills").to_string_lossy().into_owned()];
+        cfg.model = "fake-model".to_string();
+        for mode in ["read-only", "workspace-write", "full-access"] {
+            let mut options = build_options(&cfg, &dir, ".");
+            options.sandbox = mode.to_string();
+            let wired = build(options).expect("build");
+            assert!(
+                wired.registry.lookup(SKILL_TOOL_NAME).is_some(),
+                "the probe skill must be registered in {mode}"
+            );
+            let got = decisions(&wired, &[SKILL_TOOL_NAME]);
+            assert_eq!(
+                got[0].1, "allow",
+                "skill is a read of the configured roots, not a confined write, in {mode}: {}",
+                got[0].2
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_subagent_is_registered_when_enabled_and_asks_before_spending() {
+        let dir = scratch("subagent-policy");
+        let mut cfg = Config::defaults();
+        cfg.subagent.max_depth = 1;
+        cfg.model = "fake-model".to_string();
+        for mode in ["read-only", "workspace-write", "full-access"] {
+            let mut options = build_options(&cfg, &dir, ".");
+            options.sandbox = mode.to_string();
+            let wired = build(options).expect("build");
+            assert!(
+                wired.registry.lookup(hearth_subagent::TOOL_NAME).is_some(),
+                "subagent.maxDepth = 1 must register the tool in {mode}"
+            );
+            let got = decisions(&wired, &[hearth_subagent::TOOL_NAME]);
+            assert_eq!(
+                got[0].1, "ask",
+                "a child is a paid model call; enabling maxDepth is not a per-call approval, in {mode}: {}",
+                got[0].2
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_plugin_root_with_nothing_enabled_yields_no_host_and_no_namespaced_tool() {
         // The claim is the narrow one the body can actually prove: with
         // `plugins.enabled` empty, `build` never starts a host, so nothing
@@ -2776,5 +4308,67 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn required_prompt_arguments_are_named_before_the_server_is_called() {
+        let prompt = hearth_mcp::PromptDef {
+            name: "review".into(),
+            arguments: vec![
+                hearth_mcp::PromptArgument {
+                    name: "subject".into(),
+                    required: true,
+                    ..hearth_mcp::PromptArgument::default()
+                },
+                hearth_mcp::PromptArgument {
+                    name: "tone".into(),
+                    required: false,
+                    ..hearth_mcp::PromptArgument::default()
+                },
+            ],
+            ..hearth_mcp::PromptDef::default()
+        };
+        assert_eq!(
+            missing_required_prompt_args(&prompt, &json!({})),
+            vec!["subject".to_string()]
+        );
+        assert_eq!(
+            missing_required_prompt_args(&prompt, &json!({"subject": null})),
+            vec!["subject".to_string()]
+        );
+        assert!(missing_required_prompt_args(&prompt, &json!({"subject": ""})).is_empty());
+    }
+
+    #[test]
+    fn the_desktop_tool_exists_only_on_windows_full_access() {
+        let cfg = Config::defaults();
+        let data_dir = std::env::temp_dir();
+
+        let mut options = build_options(&cfg, &data_dir, ".");
+        options.sandbox = "full-access".to_string();
+        let wired = build(options).expect("build");
+        let names = wired.registry.names();
+        assert_eq!(
+            names.iter().any(|name| name == "computer"),
+            cfg!(windows),
+            "full-access on Windows gets the desktop tool: {names:?}"
+        );
+
+        let options = build_options(&cfg, &data_dir, ".");
+        let wired = build(options).expect("build");
+        assert!(
+            !wired.registry.names().iter().any(|name| name == "computer"),
+            "workspace-write must not expose desktop input"
+        );
+
+        let mut options = build_options(&cfg, &data_dir, ".");
+        options.sandbox = "full-access".to_string();
+        options.remote_fs =
+            Some(hearth_tool::RemoteShell::new("example.invalid", "/ws").expect("remote shell"));
+        let wired = build(options).expect("build");
+        assert!(
+            !wired.registry.names().iter().any(|name| name == "computer"),
+            "a remote file surface has no local desktop"
+        );
     }
 }

@@ -8,13 +8,20 @@
 
 use hearth_llm::*;
 
+#[path = "../src/anthropic.rs"]
+mod anthropic;
+#[path = "../src/gemini.rs"]
+mod gemini;
 #[path = "../src/openai.rs"]
 mod openai;
+#[path = "../src/responses.rs"]
+mod responses;
 #[path = "../src/sse.rs"]
 mod sse;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -212,7 +219,86 @@ fn client(url: &str) -> Client {
     new_client(Options {
         base_url: url.to_string(),
         api_key: TEST_KEY.to_string(),
+        api_key_provider: None,
+        api: None,
         ca_file: None,
+        ..Options::default()
+    })
+}
+
+#[test]
+fn a_base_url_provider_replaces_the_static_endpoint_per_request() {
+    let server = scripted(&[]);
+    let dynamic = server.url();
+    let client = new_client(Options {
+        // A dead static endpoint proves the provider, not the pinned value, is
+        // what the request actually uses.
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        api_key: TEST_KEY.to_string(),
+        api_key_provider: None,
+        base_url_provider: Some(Arc::new(move || Ok(dynamic.clone()))),
+        api: None,
+        ca_file: None,
+        ..Options::default()
+    });
+    let mut stream = client.stream(&request("gpt")).unwrap();
+    let _ = drain(&mut *stream);
+    let raw = server.request();
+    assert!(
+        raw.starts_with(b"POST /v1/chat/completions"),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    server.finish();
+}
+
+#[test]
+fn explicit_policy_puts_three_cache_breakpoints_on_the_anthropic_wire() {
+    let server = scripted(&[]);
+    let client = new_client(Options {
+        base_url: server.url(),
+        api_key: TEST_KEY.to_string(),
+        api_key_provider: None,
+        api: Some(openai::Api::Anthropic),
+        ca_file: None,
+        cache: hearth_llm::CachePolicy {
+            mode: hearth_llm::CacheMode::Explicit,
+            ..hearth_llm::UNKNOWN
+        },
+        ..Options::default()
+    });
+    let req = Request {
+        model: "claude-test".into(),
+        messages: vec![Message::system("rules"), Message::user("hi")],
+        tools: vec![hearth_llm::ToolSpec {
+            name: "fs_read".into(),
+            description: "read".into(),
+            schema: serde_json::json!({"type":"object","properties":{}}),
+        }],
+        temperature: None,
+        max_tokens: Some(32),
+        stop: Vec::new(),
+    };
+    let _ = client.stream(&req);
+    let raw = server.request();
+    let body = String::from_utf8_lossy(&raw);
+    assert_eq!(
+        body.matches("cache_control").count(),
+        3,
+        "system, one tool and the last message: {body}"
+    );
+    assert!(body.contains(r#""type":"ephemeral""#), "{body}");
+    server.finish();
+}
+
+fn client_with_api(url: &str, api: openai::Api) -> Client {
+    new_client(Options {
+        base_url: url.to_string(),
+        api_key: TEST_KEY.to_string(),
+        api_key_provider: None,
+        api: Some(api),
+        ca_file: None,
+        ..Options::default()
     })
 }
 
@@ -461,6 +547,42 @@ fn plain_text_with_usage_and_request_wire() {
     assert!(body.get("max_tokens").is_none());
     assert!(body.get("stop").is_none());
     assert!(body.get("tools").is_none());
+    server.finish();
+}
+
+#[test]
+fn oauth_provider_supplies_bearer_for_anthropic() {
+    let events = [
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"#,
+        r#"{"type":"message_stop"}"#,
+    ];
+    let server = scripted(&events);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls2 = Arc::clone(&calls);
+    let client = new_client(Options {
+        base_url: server.url(),
+        api_key: String::new(),
+        api_key_provider: Some(Arc::new(move || {
+            calls2.fetch_add(1, Ordering::SeqCst);
+            Ok("oauth-live-token".to_string())
+        })),
+        api: Some(openai::Api::Anthropic),
+        ca_file: None,
+        ..Options::default()
+    });
+    let mut stream = client.stream(&request("claude")).unwrap();
+    let deltas = drain(&mut *stream);
+    assert_eq!(texts(&deltas), "ok");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let raw = server.request();
+    let split = find_subslice(&raw, b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    assert!(
+        head.contains("authorization: bearer oauth-live-token"),
+        "{head}"
+    );
+    assert!(!head.contains("x-api-key"), "{head}");
+    assert!(head.contains("anthropic-version: 2023-06-01"), "{head}");
     server.finish();
 }
 
@@ -949,7 +1071,10 @@ fn new_defaults_precedence_and_bad_urls() {
     let client = Client::new(Options {
         base_url: format!("{}/", server2.url()),
         api_key: "option-key".to_string(),
+        api_key_provider: None,
+        api: None,
         ca_file: None,
+        ..Options::default()
     })
     .unwrap();
     assert_eq!(client.base_url(), server2.url());
@@ -972,13 +1097,93 @@ fn omits_auth_header_without_key() {
     let client = new_client(Options {
         base_url: server.url(),
         api_key: String::new(),
+        api_key_provider: None,
+        api: None,
         ca_file: None,
+        ..Options::default()
     });
     let mut stream = client.stream(&request("gpt-4o")).unwrap();
     let _ = drain(&mut *stream);
     let raw = server.request();
     let head = String::from_utf8_lossy(&raw[..find_subslice(&raw, b"\r\n\r\n").unwrap()]);
     assert!(!head.to_ascii_lowercase().contains("authorization"));
+    server.finish();
+}
+
+#[test]
+fn codex_adds_its_account_and_store_headers_and_a_false_store() {
+    let server = scripted(&[]);
+    let payload = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-7"}}"#;
+    let jwt = format!(
+        "{}.{}.sig",
+        hearth_core::codec::base64_encode(br#"{"alg":"none"}"#, true),
+        hearth_core::codec::base64_encode(payload.as_bytes(), true)
+    );
+    let client = new_client(Options {
+        base_url: server.url(),
+        api_key: jwt,
+        api_key_provider: None,
+        api: Some(openai::Api::Codex),
+        ca_file: None,
+        ..Options::default()
+    });
+    let mut stream = client.stream(&request("gpt-5-codex")).unwrap();
+    let _ = drain(&mut *stream);
+    let raw = server.request();
+    let split = find_subslice(&raw, b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = String::from_utf8_lossy(&raw[split + 4..]);
+    assert!(head.starts_with("POST /v1/responses "), "{head}");
+    assert!(head.contains("chatgpt-account-id: acct-7"), "{head}");
+    assert!(
+        head.contains("OpenAI-Beta: responses=experimental"),
+        "{head}"
+    );
+    assert!(head.contains("originator: hearth"), "{head}");
+    assert!(head.contains("Authorization: Bearer "), "{head}");
+    assert!(body.contains(r#""store":false"#), "{body}");
+    server.finish();
+}
+
+#[test]
+fn anthropic_oauth_gets_identity_headers_and_a_system_prefix() {
+    let server = scripted(&[]);
+    let client = new_client(Options {
+        base_url: server.url(),
+        api_key: "sk-ant-oat-test".to_string(),
+        api_key_provider: Some(Arc::new(|| Ok("sk-ant-oat-test".to_string()))),
+        base_url_provider: None,
+        api: Some(openai::Api::Anthropic),
+        ca_file: None,
+        system_prefix: "You are Claude Code, Anthropic's official CLI for Claude.".to_string(),
+        extra_headers: vec![
+            ("anthropic-beta".to_string(), "oauth-2025-04-20".to_string()),
+            ("x-app".to_string(), "cli".to_string()),
+        ],
+        cache: Default::default(),
+    });
+    let mut stream = client.stream(&request("claude")).unwrap();
+    let _ = drain(&mut *stream);
+    let raw = server.request();
+    let split = find_subslice(&raw, b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = String::from_utf8_lossy(&raw[split + 4..]);
+    assert!(head.contains("anthropic-beta: oauth-2025-04-20"), "{head}");
+    assert!(head.contains("x-app: cli"), "{head}");
+    assert!(
+        head.contains("Authorization: Bearer sk-ant-oat-test"),
+        "{head}"
+    );
+    assert!(!head.contains("x-api-key"), "{head}");
+    let value: serde_json::Value = serde_json::from_str(&body).expect("json body");
+    let system = value
+        .get("system")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    assert!(
+        system.starts_with("You are Claude Code, Anthropic's official CLI for Claude."),
+        "{system}"
+    );
     server.finish();
 }
 
@@ -1106,7 +1311,10 @@ fn client_new_reports_a_bad_ca_file_before_any_connection() {
     let err = Client::new(Options {
         base_url: "https://api.openai.com/v1".to_string(),
         api_key: String::new(),
+        api_key_provider: None,
+        api: None,
         ca_file: Some(path),
+        ..Options::default()
     })
     .err()
     .expect("expected a CA configuration error");
@@ -1233,6 +1441,61 @@ fn an_image_part_encodes_as_a_data_uri_in_the_array_form() {
 }
 
 #[test]
+fn an_audio_part_encodes_as_input_audio() {
+    let server = scripted(&[
+        r#"{"choices":[{"index":0,"delta":{"content":"heard"},"finish_reason":"stop"}]}"#,
+    ]);
+    let client = client(&server.url());
+    let mut req = request("gpt-4o-audio-preview");
+    req.messages =
+        vec![Message::user("listen")
+            .with_parts(vec![ContentPart::audio("audio/wav", b"RIFF".to_vec())])];
+    let mut stream = client.stream(&req).unwrap();
+    let _ = drain(&mut *stream);
+
+    let raw = server.request();
+    let split = find_subslice(&raw, b"\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&raw[split + 4..]).unwrap();
+    let content = &body["messages"][0]["content"];
+    assert!(
+        content.is_array(),
+        "audio must force the array form: {content}"
+    );
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[1]["type"], "input_audio");
+    assert_eq!(content[1]["input_audio"]["format"], "wav");
+    // base64 of "RIFF" is "UklGRg==", checked outside this encoder.
+    assert_eq!(content[1]["input_audio"]["data"], "UklGRg==");
+    server.finish();
+}
+
+#[test]
+fn an_unsupported_video_part_becomes_a_named_text_note() {
+    let server =
+        scripted(&[r#"{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}"#]);
+    let client = client(&server.url());
+    let mut req = request("gpt-4o-mini");
+    req.messages =
+        vec![Message::user("watch").with_parts(vec![ContentPart::video("video/mp4", vec![0, 1])])];
+    let mut stream = client.stream(&req).unwrap();
+    let _ = drain(&mut *stream);
+
+    let raw = server.request();
+    let split = find_subslice(&raw, b"\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&raw[split + 4..]).unwrap();
+    let content = &body["messages"][0]["content"];
+    assert_eq!(content[1]["type"], "text");
+    assert!(
+        content[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("video/mp4 omitted"),
+        "{content}"
+    );
+    server.finish();
+}
+
+#[test]
 fn several_images_and_text_parts_are_ordered_as_given() {
     let server =
         scripted(&[r#"{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}"#]);
@@ -1328,4 +1591,59 @@ fn uncached_input_is_the_split_of_an_inclusive_prompt_count() {
     let deltas = sse::decode_event(missing).unwrap();
     let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
     assert_eq!(usage.uncached_input_tokens, None);
+}
+
+#[test]
+fn gemini_stream_keeps_reading_after_finish_reason_for_usage() {
+    let body = [
+        r#"data: {"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}]}"#,
+        r#"data: {"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"cachedContentTokenCount":4}}"#,
+    ]
+    .join("\n\n")
+        + "\n\n";
+    let server = raw_server(move |mut socket| {
+        socket
+            .write_all(&http_response(200, body.as_bytes(), "", false))
+            .unwrap();
+    });
+    let client = client_with_api(&server.url(), openai::Api::Gemini);
+    let mut stream = client.stream(&request("auto/model")).unwrap();
+    let deltas = drain(&mut *stream);
+    assert_eq!(texts(&deltas), "hi");
+    let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
+    assert_eq!(usage.input_tokens, 10);
+    assert_eq!(usage.cache_read_tokens, 4);
+}
+
+#[test]
+fn responses_stream_decodes_tool_call_and_completed_usage() {
+    let body = [
+        r#"data: {"type":"response.output_text.delta","delta":"hi"}"#,
+        r#"data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"fs_read","arguments":""}}"#,
+        r#"data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"path\":\"README.md\"}"}"#,
+        r#"data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":4}}}}"#,
+    ]
+    .join("\n\n")
+        + "\n\n";
+    let server = raw_server(move |mut socket| {
+        socket
+            .write_all(&http_response(200, body.as_bytes(), "", false))
+            .unwrap();
+    });
+    let client = client_with_api(&server.url(), openai::Api::Responses);
+    let mut stream = client.stream(&request("gpt-test")).unwrap();
+    let deltas = drain(&mut *stream);
+    assert_eq!(texts(&deltas), "hi");
+    let call = deltas.iter().find_map(|d| d.tool_call.as_ref()).unwrap();
+    assert_eq!(call.id, "call_1");
+    assert_eq!(call.name, "fs_read");
+    let arguments: String = deltas
+        .iter()
+        .filter_map(|d| d.tool_call.as_ref())
+        .map(|call| call.args_fragment.as_str())
+        .collect();
+    assert_eq!(arguments, r#"{"path":"README.md"}"#);
+    let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
+    assert_eq!(usage.input_tokens, 10);
+    assert_eq!(usage.cache_read_tokens, 4);
 }

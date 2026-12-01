@@ -22,7 +22,8 @@ const SCHEMA: &str = r#"{
     "scope": {"type": "string", "enum": ["project", "global"]},
     "text": {"type": "string"},
     "id": {"type": "string"},
-    "workspace": {"type": "string"}
+    "workspace": {"type": "string"},
+    "query": {"type": "string", "description": "For recall: rank live entries by relevance to this text instead of newest-first."}
   },
   "required": ["action"]
 }"#;
@@ -52,9 +53,10 @@ impl Tool for MemoryTool {
             .clone();
         ToolSpec {
             name: NAME.to_string(),
-            description: "Read or update the cross-session notebook. `recall` lists live entries; \
-                          `remember` appends one; `forget` removes one by id. Project scope needs \
-                          the session workspace; global scope is shared by every project."
+            description: "Read or update the cross-session notebook. `recall` lists live entries, \
+                          optionally ranked by a `query`; `remember` appends one; `forget` removes \
+                          one by id. Project scope needs the session workspace; global scope is \
+                          shared by every project."
                 .to_string(),
             schema,
         }
@@ -75,7 +77,10 @@ impl Tool for MemoryTool {
         let outcome: std::result::Result<String, hearth_server::memory_route::Problem> =
             match action {
                 "recall" => hearth_server::memory_route::report(&self.data_dir, scope, workspace)
-                    .and_then(|list| {
+                    .and_then(|mut list| {
+                        if let Some(query) = args.get("query").and_then(Value::as_str) {
+                            rank(&mut list.entries, query);
+                        }
                         serde_json::to_string(&list).map_err(|error| {
                             hearth_server::memory_route::Problem::Encode(error.to_string())
                         })
@@ -136,6 +141,84 @@ impl Tool for MemoryTool {
 
 fn now_ms() -> i64 {
     hearth_core::now_millis()
+}
+
+/// Rank live memories by lexical relevance, keeping newest as the tie-breaker.
+///
+/// This is deliberately a small, deterministic scorer rather than a hidden
+/// embedding call: memory is a local file, recall must work offline, and a
+/// score the user can reason about is worth more than an opaque one. Latin
+/// words and CJK bigrams cover the two languages this notebook is written in.
+pub(crate) fn rank(entries: &mut [hearth_protocol::MemoryEntry], query: &str) {
+    let q = query.trim();
+    if q.is_empty() {
+        return;
+    }
+    let terms = terms(q);
+    if terms.is_empty() {
+        return;
+    }
+    entries.sort_by(|a, b| {
+        score(&b.text, &terms)
+            .cmp(&score(&a.text, &terms))
+            .then_with(|| b.seq.cmp(&a.seq))
+    });
+}
+
+fn score(text: &str, terms: &[String]) -> usize {
+    let hay = text.to_lowercase();
+    terms
+        .iter()
+        .filter(|term| !term.is_empty() && hay.contains(term.as_str()))
+        .map(|term| term.chars().count().max(1))
+        .sum()
+}
+
+fn terms(query: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut cjk = Vec::new();
+    let flush = |word: &mut String, out: &mut Vec<String>| {
+        if !word.is_empty() {
+            out.push(std::mem::take(word).to_lowercase());
+        }
+    };
+    for ch in query.chars() {
+        if ch.is_alphanumeric() && !is_cjk(ch) {
+            flush(&mut word, &mut out);
+            word.push(ch);
+        } else if is_cjk(ch) {
+            flush(&mut word, &mut out);
+            cjk.push(ch);
+        } else {
+            flush(&mut word, &mut out);
+            if cjk.len() > 1 {
+                for pair in cjk.windows(2) {
+                    out.push(pair.iter().collect());
+                }
+            }
+            cjk.clear();
+        }
+    }
+    flush(&mut word, &mut out);
+    if cjk.len() > 1 {
+        for pair in cjk.windows(2) {
+            out.push(pair.iter().collect());
+        }
+    } else if cjk.len() == 1 {
+        out.push(cjk[0].to_string());
+    }
+    out.retain(|term| term.chars().count() >= 2 || term.is_ascii());
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+    )
 }
 
 #[cfg(test)]
@@ -206,8 +289,12 @@ mod tests {
             workspace.to_string_lossy().to_string(),
         ));
         assert!(!remembered.is_error, "{}", remembered.output);
-        let system =
-            crate::wiring::system_with_memory(None, "base", &dir, &workspace.to_string_lossy());
+        let system = crate::memory_prompt::system_with_memory(
+            None,
+            "base",
+            &dir,
+            &workspace.to_string_lossy(),
+        );
         assert!(system.contains("prefers tabs"), "{system}");
 
         let id: Value = serde_json::from_str(&remembered.output).expect("entry");
@@ -219,10 +306,41 @@ mod tests {
             workspace.to_string_lossy().to_string(),
         ));
         assert!(!forgotten.is_error, "{}", forgotten.output);
-        let system =
-            crate::wiring::system_with_memory(None, "base", &dir, &workspace.to_string_lossy());
+        let system = crate::memory_prompt::system_with_memory(
+            None,
+            "base",
+            &dir,
+            &workspace.to_string_lossy(),
+        );
         assert!(!system.contains("prefers tabs"), "{system}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recall_query_ranks_the_relevant_fact_first() {
+        let entries = vec![
+            hearth_protocol::MemoryEntry {
+                v: 1,
+                seq: 1,
+                id: "a".into(),
+                ts: 1,
+                scope: "project".into(),
+                workspace: "/w".into(),
+                text: "the build uses MSVC".into(),
+            },
+            hearth_protocol::MemoryEntry {
+                v: 1,
+                seq: 2,
+                id: "b".into(),
+                ts: 2,
+                scope: "project".into(),
+                workspace: "/w".into(),
+                text: "deploy on Fridays is forbidden".into(),
+            },
+        ];
+        let mut ranked = entries;
+        rank(&mut ranked, "which compiler for the build?");
+        assert_eq!(ranked[0].id, "a");
     }
 
     #[test]

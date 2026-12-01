@@ -156,55 +156,63 @@ pub fn clear(session: &str, existing: &Inbox) -> Vec<Event> {
     out
 }
 
-/// Fold the queue back out of the log.
+/// Fold one log row into the queues.
 ///
-/// A splice that does not fit the queue it names (`start` past the end, or
+/// A row that does not fit the queue it names (`start` past the end, or
 /// `removed` reaching past the end) is **skipped, not clamped**: clamping would
 /// silently delete a message the writer did not mean to delete, and a queue that
 /// loses prompts is worse than a queue that misses one update.
+pub fn apply(inbox: &mut Inbox, ev: &Event) {
+    if ev.typ != EventType::AGENT_INBOX.as_str() {
+        return;
+    }
+    let Some(payload) = ev.payload.as_ref() else {
+        return;
+    };
+    let Some(target) = payload
+        .get("target")
+        .and_then(Value::as_str)
+        .and_then(Target::parse)
+    else {
+        return;
+    };
+    let start = payload.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let removed = payload.get("removed").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let inserted: Vec<Msg> = payload
+        .get("inserted")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = row.get("id").and_then(Value::as_str)?;
+                    let text = row.get("text").and_then(Value::as_str)?;
+                    Some(Msg {
+                        id: id.to_string(),
+                        text: text.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let queue = match target {
+        Target::NextTurn => &mut inbox.next_turn,
+        Target::NextStep => &mut inbox.next_step,
+    };
+    if start > queue.len() || start + removed > queue.len() {
+        return;
+    }
+    queue.splice(start..start + removed, inserted);
+}
+
+/// Fold the queue back out of an in-memory log slice.
+///
+/// This is the test/double path. Production readers call [`apply`] from a
+/// streaming read so they never need the whole `Vec<Event>`.
 pub fn fold(events: &[Event]) -> Inbox {
     let mut inbox = Inbox::default();
     for ev in events {
-        if ev.typ != EventType::AGENT_INBOX.as_str() {
-            continue;
-        }
-        let Some(payload) = ev.payload.as_ref() else {
-            continue;
-        };
-        let Some(target) = payload
-            .get("target")
-            .and_then(Value::as_str)
-            .and_then(Target::parse)
-        else {
-            continue;
-        };
-        let start = payload.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let removed = payload.get("removed").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let inserted: Vec<Msg> = payload
-            .get("inserted")
-            .and_then(Value::as_array)
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|row| {
-                        let id = row.get("id").and_then(Value::as_str)?;
-                        let text = row.get("text").and_then(Value::as_str)?;
-                        Some(Msg {
-                            id: id.to_string(),
-                            text: text.to_string(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let queue = match target {
-            Target::NextTurn => &mut inbox.next_turn,
-            Target::NextStep => &mut inbox.next_step,
-        };
-        if start > queue.len() || start + removed > queue.len() {
-            continue;
-        }
-        queue.splice(start..start + removed, inserted);
+        apply(&mut inbox, ev);
     }
     inbox
 }

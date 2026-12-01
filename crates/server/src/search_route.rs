@@ -42,7 +42,7 @@
 //! same instant still come out in a stable order.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -204,8 +204,8 @@ fn scan(id: &str, path: &Path, needle: &str, budget: usize) -> Result<Scanned, S
             metadata.len()
         ));
     }
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) => return Err(format!("could not be read: {error}")),
     };
 
@@ -219,7 +219,11 @@ fn scan(id: &str, path: &Path, needle: &str, budget: usize) -> Result<Scanned, S
     let mut saw_event = false;
     let mut torn = 0usize;
 
-    for line in text.lines() {
+    for line in BufReader::new(file).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => return Err(format!("could not be read: {error}")),
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;

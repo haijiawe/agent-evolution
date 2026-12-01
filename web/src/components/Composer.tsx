@@ -216,7 +216,7 @@ export function Composer({
             className="composer-attach-input"
             type="file"
             multiple
-            accept="image/*,.diff,.patch"
+            accept="image/*,audio/*,video/*,.diff,.patch,.wav,.mp3,.m4a,.flac,.ogg,.mp4,.mov,.webm"
             aria-label={ui('ui.02dd86fac6')}
             title={pickerHint}
             tabIndex={-1}

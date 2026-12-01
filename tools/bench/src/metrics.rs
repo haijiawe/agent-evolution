@@ -1,4 +1,4 @@
-//! The eight measurements. All session work goes through hearth-core and
+//! The ten measurements. All session work goes through hearth-core and
 //! hearth-session; everything else is std plus the workspace's JSON door.
 //!
 //! A "phase" is one timing sample. `value` is the fastest phase, and
@@ -208,7 +208,12 @@ pub fn session_append_batch() -> Result<Stat, String> {
 /// per-event rate.
 pub fn session_append_shipped() -> Result<Stat, String> {
     let options = hearth_session::Options::default();
-    append_throughput("shipped", options.sync_every, BATCH_APPENDS, options.no_fsync)
+    append_throughput(
+        "shipped",
+        options.sync_every,
+        BATCH_APPENDS,
+        options.no_fsync,
+    )
 }
 
 /// One `Store::open` on the 10,000 × 4 KiB log, per phase. Unit: milliseconds.
@@ -233,10 +238,7 @@ pub fn session_open_10k() -> Result<Stat, String> {
             )
             .map_err(|e| format!("bench: open: {e}"))?;
             if store.last_seq() != LOG_EVENTS as u64 {
-                return Err(format!(
-                    "bench: open reported {} records",
-                    store.last_seq()
-                ));
+                return Err(format!("bench: open reported {} records", store.last_seq()));
             }
             Ok(())
         })?;
@@ -295,29 +297,125 @@ fn make_big_log(path: &Path, session: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_all(path: &Path) -> Result<Vec<Event>, String> {
+/// Write a 10k-event log shaped like one finished turn: mostly 4KiB user
+/// messages, with usage on every hundredth event, an approval request/decision
+/// pair, and one no-approver tool result. The mix is what makes the fold touch
+/// every branch instead of only the `turn != wanted` fast path.
+fn make_turn_facts_log(path: &Path, session: &str, turn: u32) -> Result<(), String> {
     let store = Store::open(
         path,
+        Options {
+            sync_every: 1000,
+            no_fsync: false,
+        },
+    )
+    .map_err(|e| format!("bench: open turn-facts log: {e}"))?;
+    for index in 0..LOG_EVENTS {
+        let mut event = if index % 100 == 10 {
+            let mut event = Event::new(
+                session,
+                EventType::ASSISTANT_MESSAGE,
+                Some(json!({
+                    "text": "answer",
+                    "usage": {"inputTokens": 2, "outputTokens": 1}
+                })),
+            );
+            event.id = format!("bench-turn-{index}");
+            event.ts = 1;
+            event
+        } else if index % 100 == 20 {
+            let mut event = Event::new(
+                session,
+                EventType::APPROVAL_REQUEST,
+                Some(json!({
+                    "approvalId": format!("a-{index}"),
+                    "callId": format!("c-{index}"),
+                    "tool": "fs_read"
+                })),
+            );
+            event.id = format!("bench-turn-{index}");
+            event.ts = 1;
+            event
+        } else if index % 100 == 21 {
+            let mut event = Event::new(
+                session,
+                EventType::APPROVAL_DECISION,
+                Some(json!({
+                    "approvalId": format!("a-{}", index - 1),
+                    "decision": "allow"
+                })),
+            );
+            event.id = format!("bench-turn-{index}");
+            event.ts = 1;
+            event
+        } else if index % 100 == 30 {
+            let mut event = Event::new(
+                session,
+                EventType::TOOL_RESULT,
+                Some(json!({"ok": false, "code": "no_approver"})),
+            );
+            event.id = format!("bench-turn-{index}");
+            event.ts = 1;
+            event
+        } else {
+            let mut event = make_event(session);
+            event.id = format!("bench-turn-{index}");
+            event
+        };
+        event.turn = turn;
+        store
+            .append(&event)
+            .map_err(|e| format!("bench: append turn-facts log: {e}"))?;
+    }
+    store
+        .close()
+        .map_err(|e| format!("bench: close turn-facts log: {e}"))?;
+    if store.last_seq() != LOG_EVENTS as u64 {
+        return Err(format!(
+            "bench: turn-facts log has {} events",
+            store.last_seq()
+        ));
+    }
+    Ok(())
+}
+
+/// 10,000 events folded into one turn's usage, approvals and no-approver flag
+/// by the shipped `hearth_agent::turn_facts` path. Unit: events/sec.
+pub fn session_turn_facts_10k() -> Result<Stat, String> {
+    let dir = temp_dir("turn-facts")?;
+    let path = dir.join("log.jsonl");
+    make_turn_facts_log(&path, "bench-turn-facts", 1)?;
+    let store = Store::open(
+        &path,
         Options {
             sync_every: usize::MAX,
             no_fsync: true,
         },
     )
-    .map_err(|e| format!("bench: reopen {}: {e}", path.display()))?;
-    let mut events = Vec::with_capacity(LOG_EVENTS);
-    store
-        .read_from(0, |event| {
-            events.push(event.clone());
+    .map_err(|e| format!("bench: reopen turn-facts log: {e}"))?;
+    let mut samples = Vec::with_capacity(PHASES);
+    for _ in 0..PHASES {
+        let elapsed_ms = stats::measure_phase(|| {
+            let facts = hearth_agent::turn_facts(&store, 1, "no_approver");
+            if facts.usage.input_tokens != 200
+                || facts.usage.output_tokens != 100
+                || facts.approvals.len() != 100
+                || !facts.ask_denied
+            {
+                return Err(format!(
+                    "bench: turn facts are wrong (usage {} / {}, approvals {}, denied {})",
+                    facts.usage.input_tokens,
+                    facts.usage.output_tokens,
+                    facts.approvals.len(),
+                    facts.ask_denied
+                ));
+            }
             Ok(())
-        })
-        .map_err(|e| format!("bench: read log: {e}"))?;
-    if events.len() != LOG_EVENTS {
-        return Err(format!(
-            "bench: read {} events, want {LOG_EVENTS}",
-            events.len()
-        ));
+        })?;
+        samples.push(LOG_EVENTS as f64 / (elapsed_ms / 1000.0));
     }
-    Ok(events)
+    let _ = fs::remove_dir_all(&dir);
+    Ok(stats::make_stat(&samples, "events/sec"))
 }
 
 /// 10,000 events read back through hearth-session in phase. Unit: events/sec.
@@ -360,35 +458,82 @@ pub fn session_replay_10k() -> Result<Stat, String> {
     Ok(stats::make_stat(&samples, "events/sec"))
 }
 
-/// Same 10k log folded by `Projection::fold`. Rust has no `Project(path)`
-/// helper, so the read from disk is explicit and included in the timing.
+/// Same 10k log folded by `Projection::from_store`, the shipped resume path.
+/// The store is opened once, outside the phases; each phase streams the log
+/// through `Store::read_from` without keeping the parsed events alive.
 pub fn session_projection_10k() -> Result<Stat, String> {
     let dir = temp_dir("projection")?;
     let path = dir.join("log.jsonl");
     make_big_log(&path, "bench-projection")?;
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: usize::MAX,
+            no_fsync: true,
+        },
+    )
+    .map_err(|e| format!("bench: reopen projection log: {e}"))?;
     let mut samples = Vec::with_capacity(PHASES);
     for _ in 0..PHASES {
         let elapsed_ms = stats::measure_phase(|| {
-            let events = read_all(&path)?;
-            let projection = Projection::fold(&events).map_err(|e| format!("bench: fold: {e}"))?;
-            let snapshot = projection.snapshot();
+            let snapshot =
+                Projection::from_store(&store).map_err(|e| format!("bench: project: {e}"))?;
             if snapshot.last_seq != LOG_EVENTS as u64
                 || snapshot.counters.messages != LOG_EVENTS
-                || projection.skipped() != 0
-                || projection.duplicates() != 0
+                || snapshot.counters.skipped != 0
+                || snapshot.counters.duplicates != 0
             {
                 return Err(format!(
                     "bench: projection mismatch (last_seq={}, messages={}, skipped={}, duplicates={})",
                     snapshot.last_seq,
                     snapshot.counters.messages,
-                    projection.skipped(),
-                    projection.duplicates()
+                    snapshot.counters.skipped,
+                    snapshot.counters.duplicates
                 ));
             }
             Ok(())
         })?;
         samples.push(LOG_EVENTS as f64 / (elapsed_ms / 1000.0));
     }
+    store
+        .close()
+        .map_err(|e| format!("bench: close projection log: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(stats::make_stat(&samples, "events/sec"))
+}
+
+/// The cold-start `Agent::pending` path over the same 10k log: a fresh
+/// `InboxCursor` folds every `agent/inbox` row once, without constructing an
+/// agent or a provider. A resident agent keeps that cursor and only reads the
+/// tail, which is why this is the worst case for the queue.
+pub fn session_inbox_10k() -> Result<Stat, String> {
+    let dir = temp_dir("inbox")?;
+    let path = dir.join("log.jsonl");
+    make_big_log(&path, "bench-inbox")?;
+    let store = Store::open(
+        &path,
+        Options {
+            sync_every: usize::MAX,
+            no_fsync: true,
+        },
+    )
+    .map_err(|e| format!("bench: reopen inbox log: {e}"))?;
+    let mut samples = Vec::with_capacity(PHASES);
+    for _ in 0..PHASES {
+        let elapsed_ms = stats::measure_phase(|| {
+            let inbox = hearth_agent::InboxCursor::new()
+                .pending(&store)
+                .map_err(|e| format!("bench: fold pending: {e}"))?;
+            if !inbox.is_empty() {
+                return Err("bench: a log of user messages produced pending work".to_string());
+            }
+            Ok(())
+        })?;
+        samples.push(LOG_EVENTS as f64 / (elapsed_ms / 1000.0));
+    }
+    store
+        .close()
+        .map_err(|e| format!("bench: close inbox log: {e}"))?;
     let _ = fs::remove_dir_all(&dir);
     Ok(stats::make_stat(&samples, "events/sec"))
 }
@@ -432,7 +577,7 @@ fn row(name: &str, unit: &str, stat: Stat) -> MetricRow {
 }
 
 /// Name and unit of every metric, in the order a run reports them.
-pub const METRICS: [(&str, &str); 8] = [
+pub const METRICS: [(&str, &str); 10] = [
     ("version_startup", "ms"),
     ("session_append_fsync", "events/sec"),
     ("session_append_batch", "events/sec"),
@@ -440,6 +585,8 @@ pub const METRICS: [(&str, &str); 8] = [
     ("session_open_10k", "ms"),
     ("session_replay_10k", "events/sec"),
     ("session_projection_10k", "events/sec"),
+    ("session_inbox_10k", "events/sec"),
+    ("session_turn_facts_10k", "events/sec"),
     ("event_roundtrip", "ns/op"),
 ];
 
@@ -478,6 +625,8 @@ pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
         "session_open_10k" => session_open_10k()?,
         "session_replay_10k" => session_replay_10k()?,
         "session_projection_10k" => session_projection_10k()?,
+        "session_inbox_10k" => session_inbox_10k()?,
+        "session_turn_facts_10k" => session_turn_facts_10k()?,
         "event_roundtrip" => event_roundtrip()?,
         _ => unreachable!("the name came from METRICS"),
     };

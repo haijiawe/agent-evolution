@@ -240,6 +240,28 @@ impl Tool for ExpertTool {
         let mut out = ToolResult::ok(text);
         out.truncated = cut;
         out.meta.insert("expert".into(), json!(name));
+        if let Some(expert) = self
+            .set
+            .experts()
+            .iter()
+            .find(|expert| expert.enabled && expert.slug == name)
+        {
+            match &expert.tools {
+                Some(tools) => {
+                    out.meta.insert("tools".into(), json!(tools));
+                    out.output.push_str(&format!(
+                        "\n\nWhen delegating this brief, pass tools: {} so the restriction is enforced by the runner rather than merely stated here.",
+                        serde_json::to_string(tools).unwrap_or_else(|_| "[]".into())
+                    ));
+                }
+                None => {
+                    out.meta.insert("tools".into(), Value::Null);
+                    out.output.push_str(
+                        "\n\nThis expert states no tool restriction; the child inherits the parent's tool surface.",
+                    );
+                }
+            }
+        }
         out
     }
 }
@@ -253,6 +275,190 @@ impl ExpertTool {
     }
 }
 
+/// Wraps the `subagent` tool so `persona` is not merely a label.
+///
+/// The `expert` tool hands the parent a brief plus a `tools` list, and until now
+/// the parent had to copy that list into its `subagent` call. A model that forgot
+/// (or chose not to) left the restriction as prose. This wrapper makes the roster
+/// the authority: when `persona` names a summonable expert, the child's system
+/// prompt is filled from the expert body (only if the caller left it empty) and
+/// the tool allow-list is applied. An explicit `tools` list is intersected with
+/// the expert's list, never used to widen it.
+pub struct ExpertAwareSubagent {
+    inner: Arc<dyn Tool>,
+    set: hearth_experts::Set,
+}
+
+impl ExpertAwareSubagent {
+    pub fn new(inner: Arc<dyn Tool>, set: hearth_experts::Set) -> Self {
+        Self { inner, set }
+    }
+
+    /// Rewrite `args` for a summonable persona. Returns the slug when applied.
+    fn apply(&self, args: &mut Value) -> Option<String> {
+        let persona = args
+            .get("persona")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())?;
+        let expert = self.set.summonable(persona)?;
+        let object = args.as_object_mut()?;
+        if object
+            .get("system")
+            .and_then(Value::as_str)
+            .is_none_or(|system| system.trim().is_empty())
+        {
+            object.insert("system".into(), json!(expert.prompt));
+        }
+        if let Some(allowed) = &expert.tools {
+            let requested: Option<Vec<String>> = object.get("tools").and_then(|tools| {
+                tools.as_array().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+            });
+            let effective = match requested {
+                Some(requested) => requested
+                    .into_iter()
+                    .filter(|tool| allowed.iter().any(|name| name == tool))
+                    .collect(),
+                None => allowed.clone(),
+            };
+            object.insert("tools".into(), json!(effective));
+        }
+        Some(expert.slug.clone())
+    }
+}
+
+impl Tool for ExpertAwareSubagent {
+    fn spec(&self) -> ToolSpec {
+        let mut spec = self.inner.spec();
+        spec.description.push_str(
+            " When persona names a roster expert, its system brief and tool allow-list are applied automatically.",
+        );
+        spec
+    }
+
+    fn call(&self, mut call: Call) -> ToolResult {
+        let applied = self.apply(&mut call.args);
+        let mut result = self.inner.call(call);
+        if let Some(slug) = applied {
+            result.meta.insert("expert".into(), json!(slug));
+        }
+        result
+    }
+
+    fn parallel_safe(&self) -> bool {
+        self.inner.parallel_safe()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.inner.timeout()
+    }
+}
+
+/// Wraps the `team` tool so a member's `expert` is not merely a label.
+///
+/// The expansion is the same one [`ExpertAwareSubagent`] performs for a
+/// subagent: the roster brief is prepended to the member prompt, the member is
+/// restricted to the expert's tools (an explicit list only narrows), and the
+/// slug is recorded as the worker's persona. The dispatcher still owns the
+/// board and the transcript; this wrapper only rewrites the request.
+pub struct ExpertAwareTeam {
+    inner: Arc<dyn Tool>,
+    set: hearth_experts::Set,
+}
+
+impl ExpertAwareTeam {
+    pub fn new(inner: Arc<dyn Tool>, set: hearth_experts::Set) -> Self {
+        Self { inner, set }
+    }
+
+    /// Expand every recognised `expert` member. Returns the applied slugs.
+    fn apply(&self, args: &mut Value) -> Vec<String> {
+        let Some(members) = args.get_mut("members").and_then(Value::as_array_mut) else {
+            return Vec::new();
+        };
+        let mut applied = Vec::new();
+        for member in members {
+            let Some(object) = member.as_object_mut() else {
+                continue;
+            };
+            let slug = object
+                .get("expert")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let Some(expert) = slug.and_then(|name| self.set.summonable(name)) else {
+                continue;
+            };
+            let prompt = object
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let combined = if prompt.is_empty() {
+                expert.prompt.clone()
+            } else {
+                format!("{}\n\n{prompt}", expert.prompt)
+            };
+            object.insert("prompt".into(), json!(combined));
+            if let Some(allowed) = &expert.tools {
+                let requested: Option<Vec<String>> = object.get("tools").and_then(|tools| {
+                    tools.as_array().map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                });
+                let effective = match requested {
+                    Some(requested) => requested
+                        .into_iter()
+                        .filter(|tool| allowed.iter().any(|item| item == tool))
+                        .collect(),
+                    None => allowed.clone(),
+                };
+                object.insert("tools".into(), json!(effective));
+            }
+            object.insert("persona".into(), json!(expert.slug));
+            applied.push(expert.slug.clone());
+        }
+        applied
+    }
+}
+
+impl Tool for ExpertAwareTeam {
+    fn spec(&self) -> ToolSpec {
+        let mut spec = self.inner.spec();
+        spec.description.push_str(
+            " A member may name a roster expert; its brief and tool limit are applied automatically.",
+        );
+        spec
+    }
+
+    fn call(&self, mut call: Call) -> ToolResult {
+        let applied = self.apply(&mut call.args);
+        let mut result = self.inner.call(call);
+        if !applied.is_empty() {
+            result.meta.insert("experts".into(), json!(applied));
+        }
+        result
+    }
+
+    fn parallel_safe(&self) -> bool {
+        self.inner.parallel_safe()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.inner.timeout()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Teams
 // ---------------------------------------------------------------------------
@@ -263,6 +469,9 @@ struct TeamArgs {
     members: Vec<TeamMemberArg>,
     #[serde(default)]
     max_parallel: usize,
+    /// Isolate every member unless a member overrides it.
+    #[serde(default)]
+    isolate: bool,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +482,14 @@ struct TeamMemberArg {
     prompt: String,
     #[serde(default)]
     task: String,
+    /// Override the call-level `isolate` for this member.
+    #[serde(default)]
+    isolate: Option<bool>,
+    /// Internal: written by `ExpertAwareTeam`, not advertised in the schema.
+    #[serde(default)]
+    tools: Option<Vec<String>>,
+    #[serde(default)]
+    persona: Option<String>,
 }
 
 /// One tool that dispatches workers over a shared board.
@@ -286,6 +503,9 @@ pub struct TeamTool {
     /// much parallelism it is asking for.
     parallel: usize,
     description: String,
+    /// Whether `members[].expert` is advertised. Only a roster-aware wrapper
+    /// can act on it, so the plain tool must not offer a field it would ignore.
+    expert_field: bool,
     limits: Limits,
 }
 
@@ -308,9 +528,60 @@ impl TeamTool {
             root: root.into(),
             parallel,
             description,
+            expert_field: false,
             limits,
         }
     }
+
+    /// Advertise `members[].expert`; call only when the wrapper that expands a
+    /// roster is installed in front of this tool.
+    pub fn with_expert_field(mut self) -> Self {
+        self.expert_field = true;
+        self
+    }
+}
+
+/// The team schema. `expert` is conditional because a field the plain tool
+/// cannot honour is worse than no field: the model would set it and see it
+/// silently dropped.
+fn team_schema(advertise_expert: bool) -> Value {
+    let mut schema = json!({
+        "type": "object",
+        "properties": {
+            "members": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "prompt": {"type": "string"},
+                        "task": {"type": "string"},
+                        "isolate": {
+                            "type": "boolean",
+                            "description": "Run this member in its own git worktree"
+                        }
+                    },
+                    "required": ["name", "prompt"]
+                }
+            },
+            "max_parallel": {
+                "type": "integer",
+                "description": "Workers allowed to run at once; cannot exceed the configured bound."
+            },
+            "isolate": {
+                "type": "boolean",
+                "description": "Run every worker in its own git worktree; requires a clean parent tree."
+            }
+        },
+        "required": ["members"]
+    });
+    if advertise_expert {
+        schema["properties"]["members"]["items"]["properties"]["expert"] = json!({
+            "type": "string",
+            "description": "Roster slug; applies its brief and tool limit"
+        });
+    }
+    schema
 }
 
 impl Tool for TeamTool {
@@ -318,10 +589,7 @@ impl Tool for TeamTool {
         ToolSpec {
             name: TEAM_TOOL_NAME.to_string(),
             description: self.description.clone(),
-            schema: serde_json::from_str(
-                r#"{"type":"object","properties":{"members":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"prompt":{"type":"string"},"task":{"type":"string"}},"required":["name","prompt"]}},"max_parallel":{"type":"integer","description":"Workers allowed to run at once; cannot exceed the configured bound."}},"required":["members"]}"#,
-            )
-            .expect("the team schema is a constant"),
+            schema: team_schema(self.expert_field),
         }
     }
 
@@ -379,7 +647,13 @@ impl Tool for TeamTool {
                     format!("{TEAM_TOOL_NAME}: member {name:?} has an empty prompt"),
                 );
             }
-            plan = plan.worker(hearth_team::WorkerSpec::new(&name, prompt));
+            let isolate = member.isolate.unwrap_or(args.isolate);
+            plan = plan.worker(
+                hearth_team::WorkerSpec::new(&name, prompt)
+                    .isolate(isolate)
+                    .tools(member.tools.clone())
+                    .persona(member.persona.clone()),
+            );
             specs.push((name, member.task.trim().to_string()));
         }
 
@@ -548,6 +822,16 @@ impl hearth_team::WorkerRunner for SubagentWorkers {
             cancel: hearth_agent::Cancel::default(),
             parent_session_id: String::new(),
             workspace: self.workspace.clone(),
+            isolate: call.spec.isolate,
+            tool_filter: call
+                .spec
+                .tools
+                .as_ref()
+                .map(|tools| hearth_subagent::ToolFilter {
+                    allow: Some(tools.clone()),
+                    deny: None,
+                }),
+            persona: call.spec.persona.clone(),
         };
         match self.runner.run(&ctx, &prompt, "", "") {
             Ok(run) => {
@@ -562,6 +846,12 @@ impl hearth_team::WorkerRunner for SubagentWorkers {
                     ))
                 };
                 result.text = run.text;
+                if let Some(tree) = &run.worktree {
+                    result.note.push_str(&format!("; worktree {tree}"));
+                    if let Some(branch) = &run.worktree_branch {
+                        result.note.push_str(&format!(" on {branch}"));
+                    }
+                }
                 Ok(result)
             }
             // A setup failure is the runner's problem, not this worker's: the
@@ -807,4 +1097,149 @@ fn same_tool_result(a: &hearth_agent::ToolResult, b: &hearth_agent::ToolResult) 
         && a.code == b.code
         && a.truncated == b.truncated
         && a.meta == b.meta
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Recorder {
+        seen: Mutex<Value>,
+    }
+
+    impl Tool for Recorder {
+        fn spec(&self) -> ToolSpec {
+            hearth_llm::ToolSpec {
+                name: "subagent".into(),
+                description: "fake".into(),
+                schema: json!({"type":"object"}),
+            }
+        }
+
+        fn call(&self, call: Call) -> ToolResult {
+            *self.seen.lock().expect("seen") = call.args;
+            ToolResult::ok("ok")
+        }
+    }
+
+    fn roster() -> hearth_experts::Set {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../experts/tests/fixtures/good");
+        hearth_experts::scan(&root).expect("fixture roster")
+    }
+
+    fn call(args: Value) -> Call {
+        Call {
+            id: "c1".into(),
+            name: "subagent".into(),
+            args,
+            workspace: ".".into(),
+            approved_escalation: false,
+            deadline: None,
+        }
+    }
+
+    #[test]
+    fn a_persona_that_names_an_expert_supplies_the_brief_and_its_tool_filter() {
+        let recorder = Arc::new(Recorder {
+            seen: Mutex::new(Value::Null),
+        });
+        let tool = ExpertAwareSubagent::new(recorder.clone(), roster());
+        let out = tool.call(call(json!({
+            "prompt": "review this",
+            "persona": "rust-concurrency-review",
+            "tools": ["fs_read", "shell"]
+        })));
+        assert!(!out.is_error);
+        assert_eq!(
+            out.meta.get("expert"),
+            Some(&json!("rust-concurrency-review"))
+        );
+        let seen = recorder.seen.lock().expect("seen").clone();
+        assert_eq!(seen["tools"], json!(["fs_read"]));
+        assert!(
+            seen["system"]
+                .as_str()
+                .is_some_and(|text| text.contains("You review Rust concurrency changes.")),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn an_omitted_tool_list_gets_the_experts_list_and_an_unknown_persona_is_untouched() {
+        let recorder = Arc::new(Recorder {
+            seen: Mutex::new(Value::Null),
+        });
+        let tool = ExpertAwareSubagent::new(recorder.clone(), roster());
+        tool.call(call(json!({
+            "prompt": "review this",
+            "persona": "rust-concurrency-review"
+        })));
+        let seen = recorder.seen.lock().expect("seen").clone();
+        assert_eq!(seen["tools"], json!(["fs_read", "fs_grep"]));
+
+        tool.call(call(json!({"prompt": "x", "persona": "not-in-the-roster"})));
+        let seen = recorder.seen.lock().expect("seen").clone();
+        assert!(seen.get("tools").is_none(), "{seen}");
+        assert!(seen.get("system").is_none(), "{seen}");
+    }
+
+    #[test]
+    fn a_team_member_that_names_an_expert_gets_the_brief_and_its_tool_filter() {
+        let recorder = Arc::new(Recorder {
+            seen: Mutex::new(Value::Null),
+        });
+        let tool = ExpertAwareTeam::new(recorder.clone(), roster());
+        let out = tool.call(call(json!({
+            "members": [
+                {
+                    "name": "reviewer",
+                    "prompt": "review this",
+                    "expert": "rust-concurrency-review",
+                    "tools": ["fs_read", "shell"]
+                },
+                {
+                    "name": "plain",
+                    "prompt": "do something else"
+                }
+            ]
+        })));
+        assert!(!out.is_error);
+        assert_eq!(
+            out.meta.get("experts"),
+            Some(&json!(["rust-concurrency-review"]))
+        );
+        let seen = recorder.seen.lock().expect("seen").clone();
+        let members = seen["members"].as_array().expect("members");
+        assert_eq!(members[0]["tools"], json!(["fs_read"]));
+        assert_eq!(members[0]["persona"], json!("rust-concurrency-review"));
+        assert!(
+            members[0]["prompt"]
+                .as_str()
+                .is_some_and(|text| text.contains("You review Rust concurrency changes.")),
+            "{}",
+            members[0]
+        );
+        assert!(members[1].get("tools").is_none(), "{}", members[1]);
+        assert!(members[1].get("persona").is_none(), "{}", members[1]);
+    }
+
+    #[test]
+    fn the_team_schema_advertises_expert_only_when_a_roster_is_wired() {
+        let plain = team_schema(false);
+        assert!(
+            plain["properties"]["members"]["items"]["properties"]
+                .get("expert")
+                .is_none(),
+            "the plain team tool must not offer a field it ignores: {plain}"
+        );
+
+        let aware = team_schema(true);
+        assert_eq!(
+            aware["properties"]["members"]["items"]["properties"]["expert"]["type"],
+            json!("string")
+        );
+        assert_eq!(aware["required"], json!(["members"]));
+    }
 }

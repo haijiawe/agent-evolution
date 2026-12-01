@@ -7,7 +7,8 @@
 //! version is an error (the log is not ours to read).
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use hearth_core::event::FORMAT_VERSION;
@@ -126,7 +127,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         );
         return EXIT_FAILURE;
     }
-    let data = match read_trace(&path, &options.session) {
+    let collect_timeline = !options.summary_only;
+    let collect_events = options.json && collect_timeline;
+    let data = match read_trace(&path, &options.session, collect_timeline, collect_events) {
         Ok(data) => data,
         Err(message) => {
             let _ = writeln!(stderr, "hearth trace: {message}");
@@ -135,11 +138,11 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     };
     if options.json {
         let doc = JsonTrace {
-            session: data.session.clone(),
+            session: data.session,
             path: path.to_string_lossy().into_owned(),
-            summary: data.summary.clone(),
-            timeline: (!options.summary_only).then(|| data.timeline.clone()),
-            events: (!options.summary_only).then(|| data.events.clone()),
+            summary: data.summary,
+            timeline: collect_timeline.then_some(data.timeline),
+            events: collect_events.then_some(data.events),
         };
         return crate::write_json(stdout, stderr, "hearth trace", &doc);
     }
@@ -176,6 +179,21 @@ struct Summary {
     seq_gaps: usize,
     partial_tail: bool,
     tokens: Tokens,
+    prefix: Prefix,
+    prune: Prune,
+    /// The authority the session's requests went to, when the log names one.
+    /// Not an id: `request/context` records the same label the agent prints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    /// The policy the requests were actually built under, as `request/context`
+    /// recorded it. Absent in logs written before these members existed, which
+    /// is why rendering falls back to the built-in table for those.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_rewrite: Option<bool>,
     tools: Vec<ToolStat>,
 }
 
@@ -187,6 +205,67 @@ struct Tokens {
     cache_read: i64,
     cache_write: i64,
     uncached_input: i64,
+    /// Whether any usage report carried `uncachedInputTokens` at all.
+    ///
+    /// A zero that was reported and a zero that was absent are different
+    /// facts, and the difference decides whether [`Tokens::hit`] may be shown.
+    #[serde(skip)]
+    uncached_seen: bool,
+    /// `cacheRead / (cacheRead + uncachedInput)`, absent when no report carried
+    /// the split.
+    ///
+    /// Never falls back to `inputTokens` as a denominator: the two major APIs
+    /// disagree about whether it includes the cached part, so the ratio would
+    /// drift with a field that has nothing to do with caching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hit: Option<f64>,
+}
+
+/// Prompt-prefix drift, as the log itself records it.
+///
+/// The inputs are the ones the loop already writes every step: the system
+/// fingerprint from `request/context`, and the tool names plus message count
+/// from `llm/call`. This struct only compares consecutive requests — it adds no
+/// new event and no new field to the writer.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Prefix {
+    /// Requests that were actually sent (`llm/call` rows). Zero means nothing
+    /// was compared — not that nothing drifted.
+    requests: usize,
+    /// Requests whose prefix differed from the one before.
+    breaks: usize,
+    /// Requests whose history got *shorter*: a compaction or a hidden range.
+    compaction: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first: Option<Break>,
+}
+
+/// What the request-level tool-result trim did across the session.
+///
+/// This is the transient trim (`request/context.pruned`), not a compaction:
+/// compaction is a durable `context/compressed` block and is already counted in
+/// [`Prefix::compaction`]. Counting both here would conflate "the log got
+/// shorter" with "this request carried less".
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Prune {
+    /// Requests that carried a trimmed history.
+    requests: usize,
+    results: usize,
+    bytes_saved: usize,
+    /// Requests where a trim was configured but the cache policy refused it.
+    blocked_requests: usize,
+}
+
+/// The first break, so a reader knows where to look.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Break {
+    turn: u32,
+    step: u32,
+    /// `system`, `tools 24→25`, or both joined with `+`.
+    reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -221,72 +300,201 @@ struct JsonTrace {
     events: Option<Vec<Event>>,
 }
 
-fn read_trace(path: &Path, expected_session: &str) -> Result<TraceData, String> {
-    let (events, partial_tail) = read_records(path, expected_session)?;
-    Ok(build_trace(
-        expected_session.to_string(),
-        events,
-        partial_tail,
-    ))
-}
-
-/// Parse a log without touching it. Shared by `hearth trace` and `hearth pr`:
-/// both need the same strict version/session check, both must treat an
-/// incomplete final line as data to report rather than bytes to repair.
-pub(crate) fn read_records(
+fn read_trace(
     path: &Path,
     expected_session: &str,
-) -> Result<(Vec<Event>, bool), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|err| format!("{path}: {err}", path = path.display()))?;
-    let mut events = Vec::new();
-    let mut partial_tail = false;
-    let chunks: Vec<&str> = text.split_inclusive('\n').collect();
-    for (index, chunk) in chunks.iter().enumerate() {
-        let line_no = index + 1;
-        let has_newline = chunk.ends_with('\n');
-        let line = chunk.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !has_newline {
-            // A live writer can be between `write` and the newline. Do not
-            // interpret a record that is not complete, and say so.
-            partial_tail = true;
-            continue;
-        }
-        let event: Event = serde_json::from_str(line)
-            .map_err(|err| format!("{path}: line {line_no}: {err}", path = path.display()))?;
-        if event.v != FORMAT_VERSION {
-            return Err(format!(
-                "{path}: line {line_no}: format version {} is not {FORMAT_VERSION}",
-                event.v,
-                path = path.display()
-            ));
-        }
-        if event.session != expected_session {
-            return Err(format!(
-                "{path}: line {line_no}: session {:?} is not {expected_session:?}",
-                event.session,
-                path = path.display()
-            ));
-        }
-        events.push(event);
-    }
-    Ok((events, partial_tail))
+    collect_timeline: bool,
+    collect_events: bool,
+) -> Result<TraceData, String> {
+    let mut stream = RecordStream::open(path, expected_session)?;
+    let mut data = build_trace_from(
+        expected_session.to_string(),
+        || stream.next(),
+        false,
+        collect_timeline,
+        collect_events,
+    )?;
+    data.summary.partial_tail = stream.partial_tail();
+    Ok(data)
 }
 
-fn build_trace(session: String, events: Vec<Event>, partial_tail: bool) -> TraceData {
+/// A log read one record at a time. Shared by `hearth trace` and `hearth pr`:
+/// both need the same strict version/session check, both must treat an
+/// incomplete final line as data to report rather than bytes to repair, and
+/// neither should have to hold the whole file before folding it.
+pub(crate) struct RecordStream {
+    path: PathBuf,
+    expected_session: String,
+    reader: BufReader<File>,
+    line: Vec<u8>,
+    line_no: usize,
+    partial_tail: bool,
+    done: bool,
+}
+
+impl RecordStream {
+    pub(crate) fn open(path: &Path, expected_session: &str) -> Result<Self, String> {
+        let file =
+            File::open(path).map_err(|err| format!("{path}: {err}", path = path.display()))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            expected_session: expected_session.to_string(),
+            reader: BufReader::new(file),
+            line: Vec::new(),
+            line_no: 0,
+            partial_tail: false,
+            done: false,
+        })
+    }
+
+    pub(crate) fn next(&mut self) -> Result<Option<Event>, String> {
+        if self.done {
+            return Ok(None);
+        }
+        loop {
+            self.line.clear();
+            self.line_no += 1;
+            let read = self
+                .reader
+                .read_until(b'\n', &mut self.line)
+                .map_err(|err| format!("{}: {err}", self.path.display()))?;
+            if read == 0 {
+                self.done = true;
+                return Ok(None);
+            }
+            let has_newline = self.line.last() == Some(&b'\n');
+            let raw = if has_newline {
+                &self.line[..self.line.len() - 1]
+            } else {
+                &self.line[..]
+            };
+            let text = std::str::from_utf8(raw).map_err(|err| {
+                format!(
+                    "{path}: line {line}: {err}",
+                    path = self.path.display(),
+                    line = self.line_no
+                )
+            })?;
+            let line = text.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if !has_newline {
+                // A live writer can be between `write` and the newline. Do not
+                // interpret a record that is not complete, and say so.
+                self.partial_tail = true;
+                self.done = true;
+                return Ok(None);
+            }
+            let event: Event = serde_json::from_str(line).map_err(|err| {
+                format!(
+                    "{path}: line {line}: {err}",
+                    path = self.path.display(),
+                    line = self.line_no
+                )
+            })?;
+            if event.v != FORMAT_VERSION {
+                return Err(format!(
+                    "{path}: line {line}: format version {} is not {FORMAT_VERSION}",
+                    event.v,
+                    path = self.path.display(),
+                    line = self.line_no
+                ));
+            }
+            if event.session != self.expected_session {
+                return Err(format!(
+                    "{path}: line {line}: session {:?} is not {:?}",
+                    event.session,
+                    self.expected_session,
+                    path = self.path.display(),
+                    line = self.line_no
+                ));
+            }
+            return Ok(Some(event));
+        }
+    }
+
+    pub(crate) fn partial_tail(&self) -> bool {
+        self.partial_tail
+    }
+}
+
+/// One request as the wire saw it: the system fingerprint from
+/// `request/context`, and the tool names plus message count from `llm/call`.
+/// `messages` is here to tell an append from a rewrite, not to be compared for
+/// equality.
+struct LastRequest {
+    fingerprint: Option<String>,
+    /// Digest of the whole tool table, when the writer recorded one. `None` on
+    /// logs from before the member existed, which is why absence never counts
+    /// as "edited" or as "unchanged".
+    tools_fingerprint: Option<String>,
+    tools: Vec<String>,
+    messages: i64,
+}
+
+/// How the tool table moved between two requests, as a phrase a reader can act
+/// on: `tools +present -shell`, or `tools reordered`.
+///
+/// The names matter, not the count: replacing one tool with another leaves the
+/// count where it was and still rewrites the prefix.
+fn tools_change(previous: &[String], current: &[String]) -> Option<String> {
+    if previous == current {
+        return None;
+    }
+    let added: Vec<&str> = current
+        .iter()
+        .filter(|name| !previous.contains(name))
+        .map(String::as_str)
+        .collect();
+    let removed: Vec<&str> = previous
+        .iter()
+        .filter(|name| !current.contains(name))
+        .map(String::as_str)
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return Some("tools reordered".to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for name in added.iter().take(3) {
+        parts.push(format!("+{name}"));
+    }
+    if added.len() > 3 {
+        parts.push(format!("+{} more", added.len() - 3));
+    }
+    for name in removed.iter().take(3) {
+        parts.push(format!("-{name}"));
+    }
+    if removed.len() > 3 {
+        parts.push(format!("-{} more", removed.len() - 3));
+    }
+    Some(format!("tools {}", parts.join(" ")))
+}
+
+fn build_trace_from<F>(
+    session: String,
+    mut next: F,
+    partial_tail: bool,
+    collect_timeline: bool,
+    collect_events: bool,
+) -> Result<TraceData, String>
+where
+    F: FnMut() -> Result<Option<Event>, String>,
+{
     let mut summary = Summary {
-        events: events.len(),
         partial_tail,
         ..Summary::default()
     };
     let mut tools: BTreeMap<String, ToolStat> = BTreeMap::new();
     let mut call_names: BTreeMap<String, String> = BTreeMap::new();
     let mut previous_seq: Option<u64> = None;
-    let mut timeline = Vec::with_capacity(events.len());
-    for event in &events {
+    let mut last_request: Option<LastRequest> = None;
+    let mut pending_fingerprint: Option<String> = None;
+    let mut pending_tools_fingerprint: Option<String> = None;
+    let mut timeline = Vec::new();
+    let mut events = Vec::new();
+    while let Some(event) = next()? {
+        summary.events += 1;
         summary.first_seq.get_or_insert(event.seq);
         summary.last_seq = Some(event.seq);
         if let Some(previous) = previous_seq {
@@ -329,7 +537,128 @@ fn build_trace(session: String, events: Vec<Event>, partial_tail: bool) -> Trace
                 summary.tokens.cache_read += number(usage.get("cacheReadTokens"));
                 summary.tokens.cache_write += number(usage.get("cacheWriteTokens"));
                 summary.tokens.uncached_input += number(usage.get("uncachedInputTokens"));
+                // Presence, not magnitude: a reported zero and an absent field
+                // are different facts, and only one of them supports a ratio.
+                if usage.get("uncachedInputTokens").is_some() {
+                    summary.tokens.uncached_seen = true;
+                }
             }
+        }
+        if event.typ == "request/context" {
+            let payload = event.payload.as_ref();
+            if summary.provider.is_none() {
+                let provider = payload
+                    .and_then(|p| p.get("provider"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !provider.is_empty() {
+                    summary.provider = Some(provider.to_string());
+                }
+            }
+            // Held until the matching `llm/call`, so one request is compared
+            // once, with both halves of its prefix known.
+            pending_fingerprint = Some(
+                payload
+                    .and_then(|p| p.get("systemFingerprint"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            pending_tools_fingerprint = payload
+                .and_then(|p| p.get("toolsFingerprint"))
+                .and_then(Value::as_str)
+                .filter(|digest| !digest.is_empty())
+                .map(str::to_string);
+            if let Some(p) = payload {
+                summary.cache_mode = p
+                    .get("cacheMode")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or(summary.cache_mode.take());
+                summary.cache_scope = p
+                    .get("cacheScope")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or(summary.cache_scope.take());
+                summary.cache_rewrite = p
+                    .get("cacheRewrite")
+                    .and_then(Value::as_bool)
+                    .or(summary.cache_rewrite);
+                if p.get("pruned").is_some() {
+                    summary.prune.requests += 1;
+                }
+                summary.prune.results += number(p.get("pruned")) as usize;
+                summary.prune.bytes_saved += number(p.get("prunedBytes")) as usize;
+                if p.get("pruneBlocked").and_then(Value::as_bool) == Some(true) {
+                    summary.prune.blocked_requests += 1;
+                }
+            }
+        }
+        if event.typ == "llm/call" {
+            let payload = event.payload.as_ref();
+            let tools: Vec<String> = payload
+                .and_then(|p| p.get("tools"))
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let messages = number(payload.and_then(|p| p.get("messages")));
+            summary.prefix.requests += 1;
+            if let Some(previous) = &last_request {
+                // The system prompt and the tool table sit *above* the first
+                // message on the wire, so a change in either rewrites the whole
+                // prefix. A longer history does not: it only appends.
+                let mut reasons: Vec<String> = Vec::new();
+                if let (Some(before), Some(now)) = (
+                    previous.fingerprint.as_deref(),
+                    pending_fingerprint.as_deref(),
+                ) {
+                    if before != now {
+                        reasons.push("system".to_string());
+                    }
+                }
+                match tools_change(&previous.tools, &tools) {
+                    Some(change) => reasons.push(change),
+                    // Same names, different table: someone edited a description
+                    // or a schema. Only claimed when both rows carried a digest,
+                    // because absence on one side is "not recorded", not "same".
+                    None => {
+                        if let (Some(before), Some(now)) = (
+                            previous.tools_fingerprint.as_deref(),
+                            pending_tools_fingerprint.as_deref(),
+                        ) {
+                            if before != now {
+                                reasons.push("tools edited".to_string());
+                            }
+                        }
+                    }
+                }
+                if !reasons.is_empty() {
+                    summary.prefix.breaks += 1;
+                    if summary.prefix.first.is_none() {
+                        summary.prefix.first = Some(Break {
+                            turn: event.turn,
+                            step: event.step,
+                            reason: reasons.join("+"),
+                        });
+                    }
+                } else if messages < previous.messages {
+                    // History shrank: a compaction or a hidden range. It is a
+                    // rewrite by design, so it is counted apart from drift.
+                    summary.prefix.compaction += 1;
+                }
+            }
+            last_request = Some(LastRequest {
+                fingerprint: pending_fingerprint.take(),
+                tools_fingerprint: pending_tools_fingerprint.take(),
+                tools,
+                messages,
+            });
         }
         if event.typ == "tool/call" {
             summary.tool_calls += 1;
@@ -383,24 +712,44 @@ fn build_trace(session: String, events: Vec<Event>, partial_tail: bool) -> Trace
             }
             stat.duration_ms += duration;
         }
-        timeline.push(TimelineRow {
-            seq: event.seq,
-            turn: event.turn,
-            step: event.step,
-            typ: event.typ.clone(),
-            summary: summarize(event),
-        });
+        if collect_timeline {
+            timeline.push(TimelineRow {
+                seq: event.seq,
+                turn: event.turn,
+                step: event.step,
+                typ: event.typ.clone(),
+                summary: summarize(&event),
+            });
+        }
+        if collect_events {
+            events.push(event);
+        }
     }
     summary.tools = tools.into_values().collect();
     summary
         .tools
         .sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
-    TraceData {
+    // The ratio is computed once, here, from the summed counters. Doing it per
+    // report and averaging would weight a one-line report like a 200k-token one.
+    if summary.tokens.uncached_seen {
+        let denominator = summary.tokens.cache_read + summary.tokens.uncached_input;
+        if denominator > 0 {
+            summary.tokens.hit = Some(summary.tokens.cache_read as f64 / denominator as f64);
+        }
+    }
+    Ok(TraceData {
         session,
         summary,
         timeline,
         events,
-    }
+    })
+}
+
+#[cfg(test)]
+fn build_trace(session: String, events: Vec<Event>, partial_tail: bool) -> TraceData {
+    let mut iter = events.into_iter();
+    build_trace_from(session, || Ok(iter.next()), partial_tail, true, true)
+        .expect("an in-memory trace cannot fail")
 }
 
 fn number(value: Option<&Value>) -> i64 {
@@ -565,15 +914,82 @@ fn render_human(stdout: &mut dyn Write, data: &TraceData, path: &Path, summary_o
         "errors {}  failed turns {}  cancelled turns {}",
         summary.errors, summary.failed_turns, summary.cancelled_turns
     );
+    let hit = match summary.tokens.hit {
+        Some(hit) => format!("{hit:.2}"),
+        None => "unknown".to_string(),
+    };
     let _ = writeln!(
         stdout,
-        "tokens input={} output={} cacheRead={} cacheWrite={} uncachedInput={}",
+        "tokens input={} output={} cacheRead={} cacheWrite={} uncachedInput={} hit={}",
         summary.tokens.input,
         summary.tokens.output,
         summary.tokens.cache_read,
         summary.tokens.cache_write,
-        summary.tokens.uncached_input
+        summary.tokens.uncached_input,
+        hit
     );
+    if let Some(provider) = &summary.provider {
+        // Prefer what the log recorded. The declaration lives in `config.json`,
+        // and a log has to keep its meaning on a machine that never saw that
+        // file; re-deriving the policy here would let the same bytes read as
+        // `automatic` on one host and `unknown` on the next. Logs written before
+        // these members existed fall back to the built-in table, which is the
+        // only thing they could have been written under.
+        let (mode, scope, rewrite) = match (&summary.cache_mode, &summary.cache_scope) {
+            (Some(mode), Some(scope)) => (
+                mode.clone(),
+                scope.clone(),
+                summary.cache_rewrite.unwrap_or(false),
+            ),
+            _ => {
+                let policy = hearth_llm::policy_for(provider);
+                (
+                    policy.mode.label().to_string(),
+                    policy.scope.label().to_string(),
+                    policy.allows_history_rewrite,
+                )
+            }
+        };
+        let rewrite = if rewrite { "allowed" } else { "not allowed" };
+        let _ = writeln!(
+            stdout,
+            "cache policy {mode}/{scope} ({provider}); history rewrite {rewrite}"
+        );
+    }
+    if summary.prefix.requests == 0 {
+        // Say what was not measured instead of printing three honest zeros that
+        // read like "no drift".
+        let _ = writeln!(
+            stdout,
+            "prefix unknown (no llm/call records; drift not measured)"
+        );
+    } else {
+        let first = match &summary.prefix.first {
+            Some(b) => format!(" (first turn {} step {}: {})", b.turn, b.step, b.reason),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            stdout,
+            "prefix {} breaks{}  compaction {}  requests {}",
+            summary.prefix.breaks, first, summary.prefix.compaction, summary.prefix.requests
+        );
+    }
+    // Absent unless the log has something to say: a session that never trimmed
+    // should not get a line of zeros that reads like a measurement.
+    if summary.prune.requests > 0 {
+        let _ = writeln!(
+            stdout,
+            "prune {} requests trimmed {} results -{} bytes",
+            summary.prune.requests, summary.prune.results, summary.prune.bytes_saved
+        );
+    }
+    if summary.prune.blocked_requests > 0 {
+        let _ = writeln!(
+            stdout,
+            "prune blocked on {} requests (policy forbids history rewrite)",
+            summary.prune.blocked_requests
+        );
+    }
     let _ = writeln!(
         stdout,
         "unknown types {}  seq gaps {}  partial tail {}",
@@ -690,12 +1106,12 @@ mod tests {
         let path = dir.join("s.jsonl");
         let wrong_session = r#"{"v":1,"seq":1,"id":"e1","ts":1,"session":"other","type":"session/start","payload":{}}"#;
         std::fs::write(&path, format!("{wrong_session}\n")).expect("write");
-        let error = read_trace(&path, "s_trace").expect_err("wrong session");
+        let error = read_trace(&path, "s_trace", true, true).expect_err("wrong session");
         assert!(error.contains("is not"), "{error}");
 
         let wrong_version = r#"{"v":2,"seq":1,"id":"e1","ts":1,"session":"s_trace","type":"session/start","payload":{}}"#;
         std::fs::write(&path, format!("{wrong_version}\n")).expect("write");
-        let error = read_trace(&path, "s_trace").expect_err("wrong version");
+        let error = read_trace(&path, "s_trace", true, true).expect_err("wrong version");
         assert!(error.contains("format version"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -711,9 +1127,27 @@ mod tests {
             "{\"v\":1,\"seq\":1,\"id\":\"e1\",\"ts\":1,\"session\":\"s_trace\",\"type\":\"session/start\",\"payload\":{}}\n{\"v\":1,\"seq\":2",
         )
         .expect("write");
-        let trace = read_trace(&path, "s_trace").expect("read");
+        let trace = read_trace(&path, "s_trace", true, true).expect("read");
         assert_eq!(trace.events.len(), 1);
         assert!(trace.summary.partial_tail);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_summary_trace_does_not_keep_the_records_it_counted() {
+        let dir = std::env::temp_dir().join(format!("hearth-trace-summary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("s.jsonl");
+        std::fs::write(
+            &path,
+            "{\"v\":1,\"seq\":1,\"id\":\"e1\",\"ts\":1,\"session\":\"s_trace\",\"type\":\"session/start\",\"payload\":{}}\n",
+        )
+        .expect("write");
+        let trace = read_trace(&path, "s_trace", false, false).expect("read");
+        assert_eq!(trace.summary.events, 1);
+        assert!(trace.timeline.is_empty());
+        assert!(trace.events.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

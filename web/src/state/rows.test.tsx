@@ -222,6 +222,42 @@ describe('RowAccumulator', () => {
     expect(row).not.toHaveProperty('text');
   });
 
+  it('carries the cache policy members through and leaves absent ones absent', () => {
+    const declared = rowFromEvent(
+      envelope({
+        type: 'request/context',
+        seq: 8,
+        payload: {
+          provider: '127.0.0.1:3425',
+          cacheMode: 'automatic',
+          cacheScope: 'shared',
+          cacheRewrite: false,
+          toolsFingerprint: 'f00d',
+          pruned: 1,
+          prunedBytes: 128,
+          pruneBlocked: true,
+        },
+      }),
+    );
+    expect(declared).toMatchObject({
+      kind: 'context',
+      cacheMode: 'automatic',
+      cacheScope: 'shared',
+      cacheRewrite: false,
+      toolsFingerprint: 'f00d',
+      pruned: 1,
+      prunedBytes: 128,
+      pruneBlocked: true,
+    });
+    // 旧日志没有这些成员：行里也不该凭空出现（false 和「没写」是两件事）。
+    const old = rowFromEvent(
+      envelope({ type: 'request/context', seq: 9, payload: { model: 'demo-model' } }),
+    );
+    expect(old).not.toHaveProperty('cacheMode');
+    expect(old).not.toHaveProperty('cacheRewrite');
+    expect(old).not.toHaveProperty('pruneBlocked');
+  });
+
   it('joins session/start.system into later request/context rows instead of inventing a body', () => {
     const accumulator = new RowAccumulator();
     accumulator.push(envelope({
@@ -284,6 +320,44 @@ describe('RowAccumulator', () => {
     const view = mount(<TranscriptRow row={row} />);
     expect(view.container.querySelector('.row-command')).not.toBeNull();
     expect(view.container.textContent).toContain('/plan');
+    view.unmount();
+  });
+
+  it('projects progress/update as a note row, dropping a percent it cannot read', () => {
+    const row = rowFromEvent(envelope({
+      type: 'progress/update',
+      seq: 5,
+      payload: { text: 'running the suite', percent: 40 },
+    }));
+    if (row === null || row.kind !== 'progress') throw new Error('expected a progress row');
+    expect(row).toMatchObject({ kind: 'progress', text: 'running the suite', percent: 40 });
+
+    const wild = rowFromEvent(envelope({
+      type: 'progress/update',
+      seq: 6,
+      payload: { text: 'running the suite', percent: 140 },
+    }));
+    if (wild === null || wild.kind !== 'progress') throw new Error('expected a progress row');
+    expect(wild.percent).toBeUndefined();
+
+    const empty = rowFromEvent(
+      envelope({ type: 'progress/update', seq: 7, payload: { text: '   ' } }),
+    );
+    expect(empty).toBeNull();
+  });
+
+  it('draws a progress row as its own line, not as a message', () => {
+    const row = rowFromEvent(envelope({
+      type: 'progress/update',
+      seq: 8,
+      payload: { text: 'halfway', percent: 50 },
+    }));
+    if (row === null || row.kind !== 'progress') throw new Error('expected a progress row');
+    const view = mount(<TranscriptRow row={row} />);
+    const line = view.container.querySelector('[data-progress]');
+    expect(line).not.toBeNull();
+    expect(line?.textContent).toContain('50%');
+    expect(line?.textContent).toContain('halfway');
     view.unmount();
   });
 
@@ -668,6 +742,24 @@ describe('assistant/message 的思考与用量拆分', () => {
     const silent = rowFromEvent(envelope({ type: 'assistant/message', payload: { text: 'a', usage: { outputTokens: 3 } } }));
     if (silent === null || silent.kind !== 'assistant') throw new Error('expected assistant row');
     expect(silent.usage).toEqual({ outputTokens: 3 });
+  });
+
+  it('firstTokenMs 只接受有限非负数；缺席时留空', () => {
+    const timed = rowFromEvent(envelope({
+      type: 'assistant/message',
+      payload: { text: 'a', durationMs: 900, firstTokenMs: 250 },
+    }));
+    if (timed === null || timed.kind !== 'assistant') throw new Error('expected assistant row');
+    expect(timed.firstTokenMs).toBe(250);
+
+    for (const bad of [-1, '250', Number.NaN, Number.POSITIVE_INFINITY]) {
+      const row = rowFromEvent(envelope({
+        type: 'assistant/message',
+        payload: { text: 'a', durationMs: 900, firstTokenMs: bad },
+      }));
+      if (row === null || row.kind !== 'assistant') throw new Error('expected assistant row');
+      expect(row.firstTokenMs).toBeUndefined();
+    }
   });
 });
 // ---------------------------------------------------------------------------

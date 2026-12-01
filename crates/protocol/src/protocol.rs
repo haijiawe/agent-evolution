@@ -95,6 +95,8 @@ pub mod kind {
 pub mod attachment_kind {
     pub const FILE: &str = "file";
     pub const IMAGE: &str = "image";
+    pub const AUDIO: &str = "audio";
+    pub const VIDEO: &str = "video";
     pub const DIFF: &str = "diff";
 }
 

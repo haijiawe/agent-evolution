@@ -23,7 +23,10 @@ use hearth_core::codec::{base64_decode, base64_encode, base64_encode_padded, bas
 use hearth_core::{now_millis, Error, ErrorKind, Event, EventType, Result};
 use hearth_protocol::*;
 use hearth_session::fork::{fork, ForkOptions};
-use hearth_session::{read_values, status as session_status, title_from_text, Blobs, Store, Tail};
+use hearth_session::{
+    read_values_after, read_values_before, status as session_status, title_from_text, visit_values,
+    Blobs, Store, Tail,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -74,14 +77,18 @@ pub(crate) const MEMORY_DIR: &str = "memory";
 /// 一次搜索是给人看的：没有上限时，一个常用词会把几十条会话的全部正文拖进一个响应。
 const SEARCH_LIMIT_DEFAULT: usize = 20;
 const SEARCH_LIMIT_MAX: usize = 100;
-const MAX_BODY: usize = 8 << 20;
+const MAX_BODY: usize = 16 << 20;
 const MAX_TEXT: usize = 256 << 10;
 const MAX_NOTE: usize = 4 << 10;
 const MAX_ATTACHMENTS: usize = 10;
-const MAX_ATTACHMENT_DATA: usize = 1 << 20;
-/// Every body in one message together. The per-attachment cap alone would let
-/// ten attachments fill the request budget with base64, and a turn that big is
-/// a mistake worth reporting rather than a turn to run.
+/// The per-attachment body, in base64 characters. 8 MiB decoded is
+/// 11,184,812 characters; the extra headroom keeps the encoded-string check
+/// from refusing a file the decoded total would allow.
+const MAX_ATTACHMENT_DATA: usize = 11 << 20;
+/// Every attachment body in one message together, in decoded bytes. The
+/// per-attachment cap alone would let ten attachments fill the request budget
+/// with base64, and a turn that big is a mistake worth reporting rather than a
+/// turn to run.
 const MAX_ATTACHMENTS_TOTAL: usize = 8 << 20;
 const MAX_KEY: usize = 200;
 const MAX_COMMAND: usize = 64;
@@ -430,7 +437,7 @@ struct Shared {
     /// length and mtime still match the values captured before the fold; any
     /// append from this process removes the row, and an append from another
     /// process changes at least the length. The cache is an accelerator, not a
-    /// second truth: a metadata mismatch always falls back to `read_values`.
+    /// second truth: a metadata mismatch always falls back to `visit_values`.
     states: Mutex<HashMap<String, CachedSession>>,
     stopping: AtomicBool,
     assets: StaticAssets,
@@ -792,6 +799,86 @@ impl Server {
     /// import the trait.
     pub fn append_event(&self, session_id: &str, event: &Event) -> Result<u64> {
         self.append(session_id, event)
+    }
+
+    /// Append one compaction summary only when its range is still uncovered.
+    ///
+    /// Planning reads the log before the summary exists, so two turns can plan
+    /// the same range before either writes. The check and the append here run
+    /// under the same session write lock, making "is this range already
+    /// summarized?" and "write the summary" one critical section. `Ok(false)`
+    /// means another summary already covers the range and nothing was written;
+    /// that is the same best-effort outcome [`hearth_session::compact_log`]
+    /// reports, not an error.
+    pub fn append_compaction_summary(
+        &self,
+        session_id: &str,
+        from: u64,
+        to: u64,
+        summary: &str,
+    ) -> Result<bool> {
+        if from == 0 || to < from {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!("server: invalid compaction range {from}..{to}"),
+            ));
+        }
+        if summary.trim().is_empty() {
+            return Err(Error::new(
+                ErrorKind::Refused,
+                "server: refusing to append an empty compaction summary",
+            ));
+        }
+
+        let _slot = self.session_lock(session_id);
+        let _guard = lock_slot(&_slot);
+        let path = self.session_path(session_id);
+        let store = Store::open(path, hearth_session::store::configured())?;
+        let mut last_seq = 0u64;
+        let mut log_session = String::new();
+        let mut covered = false;
+        store.read_from(1, |event| {
+            if log_session.is_empty() {
+                log_session = event.session.clone();
+            }
+            last_seq = last_seq.max(event.seq);
+            if let Some((span_from, span_to)) = hearth_session::summary_range(event) {
+                if from <= span_to && span_from <= to {
+                    covered = true;
+                }
+            }
+            Ok(())
+        })?;
+        drop(store);
+
+        if !log_session.is_empty() && !log_session.eq_ignore_ascii_case(session_id) {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!("server: log {session_id} belongs to session {log_session}"),
+            ));
+        }
+        if covered {
+            return Ok(false);
+        }
+        if to > last_seq {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!(
+                    "server: compaction range {from}..{to} is past the log's last seq {last_seq}"
+                ),
+            ));
+        }
+
+        let event = Event::new(
+            session_id.to_string(),
+            EventType::COMPACTION_SUMMARY,
+            Some(json!({
+                "summary": summary,
+                "replaces": {"from": from, "to": to},
+            })),
+        );
+        self.append_locked(session_id, &event)?;
+        Ok(true)
     }
 
     /// Highest sequence written for a session, or 0 when its log is absent.

@@ -10,6 +10,8 @@ public:
   - CallResult
   - Content
   - ServerInfo
+  - Notification
+  - change_surface
   - Logger
   - NoopLogger
   - Error
@@ -33,13 +35,13 @@ gate: cargo test -p hearth-mcp --offline
 
 ## 公开面
 
-`Transport::{Stdio,Http}` 与 `Server` 描述对端；`dial`/`Dial` 接收一个 `&Server` 和一个 `Arc<dyn Logger>`，返回 `Box<dyn Client>`。`Client` 有 `initialize`、`tools`、`call`、`close` 和 `clone_handle`（同一条连接上的第二个持有者，好让 `close` 能打断一次在飞的调用）。结果用 `ServerInfo`、`ToolDef`、`CallResult` 和 `Content`。`Error` 是带类型的；`ErrServerGone` 与 `ErrProtocolVersion` 是两个哨兵字符串。`Logger` 接收 stderr 与诊断信息——它永远收不到协议字节。
+`Transport::{Stdio,Http}` 与 `Server` 描述对端；`dial`/`Dial` 接收一个 `&Server` 和一个 `Arc<dyn Logger>`，返回 `Box<dyn Client>`。`Client` 有 `initialize`、`tools`、`call`、`subscribe`、`unsubscribe`、`notifications`、`close` 和 `clone_handle`（同一条连接上的第二个持有者，好让 `close` 能打断一次在飞的调用）。结果用 `ServerInfo`、`ToolDef`、`CallResult`、`Content` 和 `Notification`。`subscribe` 只在服务器声明 `resources.subscribe` 时发请求；未声明是带名字的协议错误，不是静默失败。通知按到达顺序进一个有界队列（128 条，最旧先丢；单条参数超过 64 KiB 会被替换成截断标记），`notifications()` 一次取走并清空。`Error` 是带类型的；`ErrServerGone` 与 `ErrProtocolVersion` 是两个哨兵字符串。`Logger` 接收 stderr 与诊断信息——它永远收不到协议字节。
 
 ## 依赖与边界
 
 没有任何 hearth 内部依赖，连 `hearth-core` 都没有：MCP 是一套外部协议，不该被绑到内部的事件类型或错误类型上。外部依赖是线上 JSON 用的 `serde`/`serde_json`，以及 HTTPS 用的 `rustls`/`rustls-pki-types`/`webpki-roots`，全部来自工作区预算。HTTP/1.1 分帧、分块解码、SSE 和那个小小的本地测试服务器都在这里实现，因为预算里没有 HTTP 客户端 crate。
 
-边界是「线协议客户端，不是策略」：本 crate 不决定哪些工具被允许，不持久化任何东西，也不知道会话或审批的存在。
+边界是「线协议客户端，不是策略」：本 crate 不决定哪些工具被允许，不持久化任何东西，也不知道会话或审批的存在。OAuth 也不在这里：它需要浏览器、回环回调和受保护的 token 文件，全部由 `hearth-cli` 的 `mcp_oauth` 模块负责，本 crate 只接收注入的 `Authorization` 头。通知队列只在内存里：stdio 由读线程持续收集；HTTP 在服务器声明变更面（`resources.subscribe` 或任一 `listChanged`）时，初始化后开一条常驻 GET SSE 流，读线程把通知放进同一个队列。GET 流被服务器拒绝（405/404/非 SSE）时不重试；流结束或读超时后按退避重连，不重放已经错过的通知。没有常驻 GET 的服务器仍只收集当次 POST SSE 里的通知。`close` 会阻止后续入队，但已经阻塞在 GET 读上的线程要等到下一次 15 秒读超时才退出。
 
 ## 不要做
 

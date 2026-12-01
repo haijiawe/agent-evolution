@@ -1,12 +1,12 @@
 # docs —— 这里有什么，以及先读哪一篇
 
-这棵树是 `hearth`，一个 Rust 实现：二十五个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：38 个事件用例、55 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
+这棵树是 `hearth`，一个 Rust 实现：二十六个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：39 个事件用例、55 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
 
 下面每一篇文档都属于两类之一，而类别很重要：**决策**（decision）记录某件事为什么是现在这样，并且不该自行改变；**记录**（record）是对已经发生的工作的叙述，带提交和数字，预期是收尾而不是继续延长。一个已经执行完的计划留在树里就是记录，因为它里面的验收标准是那份工作形状唯一的书面出处。
 
 编号从 08 开始，是因为 01–07 写在被本树取代的那棵 Go 树里，并在 2026-11-17 随它一起删除。保留这些编号而不是重新压实，是为了让既有引用（`docs/contracts/` 里、各 crate README 里、提交里的引用）仍能解析；这个目录里没有缺东西——本来就没有过 01 可丢。后面的文档提到某个已退役编号时，会说清楚这一点，并给出它实际指的是哪一节。
 
-`ls docs` 会显示 28 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、生态（对树外的人承诺什么）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
+`ls docs` 会显示 29 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、生态（对树外的人承诺什么）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
 
 ## 从这里开始
 
@@ -37,6 +37,7 @@
 | [19 远端工作区](19-adr-remote-workspace.md) | 默认 `--ssh` 为什么只跑在一棵双方可写的活的共享树上、怎么接这棵树、只读远端树为什么被明确拒绝——远端模式操作者与后续实现者 | 已接受 (ADR-0006；共享树探测 `4ff8bd3` 已交付) |
 | [20 远端文件系统](20-adr-remote-filesystem.md) | `chat --ssh-fs`/`web --ssh-fs` 为什么把文件工具与浏览器文件面整体换成远端后端、哪些工具在远端模式缺席、路径边界与它不是什么——远端模式操作者与后续实现者 | 已接受 (ADR-0007；代码、库级 live test、真实 chat 回合与真实 web 文件面/终端/模型工具回合已交付) |
 | [22 agent PTY](22-adr-agent-pty.md) | PTY 为什么是 `hearth-exec` 的会话原语、为什么只在 Windows `full-access` 注册、Unix 与受限模式缺什么——后续实现者与运维 | 已接受 (ADR-0008；ConPTY 与真实 PowerShell 会话已交付；Unix typed unsupported) |
+| [24 前缀缓存](24-adr-prompt-cache.md) | 前缀缓存为什么按不变量治理、W1–W8 各改哪里与怎么验收、哪些明确不做——下一轮实现者 | 已实现 (ADR-0009；W1–W8 已实现并接线；探针实测 `ttl >= 35m`；界面徽标已上；显式 `cache_control` 已接 Anthropic Messages；续热仍缺实测上界，未做) |
 
 ## 执行记录 —— 造了什么，以及证据
 

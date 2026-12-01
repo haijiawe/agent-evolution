@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use hearth_core::{Error, ErrorKind, Result};
 
 use crate::http::{parse_retry_after, read_head, status_slug, Body};
-use crate::tls::{connect, Roots};
+use crate::proxy::{is_loopback, no_proxy_matches, Proxy};
+use crate::tls::{connect_via, Roots};
 use crate::url::Url;
 
 /// Default for the whole exchange: connect, request, response.
@@ -35,6 +36,9 @@ pub struct ClientOptions {
     pub max_redirects: usize,
     /// Extra PEM certificates, additively — see [`Roots::with_ca_file`].
     pub ca_file: Option<std::path::PathBuf>,
+    /// Explicit proxy. `None` means read `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`
+    /// at construction; `Some` applies to every request and ignores `NO_PROXY`.
+    pub proxy: Option<Proxy>,
 }
 
 impl Default for ClientOptions {
@@ -45,6 +49,7 @@ impl Default for ClientOptions {
             user_agent: concat!("hearth/", env!("CARGO_PKG_VERSION")).to_string(),
             max_redirects: MAX_REDIRECTS,
             ca_file: None,
+            proxy: None,
         }
     }
 }
@@ -97,22 +102,123 @@ impl Response {
 pub struct Client {
     roots: Roots,
     options: ClientOptions,
+    proxy_http: Option<Proxy>,
+    proxy_https: Option<Proxy>,
+    /// Environment proxies bypass loopback and honour `NO_PROXY`; an explicit
+    /// `ClientOptions.proxy` is the operator's decision and applies everywhere.
+    proxy_from_env: bool,
+    no_proxy: Vec<String>,
+}
+
+/// Read the first non-empty proxy variable for a scheme, falling back to
+/// `ALL_PROXY`. Uppercase and lowercase spellings are both accepted because
+/// Windows and Unix environments disagree about which one they set.
+fn proxy_from_env(upper: &str) -> Result<Option<Proxy>> {
+    proxy_from_env_with(upper, |name| std::env::var(name).ok())
+}
+
+fn proxy_from_env_with<F>(upper: &str, get: F) -> Result<Option<Proxy>>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let lower = upper.to_ascii_lowercase();
+    for name in [upper, lower.as_str(), "ALL_PROXY", "all_proxy"] {
+        let Some(value) = get(name) else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            continue;
+        }
+        return Proxy::parse(&value).map(Some).map_err(|error| {
+            Error::new(
+                ErrorKind::Invalid,
+                format!("net: {name} is not a usable proxy: {}", error.message()),
+            )
+        });
+    }
+    Ok(None)
+}
+
+/// Headers that may follow a redirect to another origin. Everything else —
+/// `Authorization`, cookies, API-key headers — is dropped with the origin.
+fn redirect_safe_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("user-agent")
+        || name.eq_ignore_ascii_case("accept")
+        || name.eq_ignore_ascii_case("accept-language")
 }
 
 impl Client {
     pub fn new(options: ClientOptions) -> Result<Self> {
         let roots = Roots::from_option(options.ca_file.as_deref())?;
-        Ok(Self { roots, options })
+        let (proxy_http, proxy_https, proxy_from_env) = match options.proxy.clone() {
+            Some(proxy) => (Some(proxy.clone()), Some(proxy), false),
+            None => (
+                proxy_from_env("HTTP_PROXY")?,
+                proxy_from_env("HTTPS_PROXY")?,
+                true,
+            ),
+        };
+        let no_proxy = std::env::var("NO_PROXY")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("no_proxy")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            roots,
+            options,
+            proxy_http,
+            proxy_https,
+            proxy_from_env,
+            no_proxy,
+        })
     }
 
     pub fn options(&self) -> &ClientOptions {
         &self.options
     }
 
+    /// The proxy for this URL, if any.
+    fn proxy_for(&self, url: &Url) -> Option<&Proxy> {
+        let proxy = if url.scheme.eq_ignore_ascii_case("https") {
+            self.proxy_https.as_ref()
+        } else {
+            self.proxy_http.as_ref()
+        }?;
+        if self.proxy_from_env
+            && (is_loopback(&url.host) || no_proxy_matches(&self.no_proxy, &url.host, url.port))
+        {
+            return None;
+        }
+        Some(proxy)
+    }
+
     /// `GET url`, following redirects.
     pub fn get(&self, url: &str) -> Result<Response> {
         let parsed = Url::parse(url)?;
         self.execute("GET", parsed, None, &[])
+    }
+
+    /// `GET url` with extra request headers.
+    ///
+    /// Same redirect rule as [`Client::post_json_with_headers`]: credentials are
+    /// dropped when a redirect leaves the origin, while browser-shaped headers
+    /// (`User-Agent`, `Accept`, `Accept-Language`) are kept so a country-host
+    /// redirect still looks like a browser.
+    pub fn get_with_headers(&self, url: &str, headers: &[(String, String)]) -> Result<Response> {
+        let parsed = Url::parse(url)?;
+        self.execute("GET", parsed, None, headers)
     }
 
     /// `POST url` with a JSON body.
@@ -123,9 +229,9 @@ impl Client {
     /// `POST url` with a JSON body and extra request headers.
     ///
     /// The headers are for things the server cannot be asked to work without —
-    /// an `Authorization` bearer token, for instance. They are only sent to the
-    /// configured endpoint and are never carried across a redirect to a
-    /// different origin (see [`Client::execute`]).
+    /// an `Authorization` bearer token, for instance. Credentials are only sent
+    /// to the configured endpoint and are never carried across a redirect to a
+    /// different origin; browser-shaped headers are (see [`Client::execute`]).
     pub fn post_json_with_headers(
         &self,
         url: &str,
@@ -143,12 +249,23 @@ impl Client {
 
     /// `POST url` with an arbitrary content type and body.
     pub fn post(&self, url: &str, content_type: &str, payload: &[u8]) -> Result<Response> {
+        self.post_with_headers(url, content_type, &[], payload)
+    }
+
+    /// `POST url` with an arbitrary content type, body, and extra headers.
+    pub fn post_with_headers(
+        &self,
+        url: &str,
+        content_type: &str,
+        headers: &[(String, String)],
+        payload: &[u8],
+    ) -> Result<Response> {
         let parsed = Url::parse(url)?;
         self.execute(
             "POST",
             parsed,
             Some((content_type.to_string(), payload.to_vec())),
-            &[],
+            headers,
         )
     }
 
@@ -195,9 +312,11 @@ impl Client {
             let next = current.join(location)?;
             // A credential that was meant for one host must not be handed to
             // whatever host the redirect names: that is the whole point of
-            // keeping it out of the URL.
+            // keeping it out of the URL. Browser-shaped headers are not
+            // credentials and are kept, because some providers (Bing, for one)
+            // redirect to a country host and reject the request without them.
             if next.origin() != origin {
-                current_headers.clear();
+                current_headers.retain(|(name, _)| redirect_safe_header(name));
             }
             // 303 always becomes a bodyless GET. 301/302 are treated the same
             // way for POST, which is what every browser and curl do in practice.
@@ -220,18 +339,40 @@ impl Client {
         deadline: Instant,
     ) -> Result<Response> {
         let closed = Arc::new(AtomicBool::new(false));
-        let mut connection = connect(url, &self.roots, closed.clone(), Some(deadline))?;
+        let proxy = self.proxy_for(url);
+        let mut connection = connect_via(url, &self.roots, closed.clone(), Some(deadline), proxy)?;
+        let target = if connection.absolute_form() {
+            url.absolute_target()
+        } else {
+            url.request_target()
+        };
 
         let mut request = Vec::with_capacity(512);
         request.extend_from_slice(
             format!(
-                "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nConnection: close\r\n",
-                url.request_target(),
+                "{method} {target} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
                 url.authority,
-                self.options.user_agent
             )
             .as_bytes(),
         );
+        let has_header = |wanted: &str| {
+            headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+        };
+        if !has_header("user-agent") {
+            let ua = format!("User-Agent: {}\r\n", self.options.user_agent);
+            request.extend_from_slice(ua.as_bytes());
+        }
+        if !has_header("accept") {
+            request.extend_from_slice(b"Accept: */*\r\n");
+        }
+        if let Some(value) = connection.proxy_authorization() {
+            if !has_header("proxy-authorization") {
+                let auth = format!("Proxy-Authorization: {value}\r\n");
+                request.extend_from_slice(auth.as_bytes());
+            }
+        }
         if let Some((content_type, payload)) = body {
             request.extend_from_slice(
                 format!(
@@ -328,5 +469,57 @@ pub fn read_bounded<R: Read>(reader: &mut R, limit: usize) -> Result<(Vec<u8>, b
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::proxy_from_env_with;
+
+    #[test]
+    fn proxy_env_prefers_the_uppercase_name_then_the_lowercase_then_all_proxy() {
+        let mut env = HashMap::new();
+        env.insert(
+            "HTTPS_PROXY".to_string(),
+            "http://127.0.0.1:1111".to_string(),
+        );
+        env.insert(
+            "https_proxy".to_string(),
+            "http://127.0.0.1:2222".to_string(),
+        );
+        let proxy = proxy_from_env_with("HTTPS_PROXY", |name| env.get(name).cloned())
+            .expect("valid proxy")
+            .expect("proxy");
+        assert_eq!(proxy.address(), "127.0.0.1:1111");
+
+        let mut env = HashMap::new();
+        env.insert(
+            "https_proxy".to_string(),
+            "http://127.0.0.1:2222".to_string(),
+        );
+        let proxy = proxy_from_env_with("HTTPS_PROXY", |name| env.get(name).cloned())
+            .expect("valid proxy")
+            .expect("proxy");
+        assert_eq!(proxy.address(), "127.0.0.1:2222");
+
+        let mut env = HashMap::new();
+        env.insert("ALL_PROXY".to_string(), "http://127.0.0.1:3333".to_string());
+        let proxy = proxy_from_env_with("HTTPS_PROXY", |name| env.get(name).cloned())
+            .expect("valid proxy")
+            .expect("proxy");
+        assert_eq!(proxy.address(), "127.0.0.1:3333");
+    }
+
+    #[test]
+    fn an_invalid_proxy_env_value_is_an_error_not_a_silent_direct_connection() {
+        let env = HashMap::from([(
+            "HTTPS_PROXY".to_string(),
+            "https://proxy.example.test:8443".to_string(),
+        )]);
+        let error = proxy_from_env_with("HTTPS_PROXY", |name| env.get(name).cloned())
+            .expect_err("must refuse an HTTPS proxy");
+        assert!(error.message().contains("HTTPS proxies are not supported"));
     }
 }

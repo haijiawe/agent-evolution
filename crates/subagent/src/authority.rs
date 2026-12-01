@@ -24,7 +24,6 @@ use hearth_core::event::EventType;
 use hearth_core::{Error, ErrorKind, Result};
 
 use crate::child::{child_log_path, is_child_id};
-use crate::list::read_events;
 use crate::names::ROOT_AGENT_NAME;
 
 /// How many hops up the tree a walk may take. A real delegation depth is capped
@@ -87,34 +86,39 @@ impl Verdict {
 /// that session is the root (no `parent`, or an empty one).
 fn parent_of(data_dir: &Path, session_id: &str) -> Result<Option<String>> {
     let path = child_log_path(data_dir, session_id);
-    if !path.exists() {
+    // `None` means the scan has not seen `session/start` yet; the inner option
+    // is the parent link it carried (empty means this session is the root).
+    let mut start: Option<Option<String>> = None;
+    let existed = crate::list::scan_log(&path, |event| {
+        if start.is_some() || event.typ != EventType::SESSION_START.as_str() {
+            return;
+        }
+        let parent = event
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("parent"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        start = Some(if parent.is_empty() {
+            None
+        } else {
+            Some(parent)
+        });
+    })?;
+    if !existed {
         return Err(Error::new(
             ErrorKind::NotFound,
             format!("no session log for {session_id} at {}", path.display()),
         ));
     }
-    let events = read_events(&path)?;
-    let head = events
-        .iter()
-        .find(|event| event.typ == EventType::SESSION_START.as_str())
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotFound,
-                format!("no session/start in {}", path.display()),
-            )
-        })?;
-    let parent = head
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.get("parent"))
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if parent.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(parent))
+    start.ok_or_else(|| {
+        Error::new(
+            ErrorKind::NotFound,
+            format!("no session/start in {}", path.display()),
+        )
+    })
 }
 
 /// The ancestor chain of `child_id`: `[direct parent, grandparent, ...]`, ending

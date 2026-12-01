@@ -87,6 +87,19 @@ impl Url {
         }
     }
 
+    /// The absolute form a plain-HTTP proxy expects: `http://host/path`.
+    ///
+    /// HTTPS requests keep the origin form after a `CONNECT`; only a proxy that
+    /// forwards plain HTTP sees this form.
+    pub fn absolute_target(&self) -> String {
+        format!(
+            "{}://{}{}",
+            self.scheme,
+            self.authority,
+            self.request_target()
+        )
+    }
+
     /// Resolve a `Location` header against this URL.
     ///
     /// Handles the three forms a server actually sends: absolute, root-relative

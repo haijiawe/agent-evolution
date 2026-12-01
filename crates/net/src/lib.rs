@@ -9,14 +9,16 @@
 //! Deliberate omissions: no async (the whole harness is thread-based, and one
 //! runtime would be a second concurrency model to reason about), no cookie jar
 //! (a tool fetch is one request), no HTTP/2 (a build of h2 plus a second TLS
-//! configuration, for a client that makes single requests), no proxy support
-//! yet (an explicit gap, listed in `README.md`).
+//! configuration, for a client that makes single requests). HTTP proxies are
+//! supported as `http://` CONNECT tunnels; `https://` proxies are refused because
+//! they would need a second TLS configuration.
 
 #![forbid(unsafe_code)]
 
 pub mod client;
 pub mod html;
 pub mod http;
+pub mod proxy;
 pub mod tls;
 pub mod url;
 
@@ -26,5 +28,6 @@ pub use client::{
 };
 pub use html::to_text;
 pub use http::{parse_status, read_head, status_slug, Body, BodyMode, Head};
-pub use tls::{connect, parse_pem_certificates, Connection, Roots, ERR_ABORTED};
+pub use proxy::Proxy;
+pub use tls::{connect, connect_via, parse_pem_certificates, Connection, Roots, ERR_ABORTED};
 pub use url::{host_without_port, port_from_authority, Url};

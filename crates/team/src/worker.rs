@@ -35,6 +35,15 @@ pub struct WorkerSpec {
     pub name: String,
     pub prompt: String,
     pub task: Option<String>,
+    /// Run this worker in its own git worktree. The runner honours it; the
+    /// dispatcher only carries the flag.
+    pub isolate: bool,
+    /// A per-worker tool allow-list. The dispatcher carries it; a runner that
+    /// can restrict the child (the subagent runner) applies it, and a runner
+    /// that cannot refuses to pretend it did.
+    pub tools: Option<Vec<String>>,
+    /// The expert/persona slug recorded on the child, when one was named.
+    pub persona: Option<String>,
 }
 
 impl WorkerSpec {
@@ -44,7 +53,29 @@ impl WorkerSpec {
             name: name.into(),
             prompt: prompt.into(),
             task: None,
+            isolate: false,
+            tools: None,
+            persona: None,
         }
+    }
+
+    /// Restrict the worker to these tools. An empty list is still a restriction
+    /// (no tools), not "unrestricted"; `None` is unrestricted.
+    pub fn tools(mut self, tools: Option<Vec<String>>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// Record which expert/persona this worker was given.
+    pub fn persona(mut self, persona: Option<String>) -> Self {
+        self.persona = persona;
+        self
+    }
+
+    /// Run this worker in its own worktree.
+    pub fn isolate(mut self, yes: bool) -> Self {
+        self.isolate = yes;
+        self
     }
 
     /// Bind the worker to a task it must claim on the board before it starts.
@@ -389,6 +420,18 @@ impl WorkerRunner for CommandRunner {
             return Err(Error::new(
                 ErrorKind::Invalid,
                 "team: CommandRunner needs a non-empty program",
+            ));
+        }
+        // A command runner has no tool registry to enforce against. Silently
+        // running the worker with its full surface would make a restriction
+        // that the caller asked for a lie, so fail before spawning anything.
+        if call.spec.tools.is_some() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!(
+                    "team: CommandRunner cannot enforce a tool filter for worker {:?}; use the subagent runner or remove the restriction",
+                    call.spec.name
+                ),
             ));
         }
         let mut command = hearth_exec::Command::new(self.program.clone())

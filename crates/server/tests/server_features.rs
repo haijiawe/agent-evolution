@@ -863,6 +863,107 @@ fn an_attachment_body_goes_to_the_blob_store_and_the_event_names_it() {
 }
 
 #[test]
+fn uploaded_audio_and_video_go_to_the_blob_store_like_an_image() {
+    let fixture = attachment_fixture("attach-av-store");
+    let workspace =
+        std::env::temp_dir().join(format!("hearth-attach-av-ws-{}", std::process::id()));
+    let session = fixture.create_session(&workspace);
+
+    let audio = b"RIFFaudio";
+    let video = b"ftypvideo";
+    let body = json!({
+        "text": "listen and watch",
+        "attachments": [
+            {
+                "kind": "audio",
+                "name": "voice.wav",
+                "mediaType": "audio/wav",
+                "data": base64_for(audio),
+            },
+            {
+                "kind": "video",
+                "name": "clip.mp4",
+                "mediaType": "video/mp4",
+                "data": base64_for(video),
+            },
+        ],
+    });
+    let (status, bytes) = post_message(&fixture, &session, &body, "attach-av-1");
+    assert_eq!(
+        status,
+        202,
+        "post with audio and video: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let log = fs::read_to_string(fixture.server.path(&session)).expect("session log");
+    let user_line = log
+        .lines()
+        .find(|line| line.contains("user/message"))
+        .expect("the message is in the log");
+    assert!(!user_line.contains("\"data\""), "no body in the log");
+    assert!(user_line.contains("\"kind\":\"audio\""), "{user_line}");
+    assert!(user_line.contains("\"kind\":\"video\""), "{user_line}");
+    assert!(user_line.contains("\"bytes\":9"), "{user_line}");
+    assert!(user_line.contains("voice.wav"), "{user_line}");
+    assert!(user_line.contains("clip.mp4"), "{user_line}");
+
+    let event: Value = serde_json::from_str(user_line).expect("event json");
+    for (index, media_type, payload) in [
+        (0usize, "audio/wav", audio.as_slice()),
+        (1usize, "video/mp4", video.as_slice()),
+    ] {
+        let reference = &event["payload"]["attachments"][index];
+        assert_eq!(reference["mediaType"], media_type);
+        let id = reference["id"].as_str().expect("audio/video carries an id");
+        let stored = fs::read(fixture._temp.0.join("blobs").join(id)).expect("blob file");
+        assert_eq!(stored, payload);
+        let (status, headers, downloaded) = fixture.api(
+            "GET",
+            &format!("/api/sessions/{session}/attachments/{id}"),
+            None,
+            &[],
+        );
+        assert_eq!(status, 200);
+        assert_eq!(downloaded, payload);
+        assert!(headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("Content-Type") && value.as_str() == media_type
+        }));
+    }
+}
+
+#[test]
+fn attachment_bodies_over_the_total_cap_are_refused_before_anything_is_written() {
+    let fixture = attachment_fixture("attach-av-total");
+    let workspace =
+        std::env::temp_dir().join(format!("hearth-attach-av-total-{}", std::process::id()));
+    let session = fixture.create_session(&workspace);
+
+    let too_big = vec![0u8; 8 * 1024 * 1024 + 1];
+    let body = json!({
+        "text": "one body too large",
+        "attachments": [{
+            "kind": "audio",
+            "name": "large.wav",
+            "mediaType": "audio/wav",
+            "data": base64_for(&too_big),
+        }],
+    });
+    let (status, _) = post_message(&fixture, &session, &body, "attach-av-total-1");
+    assert_eq!(status, 422);
+    let log = fs::read_to_string(fixture.server.path(&session)).expect("session log");
+    assert!(
+        !log.contains("one body too large"),
+        "a refused upload must not append a user message"
+    );
+    let blobs = fixture._temp.0.join("blobs");
+    assert!(
+        !blobs.exists() || fs::read_dir(&blobs).expect("blobs dir").next().is_none(),
+        "a refused upload must not write a blob"
+    );
+}
+
+#[test]
 fn an_attachment_name_is_never_a_path() {
     let fixture = attachment_fixture("attach-names");
     let workspace =

@@ -371,27 +371,32 @@ failed attempt landed, so the retry opens the next turn and runs.
 ```
 
 `text` is required and non-empty (max 256 KiB); `attachments` is optional, max 10
-entries, each `{kind:"file"|"image"|"diff", path?, data?, mediaType?, name?}`.
+entries, each `{kind:"file"|"image"|"audio"|"video"|"diff", path?, data?, mediaType?, name?}`.
 
 `plan` is optional and defaults to `false`. When it is `true` this turn may observe
 but not modify: the agent is offered only the reading tools (`fs_read`, `fs_glob`,
-`fs_grep`, `read_image`, `web_fetch`, `web_search`), and any other call is refused
+`fs_grep`, `read_image`, `read_pdf`, `web_fetch`, `web_search`), and any other call is refused
 with code `plan_read_only` instead of being executed. The flag belongs to the
 message, not to the session: the next message decides again, and a client that
 omits the field gets exactly the behaviour it had before the field existed.
 Nothing about it is written to the log — a refusal is an ordinary `tool/result`.
 
 An attachment's body is **not** part of the turn's event. `data` (standard base64,
-max 1 MiB each, 8 MiB for all of them together) is decoded and written to a file
-under `<dataDir>/blobs/`, and the `user/message` event records only
-`{kind, id, mediaType, name, bytes, path}`. Three reasons, all of them measured
-rather than assumed: every reader of the log would pay for the base64 (projection,
-fork, the index, and every `GET /events` page, which returns whole event lines);
-the log is append-only, so an uploaded body could never be deleted; and a fork
-copies events verbatim, so one 6 MiB screenshot becomes 12 MiB.
+max 8 MiB decoded each — at most 11 MiB of encoded characters — and 8 MiB decoded
+for all of them together; the whole request body is capped at 16 MiB) is decoded and
+written to a file under `<dataDir>/blobs/`,
+and the `user/message` event records only `{kind, id, mediaType, name, bytes, path}`.
+Three reasons, all of them measured rather than assumed: every reader of the log
+would pay for the base64 (projection, fork, the index, and every `GET /events`
+page, which returns whole event lines); the log is append-only, so an uploaded body
+could never be deleted; and a fork copies events verbatim, so one 6 MiB screenshot
+becomes 12 MiB.
 
 * `kind:"file"` names a workspace path and carries no body. `path` is required.
-* `kind:"image"` and `kind:"diff"` require `data`.
+* `kind:"image"`, `kind:"audio"`, `kind:"video"` and `kind:"diff"` require `data`.
+* The CLI turns an uploaded image, audio or video body into a model-facing content
+  part, and `diff` into a reference the model may read as text. An `audio` or
+  `video` body is passed whole; it is not demuxed.
 
 Body bytes are fetched with `GET /api/sessions/{id}/attachments/{id}` (§4.11).
 
@@ -1301,7 +1306,7 @@ The capability packs this process can run a session under. Process-wide like
   declared slugs: this build parses and reports them but does not yet narrow
   the skill roster or the expert roster by them.
 - The prompt body is **not** in this answer. It is the system prompt, it is
-  assembled per turn, and it is already recorded (clipped at 8 KiB) in
+  assembled per turn, and it is already recorded (clipped at 128 KiB) in
   `session/start.system`. A catalog is what a chooser needs; a second place to
   read a prompt from is one place too many.
 - `workbenches: []` means this server offers no pack and refuses every named

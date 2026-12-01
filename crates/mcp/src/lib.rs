@@ -240,6 +240,153 @@ pub struct ServerInfo {
     pub name: String,
     #[serde(default)]
     pub version: String,
+    /// The server's declared capabilities. Kept as JSON so a client can decide
+    /// whether `resources/*` or `prompts/*` exist without guessing from errors.
+    #[serde(default)]
+    pub capabilities: Value,
+}
+
+/// Whether a server declared any change-notification surface. This is the
+/// capability gate both transports and the CLI tool use: a server that only
+/// advertises `resources: {}` may answer `resources/list` and still never emit
+/// an update. `prompts.subscribe` is intentionally not counted; it is not part
+/// of MCP's list-changed family.
+pub fn change_surface(capabilities: &Value) -> bool {
+    let flag = |surface: &str, member: &str| {
+        capabilities
+            .get(surface)
+            .and_then(|value| value.get(member))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    flag("resources", "subscribe")
+        || flag("resources", "listChanged")
+        || flag("prompts", "listChanged")
+        || flag("tools", "listChanged")
+}
+
+/// A resource advertised by `resources/list`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResourceDef {
+    pub uri: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, rename = "mimeType", alias = "mime_type")]
+    pub mime_type: String,
+}
+
+/// One `resources/read` content block. A resource is either text or a blob;
+/// the two fields are never both meaningful.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResourceContent {
+    pub uri: String,
+    #[serde(default, rename = "mimeType", alias = "mime_type")]
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+}
+
+/// A prompt advertised by `prompts/list`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PromptDef {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub arguments: Vec<PromptArgument>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PromptArgument {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// A `prompts/get` result. `content` is kept as JSON because MCP permits text,
+/// image and embedded-resource messages and the caller must not silently drop
+/// a shape it does not recognize.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PromptResult {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub messages: Vec<PromptMessage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PromptMessage {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: Value,
+}
+
+impl ResourceContent {
+    /// The resource as model-readable text. Binary blobs are named, not decoded.
+    pub fn as_text(&self) -> String {
+        if let Some(text) = &self.text {
+            return text.clone();
+        }
+        if let Some(blob) = &self.blob {
+            return format!(
+                "[resource {} is a {} byte base64 blob at {}; binary resources are not inlined]",
+                self.uri,
+                blob.len(),
+                self.mime_type
+            );
+        }
+        format!("[resource {} has no content]", self.uri)
+    }
+}
+
+impl PromptResult {
+    /// Render prompt messages as text, preserving roles and unknown content.
+    pub fn as_text(&self) -> String {
+        let mut out = String::new();
+        if !self.description.trim().is_empty() {
+            out.push_str(self.description.trim());
+            out.push_str("\n\n");
+        }
+        for message in &self.messages {
+            let content = match &message.content {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            out.push_str(&format!("[{}] {}\n", message.role, content));
+        }
+        out
+    }
+}
+
+/// A server-initiated JSON-RPC notification. The client queues these instead of
+/// logging them and forgetting them; a caller drains the queue at a point where
+/// it can act on the change. `params` is kept as JSON because the protocol adds
+/// notification methods over time and an unknown one is still data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Notification {
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+impl Notification {
+    /// A single stable line for a model or an operator. The params are compact
+    /// JSON, never pretty-printed, because a notification is a signal, not a
+    /// document.
+    pub fn render(&self) -> String {
+        if self.params.is_null() {
+            self.method.clone()
+        } else {
+            format!("{} {}", self.method, self.params)
+        }
+    }
 }
 
 /// One initialized-or-initializing connection to an MCP server.
@@ -251,6 +398,37 @@ pub trait Client: Send {
     fn initialize(&mut self) -> Result<ServerInfo, Error>;
     fn tools(&mut self) -> Result<Vec<ToolDef>, Error>;
     fn call(&mut self, name: &str, args: Value) -> Result<CallResult, Error>;
+    /// `resources/list`. A server that does not implement resources answers
+    /// with a JSON-RPC error; callers must treat that as "this server has none",
+    /// not as an empty successful list.
+    fn resources(&mut self) -> Result<Vec<ResourceDef>, Error>;
+    /// `resources/read`.
+    fn read_resource(&mut self, uri: &str) -> Result<Vec<ResourceContent>, Error>;
+    /// `resources/subscribe`. A server that did not declare
+    /// `resources.subscribe` is refused before a request is sent.
+    fn subscribe(&mut self, _uri: &str) -> Result<(), Error> {
+        Err(Error::protocol(
+            "resources/subscribe: this client does not carry notifications",
+        ))
+    }
+    /// `resources/unsubscribe`.
+    fn unsubscribe(&mut self, _uri: &str) -> Result<(), Error> {
+        Err(Error::protocol(
+            "resources/unsubscribe: this client does not carry notifications",
+        ))
+    }
+    /// Drain notifications that arrived since the previous call. Notifications
+    /// are queued by the transport, never replayed as protocol responses. Stdio
+    /// fills the queue from its reader thread; HTTP fills it from the POST SSE
+    /// stream and, when the server declared a change surface, a long-lived GET
+    /// stream that reconnects after EOF or a read timeout.
+    fn notifications(&mut self) -> Vec<Notification> {
+        Vec::new()
+    }
+    /// `prompts/list`.
+    fn prompts(&mut self) -> Result<Vec<PromptDef>, Error>;
+    /// `prompts/get`.
+    fn prompt(&mut self, name: &str, arguments: Value) -> Result<PromptResult, Error>;
     fn close(&mut self) -> Result<(), Error>;
     /// Another handle onto the same session and process.
     fn clone_handle(&self) -> Box<dyn Client>;
@@ -271,6 +449,15 @@ pub(crate) trait Conn: Send + Sync {
         payload: &[u8],
     ) -> Result<(), Error>;
     fn set_protocol(&self, version: &str);
+    /// Start a transport-owned push stream after initialization. HTTP uses
+    /// this for the optional long-lived GET stream; stdio already has a reader
+    /// thread and keeps the default no-op.
+    fn start_notifications(&self) {}
+    /// Drain server notifications captured by this transport. The default is
+    /// empty: a transport that cannot hold a stream is allowed to keep none.
+    fn take_notifications(&self) -> Vec<Notification> {
+        Vec::new()
+    }
     fn close(&self) -> Result<(), Error>;
 }
 
@@ -345,6 +532,31 @@ impl ClientImpl {
         {
             return Err(Error::protocol(format!(
                 "server {:?}: {op}: client is not initialized (call initialize first)",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// `resources/subscribe` is negotiated, not guessed. A server that only
+    /// advertises `resources` does not necessarily push updates; sending the
+    /// request anyway turns a clear capability answer into a protocol error the
+    /// caller has to interpret.
+    fn require_resource_subscribe(&self, op: &str) -> Result<(), Error> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| Error::gone("state lock poisoned"))?;
+        let allowed = state
+            .info
+            .as_ref()
+            .and_then(|info| info.capabilities.get("resources"))
+            .and_then(|resources| resources.get("subscribe"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !allowed {
+            return Err(Error::protocol(format!(
+                "server {:?}: {op}: server does not declare resources.subscribe",
                 self.name
             )));
         }
@@ -431,6 +643,8 @@ impl Client for ClientImpl {
             protocol_version: String,
             #[serde(rename = "serverInfo")]
             server_info: ServerInfo,
+            #[serde(default)]
+            capabilities: Value,
         }
 
         let params = InitializeParams {
@@ -456,6 +670,8 @@ impl Client for ClientImpl {
             }));
         }
         self.conn.set_protocol(PROTOCOL_VERSION);
+        let mut server_info = res.server_info;
+        server_info.capabilities = res.capabilities;
         let notification = match jsonrpc::encode_notification("notifications/initialized", None) {
             Ok(n) => n,
             Err(e) => return finish(Err(e)),
@@ -467,7 +683,14 @@ impl Client for ClientImpl {
         {
             return finish(Err(e));
         }
-        finish(Ok(res.server_info))
+        let info = finish(Ok(server_info))?;
+        // HTTP has no reader thread until a GET stream exists. Start one only
+        // when the server declared a change surface; a server without one would
+        // pay an extra request and then reject it for nothing.
+        if change_surface(&info.capabilities) {
+            self.conn.start_notifications();
+        }
+        Ok(info)
     }
 
     fn tools(&mut self) -> Result<Vec<ToolDef>, Error> {
@@ -512,6 +735,141 @@ impl Client for ClientImpl {
         };
         let params = serde_json::json!({ "name": name, "arguments": arguments });
         self.exchange("tools/call", Some(params))
+    }
+
+    fn resources(&mut self) -> Result<Vec<ResourceDef>, Error> {
+        self.require_initialized("resources/list")?;
+        #[derive(Deserialize)]
+        struct ListResult {
+            #[serde(default)]
+            resources: Vec<ResourceDef>,
+            #[serde(default, rename = "nextCursor")]
+            next_cursor: String,
+            #[serde(default, rename = "next_cursor")]
+            next_cursor_snake: String,
+        }
+        let mut all = Vec::new();
+        let mut cursor = String::new();
+        for _ in 0..MAX_TOOL_PAGES {
+            let params = if cursor.is_empty() {
+                None
+            } else {
+                Some(serde_json::json!({ "cursor": cursor }))
+            };
+            let page: ListResult = self.exchange("resources/list", params)?;
+            all.extend(page.resources);
+            let next = if page.next_cursor.is_empty() {
+                page.next_cursor_snake
+            } else {
+                page.next_cursor
+            };
+            if next.is_empty() {
+                return Ok(all);
+            }
+            cursor = next;
+        }
+        Err(Error::protocol(format!(
+            "server {:?}: resources/list did not finish within {MAX_TOOL_PAGES} pages",
+            self.name
+        )))
+    }
+
+    fn read_resource(&mut self, uri: &str) -> Result<Vec<ResourceContent>, Error> {
+        if uri.trim().is_empty() {
+            return Err(Error::protocol("resources/read: empty uri"));
+        }
+        self.require_initialized("resources/read")?;
+        #[derive(Deserialize)]
+        struct ReadResult {
+            #[serde(default)]
+            contents: Vec<ResourceContent>,
+        }
+        let result: ReadResult =
+            self.exchange("resources/read", Some(serde_json::json!({ "uri": uri })))?;
+        Ok(result.contents)
+    }
+
+    fn subscribe(&mut self, uri: &str) -> Result<(), Error> {
+        if uri.trim().is_empty() {
+            return Err(Error::protocol("resources/subscribe: empty uri"));
+        }
+        self.require_initialized("resources/subscribe")?;
+        self.require_resource_subscribe("resources/subscribe")?;
+        let _: Value = self.exchange(
+            "resources/subscribe",
+            Some(serde_json::json!({ "uri": uri })),
+        )?;
+        Ok(())
+    }
+
+    fn unsubscribe(&mut self, uri: &str) -> Result<(), Error> {
+        if uri.trim().is_empty() {
+            return Err(Error::protocol("resources/unsubscribe: empty uri"));
+        }
+        self.require_initialized("resources/unsubscribe")?;
+        self.require_resource_subscribe("resources/unsubscribe")?;
+        let _: Value = self.exchange(
+            "resources/unsubscribe",
+            Some(serde_json::json!({ "uri": uri })),
+        )?;
+        Ok(())
+    }
+
+    fn notifications(&mut self) -> Vec<Notification> {
+        self.conn.take_notifications()
+    }
+
+    fn prompts(&mut self) -> Result<Vec<PromptDef>, Error> {
+        self.require_initialized("prompts/list")?;
+        #[derive(Deserialize)]
+        struct ListResult {
+            #[serde(default)]
+            prompts: Vec<PromptDef>,
+            #[serde(default, rename = "nextCursor")]
+            next_cursor: String,
+            #[serde(default, rename = "next_cursor")]
+            next_cursor_snake: String,
+        }
+        let mut all = Vec::new();
+        let mut cursor = String::new();
+        for _ in 0..MAX_TOOL_PAGES {
+            let params = if cursor.is_empty() {
+                None
+            } else {
+                Some(serde_json::json!({ "cursor": cursor }))
+            };
+            let page: ListResult = self.exchange("prompts/list", params)?;
+            all.extend(page.prompts);
+            let next = if page.next_cursor.is_empty() {
+                page.next_cursor_snake
+            } else {
+                page.next_cursor
+            };
+            if next.is_empty() {
+                return Ok(all);
+            }
+            cursor = next;
+        }
+        Err(Error::protocol(format!(
+            "server {:?}: prompts/list did not finish within {MAX_TOOL_PAGES} pages",
+            self.name
+        )))
+    }
+
+    fn prompt(&mut self, name: &str, arguments: Value) -> Result<PromptResult, Error> {
+        if name.trim().is_empty() {
+            return Err(Error::protocol("prompts/get: empty prompt name"));
+        }
+        self.require_initialized("prompts/get")?;
+        let arguments = if arguments.is_null() {
+            serde_json::json!({})
+        } else {
+            arguments
+        };
+        self.exchange(
+            "prompts/get",
+            Some(serde_json::json!({ "name": name, "arguments": arguments })),
+        )
     }
 
     fn close(&mut self) -> Result<(), Error> {

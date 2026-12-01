@@ -138,6 +138,7 @@ fn run_with_a_context_parent_overrides_options() {
         cancel: Default::default(),
         parent_session_id: "context-parent".into(),
         workspace: String::new(),
+        ..CallContext::default()
     };
     let out = runner.run(&ctx, "task", "", "").expect("child run");
     let events = child_events(&dir, &out.id);
@@ -405,7 +406,7 @@ fn child_inherits_policy_but_never_an_approver() {
 #[test]
 fn system_prompt_reaches_the_header_clipped_at_the_byte_cap() {
     let dir = TempDir::new("system");
-    let system = "文".repeat(4000); // 12000 UTF-8 bytes
+    let system = "文".repeat(60_000); // 180000 UTF-8 bytes, above the 128 KiB cap
     let expected_bytes = system.len();
     let provider = Arc::new(ScriptedProvider::new(vec![text_response("ok")]));
     let mut opt = Options::new(provider, dir.path(), "ws", "test-model");

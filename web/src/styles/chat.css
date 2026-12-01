@@ -81,6 +81,37 @@
   gap: 4px;
 }
 
+/* 长任务自己报的一行进展：弱色细行 + 左边一条短竖线，像时间线上的一道刻度，
+   不是消息气泡，也不是工具卡。 */
+.row-progress {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-left: 11px;
+  border-left: 2px solid var(--border-subtle, var(--line));
+  color: var(--text-muted);
+  font-size: var(--font-small, 0.8125rem);
+  line-height: 1.6;
+}
+
+.row-progress-label {
+  flex: none;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.row-progress-percent {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-progress-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* 调试标记（工具调用 id）只在详细档画。档位由 Transcript 写在
    .transcript-shell 的 data-detail 上；ToolCard 不在本任务改动范围，
    所以用层叠隐藏而不是改它的 JSX。序号/事件类型/块 id 那几处标记由
@@ -250,11 +281,17 @@
 /* 会话统计条：贴在 composer 上方，右对齐一行小字。没有数字时组件自己不渲染。 */
 .chat-stats {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 2px 8px;
   max-width: var(--chat-content-width);
   margin: 0 auto;
   padding: 0 16px 4px;
   font-size: 12px;
   color: var(--alias-label-tertiary, var(--muted));
+}
+/* 只读的缓存账：策略与裁剪全部照抄请求日志，悬停看全，点不动任何东西。 */
+.chat-cache {
+  white-space: nowrap;
+  cursor: help;
 }

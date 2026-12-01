@@ -149,11 +149,11 @@ Go 的消息是信息性的，不是规范性的：实现 MUST 把这个条件�
 
 ## 4. 事件类型
 
-v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各有生产者：
+v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有生产者：
 
 | `type` | 发出时机 | 当前生产者里的载荷成员 |
 |     |     |     |
-| `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `workbench`（生效的能力包，§4.0.14），可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 8 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
+| `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `workbench`（生效的能力包，§4.0.14），可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 128 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
 | `session/system` | 常驻循环记录 HTTP 创建的 `session/start` 无法知道的包提示词 | `system`（截断后的正文）、`systemBytes`（完整长度）、`systemFingerprint`、`systemTruncated`、可选的 `workbench`（§4.0.17） |
 | `session/end` | 一个**终结性**会话结束时（子会话有；可续的会话没有——见下文） | `reason`（`completed` \| `aborted`）、`turns` |
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
@@ -164,7 +164,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各
 | `step/end` | 一次模型调用结束时 | `index`、`reason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`） |
 | `llm/call` | 一个请求即将发出时 | `model`、`messages`（数量）、`tools`（名字），可选的 `temperature`、`maxTokens` |
 | `user/message` | 用户输入被接受时（在轮次开始时，或在支持转向的界面上于轮次中途——该界面在收下输入时写这一行，而循环只会在下一个步边界把文本放到模型面前，绝不会写第二行） | `text`、`attachments`（数组） |
-| `assistant/message` | 某一步的模型输出 | `text`、`stopReason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`），可选的 `partial`、可选的 `reasoning`（§4.0.15）、`usage`（`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`，可选的 `uncachedInputTokens`——§4.0.15）、`durationMs` |
+| `assistant/message` | 某一步的模型输出 | `text`、`stopReason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`），可选的 `partial`、可选的 `reasoning`（§4.0.15）、`usage`（`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`，可选的 `uncachedInputTokens`——§4.0.15）、`durationMs`、可选的 `firstTokenMs`（§4.0.20） |
 | `tool/call` | 工具即将运行时 | `callId`、`tool`、`args`（对象） |
 | `tool/result` | 工具结束时 | `callId`、`tool`、`ok`（布尔）、`output`，可选的 `code`（当 `ok` 为 false 时）、`truncated`、`meta`（自由形式的工具事实：`exitCode`、`bytes`、`durationMs`、……；`read_image` 把 `imagePath`/`mediaType`/`bytes` 放在这里——§4.0.2） |
 | `approval/request` | 一个工具需要同意 | `approvalId`、`callId`、`tool`、`args`、`reason`，可选的 `timeoutMs`，可选的 `kind`（工具是 `ask_user`、答案就是 decision 的 `note` 时写 `question`） |
@@ -182,7 +182,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各
 | `compaction/end` | 事务关闭 | `ok`（布尔），可选的 `reason`（`empty` \| `error` \| `already compacted`） |
 | `compaction/summary-error` | 摘要没能产出，所以历史仍然可见（§4.0.6） | `reason`（`empty` \| `error`）、`message` |
 | `request/header` | 循环为它即将发出的请求命名（§4.0.7） | `reason`（`initial` \| `series` \| `change` \| `resume`）、`model`、`messages`（数量）、`tools`（名字） |
-| `request/context` | 循环记录一个请求实际携带了什么（§4.0.9） | 可选的 `provider`、`model`、`messages`（数量）、`tools`（数量）、可选的 `temperature`、可选的 `maxTokens`、可选的 `stop`、`systemBytes`、`systemFingerprint` |
+| `request/context` | 循环记录一个请求实际携带了什么（§4.0.9） | 可选的 `provider`、`model`、`messages`（数量）、`tools`（数量）、可选的 `temperature`、可选的 `maxTokens`、可选的 `stop`、`systemBytes`、`systemFingerprint`、可选的 `toolsFingerprint`、可选的 `pruned`、可选的 `prunedBytes`、可选的 `pruneBlocked`、可选的 `cacheMode`、可选的 `cacheScope`、可选的 `cacheRewrite` |
 | `assistant/attempt` | 一次**没有**成为可见答案的 provider 尝试（§4.0.7） | `attempt`（从 0 开始）、`outcome`（`retry` \| `error` \| `cancelled`）、`retryable`（布尔），可选的 `message`，可选的 `code` |
 | `agent/inbox` | 对持久输入队列的一次改动（§4.0.8） | `target`（`next turn` \| `next step`）、`start`、`removed`、`inserted`（`[{id,text}]`） |
 | `agent/status` | 一个常驻循环进入或离开某个阶段（§4.0.8） | `phase`（`running` \| `maintenance` \| `idle`） |
@@ -192,6 +192,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这三十八种类型各
 | `terminal/end` | `terminal/run` 的那条命令结束、被取消，或者根本没拿到退出码（§4.0.12） | `command`、`cwd`、`exitCode`、`durationMs`、`cancelled`、`stdoutTail`、`stderrTail`、可选 `message` |
 | `workbench/switch` | 会话换了它正在跑的能力包（§4.0.14） | `workbench`（现在生效的 slug）、可选 `from`（它之前的那个 slug） |
 | `command/run` | 界面接受并记录了一条斜杠命令（§4.0.16） | `command`（规范文本）、`name`（不带斜杠的命令名）、`outcome`（`handled`） |
+| `progress/update` | 模型报告了一件长任务干到哪了（§4.0.19） | `text`（一行，至多 512 字节）、可选 `percent`（0–100） |
 
 三个 `goal/*` 载荷上可选的 `revision` 是多写者续作用来在**写入之前**判断自己是否
 仍然是推进该目标的那个写者的版本号：写者读取日志里最新的 `revision`，仅当自己的
@@ -317,7 +318,7 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 
 | 成员 | 类型 | 何时 |
 |     |     |     |
-| `kind` | `file` \| `image` \| `diff` | 总是 |
+| `kind` | `file` \| `image` \| `audio` \| `video` \| `diff` | 总是 |
 | `id` | 32 个十六进制字符 | 当发送方上传了字节时；指定 `<dataDir>/blobs/` 里的一个文件 |
 | `mediaType` | 字符串 | 当发送方声明了它时 |
 | `name` | 字符串 | 当发送方给文件起了名时 |
@@ -328,7 +329,9 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 而这是刻意的：日志的每一个读者都要为它的尺寸付账——投影、分叉、索引，以及每一个
 `GET /events` 分页（它返回整条事件行）——日志是只追加的，所以一个错误永远删不掉，
 而分叉会原样复制事件，所以一张截图要花掉它字节数的两倍。需要像素的读者必须向服务器
-要，并且可以假定 `id` 不存在（一个 `kind:"file"` 附件根本没有正文）。
+要，并且可以假定 `id` 不存在（一个 `kind:"file"` 附件根本没有正文）。一条 `image`、
+`audio` 或 `video` 引用会在构建这一轮时变成模型可见的内容分段；`diff` 仍是模型可以按
+文本读取的内容。
 
 ### 4.0.2 `tool/result` 图像
 
@@ -519,7 +522,7 @@ id，都会在写出第一个事件之前失败。这就是让子会话挺过重
 `request/header` 回答请求*为什么*存在。`request/context` 回答*它携带了什么*，这是当
 两次对同一条日志的运行对某个答案意见不一致时你要问的问题。
 
-  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,stop?,systemBytes,systemFingerprint}`
+  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,stop?,systemBytes,systemFingerprint,toolsFingerprint?,pruned?,prunedBytes?,pruneBlocked?,cacheMode?,cacheScope?,cacheRewrite?}`
   对每个请求写一次，紧跟 `request/header` 之后，并且在 `llm/call` 之前再写一次。
 
 每个成员都是一个标量或一份摘要：
@@ -531,11 +534,18 @@ id，都会在写出第一个事件之前失败。这就是让子会话挺过重
 | `messages` | 发出了多少条消息。 |
 | `tools` | 发出了多少份工具规格（一个计数，不是名字：`request/header` 已经携带了名字）。 |
 | `temperature`、`maxTokens`、`stop` | 仅当确实配置了时存在。循环施加的默认值不作为调用方的选择报告。 |
-| `systemBytes` | 系统提示词的字节长度。 |
-| `systemFingerprint` | 16 个小写十六进制字符：系统提示词的 FNV 1a 64。 |
+| `systemBytes` | 这次请求打头的那段 system 块（任何 hook 改写之后）的字节长度。没有这样的块时为 `0`。 |
+| `systemFingerprint` | 16 个小写十六进制字符：同一段块的 FNV 1a 64。改写提示词的 hook 会让这个值移动——这是刻意的：它描述的是发出去的字节，而 `session/system` 记录的是配置。 |
+| `toolsFingerprint` | 16 个小写十六进制字符：对按请求顺序排列的工具表做的 FNV 1a 64——每份规格的名字、描述与规范序列化后的参数 schema。请求没有携带工具时缺席，本成员出现之前写下的行里也缺席。它存在是因为名字列表看不见一次描述改动，而那次改动照样会重写缓存前缀，效果与新增一个工具相同。 |
+| `pruned` | 这次请求缩短了几条工具结果。缺席表示一条也没有：历史按日志折出来的样子原样发出。这个数字描述的是发出去的字节——没有任何 `tool/result` 记录被改动，日志保留每一个字节。 |
+| `prunedBytes` | 这些结果未修剪时会携带的字节数减去实际携带的字节数。只要 `pruned` 存在就至少为 1，因为不省字节的修剪根本不会施加。 |
+| `pruneBlocked` | 当配置了修剪、但该线路的缓存策略禁止重写历史时为 `true`，此时历史原样发出。拒绝要被报告出来，而不是看起来像一次什么都没找到的修剪。 |
+| `cacheMode`、`cacheScope`、`cacheRewrite` | 这次请求实际是在哪份策略下构造的：`automatic`/`explicit`/`unknown`、`shared`/`account`/`unknown`，以及是否允许重写历史。本成员出现之前写下的行里缺席，此时读者按 `provider` 回落到自己那张表。它们存在是因为操作者的声明住在 `config.json` 里，而日志必须在一台从没见过那份文件的机器上保持原意。 |
 
 **系统提示词本身永不在这里重复。** 它已经在 `session/start` 上了；逐步复制它会让这一行
-成为日志里最大的一行，而新增信息最少。指纹是变更检测器，不是安全边界：能够选择提示词
+成为日志里最大的一行，而新增信息最少。两个成员描述的都是**发出去**的那段块：`pre-step`
+或 `request` 的 hook 可能改写它；那时这一行与 `session/system` 的不一致是刻意的——一个说
+发出去的是什么，另一个说配置的是什么。指纹是变更检测器，不是安全边界：能够选择提示词
 的对手本来就在写日志。它的定义是冻结的（`hearth_core::digest::fingerprint`），因为这些
 值会被写下来、之后被比较——一份随编译器升级而漂移的摘要会让每一份存下来的指纹变成谎话。
 
@@ -815,7 +825,7 @@ chat-completions 方言把 `prompt_tokens` 定义为命中加未命中，而 Mes
 
 | 成员 | 类型 | 何时出现 |
 |     |     |     |
-| `system` | 字符串 | 按 `session/start` 同样的 8 KiB 规则截断后的正文；非空 |
+| `system` | 字符串 | 按 `session/start` 同样的 128 KiB 规则截断后的正文；非空 |
 | `systemBytes` | 数字 | **完整**提示词在截断前的字节长度 |
 | `systemFingerprint` | 字符串 | 完整提示词的 FNV-1a，与 `request/context` 报的是同一个值 |
 | `systemTruncated` | 布尔 | `system` 是否是截断后的前缀 |
@@ -852,6 +862,44 @@ chat-completions 方言把 `prompt_tokens` 定义为命中加未命中，而 Mes
    这是一个标签，不是生命周期事件。
 4. **索引跟着日志走。** SQLite 的 `title` 列由日志重建，只在内存里生效的改名会在
    重启后变回去；重建路径折叠同一条规则。
+
+### 4.0.19 `progress/update`
+
+一件长任务可以说明自己干到哪了，而不必花掉一条模型必须回答的消息。`progress`
+工具把一行交给循环，循环在它的 `tool/result` 之后追加这一行。它是给操作者的事实，
+不是给模型的指令。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `text` | 字符串 | 一行，非空且至多 512 字节；更长的行由写者裁断并以 `…` 结尾 |
+| `percent` | 整数 | 可选，0–100；工作没有可数的终点时省略 |
+
+规则：
+
+1. **只有工具结果能生产它。** 循环从一次已结束调用的 `meta.progress` 读出载荷并
+   自己追加；工具不能写事件，`post-tool` 钩子也不能伪造或抹掉这个成员。`text` 缺失或
+   全空白时不写行；`percent` 越界时丢掉这个成员、正文照写，而不是写一个契约描述不了的
+   数字。
+2. **它永不进入模型历史。** 模型收到的是确认这次更新的工具结果，不是它自己那句话
+   的第二份副本。把 `progress/update` 行放回提示词的重放，会改变下一轮被要求做的事。
+3. **最后一行就是当前状态。** 读者画最新的一条，旧行作为历史保留；进度前进时不重写
+   任何记录。
+4. **不认识的成员是数据。** 与 §4 其余部分一样，读者只渲染自己读懂的部分，绝不因为
+   载荷长大而拒绝整份日志。
+
+### 4.0.20 `assistant/message`：首 token 时刻
+
+`firstTokenMs` 是从请求开始到第一个非空输出增量的毫秒数——可见文本、推理或工具调用
+参数都算。它是可选的：毫秒时钟量不出与请求开始同一毫秒到达的首 token，被取消或失败的
+流也可能根本没有输出增量。
+
+这个成员让读者不必猜就能得到解码窗口：`durationMs - firstTokenMs` 是产出输出所用的
+时间，输出 token 除以它就是解码速度。**缺席不是零。** 找不到 `firstTokenMs` 的读者
+MUST 让 TTFT 与解码速度留空；拿整段 `durationMs` 代替，会把排队和首 token 等待悄悄
+算进一个标着“解码”的数字里。
+
+写者记录的是最终消息所来自那次尝试的首个增量。任何输出之前发生的重试会重置测量，所以
+这个数字描述的是用户看到的答案，而不是一次被放弃的尝试。
 
 ## 5. 只追加，永不重写
 

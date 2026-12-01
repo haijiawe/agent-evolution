@@ -103,16 +103,39 @@ impl CatalogEntry {
 /// Every child row on a log, oldest first. A row at an unknown version or with a
 /// missing required member is skipped, not fatal: the catalog is data.
 pub fn fold(events: &[Event]) -> Vec<CatalogEntry> {
-    let mut out = Vec::new();
+    let mut fold = CatalogFold::new();
     for event in events {
-        if event.typ != EventType::SUBAGENT_CATALOG.as_str() {
-            continue;
-        }
-        if let Some(entry) = event.payload.as_ref().and_then(CatalogEntry::from_payload) {
-            out.push(entry);
+        fold.push(event);
+    }
+    fold.finish()
+}
+
+/// The same fold, fed one record at a time, so a streaming reader never has to
+/// hold the whole log.
+#[derive(Debug, Default)]
+pub struct CatalogFold {
+    entries: Vec<CatalogEntry>,
+}
+
+impl CatalogFold {
+    pub fn new() -> CatalogFold {
+        CatalogFold {
+            entries: Vec::new(),
         }
     }
-    out
+
+    pub fn push(&mut self, event: &Event) {
+        if event.typ != EventType::SUBAGENT_CATALOG.as_str() {
+            return;
+        }
+        if let Some(entry) = event.payload.as_ref().and_then(CatalogEntry::from_payload) {
+            self.entries.push(entry);
+        }
+    }
+
+    pub fn finish(self) -> Vec<CatalogEntry> {
+        self.entries
+    }
 }
 
 /// The set of names already committed, for [`crate::names::reserve`].
@@ -161,6 +184,25 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].child_id, "s_a");
         assert_eq!(rows[1].child_id, "s_b");
+    }
+
+    #[test]
+    fn a_streaming_fold_matches_the_slice_fold() {
+        let a = CatalogEntry::new("s_a", Mode::OneShot).with_name("agent-1");
+        let b = CatalogEntry::new("s_b", Mode::Continuable).with_name("agent-2");
+        let mut events = vec![
+            Event::new("s_parent", EventType::SESSION_START, None),
+            a.event("s_parent"),
+            b.event("s_parent"),
+        ];
+        for (index, event) in events.iter_mut().enumerate() {
+            event.seq = index as u64 + 1;
+        }
+        let mut cursor = CatalogFold::new();
+        for event in &events {
+            cursor.push(event);
+        }
+        assert_eq!(cursor.finish(), fold(&events));
     }
 
     #[test]

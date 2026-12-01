@@ -36,6 +36,26 @@
           "floor": 25000
         },
         {
+          "name": "session_append_shipped",
+          "unit": "events/sec",
+          "value": 36875.6596,
+          "samples": 20,
+          "p50": 33524.8277,
+          "p95": 36639.3837,
+          "tolerance": 0.35,
+          "floor": 20000
+        },
+        {
+          "name": "session_open_10k",
+          "unit": "ms",
+          "value": 0.0258,
+          "samples": 20,
+          "p50": 0.0288,
+          "p95": 0.0633,
+          "tolerance": 0.35,
+          "ceiling": 5
+        },
+        {
           "name": "session_replay_10k",
           "unit": "events/sec",
           "value": 135271.1594,
@@ -53,6 +73,26 @@
           "p50": 96461.2291,
           "p95": 131102.1444,
           "tolerance": 0.1
+        },
+        {
+          "name": "session_inbox_10k",
+          "unit": "events/sec",
+          "value": 484399.1503,
+          "samples": 20,
+          "p50": 468781.1446,
+          "p95": 483005.1965,
+          "tolerance": 0.35,
+          "floor": 150000
+        },
+        {
+          "name": "session_turn_facts_10k",
+          "unit": "events/sec",
+          "value": 481999.7901,
+          "samples": 20,
+          "p50": 477626.5628,
+          "p95": 481104.2459,
+          "tolerance": 0.35,
+          "floor": 150000
         },
         {
           "name": "event_roundtrip",
@@ -101,6 +141,16 @@
           "floor": 25000
         },
         {
+          "name": "session_append_shipped",
+          "unit": "events/sec",
+          "value": 40662.1423,
+          "samples": 19,
+          "p50": 31826.558,
+          "p95": 40662.1423,
+          "tolerance": 0.35,
+          "floor": 20000
+        },
+        {
           "name": "session_open_10k",
           "unit": "ms",
           "value": 0.24,
@@ -123,11 +173,31 @@
         {
           "name": "session_projection_10k",
           "unit": "events/sec",
-          "value": 84630.1493,
+          "value": 149677.5198,
           "samples": 20,
-          "p50": 83258.1235,
-          "p95": 84614.8965,
+          "p50": 129639.8088,
+          "p95": 143504.5534,
           "tolerance": 0.1
+        },
+        {
+          "name": "session_inbox_10k",
+          "unit": "events/sec",
+          "value": 252346.1887,
+          "samples": 20,
+          "p50": 199338.9919,
+          "p95": 243639.7835,
+          "tolerance": 0.35,
+          "floor": 150000
+        },
+        {
+          "name": "session_turn_facts_10k",
+          "unit": "events/sec",
+          "value": 247007.5041,
+          "samples": 20,
+          "p50": 212563.7957,
+          "p95": 232684.2219,
+          "tolerance": 0.35,
+          "floor": 150000
         },
         {
           "name": "event_roundtrip",

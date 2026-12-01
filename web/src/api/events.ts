@@ -81,6 +81,13 @@ export interface CommandRunPayload {
   idempotencyKey?: string;
 }
 
+/** One line of a long task's progress; a fact for the reader, never a message. */
+export interface ProgressUpdatePayload {
+  text?: string;
+  /** 0-100, absent when the work has no countable end. */
+  percent?: number;
+}
+
 /** The pack prompt a resident loop uses, written once after an HTTP-created start. */
 export interface SessionSystemPayload {
   system?: string;
@@ -165,6 +172,11 @@ export interface AssistantMessagePayload {
   partial?: boolean;
   usage?: Usage;
   durationMs?: number;
+  /**
+   * Milliseconds from the request start to the first non-empty output delta
+   * (events-v1.md §4.0.20). Absent when the clock could not measure one.
+   */
+  firstTokenMs?: number;
 }
 
 export interface ToolCallPayload {
@@ -239,6 +251,22 @@ export interface RequestContextPayload {
   systemBytes?: number;
   /** Stable fingerprint of the system prompt; not a checksum of trust. */
   systemFingerprint?: string;
+  /** Same idea as {@link systemFingerprint}, over the tool table in send order. */
+  toolsFingerprint?: string;
+  /** Old tool results shortened for this request only (§4.0.9). */
+  pruned?: number;
+  /** Bytes those trims gave back; absent when nothing was trimmed. */
+  prunedBytes?: number;
+  /**
+   * True when the operator asked for a trim and the line's policy refused it.
+   * Saying "blocked" is the point: a silently skipped knob is a lie.
+   */
+  pruneBlocked?: boolean;
+  /** What the line's cache promises, as the loop resolved it (§4.0.9). */
+  cacheMode?: 'automatic' | 'explicit' | 'unknown' | string;
+  cacheScope?: 'shared' | 'account' | 'unknown' | string;
+  /** Whether the policy lets a request rewrite the prefix to save money. */
+  cacheRewrite?: boolean;
 }
 
 /** One command a person ran in the IDE terminal, written before it starts. */
@@ -311,6 +339,7 @@ export interface KnownEventPayloads {
   'terminal/end': TerminalEndPayload;
   'context/compressed': ContextCompressedPayload;
   'command/run': CommandRunPayload;
+  'progress/update': ProgressUpdatePayload;
   error: ErrorPayload;
 }
 
@@ -361,6 +390,7 @@ export const KNOWN_EVENT_TYPES: readonly KnownEventType[] = [
   'terminal/run',
   'terminal/end',
   'context/compressed',
+  'progress/update',
   'error',
 ] as const;
 

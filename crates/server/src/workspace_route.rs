@@ -28,7 +28,7 @@
 //! outside it.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -242,14 +242,18 @@ pub type SharedBackend = Arc<dyn WorkspaceBackend>;
 /// created, because a GET must not manufacture a session (this is the same
 /// reason `goal_route` exists instead of using `Store::open`).
 pub fn workspace_of(log_path: &Path) -> Result<String, Problem> {
-    let text = match fs::read_to_string(log_path) {
-        Ok(text) => text,
+    let file = match fs::File::open(log_path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(Problem::NoSession)
         }
         Err(_) => return Err(Problem::Read),
     };
-    for line in text.lines() {
+    for line in BufReader::new(file).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(_) => return Err(Problem::Read),
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -1208,6 +1212,24 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("scratch");
         path
+    }
+
+    #[test]
+    fn workspace_of_reads_the_start_record_from_the_log() {
+        let root = scratch("workspace-of");
+        let log = root.join("s1.jsonl");
+        let event = Event::new(
+            "s1",
+            hearth_core::EventType("session/start"),
+            Some(serde_json::json!({"workspace": "E:/ws"})),
+        );
+        fs::write(&log, format!("{}\n", event.canonical().expect("event"))).expect("log");
+
+        assert_eq!(workspace_of(&log).expect("workspace"), "E:/ws");
+        assert_eq!(
+            workspace_of(&root.join("missing.jsonl")),
+            Err(Problem::NoSession)
+        );
     }
 
     #[test]

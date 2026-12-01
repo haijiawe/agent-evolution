@@ -1,6 +1,7 @@
 # 16 —— 从 DSH 搬过来的界面
 
 **状态：** 已交付（三列外壳、设计令牌与亮暗主题、左栏导航、新建会话页、会话头部与工作台切换器、外观设置页、右栏停靠 chrome、文件/终端/手稿三条包声明页、跨包计划页与计划摘要条、改动页的 diff + 终端双区、回合尾的本轮改动摘要与精准定位、旧 Transcript 回退路径的改动行、停靠状态与右栏宽度的本地记忆、左栏版本号、自建右栏浏览器页签、工具卡档位收敛、结构化附件与图片通路、长会话有界首屏与向前分页、回合尾真实分叉、助手消息级分叉、压缩摘要卡与渲染路径词条补齐）。
+**读法：** 本文按时间顺序追加，同一件东西可能先写「没接」、后写「接上了」。判现状时以更晚的小节与代码为准，不要只读 §4 的某一行；缓存策略与统计条徽标见 [24-adr-prompt-cache.md](24-adr-prompt-cache.md) §5.3。
 **决策人：** 用户（「通用的话就做成 dsh 的 UI 吧，他那边你可以拿去用了」）
 **不取代：** [15-workbenches.md](15-workbenches.md) 定义能力包与后端；本文只讲界面从哪来、搬了什么、刻意没搬什么、以及归属。
 
@@ -345,7 +346,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | 步数 | 已落定的 `assistant/message` 条数 | — |
 | 模型用时 | `assistant/message` 的 `durationMs`，折算成 `stepStartTime = ts − durationMs`、`completedTime = ts` | 不给 `timing`，这条不计（不是按 0 计） |
 | 工具用时 | `tool/result` 的 `meta.durationMs`，折算成 `callTime = ts`、`time = ts + durationMs` | 这条不参与统计 |
-| 首字延迟 / 解码速度 | 需要首 token 时刻，本树没有记（SSE 只在结束时落一条 `assistant/message`） | `firstTokenTime: null`，原件对 null 的处理就是「留空」 |
+| 首字延迟 / 解码速度 | 2026-11-30 起由 `assistant/message.firstTokenMs` 提供（请求开始→第一个输出增量，契约 §4.0.20） | 旧日志没有这个成员时 `firstTokenTime: null`，原件对 null 的处理就是「留空」，不拿整次调用冒充解码窗口 |
 
 **用量条（`UsagePill`）没有接。** 它要 `TokenUsageProjection` 的三个互斥桶——`uncachedInputTokens`、`cacheReadTokens`、`cacheWriteTokens`，而本树契约里的 `usage.inputTokens` 只写了字段名，没写它是否已含缓存读取。两种读法会得出两个不同的命中率（差一个 `cacheReadTokens` 的量级），那是猜不是报。接它之前要么把语义写进契约，要么让日志同时记下未命中部分。
 
@@ -520,7 +521,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 ### 4.27 `session/system`：HTTP 会话的上下文正文有真实来源
 
 - **问题不是投影，是日志缺字段**：HTTP 层创建 `session/start` 时 resident loop 还没出现，它不知道下一轮会用哪个能力包，所以 seq 1 只有 `workspace/model/startedBy/workbench`，没有 `system`；`Agent::ensure_session` 看到 `last_seq > 0` 又直接返回，Web 路径永远拿不到 CLI 路径才有的 `session/start.system`。原来的上下文节点只能一直显示「系统提示正文未写入日志」——真实，但空。
-- **新增一次性事件 `session/system`**：`EventType::SESSION_SYSTEM = "session/system"`，payload `{system, systemBytes, systemFingerprint, systemTruncated, workbench?}`。`ensure_system_logged()` 对已有 `session/start` 的日志先扫是否已有 `session/start.system` 或 `session/system`；没有就用与 `session/start` 相同的 8 KiB 裁剪规则写一条，`systemBytes` 是完整长度，`system` 是裁剪后的正文。CLI 日志已有 `system` 时绝不重复写；`workbench/switch` 后的新 Agent 会重新写，投影遇切换先清旧正文再等新事件，避免旧正文配新指纹。
+- **新增一次性事件 `session/system`**：`EventType::SESSION_SYSTEM = "session/system"`，payload `{system, systemBytes, systemFingerprint, systemTruncated, workbench?}`。`ensure_system_logged()` 对已有 `session/start` 的日志先扫是否已有 `session/start.system` 或 `session/system`；没有就用与 `session/start` 相同的 128 KiB 裁剪规则写一条，`systemBytes` 是完整长度，`system` 是裁剪后的正文。CLI 日志已有 `system` 时绝不重复写；`workbench/switch` 后的新 Agent 会重新写，投影遇切换先清旧正文再等新事件，避免旧正文配新指纹。
 - **不改 `request/context` 的既有契约**：每条请求仍然只记 `systemBytes/systemFingerprint`，不复制整段提示词进历史；正文由 `session/system` 提供。`web/src/state/rows.ts` 的 `RowAccumulator` 捕获 `session/start` 与 `session/system` 的 `system`，填给后续 `request/context`；`session/system` 自身返回 `null`，不在转录里重复显示整段提示词。
 - **真机顺序（新会话 `s_e0xyej3z0bepcjgknf4w3yhwmg`）**：`1 session/start → 2 turn/start → 3 user/message → 4 session/system → 5 command/run → 6 step/start → 7 request/header → 8 request/context → 9 llm/call → ...`。seq 4 的 `system` 以 `<!-- workbench:general -->` 开头，`systemBytes=1635`，`systemFingerprint=7926158c3820e68b`；seq 8 的 `request/context` 报同一组字节与指纹。浏览器详细档展开 `System prompt` 后显示这段真实中文提示词，不是 UI 拼出来的。
 - **验收截图**：`D:\tmp-shots\audit-context-live-en-final.png`（1280×960 英文亮色详细档，同一屏可见 `/plan Done` 命令节点、Context injection 的 1635 bytes / 指纹、System prompt 的真实正文、统计条 `1 turn · 1 step`、`Sequence 14 Online`）；`D:\tmp-shots\audit-turn-tail-en-final.png` 滚到回合尾，证明英文标点为 `turn 1 ended (error)` 而不是中文全角括号。`D:\tmp-shots\audit-command-live-en.png` 是标点修复前的对照图。

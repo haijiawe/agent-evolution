@@ -153,58 +153,184 @@ struct TurnBlock {
 /// The function is pure: it reads the slice, returns a value, performs no I/O and
 /// keeps no state.
 pub fn plan_compaction(events: &[Event], keep_turns: usize) -> Result<CompactPlan> {
-    let keep_turns = if keep_turns == 0 {
-        DEFAULT_KEEP_TURNS
-    } else {
-        keep_turns
-    };
+    let mut planner = CompactionPlanner::new(keep_turns);
+    for event in events {
+        planner.push(event)?;
+    }
+    Ok(planner.finish())
+}
 
-    // Validate before reasoning: every later rule assumes log order, and a slice
-    // out of order would produce a plan naming the wrong events.
-    let mut prev = 0u64;
-    for (i, event) in events.iter().enumerate() {
+/// The streaming form of [`plan_compaction`].
+///
+/// Feed events in log order with [`push`](Self::push), then call
+/// [`finish`](Self::finish). The builder keeps only the metadata the selector
+/// needs — turn spans, tool-pair spans, the last seq already summarized, and the
+/// last seq seen — so a store reader can plan a large log without retaining
+/// every payload. `finish` applies the same rules as [`plan_compaction`].
+#[derive(Debug)]
+pub struct CompactionPlanner {
+    keep_turns: usize,
+    index: usize,
+    prev_seq: u64,
+    last_seq: u64,
+    settled: u64,
+    turns: Vec<TurnBlock>,
+    spans: Vec<SeqSpan>,
+    current: SeqSpan,
+    open: bool,
+    calls: HashMap<String, u64>,
+}
+
+impl CompactionPlanner {
+    pub fn new(keep_turns: usize) -> Self {
+        Self {
+            keep_turns: if keep_turns == 0 {
+                DEFAULT_KEEP_TURNS
+            } else {
+                keep_turns
+            },
+            index: 0,
+            prev_seq: 0,
+            last_seq: 0,
+            settled: 0,
+            turns: Vec::new(),
+            spans: Vec::new(),
+            current: SeqSpan::new(0, 0),
+            open: false,
+            calls: HashMap::new(),
+        }
+    }
+
+    /// Feed one event. A zero seq or a seq that does not ascend is refused with
+    /// the same [`ERR_INVALID_LOG`] message the slice form uses; the index in
+    /// that message is the event's position in this stream.
+    pub fn push(&mut self, event: &Event) -> Result<()> {
         if event.seq == 0 {
             return Err(Error::new(
                 ErrorKind::NotDense,
-                format!("{ERR_INVALID_LOG}: event at index {i} has seq 0"),
+                format!("{ERR_INVALID_LOG}: event at index {} has seq 0", self.index),
             ));
         }
-        if event.seq <= prev {
+        if event.seq <= self.prev_seq {
             return Err(Error::new(
                 ErrorKind::NotDense,
                 format!(
-                    "{ERR_INVALID_LOG}: seq {} at index {i} does not follow {prev}",
-                    event.seq
+                    "{ERR_INVALID_LOG}: seq {} at index {} does not follow {}",
+                    event.seq, self.index, self.prev_seq
                 ),
             ));
         }
-        prev = event.seq;
-    }
-    let Some(last) = events.last() else {
-        return Ok(CompactPlan::default());
-    };
-    let last_seq = last.seq;
+        let previous = self.prev_seq;
+        self.prev_seq = event.seq;
+        self.last_seq = event.seq;
+        self.index += 1;
 
-    // Rule 3: everything up to the last summary is already replaced.
-    let mut settled = 0u64;
-    for event in events {
-        if event.typ != EventType::COMPACTION_SUMMARY.as_str() {
-            continue;
+        // Rule 3: everything up to the last summary is already replaced.
+        if event.typ == EventType::COMPACTION_SUMMARY.as_str() {
+            let (_, end) = replaced_span(event);
+            if end > self.settled {
+                self.settled = end;
+            }
         }
-        let (_, end) = replaced_span(event);
-        if end > settled {
-            settled = end;
+
+        let typ = event.typ.as_str();
+        if typ == EventType::TURN_START.as_str() {
+            if self.open {
+                // A new turn while the previous one is still open means its
+                // turn/end is missing. Keep the block so no cut can land inside
+                // it, but mark it unclosed so it is never chosen as a boundary.
+                self.current.to = previous;
+                self.turns.push(TurnBlock {
+                    span: self.current,
+                    closed: false,
+                });
+                self.spans.push(self.current);
+            }
+            self.current = SeqSpan::new(event.seq, event.seq);
+            self.open = true;
+        } else if typ == EventType::TURN_END.as_str() {
+            if self.open {
+                self.current.to = event.seq;
+                self.turns.push(TurnBlock {
+                    span: self.current,
+                    closed: true,
+                });
+                self.spans.push(self.current);
+                self.open = false;
+            } else {
+                // A turn/end whose turn/start is lost (a log tail): the projection
+                // synthesises a turn from it, so it is a one-event turn here too.
+                let span = SeqSpan::new(event.seq, event.seq);
+                self.turns.push(TurnBlock { span, closed: true });
+                self.spans.push(span);
+            }
+        } else if self.open {
+            self.current.to = event.seq;
+        } else if event.turn != 0 {
+            // Mid-turn start: the log begins inside a turn, so the first event
+            // carrying a turn number opens an implicit block.
+            self.current = SeqSpan::new(event.seq, event.seq);
+            self.open = true;
         }
+
+        // Rule 2: a call and its result are one atomic unit. Calls are keyed by
+        // the same alias precedence the projection uses.
+        if typ == EventType::TOOL_CALL.as_str() {
+            if let Some(id) = payload_call_id(event.payload.as_ref()) {
+                self.calls.entry(id).or_insert(event.seq);
+            }
+        } else if typ == EventType::TOOL_RESULT.as_str() {
+            if let Some(id) = payload_call_id(event.payload.as_ref()) {
+                if let Some(&call_seq) = self.calls.get(&id) {
+                    self.spans.push(SeqSpan::new(call_seq, event.seq));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Close the last turn and apply the selector rules accumulated so far.
+    pub fn finish(mut self) -> CompactPlan {
+        if self.open && self.last_seq != 0 {
+            self.current.to = self.last_seq;
+            self.turns.push(TurnBlock {
+                span: self.current,
+                closed: false,
+            });
+            self.spans.push(self.current);
+        }
+        finish_plan(
+            self.turns,
+            self.spans,
+            self.settled,
+            self.last_seq,
+            self.keep_turns,
+        )
+    }
+}
+
+/// Plan a compaction by streaming the store instead of materialising its events.
+pub fn plan_compaction_from_store(store: &Store, keep_turns: usize) -> Result<CompactPlan> {
+    let mut planner = CompactionPlanner::new(keep_turns);
+    store.read_from(0, |event| planner.push(event))?;
+    Ok(planner.finish())
+}
+
+fn finish_plan(
+    turns: Vec<TurnBlock>,
+    spans: Vec<SeqSpan>,
+    settled: u64,
+    last_seq: u64,
+    keep_turns: usize,
+) -> CompactPlan {
+    if last_seq == 0 {
+        return CompactPlan::default();
     }
     let mut from = settled.saturating_add(1);
     if from > last_seq {
-        return Ok(CompactPlan::default()); // the whole log is already summarized
+        return CompactPlan::default(); // the whole log is already summarized
     }
 
-    let (turns, mut spans) = turn_blocks(events);
-
-    // Rule 2: tool pairs widen the atomic units.
-    spans.extend(tool_pair_spans(events));
     let atomic = merge_spans(spans);
 
     // A plan must also *start* on an atomic boundary: a range that begins inside a
@@ -221,7 +347,7 @@ pub fn plan_compaction(events: &[Event], keep_turns: usize) -> Result<CompactPla
         idx -= 1; // an unclosed turn can never be a boundary; look further back
     }
     if idx < 0 {
-        return Ok(CompactPlan::default());
+        return CompactPlan::default();
     }
 
     // A candidate cut that would split an atomic unit retreats to the start of
@@ -229,115 +355,21 @@ pub fn plan_compaction(events: &[Event], keep_turns: usize) -> Result<CompactPla
     // asked to keep.
     let cut = retreat_cut(turns[idx as usize].span.to, &atomic);
     if cut < from {
-        return Ok(CompactPlan::default());
+        return CompactPlan::default();
     }
     // A range that holds no complete turn replaces nothing: it would swap a
     // session/start or a stray event for a summary and shrink no conversation.
     if !covers_turn(&turns, from, cut) {
-        return Ok(CompactPlan::default());
+        return CompactPlan::default();
     }
-    Ok(CompactPlan {
+    CompactPlan {
         from,
         to: cut,
         reason: format!(
             "replace seq {from}..{cut} with a summary; keep the last {keep_turns} of {} turns verbatim",
             turns.len()
         ),
-    })
-}
-
-/// Splits the log into turn blocks (in order) and the atomic spans they cover.
-/// Events that belong to no turn — `session/start`, a session-level error, a
-/// compaction marker — are not blocks: a cut is always allowed on either side of
-/// them.
-fn turn_blocks(events: &[Event]) -> (Vec<TurnBlock>, Vec<SeqSpan>) {
-    let mut blocks: Vec<TurnBlock> = Vec::new();
-    let mut spans: Vec<SeqSpan> = Vec::new();
-    let mut current = SeqSpan::new(0, 0);
-    let mut open = false;
-
-    for (i, event) in events.iter().enumerate() {
-        let typ = event.typ.as_str();
-        if typ == EventType::TURN_START.as_str() {
-            if open {
-                // A new turn while the previous one is still open means its
-                // turn/end is missing. Keep the block so no cut can land inside
-                // it, but mark it unclosed so it is never chosen as a boundary.
-                let last = events[i.saturating_sub(1)].seq;
-                current.to = last;
-                blocks.push(TurnBlock {
-                    span: current,
-                    closed: false,
-                });
-                spans.push(current);
-            }
-            current = SeqSpan::new(event.seq, event.seq);
-            open = true;
-        } else if typ == EventType::TURN_END.as_str() {
-            if open {
-                current.to = event.seq;
-                blocks.push(TurnBlock {
-                    span: current,
-                    closed: true,
-                });
-                spans.push(current);
-                open = false;
-            } else {
-                // A turn/end whose turn/start is lost (a log tail): the projection
-                // synthesises a turn from it, so it is a one-event turn here too.
-                let span = SeqSpan::new(event.seq, event.seq);
-                blocks.push(TurnBlock { span, closed: true });
-                spans.push(span);
-            }
-        } else if open {
-            current.to = event.seq;
-        } else if event.turn != 0 {
-            // Mid-turn start: the log begins inside a turn, so the first event
-            // carrying a turn number opens an implicit block.
-            current = SeqSpan::new(event.seq, event.seq);
-            open = true;
-        }
     }
-    if open {
-        if let Some(last) = events.last() {
-            current.to = last.seq;
-            blocks.push(TurnBlock {
-                span: current,
-                closed: false,
-            });
-            spans.push(current);
-        }
-    }
-    (blocks, spans)
-}
-
-/// One span per tool call that has a matching result. The span is a single atomic
-/// unit: compacting the call while keeping the result, or the reverse, leaves the
-/// projection holding half of a fact.
-///
-/// Calls are keyed by the same alias precedence the projection uses
-/// (`callId`/`call_id`/`id`), so the selector and the view can never disagree
-/// about which result belongs to which call.
-fn tool_pair_spans(events: &[Event]) -> Vec<SeqSpan> {
-    let mut spans: Vec<SeqSpan> = Vec::new();
-    let mut calls: HashMap<String, u64> = HashMap::new();
-    for event in events {
-        let typ = event.typ.as_str();
-        if typ == EventType::TOOL_CALL.as_str() {
-            let Some(id) = payload_call_id(event.payload.as_ref()) else {
-                continue; // an unreadable call can never be paired
-            };
-            calls.entry(id).or_insert(event.seq);
-        } else if typ == EventType::TOOL_RESULT.as_str() {
-            let Some(id) = payload_call_id(event.payload.as_ref()) else {
-                continue;
-            };
-            if let Some(&call_seq) = calls.get(&id) {
-                spans.push(SeqSpan::new(call_seq, event.seq));
-            }
-        }
-    }
-    spans
 }
 
 /// The `callId`/`call_id`/`id` alias chain, first non-empty wins — the same order
@@ -446,6 +478,22 @@ fn replaced_span(event: &Event) -> (SeqSpan, u64) {
         .unwrap_or(SeqSpan::new(1, event.seq));
     let settled = declared.to.max(event.seq);
     (declared, settled)
+}
+
+/// The seq range a `compaction/summary` event claims to replace, expressed as
+/// inclusive `(from, to)` bounds. Returns `None` for every other event type.
+///
+/// A summary with no readable `replaces` range is treated the same way
+/// [`replaced_span`] treats it: it covers everything up to its own seq. That is
+/// the strongest claim the record can make, so a writer checking for an
+/// overlapping range fails closed instead of appending a second summary for
+/// history that may already be represented.
+pub fn summary_range(event: &Event) -> Option<(u64, u64)> {
+    if event.typ != EventType::COMPACTION_SUMMARY.as_str() {
+        return None;
+    }
+    let span = replaced_span(event).0;
+    Some((span.from, span.to))
 }
 
 /// Appends exactly one `compaction/summary` event that replaces `[plan.from,
@@ -684,24 +732,30 @@ pub fn compact_log(
     keep_turns: usize,
     min_events: u64,
 ) -> Result<bool> {
-    // The plan is a pure function of the log, so the log is read once and the
-    // summary is built from the same snapshot that was planned. Reading twice could
-    // plan a range the second read no longer sees.
-    let mut events: Vec<Event> = Vec::new();
+    // Planning only needs the selector metadata, not the events themselves.
+    // The first pass keeps `CompactionPlanner` alive and drops each record as
+    // it is folded; the second pass collects only the planned range. The old
+    // shape held every `Event` (payload included) for the whole function.
+    let mut planner = CompactionPlanner::new(keep_turns);
+    let mut count = 0u64;
+    let mut session_id = String::new();
     store.read_from(1, |event| {
-        events.push(event.clone());
-        Ok(())
+        if session_id.is_empty() {
+            session_id = event.session.clone();
+        }
+        count += 1;
+        planner.push(event)
     })?;
 
     // Below the floor nothing worthwhile is compactable: the planner keeps the
     // recent tail verbatim, so a short log would lose at most a turn or two while
     // paying for a provider call and appending a record that can never be removed
     // (append-only).
-    if (events.len() as u64) < min_events {
+    if count < min_events {
         return Ok(false);
     }
 
-    let plan = plan_compaction(&events, keep_turns)?;
+    let plan = planner.finish();
     if plan.is_empty() {
         // The log is empty, already summarized, or the recent turns are all that is
         // left. That is an answer, not a failure, and it must not reach the caller
@@ -711,12 +765,15 @@ pub fn compact_log(
 
     // Exactly the events the plan covers, in log order: the summary replaces that
     // range and nothing else, so handing it the whole log (or the tail) would
-    // describe events the record does not claim.
-    let covered: Vec<Event> = events
-        .iter()
-        .filter(|event| event.seq >= plan.from && event.seq <= plan.to)
-        .cloned()
-        .collect();
+    // describe events the record does not claim. A record appended between the
+    // two passes is outside `from..=to` and is ignored.
+    let mut covered: Vec<Event> = Vec::new();
+    store.read_from(1, |event| {
+        if event.seq >= plan.from && event.seq <= plan.to {
+            covered.push(event.clone());
+        }
+        Ok(())
+    })?;
 
     // No fallback text: a summary that is not the model's words would become the
     // permanent record of what those events said.
@@ -725,10 +782,6 @@ pub fn compact_log(
     // the process dies here, a reader sees a `compaction/start` with no matching
     // `compaction/end` and knows a compaction was in flight — [`open_compaction`]
     // reports exactly that orphan, instead of a silent half-write.
-    let session_id = events
-        .first()
-        .map(|event| event.session.clone())
-        .unwrap_or_default();
     append_control(
         store,
         &session_id,

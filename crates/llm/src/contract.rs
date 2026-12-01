@@ -69,6 +69,19 @@ pub enum ContentPart {
         media_type: String,
         data: Vec<u8>,
     },
+    /// Audio bytes the operator asked to send as audio rather than as a
+    /// transcript. Only providers with a native inline-audio part receive it;
+    /// the others put an explicit omission note in the prompt.
+    Audio {
+        media_type: String,
+        data: Vec<u8>,
+    },
+    /// Video bytes; same rule as [`ContentPart::Audio`]. Gemini is the only
+    /// provider in this tree with a native inline-video part.
+    Video {
+        media_type: String,
+        data: Vec<u8>,
+    },
 }
 
 impl ContentPart {
@@ -80,6 +93,38 @@ impl ContentPart {
         Self::Image {
             media_type: media_type.into(),
             data: data.into(),
+        }
+    }
+
+    pub fn audio(media_type: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        Self::Audio {
+            media_type: media_type.into(),
+            data: data.into(),
+        }
+    }
+
+    pub fn video(media_type: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        Self::Video {
+            media_type: media_type.into(),
+            data: data.into(),
+        }
+    }
+
+    /// A short, explicit note used by a provider that cannot carry this part.
+    /// It goes through the text channel so the model is told what was dropped;
+    /// silently omitting an attachment would make the request look complete.
+    pub fn omitted(&self, provider: &str) -> String {
+        match self {
+            ContentPart::Text(_) => String::new(),
+            ContentPart::Image { media_type, .. } => {
+                format!("[image {media_type} omitted: {provider} does not accept inline images]")
+            }
+            ContentPart::Audio { media_type, .. } => {
+                format!("[audio {media_type} omitted: {provider} does not accept inline audio]")
+            }
+            ContentPart::Video { media_type, .. } => {
+                format!("[video {media_type} omitted: {provider} does not accept inline video]")
+            }
         }
     }
 }
@@ -99,9 +144,9 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// Images and other non-text pieces. Never serialized here: this is the
-    /// harness's own model of the message, and the JSON this struct produces is
-    /// compared byte for byte against frozen fixtures.
+    /// Images, audio and video. Never serialized here: this is the harness's own
+    /// model of the message, and the JSON this struct produces is compared byte
+    /// for byte against frozen fixtures.
     #[serde(skip)]
     pub parts: Vec<ContentPart>,
 }

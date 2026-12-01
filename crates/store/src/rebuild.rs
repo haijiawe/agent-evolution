@@ -5,7 +5,9 @@
 //! one transaction and commits only after every log has been folded. A crash
 //! leaves the previous index intact — never a half-built one.
 
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -81,38 +83,6 @@ fn field_string(payload: Option<&JsonValue>, names: &[&str]) -> String {
     String::new()
 }
 
-fn line_number(message: &str) -> Option<usize> {
-    let rest = message.strip_prefix("line ")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
-/// Keep the good prefix of a log. A final line without a newline is a torn
-/// append; an unparseable record ends the prefix at that line. A log from a
-/// different format generation is refused whole, not partly indexed.
-fn good_prefix(text: &str) -> Result<Vec<Event>> {
-    let content = if !text.is_empty() && !text.ends_with('\n') {
-        match text.rfind('\n') {
-            Some(index) => &text[..index],
-            None => "",
-        }
-    } else {
-        text
-    };
-    match hearth_core::event::parse_log(content) {
-        Ok(events) => Ok(events),
-        Err(error) if error.kind() == ErrorKind::UnsupportedVersion => Err(error),
-        Err(error) => {
-            let Some(line) = line_number(error.message()) else {
-                return Err(error);
-            };
-            let lines: Vec<&str> = content.lines().collect();
-            let keep = line.saturating_sub(1).min(lines.len());
-            hearth_core::event::parse_log(&lines[..keep].join("\n"))
-        }
-    }
-}
-
 #[derive(Default)]
 struct FoldState {
     created_at: i64,
@@ -171,27 +141,84 @@ fn message_text(payload: Option<&JsonValue>) -> String {
     field_string(payload, &["text", "content"])
 }
 
+/// Fold one log without keeping its records. A final line without a newline is
+/// a torn append; an unparseable record ends the prefix at that line. A log from
+/// a different format generation is refused whole, not partly indexed; a
+/// non-dense sequence or duplicate id is also refused whole, because those are
+/// properties of the file rather than of its tail.
 fn scan_session_log(id: &str, path: &Path) -> std::result::Result<Option<Scanned>, ScanFailure> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match File::open(path) {
+        Ok(file) => file,
         Err(_) => return Ok(None), // directories and unreadable files are skipped
     };
-    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    let text = String::from_utf8_lossy(&bytes);
-    let events = match good_prefix(&text) {
-        Ok(events) => events,
-        Err(error) if error.kind() == ErrorKind::UnsupportedVersion => {
-            return Err(ScanFailure::Unsupported)
-        }
-        Err(error) => return Err(ScanFailure::Other(error)),
+    let size = match fs::metadata(path) {
+        Ok(metadata) => i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+        Err(_) => return Ok(None),
     };
-
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut line_no = 0usize;
+    let mut events = 0usize;
+    let mut seen_ids = HashSet::new();
     let mut state = FoldState::default();
     let mut projection = Projection::new();
-    for event in &events {
+
+    loop {
+        line.clear();
+        line_no += 1;
+        let read = match reader.read_until(b'\n', &mut line) {
+            Ok(read) => read,
+            Err(_) => return Ok(None),
+        };
+        if read == 0 {
+            break;
+        }
+        let has_newline = line.last() == Some(&b'\n');
+        let raw = if has_newline {
+            &line[..line.len() - 1]
+        } else {
+            &line[..]
+        };
+        let text = String::from_utf8_lossy(raw);
+        let text = text.trim();
+        if text.is_empty() {
+            if has_newline {
+                continue;
+            }
+            break;
+        }
+        if !has_newline {
+            // A torn append was never a record; the readable prefix ends
+            // before it and the file is left untouched.
+            break;
+        }
+        let event = match Event::parse_line(text) {
+            Ok(event) => event,
+            Err(error) if error.kind() == ErrorKind::UnsupportedVersion => {
+                return Err(ScanFailure::Unsupported)
+            }
+            Err(_) => break,
+        };
+        let want = events as u64 + 1;
+        if event.seq != want {
+            return Err(ScanFailure::Other(Error::new(
+                ErrorKind::NotDense,
+                format!(
+                    "line {line_no}: sequence numbers are not dense: expected {want}, found {}",
+                    event.seq
+                ),
+            )));
+        }
+        if !seen_ids.insert(event.id.clone()) {
+            return Err(ScanFailure::Other(Error::new(
+                ErrorKind::DuplicateId,
+                format!("line {line_no}: duplicate event id {}", event.id),
+            )));
+        }
+        events += 1;
         // A malformed payload of a known type costs that event, not the whole
         // session. Any other projection error means the log is unusable.
-        match projection.apply(event) {
+        match projection.apply(&event) {
             Ok(()) => {}
             Err(error)
                 if error.kind() == ErrorKind::Invalid
@@ -199,8 +226,9 @@ fn scan_session_log(id: &str, path: &Path) -> std::result::Result<Option<Scanned
             Err(error) => return Err(ScanFailure::Other(error)),
         }
         state.saw_event = true;
-        state.apply(event);
+        state.apply(&event);
     }
+
     if !state.saw_event {
         return Ok(None);
     }
@@ -451,9 +479,20 @@ mod tests {
 
     #[test]
     fn torn_final_line_is_dropped_without_touching_the_file() {
+        let dir = std::env::temp_dir().join(format!("hearth-rebuild-torn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("s1.jsonl");
         let text = format!("{}\n{{\"v\":1,\"seq\":2", line(1, "session/start"));
-        let events = good_prefix(&text).expect("prefix");
-        assert_eq!(events.len(), 1);
+        fs::write(&path, &text).expect("write log");
+        let before = fs::read(&path).expect("read before");
+
+        let scanned = scan_session_log("s1", &path)
+            .expect("scan")
+            .expect("one session");
+        assert_eq!(scanned.session.last_seq, 1);
+        assert_eq!(fs::read(&path).expect("read after"), before);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

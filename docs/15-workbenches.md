@@ -47,7 +47,7 @@ hearth 此前只有一种助手：同一份系统提示词、同一套工具，�
 
 顺序是：本构建注册的工具 → 按 tools 白名单收窄（["*"] 等于全量）→ 按 deny 减。**deny 赢 allow**。
 
-- 过滤发生在 team 与 subagent 两个桥注册**之前**（`crates/cli/src/wiring.rs`）。那两个桥把同一个注册表交给子代理执行器，晚过滤等于被 deny 的工具经子代理原样回来。
+- 过滤发生在 team 与 subagent 两个桥注册**之前**（`crates/runtime/src/wiring.rs`）。那两个桥把同一个注册表交给子代理执行器，晚过滤等于被 deny 的工具经子代理原样回来。
 - 包点名了本构建没有的工具，这一轮**直接失败**，文案形如 workbench "coding" requires tool "exec", which this build does not provide。不静默少给：一个永远失败的工具比一个缺了的工具更难发现。
 - goal 模式有一个例外：`goal_end` 即使不在白名单里也追加回来，并记一条 note。目标模式下没有它就收不了尾，而「收不了尾」比「多一个工具」更坏。
 - 装配末尾再核对一次白名单里的每个名字都还在注册表里，抓的是 team / subagent 建失败的情形。
@@ -58,7 +58,7 @@ hearth 此前只有一种助手：同一份系统提示词、同一套工具，�
 
 组装是纯函数（无时钟、无文件系统），两次调用字节相同：先一行 workbench 标记注释，空行，然后是包的正文；如果还有额外指令（chat 的 `--system`、web 启动时的 system），用一条分隔线接在下面。
 
-- 组装结果作为**第一条模型消息**发送，并裁剪到 8 KiB 记进 `session/start` 的 system（超长时带 systemTruncated 与 systemBytes）。旧的 CLI 契约写的「不记进日志」与代码不符，这次一并纠正。
+- 组装结果作为**第一条模型消息**发送，并裁剪到 128 KiB 记进 `session/start` 的 system（超长时带 systemTruncated 与 systemBytes）。旧的 CLI 契约写的「不记进日志」与代码不符，这次一并纠正。
 - 每轮从包重建，从不从日志重放。所以改包影响之后的轮次，不改历史。
 - web 此前完全没有系统提示词；接上工作台之后它有了。这是一个行为变化，不是修 bug。
 

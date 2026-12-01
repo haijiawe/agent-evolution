@@ -35,10 +35,10 @@ export interface RowBase {
 }
 
 export interface UserAttachment {
-  /** Blob id for an uploaded image/diff; absent for a workspace file. */
+  /** Blob id for an uploaded image/audio/video/diff; absent for a workspace file. */
   id?: string;
   /** The wire kind, kept so an image does not get drawn as a file card. */
-  kind: 'file' | 'image' | 'diff';
+  kind: 'file' | 'image' | 'audio' | 'video' | 'diff';
   name?: string;
   /** Workspace-relative path for `file` references. */
   path?: string;
@@ -94,6 +94,12 @@ export interface AssistantRow extends RowBase {
   usage?: AssistantUsage;
   /** How long the call took, in ms, as the writer recorded it. */
   durationMs?: number;
+  /**
+   * Ms from the request start to the first output delta (events-v1.md
+   * §4.0.20). Absent means the writer could not measure a first token; the
+   * decode speed must stay blank rather than treating the whole call as decode.
+   */
+  firstTokenMs?: number;
 }
 
 export interface ToolRow extends RowBase {
@@ -158,6 +164,17 @@ export interface RequestContextRow extends RowBase {
   systemFingerprint?: string;
   systemText?: string;
   systemTruncated?: boolean;
+  /** Tool-table fingerprint, when the writer recorded one. */
+  toolsFingerprint?: string;
+  /** Old tool results this request dropped, and the bytes they gave back. */
+  pruned?: number;
+  prunedBytes?: number;
+  /** The operator asked for a trim and the line's policy refused it. */
+  pruneBlocked?: boolean;
+  /** Cache policy the loop actually used; absent on logs older than the field. */
+  cacheMode?: string;
+  cacheScope?: string;
+  cacheRewrite?: boolean;
 }
 
 /** One slash command the surface accepted; rendered as a command node. */
@@ -166,6 +183,17 @@ export interface CommandRunRow extends RowBase {
   command: string;
   name: string;
   outcome: string;
+}
+
+/**
+ * One line a long task reported about itself. It is a note in the reading
+ * column, not a message: the model never saw it, so it must not look like one.
+ */
+export interface ProgressRow extends RowBase {
+  kind: 'progress';
+  text: string;
+  /** 0-100; absent when the work has no countable end. */
+  percent?: number;
 }
 
 /** A compaction transaction bracket; summary/error rows remain their own notes. */
@@ -260,6 +288,7 @@ export type Row =
   | TerminalRow
   | RequestContextRow
   | CommandRunRow
+  | ProgressRow
   | ToolRow
   | ApprovalRow
   | SummaryRow
@@ -311,7 +340,15 @@ function attachmentOf(entry: unknown): UserAttachment | null {
   if (typeof entry !== 'object' || entry === null) return null;
   const record = entry as Record<string, unknown>;
   const kind = record['kind'];
-  if (kind !== 'file' && kind !== 'image' && kind !== 'diff') return null;
+  if (
+    kind !== 'file' &&
+    kind !== 'image' &&
+    kind !== 'audio' &&
+    kind !== 'video' &&
+    kind !== 'diff'
+  ) {
+    return null;
+  }
   const bytes = num(record['bytes']);
   if (bytes === undefined || bytes < 0) return null;
   const id = str(record['id']);
@@ -413,6 +450,7 @@ export function rowFromEvent(
     case 'assistant/message': {
       const usage = usageOf(payload['usage']);
       const duration = payload['durationMs'];
+      const firstToken = payload['firstTokenMs'];
       return {
         ...base,
         kind: 'assistant',
@@ -425,6 +463,9 @@ export function rowFromEvent(
         ...(typeof payload['partial'] === 'boolean' ? { partial: payload['partial'] } : {}),
         ...(usage === undefined ? {} : { usage }),
         ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {}),
+        ...(typeof firstToken === 'number' && Number.isFinite(firstToken) && firstToken >= 0
+          ? { firstTokenMs: firstToken }
+          : {}),
       };
     }
     case 'terminal/run': {
@@ -478,6 +519,11 @@ export function rowFromEvent(
       const temperature = num(payload['temperature']);
       const maxTokens = num(payload['maxTokens']);
       const systemBytes = num(payload['systemBytes']);
+      const toolsFingerprint = str(payload['toolsFingerprint']);
+      const pruned = num(payload['pruned']);
+      const prunedBytes = num(payload['prunedBytes']);
+      const cacheMode = str(payload['cacheMode']);
+      const cacheScope = str(payload['cacheScope']);
       return {
         ...base,
         kind: 'context',
@@ -491,6 +537,13 @@ export function rowFromEvent(
         ...(str(payload['systemFingerprint']) === undefined
           ? {}
           : { systemFingerprint: str(payload['systemFingerprint']) }),
+        ...(toolsFingerprint === undefined ? {} : { toolsFingerprint }),
+        ...(pruned === undefined ? {} : { pruned }),
+        ...(prunedBytes === undefined ? {} : { prunedBytes }),
+        ...(typeof payload['pruneBlocked'] === 'boolean' ? { pruneBlocked: payload['pruneBlocked'] } : {}),
+        ...(cacheMode === undefined ? {} : { cacheMode }),
+        ...(cacheScope === undefined ? {} : { cacheScope }),
+        ...(typeof payload['cacheRewrite'] === 'boolean' ? { cacheRewrite: payload['cacheRewrite'] } : {}),
         ...(sessionSystem === undefined
           ? {}
           : { systemText: sessionSystem.text, systemTruncated: sessionSystem.truncated }),
@@ -549,6 +602,17 @@ export function rowFromEvent(
         ...(payload['meta'] === undefined ? {} : { meta: payload['meta'] }),
         done: true,
       };
+    case 'progress/update': {
+      const text = str(payload['text'])?.trim();
+      if (text === undefined || text === '') return null;
+      const percent = num(payload['percent']);
+      return {
+        ...base,
+        kind: 'progress',
+        text,
+        ...(percent !== undefined && percent >= 0 && percent <= 100 ? { percent } : {}),
+      };
+    }
     case 'approval/request':
       return {
         ...base,
@@ -1100,7 +1164,7 @@ export function rowVisibleAtDetail(row: Row, detail: ProcessDetail): boolean {
   // start/end bracket too would draw the same transaction twice. A failed or
   // in-flight one has no summary, so the bracket is the only honest row.
   if (row.kind === 'compaction') return row.compactionPhase !== 'end' || row.ok !== true;
-  return body || row.kind === 'tool' || row.kind === 'terminal';
+  return body || row.kind === 'tool' || row.kind === 'terminal' || row.kind === 'progress';
 }
 
 /** {@link rowsForDetail} 的返回值：rows 与 rowKeys 等长且一一对应。 */

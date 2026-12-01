@@ -1,9 +1,11 @@
-//! Advisory reminders for repeated identical tool calls.
+//! Reminders and a hard stop for repeated identical tool calls.
 //!
 //! A loop is allowed to call the same tool with the same arguments again and
 //! again, and sometimes that is right (polling a build). More often it means
 //! the model has lost the thread. The reference implementation reminds it on
-//! the 3rd, 5th and 8th identical call without refusing anything.
+//! the 3rd, 5th and 8th identical call without refusing anything; we keep those
+//! advisories and add one refusal at [`REFUSE_AT`], because a reminder that is
+//! read and ignored is not a guard.
 //!
 //! Where the reminder lives is the interesting part. The log records what the
 //! tool produced, and the reminder is *derived* from the log — the repetition
@@ -22,6 +24,26 @@ use serde_json::Value;
 /// result.
 pub const THRESHOLDS: [usize; 3] = [3, 5, 8];
 
+/// The occurrence at which the same call stops running.
+///
+/// Twelve is deliberately past the last advisory: a build poll that runs six
+/// or eight times is still a poll, and a guard that fires before the model has
+/// been told twice is a guard that breaks legitimate work. A call that survives
+/// three advisories is not reading them.
+pub const REFUSE_AT: usize = 12;
+
+/// What one observation of a call means for this turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Run it; no reminder.
+    Silent,
+    /// Run it, and append this text to the model's copy of the result.
+    Advisory(String),
+    /// Do not run it. The count is how many identical calls this turn has now
+    /// asked for, including this one.
+    Refuse(usize),
+}
+
 /// Counts identical calls since the last user message.
 #[derive(Debug, Default, Clone)]
 pub struct RepeatGuard {
@@ -33,15 +55,24 @@ impl RepeatGuard {
         Self::default()
     }
 
-    /// Count one call and return the advisory text when this occurrence is a
-    /// threshold.
-    pub fn note(&mut self, name: &str, args: &Value) -> Option<String> {
-        let count = self.counts.entry(key_of(name, args)).or_insert(0);
-        *count += 1;
-        if THRESHOLDS.contains(count) {
-            Some(advisory(name, *count))
+    /// Count one call and decide what the loop should do with it.
+    ///
+    /// Called once per call, in call order, **before** anything runs. Counting
+    /// requests rather than executions is what makes the reminder and the log
+    /// agree: a call refused by plan mode or by a hook is still in the log as a
+    /// `tool/result`, so a replay of the log counts it too.
+    pub fn observe(&mut self, name: &str, args: &Value) -> Decision {
+        let count = {
+            let count = self.counts.entry(key_of(name, args)).or_insert(0);
+            *count += 1;
+            *count
+        };
+        if count >= REFUSE_AT {
+            Decision::Refuse(count)
+        } else if THRESHOLDS.contains(&count) {
+            Decision::Advisory(advisory(name, count))
         } else {
-            None
+            Decision::Silent
         }
     }
 
@@ -79,7 +110,10 @@ fn advisory(name: &str, count: usize) -> String {
 /// The scan walks messages in order: a user message clears the counts, an
 /// assistant message registers the calls it asked for, and a tool result gets
 /// the advisory appended when its call is the 3rd, 5th or 8th identical one.
-/// Nothing here reads or writes the log — the records already say all of it.
+/// A refusal is already in the result the loop wrote (code `repeat_refused`),
+/// so the scan appends nothing for it — the log says it once, in the place the
+/// model will read it. Nothing here reads or writes the log: the records
+/// already say all of it.
 pub fn annotate(messages: &mut [Message]) -> RepeatGuard {
     let mut guard = RepeatGuard::new();
     let mut calls: HashMap<String, (String, Value)> = HashMap::new();
@@ -101,7 +135,7 @@ pub fn annotate(messages: &mut [Message]) -> RepeatGuard {
                 let Some((name, args)) = calls.get(&id).cloned() else {
                     continue;
                 };
-                if let Some(note) = guard.note(&name, &args) {
+                if let Decision::Advisory(note) = guard.observe(&name, &args) {
                     let content = std::mem::take(&mut message.content);
                     message.content = format!("{content}\n\n{note}");
                 }
@@ -132,7 +166,7 @@ mod tests {
         let mut guard = RepeatGuard::new();
         let args = json!({"path": "a.rs"});
         let notes: Vec<bool> = (1..=9)
-            .map(|_| guard.note("fs_read", &args).is_some())
+            .map(|_| matches!(guard.observe("fs_read", &args), Decision::Advisory(_)))
             .collect();
         assert_eq!(
             notes,
@@ -142,14 +176,40 @@ mod tests {
     }
 
     #[test]
+    fn the_twelfth_identical_call_is_refused_and_stays_refused() {
+        let mut guard = RepeatGuard::new();
+        let args = json!({"path": "a.rs"});
+        let decisions: Vec<Decision> = (1..=13).map(|_| guard.observe("fs_read", &args)).collect();
+        assert!(matches!(decisions[10], Decision::Silent));
+        assert_eq!(decisions[11], Decision::Refuse(12));
+        assert_eq!(decisions[12], Decision::Refuse(13));
+        assert_eq!(guard.count("fs_read", &args), 13);
+    }
+
+    #[test]
     fn different_arguments_are_different_calls_and_key_order_does_not_matter() {
         let mut guard = RepeatGuard::new();
-        assert!(guard.note("fs_read", &json!({"path": "a.rs"})).is_none());
-        assert!(guard.note("fs_read", &json!({"path": "b.rs"})).is_none());
-        assert!(guard.note("fs_grep", &json!({"path": "a.rs"})).is_none());
+        assert!(matches!(
+            guard.observe("fs_read", &json!({"path": "a.rs"})),
+            Decision::Silent
+        ));
+        assert!(matches!(
+            guard.observe("fs_read", &json!({"path": "b.rs"})),
+            Decision::Silent
+        ));
+        assert!(matches!(
+            guard.observe("fs_grep", &json!({"path": "a.rs"})),
+            Decision::Silent
+        ));
         // The same members written in the other order is the same call.
-        assert!(guard.note("fs_read", &json!({"path": "a.rs"})).is_none());
-        assert!(guard.note("fs_read", &json!({"path": "a.rs"})).is_some());
+        assert!(matches!(
+            guard.observe("fs_read", &json!({"path": "a.rs"})),
+            Decision::Silent
+        ));
+        assert!(matches!(
+            guard.observe("fs_read", &json!({"path": "a.rs"})),
+            Decision::Advisory(_)
+        ));
     }
 
     #[test]
@@ -170,6 +230,29 @@ mod tests {
             .contains("[reminder] this is identical call #3"));
         // The tool output itself stays where it was, ahead of the advisory.
         assert!(messages[6].content.starts_with("same bytes"));
+    }
+
+    #[test]
+    fn a_refusal_already_in_the_log_is_not_decorated_again() {
+        let args = json!({"path": "a.rs"});
+        let mut messages = vec![Message::user("go")];
+        for round in 0..12 {
+            let id = format!("c{round}");
+            messages.push(call(&id, "fs_read", args.clone()));
+            let text = if round == 11 {
+                "repeat guard: not run".to_string()
+            } else {
+                "same bytes".to_string()
+            };
+            messages.push(Message::tool_result(&id, text));
+        }
+        annotate(&mut messages);
+        // The refusal the loop wrote stays the last word: replay must not bolt an
+        // advisory onto a call that never ran.
+        assert_eq!(
+            messages.last().expect("last").content,
+            "repeat guard: not run"
+        );
     }
 
     #[test]

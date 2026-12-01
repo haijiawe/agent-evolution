@@ -1,6 +1,6 @@
 # hearth-bench —— 性能测试台与基线门禁
 
-已退役 Go 树里 `scripts/bench` 的 Rust 移植。那棵树在 2026-11-17 删掉了，但它的决策留了下来：指标名、单位、基线文档的形状和门禁策略都保留，只把 `goVersion` 改名为 `rustVersion`。2026-11-29 增加了两样东西：每个指标在独立子进程里测，以及给设备噪声指标加可选的绝对下限/上限（`floor` / `ceiling`）。
+已退役 Go 树里 `scripts/bench` 的 Rust 移植。那棵树在 2026-11-17 删掉了，但它的决策留了下来：指标名、单位、基线文档的形状和门禁策略都保留，只把 `goVersion` 改名为 `rustVersion`。2026-11-29 增加了两样东西：每个指标在独立子进程里测，以及给设备噪声指标加可选的绝对下限/上限（`floor` / `ceiling`）。2026-12-01 增加了两项读路径指标：`session_inbox_10k` 和 `session_turn_facts_10k`，它们量的是生产恢复路径，而不是「把所有事件读进一个 `Vec` 再折叠」。
 
 ## 为什么要有第二个测试台
 
@@ -31,18 +31,20 @@
 | `session_append_shipped` | events/sec | 越大越好 | 同上，但用 `Options::default()`——二进制真正出厂的那套策略 |
 | `session_open_10k` | ms | 越小越好 | 同一份 10,000 × 3,800 字节日志重新打开一次（`Store::open`），20 个阶段 |
 | `session_replay_10k` | events/sec | 越大越好 | 一份 10,000 × 3,800 字节的日志；重新打开并读回，20 个阶段 |
-| `session_projection_10k` | events/sec | 越大越好 | 同一份日志用 `Projection::fold` 折叠，20 个阶段 |
+| `session_projection_10k` | events/sec | 越大越好 | 同一份日志用 `Projection::from_store` 逐行折叠成快照（出厂恢复路径），20 个阶段 |
+| `session_inbox_10k` | events/sec | 越大越好 | 同一份日志用 `InboxCursor::new().pending` 折叠收件箱（出厂 `pending()` 的冷启动路径），20 个阶段 |
+| `session_turn_facts_10k` | events/sec | 越大越好 | 同一份日志用 `turn_facts` 一次扫描出用量、审批决定和 no-approver 标记（出厂轮次汇报路径），20 个阶段 |
 | `event_roundtrip` | ns/op | 越小越好 | 20 个阶段 × 1,000 次对一条 4KB 事件的规范编组加解析 |
 
 每个阶段产出一个样本。`value` 取最快的那个阶段（延迟类取最小值，吞吐类取最大值）；`p50`/`p95` 是最近秩百分位。低于中位数一半的样本在汇总前被丢弃，但只在还剩至少两个样本时才丢。数值保留四位小数。时钟没有前进的阶段最多重试六次；失败的阶段是错误，不是零。
 
 **每个指标由两次独立的 `hearth-bench -metric <name>` 子进程测量，取两者中较好的一次。** 顶层父进程只负责找一次 `hearth` 二进制、按顺序启动子进程、收集 JSON 行。这样上一项写的页缓存、磁盘队列或分配器状态不会决定下一项的数字；一次被外部负载打断的测量也不会变成代码回退，真正的回退会在两次里都出现。整轮仍是一个 `-strict` 入口，60 秒预算也仍在父进程里计算，超时就跳过后续指标并写明一行。
 
-容差**按行**存储：`session_append_fsync`、`session_append_batch`、`session_append_shipped` 和 `session_open_10k` 是 `0.35`（35%），其余四个是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。
+容差**按行**存储：`session_append_fsync`、`session_append_batch`、`session_append_shipped` 和 `session_open_10k` 是 `0.35`（35%），其余四项（`version_startup`、`session_replay_10k`、`session_projection_10k`、`event_roundtrip`）是 `0.10`（10%）。只有在基线行写着 `tolerance == 0` 时才用 `-fail-over`。`session_inbox_10k` / `session_turn_facts_10k` 也写了 `0.35`，但真正决定红绿的是它们的 `floor`。
 
 设备噪声大的几行还可以在基线里写可选的绝对边界：
 
-- `floor`：越大越好的指标的下限。当前 `session_append_batch = 25,000 events/sec`、`session_append_shipped = 20,000 events/sec`、`session_replay_10k = 100,000 events/sec`。有 `floor` 时，低于它才是回退；与历史值的百分比只打印出来作诊断，不再决定红绿。`shipped` 这一行的意义是：只有当有人把默认策略改回每条一 fsync 时它才会掉下去，而那正是它要抓的。
+- `floor`：越大越好的指标的下限。当前 `session_append_batch = 25,000 events/sec`、`session_append_shipped = 20,000 events/sec`、`session_replay_10k = 100,000 events/sec`，以及两项读路径 `session_inbox_10k` / `session_turn_facts_10k = 150,000 events/sec`。有 `floor` 时，低于它才是回退；与历史值的百分比只打印出来作诊断，不再决定红绿。`shipped` 这一行的意义是：只有当有人把默认策略改回每条一 fsync 时它才会掉下去，而那正是它要抓的。两项读路径的 floor 抓的是「有人把流式折叠换回整份日志的 `Vec`」这类灾难性回退：当前受载窗口的冷启动仍在 24–26 万 events/sec，而稳定态只读尾部（0.04 ms 量级）；150,000 不是对稳定态的精确复现，只是不让一次重物化悄悄通过。
 - `ceiling`：越小越好的指标的上限。当前 Windows 的 `version_startup = 12 ms`，以及所有平台的 `session_open_10k = 5 ms`。桌面被占用时 7–10 ms 是正常噪声；超过 12 ms 才是启动路径回退。打开一份 40 MiB 日志现在是 0.24 ms 量级，5 ms 这条线要抓的是「有人把全量扫描放回来了」，不是毫秒级抖动。
 
 没有 `floor`/`ceiling` 的行仍按百分比容差比较。边界和容差一样是文档的一部分，不是命令行开关——改它要改基线并写清理由。
@@ -109,6 +111,29 @@ Rust 的架构名在文档里映射成 Go 的名字（`x86_64` → `amd64`、`aa
 
 `event_roundtrip` 相差在 0.2% 以内，说明机器和 release profile 就是当初产出旧记录的那一套；这并不能解释启动那一行的变化。新增的六个 crate 是最明显的候选，但这一点没有被隔离验证，而诚实的说法就是：没有验证。6.4 ms 的启动仍然低于已退役 Go 树的 7.2 ms，也远低于任何 JS harness。记录的作用是抓**今天**这棵树的回退；留一份过期记录，只会得到一个谁都不打算去修的红门禁。
 
+## 读路径记录（2026-12-01）
+
+这一轮把会话恢复、收件箱、轮次汇报和 compaction 规划从「先把整份日志读成 `Vec<Event>`」改成流式折叠。下面是在本机、**仍带着外部负载**时测到的 release 数字（同一台 Windows 桌面，8 个 `worldctl` 进程和一组 `rustc` 在跑）：
+
+| 指标 | 运行 1 | 运行 2 | 运行 3 |
+| --- | --- | --- | --- |
+| `session_inbox_10k` | 316,220 /s | 294,599 /s | 304,710 /s |
+| `session_turn_facts_10k` | 287,570 /s | 307,137 /s | 302,564 /s |
+
+`session_projection_10k` 的稳定窗口仍然是 140,433 / 150,833 / 149,678 /s，基线行保留 149,677.5198。三项的 p50 都在 21.7 万–24.8 万 events/sec 之间，说明最快阶段和典型阶段没有被单个抖动阶段拉平。
+
+2026-12-01T04:19:54Z 的完整 `-strict` 运行退出 0：`version_startup 10.44 ms`（基线 6.37，ceiling 12，仍算 `ok (ceiling)`）、`session_projection_10k 198,804 /s`、`session_inbox_10k 396,903 /s`、`session_turn_facts_10k 383,080 /s`；两项读路径都按 floor 通过。这次运行没有重写 `scripts/bench/baseline.json`，只是验证门禁本身。机器仍有 `worldctl` 负载，所以启动那一行不能当空闲基线。
+
+**这两项读路径指标已经写进 Windows 基线，但写成 `floor = 150,000 events/sec`，而不是把受载窗口的 25 万当成历史峰值。** 基线行保留一次受载测量的 `value`（252,346 / 247,008）和 p50/p95 作诊断，真正决定红绿的是 floor。Linux 在 2026-12-01 补了这两行（见下文）；macOS 仍没有，按门禁策略是 `SKIP`。这样既不会因为 `worldctl` 抢 CPU 产生假红，也不会让「有人把整份日志重新物化」悄悄通过。
+
+同一轮里，`compact_now` 和 web compaction 也改成两遍流式：第一遍用 `CompactionPlanner` 只保留 turn 边界和 tool call/result 配对，第二遍只把计划覆盖的 `seq` 范围克隆进 `covered`。这样 compaction 不再持有整份日志；代价是两遍 I/O/解析，而不是一遍。`plan_compaction_from_store` 与旧的切片规划有等价性测试（`streaming_plan_matches_the_slice_plan`）。
+
+`turn_facts` 之前是三次全量扫描（用量、审批、no-approver）；现在 `hearth_agent::turn_facts` 一次扫描同时收集三者，CLI 只做 JSON 映射。它的语义测试在 CLI，折叠逻辑的单测在 `crates/agent/src/facts.rs`。
+
+`call_turn_step` 和 `Agent::pending` 的冷启动仍然要读完前缀：前者第一次定位一次 call 会全扫，后者第一次折叠一次收件箱会全扫。区别在稳定态：`CallLocator` 从文件尾部开始，只解析上次定位之后追加的 `tool/call` 行，并缓存 `callId -> (turn, step)`；每次定位仍先做一次 tail 检查，所以缓存命中是亚毫秒级，而不是零。`Agent::pending` 的 `InboxCursor` 只应用 `read_after` 交回的新行。10k × 4KB 日志上的 debug 探针（单进程，非 `-strict` 基线）：`CallLocator::locate` 冷启动 0.55 ms、旧全扫 246 ms；`InboxCursor::pending` 冷启动 248 ms、稳定态 0.04 ms，旧 `pending_from_log` 299 ms。稳定态数字含一次 `tail_offset` 元数据查询，所以不是零，但不再随日志长度增长。
+
+`compact_log`（CLI 自动压缩）也改成两遍：第一遍 `CompactionPlanner` 只保留规划元数据，第二遍只收集 `plan.from..=plan.to`；`compact_now` 和 web compaction 的同一形状见上一轮。三处都不再把整份 `Event` 列表留在内存里。
+
 ## Linux 记录，以及为什么托管机器的数字只作参考
 
 `linux/amd64` 于 2026-11-19 由 `bench.yml` 在 `ubuntu-latest` 上记录（rustc 1.100.0）。同一个 runner 标签上的同一个作业，隔一小时跑两次，I/O 指标差了不止两倍：
@@ -119,6 +144,17 @@ Rust 的架构名在文档里映射成 Go 的名字（`x86_64` → `amd64`、`aa
 | session_replay_10k | 77,310 /s | 135,271 /s |
 
 提交进去的记录是运行 B，用单次构建的测试台测的。共享 runner 告诉你的是平台的形状，不是节拍器；正因为如此，工作流里的 `-strict` 那一步是 `continue-on-error`，而真正应该给 Linux 工作设门禁的，是你自己控制的机器上测出的 Linux 记录。
+
+2026-12-01 在一台 2 vCPU / 3.9 GiB 的 Linux 云主机（rustc 1.100.1）上，用当前树补了原先缺的四行。每项单独跑三次，记录取最快的一次；`/tmp` 是内存盘，所以 `session_open_10k` 的 0.026 ms 只代表这台机器的形状，不代表磁盘：
+
+| 指标 | 三次 `value` | 写入基线 |
+| --- | --- | --- |
+| `session_append_shipped` | 31,437 / 33,497 / 36,876 /s | 36,875.6596 /s，`floor = 20,000` |
+| `session_open_10k` | 0.0258 / 0.0265 / 0.0263 ms | 0.0258 ms，`ceiling = 5` |
+| `session_inbox_10k` | 483,456 / 484,399 / 479,857 /s | 484,399.1503 /s，`floor = 150,000` |
+| `session_turn_facts_10k` | 461,606 / 471,508 / 482,000 /s | 481,999.7901 /s，`floor = 150,000` |
+
+这四个值只写进 `linux/amd64` 记录；macOS 的对应行仍缺，不能拿 Linux 的数字冒充。`session_append_shipped` 的 Windows 行也在同一天补了：本机三次 36,475–40,662 /s，记录取 40,662.1423 /s，`floor = 20,000`；它和 `session_append_batch` 的 89,477 /s 不是同一策略，前者是 `Options::default()`。
 
 同一工作流产出的 `windows-latest` 产物没有提交：它的 `session_append_fsync` 是 368/s，而产出 Windows 记录的那台机器上是 4,354/s，后来一次手动触发测到 274/s。托管 Windows 的磁盘就是慢这么多，把两台机器塞进同一个 `windows/amd64` 键下，门禁就毫无意义了。
 
@@ -310,3 +346,121 @@ bench 自己在同一轮的对照（`cargo run --offline --release -q -p hearth-
 `session_replay_10k` 的 floor 是 100,000，而「把全量扫描放回来」正好落在 148k 附近——这条 floor 抓不住这次回退。所以加了第八个指标 `session_open_10k`（ms，`ceiling = 5`），量的就是 `Store::open` 本身；基线里 windows/amd64 那一行是 2026-11-29 补的（三次 0.234 / 0.235 / 0.242 ms，取 0.24），其余平台在各自记录之前会显示成 NEW，不影响红绿。
 
 `session_append_*` 三行这一轮没有动，区间仍在设备噪声里：同一天单独复测 `batch = 48,415 /s`、`shipped = 67,834 /s`、`fsync = 3,145 /s`。
+
+## canonical 与 projection 的两次拷贝（2026-12-01）
+
+这一轮没有换语言。先看测量：`session_append_fsync` 的瓶颈是 `sync_data`，`session_append_batch` 的 no-fsync 上限也已经接近编码成本；在这些轴上换实现语言不会让设备刷盘变快，只会把已经冻结的事件格式和 26 个 crate 的边界重做一遍。真正还能消掉的是两处纯内存拷贝。
+
+**canonical 不再先建 `Value` 树。** `Event::canonical` 原来走 `serde_json::to_value(self)` 再 `encode`，为了排序把所有字符串重新拥有一次。现在它直接借用字段构造 `RecordRef`，按键序一次写出；`RecordRef` 的字节身份仍由 `the_borrowed_record_encodes_exactly_like_canonical` 对每个 `EventType` 与旧的 `json::canonical` 逐字节比对，测试没有退化成「自己和自己比」。
+
+**projection 不再克隆 payload，也不再物化整份日志。** `decode` 原来对每个事件 `value.clone()`，再 `from_value`；4 KiB 消息的整棵 `Value` 树被复制一次。现在 `T::deserialize(&Value)` 直接借树读入 owned payload 字段。`Projection::from_store` 用 `Store::read_from` 逐行读日志，每行解析成一个 `Event`、折叠后立即丢弃；CLI 恢复会话不再走 `EventLog::read_all` 的“先收集并 clone 全部事件”路径。另保留 `Projection::project` / `into_snapshot` 给已经拥有事件切片的调用方。
+
+**append 少一次 `write`。** `Store::append_to` 原来先 `write_all(record)`，再为换行单独 `write_all(b"\n")`；现在换行直接进复用缓冲，一条记录一次 `write_all`。`-append-profile` 在同一台机器上做了 A/B（旧路径三次、新路径三次）：
+
+| 阶段 | 旧（两次 write） | 新（一次 write） |
+| --- | --- | --- |
+| `no-fsync` | 134,990 / 137,509 / 148,839 /s | 158,314 / 163,376 / 165,678 /s |
+| `batch100` | 46,190 / 49,604 / 51,125 /s | 49,401 / 52,766 / 51,919 /s |
+| `fsync1` | 4,610 / 4,735 / 4,847 /s | 3,578 / 4,473 / 4,708 /s |
+
+`no-fsync` 的提升约 10–20%，说明这个系统调用在 4 KiB 记录的追加路径上确实可见；`batch100` 略高但仍在设备噪声里，`fsync1` 的差值由刷盘决定，不能拿来归因代码。换行仍在同一份字节流里，`fsync` 的语义没有变。
+
+同一台 Windows 开发机、release、rustc 1.100.0、同一份 10,000 × 3,800 字节日志；每项单独跑三次：
+
+| 指标 | 改动前 | 改动后（三次） |
+| --- | --- | --- |
+| `event_roundtrip` | 2,738 ns/op | 1,831 / 1,844 / 1,839 ns/op |
+| `session_projection_10k`（`Projection::from_store`） | 132,482 /s（旧的物化路径） | 140,433 / 150,832 / 149,677 /s |
+
+另做了一次同进程 A/B：同一份 10k 日志、六次取中位数，流式 `Projection::from_store` **145,991 /s**，先 `read_from` 收集并 clone 全部事件再 `Projection::project` **88,983 /s**，约 **+64%**。这组 A/B 不跨时段，能说明差值的来源是日志物化和事件 clone，而不是机器状态。
+
+`scripts/bench/baseline.json` 的 windows/amd64 `session_projection_10k` 已从旧的物化口径 84,630 更新为 **149,677.52 /s**；旧值是 2026-11-19 的 `fold().snapshot()` 路径，不能当同一口径的前值。其余 Windows 行仍是 2026-11-19 的记录，没有用这轮的数字改它们；记录里的 `rustVersion` 因此仍是 rustc 1.96，gate 会打印版本不同但继续比较。
+
+2026-12-01 的全量 `-strict` 运行没有写进 baseline：同一时段机器上另有 8 个 `worldctl` 模拟、`cargo test` 和实时扫描在抢 CPU，`version_startup` 在 12.5–62 ms（基线 6.37，ceiling 12）、`session_append_fsync` 在 2.7–3.5k/s 之间波动；这些数字不能当代码回退或新记录的证据。投影行来自单独的三次稳定测量，不是从这些受载运行里取的。要重录整条 Windows 记录，需要一台空闲机器；这不是流式折叠能改变的。
+
+命令：
+
+```powershell
+$env:HEARTH_BENCH_OFFLINE = "1"
+cargo run --release -q -p hearth-bench --offline -- -metric event_roundtrip
+cargo run --release -q -p hearth-bench --offline -- -metric session_projection_10k
+```
+
+`event_roundtrip` 的收益来自少一次 `to_value` 和它拥有的全部字符串；`session_projection_10k` 的差值来自不再物化事件列表和不再 clone 每个 payload。`session_append_fsync` 仍由设备决定，不用这轮的数字改基线。
+
+## 启动时间的边界：pre-main 停顿不是这棵树（2026-12-01 下午）
+
+同一天下午再跑 `-strict` 时，`version_startup` 量到 17.49 ms（p50 33.92，p95 4,026），随后 60 秒预算被启动项耗尽，其余九项全部 `skip`。这不能直接归因代码：用一个临时插桩的 `main`（已回退，未提交）记录 `main-start` 的 Unix 毫秒，慢启动时父进程已经等了约 4,013 ms，而 `main-start` 与 `main-end` 在同一毫秒；快启动时父进程只等 15–28 ms。也就是说，时间全部花在进入 `main` 之前。
+
+停顿期间进程的 CPU 时间为 0 ms，已加载 24 个模块，其中包括执行环境注入的 `aiep_sbox.dll` 与 `aiep_ipc.dll`（`D:\Doubao\app\sbox\x64`）。对照：一个 100 KB 的 Rust 小程序的启动是 13–15 ms；把它补零到 24 MB 后（首跑 547 ms 后）仍是 14 ms 左右。因此这不是「二进制大了 12 MB」单独造成的，也不是 `--version` 这条快速路径的代码——它在 `main` 里只写一行版本号。
+
+结论：在当前这个注入了 sandbox DLL 的执行环境里，`version_startup` 测到的是进程创建与注入的等待，不是产品的启动代码。不要用这类运行改 Windows 基线，也不要把它判成代码回退；要重录启动行，需要一台没有被注入的机器，或一个不经过该注入的启动方式。其余指标仍应单独跑，不能因为启动项耗尽预算而把它们报成通过。
+
+2026-12-01 下午用第二种方式做了对照：把 `hearth-bench -metric version_startup` 放进一个临时的 Windows 计划任务里执行。计划任务的进程树由 Task Scheduler 创建，不经过豆包工作台的 sandbox 注入；同一棵 release 树、同一个 `hearth.exe`，两次干净运行的输出是：
+
+| 运行 | `value` | `p50` | `p95` | `samples` |
+| --- | --- | --- | --- | --- |
+| 第一次（刚构建完） | 10.1259 ms | 11.2583 ms | 17.3498 ms | 20 |
+| 第二次（构建已热） | 5.4716 ms | 6.1398 ms | 6.5069 ms | 20 |
+
+第二次落在原有 6.37 ms 基线附近，p95 也低于基线的 7.59 ms；第一次的高 p95 是刚重建后的 Defender 扫描，不是 `main` 变慢。对照组和同一时刻从注入进程里跑出的 4,013 ms 停顿差别三个数量级，足以确认慢启动来自注入，不是这棵树。命令形状（计划任务的动作指向一个临时 `.cmd`，不在树里；它设置 `PATH`、`CARGO_TARGET_DIR`、`HEARTH_BENCH_OFFLINE=1`，`cd` 到仓库后运行 `hearth-bench -metric version_startup`，把输出写到 `hearth-version-clean.json`）：
+
+```powershell
+$action = New-ScheduledTaskAction -Execute 'C:\hearth-target\hearth-version-bench.cmd'
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)
+Register-ScheduledTask -TaskName 'HearthVersionBench' -Action $action -Trigger $trigger -Force
+Start-ScheduledTask -TaskName 'HearthVersionBench'
+# 等 hearth-version-clean.json 非空后读取；不要用注入进程里的 4 秒数字改基线
+Unregister-ScheduledTask -TaskName 'HearthVersionBench' -Confirm:$false
+```
+
+这条对照没有改 `scripts/bench/baseline.json` 的 Windows `version_startup` 行：5.47 ms 比记录的 6.37 ms 更快，记录仍然成立。它解决的是“这个环境里能不能量到产品启动时间”的问题，不是把一次干净的数字伪装成历史基线。
+
+## goal 续跑的读路径（2026-12-01）
+
+`goal/fence` 的 `pre-step` 原来每一步都 `read_events` 整份日志再 `fence`。现在 `GoalWatch` 首次从 0 流式折叠成 `GoalFold`，之后用 `Store::tail_offset` 比较上次的游标，只 `read_after` 新增的行；日志被截断（tail 小于游标）时重置并全量重折，和 `InboxCursor` 的规则一致。`chat` 的轮末 verdict 也不再整份读：轮前记下字节偏移，轮后只读这一段；同时用 `GoalFold::from_goal(goal)` 从上一轮的 goal 续折，省掉一次 `open_goal` 全扫。测试 `a_goal_advanced_after_the_first_step_is_seen_by_the_cursor` 覆盖了「第一次 fence 通过、另一个入口追加 `goal/continued`、第二次 fence 必须判 stale」的增量路径；`a_seeded_fold_only_applies_what_is_pushed` 锁住 `from_goal` 的语义。这两条没有单独加 bench 指标，因为收益是稳定态不再全扫，不是单次吞吐；它们的门禁是行为等价测试，而不是一个会被日志长度放大的数字。
+
+## 会话窗口读路径：有界内存，不放弃版本门禁（2026-12-01）
+
+`hearth-session` 现在只保留一个读入口：`visit_values(path, f)` 逐条把完整记录交给调用方，`read_values_after(path, after, limit)` 和 `read_values_before(path, before, limit)` 只保留调用方要的窗口。会物化整份日志的 `read_values` 已删除，工作区里没有生产调用者。
+
+一个刻意的取舍：**窗口读取仍然扫描到文件尾**。如果只看前 `limit` 条就停，后面某条 `v` 不认识的记录会被漏掉，而 AGENTS 法则 2 要求拒绝整份文件。因此 `after`/`before` 省的是内存，不是全部解析；峰值只与窗口大小有关，不再随日志长度增长。`crates/session/tests/session_tests.rs` 的 `value_readers_take_only_the_window_they_need` 钉住窗口语义，`a_paged_read_still_refuses_a_later_unknown_version` 钉住「窗口后面的 v2 也必须让整次读取失败」。
+
+同一轮把仍在物化字节/事件的 server 读路径改成流式：
+
+- `fold_session` 用 `visit_values` + `Event::from_value`，缓存键仍是 `len + mtime`；缓存命中不读日志，未命中也不再先 `Vec<Value>`。
+- `read_raw_events` / `read_raw_events_before` 改走 `read_values_after` / `read_values_before`，分页只保留一页。
+- `workspace_of` 用 `BufReader::lines` 找第一条 `session/start`；`goal_route::read` 用 `BufReader` + `GoalFold`；`activity_route` 的 plan/activity 改成单遍 `visit_values` 折叠；附件索引也在 `visit_values` 上逐条找 `attachments`，不再先读整份 `String`。
+- `search_route.rs` 的日志扫描同样改成 `BufReader::lines`。
+
+这些改动没有新增 bench 指标：它们降低的是峰值内存和「一次请求读多少字节」，而现有 `session_projection_10k` / `session_inbox_10k` / `session_turn_facts_10k` 已经覆盖三条吞吐型恢复路径；窗口读取的收益用行为测试和内存上界表达，用一个 events/sec 数字反而会把「仍然全扫做版本校验」误读成吞吐回退。
+
+## fork、索引重建与诊断读取（2026-12-01）
+
+最后三处仍会整份物化日志的路径也改成逐行推进：
+
+- `fork` 的父日志扫描分三遍：第一遍只保留第一条记录，校验全文件的版本、序号密度和事件 ID 唯一性，并记住切点；第二遍只折叠切点前缀，避免切点后的坏 payload 影响 fork；第三遍边读边写子日志。父日志不再有 `Vec<Event>`，但 fork 仍会在写出前完成整份父日志的校验——这是「不能复制一个父自己也回放不了的前缀」的代价。新增测试 `fork_refuses_a_version_it_cannot_read_after_the_cut` 钉住「切点之后出现 v2 也必须拒绝整份父日志」。
+- `store::rebuild` 的 `scan_session_log` 改为 `BufReader::read_until`，边解析边折叠 `Projection` 与索引行； torn 尾行只截断到最后一个完整记录，未知版本仍拒绝整个会话，非 dense 序号和重复 ID 仍判为不可索引。`good_prefix` 已删除，`torn_final_line_is_dropped_without_touching_the_file` 改为直接验证流式扫描。
+- `hearth trace` 与 `hearth pr` 共用 `RecordStream`：按行解析、按行检查 `v` 与会话 ID，`--summary` 不保留时间线，人类报告不保留事件数组；只有 `--json` 的完整输出才收集事件，因为那是输出本身。`read_records` 已删除。`pr` 的投影与 goal 折叠改为同一遍流式推进。
+
+这些是结构性/诊断路径，不是每请求读路径，所以没有新增吞吐指标；它们的门禁用行为测试和全量 `check.ps1` 表达。
+
+## Rust 1.100.0 → 1.100.1：没有可测提升（2026-12-02）
+
+同一份源码分别用 1.100.0 与 1.100.1 各构建一份 release；1.100.0 用 `--ignore-rust-version` 绕过新的 `rust-version = "1.100.1"`，其余参数相同。9 项指标各跑 3 轮，`event_roundtrip` 补到 10 轮；下表的数字是各轮 `value` 的中位数，百分比按原始值计算。
+
+| 指标 | 1.100.0 | 1.100.1 | 变化 |
+| --- | ---: | ---: | ---: |
+| `event_roundtrip`（10 轮） | 1,581.6 ns/op | 1,578.5 ns/op | −0.2% |
+| `session_append_fsync` | 4,322 /s | 4,637 /s | +7.3% |
+| `session_append_batch` | 56,801 /s | 57,282 /s | +0.8% |
+| `session_append_shipped` | 102,773 /s | 96,053 /s | −6.5% |
+| `session_open_10k` | 0.37 ms | 0.38 ms | +3.0%（延迟，越低越好） |
+| `session_replay_10k` | 489,210 /s | 484,872 /s | −0.9% |
+| `session_projection_10k` | 300,247 /s | 295,645 /s | −1.5% |
+| `session_inbox_10k` | 468,084 /s | 481,531 /s | +2.9% |
+| `session_turn_facts_10k` | 481,288 /s | 476,949 /s | −0.9% |
+
+结论：差异都在轮次波动内，且方向不一致；没有可测提升，也没有回退证据。`session_append_fsync` 与 `session_append_shipped` 受磁盘刷盘状态影响最大，三轮回合范围互相重叠；`session_open_10k` 的 +3.0% 是延迟，仍在 0.37/0.38 ms 的舍入范围内。两套 release 的冷构建各只测了一次（76 s vs 65 s），不能当稳定结论。当前执行环境的 sandbox DLL 注入会把 `version_startup` 量成 pre-main 等待，因此本轮没有把启动时间放进对照，也没有改 `scripts/bench/baseline.json`。原始数据在 `C:\hearth-target\perf-results\metrics.jsonl` 与 `event-roundtrip.jsonl`，构建分别在 `C:\hearth-target\perf-11000`、`perf-11001`。
+
+

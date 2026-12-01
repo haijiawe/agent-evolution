@@ -2,7 +2,7 @@
 dir: crates/session
 layer: L2
 role: session log store, projection, compaction, decision watching, and fork
-public: [Store, StoreLock, Tail, read_values, Options, Projection, Snapshot, DecisionWatcher, Decision, ForkOptions, ForkResult, fork, CompactPlan, Summarizer, TruncatingSummarizer, plan_compaction, compact, compact_log, last_compacted_span, DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES]
+public: [Store, StoreLock, Tail, visit_values, read_values_after, read_values_before, Options, Projection, Snapshot, DecisionWatcher, Decision, ForkOptions, ForkResult, fork, CompactPlan, Summarizer, TruncatingSummarizer, plan_compaction, compact, compact_log, last_compacted_span, DEFAULT_KEEP_TURNS, DEFAULT_SUMMARY_BYTES]
 may_import: [hearth-core, hearth-config]
 must_not: [hearth-llm, hearth-tool, hearth-protocol, hearth-server, hearth-cli]
 gate: make arch
@@ -33,8 +33,9 @@ gate: make arch
   排它锁，`append` 与 `open` 的修复/扫描都走同一把锁；同一进程内的不同句柄也
   会被它串行化。锁不会锁日志本身，读线程不受影响。
 - `Tail::open(path)` / `read_after(offset) -> (Vec<Value>, next_offset)`：按字节偏移
-  增量读取，只消费完整行；WebSocket 轮询用它避免每帧重读整份日志。`read_values(path)`
-  一次性读取所有完整记录，未知 `v` 会拒绝整个文件。
+  增量读取，只消费完整行；WebSocket 轮询用它避免每帧重读整份日志。
+  `visit_values(path, f)` 逐条回放完整记录，`read_values_after` / `read_values_before`
+  只保留调用方要的窗口；三者都会扫描到文件尾，未知 `v` 会拒绝整个文件。
 - `Options { sync_every, no_fsync }`：`sync_every` 为 0 或 1 表示每次追加都 fsync。
 - `Projection` / `Snapshot`：`apply(&Event)` 与 `snapshot()`；未知事件类型计入
   `counters.skipped`，重复序号计入 `counters.duplicates`，已知类型的坏 payload 返回
@@ -43,7 +44,8 @@ gate: make arch
   `poll_full(call_id) -> Result<Option<Decision>>`, `close()`。
   只读取上一次完整行之后的新字节；半行留到下次重读。
 - `ForkOptions` / `ForkResult` / `fork(&ForkOptions)`：默认切在最后一个 `turn/end`，
-  也可指定 `at` 序号；子日志序号从 1 紧密排列、事件 ID 全新、payload 原样保留。
+  也可指定 `at` 序号；子日志序号从 1 紧密排列、事件 ID 原样复制（§4.1 允许
+  `session` 与 `seq` 两处包络变化）、payload 原样保留。
 - `CompactPlan { from, to, reason }` / `plan_compaction(events, keep_turns)`：纯函数，
   返回“最早可被替换的完整区间”。它保证切点落在 `turn/end` 上、不拆开
   `tool/call` 与 `tool/result` 的配对、不重压已摘要过的范围，并保留最近

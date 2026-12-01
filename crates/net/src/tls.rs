@@ -5,7 +5,7 @@
 //! than through an adapter crate: the workspace already pays for `rustls`,
 //! `ring` and `webpki-roots`, and a non-blocking adapter would drag in `tokio`.
 
-use std::io::{self, ErrorKind as IoErrorKind, Read, Write};
+use std::io::{self, BufReader, ErrorKind as IoErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +16,8 @@ use hearth_core::{Error, Result};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
+use crate::http::read_head;
+use crate::proxy::Proxy;
 use crate::url::Url;
 
 /// The message a closed connection reports. Callers that have their own
@@ -113,6 +115,20 @@ pub struct Connection {
     inner: Inner,
     closed: Arc<AtomicBool>,
     deadline: Option<Instant>,
+    /// A plain-HTTP proxy needs `GET http://host/path`, not `GET /path`.
+    absolute_form: bool,
+    /// `Proxy-Authorization` for a plain-HTTP proxy; never used after CONNECT.
+    proxy_authorization: Option<String>,
+}
+
+impl Connection {
+    pub(crate) fn absolute_form(&self) -> bool {
+        self.absolute_form
+    }
+
+    pub(crate) fn proxy_authorization(&self) -> Option<&str> {
+        self.proxy_authorization.as_deref()
+    }
 }
 
 enum Inner {
@@ -120,7 +136,8 @@ enum Inner {
     Tls(Box<TlsStream>),
 }
 
-/// Connect to `url`, performing the TLS handshake when the scheme is https.
+/// Connect to `url` directly, performing the TLS handshake when the scheme is
+/// https.
 ///
 /// `deadline` bounds the whole exchange: when it passes, reads fail with
 /// `TimedOut` instead of blocking forever. `None` means "no deadline, only the
@@ -131,15 +148,43 @@ pub fn connect(
     closed: Arc<AtomicBool>,
     deadline: Option<Instant>,
 ) -> Result<Connection> {
-    let address = format!("{}:{}", url.host, url.port);
-    let socket_addr = address
-        .to_socket_addrs()
-        .map_err(|e| transport(&format!("cannot resolve {address}: {e}")))?
-        .next()
-        .ok_or_else(|| transport(&format!("no address for {address}")))?;
+    connect_via(url, roots, closed, deadline, None)
+}
 
-    let stream = TcpStream::connect(socket_addr)
-        .map_err(|e| transport(&format!("cannot connect to {address}: {e}")))?;
+/// Like [`connect`], but route the request through an HTTP proxy.
+///
+/// HTTPS targets get a `CONNECT host:port` tunnel; plain HTTP keeps using the
+/// proxy socket and the request line switches to the absolute form.
+pub fn connect_via(
+    url: &Url,
+    roots: &Roots,
+    closed: Arc<AtomicBool>,
+    deadline: Option<Instant>,
+    proxy: Option<&Proxy>,
+) -> Result<Connection> {
+    let target = format!("{}:{}", url.host, url.port);
+    let (stream, absolute_form, proxy_authorization) = match proxy {
+        Some(proxy) => {
+            let mut stream = connect_tcp(&proxy.address(), deadline)?;
+            if url.scheme.eq_ignore_ascii_case("https") {
+                // The CONNECT exchange is part of the deadline too. Without a
+                // timeout here a proxy that accepts TCP and then goes silent
+                // would hang the whole request forever.
+                let handshake = deadline
+                    .map(|at| at.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Duration::from_secs(10))
+                    .max(Duration::from_millis(1))
+                    .min(Duration::from_secs(10));
+                let _ = stream.set_read_timeout(Some(handshake));
+                let _ = stream.set_write_timeout(Some(handshake));
+                establish_tunnel(&mut stream, url, proxy)?;
+                (stream, false, None)
+            } else {
+                (stream, true, proxy.authorization().map(str::to_string))
+            }
+        }
+        None => (connect_tcp(&target, deadline)?, false, None),
+    };
     let _ = stream.set_read_timeout(Some(READ_POLL));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
 
@@ -159,7 +204,82 @@ pub fn connect(
         inner,
         closed,
         deadline,
+        absolute_form,
+        proxy_authorization,
     })
+}
+
+/// Connect to a resolved `host:port`, trying every address the resolver returns.
+fn connect_tcp(address: &str, deadline: Option<Instant>) -> Result<TcpStream> {
+    let addresses: Vec<_> = address
+        .to_socket_addrs()
+        .map_err(|e| transport(&format!("cannot resolve {address}: {e}")))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(transport(&format!("no address for {address}")));
+    }
+
+    // Try every resolved address, not just the first. On Windows `localhost`
+    // and github.com both resolve to IPv6 first; a machine without an IPv6
+    // route then fails even though the IPv4 address answers. The per-address
+    // budget keeps a dead first address from eating the whole deadline.
+    let budget = deadline
+        .map(|at| at.saturating_duration_since(Instant::now()))
+        .unwrap_or(Duration::from_secs(10))
+        .min(Duration::from_secs(10));
+    let per_address = (budget / addresses.len() as u32)
+        .max(Duration::from_millis(1))
+        .min(Duration::from_secs(10));
+    let mut last_error = None;
+    let mut connected = None;
+    for socket_addr in &addresses {
+        match TcpStream::connect_timeout(socket_addr, per_address) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(error) => last_error = Some((*socket_addr, error)),
+        }
+    }
+    connected.ok_or_else(|| {
+        let (bad, error) = last_error.expect("at least one address was tried");
+        transport(&format!("cannot connect to {address} ({bad}): {error}"))
+    })
+}
+
+/// Send a CONNECT request and require a 2xx before any TLS bytes are sent.
+///
+/// The reader is dropped before returning: a proxy does not send tunnel data
+/// until the client speaks, so there is nothing buffered past the response head.
+fn establish_tunnel(stream: &mut TcpStream, url: &Url, proxy: &Proxy) -> Result<()> {
+    let authority = format!("{}:{}", url.host, url.port);
+    let mut request = format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: keep-alive\r\n"
+    );
+    if let Some(value) = proxy.authorization() {
+        request.push_str(&format!("Proxy-Authorization: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| transport(&format!("cannot write proxy CONNECT: {e}")))?;
+    stream
+        .flush()
+        .map_err(|e| transport(&format!("cannot flush proxy CONNECT: {e}")))?;
+
+    let head = {
+        let mut reader = BufReader::new(&mut *stream);
+        read_head(&mut reader)
+            .map_err(|e| transport(&format!("proxy CONNECT response: {}", e.message())))?
+    };
+    if !head.is_success() {
+        let mut message = format!("proxy CONNECT {authority} failed: HTTP {}", head.status);
+        if let Some(challenge) = head.header("proxy-authenticate") {
+            message.push_str(&format!(" ({challenge})"));
+        }
+        return Err(transport(&message));
+    }
+    Ok(())
 }
 
 fn transport(message: &str) -> Error {

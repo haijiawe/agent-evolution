@@ -69,6 +69,19 @@ pub fn tool_schema() -> Value {
             "background": {
                 "type": "boolean",
                 "description": "Start the child and return immediately instead of waiting for its answer. The answer arrives later as a message in a later turn, so you can keep working in the meantime. Cannot be combined with `schema`."
+            },
+            "tools": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional allow-list of tool names for this child. Omit to inherit the parent surface; an empty array means the child may call no tools. A tool outside the list is not advertised and cannot be called."
+            },
+            "persona": {
+                "type": "string",
+                "description": "Optional persona name recorded on the child descriptor. Use the slug when delegating to a roster expert; the `tools` field, not this string, is what restricts the child."
+            },
+            "isolate": {
+                "type": "boolean",
+                "description": "Run the child in a fresh git worktree and branch, for a child that may write. The parent tree must be clean; otherwise the call fails before the child starts. Use this whenever two children could write the same files."
             }
         },
         "required": ["prompt"],
@@ -115,6 +128,15 @@ pub struct DelegateArgs {
     /// have to wait for it (and does not lose it if it stops paying attention).
     #[serde(default)]
     pub background: bool,
+    /// Optional allow-list for this child. `Some([])` means no tools.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    /// Persona name recorded on the child descriptor (informational).
+    #[serde(default)]
+    pub persona: String,
+    /// Run in a fresh worktree; fails on a dirty parent tree.
+    #[serde(default)]
+    pub isolate: bool,
 }
 
 impl DelegateArgs {
@@ -159,6 +181,12 @@ impl Tool for DelegateTool {
                 return ToolResult::error(
                     ERR_BAD_ARGS,
                     "subagent: resume cannot set schema; the schema is fixed when the child is created",
+                );
+            }
+            if args.tools.is_some() || !args.persona.trim().is_empty() {
+                return ToolResult::error(
+                    ERR_BAD_ARGS,
+                    "subagent: resume cannot change tools or persona; both are fixed when the child is created",
                 );
             }
             let canceller = &self.runner.options().canceller;
@@ -215,6 +243,19 @@ impl Tool for DelegateTool {
             } else {
                 call.workspace.clone()
             },
+            tool_filter: args
+                .tools
+                .clone()
+                .map(|allow| crate::descriptor::ToolFilter {
+                    allow: Some(allow),
+                    deny: None,
+                }),
+            persona: if args.persona.trim().is_empty() {
+                None
+            } else {
+                Some(args.persona.trim().to_string())
+            },
+            isolate: args.isolate,
         };
 
         // A background delegation returns before the child has said anything.
@@ -267,6 +308,19 @@ impl Tool for DelegateTool {
             } else {
                 call.workspace.clone()
             },
+            tool_filter: args
+                .tools
+                .clone()
+                .map(|allow| crate::descriptor::ToolFilter {
+                    allow: Some(allow),
+                    deny: None,
+                }),
+            persona: if args.persona.trim().is_empty() {
+                None
+            } else {
+                Some(args.persona.trim().to_string())
+            },
+            isolate: args.isolate,
         };
 
         let mode = if args.continuable {
@@ -361,6 +415,20 @@ pub(crate) fn result(
     if let Some(name) = &out.name {
         meta.insert("name".into(), json!(name));
     }
+    if let Some(worktree) = &out.worktree {
+        meta.insert("worktree".into(), json!(worktree));
+    }
+    if let Some(branch) = &out.worktree_branch {
+        meta.insert("worktreeBranch".into(), json!(branch));
+    }
+    let worktree_note = match (&out.worktree, &out.worktree_diff) {
+        (Some(path), Some(diff)) => Some(format!(
+            "\n\n[isolated worktree: {path}\nreview branch: {}\n{diff}]",
+            out.worktree_branch.as_deref().unwrap_or("(unknown)")
+        )),
+        (Some(path), None) => Some(format!("\n\n[isolated worktree: {path}]")),
+        _ => None,
+    };
 
     let mut r = if let Some(e) = setup_error {
         // The setup failure keeps its cause: the code names the condition so a
@@ -408,6 +476,11 @@ pub(crate) fn result(
     } else {
         ToolResult::ok(out.text.clone())
     };
+    if out.structured.is_none() {
+        if let Some(note) = worktree_note {
+            r.output.push_str(&note);
+        }
+    }
     r.meta = meta;
     r
 }

@@ -25,13 +25,7 @@ impl Server {
                 return Ok(cached.state.clone());
             }
         }
-        let content = read_values(&path).map_err(|error| {
-            if error.kind() == ErrorKind::UnsupportedVersion {
-                FoldError::UnsupportedVersion
-            } else {
-                FoldError::Read
-            }
-        })?;
+        let read_path = path.clone();
         let mut state = SessionState {
             renamed_to: None,
             archived: false,
@@ -55,22 +49,30 @@ impl Server {
             idem: HashMap::new(),
         };
         let mut saw_event = false;
-        for value in content {
-            // The version gate already ran in `read_values`. A record whose
+        visit_values(&read_path, |value| {
+            // The version gate already ran in `visit_values`. A record whose
             // payload does not fit the v1 envelope is data this reader does not
             // understand, so skip it; a version mismatch has already failed the
             // whole file and never reaches this loop.
             let event = match Event::from_value(value) {
                 Ok(event) => event,
-                Err(error) if error.kind() == ErrorKind::Invalid => continue,
-                Err(_) => return Err(FoldError::Read),
+                Err(error) if error.kind() == ErrorKind::Invalid => return Ok(()),
+                Err(error) => return Err(error),
             };
             if event.seq == 0 {
-                continue;
+                return Ok(());
             }
             saw_event = true;
             state.apply(&event);
-        }
+            Ok(())
+        })
+        .map_err(|error| {
+            if error.kind() == ErrorKind::UnsupportedVersion {
+                FoldError::UnsupportedVersion
+            } else {
+                FoldError::Read
+            }
+        })?;
         if !saw_event {
             return Err(FoldError::NotFound);
         }
@@ -81,7 +83,7 @@ impl Server {
             state.updated_at = state.created_at;
         }
         // A writer outside this process can append between the metadata read
-        // and `read_values`. Only cache a state that still corresponds to the
+        // and `visit_values`. Only cache a state that still corresponds to the
         // same length/mtime we measured; otherwise leave the next reader to
         // fold again instead of trusting a half-updated view.
         if let Ok(after) = fs::metadata(&state.path) {
@@ -806,26 +808,20 @@ impl Server {
         }
         // The name must appear in *this* session's log. Serving any blob that
         // exists would make every session's URL a key to every other session's
-        // files, which is not a property anyone asked for.
-        let content = fs::read_to_string(&path).map_err(|_| {
-            ApiFailure::new(
-                500,
-                code::LOG_READ_FAILED,
-                "the session log could not be read",
-            )
-        })?;
+        // files, which is not a property anyone asked for. The log is folded
+        // one record at a time; the whole file is never held as a string.
         let mut media_type = None;
         let mut found = false;
-        for line in content.lines() {
-            let Ok(value) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
+        visit_values(&path, |value| {
+            if found {
+                return Ok(());
+            }
             let Some(refs) = value
                 .get("payload")
                 .and_then(|payload| payload.get("attachments"))
                 .and_then(Value::as_array)
             else {
-                continue;
+                return Ok(());
             };
             for reference in refs {
                 if reference.get("id").and_then(Value::as_str) == Some(name) {
@@ -837,10 +833,15 @@ impl Server {
                     break;
                 }
             }
-            if found {
-                break;
-            }
-        }
+            Ok(())
+        })
+        .map_err(|_| {
+            ApiFailure::new(
+                500,
+                code::LOG_READ_FAILED,
+                "the session log could not be read",
+            )
+        })?;
         if !found {
             // One answer for "not in this session" and "never existed": the
             // difference describes somebody else's data.

@@ -23,9 +23,9 @@ use hearth_exec::Sandbox;
 use hearth_llm::ToolSpec;
 use hearth_tool::builtin::{
     AskUserTool, BrowserCheck, BrowserSessionTool, CheckpointTool, EnvironmentTool, FsApplyPatch,
-    FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, JobTool, LspTool, PresentTool, PtyTool,
-    ReadImageTool, RepoMapTool, SearchConfig, SessionTrace, ShellTool, TodoWriteTool, WebFetchTool,
-    WebSearchTool, WorktreeTool,
+    FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, JobTool, LspTool, PresentTool,
+    ProgressTool, PtyTool, ReadImageTool, ReadMediaTool, ReadPdfTool, RepoMapTool, SearchConfig,
+    SessionTrace, ShellTool, TodoWriteTool, VerifyTool, WebFetchTool, WebSearchTool, WorktreeTool,
 };
 use hearth_tool::lsp::LspServer;
 use hearth_tool::truncate::Limits;
@@ -36,6 +36,16 @@ use hearth_tool::{AskRequest, Asker, Tool};
 /// History, so the next person sees a direction rather than a number:
 /// - before the first diet: 7966 estimated / 7638 measured on the wire (24 tools)
 /// - after prose compaction: 6776 estimated
+/// - 2026-11-30: `verify` joins the measured surface (it was registered but
+///   omitted here), and `job` grew a persistence contract: 7080 estimated.
+///   The ceiling moved with the surface; it is not headroom for future prose.
+/// - 2026-11-30: `read_pdf` joins the local surface (27 tools, 7443
+///   estimated). This is a new capability, not prose: the ceiling moves once
+///   to 7600 and is not a reserve for the next tool.
+/// - 2026-11-30: `read_media` joins after `read_pdf` (28 tools, 7683
+///   estimated). Metadata parsing is local; frame/transcript actions only run
+///   an operator-supplied ffmpeg/ASR command. The ceiling moves to 7700 for
+///   that capability.
 ///
 /// The estimator ran within 0.5% of the provider's own count on the same
 /// surface, which is why it can stand in for a live endpoint.
@@ -43,7 +53,7 @@ use hearth_tool::{AskRequest, Asker, Tool};
 /// Next target, not yet enforced: deferred exposure (a core set by default, the
 /// rest behind a search tool) would remove roughly half of what remains. That is
 /// a product change, so it gets its own commit and its own ceiling.
-const SURFACE_TOKEN_CEILING: usize = 6_900;
+const SURFACE_TOKEN_CEILING: usize = 7_700;
 
 /// Ceiling for one tool's name + description + schema.
 ///
@@ -110,6 +120,7 @@ fn surface() -> Vec<Arc<dyn Tool>> {
         .expect("a client with default roots"),
     );
     let search = SearchConfig {
+        kind: hearth_tool::SearchKind::Json,
         endpoint: "http://127.0.0.1/search".to_string(),
         key: "budget".to_string(),
     };
@@ -124,9 +135,12 @@ fn surface() -> Vec<Arc<dyn Tool>> {
         Arc::new(FsGrep),
         Arc::new(RepoMapTool::new(limits)),
         Arc::new(ReadImageTool),
+        Arc::new(ReadMediaTool),
+        Arc::new(ReadPdfTool),
         Arc::new(ShellTool::new(limits).with_sandbox(Arc::clone(&sandbox))),
         Arc::new(TodoWriteTool::new(limits)),
         Arc::new(EnvironmentTool),
+        Arc::new(VerifyTool::new(limits)),
         Arc::new(AskUserTool::new(Arc::new(NoAsker))),
         Arc::new(GoalEndTool::new(limits)),
         Arc::new(SessionTrace::new(limits, data_dir.join("session.jsonl"))),
@@ -138,6 +152,7 @@ fn surface() -> Vec<Arc<dyn Tool>> {
             search.clone(),
         )),
         Arc::new(PresentTool::new(limits, data_dir.clone())),
+        Arc::new(ProgressTool),
         Arc::new(BrowserCheck::new()),
         Arc::new(BrowserSessionTool::new(limits)),
         Arc::new(LspTool::new(
@@ -170,7 +185,10 @@ fn cost(spec: &ToolSpec) -> usize {
 #[test]
 fn the_tool_surface_stays_within_its_token_budget() {
     let specs = specs();
-    let mut rows: Vec<(usize, &str)> = specs.iter().map(|spec| (cost(spec), spec.name.as_str())).collect();
+    let mut rows: Vec<(usize, &str)> = specs
+        .iter()
+        .map(|spec| (cost(spec), spec.name.as_str()))
+        .collect();
     rows.sort_unstable_by(|a, b| b.cmp(a));
 
     // Printed only with `--nocapture`; on failure the table is the diagnosis.

@@ -29,21 +29,51 @@ use crate::domain::{
 /// Revision only ever rises, so it is folded with `max`: a later line cannot pull
 /// the count back down, and a stray old-style line in a new log changes nothing.
 pub fn fold(events: &[Event]) -> Option<Goal> {
-    let mut current: Option<Goal> = None;
-
+    let mut fold = GoalFold::new();
     for event in events {
+        fold.push(event);
+    }
+    fold.finish()
+}
+
+/// The same fold, fed one record at a time.
+///
+/// A log can be large and the caller often only needs the goal rows. This
+/// cursor keeps the folded [`Goal`] and drops every other record as soon as it
+/// has been seen, so a streaming reader never has to collect the whole log.
+#[derive(Debug, Default, Clone)]
+pub struct GoalFold {
+    current: Option<Goal>,
+}
+
+impl GoalFold {
+    pub fn new() -> GoalFold {
+        GoalFold { current: None }
+    }
+
+    /// Starts from a goal already folded, so a caller that keeps one across a
+    /// round only has to push the records appended since.
+    pub fn from_goal(goal: Goal) -> GoalFold {
+        GoalFold {
+            current: Some(goal),
+        }
+    }
+
+    /// Folds one record. Unreadable payloads are skipped, exactly as [`fold`]
+    /// skips them.
+    pub fn push(&mut self, event: &Event) {
         let payload = match event.payload.as_ref() {
             Some(payload) => payload,
-            None => continue,
+            None => return,
         };
         let object = match payload.as_object() {
             Some(object) => object,
-            None => continue,
+            None => return,
         };
         // Every goal event names its goal; one that cannot is unreadable.
         let id = match object.get("goalId").and_then(Value::as_str) {
             Some(id) => id,
-            None => continue,
+            None => return,
         };
 
         match event.typ.as_str() {
@@ -57,17 +87,17 @@ pub fn fold(events: &[Event]) -> Option<Goal> {
                 let mut goal = Goal::new(id, text, max_rounds);
                 // Missing revision means zero: an old log starts the fence here.
                 goal.revision = payload_revision(object);
-                current = Some(goal);
+                self.current = Some(goal);
             }
             "goal/continued" => {
                 let round = match object.get("round").and_then(Value::as_u64) {
                     Some(round) => (round.min(u32::MAX as u64)) as u32,
                     // A continuation we cannot number is still a continuation:
                     // ignoring it would report a budget larger than was spent.
-                    None => continue,
+                    None => return,
                 };
                 let revision = payload_revision(object);
-                if let Some(goal) = current.as_mut() {
+                if let Some(goal) = self.current.as_mut() {
                     if goal.id == id {
                         goal.rounds = goal.rounds.max(round);
                         goal.revision = goal.revision.max(revision);
@@ -81,10 +111,10 @@ pub fn fold(events: &[Event]) -> Option<Goal> {
                 };
                 let reason = match reason {
                     Some(reason) => reason,
-                    None => continue,
+                    None => return,
                 };
                 let revision = payload_revision(object);
-                if let Some(goal) = current.as_mut() {
+                if let Some(goal) = self.current.as_mut() {
                     if goal.id == id {
                         goal.status = reason.status();
                         goal.revision = goal.revision.max(revision);
@@ -95,7 +125,14 @@ pub fn fold(events: &[Event]) -> Option<Goal> {
         }
     }
 
-    current
+    pub fn finish(self) -> Option<Goal> {
+        self.current
+    }
+
+    /// The goal folded so far, without consuming the cursor.
+    pub fn goal(&self) -> Option<&Goal> {
+        self.current.as_ref()
+    }
 }
 
 /// The `revision` a `goal/*` payload declares, or `0` when it is absent.
@@ -111,7 +148,15 @@ fn payload_revision(object: &Map<String, Value>) -> u64 {
 /// both try; the one whose revision no longer matches folds to
 /// [`FenceOutcome::Stale`] and must not write another round.
 pub fn fence(events: &[Event], reservation: &Reservation) -> FenceOutcome {
-    let Some(goal) = fold(events) else {
+    fence_goal(fold(events), reservation)
+}
+
+/// Re-check a reservation against a goal that a streaming read already folded.
+///
+/// This is the half of [`fence`] that makes the decision, split out so a caller
+/// with a [`GoalFold`] does not have to collect the log into a slice first.
+pub fn fence_goal(goal: Option<Goal>, reservation: &Reservation) -> FenceOutcome {
+    let Some(goal) = goal else {
         return FenceOutcome::Stale {
             revision: 0,
             rounds: 0,

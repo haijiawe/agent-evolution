@@ -10,7 +10,8 @@ import { EMPTY_CHAT_SNAPSHOT } from '../vendor/chat/contract/snapshot';
 import type { ChatSnapshot } from '../vendor/chat/contract/snapshot';
 import type { PerformanceUsageMode } from '../vendor/chat/contract/slots';
 import type { UseProjection } from '../vendor/chat/shims/session-controller';
-import { statsNodesOf, tokenUsageOf } from '../state/sessionStats';
+import { statsNodesOf, tokenUsageOf, cacheFactsOf } from '../state/sessionStats';
+import type { CacheFacts } from '../state/sessionStats';
 import type { Row } from '../state/rows';
 import { statsCountText } from '../i18n';
 import { t } from './chatSeats';
@@ -34,10 +35,56 @@ const NO_PROJECTION: UseProjection = () => undefined;
 /** 详细档：显示轮/步与耗时；紧凑档在本树没有解码速度可报，会什么都不画。 */
 const USE_PERFORMANCE_USAGE = <T,>(selector: (value: PerformanceUsageMode) => T): T => selector('detailed');
 
+// 取值认不出来就原样显示：一个供应商新造的词，比一个编出来的中文译名更诚实。
+const MODE_KEYS: Record<string, string> = {
+  automatic: 'cache.mode.automatic',
+  explicit: 'cache.mode.explicit',
+  unknown: 'cache.mode.unknown',
+};
+const SCOPE_KEYS: Record<string, string> = {
+  shared: 'cache.scope.shared',
+  account: 'cache.scope.account',
+  unknown: 'cache.scope.unknown',
+};
+
+function labelFor(table: Record<string, string>, value: string): string {
+  const key = table[value];
+  return key === undefined ? value : t(key);
+}
+
+function policyLabel(facts: CacheFacts): string {
+  const mode = facts.mode === undefined ? '—' : labelFor(MODE_KEYS, facts.mode);
+  return facts.scope === undefined ? mode : `${mode}/${labelFor(SCOPE_KEYS, facts.scope)}`;
+}
+
+/**
+ * 统计条右侧那枚只读的缓存账。文字只放最常看的两个事实（策略、裁了几条），
+ * 悬停再给全：线路、改历史许可、字节、被拒次数、以及旧日志的次数。
+ * 这里不画「前缀断裂」——那是 `hearth trace` 的判断，前端再算一份只会得到第二个答案。
+ */
+function cacheBadge(facts: CacheFacts): { text: string; title: string } {
+  const policy = policyLabel(facts);
+  let text = t('cache.pill', { policy });
+  if (facts.pruned > 0) text += ` · ${t('cache.pill.pruned', { count: String(facts.pruned) })}`;
+  if (facts.blocked > 0) text += ` · ${t('cache.pill.blocked')}`;
+  const lines = [t('cache.title.policy', { policy, provider: facts.provider ?? '—' })];
+  if (facts.rewrite === true) lines.push(t('cache.title.rewrite.allowed'));
+  if (facts.rewrite === false) lines.push(t('cache.title.rewrite.denied'));
+  if (facts.pruned > 0) {
+    lines.push(t('cache.title.pruned', { count: String(facts.pruned), bytes: String(facts.prunedBytes) }));
+  }
+  if (facts.blocked > 0) lines.push(t('cache.title.blocked', { count: String(facts.blocked) }));
+  if (facts.undeclared > 0) lines.push(t('cache.title.undeclared', { count: String(facts.undeclared) }));
+  return { text, title: lines.join('\n') };
+}
+
 export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
   const nodes = useMemo(() => statsNodesOf(rows), [rows, rowKeys]);
   // 拆不开用量时是 undefined：用量条自己会隐藏，不画一个猜出来的拆分。
   const tokenUsage = useMemo(() => tokenUsageOf(rows), [rows, rowKeys]);
+  // 日志里没有任何 request/context 时返回 undefined：没有请求就没有账，不画。
+  const cache = useMemo(() => cacheFactsOf(rows), [rows, rowKeys]);
+  const cacheNote = cache?.mode === undefined ? undefined : cacheBadge(cache);
   const useProjection: UseProjection = <K extends keyof import('../vendor/chat/shims/session-controller').ProjectionMap>(
     key: K,
   ) => (key === 'tokenUsage' ? (tokenUsage as never) : undefined);
@@ -60,6 +107,9 @@ export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
     <div className="chat-stats" data-chat-stats>
       <ActivityPill useChat={useChat} useProjection={NO_PROJECTION} usePerformanceUsage={USE_PERFORMANCE_USAGE} t={statsT} />
       <UsagePill useChat={useChat} useProjection={useProjection} usePerformanceUsage={USE_PERFORMANCE_USAGE} t={t} />
+      {cacheNote === undefined ? null : (
+        <span className="chat-cache" title={cacheNote.title} data-chat-cache>{cacheNote.text}</span>
+      )}
     </div>
   );
 }

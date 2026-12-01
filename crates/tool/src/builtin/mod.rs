@@ -1,6 +1,6 @@
 //! The built-in tools and their small helpers.
 //!
-//! Fourteen are registered in every local turn; `session_trace` joins them when
+//! Eighteen are registered in every local turn; `session_trace` joins them when
 //! the turn has a log, `goal_end` when a goal loop is open, `browser_check` and
 //! `browser_session` when Node 22 and a Chromium browser are available, `lsp`
 //! when the operator named a language server, and `pty` only in full-access;
@@ -13,6 +13,7 @@ pub mod ask;
 pub mod browser;
 pub mod browser_session;
 pub mod checkpoint;
+pub mod computer;
 pub mod danger;
 pub mod environment;
 pub mod fs;
@@ -21,14 +22,18 @@ pub mod image;
 pub mod job;
 pub mod lines;
 pub mod lsp;
+pub mod media;
 pub mod patch;
+pub mod pdf;
 pub mod present;
+pub mod progress;
 pub mod pty;
 pub mod remote_fs;
 pub mod repo_map;
 pub mod session;
 pub mod shell;
 pub mod todo;
+pub mod verify;
 pub mod web;
 pub mod worktree;
 
@@ -56,6 +61,7 @@ pub use checkpoint::{
     CHECKPOINT_DUPLICATE, CHECKPOINT_FAILED, CHECKPOINT_NOT_FOUND, CHECKPOINT_OUTSIDE,
     CHECKPOINT_PARTIAL, CHECKPOINT_TOO_LARGE,
 };
+pub use computer::{ComputerTool, COMPUTER_CODE_FAILED, COMPUTER_CODE_UNAVAILABLE};
 pub use danger::{dangerous, Dangerous};
 pub use environment::{
     EnvironmentLoad, EnvironmentManifest, EnvironmentTool, RemoteEnvironmentTool,
@@ -64,12 +70,21 @@ pub use environment::{
 pub use fs::{FsEdit, FsGlob, FsGrep, FsRead, FsWrite, CODE_AMBIGUOUS, CODE_BINARY};
 pub use goal::{GoalEndTool, GOAL_META_KEY};
 pub use image::{ReadImageTool, ALLOWED_MEDIA_TYPES, MAX_IMAGE_BYTES};
-pub use job::JobTool;
+pub use job::{serve_daemon as serve_job_daemon, stop_daemon as stop_job_daemon, JobTool};
 pub use lsp::{
     LspTool, LSP_CODE_BAD_POSITION, LSP_CODE_FAILED, LSP_CODE_NO_SERVER, LSP_CODE_UNSUPPORTED,
 };
+pub use media::{
+    ReadMediaTool, RemoteReadMediaTool, CODE_MEDIA_ASR, CODE_MEDIA_DECODER, CODE_MEDIA_MALFORMED,
+    CODE_MEDIA_UNSUPPORTED, MAX_ATTACH_BYTES, MAX_MEDIA_BYTES,
+};
 pub use patch::FsApplyPatch;
+pub use pdf::{
+    ReadPdfTool, CODE_PDF_ENCRYPTED, CODE_PDF_MALFORMED, CODE_PDF_PAGE_RANGE, DEFAULT_PDF_CHARS,
+    MAX_PDF_BYTES, MAX_PDF_CHARS,
+};
 pub use present::{PresentTool, RemotePresentTool};
+pub use progress::ProgressTool;
 pub use pty::PtyTool;
 pub use remote_fs::{
     RemoteEntry, RemoteFs, RemoteFsEdit, RemoteFsError, RemoteFsGlob, RemoteFsGrep, RemoteFsRead,
@@ -83,7 +98,8 @@ pub use shell::{
     SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
 };
 pub use todo::TodoWriteTool;
-pub use web::{SearchConfig, WebFetchTool, WebSearchTool, WEB_CODE_BAD_CONTENT};
+pub use verify::{VerifyTool, VERIFY_FAILED, VERIFY_UNAVAILABLE};
+pub use web::{SearchConfig, SearchKind, WebFetchTool, WebSearchTool, WEB_CODE_BAD_CONTENT};
 pub use worktree::{RemoteWorktreeTool, WorktreeTool};
 
 /// Everything the builtin set needs that is not a limit.
@@ -143,6 +159,10 @@ pub struct Options {
     /// in `full-access`: the Windows enforcer cannot install an AppContainer
     /// onto a ConPTY `CreateProcessW`, so a confined terminal would be a lie.
     pub pty: bool,
+    /// Whether the real desktop may be observed and driven. The CLI sets this
+    /// only in `full-access` on Windows: pointer and keyboard input cannot be
+    /// confined by the process sandbox.
+    pub computer: bool,
     /// Somewhere a human can be reached. Without it ask_user is not registered:
     /// a question nobody can answer must be a missing tool, not a failing one.
     pub asker: Option<Arc<dyn Asker>>,
@@ -173,6 +193,9 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     }
     let mut tools: Vec<Arc<dyn Tool>> = if let Some(remote) = &options.remote_fs {
         let fs = RemoteFs::new(remote.clone());
+        let verify = VerifyTool::new(limits)
+            .with_remote(fs.shell())
+            .with_remote_fs(fs.clone());
         let mut remote_tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(RemoteFsRead::new(fs.clone())),
             Arc::new(RemoteFsWrite::new(fs.clone())),
@@ -180,6 +203,7 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(RemoteFsGlob::new(fs.clone())),
             Arc::new(RemoteFsGrep::new(fs.clone())),
             Arc::new(RemoteFsReadImage::new(fs.clone())),
+            Arc::new(RemoteReadMediaTool::new(fs.clone())),
             Arc::new(RemoteEnvironmentTool::new(fs.clone())),
             Arc::new(RemotePresentTool::new(
                 limits,
@@ -189,12 +213,20 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(RemoteWorktreeTool::new(limits, fs.clone())),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
+            Arc::new(verify),
         ];
         if options.remote_browser {
             remote_tools.push(Arc::new(RemoteBrowserCheck::new(fs)));
         }
         remote_tools
     } else {
+        let mut verify = VerifyTool::new(limits);
+        if let Some(runner) = &options.runner {
+            verify = verify.with_runner(Arc::clone(runner));
+        }
+        if let Some(sandbox) = &options.sandbox {
+            verify = verify.with_sandbox(Arc::clone(sandbox));
+        }
         vec![
             Arc::new(FsRead),
             Arc::new(FsWrite),
@@ -205,11 +237,18 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(FsGrep),
             Arc::new(RepoMapTool::new(limits)),
             Arc::new(ReadImageTool),
+            Arc::new(ReadPdfTool),
+            Arc::new(ReadMediaTool),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
             Arc::new(EnvironmentTool),
+            Arc::new(verify),
         ]
     };
+
+    // One line for the operator, never a model message: it writes only to the
+    // log, so every mode (and remote file mode) can offer it.
+    tools.push(Arc::new(ProgressTool));
 
     // Only where a person is reachable. See `Options::asker`.
     if let Some(asker) = &options.asker {
@@ -282,6 +321,12 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         tools.push(Arc::new(PtyTool::new(limits)));
     }
 
+    // Desktop input is not confinable, so it follows the terminal: Windows and
+    // full-access only. Remote file mode has no local desktop to drive.
+    if options.computer && options.remote_fs.is_none() {
+        tools.push(Arc::new(ComputerTool::new(limits)));
+    }
+
     if options.remote_fs.is_none() {
         let mut worktree = WorktreeTool::new(limits);
         if let Some(runner) = &options.runner {
@@ -289,6 +334,13 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         }
         if let Some(sandbox) = &options.sandbox {
             worktree = worktree.with_sandbox(Arc::clone(sandbox));
+        }
+        // Subagent worktrees live under the data directory rather than inside
+        // the parent checkout. Without this root the tool would list the main
+        // worktrees but silently omit every child's, and merge/reclaim would
+        // answer "no worktree named ..." for work that exists.
+        if !options.data_dir.as_os_str().is_empty() {
+            worktree = worktree.with_extra_root(options.data_dir.join("worktrees"));
         }
         tools.push(Arc::new(worktree));
     }

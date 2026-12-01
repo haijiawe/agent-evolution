@@ -327,23 +327,26 @@ the Rust signatures live in the crates' README.md files.
 ```
 
 `text` 必填且非空（最大 256 KiB）；`attachments` 可选，最多 10 项，每项是
-`{kind:"file"|"image"|"diff", path?, data?, mediaType?, name?}`。
+`{kind:"file"|"image"|"audio"|"video"|"diff", path?, data?, mediaType?, name?}`。
 
 `plan` 可选，缺省为 `false`。为 `true` 时这一轮只看不改：只向代理提供读取类工具
-（`fs_read`、`fs_glob`、`fs_grep`、`read_image`、`web_fetch`、`web_search`），其余
+（`fs_read`、`fs_glob`、`fs_grep`、`read_image`、`read_pdf`、`web_fetch`、`web_search`），其余
 调用一律以 `plan_read_only` 拒绝，而不是被执行。这个标记属于消息而不属于会话：
 下一条消息自己重新决定，省略它的客户端得到的是这个字段出现之前一模一样的行为。
 它不会写进日志——拒绝就是一条普通的 `tool/result`。
 
-附件的正文**不**是这一轮事件的一部分。`data`（标准 base64，每个最大 1 MiB，全部加起来
-最大 8 MiB）被解码并写到 `<dataDir>/blobs/` 下的一个文件里，而 `user/message` 事件只记录
+附件的正文**不**是这一轮事件的一部分。`data`（标准 base64，每个解码后最大 8 MiB——
+编码后最多 11 MiB 字符——全部加起来解码后最大 8 MiB；整个请求体上限 16 MiB）被解码并写到
+`<dataDir>/blobs/` 下的一个文件里，而 `user/message` 事件只记录
 `{kind, id, mediaType, name, bytes, path}`。三个理由，都是量出来的而不是假设的：日志的每个
 读者都要为这段 base64 付账（投影、fork、索引，以及每一个返回整条事件行的 `GET /events`
 页）；日志是只追加的，所以上传的正文永远无法被删除；而 fork 逐字复制事件，所以一张 6 MiB
 的截图会变成 12 MiB。
 
 * `kind:"file"` 指认一个工作区路径，不携带正文。`path` 必填。
-* `kind:"image"` 与 `kind:"diff"` 必须有 `data`。
+* `kind:"image"`、`kind:"audio"`、`kind:"video"` 与 `kind:"diff"` 必须有 `data`。
+* CLI 把上传的图片、音频或视频正文变成模型可见的内容分段，把 `diff` 变成模型可以按文本
+  读取的引用。音频或视频正文整份传给模型，不做解复用。
 
 正文的字节用 `GET /api/sessions/{id}/attachments/{id}`（§4.11）取回。
 
@@ -1105,7 +1108,7 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
   失败，而不是安静地少给几个（`docs/15-workbenches.md` §4）。
 - `model` 只在包点名了模型时出现。`skills` 与 `experts` 是声明的 slug：本构建解析
   并上报它们，但还没有按它们裁剪技能名册或专家名册。
-- 提示词正文**不在**这个答案里。它是系统提示词，每轮组装，并且已经（裁剪到 8 KiB）
+- 提示词正文**不在**这个答案里。它是系统提示词，每轮组装，并且已经（裁剪到 128 KiB）
   记在 `session/start.system` 里。目录是给选择器用的；多一个读提示词的地方就是多
   一处真相。
 - `workbenches: []` 意味着本服务器不提供任何包，并拒绝每一个具名 slug。这是给

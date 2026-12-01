@@ -30,6 +30,7 @@ pub mod runner;
 pub mod structured;
 pub mod timing;
 pub mod tool;
+pub mod worktree;
 
 pub use archive::{admit, is_archived};
 pub use authority::{ancestry, check, describe_ancestry, Caller, Verdict};

@@ -38,6 +38,9 @@
 # Agent runtime spill is per-machine and not source; `.hearth/environment.json`
 # still belongs to the project when it exists.
 /.hearth/spill/
+# Tests run inside crate directories create the same spill under their own
+# `.hearth`; it is test output, not source.
+**/.hearth/spill/
 # Background job logs are process-local runtime output, not project source.
 /.hearth/jobs/
 # Pre-edit checkpoints are local recovery data for this machine, not source.

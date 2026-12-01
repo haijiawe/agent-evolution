@@ -18,6 +18,8 @@ use hearth_core::{Error, ErrorKind, Result};
 use hearth_llm::Provider;
 use hearth_tool::{Limits, Policy};
 
+use crate::descriptor::ToolFilter;
+
 /// Epoch milliseconds, the same type `hearth_agent` uses for event timestamps.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -162,6 +164,14 @@ pub struct Options {
     /// a child that needs `Decision::Ask` fails closed with `no_approver`.
     pub policy: Option<Arc<dyn Policy>>,
     pub limits: Limits,
+    /// The persona this child represents, recorded on its descriptor. Purely
+    /// informational for the log; the actual restriction is [`Self::tool_filter`].
+    pub persona: Option<String>,
+    /// The tool allow/deny filter applied when the child's registry is built.
+    /// `None` means no restriction (the historical behaviour); an explicit empty
+    /// allow-list means "no tools". A per-call filter on the delegation tool
+    /// overrides this value for that child.
+    pub tool_filter: Option<ToolFilter>,
     pub canceller: Canceller,
     /// Optional JSON-schema subset the child must satisfy by calling
     /// `structured_output` before it finishes. `None` (the default) keeps the
@@ -213,6 +223,8 @@ impl Options {
             logger: Arc::new(NoopLogger),
             policy: None,
             limits: Limits::default(),
+            persona: None,
+            tool_filter: None,
             canceller: Canceller::default(),
             structured_schema: None,
             backend: None,
@@ -246,6 +258,48 @@ impl Options {
         } else {
             self.max_steps
         }
+    }
+
+    /// Restrict every child this runner starts to the named tools.
+    ///
+    /// `None` keeps the historical "inherit the parent surface"; `Some(vec![])`
+    /// is the explicit "no tools" instruction and is deliberately different from
+    /// `None`. `deny` can be combined with the builder below.
+    pub fn with_tool_allow(mut self, allow: Option<Vec<String>>) -> Self {
+        self.tool_filter = match (self.tool_filter.take(), allow) {
+            (None, None) => None,
+            (Some(mut filter), Some(allow)) => {
+                filter.allow = Some(allow);
+                Some(filter)
+            }
+            (Some(filter), None) => Some(filter),
+            (None, Some(allow)) => Some(ToolFilter {
+                allow: Some(allow),
+                deny: None,
+            }),
+        };
+        self
+    }
+
+    /// Add names that are never advertised, even when the allow-list contains
+    /// them. A deny wins over an allow.
+    pub fn with_tool_deny(mut self, deny: Vec<String>) -> Self {
+        match &mut self.tool_filter {
+            Some(filter) => filter.deny = Some(deny),
+            None => {
+                self.tool_filter = Some(ToolFilter {
+                    allow: None,
+                    deny: Some(deny),
+                })
+            }
+        }
+        self
+    }
+
+    /// Record the persona name on every child descriptor.
+    pub fn with_persona(mut self, persona: impl Into<String>) -> Self {
+        self.persona = Some(persona.into());
+        self
     }
 }
 

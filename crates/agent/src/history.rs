@@ -11,6 +11,7 @@ use hearth_session::projection::{
     Message as ProjectedMessage, MESSAGE_ASSISTANT, MESSAGE_SUMMARY, MESSAGE_TOOL, MESSAGE_USER,
 };
 use hearth_session::Snapshot;
+use serde_json::Value;
 
 /// Turn the projected snapshot into the model message list, with the (possibly
 /// truncated) system prompt leading. Tool calls attached to an assistant
@@ -185,7 +186,15 @@ fn push_message(
             out.push(msg);
         }
         MESSAGE_TOOL => {
-            let mut msg = Message::tool_result(&m.call_id, &m.text);
+            // A tool result is data from outside the operator's trust boundary.
+            // The live loop wraps it before it reaches the model; rebuild the
+            // same wrapper here from the marker the loop recorded, so a cold
+            // restart cannot quietly drop the boundary.
+            let text = match m.meta.as_ref().and_then(|meta| meta.get("untrusted")) {
+                Some(Value::Bool(true)) => crate::untrusted::wrap(&m.name, m.text.clone()),
+                _ => m.text.clone(),
+            };
+            let mut msg = Message::tool_result(&m.call_id, &text);
             // A tool that fetched bytes had to leave them out of its text
             // (a tool message is text-only), so its parts come back the
             // same way a user message's do: through the caller's store.

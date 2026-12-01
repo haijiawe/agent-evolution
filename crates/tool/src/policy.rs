@@ -166,6 +166,26 @@ impl Policy for Rules {
                 ),
             );
         }
+        if let Some(action) = media_engine_action(call) {
+            if self.mode != "full-access" {
+                if decision == Decision::Deny {
+                    return (
+                        Decision::Deny,
+                        format!(
+                            "{reason}; {action} needs an external engine, and this mode denies the tool"
+                        ),
+                    );
+                }
+                return (
+                    Decision::Ask,
+                    format!(
+                        "{}rule {}: {action} runs an operator-supplied external command; approving allows this one call",
+                        self.note_prefix(),
+                        call.name
+                    ),
+                );
+            }
+        }
         // `escalate:true` is a request for a different execution boundary, not
         // a way to skip the normal decision. A tool the mode denies stays
         // denied; a tool it allows becomes one question whose answer applies to
@@ -208,7 +228,7 @@ impl Rules {
             return None;
         }
         let verb = match call.name.as_str() {
-            "fs_read" | "read_image" => "read",
+            "fs_read" | "read_image" | "read_pdf" | "read_media" => "read",
             "fs_write" | "fs_edit" => "write",
             "fs_glob" | "fs_grep" => "search",
             _ => return None,
@@ -291,10 +311,20 @@ pub fn default_rules(mode: &str) -> Rules {
                 // Reading an image is reading a file: it changes nothing, and
                 // the model can only act on it by asking for it explicitly.
                 Rule::new("read_image", "", ACTION_ALLOW),
+                // A PDF's text layer is a read too; the tool refuses encrypted
+                // files and never writes to them.
+                Rule::new("read_pdf", "", ACTION_ALLOW),
+                // Container metadata is a read. Frame/transcript actions only run
+                // commands the operator configured; they are not a second shell.
+                Rule::new("read_media", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
                 // Reading the project's own declaration changes nothing; it is
                 // the same read `fs_read` would perform, with a fixed path.
                 Rule::new("environment", "", ACTION_ALLOW),
+                // Verification runs commands the repository declared. In
+                // read-only mode those commands may still write build output,
+                // so the prompt is the honest gate.
+                Rule::new("verify", "", ACTION_ASK),
                 // The trace tool reads the log this turn already owns; it can
                 // neither write nor compact it, so no mode needs a prompt.
                 Rule::new("session_trace", "", ACTION_ALLOW),
@@ -307,6 +337,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // for by starting the goal; ending it cannot touch the
                 // filesystem, so no mode has a reason to ask.
                 Rule::new("goal_end", "", ACTION_ALLOW),
+                // A progress line writes one log row and touches nothing on
+                // disk; a confined mode has no reason to ask.
+                Rule::new("progress", "", ACTION_ALLOW),
                 // The network tools run inside the harness, not inside the
                 // sandbox, so a confined mode cannot contain them by itself:
                 // the approval prompt is the only gate there is.
@@ -324,6 +357,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // It is not registered in this mode; the explicit deny keeps a
                 // hand-written pack from accidentally re-enabling it.
                 Rule::new("pty", "", ACTION_DENY),
+                // Desktop input is just as unconfined; it is not registered in
+                // these modes, and the deny keeps a hand-written pack from adding it.
+                Rule::new("computer", "", ACTION_DENY),
                 // A language server is an operator-registered local process
                 // outside the shell sandbox. It reads files, but it is also
                 // a new executable; the prompt is the gate for starting it.
@@ -342,13 +378,19 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("fs_grep", "", ACTION_ALLOW),
                 Rule::new("repo_map", "", ACTION_ALLOW),
                 Rule::new("read_image", "", ACTION_ALLOW),
+                Rule::new("read_pdf", "", ACTION_ALLOW),
+                // Container metadata is a read. Frame/transcript actions only run
+                // commands the operator configured; they are not a second shell.
+                Rule::new("read_media", "", ACTION_ALLOW),
                 Rule::new("todo_write", "", ACTION_ALLOW),
                 Rule::new("environment", "", ACTION_ALLOW),
+                Rule::new("verify", "", ACTION_ALLOW),
                 Rule::new("session_trace", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
                 Rule::new("ask_user", "", ACTION_ALLOW),
                 // Ending a goal cannot touch anything outside the log.
                 Rule::new("goal_end", "", ACTION_ALLOW),
+                Rule::new("progress", "", ACTION_ALLOW),
                 Rule::new("fs_write", PATH_ANY, ACTION_ALLOW),
                 Rule::new("fs_edit", PATH_ANY, ACTION_ALLOW),
                 // A patch names several paths, so it has no single `path`
@@ -383,6 +425,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // It is not registered in this mode; the explicit deny keeps a
                 // hand-written pack from accidentally re-enabling it.
                 Rule::new("pty", "", ACTION_DENY),
+                // Desktop input is just as unconfined; it is not registered in
+                // these modes, and the deny keeps a hand-written pack from adding it.
+                Rule::new("computer", "", ACTION_DENY),
                 // A language server is an operator-registered local process
                 // outside the shell sandbox. It reads files, but it is also
                 // a new executable; the prompt is the gate for starting it.
@@ -478,6 +523,24 @@ enum PathState {
     Ok,
     Missing,
     Outside,
+}
+
+fn media_engine_action(call: &Call) -> Option<&'static str> {
+    if call.name != "read_media" {
+        return None;
+    }
+    let Value::Object(args) = &call.args else {
+        return None;
+    };
+    let frames =
+        matches!(args.get("frames"), Some(Value::Number(n)) if n.as_u64().is_some_and(|n| n > 0));
+    let transcript = matches!(args.get("transcript"), Some(Value::Bool(true)));
+    match (frames, transcript) {
+        (true, true) => Some("frame extraction and transcription"),
+        (true, false) => Some("frame extraction"),
+        (false, true) => Some("transcription"),
+        (false, false) => None,
+    }
 }
 
 fn call_path_arg(call: &Call) -> (String, PathState) {
@@ -1020,6 +1083,49 @@ mod tests {
     /// them. This asserts the built-in table, because a tool that no rule
     /// mentions is denied by the fallback and would silently disappear.
     #[test]
+    fn media_engines_need_a_person_in_confined_modes() {
+        let metadata = Call::new(
+            "c",
+            "read_media",
+            serde_json::json!({"path": "clip.mp4"}),
+            "/ws",
+        );
+        let frames = Call::new(
+            "c",
+            "read_media",
+            serde_json::json!({"path": "clip.mp4", "frames": 2}),
+            "/ws",
+        );
+        let transcript = Call::new(
+            "c",
+            "read_media",
+            serde_json::json!({"path": "talk.wav", "transcript": true}),
+            "/ws",
+        );
+        for mode in ["read-only", "workspace-write"] {
+            let rules = default_rules(mode);
+            assert_eq!(
+                rules.decide(&metadata).0,
+                Decision::Allow,
+                "{mode}: container metadata is a plain read"
+            );
+            assert_eq!(
+                rules.decide(&frames).0,
+                Decision::Ask,
+                "{mode}: ffmpeg is an external process"
+            );
+            assert_eq!(
+                rules.decide(&transcript).0,
+                Decision::Ask,
+                "{mode}: ASR is an external process"
+            );
+        }
+        let full = default_rules("full-access");
+        assert_eq!(full.decide(&frames).0, Decision::Allow);
+        assert_eq!(full.decide(&transcript).0, Decision::Allow);
+    }
+
+    #[test]
     fn platform_tools_are_gated_by_the_mode() {
         let call = |tool: &str| Call::new("c", tool, serde_json::json!({}), "/ws");
 
@@ -1034,6 +1140,11 @@ mod tests {
         );
         assert_eq!(read_only.decide(&call("worktree")).0, Decision::Deny);
         assert_eq!(read_only.decide(&call("shell")).0, Decision::Deny);
+        assert_eq!(
+            read_only.decide(&call("computer")).0,
+            Decision::Deny,
+            "desktop input cannot be confined"
+        );
         // Ending a goal touches nothing on disk; gating it would mean a goal
         // that cannot be stopped in the mode that can change nothing.
         assert_eq!(read_only.decide(&call("goal_end")).0, Decision::Allow);
@@ -1043,6 +1154,8 @@ mod tests {
         // A question is not a permission and touches nothing on disk; whether
         // anyone can answer decides whether the tool exists at all.
         assert_eq!(read_only.decide(&call("ask_user")).0, Decision::Allow);
+        // A progress line writes one log row and touches nothing on disk.
+        assert_eq!(read_only.decide(&call("progress")).0, Decision::Allow);
 
         let workspace = default_rules("workspace-write");
         assert_eq!(workspace.decide(&call("present")).0, Decision::Allow);
@@ -1053,9 +1166,15 @@ mod tests {
         // The enforcer confines the child, so the prompt is not the boundary.
         // Keeping ask here would make every `dir` a permission request.
         assert_eq!(workspace.decide(&call("shell")).0, Decision::Allow);
+        assert_eq!(
+            workspace.decide(&call("computer")).0,
+            Decision::Deny,
+            "the process sandbox does not cover the real desktop"
+        );
         assert_eq!(workspace.decide(&call("fs_read")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("read_image")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("ask_user")).0, Decision::Allow);
+        assert_eq!(workspace.decide(&call("progress")).0, Decision::Allow);
 
         let full = default_rules("full-access");
         for tool in [
@@ -1065,6 +1184,8 @@ mod tests {
             "browser_check",
             "worktree",
             "shell",
+            "computer",
+            "progress",
         ] {
             assert_eq!(full.decide(&call(tool)).0, Decision::Allow, "{tool}");
         }

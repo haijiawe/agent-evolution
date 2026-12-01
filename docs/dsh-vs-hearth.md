@@ -3,7 +3,7 @@
 这份对比读的是源码，不是安装包的表面行为。
 
 - 原版：`D:\reference\deepseek-harness-master\`，根包 `@deepseek-ai/dsh-root` **0.2.2-rc.5**，MIT，Node ≥ 24.9.0，pnpm 11.28.5。目录里没有 `.git`，所以无法给出 commit。
-- 重构版：`D:\hearth\`，24 个 Rust crate，MIT，rustc 1.96（MSRV 1.89）；交接时 HEAD 是 `f4ccae4`（88 个提交），当前值以 `git log` 为准。
+- 重构版：`D:\hearth\`，24 个 Rust crate，MIT，rustc 1.100.1（MSRV 1.100.1）；交接时 HEAD 是 `f4ccae4`（88 个提交），当前值以 `git log` 为准。
 - 性能数字取自 `docs/dsh-comparison.md`，那次实测用的是本机安装的 **0.2.2-rc.1** npm 包，不是这份 rc.5 源码。版本差一个 rc，数字只作量级参考。
 
 一个容易混淆的点：DSH 自己有个叫 **hearth** 的子系统（`packages/experimental/hearth*`），它是 GitHub/GitLab 的 PR/MR 集成，跟本项目 `hearth` 没有任何关系。下文说"hearth"均指 `hearth`。
@@ -89,7 +89,7 @@ DSH 的核心抽象叫 **capability seam**，一个能力由三个角色组成�
 - **subagent provider 差异极大但接口统一**：从"新建一个子 agent"到"把一轮委派给另一个产品"，都走 `startActivation`。
 - **每个能力一个 `ctx.*` 键**：`ctx.llm`、`ctx.tools`、`ctx.sessions`、`ctx.agents`、`ctx.agentLoop`、`ctx.sandbox`、`ctx.shell`、`ctx.terminals`、`ctx.jobs`、`ctx.goals`、`ctx.workflowEngine`、`ctx.compaction`、`ctx.sessionProjections`、`ctx.webhookRuntime`、`ctx.hearth`……架构文档有一张"新行为放哪里"的表，逐项指明注册到哪个键。
 
-hearth 对应的是 Rust trait：`Tool`、`Provider`、`Runner`、`Sandbox`、`Policy`、`Enforcer`、`AttachmentHook`、`HiddenHook`。这些 trait 是静态分发的，靠 `Arc<dyn Trait>` 做少量动态。`crates/cli/src/wiring.rs` 是唯一的接线处——好处是所有能力在一个文件里可见，坏处是加一条缝要改代码、重编译、重新发版。
+hearth 对应的是 Rust trait：`Tool`、`Provider`、`Runner`、`Sandbox`、`Policy`、`Enforcer`、`AttachmentHook`、`HiddenHook`。这些 trait 是静态分发的，靠 `Arc<dyn Trait>` 做少量动态。`crates/runtime/src/wiring.rs` 是唯一的接线处——好处是所有能力在一个文件里可见，坏处是加一条缝要改代码、重编译、重新发版。
 
 **插件的含义也不同**：
 

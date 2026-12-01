@@ -1,8 +1,8 @@
 ---
 dir: crates/exec
 layer: L1
-role: process spawn, stdio capture, timeout, process-tree kill, sandbox hook
-public: [Command, Result, Runner, Pipe, Sandbox, DEFAULT_MAX_OUTPUT_BYTES, ENV_INHERIT, decode_console_bytes, decode_console_text, PtyOptions, PtySession, PtyStatus]
+role: process spawn, stdio capture, timeout, process-tree kill, sandbox hook, liveness probe, desktop capture/input
+public: [Command, Result, Runner, Pipe, Sandbox, DEFAULT_MAX_OUTPUT_BYTES, ENV_INHERIT, decode_console_bytes, decode_console_text, PtyOptions, PtySession, PtyStatus, computer, process_alive]
 may_import: [hearth-core]
 must_not: [hearth-sandbox, hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-server, hearth-cli]
 gate: make arch
@@ -31,6 +31,10 @@ gate: make arch
 - `Sandbox` trait：`name()`、`apply(&mut std::process::Command)`，以及可选的
   `abort_apply()`（`apply` 成功后 `spawn` 失败时恰好调用一次）和
   `after_start(pid)`（进程已启动、尚未等待时调用）。exec 不知道任何具体沙箱实现。
+- `process_alive(pid)`：只回答“这个 pid 现在能不能查到活进程”。Windows 用
+  `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess`，Unix 用
+  `kill(pid, 0)`（`EPERM` 也算活着）。pid 会被系统复用，所以它不能证明进程仍是当初
+  写 manifest 的那个，也不能拿它代替退出状态或回收子进程。
 - `ENV_INHERIT`：显式环境里出现这个哨兵值时，以父进程环境为底，再叠加显式项。
 - `decode_console_bytes(bytes)` / `decode_console_text(bytes)`：把一个已经结束的
   流从控制台代码页解成 UTF-8。纯 ASCII 与合法 UTF-8 原样通过；只有不可能为 UTF-8
@@ -49,11 +53,20 @@ gate: make arch
   不能是 `&pseudo`；`inputReadSide`/`outputWriteSide` 必须在 `CreateProcessW` 返回后
   才关闭；子进程用 `STARTF_USESTDHANDLES` + 三个 null 标准句柄 + `bInheritHandles=FALSE`，
   否则输出会打到父进程控制台。
+- `computer` 在 Windows 上直接链接 `user32`/`gdi32`：主屏 `BitBlt` 抓成 32 位 BMP
+  （`GetDIBits`，负高度即自上而下），鼠标用 `SetCursorPos` + `mouse_event`，键盘用
+  `keybd_event` 与 `SendInput` 的 `KEYEVENTF_UNICODE`（`INPUT` 按 64 位 `MOUSEINPUT`
+  对齐到 40 字节）。首次调用把进程设为 per-monitor DPI aware；坐标因此是物理像素。
+  `windows` 用 `EnumWindows`/`GetWindowRect` 列出可见顶层窗口，`focus` 用
+  `AttachThreadInput` + `SetForegroundWindow` 尝试切前台，并以 `GetForegroundWindow`
+  复核是否真的成功（Windows 可以拒绝）。Unix 上每个入口返回 `Err`，不会假装有桌面。
+  它只处理主屏，不做按窗口截图、不做多显示器几何。
 
 ## 依赖与边界
 
 只依赖 `hearth-core`（错误类型）、标准库，以及 Windows 上的 `windows-sys`（控制台代码页
-查询、`MultiByteToWideChar`，以及 ConPTY 需要的进程/管道/IO/安全特征）。不得依赖
+查询、`MultiByteToWideChar`，以及 ConPTY 需要的进程/管道/IO/安全特征）。`computer` 不需要
+新 crate，直接声明 `user32`/`gdi32` 的外部函数。不得依赖
 `hearth-sandbox`：沙箱通过 `Sandbox` trait 注入，exec 不需要知道 job object、Landlock 或
 Seatbelt 的存在。不得知道会话、LLM、工具策略或 HTTP。进程树终止由本 crate 自己负责（Windows
 Job Object，Unix 进程组），沙箱的 job object 是额外一层，不是替代品。

@@ -116,6 +116,103 @@ fn fetch_refuses_a_url_that_is_not_http() {
 }
 
 #[test]
+fn duckduckgo_search_reads_redirect_links_and_snippets() {
+    let base = serve(1, |_, head| {
+        assert!(head.starts_with("GET "), "got {head}");
+        assert!(
+            head.contains("q=rust%20async"),
+            "the query must be percent-encoded: {head}"
+        );
+        response(
+            "200 OK",
+            &[("Content-Type", "text/html; charset=utf-8")],
+            "<html><body>\
+             <a rel=\"nofollow\" class=\"result__a\" \
+                href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=x\">\
+                A &amp; B</a>\
+             <a class=\"result__snippet\" href=\"https://example.com/a\">\
+                Snippet <b>one</b></a>\
+             <a class=\"result__a\" href=\"https://example.com/b\">B</a>\
+             </body></html>",
+        )
+    });
+    let tool = WebSearchTool::new(
+        hearth_tool::DefaultLimits,
+        client(),
+        SearchConfig {
+            kind: hearth_tool::SearchKind::DuckDuckGo,
+            endpoint: format!("{base}/html/"),
+            key: String::new(),
+        },
+    );
+    let result = tool.call(call(
+        "web_search",
+        json!({ "query": "rust async", "count": 1 }),
+    ));
+    assert!(!result.is_error, "{}", result.output);
+    assert!(result.output.contains("A & B"), "{}", result.output);
+    assert!(
+        result.output.contains("https://example.com/a"),
+        "the uddg redirect must be unwrapped: {}",
+        result.output
+    );
+    assert!(result.output.contains("Snippet one"), "{}", result.output);
+    assert!(
+        !result.output.contains("example.com/b"),
+        "count must clamp the page's extra hits: {}",
+        result.output
+    );
+    assert_eq!(result.meta.get("count"), Some(&json!(1)));
+}
+
+#[test]
+fn search_parses_bings_wrapped_result_links() {
+    let base = serve(1, |_, head| {
+        assert!(head.starts_with("GET "), "got {head}");
+        assert!(
+            head.contains("q=rust%20async"),
+            "the query must be percent-encoded: {head}"
+        );
+        response(
+            "200 OK",
+            &[("Content-Type", "text/html; charset=utf-8")],
+            "<html><body>\
+             <li class=\"b_algo\"><h2><a href=\"https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS9h&amp;ntb=1\">\
+                A &amp; B</a></h2><p>Snippet <b>one</b>.</p></li>\
+             <li class=\"b_algo\"><h2><a href=\"https://example.com/b\">B</a></h2>\
+                <p>Snippet two.</p></li>\
+             </body></html>",
+        )
+    });
+    let tool = WebSearchTool::new(
+        hearth_tool::DefaultLimits,
+        client(),
+        SearchConfig {
+            kind: hearth_tool::SearchKind::Bing,
+            endpoint: format!("{base}/search"),
+            key: String::new(),
+        },
+    );
+    let result = tool.call(call(
+        "web_search",
+        json!({ "query": "rust async", "count": 1 }),
+    ));
+    assert!(!result.is_error, "{}", result.output);
+    assert!(result.output.contains("A & B"), "{}", result.output);
+    assert!(
+        result.output.contains("https://example.com/a"),
+        "the Bing redirect must be unwrapped: {}",
+        result.output
+    );
+    assert!(result.output.contains("Snippet one"), "{}", result.output);
+    assert!(
+        !result.output.contains("example.com/b"),
+        "count must clamp the page's extra hits: {}",
+        result.output
+    );
+}
+
+#[test]
 fn search_parses_a_results_list_and_sends_the_key() {
     let base = serve(1, |_, head| {
         assert!(
@@ -135,6 +232,7 @@ fn search_parses_a_results_list_and_sends_the_key() {
         hearth_tool::DefaultLimits,
         client(),
         SearchConfig {
+            kind: hearth_tool::SearchKind::Json,
             endpoint: format!("{base}/search"),
             key: "k3y".to_string(),
         },
@@ -169,6 +267,7 @@ fn search_reports_an_endpoint_that_is_not_json() {
         hearth_tool::DefaultLimits,
         client(),
         SearchConfig {
+            kind: hearth_tool::SearchKind::Json,
             endpoint: format!("{base}/search"),
             key: String::new(),
         },
@@ -191,6 +290,7 @@ fn search_turns_an_error_status_into_an_error_result() {
         hearth_tool::DefaultLimits,
         client(),
         SearchConfig {
+            kind: hearth_tool::SearchKind::Json,
             endpoint: format!("{base}/search"),
             key: String::new(),
         },

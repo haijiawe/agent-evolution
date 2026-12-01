@@ -54,6 +54,15 @@ Linux 用 Landlock（必要时把 harness 自己 re-exec 成限制器）；macOS
   Windows 重算整棵子树的继承，实测 `%TEMP%` 9 秒、`AppData\Local` 11 秒、
   `AppData` 20 秒、用户主目录 25 秒；每个目录每个身份只付一次（重复授权先问
   ACL，已有就跳过），超过两秒会打印正在做什么。
+  `extra_write` 里如果正好是 `%TEMP%`，不要把这个共享目录授给工作区：每工作区
+  一条继承 ACE 会让 Windows 每来一个新工作区就重写整个临时目录子树，并在 ACL 里
+  永久留下一条 `S-1-15-2-*`（本机曾累积到 278 条，单次授权 80–100 秒）。也不要把
+  它授给所有容器共享的 capability——那会让每个工作区读到别人的 scratch 文件，
+  `windows_reads_are_granted_only_where_asked` 会立刻失败。实现改为每工作区私有
+  scratch：`run_in_container` 把 `%TEMP%` 替换成
+  `%TEMP%\hearth-scratch\<profile-hash>`，只把该目录按工作区 SID 授权，并用显式
+  Unicode 环境块把子进程的 `TEMP`/`TMP` 指过去。`%TEMP%` 根的 DACL 不再被改，旧 ACE
+  不再增长；工作区本身与其它 `extra_read`/`extra_write` 路径仍按工作区隔离。
 - `Support { filesystem, network, process_tree, enforced, detail }`：`detail` 必须
   说清楚缺什么。`available()` 报告能力但从不声称 `enforced`；
   `appcontainer_available()` 用无副作用的 derive 探测回答“这台 Windows 能不能造

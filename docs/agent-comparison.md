@@ -118,7 +118,7 @@ export interface AgentEventDispatch { emit; serial; waterfall }
 1. **回调 hooks**：`TextHook`/`DeltaHook`/`SteeringHook`/`AttachmentHook`/`HiddenHook`/`Clock`/
    `Cancel`，全部在 `Options` 里，编译期定型；
 2. **工具注册表**：`Arc<dyn ToolRunner>` + `hearth-tool` 的 `Registry`；
-3. **接线**：`crates/cli/src/wiring.rs` 在启动时一次性把插件/MCP/技能/团队工具接进来。
+3. **接线**：`crates/runtime/src/wiring.rs` 在启动时一次性把插件/MCP/技能/团队工具接进来。
 
 **后果**：DSH 能在运行时用配置替换模型适配器、工具注册、甚至 agent loop 本身——这是它的
 "everything is a plugin"（DSH 仓库的 `docs/architecture.md`）。hearth 要改变 agent 行为必须改代码、
@@ -336,4 +336,4 @@ hearth 用一条事件 + 隐藏区间做到同样的"少发旧消息"，失败�
 - `crates/goal/src/lib.rs`（304 行）—— next_action()、轮预算语义、fold
 - `crates/team/src/run.rs`（670 行）—— scope/catch_unwind/CAS claims/permits
 - `crates/context/src/wire.rs`（110 行）—— context/compressed 事件
-- `crates/cli/src/wiring.rs` —— 静态接线（插件/MCP/技能/团队工具）
+- `crates/runtime/src/wiring.rs` —— 静态接线（插件/MCP/技能/团队工具）

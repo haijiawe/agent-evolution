@@ -31,7 +31,6 @@ use std::path::Path;
 use hearth_core::{Error, ErrorKind, Event, EventType, Result};
 use serde_json::Value;
 
-use crate::catalog;
 use crate::child::{child_log_path, is_child_id};
 use crate::list;
 
@@ -78,53 +77,74 @@ impl Timing {
 /// projection that refuses to render a log because one row is odd is worse than
 /// one that renders what it can.
 pub fn of_log(child_id: &str, events: &[Event]) -> Timing {
+    let mut fold = TimingFold::default();
+    for event in events {
+        fold.push(event);
+    }
+    fold.finish(child_id)
+}
+
+/// The same fold, fed one record at a time so a timing read never holds the
+/// child's whole log.
+#[derive(Default)]
+struct TimingFold {
     // Starts that carry no `index`, in arrival order: the n-th such end closes
     // the n-th such start.
-    let mut ordinal: VecDeque<i64> = VecDeque::new();
+    ordinal: VecDeque<i64>,
     // Starts that carry an `index`, oldest first. A log that re-used a turn
     // number leaves two entries here, and an end takes the oldest — first in,
     // first closed, the same rule the ordinal queue follows.
-    let mut indexed: Vec<(u64, i64)> = Vec::new();
-    let mut timing = Timing::nothing_yet(child_id);
-    let mut ended = false;
+    indexed: Vec<(u64, i64)>,
+    settled_ms: i64,
+    last_turn_completed: Option<i64>,
+    turns: usize,
+    ended: bool,
+}
 
-    for event in events {
+impl TimingFold {
+    fn push(&mut self, event: &Event) {
         // A record with no usable timestamp cannot contribute a duration. Zero
         // and negative values are how an unwritten clock shows up here.
         if event.ts <= 0 {
-            continue;
+            return;
         }
         let typ = event.typ.as_str();
         if typ == EventType::TURN_START.as_str() {
             match index_of(event) {
-                Some(index) => indexed.push((index, event.ts)),
-                None => ordinal.push_back(event.ts),
+                Some(index) => self.indexed.push((index, event.ts)),
+                None => self.ordinal.push_back(event.ts),
             }
         } else if typ == EventType::TURN_END.as_str() {
             let start = match index_of(event) {
-                Some(index) => take_indexed(&mut indexed, index),
-                None => ordinal.pop_front(),
+                Some(index) => take_indexed(&mut self.indexed, index),
+                None => self.ordinal.pop_front(),
             };
             let Some(start) = start else {
                 // An end with no start describes a turn this log never opened.
                 // Ignored rather than counted, so a duplicated end cannot
                 // invent a turn that never ran.
-                continue;
+                return;
             };
             // A clock that stepped backwards must never make a turn look like it
             // un-ran; the floor is zero.
-            timing.settled_ms += (event.ts - start).max(0);
-            timing.turns += 1;
-            timing.last_turn_completed = Some(event.ts);
+            self.settled_ms += (event.ts - start).max(0);
+            self.turns += 1;
+            self.last_turn_completed = Some(event.ts);
         } else if typ == EventType::SESSION_END.as_str() {
-            ended = true;
+            self.ended = true;
         }
     }
 
-    // An open start is an open turn, unless the session wrote its terminal
-    // record: then the turn is a crash artifact, not a running one.
-    timing.active = !ended && (!ordinal.is_empty() || !indexed.is_empty());
-    timing
+    fn finish(self, child_id: &str) -> Timing {
+        let mut timing = Timing::nothing_yet(child_id);
+        timing.settled_ms = self.settled_ms;
+        timing.turns = self.turns;
+        timing.last_turn_completed = self.last_turn_completed;
+        // An open start is an open turn, unless the session wrote its terminal
+        // record: then the turn is a crash artifact, not a running one.
+        timing.active = !self.ended && (!self.ordinal.is_empty() || !self.indexed.is_empty());
+        timing
+    }
 }
 
 /// Read one child's log and fold its timing.
@@ -142,7 +162,8 @@ pub fn of_child(data_dir: &Path, child_id: &str) -> Result<Timing> {
         ));
     }
     let path = child_log_path(data_dir, child_id);
-    if !path.exists() {
+    let mut fold = TimingFold::default();
+    if !list::scan_log(&path, |event| fold.push(event))? {
         return Err(Error::new(
             ErrorKind::NotFound,
             format!(
@@ -151,7 +172,7 @@ pub fn of_child(data_dir: &Path, child_id: &str) -> Result<Timing> {
             ),
         ));
     }
-    Ok(of_log(child_id, &list::read_events(&path)?))
+    Ok(fold.finish(child_id))
 }
 
 /// Every direct child recorded on a parent's log, with its timing, sorted by
@@ -180,11 +201,11 @@ pub fn children(data_dir: &Path, parent_session_id: &str) -> Result<Vec<Timing>>
             format!("subagent timing: not a session id: {parent_session_id:?}"),
         ));
     }
-    let events = list::read_events(&child_log_path(data_dir, parent_id))?;
+    let entries = list::entries_in_log(&child_log_path(data_dir, parent_id))?;
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out: Vec<Timing> = Vec::new();
-    for entry in catalog::fold(&events) {
+    for entry in entries {
         // The catalog is the parent's memory: one row per child. A repeated row
         // (a log written twice by a bug) must not produce two timings for one
         // child, because the second read would be of the same file.

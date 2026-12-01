@@ -5,7 +5,8 @@
 //! what happened. This module owns argument parsing, session recovery and the
 //! approval conversation; the agent crate owns the turn/step event order.
 
-use std::io::{IsTerminal, Read, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,6 @@ use hearth_agent::{
 };
 use hearth_config::Config;
 use hearth_core::{Event, EventType, Result};
-use hearth_llm::{Client as LlmClient, Options as LlmOptions, Provider, Usage};
 use hearth_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
 use hearth_session::{Projection, Store};
 use hearth_tool::executor::Executor;
@@ -41,6 +41,7 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --model <name>     model to use (otherwise config.json's \"model\")\n\
   --session <id>     session id to use (generated if absent)\n\
   --resume <id>      resume an existing session, adopting its open turn\n\
+  --continue         resume the newest session that ran in this workspace\n\
   --fork <id>        fork a session at its last completed turn\n\
   --system <text>    override the system prompt\n\
   --workbench <slug> capability pack to run under (default general; the session log wins once it records one)\n\
@@ -55,6 +56,8 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --ssh-sandbox      confine remote shell commands with bubblewrap on the SSH host (workspace-write only)\n\
   --json             emit one JSON report instead of the answer\n\
   --no-compact       do not compact the log at 200 events\n\
+  --cache-friendly   skip the compaction pass and report whether the system/\n\
+                       tool prefix moved before this request is sent\n\
   --goal <text>      pursue a goal: keep opening turns until it ends\n\
   --max-rounds <n>   how many turns a goal may spend (default 10)\n\n\
 exit: 0 turn completed, 1 error, 2 usage error, 130 cancelled\n";
@@ -121,6 +124,15 @@ struct ChatOptions {
     no_tools: bool,
     json: bool,
     no_compact: bool,
+    /// `--continue`: resume the newest session whose `session/start` names this
+    /// workspace. The log already keys sessions by workspace; this only saves the
+    /// operator from copying an id between two invocations.
+    continue_latest: bool,
+    /// `--cache-friendly`: the cache-preserving bundle — skip the compaction
+    /// pass that rewrites history, and print prefix drift instead of leaving it
+    /// to the trace. It does not choose a session; pair it with `--continue` or
+    /// `--resume` when the same conversation is wanted.
+    cache_friendly: bool,
     positionals: Vec<String>,
 }
 
@@ -210,6 +222,8 @@ fn parse_chat_flags(
             "ssh-sandbox" => opts.ssh_sandbox = true,
             "json" => opts.json = true,
             "no-compact" => opts.no_compact = true,
+            "continue" => opts.continue_latest = true,
+            "cache-friendly" => opts.cache_friendly = true,
             _ => {
                 return Err(usage_error(
                     stderr,
@@ -328,7 +342,7 @@ fn run_inner(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> std::result::Result<i32, i32> {
-    let opts = parse_chat_flags(args, stderr)?;
+    let mut opts = parse_chat_flags(args, stderr)?;
 
     if !opts.resume.is_empty() && !opts.fork.is_empty() {
         return Err(runtime_error_str(stderr, "--resume and --fork contradict each other: resume continues a session, fork copies it into a new one"));
@@ -344,6 +358,14 @@ fn run_inner(
     }
     if !opts.resume.is_empty() && !valid_session_id(&opts.resume) {
         return Err(runtime_error_str(stderr, &format!("invalid --resume {:?}: use 1-128 letters, digits, '.', '_' or '-', starting with a letter or digit", opts.resume)));
+    }
+    if opts.continue_latest
+        && (!opts.resume.is_empty() || !opts.session.is_empty() || !opts.fork.is_empty())
+    {
+        return Err(runtime_error_str(
+            stderr,
+            "--continue chooses the session itself: drop --session, --resume or --fork",
+        ));
     }
     if !opts.fork.is_empty() && !valid_session_id(&opts.fork) {
         return Err(runtime_error_str(stderr, &format!("invalid --fork {:?}: use 1-128 letters, digits, '.', '_' or '-', starting with a letter or digit", opts.fork)));
@@ -393,6 +415,30 @@ fn run_inner(
         ));
     }
     let model = resolve_model(&opts.model, &cfg)?;
+    let workspace = workspace_dir()?;
+    let workspace_str = workspace.to_string_lossy().to_string();
+    // `--cache-friendly` is a cache-hygiene bundle, not a session selector: it
+    // skips compaction and reports prefix drift, but it never appends a new
+    // question to a session the operator did not name. Use `--continue` (or
+    // `--resume`) when the same session is actually wanted.
+    let continue_latest = opts.continue_latest;
+    if continue_latest {
+        match latest_session_for_workspace(&cfg.data_dir, &workspace_str) {
+            Some(id) => {
+                opts.resume = id.clone();
+                let _ = writeln!(
+                    stderr,
+                    "hearth chat: cache: continuing session {id} (newest in this workspace)"
+                );
+            }
+            None => {
+                return Err(runtime_error_str(
+                    stderr,
+                    "hearth chat: --continue found no session in this workspace",
+                ));
+            }
+        }
+    }
     let session_id = if !opts.resume.is_empty() {
         opts.resume.clone()
     } else if !opts.session.is_empty() {
@@ -403,8 +449,6 @@ fn run_inner(
     } else {
         new_session_id().map_err(|e| runtime_error_str(stderr, &format!("{e}")))?
     };
-    let workspace = workspace_dir()?;
-    let workspace_str = workspace.to_string_lossy().to_string();
     if let Some(remote) = &remote {
         let result = if opts.ssh_fs {
             crate::remote::check_remote_workspace(remote)
@@ -567,9 +611,13 @@ fn execute_goal(
             );
             return Ok(EXIT_INTERRUPTED);
         }
-        let before = goalcmd::read_events(&log)
-            .map(|events| events.last().map(|e| e.seq).unwrap_or(0))
-            .unwrap_or(0);
+        let before_offset = if log.exists() {
+            Store::open(&log, hearth_session::store::configured())
+                .and_then(|store| store.tail_offset())
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let reservation = hearth_goal::Reservation {
             goal_id: goal.id.clone(),
             revision: goal.revision,
@@ -613,18 +661,39 @@ fn execute_goal(
             return Ok(code);
         }
 
-        let events = goalcmd::read_events(&log).map_err(|e| {
-            runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
-        })?;
-        let this_round: Vec<hearth_core::Event> =
-            events.into_iter().filter(|e| e.seq > before).collect();
+        let mut this_round = Vec::new();
+        let mut folded = hearth_goal::GoalFold::from_goal(goal.clone());
+        if log.exists() {
+            let store = Store::open(&log, hearth_session::store::configured()).map_err(|e| {
+                runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
+            })?;
+            // A repaired or truncated log is not the prefix the cursor came
+            // from; read it whole once rather than silently skipping events.
+            let start = if store.tail_offset().map_err(|e| {
+                runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
+            })? < before_offset
+            {
+                0
+            } else {
+                before_offset
+            };
+            if start == 0 {
+                this_round.clear();
+                folded = hearth_goal::GoalFold::new();
+            }
+            store
+                .read_after(start, |event| {
+                    this_round.push(event.clone());
+                    folded.push(event);
+                    Ok(())
+                })
+                .map_err(|e| {
+                    runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
+                })?;
+        }
         let verdict = goalcmd::round_verdict(&this_round);
 
-        goal = goalcmd::open_goal(&log)
-            .map_err(|e| {
-                runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
-            })?
-            .unwrap_or(goal);
+        goal = folded.finish().unwrap_or(goal);
 
         if let Some((reason, note)) = verdict {
             goalcmd::end_goal(&log, session_id, &goal, reason, note.as_deref()).map_err(|e| {
@@ -704,6 +773,183 @@ fn session_log_path(cfg: &Config, session_id: &str) -> PathBuf {
     base.join("sessions").join(format!("{session_id}.jsonl"))
 }
 
+/// The newest session whose `session/start` names `workspace`.
+///
+/// `--continue` is a lookup, not a new source of truth: it reads the same
+/// `workspace` field the log already records, and only the first line of each
+/// candidate. A malformed or foreign log is skipped, never repaired here.
+fn latest_session_for_workspace(data_dir: &str, workspace: &str) -> Option<String> {
+    let dir = if data_dir.trim().is_empty() {
+        PathBuf::from(".")
+    } else {
+        PathBuf::from(data_dir.trim())
+    }
+    .join("sessions");
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut candidates: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Some(recorded) = session_workspace(&path) else {
+            continue;
+        };
+        if !same_workspace(&recorded, workspace) {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !valid_session_id(id) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((modified, id.to_string()));
+    }
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
+    candidates.into_iter().next().map(|(_, id)| id)
+}
+
+/// Read the workspace from a session's first record. The first line is bounded:
+/// a session start carries the system prompt, but no valid one is a megabyte.
+fn session_workspace(path: &std::path::Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(file)
+        .take(1024 * 1024)
+        .read_line(&mut line)
+        .ok()?;
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("session/start") {
+        return None;
+    }
+    let payload = value.get("payload")?;
+    payload
+        .get("workspace")
+        .or_else(|| payload.get("cwd"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Compare workspace strings the way the host does: case-insensitively on
+/// Windows, and after resolving symlinks and `..` when the path exists.
+fn same_workspace(left: &str, right: &str) -> bool {
+    fn normalized(raw: &str) -> String {
+        let path = std::path::Path::new(raw);
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut text = resolved
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string();
+        if cfg!(windows) {
+            text.make_ascii_lowercase();
+        }
+        text
+    }
+    normalized(left) == normalized(right)
+}
+
+/// The fingerprints from the newest `request/context` row, read backwards from
+/// a bounded tail. `None` means this session has never sent a request.
+fn last_request_context(path: &std::path::Path) -> Option<(String, String)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let start = length.saturating_sub(8 * 1024 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).ok()?;
+    let tail = data.as_slice();
+    for line in tail.split(|byte| *byte == b'\n').rev() {
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("request/context") {
+            continue;
+        }
+        let Some(payload) = value.get("payload") else {
+            continue;
+        };
+        let system = payload
+            .get("systemFingerprint")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let tools = payload
+            .get("toolsFingerprint")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return Some((system, tools));
+    }
+    None
+}
+
+/// Say whether this request's prefix still matches the last one. This is the
+/// operator-facing half of the ADR's "drift must be readable": `trace` can show
+/// it after the fact, but a `--cache-friendly` turn should say it before the
+/// provider charges to rebuild a prefix.
+fn report_cache_prefix(
+    log_path: &std::path::Path,
+    system: &str,
+    specs: &[hearth_llm::ToolSpec],
+    stderr: &mut dyn Write,
+) {
+    let system_fingerprint = hearth_core::fingerprint(system.as_bytes());
+    let tools_fingerprint = if specs.is_empty() {
+        String::new()
+    } else {
+        hearth_llm::tools_fingerprint(specs)
+    };
+    let Some((previous_system, previous_tools)) = last_request_context(log_path) else {
+        let _ = writeln!(
+            stderr,
+            "hearth chat: cache: no prior request in this session; this request builds the prefix"
+        );
+        return;
+    };
+    let mut moved = Vec::new();
+    if previous_system != system_fingerprint {
+        moved.push(format!("system {previous_system} -> {system_fingerprint}"));
+    }
+    if previous_tools != tools_fingerprint {
+        let before = if previous_tools.is_empty() {
+            "(none)"
+        } else {
+            previous_tools.as_str()
+        };
+        let after = if tools_fingerprint.is_empty() {
+            "(none)"
+        } else {
+            tools_fingerprint.as_str()
+        };
+        moved.push(format!("tools {before} -> {after}"));
+    }
+    if moved.is_empty() {
+        let tools = if tools_fingerprint.is_empty() {
+            "(none)"
+        } else {
+            tools_fingerprint.as_str()
+        };
+        let _ = writeln!(
+            stderr,
+            "hearth chat: cache: prefix unchanged (system {system_fingerprint}, tools {tools})"
+        );
+    } else {
+        let _ = writeln!(
+            stderr,
+            "hearth chat: cache: prefix drift: {}; the next request rebuilds from the first moved byte",
+            moved.join("; ")
+        );
+    }
+}
+
 fn runtime_error_str(stderr: &mut dyn Write, message: &str) -> i32 {
     let _ = writeln!(stderr, "hearth chat: {message}");
     EXIT_FAILURE
@@ -749,6 +995,7 @@ pub(crate) struct RecordingApprover {
     /// When true a successful answer is recorded by somebody else (the HTTP
     /// handler in `hearth web`), so only the failure path is written here.
     inner_records_decision: bool,
+    calls: CallLocator,
 }
 
 impl RecordingApprover {
@@ -759,12 +1006,14 @@ impl RecordingApprover {
         name: impl Into<String>,
         inner_records_decision: bool,
     ) -> Self {
+        let calls = CallLocator::new(Arc::clone(&log));
         Self {
             log,
             session,
             inner,
             name: name.into(),
             inner_records_decision,
+            calls,
         }
     }
 }
@@ -805,27 +1054,117 @@ pub(crate) fn step_event(
 }
 
 /// Locate the tool/call event that belongs to a call so the approval events
-/// carry the same turn and step. Falls back to (0, 0) if the log is unreadable.
-pub(crate) fn call_turn_step(log: &dyn EventLog, call_id: &str) -> (u32, u32) {
-    let mut found = (0, 0);
-    if let Ok(events) = log.read_all() {
-        for event in &events {
-            if event.typ == EventType::TOOL_CALL.as_str() {
-                if let Some(payload) = &event.payload {
-                    if payload.get("callId").and_then(Value::as_str) == Some(call_id) {
-                        found = (event.turn, event.step);
-                    }
+/// carry the same turn and step.
+///
+/// The approval for a call arrives just after its `tool/call` row, so the
+/// locator starts at the file's tail and folds only what has been appended
+/// since its last answer. It keeps a `callId -> (turn, step)` map so a batch of
+/// approvals for calls in the same step does not read those rows again. If the
+/// tail no longer contains the id (a resumed session, a truncation), it falls
+/// back to one full scan; an unreadable log still means `(0, 0)`.
+pub(crate) struct CallLocator {
+    log: Arc<dyn EventLog>,
+    state: Mutex<CallLocatorState>,
+}
+
+#[derive(Default)]
+struct CallLocatorState {
+    offset: Option<u64>,
+    calls: HashMap<String, (u32, u32)>,
+}
+
+impl CallLocator {
+    pub(crate) fn new(log: Arc<dyn EventLog>) -> Self {
+        let offset = log.tail_offset().ok().flatten();
+        Self {
+            log,
+            state: Mutex::new(CallLocatorState {
+                offset,
+                calls: HashMap::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn locate(&self, call_id: &str) -> (u32, u32) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Advance before answering from the cache: a later step can reuse a
+        // call id, and the latest `tool/call` row is the one that belongs to
+        // the approval being asked now. With no new row this is one empty
+        // tail read, not a replay.
+        let tail = self.log.tail_offset().ok().flatten();
+        if let (Some(offset), Some(tail)) = (state.offset, tail) {
+            if tail < offset {
+                // The log was truncated under us; the map describes rows that
+                // no longer exist.
+                state.calls.clear();
+                state.offset = Some(0);
+            } else if tail > offset {
+                let mut found = None;
+                let read = {
+                    let calls = &mut state.calls;
+                    self.log.read_after(offset, &mut |event| {
+                        if event.typ == EventType::TOOL_CALL.as_str() {
+                            if let Some(id) = event
+                                .payload
+                                .as_ref()
+                                .and_then(|payload| payload.get("callId"))
+                                .and_then(Value::as_str)
+                            {
+                                let at = (event.turn, event.step);
+                                calls.insert(id.to_string(), at);
+                                if id == call_id {
+                                    found = Some(at);
+                                }
+                            }
+                        }
+                        Ok(())
+                    })
+                };
+                if let Ok(Some(next)) = read {
+                    state.offset = Some(next);
+                }
+                if let Some(found) = found {
+                    return found;
                 }
             }
         }
+
+        if let Some(found) = state.calls.get(call_id) {
+            return *found;
+        }
+
+        // The call predates the cursor or lives in a log without byte
+        // positions. One full scan rebuilds the map; later calls in this turn
+        // use the cache again. Keep the offset the scan itself ended at, not a
+        // fresh tail: a concurrent append must stay visible to the next call.
+        let mut found = (0, 0);
+        let next = self.log.read_after(0, &mut |event| {
+            if event.typ == EventType::TOOL_CALL.as_str() {
+                if let Some(id) = event
+                    .payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("callId"))
+                    .and_then(Value::as_str)
+                {
+                    let at = (event.turn, event.step);
+                    state.calls.insert(id.to_string(), at);
+                    if id == call_id {
+                        found = at;
+                    }
+                }
+            }
+            Ok(())
+        });
+        state.offset = next.ok().flatten();
+        found
     }
-    found
 }
 
 impl Approver for RecordingApprover {
     fn approve(&self, req: ApprovalRequest) -> std::result::Result<bool, String> {
         let id = approval_id()?;
-        let (turn, step) = call_turn_step(self.log.as_ref(), &req.call.id);
+        let (turn, step) = self.calls.locate(&req.call.id);
         let args = if req.call.args.is_null() {
             json!({})
         } else {
@@ -905,11 +1244,17 @@ impl Approver for RecordingApprover {
 pub(crate) struct StdinAsker {
     log: Arc<dyn EventLog>,
     session: String,
+    calls: CallLocator,
 }
 
 impl StdinAsker {
     pub(crate) fn new(log: Arc<dyn EventLog>, session: String) -> Self {
-        Self { log, session }
+        let calls = CallLocator::new(Arc::clone(&log));
+        Self {
+            log,
+            session,
+            calls,
+        }
     }
 
     fn record(&self, turn: u32, step: u32, payload: Value) {
@@ -931,7 +1276,7 @@ impl StdinAsker {
 impl hearth_tool::Asker for StdinAsker {
     fn ask(&self, request: hearth_tool::AskRequest) -> std::result::Result<String, String> {
         let id = approval_id()?;
-        let (turn, step) = call_turn_step(self.log.as_ref(), &request.call.id);
+        let (turn, step) = self.calls.locate(&request.call.id);
         let args = if request.call.args.is_null() {
             json!({})
         } else {
@@ -1032,6 +1377,12 @@ impl Approver for PromptApprover {
 /// Adapter from the frozen tool executor to the agent's ToolRunner boundary.
 pub(crate) struct ToolRunnerAdapter {
     pub(crate) executor: Executor,
+    /// `Some(only)` enables automatic `verify` after a successful file edit.
+    pub(crate) auto_verify: Option<String>,
+}
+
+fn is_edit_tool(name: &str) -> bool {
+    matches!(name, "fs_write" | "fs_edit" | "fs_apply_patch")
 }
 
 impl hearth_agent::ToolRunner for ToolRunnerAdapter {
@@ -1044,8 +1395,42 @@ impl hearth_agent::ToolRunner for ToolRunnerAdapter {
     }
 
     fn run(&self, call: hearth_llm::ToolCall) -> Result<AgentToolResult> {
+        let tool_name = call.name.clone();
+        let call_id = call.id.clone();
         let call = ToolCall::from_tool_call(&call, self.executor.workspace());
-        let result = self.executor.run(call);
+        let mut result = self.executor.run(call);
+        if let Some(only) = &self.auto_verify {
+            if !result.is_error && is_edit_tool(&tool_name) {
+                let verify = self.executor.run(ToolCall::new(
+                    format!("{call_id}#verify"),
+                    "verify",
+                    json!({"only": only}),
+                    self.executor.workspace(),
+                ));
+                if verify.meta.get("present").and_then(Value::as_bool) == Some(false) {
+                    result.meta.insert(
+                        "autoVerify".into(),
+                        json!({"ran": false, "reason": "no environment manifest"}),
+                    );
+                } else {
+                    if !verify.output.trim().is_empty() {
+                        result.output.push_str("\n\n[auto verify]\n");
+                        result.output.push_str(&verify.output);
+                        if !result.output.ends_with('\n') {
+                            result.output.push('\n');
+                        }
+                    }
+                    result.meta.insert(
+                        "autoVerify".into(),
+                        json!({
+                            "ran": true,
+                            "isError": verify.is_error,
+                            "code": verify.code,
+                        }),
+                    );
+                }
+            }
+        }
         Ok(AgentToolResult {
             output: result.output,
             is_error: result.is_error,
@@ -1067,45 +1452,8 @@ struct DeltaState {
     last_step: u32,
 }
 
-fn agent_usage(log: &Store, turn: u32) -> Usage {
-    let mut parts = Vec::new();
-    if let Ok(events) = log.read_all() {
-        for event in &events {
-            if event.turn != turn || event.typ != EventType::ASSISTANT_MESSAGE.as_str() {
-                continue;
-            }
-            if let Some(payload) = &event.payload {
-                if let Some(value) = payload.get("usage") {
-                    if let Ok(part) = serde_json::from_value::<Usage>(value.clone()) {
-                        parts.push(part);
-                    }
-                }
-            }
-        }
-    }
-    merge_usage(parts)
-}
-
-/// 把一步一条的用量加成整轮的数。
-///
-/// 「未命中输入」缺省的含义是「没报」，不是 0。只要有一条没报，整轮就说不清
-/// 这个数——把报了的几条加起来会给出一个看起来精确的下界，所以宁可退回 None。
-/// 别的桶没有这个问题：它们的 0 就是 0。
-fn merge_usage(parts: impl IntoIterator<Item = Usage>) -> Usage {
-    let mut usage = Usage::default();
-    let mut uncached_incomplete = false;
-    for part in parts {
-        if part.uncached_input_tokens.is_none() {
-            uncached_incomplete = true;
-        }
-        usage.add(part);
-    }
-    if uncached_incomplete {
-        usage.uncached_input_tokens = None;
-    }
-    usage
-}
-
+/// The JSON shape the chat surface has always reported. The fold itself lives
+/// in `hearth_agent`; this type only names its fields for the wire.
 #[derive(serde::Serialize)]
 struct ChatApproval {
     #[serde(rename = "callId")]
@@ -1114,77 +1462,14 @@ struct ChatApproval {
     decision: String,
 }
 
-fn turn_approvals(log: &Store, turn: u32) -> Vec<ChatApproval> {
-    let mut by_approval: std::collections::HashMap<String, (String, String)> =
-        std::collections::HashMap::new();
-    let mut out = Vec::new();
-    if let Ok(events) = log.read_all() {
-        for event in &events {
-            if event.turn != turn || event.payload.is_none() {
-                continue;
-            }
-            let Some(payload) = event.payload.as_ref() else {
-                continue;
-            };
-            let id = payload
-                .get("approvalId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            match event.typ.as_str() {
-                "approval/request" => {
-                    let call_id = payload
-                        .get("callId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let tool = payload
-                        .get("tool")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    by_approval.insert(id, (call_id.to_string(), tool.to_string()));
-                }
-                "approval/decision" => {
-                    let (fallback_call, tool) = by_approval.get(&id).cloned().unwrap_or_default();
-                    let call_id = payload
-                        .get("callId")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&fallback_call);
-                    let decision = payload
-                        .get("decision")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    out.push(ChatApproval {
-                        call_id: call_id.to_string(),
-                        tool,
-                        decision: decision.to_string(),
-                    });
-                }
-                _ => {}
-            }
+impl From<hearth_agent::TurnApproval> for ChatApproval {
+    fn from(value: hearth_agent::TurnApproval) -> Self {
+        Self {
+            call_id: value.call_id,
+            tool: value.tool,
+            decision: value.decision,
         }
     }
-    out.sort_by(|a, b| a.call_id.cmp(&b.call_id).then(a.tool.cmp(&b.tool)));
-    out
-}
-
-fn turn_ask_denied(log: &Store, turn: u32) -> bool {
-    let mut found = false;
-    if let Ok(events) = log.read_all() {
-        for event in &events {
-            if found || event.turn != turn || event.typ != EventType::TOOL_RESULT.as_str() {
-                continue;
-            }
-            if let Some(payload) = &event.payload {
-                if payload.get("ok").and_then(Value::as_bool) == Some(false)
-                    && payload.get("code").and_then(Value::as_str)
-                        == Some(hearth_tool::executor::CODE_NO_APPROVER)
-                {
-                    found = true;
-                }
-            }
-        }
-    }
-    found
 }
 
 /// Execute one agent turn over the real provider and log, then report it.
@@ -1295,13 +1580,8 @@ fn execute_turn(
         None
     };
 
-    let client = LlmClient::new(LlmOptions::default())
+    let (provider, provider_name) = crate::build_provider(cfg)
         .map_err(|e| runtime_error_str(stderr, &format!("no LLM provider: {}", e.message())))?;
-    // The loop cannot see an endpoint through Arc<dyn Provider>, so the host is
-    // captured here while the client is still concrete. It labels
-    // request/context; it is not a routing decision.
-    let provider_name = crate::provider_label(client.base_url());
-    let provider: Arc<dyn Provider> = Arc::new(client);
 
     let mut spec = SandboxSpec::new(sandbox);
     spec.workspace = workspace.to_string();
@@ -1379,10 +1659,7 @@ fn execute_turn(
     );
 
     if !opts.resume.is_empty() {
-        let events = store
-            .read_all()
-            .map_err(|e| runtime_error_str(stderr, &format!("read session: {}", e.message())))?;
-        let snapshot = Projection::project(&events)
+        let snapshot = Projection::from_store(store.as_ref())
             .map_err(|e| runtime_error_str(stderr, &format!("read session: {}", e.message())))?;
         if let Some(pending) = snapshot.pending_approvals.first() {
             return Err(runtime_error_str(
@@ -1421,7 +1698,7 @@ fn execute_turn(
     // Compaction runs before this turn opens, so the plan never treats the prompt
     // the user is waiting on as an open turn it could cut into. A failure here is
     // reported and the turn continues: the log is already correct either way.
-    if !opts.no_compact {
+    if !opts.no_compact && !opts.cache_friendly {
         let summarizer = ProviderSummarizer::new(Some(Arc::clone(&provider)), model);
         match hearth_session::compact_log(&store, &summarizer, 0, COMPACT_MESSAGE_EVENTS) {
             Ok(true) => {
@@ -1485,7 +1762,13 @@ fn execute_turn(
             ),
         )
     })?;
-    let system = crate::wiring::system_with_memory(Some(pack), &opts.system, &data_dir, workspace);
+    let system = crate::memory_prompt::system_with_memory_query(
+        Some(pack),
+        &opts.system,
+        &data_dir,
+        workspace,
+        prompt,
+    );
 
     // The registry, the policy and the external bridges (MCP servers, skills,
     // subagent) are assembled in one place so `hearth chat` and `hearth web` cannot
@@ -1503,6 +1786,10 @@ fn execute_turn(
         remote_fs: if opts.ssh_fs { remote.clone() } else { None },
         exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
         approver,
+        mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
+        memory: Some(Arc::new(crate::memory_tool::MemoryTool::new(
+            data_dir.clone(),
+        ))),
         limits: DefaultLimits,
         system: system.clone(),
         parent_session: session_id.to_string(),
@@ -1515,13 +1802,29 @@ fn execute_turn(
         let _ = writeln!(stderr, "hearth chat: {note}");
     }
     let tool_names = wired.names();
+    let auto_verify = (cfg.verify.after_edit
+        && wired
+            .executor()
+            .specs()
+            .iter()
+            .any(|spec| spec.name == "verify"))
+    .then(|| cfg.verify.only.clone());
     let tools: Option<Arc<dyn hearth_agent::ToolRunner>> = if opts.no_tools {
         None
     } else {
         Some(Arc::new(ToolRunnerAdapter {
             executor: wired.executor(),
+            auto_verify,
         }))
     };
+    if opts.cache_friendly {
+        let specs = if opts.no_tools {
+            Vec::new()
+        } else {
+            wired.executor().specs()
+        };
+        report_cache_prefix(&log_path, &system, &specs, stderr);
+    }
 
     let _ = writeln!(
         stderr,
@@ -1592,9 +1895,12 @@ fn execute_turn(
     // A loaded plugin may have contributed a `before_turn` hook; the seam is
     // inert (and writes no `hook/rewrite`) when the set is empty.
     agent_opts.hooks = wired.hooks().clone();
-    // Where this turn's requests go, as a label for `request/context`. The flag
-    // is captured from the client above, while it was still concrete.
-    agent_opts.provider_name = provider_name.clone();
+    // Where this turn's requests go, as a label for `request/context`, and what
+    // that line promises about its prompt cache: one call, because the policy is
+    // looked up by that label and splitting the two is how they drift.
+    crate::cachewire::apply(&mut agent_opts, cfg, &provider_name);
+    crate::contextwire::apply(&mut agent_opts, cfg);
+    agent_opts.dispatch = crate::telemetry::dispatch(session_id, model, &provider_name);
     // A goal round carries its reservation; the fence re-checks it at each step.
     if let Some(reservation) = fence {
         if goal_open {
@@ -1610,8 +1916,16 @@ fn execute_turn(
         .map_err(|e| runtime_error_str(stderr, &format!("agent: {}", e.message())))?;
     let (result, run_err) = agent.run(prompt);
 
-    let usage = agent_usage(&store, result.turn);
-    let approvals = turn_approvals(&store, result.turn);
+    let hearth_agent::TurnFacts {
+        usage,
+        approvals,
+        ask_denied,
+    } = hearth_agent::turn_facts(
+        store.as_ref(),
+        result.turn,
+        hearth_tool::executor::CODE_NO_APPROVER,
+    );
+    let approvals: Vec<ChatApproval> = approvals.into_iter().map(Into::into).collect();
     let appended = store.last_seq().saturating_sub(before_seq);
     let cancelled = run_err
         .as_ref()
@@ -1666,7 +1980,7 @@ fn execute_turn(
         usage.output_tokens,
         usage.input_tokens + usage.output_tokens
     );
-    if approve == ApproveMode::Never && turn_ask_denied(&store, result.turn) {
+    if approve == ApproveMode::Never && ask_denied {
         let _ = stderr.write_all(NO_APPROVER_HINT.as_bytes());
     }
 
@@ -1712,29 +2026,6 @@ mod tests {
     /// the name is known at all. Adding a value flag to only the first list made
     /// --help advertise --workbench while every use of it answered "unknown flag
     /// -workbench", so both spellings are pinned here.
-    /// 只有每一步都报了「未命中输入」，整轮才有这个数；有一条没报就是没有。
-    #[test]
-    fn merged_usage_keeps_uncached_only_when_every_step_reported_it() {
-        let reported = Usage {
-            input_tokens: 100,
-            output_tokens: 20,
-            uncached_input_tokens: Some(60),
-            ..Usage::default()
-        };
-        let silent = Usage {
-            input_tokens: 50,
-            output_tokens: 5,
-            ..Usage::default()
-        };
-        let both = merge_usage(vec![reported, reported]);
-        assert_eq!(both.input_tokens, 200);
-        assert_eq!(both.uncached_input_tokens, Some(120));
-        // 一条没报：总数还在，但这个拆分不再成立。
-        let partial = merge_usage(vec![reported, silent]);
-        assert_eq!(partial.input_tokens, 150);
-        assert_eq!(partial.uncached_input_tokens, None);
-    }
-
     #[test]
     fn workbench_flag_parses_in_both_spellings() {
         let mut err = Vec::new();
@@ -1757,6 +2048,97 @@ mod tests {
             "no diagnostics: {}",
             String::from_utf8_lossy(&err)
         );
+    }
+
+    #[test]
+    fn cache_flags_parse_without_consuming_the_prompt() {
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--continue", "hi"].iter().map(|s| s.to_string()).collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("--continue parses");
+        assert!(opts.continue_latest);
+        assert!(!opts.cache_friendly);
+        assert_eq!(opts.positionals, vec!["hi".to_string()]);
+
+        let args: Vec<String> = ["--cache-friendly", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("--cache-friendly parses");
+        assert!(opts.cache_friendly);
+        assert!(!opts.continue_latest);
+        assert_eq!(opts.positionals, vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn continue_picks_the_newest_session_from_this_workspace() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "hearth-continue-test-{nanos}-{}",
+            std::process::id()
+        ));
+        let sessions = base.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let write = |id: &str, workspace: &str| {
+            let body = json!({
+                "type": "session/start",
+                "payload": { "workspace": workspace }
+            });
+            std::fs::write(sessions.join(format!("{id}.jsonl")), format!("{body}\n")).unwrap();
+        };
+        let here = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let elsewhere = base.join("elsewhere").to_string_lossy().to_string();
+        write("old-here", &here);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write("other-tree", &elsewhere);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write("new-here", &here);
+
+        assert_eq!(
+            latest_session_for_workspace(&base.to_string_lossy(), &here).as_deref(),
+            Some("new-here")
+        );
+        assert_eq!(
+            latest_session_for_workspace(&base.to_string_lossy(), &elsewhere).as_deref(),
+            Some("other-tree")
+        );
+        assert!(latest_session_for_workspace(
+            &base.to_string_lossy(),
+            &base.join("missing").to_string_lossy()
+        )
+        .is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_last_request_context_wins_when_reading_backwards() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "hearth-cache-context-{nanos}-{}.jsonl",
+            std::process::id()
+        ));
+        let first = json!({
+            "type": "request/context",
+            "payload": { "systemFingerprint": "old-system", "toolsFingerprint": "old-tools" }
+        });
+        let second = json!({
+            "type": "request/context",
+            "payload": { "systemFingerprint": "new-system", "toolsFingerprint": "new-tools" }
+        });
+        std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+        assert_eq!(
+            last_request_context(&path),
+            Some(("new-system".to_string(), "new-tools".to_string()))
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1896,6 +2278,154 @@ mod tests {
         assert!(String::from_utf8_lossy(&err).contains("unknown flag -workbenches"));
     }
 
+    #[test]
+    fn turn_facts_reads_usage_approvals_and_no_approver_in_one_pass() {
+        let (store, path) = temp_store();
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
+                EventType::ASSISTANT_MESSAGE,
+                json!({"text": "answer", "usage": {"inputTokens": 3, "outputTokens": 4}}),
+            ))
+            .unwrap();
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
+                EventType::APPROVAL_REQUEST,
+                json!({"approvalId": "a1", "callId": "c1", "tool": "fs_read"}),
+            ))
+            .unwrap();
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
+                EventType::APPROVAL_DECISION,
+                json!({"approvalId": "a1", "decision": "allow"}),
+            ))
+            .unwrap();
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
+                EventType::TOOL_RESULT,
+                json!({"ok": false, "code": hearth_tool::executor::CODE_NO_APPROVER}),
+            ))
+            .unwrap();
+        // Another turn must not leak into this turn's facts.
+        store
+            .append(&step_event(
+                "s-test",
+                2,
+                1,
+                EventType::ASSISTANT_MESSAGE,
+                json!({"text": "other", "usage": {"inputTokens": 100, "outputTokens": 200}}),
+            ))
+            .unwrap();
+
+        let facts =
+            hearth_agent::turn_facts(store.as_ref(), 1, hearth_tool::executor::CODE_NO_APPROVER);
+        assert_eq!(facts.usage.input_tokens, 3);
+        assert_eq!(facts.usage.output_tokens, 4);
+        assert_eq!(facts.approvals.len(), 1);
+        assert_eq!(facts.approvals[0].call_id, "c1");
+        assert_eq!(facts.approvals[0].tool, "fs_read");
+        assert_eq!(facts.approvals[0].decision, "allow");
+        assert!(facts.ask_denied);
+
+        store.close().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn call_locator_finds_a_call_appended_after_it_was_built_and_reuses_the_cache() {
+        let (store, _path) = temp_store();
+        let log: Arc<dyn EventLog> = store.clone();
+        let locator = CallLocator::new(Arc::clone(&log));
+
+        store
+            .append(&step_event(
+                "s-test",
+                4,
+                2,
+                EventType::TOOL_CALL,
+                json!({"callId": "c-late", "name": "fs_read"}),
+            ))
+            .unwrap();
+        assert_eq!(locator.locate("c-late"), (4, 2));
+
+        store
+            .append(&step_event(
+                "s-test",
+                5,
+                1,
+                EventType::TOOL_CALL,
+                json!({"callId": "c-next", "name": "fs_write"}),
+            ))
+            .unwrap();
+        assert_eq!(
+            locator.locate("c-late"),
+            (4, 2),
+            "the earlier call is still answered after another row lands"
+        );
+        assert_eq!(locator.locate("c-next"), (5, 1));
+    }
+
+    #[test]
+    fn call_locator_prefers_the_newest_row_for_a_reused_call_id() {
+        let (store, _path) = temp_store();
+        let log: Arc<dyn EventLog> = store.clone();
+        let locator = CallLocator::new(log);
+
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
+                EventType::TOOL_CALL,
+                json!({"callId": "dup", "name": "fs_read"}),
+            ))
+            .unwrap();
+        assert_eq!(locator.locate("dup"), (1, 1));
+
+        store
+            .append(&step_event(
+                "s-test",
+                2,
+                1,
+                EventType::TOOL_CALL,
+                json!({"callId": "dup", "name": "fs_write"}),
+            ))
+            .unwrap();
+        assert_eq!(
+            locator.locate("dup"),
+            (2, 1),
+            "a step may reuse an id; the approval belongs to the newest row"
+        );
+    }
+
+    #[test]
+    fn call_locator_falls_back_when_the_call_predates_its_cursor() {
+        let (store, _path) = temp_store();
+        store
+            .append(&step_event(
+                "s-test",
+                7,
+                3,
+                EventType::TOOL_CALL,
+                json!({"callId": "c-old", "name": "fs_read"}),
+            ))
+            .unwrap();
+        let log: Arc<dyn EventLog> = store.clone();
+        let locator = CallLocator::new(log);
+        assert_eq!(locator.locate("c-old"), (7, 3));
+    }
+
     /// A cancelled/timed-out/error ask is an audit fact with its own decidedBy;
     /// it must never reuse the approver's name. This pins lead decision m00378.
     #[test]
@@ -1978,5 +2508,99 @@ mod tests {
         assert!(is_prompt_invocation(&["你好".into()]));
         assert!(is_prompt_invocation(&["--model".into(), "x".into()]));
         assert!(!is_prompt_invocation(&[]));
+    }
+
+    #[test]
+    fn an_edit_runs_the_configured_verify_group_and_says_so() {
+        use hearth_tool::builtin::verify::VerifyTool;
+        use hearth_tool::{Call, Executor, ExecutorOptions, Limits, Registry, Result, Tool};
+        use serde_json::json;
+
+        struct FakeWrite;
+        impl Tool for FakeWrite {
+            fn spec(&self) -> hearth_llm::ToolSpec {
+                hearth_llm::ToolSpec {
+                    name: "fs_write".to_string(),
+                    description: "test double".to_string(),
+                    schema: json!({"type": "object"}),
+                }
+            }
+            fn call(&self, _call: Call) -> Result {
+                Result::ok("written")
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("hearth-auto-verify-{nanos}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".hearth")).unwrap();
+        std::fs::write(
+            root.join(".hearth/environment.json"),
+            r#"{"version":1,"verify":{"test":["echo auto-verify-ran"]}}"#,
+        )
+        .unwrap();
+        let workspace = root.display().to_string();
+        let registry = Arc::new(Registry::new(vec![
+            Arc::new(FakeWrite) as Arc<dyn Tool>,
+            Arc::new(VerifyTool::new(Limits::default())) as Arc<dyn Tool>,
+        ]));
+        let adapter = ToolRunnerAdapter {
+            executor: Executor::new(
+                registry,
+                ExecutorOptions {
+                    workspace: workspace.clone(),
+                    ..ExecutorOptions::default()
+                },
+            ),
+            auto_verify: Some("test".to_string()),
+        };
+        let result = hearth_agent::ToolRunner::run(
+            &adapter,
+            hearth_llm::ToolCall {
+                id: "call-1".to_string(),
+                name: "fs_write".to_string(),
+                args: json!({}),
+            },
+        )
+        .unwrap();
+        assert!(!result.is_error, "{}", result.output);
+        assert!(result.output.contains("[auto verify]"), "{}", result.output);
+        assert!(
+            result.output.contains("auto-verify-ran"),
+            "{}",
+            result.output
+        );
+        assert_eq!(
+            result
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("autoVerify"))
+                .and_then(|meta| meta.get("ran")),
+            Some(&json!(true))
+        );
+
+        std::fs::remove_file(root.join(".hearth/environment.json")).unwrap();
+        let without_manifest = hearth_agent::ToolRunner::run(
+            &adapter,
+            hearth_llm::ToolCall {
+                id: "call-2".to_string(),
+                name: "fs_write".to_string(),
+                args: json!({}),
+            },
+        )
+        .unwrap();
+        assert!(!without_manifest.is_error, "{}", without_manifest.output);
+        assert_eq!(
+            without_manifest
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("autoVerify"))
+                .and_then(|meta| meta.get("reason"))
+                .and_then(|reason| reason.as_str()),
+            Some("no environment manifest")
+        );
     }
 }

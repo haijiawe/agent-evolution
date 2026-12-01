@@ -176,6 +176,15 @@ impl Executor {
         Self::new(Arc::new(registry), options)
     }
 
+    /// A clone that resolves relative paths against another workspace. Policy,
+    /// limits, spill settings and the registry are shared; only the root moves.
+    /// Subagents use this to run parent-owned file tools inside a child worktree.
+    pub fn with_workspace(&self, workspace: impl Into<String>) -> Self {
+        let mut cloned = self.clone();
+        cloned.options.workspace = workspace.into();
+        cloned
+    }
+
     /// Run one call through defaults, lookup, policy, approval, execution, and
     /// bounding. No events are written; the loop owns the log.
     pub fn run(&self, mut call: Call) -> Result {
@@ -276,6 +285,7 @@ impl Executor {
         };
         let started = Instant::now();
         let mut rows = Vec::with_capacity(nested.len());
+        let mut progress = Vec::new();
         for (index, item) in nested.into_iter().enumerate() {
             let child = Call::new(
                 crate::batch::nested_id(call, index),
@@ -284,6 +294,13 @@ impl Executor {
                 call.workspace.clone(),
             );
             let result = self.run(child);
+            // `progress` is loop control state, not user data. The nested call
+            // produced it; the batch is the only result the loop will see, so
+            // dropping it here would make a progress report inside a batch
+            // silently disappear.
+            if let Some(value) = result.meta.get("progress") {
+                progress.push(value.clone());
+            }
             rows.push((item, result));
         }
         let mut result = Result::ok(crate::batch::render(&rows));
@@ -294,6 +311,9 @@ impl Executor {
             "durationMs".to_string(),
             json!(started.elapsed().as_millis() as i64),
         );
+        if !progress.is_empty() {
+            result.meta.insert("progress".to_string(), json!(progress));
+        }
         result
     }
 
@@ -693,5 +713,36 @@ mod tests {
         ));
         assert!(result.is_ok(), "{}", result.output);
         assert!(!approved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn with_workspace_retargets_the_same_registry_and_policy() {
+        struct WorkspaceEcho;
+        impl Tool for WorkspaceEcho {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "probe".into(),
+                    description: "echo the call workspace".into(),
+                    schema: json!({"type": "object"}),
+                }
+            }
+            fn call(&self, call: Call) -> Result {
+                Result::ok(call.workspace)
+            }
+        }
+
+        let executor = Executor::from_registry(
+            Registry::new(vec![Arc::new(WorkspaceEcho) as Arc<dyn Tool>]),
+            ExecutorOptions {
+                workspace: "/parent".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let child = executor.with_workspace("/child");
+        assert_eq!(executor.workspace(), "/parent");
+        assert_eq!(child.workspace(), "/child");
+        let result = child.run(Call::new("c1", "probe", json!({}), child.workspace()));
+        assert!(result.is_ok(), "{}", result.output);
+        assert_eq!(result.output, "/child");
     }
 }

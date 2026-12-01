@@ -36,6 +36,8 @@ http://127.0.0.1:5173/?token=<token>
 
 ## 构建、测试、检查
 
+工具链是 Node 26.14.0 LTS（根 `.nvmrc`；`web/package.json` 的 `engines` 要求 `>=26.14.0`）。
+
 ```powershell
 $env:npm_config_cache="D:\hearth\.cache\npm"
 cd web

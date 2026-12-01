@@ -1,6 +1,6 @@
 // 统计条的折算：只用日志真记下来的时间戳，没记的字段不许补零。
 import { describe, expect, it } from 'vitest';
-import { statsNodesOf, tokenUsageOf } from './sessionStats';
+import { cacheFactsOf, statsNodesOf, tokenUsageOf } from './sessionStats';
 import type { Row } from './rows';
 
 function turn(turnNumber: number, phase: 'start' | 'end', ts: number): Row {
@@ -18,6 +18,10 @@ function tool(seq: number, ts: number, meta: unknown, done = true): Row {
     kind: 'tool', key: `tool:c${String(seq)}`, seq, ts, callId: `c${String(seq)}`,
     tool: 'shell', args: undefined, output: done ? '' : undefined, ok: true, truncated: false, done, meta,
   } as Row;
+}
+
+function context(seq: number, extra: Record<string, unknown> = {}): Row {
+  return { kind: 'context', key: `context:${String(seq)}`, seq, ts: seq, ...extra } as Row;
 }
 
 function stats(rows: Row[]) {
@@ -140,5 +144,48 @@ describe('tokenUsageOf', () => {
   it('全部命中缓存时未命中桶是 0，而不是缺失', () => {
     const rows: Row[] = [assistant(1, 100, { usage: { uncachedInputTokens: 0, cacheReadTokens: 90, outputTokens: 5 } })];
     expect(tokenUsageOf(rows)?.uncachedInputTokens).toBe(0);
+  });
+});
+
+describe('cacheFactsOf', () => {
+  it('没有任何 request/context 行时返回 undefined，徽标不占位', () => {
+    expect(cacheFactsOf([turn(1, 'start', 0), assistant(2, 100)])).toBeUndefined();
+  });
+
+  it('策略取最后一次声明，裁剪与拒绝按请求累加', () => {
+    const rows: Row[] = [
+      context(1, { provider: 'api.deepseek.com', cacheMode: 'unknown', cacheScope: 'unknown', cacheRewrite: false }),
+      context(2, {
+        provider: '127.0.0.1:3425', cacheMode: 'automatic', cacheScope: 'shared', cacheRewrite: true,
+        pruned: 2, prunedBytes: 300,
+      }),
+      context(3, { provider: '127.0.0.1:3425', cacheMode: 'automatic', cacheScope: 'shared', cacheRewrite: false, pruneBlocked: true }),
+      context(4, { provider: '127.0.0.1:3425', cacheMode: 'automatic', cacheScope: 'shared' }),
+    ];
+    expect(cacheFactsOf(rows)).toEqual({
+      provider: '127.0.0.1:3425',
+      mode: 'automatic', scope: 'shared', rewrite: false,
+      requests: 4, undeclared: 0,
+      pruned: 2, prunedBytes: 300, blocked: 1,
+    });
+  });
+
+  it('旧日志（没有 cacheMode）只计入 undeclared，不替它编一个策略', () => {
+    const rows: Row[] = [
+      context(1, { provider: 'api.openai.com' }),
+      context(2, { provider: 'api.openai.com', cacheMode: 'automatic', cacheScope: 'shared', cacheRewrite: false }),
+    ];
+    const facts = cacheFactsOf(rows);
+    expect(facts?.mode).toBe('automatic');
+    expect(facts?.undeclared).toBe(1);
+    expect(facts?.requests).toBe(1);
+  });
+
+  it('整份都是旧日志时 mode 缺失，但请求数与裁剪账仍然如实', () => {
+    const facts = cacheFactsOf([context(1, { provider: 'api.openai.com', pruned: 1, prunedBytes: 12 })]);
+    expect(facts).toEqual({
+      provider: 'api.openai.com', requests: 0, undeclared: 1, pruned: 1, prunedBytes: 12, blocked: 0,
+    });
+    expect(facts?.mode).toBeUndefined();
   });
 });

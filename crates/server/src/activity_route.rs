@@ -29,12 +29,14 @@
 //! `hearth_session::Store::open` would create the log it cannot find, so these
 //! routes read the bytes themselves, the way `goal_route` does.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use hearth_core::{Event, EventType};
 use hearth_protocol::{activity_state, plan_status, Activity, ActivityCall, Plan, PlanItem};
+use hearth_session::visit_values;
 use serde_json::Value;
 
 /// Why a fold could not answer.
@@ -53,98 +55,224 @@ pub enum Problem {
 /// The tool whose calls are the plan.
 const TODO_TOOL: &str = "todo_write";
 
+/// One `tool/call` that could become the plan if no later result rejects it.
+struct PlanCandidate {
+    seq: u64,
+    call_id: Option<String>,
+    items: Vec<PlanItem>,
+}
+
+/// Fold the current plan while walking the log once.
+///
+/// A plan candidate is rejected by a later `tool/result` for the same call id
+/// whose tool is `todo_write` and whose `ok` is not `true`. Results are reduced
+/// to the highest rejecting `seq` per call id, so the fold keeps one entry per
+/// rejected call rather than every event.
+struct PlanFold {
+    candidates: Vec<PlanCandidate>,
+    rejected_at: HashMap<String, u64>,
+}
+
+impl PlanFold {
+    fn new() -> PlanFold {
+        PlanFold {
+            candidates: Vec::new(),
+            rejected_at: HashMap::new(),
+        }
+    }
+
+    fn push(&mut self, event: &Event) {
+        match event.typ.as_str() {
+            typ if typ == EventType::TOOL_CALL.0 => {
+                let items = items_of(event.payload.as_ref());
+                if items.is_empty() {
+                    return;
+                }
+                self.candidates.push(PlanCandidate {
+                    seq: event.seq,
+                    call_id: payload_str(event.payload.as_ref(), "callId"),
+                    items,
+                });
+            }
+            typ if typ == EventType::TOOL_RESULT.0 => {
+                if !rejecting_todo_result(event) {
+                    return;
+                }
+                let Some(call_id) = payload_str(event.payload.as_ref(), "callId") else {
+                    return;
+                };
+                let slot = self.rejected_at.entry(call_id).or_insert(event.seq);
+                *slot = (*slot).max(event.seq);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self) -> Plan {
+        for candidate in self.candidates.into_iter().rev() {
+            if candidate
+                .call_id
+                .as_ref()
+                .and_then(|id| self.rejected_at.get(id))
+                .is_some_and(|&seq| seq > candidate.seq)
+            {
+                continue;
+            }
+            return Plan {
+                todos: candidate.items,
+                updated_at_seq: candidate.seq,
+            };
+        }
+        Plan {
+            todos: Vec::new(),
+            updated_at_seq: 0,
+        }
+    }
+}
+
 /// Fold the current plan out of a list of events. Pure: no I/O, no clock.
+/// The production route folds streaming; this slice form is kept for the
+/// projection tests.
+#[cfg(test)]
 pub fn plan(events: &[Event]) -> Plan {
-    for event in events.iter().rev() {
-        if event.typ != EventType::TOOL_CALL.0 || rejected_todo(events, event) {
-            continue;
-        }
-        let items = items_of(event.payload.as_ref());
-        if items.is_empty() {
-            continue;
-        }
-        // 空列表不是计划：工具会拒绝它，就算某个未来版本写下来了，一个「零步的
-        // 计划」也不该覆盖上一条真实计划。跳过它，继续往上读。
-        return Plan {
-            todos: items,
-            updated_at_seq: event.seq,
-        };
+    let mut fold = PlanFold::new();
+    for event in events {
+        fold.push(event);
     }
-    Plan {
-        todos: Vec::new(),
-        updated_at_seq: 0,
-    }
+    fold.finish()
 }
 
 /// Fold every tool call in the log into `ok`/`error`/`running`, newest first.
 ///
 /// `limit` is applied here rather than by the caller so that the order and the cut
 /// cannot drift apart: the list is sorted by `seq` descending and then truncated,
-/// which is exactly what `?limit=` promises.
+/// which is exactly what `?limit=` promises. The production route folds
+/// streaming; this slice form is kept for the projection tests.
+#[cfg(test)]
 pub fn activity(events: &[Event], limit: usize) -> Activity {
-    let mut calls: Vec<ActivityCall> = Vec::new();
+    let mut fold = ActivityFold::new(limit);
     for event in events {
-        if event.typ != EventType::TOOL_CALL.0 {
-            continue;
-        }
-        let Some(call_id) = payload_str(event.payload.as_ref(), "callId") else {
-            // 没有 callId 的 tool/call 配不上任何 result，也就说不出状态。跳过它，
-            // 而不是编一个 id 让读者去追一条不存在的调用。
-            continue;
-        };
-        let tool = payload_str(event.payload.as_ref(), "tool").unwrap_or_default();
-        calls.push(ActivityCall {
-            call_id,
-            tool,
-            state: activity_state::RUNNING.to_string(),
-            turn: event.turn,
-            seq: event.seq,
-        });
+        fold.push(event);
     }
-    // result 只在能配上对时改写状态。一条 result 配一次 call：配不上就跳过，
-    // 因为凭一条孤立的 result 造出一个调用，比少一行更难查。
-    for event in events {
-        if event.typ != EventType::TOOL_RESULT.0 {
-            continue;
+    fold.finish()
+}
+
+/// Fold tool calls and results while walking the log once.
+///
+/// Results are held by call id until the walk ends, because the slice fold
+/// tolerates a hand-reordered log: a result written above its call still
+/// settles that call. The first call carrying an id owns that id's state, and
+/// the last result for the id wins, matching `calls.iter_mut().find(..)` over
+/// the slice.
+struct ActivityFold {
+    calls: Vec<ActivityCall>,
+    first_index: HashMap<String, usize>,
+    results: HashMap<String, bool>,
+    limit: usize,
+}
+
+impl ActivityFold {
+    fn new(limit: usize) -> ActivityFold {
+        ActivityFold {
+            calls: Vec::new(),
+            first_index: HashMap::new(),
+            results: HashMap::new(),
+            limit,
         }
-        let Some(call_id) = payload_str(event.payload.as_ref(), "callId") else {
-            continue;
-        };
-        let Some(call) = calls.iter_mut().find(|call| call.call_id == call_id) else {
-            continue;
-        };
-        call.state = if ok_of(event.payload.as_ref()) {
-            activity_state::OK.to_string()
-        } else {
-            activity_state::ERROR.to_string()
-        };
     }
-    // 先折完再排序：日志顺序与 seq 顺序本该一致，但一份手改过的日志不该因为行序
-    // 颠倒就把「最新的在前」变成一句空话。
-    calls.sort_by_key(|call| std::cmp::Reverse(call.seq));
-    calls.truncate(limit);
-    Activity { calls }
+
+    fn push(&mut self, event: &Event) {
+        match event.typ.as_str() {
+            typ if typ == EventType::TOOL_CALL.0 => {
+                let Some(call_id) = payload_str(event.payload.as_ref(), "callId") else {
+                    // 没有 callId 的 tool/call 配不上任何 result，也就说不出状态。跳过它，
+                    // 而不是编一个 id 让读者去追一条不存在的调用。
+                    return;
+                };
+                let tool = payload_str(event.payload.as_ref(), "tool").unwrap_or_default();
+                self.first_index
+                    .entry(call_id.clone())
+                    .or_insert(self.calls.len());
+                self.calls.push(ActivityCall {
+                    call_id,
+                    tool,
+                    state: activity_state::RUNNING.to_string(),
+                    turn: event.turn,
+                    seq: event.seq,
+                });
+            }
+            typ if typ == EventType::TOOL_RESULT.0 => {
+                let Some(call_id) = payload_str(event.payload.as_ref(), "callId") else {
+                    return;
+                };
+                self.results.insert(call_id, ok_of(event.payload.as_ref()));
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> Activity {
+        // Only the first call carrying an id owns that id's state; later calls
+        // with the same id stay `running`, matching the slice fold.
+        for (index, call) in self.calls.iter_mut().enumerate() {
+            if self.first_index.get(&call.call_id) != Some(&index) {
+                continue;
+            }
+            if let Some(ok) = self.results.get(&call.call_id) {
+                call.state = if *ok {
+                    activity_state::OK.to_string()
+                } else {
+                    activity_state::ERROR.to_string()
+                };
+            }
+        }
+        self.calls.sort_by_key(|call| std::cmp::Reverse(call.seq));
+        self.calls.truncate(self.limit);
+        Activity { calls: self.calls }
+    }
+}
+
+/// Did this `tool/result` reject a `todo_write` call?
+///
+/// Only an explicit `ok: true` lands a call; a missing `ok` is not success.
+/// This is the same rule `rejected_todo` applied to the slice fold.
+fn rejecting_todo_result(event: &Event) -> bool {
+    payload_str(event.payload.as_ref(), "tool").as_deref() == Some(TODO_TOOL)
+        && event
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("ok"))
+            .and_then(Value::as_bool)
+            != Some(true)
 }
 
 /// Read one session log and fold the plan out of it.
 ///
 /// The caller owns the path (`Server::session_path` builds it from a validated id).
 pub fn read_plan(path: &Path) -> Result<Plan, Problem> {
-    Ok(plan(&read_events(path)?))
+    let mut fold = PlanFold::new();
+    if !visit_log(path, |event| fold.push(event))? {
+        return Err(Problem::NotFound);
+    }
+    Ok(fold.finish())
 }
 
 /// Read one session log and fold its tool calls into an activity list.
 pub fn read_activity(path: &Path, limit: usize) -> Result<Activity, Problem> {
-    Ok(activity(&read_events(path)?, limit))
+    let mut fold = ActivityFold::new(limit);
+    if !visit_log(path, |event| fold.push(event))? {
+        return Err(Problem::NotFound);
+    }
+    Ok(fold.finish())
 }
 
-/// The records of one log, skipping the lines this build cannot read.
+/// Visit the readable records of one log, skipping the lines this build cannot
+/// read. Returns false when the log held no record at all.
 ///
-/// Two different failures, two different answers: a line that is not an event
-/// envelope at all is data we skip (rule 2 of AGENTS.md), while a line carrying a
-/// version this build does not read refuses the whole file -- that is the one
-/// unknown that can silently change the meaning of every other record.
-fn read_events(path: &Path) -> Result<Vec<Event>, Problem> {
+/// `visit_values` owns the version gate: a line carrying a version this build
+/// does not read refuses the whole file, while a torn or foreign line is data
+/// and is skipped. Only one event is alive at a time.
+fn visit_log(path: &Path, mut visit: impl FnMut(&Event)) -> Result<bool, Problem> {
     let metadata = fs::metadata(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Problem::NotFound
@@ -155,68 +283,22 @@ fn read_events(path: &Path) -> Result<Vec<Event>, Problem> {
     if !metadata.is_file() {
         return Err(Problem::NotFound);
     }
-    let content = fs::read_to_string(path).map_err(|_| Problem::Read)?;
-    let mut events = Vec::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // 版本要先于封装判断：一行 v2 记录在 serde 里可能连 type 都读不出来，
-        // 那时它会被当成一条坏行跳过，而法则 2 要求的是拒绝整份文件。
-        if let Some(version) = version_of(line) {
-            if version != u64::from(hearth_core::event::FORMAT_VERSION) {
-                return Err(Problem::Read);
-            }
-        }
+    let mut saw_event = false;
+    visit_values(path, |value| {
+        let Ok(event) = Event::from_value(value) else {
+            return Ok(());
+        };
         // seq == 0 不是 store 写过的记录；fold_session 也丢掉它，留着会让一条手写
         // 的行看起来像第零条事件。
-        if let Ok(event) = Event::parse_line(line) {
-            if event.seq == 0 {
-                continue;
-            }
-            events.push(event);
+        if event.seq == 0 {
+            return Ok(());
         }
-    }
-    // 一条像样的记录都没有：这不是「没有计划」，是「这份日志里没有本版本读得懂的
-    // 证据」。这里与 fold_session 保持一致，404 而不是一个看起来正确的空答案。
-    if events.is_empty() {
-        return Err(Problem::NotFound);
-    }
-    Ok(events)
-}
-
-/// The `v` member of a raw line, when the line parses as a JSON object.
-fn version_of(line: &str) -> Option<u64> {
-    let tree: Value = serde_json::from_str(line).ok()?;
-    tree.get("v").and_then(Value::as_u64)
-}
-
-/// Did `todo_write` itself turn this call down?
-///
-/// A refusal is written as a later `tool/result` with the same `callId` and
-/// `ok: false`. An `ok: false` result for some *other* tool says nothing about this
-/// call, so the match is by id and by tool name.
-fn rejected_todo(events: &[Event], call: &Event) -> bool {
-    let Some(call_id) = payload_str(call.payload.as_ref(), "callId") else {
-        return false;
-    };
-    // 只有「result 明确说 ok: true」才算这次调用落了地，其余一律跳过。浏览器那边
-    // `tool/result` 折叠出的 `ok` 恒为布尔值、`latestPlan` 跳过 `tool.ok === false`，
-    // 也就是「没说成功就不算成功」——两边的判据必须逐字一致，否则同一份日志在界面上
-    // 和接口上会给出两个计划。ok 缺席按未落地处理，也是法则 3：读不出来的结论不是成功。
-    events.iter().any(|event| {
-        event.typ == EventType::TOOL_RESULT.0
-            && event.seq > call.seq
-            && payload_str(event.payload.as_ref(), "callId").as_deref() == Some(call_id.as_str())
-            && payload_str(event.payload.as_ref(), "tool").as_deref() == Some(TODO_TOOL)
-            && event
-                .payload
-                .as_ref()
-                .and_then(|payload| payload.get("ok"))
-                .and_then(Value::as_bool)
-                != Some(true)
+        saw_event = true;
+        visit(&event);
+        Ok(())
     })
+    .map_err(|_| Problem::Read)?;
+    Ok(saw_event)
 }
 
 /// The readable items of one `todo_write` call, in the order the model wrote them.

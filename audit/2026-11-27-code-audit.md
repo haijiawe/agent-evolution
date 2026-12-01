@@ -184,13 +184,13 @@
 | ID | 位置 | 问题 | 建议 |
 | --- | --- | --- | --- |
 | L-01 | `crates/cli/src/chat.rs:1054`；`crates/exec/src/bin/hearth-exec-helper.rs:71`；`crates/tool/src/registry.rs:34`、`:38` | 生产代码 2 处 `unwrap`（chat 那处有 `payload.is_none() continue` 守卫，实际安全；helper 是测试辅助二进制）；`Registry::register_arc` 对空名/重名直接 `panic!` | unwrap 可改 `let Some(...) else`；registry 可在启动时 fail-fast，但库 API 更应返回 `Result` 或在文档里写清 panic 条件。不是当前线上风险 |
-| L-02 | `crates/cli/src/wiring.rs:402-409` | `Tool::spec` 每次调用都 `serde_json::from_str(SKILL_TOOL_SCHEMA)`；`SKILL_TOOL_SCHEMA` 是常量，但每次工具枚举都重新解析 | 在 `WiredTools` 构建时 parse 一次并缓存 `Arc<Value>`；工具调用热路径可省一次分配/解析 |
+| L-02 | `crates/runtime/src/wiring.rs:402-409` | `Tool::spec` 每次调用都 `serde_json::from_str(SKILL_TOOL_SCHEMA)`；`SKILL_TOOL_SCHEMA` 是常量，但每次工具枚举都重新解析 | 在 `WiredTools` 构建时 parse 一次并缓存 `Arc<Value>`；工具调用热路径可省一次分配/解析 |
 | L-03 | `crates/mcp` 2.8%、`import` 5.1%、`skill` 5.5%、`store` 6.4%、`tool` 7.6%、`llm` 7.7%（行注释占比） | 注释密度最低的恰好是协议/存储/工具这些“读的人最需要为什么”的 crate；`protocol` 27.7%、`core` 24.6%、`goal` 20.0% 则很好 | 不要求全树均匀；至少在 `store.rs` 的 `scan_log`/`read_after`、`mcp` 的进程生命周期、`tool` 的策略拒绝路径补“为什么”，不要补“是什么” |
 | L-04 | `web` vitest | 108 files / 1047 tests 用时 114.33 s，environment 67%；每个文件独立 worker 的环境搭建是主成本 | 调 `vitest.config` 的 `isolate:false`/pool 策略，目标 ~78 s；CI 缓存依赖；不影响正确性，低优先级 |
 | L-05 | `web/dist/assets` | `editor.api` 2.48 MB、`monacoSetup` 1.07 MB、`index js` 493 KB、`index css` 292.5 KB、`MorrowPreviewPage` 120.6 KB；116 个 woff2 共约 6.0 MB，102 个 js 共 5.1 MB | Monaco 是懒加载，eager gzip 197 KB 仍远低于 600 KB 预算，不是首屏问题；若要让“第一次打开文件”更快，再评估 CodeMirror 或更小的 editor 子集；字体按 unicode-range 惰性取，保留 |
 | L-06 | `crates/protocol` 5 个 `#[test]` / 57 个类型；无覆盖率门禁、无 HTTP/WS parser fuzz | 协议是冻结契约，但测试密度最低；`server.rs` 手写 HTTP/1.1 + WS，只有 8 个 WS conformance case | 加协议表驱动 round-trip（每个类型至少一例）；加 `cargo-fuzz` 或 property test 针对 `parse_line`/HTTP head/WS frame；覆盖率门禁可作为后续目标，当前 unknown |
 | L-07 | `crates/server/src/server.rs:2881` vs `crates/protocol/src/protocol.rs:95-97` | 附件 kind 用字面量 `"file"` / `"image"` / `"diff"`，协议里已有 `attachment_kind`/`IMAGE` 常量却未用 | 用常量匹配；新增 kind 时只改一处，编译期就能发现遗漏 |
-| L-08 | `crates/server/src/server.rs` 5,053 行；`crates/cli/src/wiring.rs:747` `build` 555 行；`crates/cli/src/web.rs:819` `run_inner` 333 行；`session/projection.rs:415` `apply` 317 行；`server.rs:1766` `handle_api` 254 行 | 上帝文件/上帝函数，阅读与合并冲突成本高；`handle_api` 是一条 254 行的路由分支链 | 见第 7 节 R-01/R-06；这是可维护性扣分的主因，不是运行缺陷 |
+| L-08 | `crates/server/src/server.rs` 5,053 行；`crates/runtime/src/wiring.rs:747` `build` 555 行；`crates/cli/src/web.rs:819` `run_inner` 333 行；`session/projection.rs:415` `apply` 317 行；`server.rs:1766` `handle_api` 254 行 | 上帝文件/上帝函数，阅读与合并冲突成本高；`handle_api` 是一条 254 行的路由分支链 | 见第 7 节 R-01/R-06；这是可维护性扣分的主因，不是运行缺陷 |
 | L-09 | `web/src/App.tsx:35` | 注释写“预览壳自己约 3.5 KB”，实际 `MorrowPreviewPage` chunk 120.6 KB | 更新注释或把 3.5 KB 限定为“入口壳自身”；代码注释里的数字也应可核对 |
 
 ## 3. 当前版本缺失的核心功能与用户期望功能
@@ -275,7 +275,7 @@
 | 1 | `crates/agent/src/inbox.rs:213` | `fold_store` | 删除；无调用方 |
 | 2 | `crates/agent/src/summarizer.rs:82` | `with_max_bytes` | 删除；无调用方 |
 | 3 | `crates/cli/src/attachments.rs:52` | `MEDIA_TYPE_META` | 删除或并入协议常量 |
-| 4 | `crates/cli/src/bridges.rs:597` | `plugin_tool_names` | 删除；无调用方 |
+| 4 | `crates/runtime/src/bridges.rs:597` | `plugin_tool_names` | 删除；无调用方 |
 | 5 | `crates/cli/src/plugincmd.rs:813` | `root_for` | 删除；无调用方 |
 | 6 | `crates/cli/src/plugincmd.rs:818` | `root_exists` | 删除；无调用方 |
 | 7 | `crates/config/src/lib.rs:141` | `SubagentProviderConfig::is_complete` | 不要删逻辑：`validate` 在 `:531-535` 手写了同样判断，改为调用它 |

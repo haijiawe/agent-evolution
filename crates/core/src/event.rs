@@ -13,7 +13,6 @@
 //!    place. Guessing at `v: 2` would lose the meaning of every record at once.
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::json::canonical;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -228,6 +227,15 @@ impl EventType {
     /// process-local notice.
     pub const COMMAND_RUN: EventType = EventType("command/run");
 
+    /// One line of progress a long task reported about itself.
+    ///
+    /// Written by the loop when a tool result carries `meta.progress`; the
+    /// `progress` builtin is the producer that ships with this tree, and a
+    /// plugin tool may use the same channel. It is a fact for the operator,
+    /// never model history: the model receives the tool result, not a second
+    /// copy of its own sentence. See `docs/contracts/events-v1.md` §4.0.19.
+    pub const PROGRESS_UPDATE: EventType = EventType("progress/update");
+
     /// Every type this build knows. A test asserts it matches the contract
     /// document, and the reader uses it to decide what it can fold.
     pub const ALL: &'static [EventType] = &[
@@ -270,6 +278,7 @@ impl EventType {
         EventType::TERMINAL_END,
         EventType::WORKBENCH_SWITCH,
         EventType::COMMAND_RUN,
+        EventType::PROGRESS_UPDATE,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -446,18 +455,34 @@ impl Event {
     }
 
     /// The bytes this record has on disk.
+    ///
+    /// Encodes through [`RecordRef`] directly instead of `serde_json::to_value`
+    /// first: the tree would clone every payload string and allocate a map only
+    /// to sort keys that this serializer already writes in canonical order.
+    /// `the_borrowed_record_encodes_exactly_like_canonical` holds the byte
+    /// identity for every event type.
     pub fn canonical(&self) -> Result<String> {
-        canonical(self)
+        let record = RecordRef {
+            v: self.v,
+            seq: self.seq,
+            id: &self.id,
+            ts: self.ts,
+            session: &self.session,
+            turn: self.turn,
+            step: self.step,
+            typ: &self.typ,
+            payload: self.payload.as_ref(),
+        };
+        serde_json::to_string(&record).map_err(Error::from)
     }
 }
 
 /// One record on its way to the log, borrowing everything it can.
 ///
-/// Why this exists: [`Event::canonical`] encodes through `serde_json::to_value`,
-/// which allocates a map and re-owns every string, and the store then cloned the
-/// event before that so it could stamp the envelope. Three passes over a
-/// multi-kilobyte payload per append is measurable — the append path was 8 µs
-/// per event, roughly half of it this — and none of it changes a byte of output.
+/// Why this exists: the store stamps the envelope on every append and must not
+/// clone the event's strings or build a `Value` tree just to write the line.
+/// It also backs [`Event::canonical`], so a caller that owns an `Event` pays
+/// one encoding pass instead of `to_value` plus serialization.
 ///
 /// The one property that must not drift is key order. `canonical` sorts by
 /// building a `BTreeMap`; this serializer writes the same order by hand
@@ -585,11 +610,7 @@ mod tests {
         // large for f64, and a non-ASCII string.
         let payload = json!({"z": 1, "a": {"d": 2, "c": 9007199254740993u64}, "u": "魔改版"});
         for typ in EventType::ALL {
-            let mut event = Event::new(
-                "s_01jya7c9q3r5t7v9w1x3y5z7",
-                *typ,
-                Some(payload.clone()),
-            );
+            let mut event = Event::new("s_01jya7c9q3r5t7v9w1x3y5z7", *typ, Some(payload.clone()));
             event.id = "a1f0c3d47b2e4f6198a5c7d3e1b0a9f2".into();
             event.ts = 1794787200000;
             event.seq = 7;
@@ -611,7 +632,7 @@ mod tests {
             let encoded = record.write_into(&mut buffer).unwrap().to_vec();
             assert_eq!(
                 String::from_utf8(encoded).unwrap(),
-                event.canonical().unwrap(),
+                crate::json::canonical(&event).unwrap(),
                 "type {} diverged from canonical",
                 typ.0
             );
@@ -635,7 +656,7 @@ mod tests {
         let encoded = record.write_into(&mut buffer).unwrap().to_vec();
         assert_eq!(
             String::from_utf8(encoded).unwrap(),
-            bare.canonical().unwrap()
+            crate::json::canonical(&bare).unwrap()
         );
     }
 

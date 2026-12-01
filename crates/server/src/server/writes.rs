@@ -230,7 +230,11 @@ impl Server {
             for attachment in attachments {
                 if !matches!(
                     attachment.kind.as_str(),
-                    attachment_kind::FILE | attachment_kind::IMAGE | attachment_kind::DIFF
+                    attachment_kind::FILE
+                        | attachment_kind::IMAGE
+                        | attachment_kind::AUDIO
+                        | attachment_kind::VIDEO
+                        | attachment_kind::DIFF
                 ) {
                     return Err(ApiFailure::bad("unknown attachment kind")
                         .with_details(json!({ "kind": attachment.kind })));
@@ -255,10 +259,11 @@ impl Server {
 
     /// Decode and store every attachment body, returning what the event records.
     ///
-    /// The declared `kind` decides what a body may be: an `image` is bytes in
-    /// the request, a `file` names a path in the workspace and carries no
-    /// bytes. A shape that is neither is refused before anything is written,
-    /// so a rejected request leaves the data directory exactly as it was.
+    /// The declared `kind` decides what a body may be: an `image`, `audio`,
+    /// `video` or `diff` is bytes in the request, a `file` names a path in the
+    /// workspace and carries no bytes. A shape that is neither is refused
+    /// before anything is written, so a rejected request leaves the data
+    /// directory exactly as it was.
     pub(super) fn prepare_attachments(
         &self,
         body: &PostMessageRequest,
@@ -271,7 +276,10 @@ impl Server {
         let mut total = 0usize;
         for attachment in attachments {
             let bytes = match attachment.kind.as_str() {
-                "image" | "diff" => {
+                attachment_kind::IMAGE
+                | attachment_kind::AUDIO
+                | attachment_kind::VIDEO
+                | attachment_kind::DIFF => {
                     let Some(encoded) = attachment.data.as_deref() else {
                         return Err(ApiFailure::bad(format!(
                             "a {} attachment must carry `data`",

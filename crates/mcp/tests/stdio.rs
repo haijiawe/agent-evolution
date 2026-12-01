@@ -84,6 +84,17 @@ fn text(result: &CallResult) -> String {
         .unwrap_or_default()
 }
 
+fn notifications(client: &mut Box<dyn Client>) -> Vec<hearth_mcp::Notification> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let found = client.notifications();
+        if !found.is_empty() || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn dial_does_not_handshake_but_initialize_negotiates() {
     // A server that will refuse initialize is still connectable: Dial must not
@@ -100,9 +111,92 @@ fn dial_does_not_handshake_but_initialize_negotiates() {
         info,
         ServerInfo {
             name: "fake".into(),
-            version: "1.2.3".into()
+            version: "1.2.3".into(),
+            capabilities: Value::Null
         }
     );
+    let _ = client.close();
+}
+
+#[test]
+fn resources_and_prompts_are_negotiated_not_assumed() {
+    let (mut client, _logger, _rx) = connect("surfaces", 0);
+    let info = client.initialize().expect("initialize");
+    assert!(info.capabilities.get("resources").is_some());
+    assert!(info.capabilities.get("prompts").is_some());
+
+    let resources = client.resources().expect("resources");
+    assert_eq!(resources.len(), 2);
+    assert_eq!(resources[0].uri, "file:///notes.txt");
+    let text = client
+        .read_resource("file:///notes.txt")
+        .expect("read resource");
+    assert_eq!(text[0].as_text(), "the notes body");
+    let image = client
+        .read_resource("file:///image.png")
+        .expect("read image");
+    assert!(image[0].as_text().contains("base64 blob"));
+
+    let prompts = client.prompts().expect("prompts");
+    assert_eq!(prompts[0].name, "review");
+    let prompt = client
+        .prompt("review", json!({"path":"a.rs"}))
+        .expect("prompt");
+    assert!(
+        prompt.as_text().contains("review this"),
+        "{}",
+        prompt.as_text()
+    );
+    let _ = client.close();
+}
+
+#[test]
+fn subscriptions_are_refused_when_not_declared_and_queued_when_they_are() {
+    let (mut plain, _logger, _rx) = connect("surfaces", 0);
+    plain.initialize().expect("initialize");
+    let error = plain
+        .subscribe("file:///notes.txt")
+        .expect_err("resources {} does not mean subscribe");
+    assert!(
+        format!("{error}").contains("resources.subscribe"),
+        "unexpected error: {error}"
+    );
+    let _ = plain.close();
+
+    let (mut client, _logger, _rx) = connect("changes", 0);
+    let info = client.initialize().expect("initialize");
+    assert_eq!(
+        info.capabilities["resources"]["subscribe"],
+        json!(true),
+        "the fake server must advertise the capability this test exercises"
+    );
+    client
+        .subscribe("file:///notes.txt")
+        .expect("subscribe with declared capability");
+    let queued = notifications(&mut client);
+    assert_eq!(queued.len(), 1, "expected exactly one update: {queued:?}");
+    assert_eq!(queued[0].method, "notifications/resources/updated");
+    assert_eq!(queued[0].params["uri"], json!("file:///notes.txt"));
+    assert!(
+        queued[0]
+            .render()
+            .contains("notifications/resources/updated"),
+        "{}",
+        queued[0].render()
+    );
+    assert!(
+        client.notifications().is_empty(),
+        "polling must drain, not replay"
+    );
+
+    client.call("echo", json!({"a":1})).expect("call");
+    let queued = notifications(&mut client);
+    assert_eq!(queued.len(), 1, "expected one list_changed: {queued:?}");
+    assert_eq!(queued[0].method, "notifications/tools/list_changed");
+
+    client
+        .unsubscribe("file:///notes.txt")
+        .expect("unsubscribe");
     let _ = client.close();
 }
 

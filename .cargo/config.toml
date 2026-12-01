@@ -16,12 +16,13 @@
 # code page and the /Fo path is not representable there. The fix is to point
 # the *target* directory at an ASCII path; the source tree may keep its name.
 #
-# As of 2026-11-21 the checkout is D:\hearth, which is ASCII, so the default
-# in-tree `target/` works and no override is needed. Keep it that way: if you
-# move this tree somewhere with a non-ASCII character in the path, set
+# Do not assume a fixed checkout path. If the current path is ASCII, the
+# default in-tree `target/` works and no override is needed. If it contains a
+# non-ASCII character, set an ASCII target directory:
 #   PowerShell:  $env:CARGO_TARGET_DIR = 'D:\hearth-target'
 #   bash:        export CARGO_TARGET_DIR=/tmp/hearth-target
-# `check.ps1` does that automatically when the checkout path is not ASCII.
+# `check.ps1` does that automatically when the checkout path is not ASCII;
+# a direct `cargo` invocation must set it itself.
 
 [net]
 # crates.io is unreachable through schannel on the development network; cargo

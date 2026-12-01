@@ -11,7 +11,7 @@ use hearth_core::{new_id, Error, ErrorKind, Event, EventType, Result};
 use hearth_session::Store;
 use serde_json::{json, Map, Value};
 
-use crate::descriptor::{Descriptor, Mode};
+use crate::descriptor::{Descriptor, Mode, ToolFilter};
 use crate::options::Options;
 
 /// Outcome of one child run. Text and turns come from the log, never from the
@@ -48,6 +48,17 @@ pub struct ChildRun {
     /// in a new process counts depth from the header, not from 0 — otherwise a
     /// resumed child could spawn grandchildren past `maxDepth`.
     pub depth: usize,
+    /// The descriptor folded from the child's own log. Kept so a resume can
+    /// re-apply the same tool filter without trusting the caller to remember it.
+    pub descriptor: Option<Descriptor>,
+    /// The workspace recorded in `session/start`, read back so a cold resume
+    /// uses the same worktree rather than the parent's shared tree.
+    pub workspace: String,
+    /// When the child ran in an isolated worktree, its root and review branch.
+    pub worktree: Option<String>,
+    pub worktree_branch: Option<String>,
+    /// A capped `git status` + `git diff HEAD` review report.
+    pub worktree_diff: Option<String>,
 }
 
 /// `<data_dir>/sessions/<child_id>.jsonl`.
@@ -111,6 +122,8 @@ pub(crate) fn open_child_log(
     depth: usize,
     mode: Mode,
     label: Option<&str>,
+    tool_filter: Option<&ToolFilter>,
+    persona: Option<&str>,
 ) -> Result<(ChildRun, Store)> {
     let sessions = opt.data_dir.join("sessions");
     std::fs::create_dir_all(&sessions).map_err(|e| {
@@ -150,6 +163,14 @@ pub(crate) fn open_child_log(
             Mode::OneShot => Descriptor::one_shot("local"),
             Mode::Continuable => Descriptor::continuable("local", label.unwrap_or("")),
         };
+        let descriptor = match tool_filter {
+            Some(filter) => descriptor.with_tool_filter(filter.clone()),
+            None => descriptor,
+        };
+        let descriptor = match persona {
+            Some(persona) if !persona.trim().is_empty() => descriptor.with_persona(persona.trim()),
+            _ => descriptor,
+        };
         store.append(&descriptor.event(&id))?;
         return Ok((
             ChildRun {
@@ -158,6 +179,8 @@ pub(crate) fn open_child_log(
                 model: model.to_string(),
                 mode,
                 depth,
+                workspace: workspace.to_string(),
+                descriptor: Some(descriptor),
                 ..ChildRun::default()
             },
             store,
@@ -286,21 +309,23 @@ pub(crate) fn reopen_child_log(opt: &Options, child_id: &str) -> Result<(ChildRu
         },
     )?;
 
-    let mut events: Vec<Event> = Vec::new();
-    store.read_from(0, |event: &Event| {
-        events.push(event.clone());
-        Ok(())
-    })?;
-
     let mut model = String::new();
     let mut ended = false;
     let mut depth = 0usize;
-    for event in &events {
+    let mut workspace = String::new();
+    let mut descriptor: Option<Descriptor> = None;
+    let mut descriptor_seen = false;
+    store.read_from(0, |event: &Event| {
         match event.typ.as_str() {
             t if t == EventType::SESSION_START.as_str() => {
                 if let Some(payload) = &event.payload {
                     model = payload
                         .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    workspace = payload
+                        .get("workspace")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
@@ -314,16 +339,21 @@ pub(crate) fn reopen_child_log(opt: &Options, child_id: &str) -> Result<(ChildRu
                 }
             }
             t if t == EventType::SESSION_END.as_str() => ended = true,
+            t if t == EventType::SUBAGENT_DESCRIPTOR.as_str() && !descriptor_seen => {
+                descriptor_seen = true;
+                descriptor = event.payload.as_ref().and_then(Descriptor::from_payload);
+            }
             _ => {}
         }
-    }
+        Ok(())
+    })?;
     if ended {
         return Err(Error::new(
             ErrorKind::Refused,
             format!("subagent: child {child_id} already wrote session/end and cannot be resumed"),
         ));
     }
-    match crate::descriptor::fold(&events) {
+    match &descriptor {
         Some(descriptor) if descriptor.mode == Mode::Continuable => {}
         Some(_) => {
             return Err(Error::new(
@@ -349,6 +379,8 @@ pub(crate) fn reopen_child_log(opt: &Options, child_id: &str) -> Result<(ChildRu
             text,
             mode: Mode::Continuable,
             depth,
+            workspace,
+            descriptor,
             ..ChildRun::default()
         },
         store,

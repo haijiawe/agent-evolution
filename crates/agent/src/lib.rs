@@ -7,9 +7,11 @@
 //! implements [`ToolRunner`] later.
 
 pub mod agent;
+pub mod budget;
 pub mod cancel;
 pub mod dispatch;
 pub mod err;
+pub mod facts;
 pub mod history;
 pub mod hooks;
 pub mod inbox;
@@ -17,10 +19,12 @@ pub mod payload;
 pub mod repeat;
 pub mod summarizer;
 pub mod tool;
+pub mod untrusted;
 
 pub use agent::{
-    plan_allows, Agent, AttachmentHook, Clock, DeltaHook, Options, RunResult, SteeringHook,
-    TextHook, CODE_BATCH_WITH_HOOKS, CODE_PLAN_READ_ONLY, PLAN_TOOLS,
+    pending_from_log, plan_allows, Agent, AttachmentHook, Clock, ContextBudget, DeltaHook,
+    InboxCursor, Options, PruneOptions, Pruned, RunResult, SteeringHook, TextHook,
+    CODE_BATCH_WITH_HOOKS, CODE_PLAN_READ_ONLY, PLAN_TOOLS,
 };
 pub use cancel::{Cancel, Cause};
 pub use dispatch::{Dispatch, EventView, Listener, Problem};
@@ -28,6 +32,7 @@ pub use err::{
     cancelled_error, code_of, is_cancelled, provider_error, refusal_error, retry_after_of,
     retryable_of, ProviderFailure,
 };
+pub use facts::{merge_usage, turn_facts, TurnApproval, TurnFacts};
 pub use history::{next_turn, open_turn, to_llm_messages, to_llm_messages_with_parts};
 pub use hooks::{
     is_hook_phase, Hook, HookCall, HookOutcome, Hooks, CODE_HOOK_DENIED, CODE_HOOK_FAILED,

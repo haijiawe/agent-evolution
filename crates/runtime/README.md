@@ -1,0 +1,39 @@
+---
+dir: crates/runtime
+layer: L3
+role: reusable agent runtime assembly; owns the bridge, context-tool and wiring modules
+public: [bridges, context_tools, wiring, build, BuildOptions, WiredTools, McpAuth]
+may_import: [hearth-agent, hearth-config, hearth-context, hearth-core, hearth-exec, hearth-experts, hearth-llm, hearth-mcp, hearth-net, hearth-plugin, hearth-session, hearth-skill, hearth-subagent, hearth-team, hearth-tool, hearth-workbench]
+must_not:
+  - import hearth-cli or hearth-server
+  - own CLI argument parsing or UI state
+  - claim a capability that is not registered by the caller
+gate: cargo run -q -p archcheck --offline
+---
+
+## 做什么
+
+这里是可复用 agent runtime 的装配层。CLI 仍然拥有命令、OAuth 登录和 memory 的
+产品接线；这个 crate 只接收已经配置好的 provider、workspace、data dir、approver、
+sandbox、MCP auth 和可选 memory tool，负责把工具与桥接能力装在一起，供其他宿主复用。
+
+当前已经迁入 `bridges`、`context_tools` 和 `wiring`。CLI 通过 re-export 使用它们，
+所以 `hearth chat`/`hearth web` 的行为不变；下一步是把 `BuildOptions`/`WiredTools`
+改名成更稳定的 `RuntimeOptions`/`Runtime` 门面。
+
+## 公开面
+
+`bridges`、`context_tools`、`wiring` 模块，以及 `build`、`BuildOptions`、`WiredTools`、
+`McpAuth`。`McpAuth` 是宿主注入点：交互式 OAuth 留在 CLI，runtime 只要 token。
+
+## 依赖与边界
+
+只允许依赖 L0–L2 的产品 crate。`agent` 仍然只认识 `ToolRunner`，不认识 `tool`；
+`runtime` 负责把 `tool` 的执行器桥接给 `agent`。MCP 子进程、插件宿主和团队 worker
+的生命周期由 `runtime` 的持有者负责关闭。
+
+## 不要做
+
+- 不要 import `hearth-cli` 或 `hearth-server`；那会把产品壳重新拖回基础层。
+- 不要在库里解析命令行、弹浏览器 OAuth 或打印到 stderr；这些由宿主适配器做。
+- 不要把 `memory` 直接接到 `server` 的路由上；memory 存储应下沉为独立接口或 L2 crate。

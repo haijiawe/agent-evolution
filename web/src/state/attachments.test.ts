@@ -125,11 +125,11 @@ describe('base64Length', () => {
     expect(base64Length(MAX_ATTACHMENT_BYTES)).toBe(SERVER_MAX_ENCODED_BYTES);
   });
 
-  it('is why the per-file cap is 768 KiB and not 1 MiB', () => {
-    // The server's limit is on the encoded string (server.rs:1957), so the
+  it('is why the per-file cap is 8 MiB and not larger', () => {
+    // The server's limit is on the encoded string (server.rs:81), so the
     // largest file it accepts is the largest byte count whose base64 fits.
-    expect(base64Length(MAX_ATTACHMENT_BYTES)).toBe(1048576);
-    expect(base64Length(MAX_ATTACHMENT_BYTES + 1)).toBeGreaterThan(SERVER_MAX_ENCODED_BYTES);
+    expect(base64Length(MAX_ATTACHMENT_BYTES)).toBe(SERVER_MAX_ENCODED_BYTES);
+    expect(base64Length(MAX_ATTACHMENT_BYTES + 3)).toBeGreaterThan(SERVER_MAX_ENCODED_BYTES);
   });
 });
 
@@ -139,7 +139,7 @@ describe('formatBytes', () => {
     expect(formatBytes(1023)).toBe('1023 B');
     expect(formatBytes(1024)).toBe('1 KiB');
     expect(formatBytes(1536)).toBe('1.5 KiB');
-    expect(formatBytes(MAX_ATTACHMENT_BYTES)).toBe('768 KiB');
+    expect(formatBytes(MAX_ATTACHMENT_BYTES)).toBe('8 MiB');
     expect(formatBytes(MAX_TOTAL_BYTES)).toBe('8 MiB');
     expect(formatBytes(3 * 1024 * 1024)).toBe('3 MiB');
     expect(formatBytes(2 * 1024 * 1024 * 1024)).toBe('2 GiB');
@@ -150,6 +150,8 @@ describe('classifyAttachment', () => {
   it('lets the declared media type decide first', () => {
     expect(classifyAttachment('image/png', 'shot.bin')).toBe('image');
     expect(classifyAttachment('image/svg+xml', 'drawing')).toBe('image');
+    expect(classifyAttachment('audio/wav', 'voice.bin')).toBe('audio');
+    expect(classifyAttachment('video/mp4', 'clip.bin')).toBe('video');
     expect(classifyAttachment('text/x-diff', 'change.txt')).toBe('diff');
     expect(classifyAttachment('application/x-patch', 'change')).toBe('diff');
   });
@@ -157,6 +159,8 @@ describe('classifyAttachment', () => {
   it('falls back to the extension when the browser declares nothing useful', () => {
     expect(classifyAttachment('', 'shot.PNG')).toBe('image');
     expect(classifyAttachment('application/octet-stream', 'shot.jpeg')).toBe('image');
+    expect(classifyAttachment('application/octet-stream', 'voice.wav')).toBe('audio');
+    expect(classifyAttachment('', 'clip.MP4')).toBe('video');
     expect(classifyAttachment('application/octet-stream', 'change.diff')).toBe('diff');
     expect(classifyAttachment('', 'change.patch')).toBe('diff');
   });
@@ -188,6 +192,8 @@ describe('mediaTypeFor', () => {
 
   it('infers one when the browser declared nothing', () => {
     expect(mediaTypeFor('image', '', 'shot.webp')).toBe('image/webp');
+    expect(mediaTypeFor('audio', '', 'voice.wav')).toBe('audio/wav');
+    expect(mediaTypeFor('video', '', 'clip.mp4')).toBe('video/mp4');
     expect(mediaTypeFor('diff', '', 'change.patch')).toBe('text/x-diff');
     expect(mediaTypeFor('image', '', 'no-extension')).toBe('application/octet-stream');
   });
@@ -209,6 +215,18 @@ describe('addFiles', () => {
     expect(added?.data).toBe('iVBORw0KGgo=');
   });
 
+  it('turns a picked audio file into an audio attachment with its bytes', async () => {
+    const voice = new FakeFile('voice.wav', new Uint8Array([0x52, 0x49, 0x46, 0x46]), 'audio/wav');
+
+    const result = await addFiles([voice]);
+
+    expect(result.refused).toEqual([]);
+    expect(result.added).toHaveLength(1);
+    expect(result.added[0]?.kind).toBe('audio');
+    expect(result.added[0]?.mediaType).toBe('audio/wav');
+    expect(result.added[0]?.data).toBe('UklGRg==');
+  });
+
   it('gives each pick its own id so two files can be removed separately', async () => {
     const result = await addFiles([png('a.png'), png('b.png')]);
     const ids = result.added.map((draft) => draft.id);
@@ -224,21 +242,24 @@ describe('addFiles', () => {
     expect(result.added).toEqual([]);
     expect(result.refused).toHaveLength(1);
     expect(result.refused[0]?.reason).toContain('太大："video.png" 有 2 GiB');
-    expect(result.refused[0]?.reason).toContain('每个附件的上限是 768 KiB');
+    expect(result.refused[0]?.reason).toContain('每个附件的上限是 8 MiB');
     // The point of checking `size` first: nothing was read into memory.
     expect(huge.reads).toBe(0);
   });
 
   it('names the per-attachment limit for a file just over it', async () => {
-    const over = new FakeFile('big.png', zeros(1), 'image/png', MAX_ATTACHMENT_BYTES + 1);
+    const over = new FakeFile(
+      'big.png',
+      zeros(1),
+      'image/png',
+      MAX_ATTACHMENT_BYTES + 1024 * 1024,
+    );
 
     const result = await addFiles([over]);
 
     expect(result.refused[0]?.reason).toBe(
-      '太大："big.png" 有 768 KiB；每个附件的上限是 768 KiB。',
+      '太大："big.png" 有 9 MiB；每个附件的上限是 8 MiB。',
     );
-    // 768 KiB + 1 byte rounds to 768 KiB at one decimal; the refusal is still
-    // correct, and the number the user can act on is the limit.
     expect(over.reads).toBe(0);
   });
 
@@ -286,7 +307,7 @@ describe('addFiles', () => {
     expect(result.added).toEqual([]);
     expect(result.refused[0]?.name).toBe('notes.txt');
     expect(result.refused[0]?.reason).toBe(
-      '不支持的文件："notes.txt" 类型 text/plain。请附加图片或 .diff/.patch 文件；普通文件必须用工作区内的路径来指名，而用户挑选的文件带不了路径。',
+      '不支持的文件："notes.txt" 类型 text/plain。请附加图片、音频、视频或 .diff/.patch 文件；普通文件必须用工作区内的路径来指名，而用户挑选的文件带不了路径。',
     );
     expect(notes.reads).toBe(0);
   });

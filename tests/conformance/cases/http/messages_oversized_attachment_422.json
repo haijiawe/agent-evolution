@@ -1,6 +1,6 @@
 {
   "name": "messages_oversized_attachment_422",
-  "description": "An attachment whose data exceeds the one-megabyte ceiling is rejected with 422 unprocessable_entity naming the offending kind.",
+  "description": "An attachment whose encoded data exceeds the eleven-megabyte ceiling is rejected with 422 unprocessable_entity naming the offending kind.",
   "setup": "session",
   "request": {
     "method": "POST",
@@ -12,7 +12,7 @@
       "text": "with an oversized attachment",
       "attachments": [
         {
-          "kind": "file",
+          "kind": "image",
           "data": "$OVERSIZED_DATA"
         }
       ]
@@ -24,7 +24,7 @@
       "error": {
         "code": "unprocessable_entity",
         "details": {
-          "kind": "file"
+          "kind": "image"
         }
       }
     }

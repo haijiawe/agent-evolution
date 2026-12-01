@@ -326,44 +326,50 @@ impl Tool for RemoteEnvironmentTool {
     }
 
     fn call(&self, _call: Call) -> Result {
-        let load = match self.fs.stat(ENVIRONMENT_PATH) {
-            Ok(stat) if stat.kind == RemoteKind::Dir => Err(EnvironmentError::Invalid(format!(
-                "environment: {} is a directory on the remote host",
-                ENVIRONMENT_PATH
-            ))),
-            Ok(stat) => {
-                let size = stat.size.unwrap_or(0);
-                if size > MAX_ENVIRONMENT_BYTES {
-                    Err(EnvironmentError::TooLarge(size))
-                } else {
-                    match self
-                        .fs
-                        .read_capped(ENVIRONMENT_PATH, MAX_ENVIRONMENT_BYTES as usize)
-                    {
-                        Ok((_, size, truncated)) if truncated || size > MAX_ENVIRONMENT_BYTES => {
-                            Err(EnvironmentError::TooLarge(size))
-                        }
-                        Ok((data, _, _)) => match String::from_utf8(data) {
-                            Ok(text) => {
-                                EnvironmentManifest::from_text(&text).map(EnvironmentLoad::Present)
-                            }
-                            Err(_) => Err(EnvironmentError::Invalid(format!(
-                                "environment: {} is not UTF-8 on the remote host",
-                                ENVIRONMENT_PATH
-                            ))),
-                        },
-                        Err(error) => Err(remote_environment_error(error)),
-                    }
-                }
-            }
-            Err(RemoteFsError::NotFound(_)) => Ok(EnvironmentLoad::Missing),
-            Err(error) => Err(remote_environment_error(error)),
-        };
+        let load = load_remote_environment(&self.fs);
         let mut result = environment_result(load);
         result = result
             .with_meta("remoteTarget", json!(self.fs.target()))
             .with_meta("remoteWorkspace", json!(self.fs.workspace()));
         result
+    }
+}
+
+/// Read and parse the manifest from an SSH workspace. Kept out of the tool so
+/// `verify` can use the same reader and then execute the declared commands on
+/// the same host.
+pub(crate) fn load_remote_environment(
+    fs: &RemoteFs,
+) -> std::result::Result<EnvironmentLoad, EnvironmentError> {
+    match fs.stat(ENVIRONMENT_PATH) {
+        Ok(stat) if stat.kind == RemoteKind::Dir => Err(EnvironmentError::Invalid(format!(
+            "environment: {} is a directory on the remote host",
+            ENVIRONMENT_PATH
+        ))),
+        Ok(stat) => {
+            let size = stat.size.unwrap_or(0);
+            if size > MAX_ENVIRONMENT_BYTES {
+                Err(EnvironmentError::TooLarge(size))
+            } else {
+                match fs.read_capped(ENVIRONMENT_PATH, MAX_ENVIRONMENT_BYTES as usize) {
+                    Ok((_, size, truncated)) if truncated || size > MAX_ENVIRONMENT_BYTES => {
+                        Err(EnvironmentError::TooLarge(size))
+                    }
+                    Ok((data, _, _)) => match String::from_utf8(data) {
+                        Ok(text) => {
+                            EnvironmentManifest::from_text(&text).map(EnvironmentLoad::Present)
+                        }
+                        Err(_) => Err(EnvironmentError::Invalid(format!(
+                            "environment: {} is not UTF-8 on the remote host",
+                            ENVIRONMENT_PATH
+                        ))),
+                    },
+                    Err(error) => Err(remote_environment_error(error)),
+                }
+            }
+        }
+        Err(RemoteFsError::NotFound(_)) => Ok(EnvironmentLoad::Missing),
+        Err(error) => Err(remote_environment_error(error)),
     }
 }
 

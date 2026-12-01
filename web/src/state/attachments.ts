@@ -9,10 +9,10 @@
 //     bug that still decodes into something, so nothing complains until the
 //     model sees a corrupt image. bytesToBase64() does the arithmetic itself
 //     and is tested against strings computed by hand (attachments.test.ts).
-//   * what a picked file *is*. The wire has three kinds; a file chosen from
-//     disk has no workspace path, so it can only travel as `image` or `diff`
-//     with `data`. Anything else is refused here, with a sentence that says
-//     why — never dropped in silence.
+//   * what a picked file *is*. The wire has five kinds; a file chosen from
+//     disk has no workspace path, so it can travel as `image`, `audio`, `video`
+//     or `diff` with `data`. Anything else is refused here, with a sentence
+//     that says why — never dropped in silence.
 //   * the caps. Checked against `file.size` *before* reading, so a 2 GB file
 //     costs one refusal and not 2 GB of memory.
 //
@@ -23,29 +23,27 @@ import type { OutgoingAttachment } from '../api/client';import { t as tx } from 
 
 
 /** The largest file one attachment may carry, in bytes. */
-export const MAX_ATTACHMENT_BYTES = 768 * 1024;
+export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 
 /**
- * The server's per-attachment cap, in *base64 characters*: `data.len() > 1 MiB`
- * at crates/server/src/server.rs:1957. It is measured on the encoded body, not
- * on the file, which is why MAX_ATTACHMENT_BYTES is 768 KiB and not 1 MiB:
- * base64 turns 3 bytes into 4 characters, so 786432 bytes encode to exactly
- * 1048576 characters and 786433 would be refused with a 422 the user could not
- * have predicted. base64Length() below is the arithmetic, asserted in the test.
+ * The server's per-attachment cap, in *base64 characters*. `data.len()` is
+ * checked against 11 MiB at crates/server/src/server.rs:81; an 8 MiB file
+ * encodes to 11,184,812 characters, so this is the arithmetic that makes the
+ * two caps agree. base64Length() below is asserted in the test.
  */
-export const SERVER_MAX_ENCODED_BYTES = 1024 * 1024;
+export const SERVER_MAX_ENCODED_BYTES = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4;
 
 /**
  * The total the server accepts per message, in *decoded* bytes
- * (crates/server/src/server.rs:2001). It is the sum of the files, not of their
+ * (crates/server/src/server.rs:85). It is the sum of the files, not of their
  * base64, so this is the number to compare a file's size against.
  */
 export const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 
-/** At most this many attachments in one message (server.rs:56). */
+/** At most this many attachments in one message (server.rs:80). */
 export const MAX_ATTACHMENTS = 10;
 
-/** The limits addFiles() enforces. Injectable so a test need not build 768 KiB. */
+/** The limits addFiles() enforces. Injectable so a test need not build 8 MiB. */
 export interface AttachmentLimits {
   perFile: number;
   total: number;
@@ -66,7 +64,8 @@ export const DEFAULT_ATTACHMENT_LIMITS: AttachmentLimits = {
 export interface DraftAttachment {
   /** Identity for React keys and for removal; a pick has no other id. */
   id: string;
-  /** `image` or `diff`: a picked file can never be `file` (it has no path). */
+  /** `image`, `audio`, `video` or `diff`: a picked file can never be `file`
+   *  (it has no path). */
   kind: AttachmentKind;
   name: string;
   mediaType: string;
@@ -172,6 +171,22 @@ const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
   avif: 'image/avif',
 };
 
+const AUDIO_EXTENSIONS: Readonly<Record<string, string>> = {
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  ogg: 'audio/ogg',
+  opus: 'audio/ogg',
+};
+
+const VIDEO_EXTENSIONS: Readonly<Record<string, string>> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  m4v: 'video/mp4',
+};
+
 const DIFF_MEDIA_TYPES: ReadonlySet<string> = new Set([
   'text/x-diff',
   'text/x-patch',
@@ -187,8 +202,8 @@ export function extensionOf(name: string): string {
 }
 
 /**
- * What a picked file travels as: `image`, `diff`, or null when it cannot be
- * sent at all.
+ * What a picked file travels as: `image`, `audio`, `video`, `diff`, or null when
+ * it cannot be sent at all.
  *
  * The media type decides first (that is what the OS actually reported), then
  * the extension, because a browser reports '' for plenty of real files and
@@ -200,9 +215,13 @@ export function extensionOf(name: string): string {
 export function classifyAttachment(mediaType: string, name: string): AttachmentKind | null {
   const type = mediaType.trim().toLowerCase();
   if (type.startsWith('image/') && type.length > 'image/'.length) return 'image';
+  if (type.startsWith('audio/') && type.length > 'audio/'.length) return 'audio';
+  if (type.startsWith('video/') && type.length > 'video/'.length) return 'video';
   if (DIFF_MEDIA_TYPES.has(type)) return 'diff';
   const extension = extensionOf(name);
   if (Object.prototype.hasOwnProperty.call(IMAGE_EXTENSIONS, extension)) return 'image';
+  if (Object.prototype.hasOwnProperty.call(AUDIO_EXTENSIONS, extension)) return 'audio';
+  if (Object.prototype.hasOwnProperty.call(VIDEO_EXTENSIONS, extension)) return 'video';
   if (extension === 'diff' || extension === 'patch') return 'diff';
   return null;
 }
@@ -212,6 +231,8 @@ export function mediaTypeFor(kind: AttachmentKind, mediaType: string, name: stri
   const declared = mediaType.trim();
   if (declared !== '') return declared;
   if (kind === 'image') return IMAGE_EXTENSIONS[extensionOf(name)] ?? 'application/octet-stream';
+  if (kind === 'audio') return AUDIO_EXTENSIONS[extensionOf(name)] ?? 'application/octet-stream';
+  if (kind === 'video') return VIDEO_EXTENSIONS[extensionOf(name)] ?? 'application/octet-stream';
   if (kind === 'diff') return 'text/x-diff';
   return 'application/octet-stream';
 }

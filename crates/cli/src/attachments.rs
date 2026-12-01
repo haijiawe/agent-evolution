@@ -11,13 +11,18 @@
 //! 1. A body that cannot be read is skipped, not fatal. The turn still runs on
 //!    the text; refusing to send anything because one screenshot was collected by
 //!    `hearth doctor --prune-profiles` would be worse than sending less.
-//! 2. Only images become parts. A `diff` or `file` attachment is a reference the
-//!    model may fetch with a tool; inlining its bytes would be a second, silent
-//!    way to spend the context window.
+//! 2. Images, audio and video become parts. A `diff` or `file` attachment is a
+//!    reference the model may fetch with a tool; inlining its bytes would be a
+//!    second, silent way to spend the context window.
+//!
+//! The three inline families are deliberately separate from `file`: an uploaded
+//! body has a blob id, while a `file` attachment names a workspace path. A
+//! `diff` is text the model can read as text, so it is not inlined either.
 
 use std::path::{Path, PathBuf};
 
 use hearth_llm::ContentPart;
+use hearth_protocol::attachment_kind;
 use hearth_session::projection::{Message, MESSAGE_TOOL};
 use hearth_tool::builtin::remote_fs::RemoteFs;
 
@@ -177,21 +182,62 @@ fn sniff_image(data: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// Does this attachment carry bytes the model can be shown?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineKind {
+    Image,
+    Audio,
+    Video,
+}
+
+/// Does this attachment carry a body the model can be shown?
 ///
-/// `image/*` is the only family a chat-completions message can express. A
-/// `application/pdf` attachment is a file the operator attached, not something
-/// this transport can render.
-fn is_image(kind: &str, media_type: &str) -> bool {
-    kind == "image" || media_type.starts_with("image/")
+/// The wire kind decides for uploaded bodies. The old fallback for `image/*`
+/// stays because older clients sent `kind:"attachment"` with an image media
+/// type; audio and video did not exist then, so they require an explicit kind
+/// rather than being inferred from a `file` reference that has no body.
+fn inline_kind(kind: &str, media_type: &str) -> Option<InlineKind> {
+    match kind {
+        attachment_kind::IMAGE => Some(InlineKind::Image),
+        attachment_kind::AUDIO => Some(InlineKind::Audio),
+        attachment_kind::VIDEO => Some(InlineKind::Video),
+        _ if media_type.starts_with("image/") => Some(InlineKind::Image),
+        _ => None,
+    }
+}
+
+fn media_type_from_name(name: &str) -> Option<&'static str> {
+    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        _ => return None,
+    })
+}
+
+fn default_media_type(kind: InlineKind, name: &str) -> &'static str {
+    match kind {
+        InlineKind::Image => "image/png",
+        InlineKind::Audio => media_type_from_name(name)
+            .filter(|media_type| media_type.starts_with("audio/"))
+            .unwrap_or("application/octet-stream"),
+        InlineKind::Video => media_type_from_name(name)
+            .filter(|media_type| media_type.starts_with("video/"))
+            .unwrap_or("application/octet-stream"),
+    }
 }
 
 fn parts_from(blobs: &hearth_session::Blobs, message: &Message) -> Vec<ContentPart> {
     message
         .attachments
         .iter()
-        .filter(|attachment| is_image(&attachment.kind, &attachment.media_type))
         .filter_map(|attachment| {
+            let kind = inline_kind(&attachment.kind, &attachment.media_type)?;
             // `file` attachments name a workspace path and carry no body; only
             // an uploaded one has an id, and an id is the blob name.
             let id = attachment.id.trim();
@@ -200,11 +246,15 @@ fn parts_from(blobs: &hearth_session::Blobs, message: &Message) -> Vec<ContentPa
             }
             let data = blobs.get(id).ok()?;
             let media_type = if attachment.media_type.trim().is_empty() {
-                "image/png".to_string()
+                default_media_type(kind, &attachment.name).to_string()
             } else {
                 attachment.media_type.clone()
             };
-            Some(ContentPart::image(media_type, data))
+            Some(match kind {
+                InlineKind::Image => ContentPart::image(media_type, data),
+                InlineKind::Audio => ContentPart::audio(media_type, data),
+                InlineKind::Video => ContentPart::video(media_type, data),
+            })
         })
         .collect()
 }
@@ -256,11 +306,15 @@ mod tests {
     }
 
     fn upload(id: &str, media_type: &str) -> Attachment {
+        uploaded(attachment_kind::IMAGE, "shot.png", media_type, id)
+    }
+
+    fn uploaded(kind: &str, name: &str, media_type: &str, id: &str) -> Attachment {
         Attachment {
-            kind: "image".to_string(),
+            kind: kind.to_string(),
             id: id.to_string(),
             media_type: media_type.to_string(),
-            name: "shot.png".to_string(),
+            name: name.to_string(),
             bytes: 4,
             ..Attachment::default()
         }
@@ -317,11 +371,76 @@ mod tests {
     }
 
     #[test]
-    fn only_image_families_are_inlined() {
-        assert!(is_image("image", "image/png"));
-        assert!(is_image("attachment", "image/jpeg"));
-        assert!(!is_image("file", "text/plain"));
-        assert!(!is_image("diff", ""));
+    fn an_uploaded_audio_without_a_media_type_uses_its_name() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-attach-{}-audio-name", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let blobs = hearth_session::Blobs::new(dir.join(BLOBS_DIR));
+        let id = blobs.put(b"RIFF").expect("audio blob");
+        let hook = parts_hook(&dir, None);
+        let parts = hook(&message_with(vec![uploaded(
+            attachment_kind::AUDIO,
+            "voice.wav",
+            "",
+            &id,
+        )]));
+        match &parts[0] {
+            ContentPart::Audio { media_type, .. } => assert_eq!(media_type, "audio/wav"),
+            other => panic!("expected an audio part, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uploaded_media_families_are_inlined_and_plain_files_are_not() {
+        assert_eq!(
+            inline_kind(attachment_kind::IMAGE, "image/png"),
+            Some(InlineKind::Image)
+        );
+        assert_eq!(
+            inline_kind(attachment_kind::AUDIO, "audio/wav"),
+            Some(InlineKind::Audio)
+        );
+        assert_eq!(
+            inline_kind(attachment_kind::VIDEO, "video/mp4"),
+            Some(InlineKind::Video)
+        );
+        assert_eq!(
+            inline_kind("attachment", "image/jpeg"),
+            Some(InlineKind::Image)
+        );
+        assert_eq!(inline_kind(attachment_kind::FILE, "text/plain"), None);
+        assert_eq!(inline_kind(attachment_kind::DIFF, ""), None);
+    }
+
+    #[test]
+    fn uploaded_audio_and_video_become_the_right_parts() {
+        let dir = std::env::temp_dir().join(format!("hearth-attach-{}-av", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let blobs = hearth_session::Blobs::new(dir.join(BLOBS_DIR));
+        let audio_id = blobs.put(b"RIFFaudio").expect("audio blob");
+        let video_id = blobs.put(b"ftypvideo").expect("video blob");
+        let hook = parts_hook(&dir, None);
+        let parts = hook(&message_with(vec![
+            uploaded(attachment_kind::AUDIO, "voice.wav", "audio/wav", &audio_id),
+            uploaded(attachment_kind::VIDEO, "clip.mp4", "video/mp4", &video_id),
+        ]));
+        assert_eq!(parts.len(), 2);
+        match &parts[0] {
+            ContentPart::Audio { media_type, data } => {
+                assert_eq!(media_type, "audio/wav");
+                assert_eq!(data, b"RIFFaudio");
+            }
+            other => panic!("expected an audio part, got {other:?}"),
+        }
+        match &parts[1] {
+            ContentPart::Video { media_type, data } => {
+                assert_eq!(media_type, "video/mp4");
+                assert_eq!(data, b"ftypvideo");
+            }
+            other => panic!("expected a video part, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn tool_message(meta: serde_json::Value) -> Message {

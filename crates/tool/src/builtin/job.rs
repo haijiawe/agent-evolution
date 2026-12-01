@@ -1,10 +1,12 @@
 //! `job`: start a command in the background, then poll its log or stop it.
 //!
-//! A job is a process, not a second session. It is process-local: the event log
-//! records the tool calls that started and observed it, but a harness restart
-//! drops the job table. That is stated in every answer rather than hidden, so a
-//! model never claims a job survived a restart or that a killed job is gone
-//! before the runner observed the cancellation.
+//! A job is a process, not a second session. Without a daemon it is
+//! process-local: the event log records the tool calls that started and observed
+//! it, but a harness restart drops the job table. With `hearth job daemon`
+//! running for the same workspace and sandbox, a start is submitted to that
+//! long-lived process instead, and a later harness process can still read the
+//! log and ask the daemon to kill it. Every answer says which of the two owns the
+//! job, so a model never claims a live handle it does not have.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -16,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hearth_exec::{Command, Pipe};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::builtin::danger::dangerous;
@@ -29,9 +31,14 @@ const MAX_LOG_BYTES: usize = 8 << 20;
 const DEFAULT_OUTPUT_BYTES: usize = 64 << 10;
 const MAX_OUTPUT_BYTES: usize = 512 << 10;
 const MAX_JOBS: usize = 64;
+const DAEMON_HEARTBEAT: Duration = Duration::from_secs(1);
+const DAEMON_STALE: Duration = Duration::from_secs(5);
+const DAEMON_ACK: Duration = Duration::from_secs(5);
+const DAEMON_POLL: Duration = Duration::from_millis(100);
 const JOB_SCOPE_NOTE: &str =
-    "jobs are process-local: a harness restart loses this table and a running child may continue";
+    "jobs without a daemon are process-local: a harness restart cannot resume a live handle. A manifest and its log survive on disk, so a recovered job is reported as orphaned, never as running or exited. With `hearth job daemon` running for this workspace and sandbox, a later process can read the same manifest and ask that daemon to kill the job.";
 static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 pub struct JobTool {
     limits: Limits,
@@ -47,8 +54,8 @@ struct JobRecord {
     id: String,
     command: String,
     description: String,
-    started: Instant,
-    finished: Option<Instant>,
+    started_unix_ms: u64,
+    finished_unix_ms: Option<u64>,
     status: JobStatus,
     exit_code: Option<i32>,
     error: Option<String>,
@@ -57,6 +64,159 @@ struct JobRecord {
     log_truncated: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     timeout_ms: u64,
+    /// This process holds the runner thread. A recovered manifest does not.
+    owned: bool,
+}
+
+/// The durable half of a job: one JSON file next to the log. It is written at
+/// start and rewritten at every observed transition. A later process reads it
+/// to recover the command, the log and the last known state; it never invents a
+/// live handle it does not own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JobManifest {
+    #[serde(default = "manifest_version")]
+    version: u32,
+    id: String,
+    command: String,
+    #[serde(default)]
+    description: String,
+    started_unix_ms: u64,
+    #[serde(default)]
+    finished_unix_ms: Option<u64>,
+    status: String,
+    #[serde(default)]
+    exit_code: Option<i32>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    timeout_ms: u64,
+}
+
+fn manifest_version() -> u32 {
+    1
+}
+
+/// One request file consumed by `hearth job daemon`. The tool writes it
+/// atomically; the daemon deletes it after acting. An unreadable or unknown
+/// request is deleted and logged, never guessed at.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonRequest {
+    #[serde(default = "manifest_version")]
+    version: u32,
+    action: String,
+    id: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    timeout_ms: u64,
+    #[serde(default)]
+    requested_unix_ms: u64,
+}
+
+/// The daemon's claim to be alive for one workspace. `pid` is checked before
+/// the heartbeat age, because a clock jump must not revive a dead process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonManifest {
+    #[serde(default = "manifest_version")]
+    version: u32,
+    pid: u32,
+    workspace: String,
+    sandbox: String,
+    started_unix_ms: u64,
+    heartbeat_unix_ms: u64,
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn canonical_workspace(workspace: &Path) -> PathBuf {
+    fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf())
+}
+
+fn next_job_id() -> String {
+    format!(
+        "j{}-{}",
+        std::process::id(),
+        NEXT_JOB.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn jobs_dir(workspace: &Path) -> PathBuf {
+    workspace.join(".hearth").join("jobs")
+}
+
+fn requests_dir(workspace: &Path) -> PathBuf {
+    jobs_dir(workspace).join("requests")
+}
+
+fn daemon_manifest_path(workspace: &Path) -> PathBuf {
+    jobs_dir(workspace).join("daemon.json")
+}
+
+/// The live daemon for this workspace, if its pid is still alive and its last
+/// heartbeat is recent. A stale heartbeat is not a daemon: an unreachable live
+/// handle is exactly what "orphaned" exists to describe.
+fn daemon_active(workspace: &Path) -> Option<DaemonManifest> {
+    let bytes = fs::read(daemon_manifest_path(workspace)).ok()?;
+    let manifest: DaemonManifest = serde_json::from_slice(&bytes).ok()?;
+    if manifest.pid == 0 || !hearth_exec::process_alive(manifest.pid) {
+        return None;
+    }
+    if now_unix_ms().saturating_sub(manifest.heartbeat_unix_ms) > DAEMON_STALE.as_millis() as u64 {
+        return None;
+    }
+    Some(manifest)
+}
+
+fn write_daemon_manifest(
+    workspace: &Path,
+    pid: u32,
+    sandbox: &str,
+    started_unix_ms: u64,
+) -> Result<(), String> {
+    let path = daemon_manifest_path(workspace);
+    let manifest = DaemonManifest {
+        version: manifest_version(),
+        pid,
+        workspace: canonical_workspace(workspace)
+            .to_string_lossy()
+            .into_owned(),
+        sandbox: sandbox.to_string(),
+        started_unix_ms,
+        heartbeat_unix_ms: now_unix_ms(),
+    };
+    let body = serde_json::to_vec_pretty(&manifest)
+        .map_err(|err| format!("could not encode {}: {err}", path.display()))?;
+    fs::write(&path, body).map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+fn write_daemon_request(workspace: &Path, request: &DaemonRequest) -> Result<(), String> {
+    let directory = requests_dir(workspace);
+    fs::create_dir_all(&directory)
+        .map_err(|err| format!("could not create {}: {err}", directory.display()))?;
+    let sequence = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let name = format!(
+        "req-{}-{}-{sequence}.json",
+        now_unix_ms(),
+        std::process::id()
+    );
+    let path = directory.join(name);
+    let temporary = path.with_extension("tmp");
+    let body = serde_json::to_vec_pretty(request)
+        .map_err(|err| format!("could not encode {}: {err}", path.display()))?;
+    fs::write(&temporary, body)
+        .map_err(|err| format!("could not write {}: {err}", temporary.display()))?;
+    fs::rename(&temporary, &path)
+        .map_err(|err| format!("could not publish {}: {err}", path.display()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +226,10 @@ enum JobStatus {
     Failed,
     Timeout,
     Killed,
+    /// Recovered from a manifest written by an earlier harness process. The
+    /// command may still be alive, but this process owns no handle and must not
+    /// claim to know its exit.
+    Orphaned,
 }
 
 impl JobStatus {
@@ -76,6 +240,21 @@ impl JobStatus {
             Self::Failed => "failed",
             Self::Timeout => "timeout",
             Self::Killed => "killed",
+            Self::Orphaned => "orphaned",
+        }
+    }
+
+    fn from_manifest(value: &str, owned: bool) -> Self {
+        if !owned && value == "running" {
+            return Self::Orphaned;
+        }
+        match value {
+            "running" => Self::Running,
+            "exited" => Self::Exited,
+            "failed" => Self::Failed,
+            "timeout" => Self::Timeout,
+            "killed" => Self::Killed,
+            _ => Self::Orphaned,
         }
     }
 }
@@ -105,12 +284,259 @@ impl JobManager {
         }
     }
 
+    fn sandbox_name(&self) -> &str {
+        self.sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.name())
+            .unwrap_or("none")
+    }
+
+    /// Hand a start to the live daemon. The request is durable before this
+    /// returns; waiting for the manifest is only an acknowledgement, not a
+    /// second ownership claim. A timeout leaves the request in place and says
+    /// so, because deleting it could discard a job the daemon is about to run.
+    fn daemon_start(
+        &self,
+        command: &str,
+        description: &str,
+        timeout_ms: u64,
+        workspace: &Path,
+    ) -> ToolResult {
+        let id = next_job_id();
+        let request = DaemonRequest {
+            version: manifest_version(),
+            action: "start".into(),
+            id: id.clone(),
+            command: command.to_string(),
+            description: description.trim().to_string(),
+            timeout_ms,
+            requested_unix_ms: now_unix_ms(),
+        };
+        if let Err(err) = write_daemon_request(workspace, &request) {
+            return ToolResult::error(
+                "job_daemon_unavailable",
+                format!("job: could not submit to the daemon: {err}; nothing was started"),
+            );
+        }
+        let manifest = jobs_dir(workspace).join(format!("{id}.json"));
+        let deadline = Instant::now() + DAEMON_ACK;
+        loop {
+            if let Ok(bytes) = fs::read(&manifest) {
+                if let Ok(record) = serde_json::from_slice::<JobManifest>(&bytes) {
+                    let status = record.status;
+                    let mut out = ToolResult::ok(format!(
+                        "job submitted to the daemon: {id}\ncommand: {command}\nlog: .hearth/jobs/{id}.log\nstatus: {status}\n{JOB_SCOPE_NOTE}\nuse action=status or action=output with id={id}"
+                    ));
+                    out.meta.insert("action".into(), json!("start"));
+                    out.meta.insert("id".into(), json!(id));
+                    out.meta.insert("command".into(), json!(command));
+                    out.meta
+                        .insert("log".into(), json!(format!(".hearth/jobs/{id}.log")));
+                    out.meta.insert("status".into(), json!(status));
+                    out.meta.insert("daemon".into(), json!(true));
+                    return out;
+                }
+            }
+            if Instant::now() >= deadline {
+                return ToolResult::error(
+                    "job_daemon_unacknowledged",
+                    format!(
+                        "job: wrote the daemon request for {id}, but no manifest appeared within {}s; \
+                         the request is still in .hearth/jobs/requests and may yet run. Check action=status before retrying, \
+                         or remove the request if the daemon is gone",
+                        DAEMON_ACK.as_secs()
+                    ),
+                );
+            }
+            thread::sleep(DAEMON_POLL);
+        }
+    }
+
+    fn daemon_kill(&self, id: &str, workspace: &Path) -> ToolResult {
+        let request = DaemonRequest {
+            version: manifest_version(),
+            action: "kill".into(),
+            id: id.to_string(),
+            command: String::new(),
+            description: String::new(),
+            timeout_ms: 0,
+            requested_unix_ms: now_unix_ms(),
+        };
+        match write_daemon_request(workspace, &request) {
+            Ok(()) => ToolResult::ok(format!(
+                "job {id}: kill requested through the daemon; the daemon stops the child on its next poll\n{JOB_SCOPE_NOTE}\n"
+            ))
+            .with_meta("id", json!(id))
+            .with_meta("status", json!("killing"))
+            .with_meta("daemon", json!(true)),
+            Err(err) => ToolResult::error(
+                "job_daemon_unavailable",
+                format!("job: could not ask the daemon to kill {id}: {err}"),
+            ),
+        }
+    }
+
+    /// Write the durable manifest beside the log. A failure is reported in the
+    /// tool answer, but never turns a running job into a failed one.
+    fn persist(job: &JobRecord) -> Option<String> {
+        let manifest = JobManifest {
+            version: manifest_version(),
+            id: job.id.clone(),
+            command: job.command.clone(),
+            description: job.description.clone(),
+            started_unix_ms: job.started_unix_ms,
+            finished_unix_ms: job.finished_unix_ms,
+            status: job.status.as_str().to_string(),
+            exit_code: job.exit_code,
+            error: job.error.clone(),
+            timeout_ms: job.timeout_ms,
+        };
+        let path = job.log.with_extension("json");
+        let body = match serde_json::to_vec_pretty(&manifest) {
+            Ok(body) => body,
+            Err(err) => return Some(format!("could not encode {:?}: {err}", path)),
+        };
+        if let Err(err) = fs::write(&path, body) {
+            return Some(format!("could not write {:?}: {err}", path));
+        }
+        None
+    }
+
+    /// Recover manifests for this workspace. Only entries this process does not
+    /// already own are inserted. A manifest that still says `running` is
+    /// downgraded to `orphaned` unless a live daemon for this workspace and
+    /// sandbox owns it: a new process has no handle, so claiming a live status
+    /// would be the exact lie this registry exists to prevent.
+    fn discover(&self, workspace: &Path) {
+        let dir = jobs_dir(workspace);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        let daemon_owned = daemon_active(workspace)
+            .map(|daemon| daemon.sandbox == self.sandbox_name())
+            .unwrap_or(false);
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            if path.file_name().and_then(|name| name.to_str()) == Some("daemon.json") {
+                continue;
+            }
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let manifest: JobManifest = match serde_json::from_slice::<JobManifest>(&bytes) {
+                Ok(manifest) if !manifest.id.trim().is_empty() => manifest,
+                _ => continue,
+            };
+            found.push(manifest);
+        }
+        let mut jobs = match self.jobs.lock() {
+            Ok(jobs) => jobs,
+            Err(_) => return,
+        };
+        for manifest in found {
+            let log = dir.join(format!("{}.log", manifest.id));
+            let bytes = fs::metadata(&log).map(|m| m.len() as usize).unwrap_or(0);
+            let status = JobStatus::from_manifest(&manifest.status, daemon_owned);
+            if let Some(existing) = jobs.get_mut(&manifest.id) {
+                if existing.owned {
+                    continue;
+                }
+                // A recovered record is a cache of the manifest, not a second
+                // opinion. Refresh it so a daemon transition (running -> killed)
+                // becomes visible without a restart.
+                existing.status = status;
+                existing.finished_unix_ms = manifest.finished_unix_ms;
+                existing.exit_code = manifest.exit_code;
+                existing.error = manifest.error.or_else(|| {
+                    if status == JobStatus::Orphaned {
+                        Some(
+                            "recovered manifest: its owner is not this process and no live daemon claims it"
+                                .into(),
+                        )
+                    } else {
+                        None
+                    }
+                });
+                existing
+                    .log_bytes
+                    .store(bytes.min(MAX_LOG_BYTES), Ordering::Relaxed);
+                existing
+                    .log_truncated
+                    .store(bytes > MAX_LOG_BYTES, Ordering::Relaxed);
+                continue;
+            }
+            jobs.insert(
+                manifest.id.clone(),
+                JobRecord {
+                    id: manifest.id,
+                    command: manifest.command,
+                    description: manifest.description,
+                    started_unix_ms: manifest.started_unix_ms,
+                    finished_unix_ms: manifest.finished_unix_ms,
+                    status,
+                    exit_code: manifest.exit_code,
+                    error: manifest.error.or_else(|| {
+                        if status == JobStatus::Orphaned {
+                            Some(
+                                "recovered manifest: its owner is not this process and no live daemon claims it"
+                                    .into(),
+                            )
+                        } else {
+                            None
+                        }
+                    }),
+                    log,
+                    log_bytes: Arc::new(AtomicUsize::new(bytes.min(MAX_LOG_BYTES))),
+                    log_truncated: Arc::new(AtomicBool::new(bytes > MAX_LOG_BYTES)),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    timeout_ms: manifest.timeout_ms,
+                    owned: false,
+                },
+            );
+        }
+    }
+
     fn start(
         self: &Arc<Self>,
         command: &str,
         description: &str,
         timeout_ms: u64,
         workspace: &Path,
+    ) -> ToolResult {
+        let command = command.trim();
+        if command.is_empty() {
+            return ToolResult::error(
+                ERR_BAD_ARGS,
+                "job: command is empty; pass the command line to run in \"command\"",
+            );
+        }
+        if let Some(reason) = dangerous(command) {
+            return ToolResult::error(
+                SHELL_CODE_BLOCKED,
+                format!("job: blocked: {reason}; nothing was started"),
+            );
+        }
+        if let Some(daemon) = daemon_active(workspace) {
+            if daemon.sandbox == self.sandbox_name() {
+                return self.daemon_start(command, description, timeout_ms, workspace);
+            }
+        }
+        self.start_with_id(command, description, timeout_ms, workspace, next_job_id())
+    }
+
+    fn start_with_id(
+        self: &Arc<Self>,
+        command: &str,
+        description: &str,
+        timeout_ms: u64,
+        workspace: &Path,
+        id: String,
     ) -> ToolResult {
         let command = command.trim();
         if command.is_empty() {
@@ -151,12 +577,7 @@ impl JobManager {
             }
         }
 
-        let id = format!(
-            "j{}-{}",
-            std::process::id(),
-            NEXT_JOB.fetch_add(1, Ordering::Relaxed)
-        );
-        let dir = workspace.join(".hearth").join("jobs");
+        let dir = jobs_dir(workspace);
         if let Err(err) = fs::create_dir_all(&dir) {
             return ToolResult::error(
                 CODE_IO_ERROR,
@@ -240,8 +661,8 @@ impl JobManager {
             id: id.clone(),
             command: command.to_string(),
             description: description.trim().to_string(),
-            started: Instant::now(),
-            finished: None,
+            started_unix_ms: now_unix_ms(),
+            finished_unix_ms: None,
             status: JobStatus::Running,
             exit_code: None,
             error: None,
@@ -250,9 +671,14 @@ impl JobManager {
             log_truncated: Arc::clone(&log_truncated),
             cancelled: Arc::clone(&cancelled),
             timeout_ms,
+            owned: true,
         };
+        let mut persist_warning = None;
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.insert(id.clone(), record);
+            if let Some(job) = jobs.get(&id) {
+                persist_warning = JobManager::persist(job);
+            }
         } else {
             return ToolResult::error(
                 "job_table_poisoned",
@@ -274,7 +700,7 @@ impl JobManager {
                 let Some(job) = jobs.get_mut(&thread_id) else {
                     return;
                 };
-                job.finished = Some(Instant::now());
+                job.finished_unix_ms = Some(now_unix_ms());
                 match run {
                     Ok(result) => {
                         job.exit_code = Some(result.exit_code);
@@ -298,13 +724,17 @@ impl JobManager {
                         }
                     }
                 }
+                // The terminal state must reach disk before the thread exits;
+                // otherwise a restart would report a finished job as orphaned.
+                let _ = JobManager::persist(job);
             })
         {
             if let Ok(mut jobs) = self.jobs.lock() {
                 if let Some(job) = jobs.get_mut(&id) {
                     job.status = JobStatus::Failed;
-                    job.finished = Some(Instant::now());
+                    job.finished_unix_ms = Some(now_unix_ms());
                     job.error = Some(format!("could not start the job thread: {err}"));
+                    let _ = JobManager::persist(job);
                 }
                 jobs.remove(&id);
             }
@@ -315,17 +745,25 @@ impl JobManager {
         }
 
         let relative = format!(".hearth/jobs/{id}.log");
-        ToolResult::ok(format!(
+        let mut output = format!(
             "job started: {id}\ncommand: {command}\nlog: {relative}\n{JOB_SCOPE_NOTE}\nuse action=status or action=output with id={id}"
-        ))
-        .with_meta("action", json!("start"))
-        .with_meta("id", json!(id))
-        .with_meta("command", json!(command))
-        .with_meta("log", json!(relative))
-        .with_meta("status", json!("running"))
+        );
+        if let Some(warning) = &persist_warning {
+            output.push_str(&format!(
+                "\nwarning: the durable job manifest was not written: {warning}; after a restart this job may be invisible"
+            ));
+        }
+        ToolResult::ok(output)
+            .with_meta("action", json!("start"))
+            .with_meta("id", json!(id))
+            .with_meta("command", json!(command))
+            .with_meta("log", json!(relative))
+            .with_meta("status", json!("running"))
+            .with_meta("persisted", json!(persist_warning.is_none()))
     }
 
     fn list(&self, workspace: &Path) -> ToolResult {
+        self.discover(workspace);
         let jobs = match self.jobs.lock() {
             Ok(jobs) => jobs,
             Err(_) => {
@@ -352,6 +790,7 @@ impl JobManager {
     }
 
     fn status(&self, id: &str, workspace: &Path) -> ToolResult {
+        self.discover(workspace);
         let jobs = match self.jobs.lock() {
             Ok(jobs) => jobs,
             Err(_) => {
@@ -384,7 +823,15 @@ impl JobManager {
         .with_meta("job", json!(row))
     }
 
-    fn output(&self, id: &str, from: u64, max_bytes: u64, limits: Limits) -> ToolResult {
+    fn output(
+        &self,
+        id: &str,
+        from: u64,
+        max_bytes: u64,
+        limits: Limits,
+        workspace: &Path,
+    ) -> ToolResult {
+        self.discover(workspace);
         let jobs = match self.jobs.lock() {
             Ok(jobs) => jobs,
             Err(_) => {
@@ -465,41 +912,64 @@ impl JobManager {
 
     fn cancel_all(&self) {
         if let Ok(jobs) = self.jobs.lock() {
-            for job in jobs.values() {
+            for job in jobs.values().filter(|job| job.owned) {
                 job.cancelled.store(true, Ordering::Relaxed);
             }
         }
     }
 
-    fn kill(&self, id: &str) -> ToolResult {
-        let mut jobs = match self.jobs.lock() {
-            Ok(jobs) => jobs,
-            Err(_) => {
-                return ToolResult::error("job_table_poisoned", "job: the job table is unavailable")
+    fn kill(&self, id: &str, workspace: &Path) -> ToolResult {
+        self.discover(workspace);
+        let daemon = daemon_active(workspace)
+            .filter(|daemon| daemon.sandbox == self.sandbox_name())
+            .map(|_| ());
+        {
+            let mut jobs = match self.jobs.lock() {
+                Ok(jobs) => jobs,
+                Err(_) => {
+                    return ToolResult::error(
+                        "job_table_poisoned",
+                        "job: the job table is unavailable",
+                    )
+                }
+            };
+            if let Some(job) = jobs.get_mut(id) {
+                if job.owned {
+                    if job.status != JobStatus::Running {
+                        return ToolResult::ok(format!(
+                            "job {id}: already {}\n{JOB_SCOPE_NOTE}\n",
+                            job.status.as_str()
+                        ))
+                        .with_meta("id", json!(id))
+                        .with_meta("status", json!(job.status.as_str()));
+                    }
+                    job.cancelled.store(true, Ordering::Relaxed);
+                    return ToolResult::ok(format!(
+                        "job {id}: kill requested; the runner stops the child and its tree on its next poll\n{JOB_SCOPE_NOTE}\n"
+                    ))
+                    .with_meta("id", json!(id))
+                    .with_meta("status", json!("killing"));
+                }
+                if job.status != JobStatus::Running {
+                    return ToolResult::ok(format!(
+                        "job {id}: already {}\n{JOB_SCOPE_NOTE}\n",
+                        job.status.as_str()
+                    ))
+                    .with_meta("id", json!(id))
+                    .with_meta("status", json!(job.status.as_str()));
+                }
             }
-        };
-        let Some(job) = jobs.get_mut(id) else {
-            return ToolResult::error(
-                "job_not_found",
-                format!(
-                    "job: no job {id:?} in this process; jobs are process-local and finished entries are dropped when the table is full"
-                ),
-            );
-        };
-        if job.status != JobStatus::Running {
-            return ToolResult::ok(format!(
-                "job {id}: already {}\n{JOB_SCOPE_NOTE}\n",
-                job.status.as_str()
-            ))
-            .with_meta("id", json!(id))
-            .with_meta("status", json!(job.status.as_str()));
         }
-        job.cancelled.store(true, Ordering::Relaxed);
-        ToolResult::ok(format!(
-            "job {id}: kill requested; the runner stops the child and its tree on its next poll\n{JOB_SCOPE_NOTE}\n"
-        ))
-        .with_meta("id", json!(id))
-        .with_meta("status", json!("killing"))
+        if daemon.is_some() {
+            return self.daemon_kill(id, workspace);
+        }
+        ToolResult::error(
+            "job_owner_unreachable",
+            format!(
+                "job: {id:?} is not owned by this process and no live daemon for this workspace and sandbox can stop it; \
+                 the child may still be running. Do not claim it was killed"
+            ),
+        )
     }
 }
 
@@ -545,20 +1015,22 @@ fn job_row(job: &JobRecord, _workspace: &Path) -> Value {
         "status": job.status.as_str(),
         "exitCode": job.exit_code,
         "error": job.error,
+        "daemon": !job.owned,
         "log": format!(".hearth/jobs/{}.log", job.id),
         "logBytes": job.log_bytes.load(Ordering::Relaxed),
         "logTruncated": job.log_truncated.load(Ordering::Relaxed),
         "timeoutMs": job.timeout_ms,
-        "durationMs": job.finished.unwrap_or_else(Instant::now)
-            .saturating_duration_since(job.started)
-            .as_millis() as u64,
+        "durationMs": job
+            .finished_unix_ms
+            .unwrap_or_else(now_unix_ms)
+            .saturating_sub(job.started_unix_ms),
     })
 }
 
 impl Drop for JobManager {
     fn drop(&mut self) {
         if let Ok(jobs) = self.jobs.lock() {
-            for job in jobs.values() {
+            for job in jobs.values().filter(|job| job.owned) {
                 job.cancelled.store(true, Ordering::Relaxed);
             }
         }
@@ -582,7 +1054,7 @@ impl Tool for JobTool {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "job".into(),
-            description: "Start and observe a background command.\n\nUse this for a long build, test suite, server or watcher that must keep running while the turn continues; use shell when you need the result before the next step.\n\nActions: start (command, optional description, timeout_ms), list, status (id), output (id, optional from byte offset and max_bytes), kill (id).\n\nJobs are process-local: a harness restart loses the table, and a running child may outlive it. A kill is observed by the runner on its next poll, so do not call a job gone until status says killed or exited. Output is a byte-addressed log capped at 8 MiB; page it with from=next.".into(),
+            description: "Start and observe a background command.\n\nUse this for a long build, test suite, server or watcher that must keep running while the turn continues; use shell when you need the result before the next step.\n\nActions: start (command, optional description, timeout_ms), list, status (id), output (id, optional from byte offset and max_bytes), kill (id).\n\nA start writes a manifest and log under .hearth/jobs. Without a daemon, a harness restart recovers the manifest as orphaned (never running or exited) and the log stays readable. With `hearth job daemon` live for this workspace and sandbox, starts and kills go to it, so a later harness sees the daemon's real running/killed state. A kill is observed on the runner's next poll; do not call a job gone until status says killed or exited. Output is a byte-addressed log capped at 8 MiB; page it with from=next.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
@@ -628,14 +1100,19 @@ impl Tool for JobTool {
                 if args.id.trim().is_empty() {
                     return ToolResult::error(ERR_BAD_ARGS, "job: action=output requires id");
                 }
-                self.manager
-                    .output(args.id.trim(), args.from, args.max_bytes, self.limits)
+                self.manager.output(
+                    args.id.trim(),
+                    args.from,
+                    args.max_bytes,
+                    self.limits,
+                    &workspace,
+                )
             }
             "kill" => {
                 if args.id.trim().is_empty() {
                     return ToolResult::error(ERR_BAD_ARGS, "job: action=kill requires id");
                 }
-                self.manager.kill(args.id.trim())
+                self.manager.kill(args.id.trim(), &workspace)
             }
             other => ToolResult::error(
                 ERR_BAD_ARGS,
@@ -655,6 +1132,227 @@ impl Drop for JobTool {
         // or stop from the next turn. The runner still owns the kill; this only
         // makes the request, and the job's own status tells the truth later.
         self.manager.cancel_all();
+    }
+}
+
+/// Run the workspace-scoped job daemon until `stop` is set. It owns the child
+/// processes it starts, writes their manifests and logs, and answers request
+/// files from any harness process. The sandbox is the same kind the caller
+/// built; a daemon for a different sandbox is never adopted by a tool.
+pub fn serve_daemon(
+    workspace: &Path,
+    sandbox: Option<Arc<dyn hearth_exec::Sandbox>>,
+    stop: Arc<AtomicBool>,
+    log: &mut dyn Write,
+) -> std::result::Result<(), String> {
+    let workspace = canonical_workspace(workspace);
+    let name = sandbox
+        .as_ref()
+        .map(|sandbox| sandbox.name())
+        .unwrap_or("none")
+        .to_string();
+    if let Some(existing) = daemon_active(&workspace) {
+        return Err(format!(
+            "a job daemon is already running for {} as pid {} (sandbox {})",
+            workspace.display(),
+            existing.pid,
+            existing.sandbox
+        ));
+    }
+    let directory = requests_dir(&workspace);
+    fs::create_dir_all(&directory)
+        .map_err(|err| format!("could not create {}: {err}", directory.display()))?;
+    let started = now_unix_ms();
+    write_daemon_manifest(&workspace, std::process::id(), &name, started)?;
+    let manager = Arc::new(JobManager::new(sandbox));
+    let _ = writeln!(
+        log,
+        "hearth job daemon: workspace {} sandbox {} pid {}",
+        workspace.display(),
+        name,
+        std::process::id()
+    );
+    let _ = log.flush();
+    let mut last_beat = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        if process_daemon_requests(&manager, &workspace, log) {
+            break;
+        }
+        if last_beat.elapsed() >= DAEMON_HEARTBEAT {
+            if let Err(err) = write_daemon_manifest(&workspace, std::process::id(), &name, started)
+            {
+                let _ = writeln!(log, "hearth job daemon: heartbeat failed: {err}");
+            }
+            last_beat = Instant::now();
+        }
+        thread::sleep(DAEMON_POLL);
+    }
+    manager.cancel_all();
+    // Give owned runners a short window to observe cancellation; do not claim
+    // the children are gone just because this loop is leaving.
+    for _ in 0..20 {
+        let running = manager
+            .jobs
+            .lock()
+            .map(|jobs| {
+                jobs.values()
+                    .any(|job| job.owned && job.status == JobStatus::Running)
+            })
+            .unwrap_or(false);
+        if !running {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(daemon_manifest_path(&workspace));
+    let _ = writeln!(log, "hearth job daemon: stopped");
+    let _ = log.flush();
+    Ok(())
+}
+
+/// Ask the daemon for one workspace to stop, and wait until its manifest is
+/// removed (normally because its pid exited).
+///
+/// The request is a file, so it works even when the heartbeat is stale: a
+/// daemon whose clock jumped is still the right process to stop. Success means
+/// the daemon published that it stopped; a timeout leaves the request in
+/// `requests/` and says so rather than pretending the daemon stopped.
+pub fn stop_daemon(workspace: &Path, timeout: Duration) -> Result<(), String> {
+    let workspace = canonical_workspace(workspace);
+    let bytes = fs::read(daemon_manifest_path(&workspace))
+        .map_err(|err| format!("no job daemon for {}: {err}", workspace.display()))?;
+    let manifest: DaemonManifest = serde_json::from_slice(&bytes)
+        .map_err(|err| format!("unreadable daemon manifest: {err}"))?;
+    if manifest.pid == 0 || !hearth_exec::process_alive(manifest.pid) {
+        return Err(format!(
+            "the job daemon manifest names pid {}, which is not alive",
+            manifest.pid
+        ));
+    }
+    let request = DaemonRequest {
+        version: manifest_version(),
+        action: "stop".into(),
+        id: String::new(),
+        command: String::new(),
+        description: String::new(),
+        timeout_ms: 0,
+        requested_unix_ms: now_unix_ms(),
+    };
+    write_daemon_request(&workspace, &request)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        // The manifest is removed only after the loop stops accepting requests
+        // and has cancelled its owned jobs. Checking it as well as the pid lets
+        // an in-process host (tests, embedders) report a clean stop; the CLI's
+        // daemon is a separate process, so normally the pid also exits.
+        if !hearth_exec::process_alive(manifest.pid) || !daemon_manifest_path(&workspace).exists() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the daemon (pid {}) did not stop within {}s; the request is still in {} and the daemon may act on it later",
+                manifest.pid,
+                timeout.as_secs(),
+                requests_dir(&workspace).display()
+            ));
+        }
+        thread::sleep(DAEMON_POLL);
+    }
+}
+
+fn process_daemon_requests(
+    manager: &Arc<JobManager>,
+    workspace: &Path,
+    log: &mut dyn Write,
+) -> bool {
+    let entries = match fs::read_dir(requests_dir(workspace)) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return false,
+        Err(err) => {
+            let _ = writeln!(
+                log,
+                "hearth job daemon: could not read requests in {}: {err}",
+                requests_dir(workspace).display()
+            );
+            return false;
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let _ = writeln!(
+                    log,
+                    "hearth job daemon: could not read {}: {err}",
+                    path.display()
+                );
+                continue;
+            }
+        };
+        let request: DaemonRequest = match serde_json::from_slice(&bytes) {
+            Ok(request) => request,
+            Err(err) => {
+                let _ = writeln!(
+                    log,
+                    "hearth job daemon: discarding unreadable request {}: {err}",
+                    path.display()
+                );
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+        };
+        if request.action == "stop" {
+            let _ = writeln!(log, "hearth job daemon: stop requested");
+            let _ = fs::remove_file(&path);
+            return true;
+        }
+        handle_daemon_request(manager, workspace, &request, log);
+        if let Err(err) = fs::remove_file(&path) {
+            let _ = writeln!(
+                log,
+                "hearth job daemon: could not delete handled request {}: {err}",
+                path.display()
+            );
+        }
+    }
+    false
+}
+
+fn handle_daemon_request(
+    manager: &Arc<JobManager>,
+    workspace: &Path,
+    request: &DaemonRequest,
+    log: &mut dyn Write,
+) {
+    let result = match request.action.as_str() {
+        "start" => {
+            if request.id.trim().is_empty() {
+                let _ = writeln!(log, "hearth job daemon: start request without an id");
+                return;
+            }
+            manager.start_with_id(
+                &request.command,
+                &request.description,
+                request.timeout_ms,
+                workspace,
+                request.id.clone(),
+            )
+        }
+        "kill" => manager.kill(&request.id, workspace),
+        other => {
+            let _ = writeln!(log, "hearth job daemon: unknown action {other:?}");
+            return;
+        }
+    };
+    let _ = writeln!(log, "hearth job daemon: {} {}", request.action, request.id);
+    if !result.output.is_empty() {
+        let _ = writeln!(log, "{}", result.output.trim_end());
     }
 }
 
@@ -785,6 +1483,219 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_daemon_does_not_keep_a_running_manifest_alive() {
+        let dir = scratch("dead-daemon");
+        let jobs = jobs_dir(&dir);
+        fs::create_dir_all(&jobs).expect("jobs dir");
+        let id = "j-dead-owner";
+        let manifest = JobManifest {
+            version: manifest_version(),
+            id: id.into(),
+            command: "echo ghost".into(),
+            description: String::new(),
+            started_unix_ms: now_unix_ms(),
+            finished_unix_ms: None,
+            status: "running".into(),
+            exit_code: None,
+            error: None,
+            timeout_ms: 0,
+        };
+        fs::write(
+            jobs.join(format!("{id}.json")),
+            serde_json::to_vec(&manifest).expect("manifest"),
+        )
+        .expect("write manifest");
+        let daemon = DaemonManifest {
+            version: manifest_version(),
+            pid: u32::MAX,
+            workspace: canonical_workspace(&dir).to_string_lossy().into_owned(),
+            sandbox: "none".into(),
+            started_unix_ms: now_unix_ms(),
+            heartbeat_unix_ms: now_unix_ms(),
+        };
+        fs::write(
+            daemon_manifest_path(&dir),
+            serde_json::to_vec(&daemon).expect("daemon"),
+        )
+        .expect("write daemon");
+
+        let tool = JobTool::new(Limits::default(), None);
+        let listed = tool.call(call(&dir, json!({"action":"list"})));
+        assert!(!listed.is_error, "{}", listed.output);
+        assert!(
+            listed.output.contains("orphaned"),
+            "a dead pid must not keep running: {}",
+            listed.output
+        );
+    }
+
+    #[test]
+    fn stop_asks_the_daemon_and_waits_for_it_to_publish_the_stop() {
+        let dir = scratch("daemon-stop");
+        let stop = Arc::new(AtomicBool::new(false));
+        let daemon_stop = Arc::clone(&stop);
+        let daemon_dir = dir.clone();
+        let daemon = thread::spawn(move || {
+            let mut log = Vec::new();
+            let result = serve_daemon(&daemon_dir, None, daemon_stop, &mut log);
+            (result, log)
+        });
+        for _ in 0..50 {
+            if daemon_active(&dir).is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(daemon_active(&dir).is_some(), "daemon did not start");
+
+        let outcome = stop_daemon(&dir, Duration::from_secs(3));
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(
+            !daemon_manifest_path(&dir).exists(),
+            "a stopped daemon must remove its manifest"
+        );
+        let (result, log) = daemon.join().expect("daemon thread");
+        assert!(result.is_ok(), "{result:?}");
+        let text = String::from_utf8_lossy(&log);
+        assert!(text.contains("stop requested"), "{text}");
+        assert!(text.contains("hearth job daemon: stopped"), "{text}");
+    }
+
+    #[test]
+    fn a_daemon_owned_job_survives_the_tool_that_started_it() {
+        let dir = scratch("daemon");
+        let stop = Arc::new(AtomicBool::new(false));
+        let daemon_stop = Arc::clone(&stop);
+        let daemon_dir = dir.clone();
+        let daemon = thread::spawn(move || {
+            let mut log = Vec::new();
+            let result = serve_daemon(&daemon_dir, None, daemon_stop, &mut log);
+            (result, log)
+        });
+        for _ in 0..50 {
+            if daemon_active(&dir).is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(daemon_active(&dir).is_some(), "daemon did not start");
+
+        let first = JobTool::new(Limits::default(), None);
+        let started = first.call(call(
+            &dir,
+            json!({"action":"start","command":"echo daemon-owned"}),
+        ));
+        assert!(!started.is_error, "{}", started.output);
+        assert_eq!(
+            started.meta.get("daemon").and_then(Value::as_bool),
+            Some(true),
+            "{}",
+            started.output
+        );
+        let id = started
+            .meta
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("id")
+            .to_string();
+        drop(first);
+
+        // A fresh tool is a new "harness process" for this purpose: it has no
+        // handle, but the daemon's manifest is still live, so status is not
+        // downgraded to orphaned.
+        let second = JobTool::new(Limits::default(), None);
+        let mut saw_exit = false;
+        for _ in 0..100 {
+            let status = second.call(call(&dir, json!({"action":"status","id":id})));
+            assert!(!status.is_error, "{}", status.output);
+            if status.output.contains(": exited") {
+                saw_exit = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_exit, "daemon job did not report an exit");
+        assert!(
+            second
+                .call(call(&dir, json!({"action":"list"})))
+                .output
+                .contains("daemon-owned"),
+            "the log is still readable through a later tool"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let (result, log) = daemon.join().expect("daemon thread");
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&log).contains("hearth job daemon: stopped"),
+            "{}",
+            String::from_utf8_lossy(&log)
+        );
+    }
+
+    #[test]
+    fn a_later_process_can_ask_the_daemon_to_kill_a_job() {
+        let dir = scratch("daemon-kill");
+        let stop = Arc::new(AtomicBool::new(false));
+        let daemon_stop = Arc::clone(&stop);
+        let daemon_dir = dir.clone();
+        let daemon = thread::spawn(move || {
+            let mut log = Vec::new();
+            let result = serve_daemon(&daemon_dir, None, daemon_stop, &mut log);
+            (result, log)
+        });
+        for _ in 0..50 {
+            if daemon_active(&dir).is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(daemon_active(&dir).is_some(), "daemon did not start");
+
+        let command = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 > nul"
+        } else {
+            "sleep 30"
+        };
+        let first = JobTool::new(Limits::default(), None);
+        let started = first.call(call(
+            &dir,
+            json!({"action":"start","command":command,"timeout_ms":60000}),
+        ));
+        assert!(!started.is_error, "{}", started.output);
+        let id = started
+            .meta
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("id")
+            .to_string();
+        drop(first);
+
+        let second = JobTool::new(Limits::default(), None);
+        let killed = second.call(call(&dir, json!({"action":"kill","id":id})));
+        assert!(!killed.is_error, "{}", killed.output);
+        assert_eq!(
+            killed.meta.get("daemon").and_then(Value::as_bool),
+            Some(true)
+        );
+        let mut saw_kill = false;
+        for _ in 0..150 {
+            let status = second.call(call(&dir, json!({"action":"status","id":id})));
+            assert!(!status.is_error, "{}", status.output);
+            if status.output.contains(": killed") {
+                saw_kill = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_kill, "daemon did not record the kill");
+
+        stop.store(true, Ordering::Relaxed);
+        let (result, _) = daemon.join().expect("daemon thread");
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn kill_is_observable_and_does_not_claim_instant_death() {
         let dir = scratch("kill");
         let tool = JobTool::new(Limits::default(), None);
@@ -812,5 +1723,42 @@ mod tests {
         let started = tool.call(call(&dir, json!({"action":"start","command":"   "})));
         assert!(started.is_error);
         assert_eq!(started.code, ERR_BAD_ARGS);
+    }
+
+    #[test]
+    fn a_manifest_from_an_earlier_process_is_orphaned_not_running() {
+        let dir = scratch("recover");
+        let jobs = dir.join(".hearth").join("jobs");
+        fs::create_dir_all(&jobs).expect("jobs dir");
+        fs::write(jobs.join("jold.log"), b"old output\n").expect("log");
+        fs::write(
+            jobs.join("jold.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "id": "jold",
+                "command": "sleep 100",
+                "description": "old",
+                "startedUnixMs": 1,
+                "status": "running",
+                "timeoutMs": 0
+            }))
+            .expect("manifest json"),
+        )
+        .expect("manifest");
+
+        let tool = JobTool::new(Limits::default(), None);
+        let listed = tool.call(call(&dir, json!({"action":"list"})));
+        assert!(!listed.is_error, "{}", listed.output);
+        assert!(listed.output.contains("orphaned"), "{}", listed.output);
+        assert!(
+            !listed.output.contains("\"status\":\"running\""),
+            "{}",
+            listed.output
+        );
+
+        let output = tool.call(call(&dir, json!({"action":"output","id":"jold"})));
+        assert!(!output.is_error, "{}", output.output);
+        assert!(output.output.contains("old output"), "{}", output.output);
+        assert!(output.output.contains("orphaned"), "{}", output.output);
     }
 }

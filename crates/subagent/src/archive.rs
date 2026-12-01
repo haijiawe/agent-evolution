@@ -40,10 +40,13 @@ pub fn is_archived(data_dir: &Path, session_id: &str) -> Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let events = crate::list::read_events(&path)?;
-    Ok(events
-        .iter()
-        .any(|event| event.typ == EventType::SESSION_ARCHIVED.as_str()))
+    let mut archived = false;
+    crate::list::scan_log(&path, |event| {
+        if event.typ == EventType::SESSION_ARCHIVED.as_str() {
+            archived = true;
+        }
+    })?;
+    Ok(archived)
 }
 
 /// Refuse when `session_id` or any ancestor of it is archived.

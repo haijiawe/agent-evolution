@@ -31,6 +31,7 @@ fn ctx(dir: &TempDir) -> CallContext {
         cancel: Cancel::default(),
         parent_session_id: String::new(),
         workspace: dir.path().join("workspace").to_string_lossy().into_owned(),
+        ..CallContext::default()
     }
 }
 

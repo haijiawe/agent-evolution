@@ -10,9 +10,6 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
-
-use hearth_llm::{Client as LlmClient, Options as LlmOptions, Provider};
 
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -472,9 +469,9 @@ fn build_runner(
     workspace: &str,
     model: &str,
 ) -> std::result::Result<hearth_subagent::Runner, String> {
-    let client = LlmClient::new(LlmOptions::default())
-        .map_err(|e| format!("no LLM provider: {}", e.message()))?;
-    let provider: Arc<dyn Provider> = Arc::new(client);
+    let cfg = load_config().unwrap_or_default();
+    let (provider, _label) =
+        crate::build_provider(&cfg).map_err(|e| format!("no LLM provider: {}", e.message()))?;
     let data_dir =
         resolve_data_dir(opt).map_err(|_| "cannot resolve the data directory".to_string())?;
     let mut sub =
@@ -671,6 +668,7 @@ fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::Bac
         cancel: hearth_agent::Cancel::default(),
         parent_session_id: String::new(),
         workspace: workspace.clone(),
+        ..hearth_subagent::CallContext::default()
     };
     match runner.run_child(
         &ctx,

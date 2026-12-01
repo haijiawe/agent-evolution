@@ -651,3 +651,27 @@ fn the_command_runner_refuses_an_empty_program() {
         report.workers[0].note
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn the_command_runner_refuses_a_tool_filter_it_cannot_enforce() {
+    use hearth_team::{CommandRunner, WorkerSpec};
+
+    let comspec =
+        std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string());
+    let (dir, board) = board("command-tools");
+    let spec = WorkerSpec::new("alpha", "prompt").tools(Some(vec!["fs_read".to_string()]));
+    let report = run(
+        &Plan::new(&dir).worker(spec),
+        &board,
+        &CommandRunner::new(&comspec),
+    );
+    assert!(!report.workers[0].ok, "report: {report:?}");
+    assert!(
+        report.workers[0]
+            .note
+            .contains("cannot enforce a tool filter"),
+        "note: {}",
+        report.workers[0].note
+    );
+}

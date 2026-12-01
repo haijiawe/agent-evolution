@@ -12,6 +12,7 @@ import type {
   ErrorRow,
   EventRow,
   RequestContextRow,
+  ProgressRow,
   Row,
   SummaryRow,
   TerminalRow,
@@ -258,6 +259,23 @@ export const CommandRunRowView = memo(function CommandRunRowView({
   return (
     <div className="row row-command">
       <GenericCommandCard node={node} t={t} />
+    </div>
+  );
+});
+
+/** A long task's own line. A note in the reading column, never a message bubble. */
+export const ProgressRowView = memo(function ProgressRowView({
+  row,
+}: {
+  row: ProgressRow;
+}) {
+  return (
+    <div className="row row-progress" data-progress>
+      <span className="row-progress-label">{tx('progress.label')}</span>
+      {row.percent !== undefined && (
+        <span className="row-progress-percent">{row.percent}%</span>
+      )}
+      <span className="row-progress-text">{row.text}</span>
     </div>
   );
 });
@@ -537,6 +555,8 @@ export const TranscriptRow = memo(function TranscriptRow({
       return <RequestContextRowView row={row} />;
     case 'command':
       return <CommandRunRowView row={row} />;
+    case 'progress':
+      return <ProgressRowView row={row} />;
     case 'approval':
       return <ApprovalRowView row={row} detail={detail} />;
     case 'summary':

@@ -150,7 +150,7 @@ cargo run --release -p hearth-plugin --example memory_cost --offline -- 120 3
 
 **不要做**：不要把插件工具直接注册进 `hearth-tool`——那会让 `hearth-tool` 依赖宿主
 生命周期。CLI 的接线只把 `<plugin>.<tool>` 名字和 schema 交给注册表，调用时回到
-`Host`，见 `crates/cli/src/bridges.rs` 的 `PluginTool`。
+`Host`，见 `crates/runtime/src/bridges.rs` 的 `PluginTool`。
 
 ## 不要做
 

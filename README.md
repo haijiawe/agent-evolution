@@ -11,13 +11,13 @@ HTTP/WebSocket 服务，以及可选的一层图形外壳。工具跑在沙箱�
 代码注释里出现的 `forge-go/internal/...` 指的是那棵已退役树里的文件，留着是为了说明某段行为的出处；
 `cargo test` 真正比对的是 `docs/contracts/` 里的冻结契约与 `tests/` 下的语料。
 
-工作区由**二十五个产品 crate**组成，一个 crate 对应一条「越界时应该大声报错」的边界，
+工作区由**二十六个产品 crate**组成，一个 crate 对应一条「越界时应该大声报错」的边界，
 外加 `tools/archcheck` 与 `tools/bench` 两个门禁。`architecture.yaml` 写明分层图，
 `tools/archcheck` 在一个 `Cargo.toml` 的依赖指向上层、或某个 crate 没有边界说明书时让构建失败。
 Cargo 已经保证了图能编译；这些门禁保证它**指对了方向**、并且被写下来了。
 
-CI 跑在 GitHub Actions 上：`ci.yml` 每次推送都跑（Windows 与 Ubuntu 上跑 1.89 这个下限，
-lint 与 web 跑当前 stable），`bench.yml` 手动触发，`release.yml` 打 tag 时跑或做一次 dry run——
+CI 跑在 GitHub Actions 上：`ci.yml` 每次推送都跑（Windows 与 Ubuntu 上跑 1.100.1 这个下限，
+lint 跑当前 stable，web 跑 Node 26.14.0），`bench.yml` 手动触发，`release.yml` 打 tag 时跑或做一次 dry run——
 dry run 于 2026-11-20 演练过，产出了三个平台的原生产物。`docs/ci.md` 记录了每次运行抓到了什么，
 包括那些只有第二台机器才看得见的缺陷。
 
@@ -29,10 +29,11 @@ dry run 于 2026-11-20 演练过，产出了三个平台的原生产物。`docs/
 
 | 目录 | 放什么 | 说明书 |
 | --- | --- | --- |
-| `crates/` | 二十五个产品 crate，按 L0–L3 分层；每个 crate 一份边界说明书 | [crates/README.md](crates/README.md) |
+| `crates/` | 二十六个产品 crate，按 L0–L3 分层；每个 crate 一份边界说明书 | [crates/README.md](crates/README.md) |
 | `tests/` | 判据：一致性用例、fixture、golden、端到端与 WebSocket 语料 | [tests/README.md](tests/README.md) |
 | `tools/` | 两个不产出功能、只负责「不许退步」的 crate | [tools/README.md](tools/README.md) |
 | `docs/` | 决策、执行记录、对比、运维四类文档 + 七份冻结契约 | [docs/README.md](docs/README.md) |
+| `audit/` | 2026-11-27 审计与修复证据、备份和复验记录；历史归档，不是产品代码 | [audit/README.md](audit/README.md) |
 | `web/` | 浏览器界面（React + TypeScript + Vite），编译期嵌进二进制 | [web/README.md](web/README.md) |
 | `apps/` | 站在核心外面的图形外壳 | [apps/README.md](apps/README.md) |
 | `scripts/` | 安装、发布、基准记录 | [scripts/README.md](scripts/README.md) |
@@ -57,7 +58,7 @@ dry run 于 2026-11-20 演练过，产出了三个平台的原生产物。`docs/
 | `hearth-net` | L1 | 阻塞式 HTTP(S) 客户端、重定向、HTML 转文本 | 知道工具或模型 |
 | `hearth-experts` | L1 | 从 Markdown frontmatter 解析出的专家与团队定义 | 伸手进技能或会话 |
 | `hearth-session` | L2 | 只追加日志、投影、压缩、分叉 | 在自己的日志之外做 I/O |
-| `hearth-llm` | L2 | provider 契约、OpenAI 兼容的 SSE 客户端 | 知道会话 |
+| `hearth-llm` | L2 | provider 契约与 OpenAI 兼容、Anthropic、Gemini、Responses 四种 SSE 客户端 | 知道会话 |
 | `hearth-tool` | L2 | 注册表、执行器、策略、审批、内置工具 | 写事件，或自己决定策略 |
 | `hearth-protocol` | L2 | 服务端与界面共享的 wire 类型 | 依赖服务端 |
 | `hearth-agent` | L2 | 单轮循环、事件顺序、摘要器、两个改写 seam | 在轮与轮之间留一份自己的历史 |
@@ -71,17 +72,20 @@ dry run 于 2026-11-20 演练过，产出了三个平台的原生产物。`docs/
 | `hearth-team` | L2 | 共享任务板上的并行 worker，每个 worker 一个信箱 | 依赖某个 provider 或异步运行时 |
 | `hearth-context` | L2 | 可命名、可还原、可搜索的压缩块 | 藏起一段没有任何块命名的区间 |
 | `hearth-server` | L3 | 日志之上的 HTTP/1.1 + WebSocket | 装 agent 逻辑 |
+| `hearth-runtime` | L3 | 可复用装配层：桥、上下文工具与 tool wiring | 依赖 CLI/server 或拥有 UI |
 | `hearth-cli` | L3 | `hearth` 这个二进制 | 留住该属于某个 crate 的逻辑 |
 
 ## 工具链约束
 
 这些是在本机**测出来**的，不是选出来的：
 
-- **最低 rustc 是 1.89**，写在 `Cargo.toml` 的 `rust-version` 里，由依赖树决定而不是口味决定：
-  `rusqlite 0.43` 要 1.89、`libsqlite3-sys 0.40` 要 1.88。这文件里早先写的 `1.85` 在移植计划里
-  错了几个月；`cargo +1.85 check` 会在一行代码都没编之前报
-  `rustc 1.85.1 is not supported by the following packages`。两头都验过：整套测试在 1.89 上通过
-  （`cargo +1.89.0 test --workspace --offline`，64 个 suite），在 1.96 上也通过。
+- **最低 rustc 是 1.100.1**，写在 `Cargo.toml` 的 `rust-version` 里。依赖树本身只要求 1.89/1.88
+  （`rusqlite 0.43` 要 1.89、`libsqlite3-sys 0.40` 要 1.88）；这次是把整个工作区主动统一到当前
+  stable 1.100.1，不再把依赖的旧下限当成项目下限。整套测试在 1.100.1 上通过
+  （`cargo test --workspace --offline`）。
+- **Web 构建用 Node 26.14.0 LTS**，写在 `web/package.json` 的 `engines`、根目录 `.nvmrc` 和
+  `ci.yml` 的 `web` job 里。浏览器工具的运行时下限仍是 Node 22：`browser_helper.mjs` 只需要
+  Node 22 的全局 `WebSocket`，不需要 26。
 - **target 目录必须是全 ASCII 路径，而且它由环境决定，不写在树里。** 当 target 落在
   `D:\魔改版Agent框架\...` 这类路径里时，每个要编 C 的 crate 都会死在 `cl.exe` 的
   `D8050 ... 未能将命令行放入调试记录中`。曾经提交过一个
@@ -143,14 +147,17 @@ crate 都会报 `cl: D8050`；`check.ps1` 发现这种情况时会替你做。
 | `hearth market list\|search\|install\|remove\|verify` | 安装插件包，用 SHA-256 校验 |
 | `hearth "<prompt>"` | 裸提示是 `hearth chat "<prompt>"` 的简写 |
 
-`chat` 与 `web` 都从**同一个地方**（`crates/cli/src/wiring.rs`）构建工具集：
-十四个本地常驻工具（`fs_read`、`fs_write`、`fs_edit`、`fs_apply_patch`、`fs_glob`、`fs_grep`、`read_image`、`shell`、
-`todo_write`、`environment`、`worktree`、`present`、`checkpoint`、`repo_map`）与两个网络工具 `web_fetch`、`web_search`
+`chat` 与 `web` 都从**同一个地方**（`crates/runtime/src/wiring.rs`）构建工具集：
+十八个本地常驻工具（`fs_read`、`fs_write`、`fs_edit`、`fs_apply_patch`、`fs_glob`、`fs_grep`、`read_image`、`read_media`、`read_pdf`、`shell`、
+`todo_write`、`progress`、`environment`、`verify`、`worktree`、`present`、`checkpoint`、`repo_map`）与两个网络工具 `web_fetch`、`web_search`
 （构建不出来时**缺席**——缺席的工具能被发现，永远失败的工具不能）。写入前，`fs_write`/`fs_edit`/`fs_apply_patch`
-会先让 `checkpoint` 在 `.hearth/checkpoints/` 留一份快照；`repo_map` 只读地把符号与文件排成一张有预算的结构图。
-本机有执行沙箱时再加一个 `job`：启动、观察或停止后台命令，作业表只活在当前 harness 进程里（重启即失），输出写到
-`.hearth/jobs/<id>.log`，8 MiB 封顶、可按字节偏移分页读；会话日志存在时再加一个只读的 `session_trace`，用来按序号、
-类型或轮次回看已经写下的事件；Node 22 与 Edge/Chrome/Chromium 都在时加 `browser_check`（一次性的页面检查）与
+会先让 `checkpoint` 在 `.hearth/checkpoints/` 留一份快照；`repo_map` 只读地把符号与文件排成一张有预算的结构图；
+`verify` 真正运行 `.hearth/environment.json` 声明的 test/lint/build，走与 `shell` 相同的沙箱、超时、危险命令检查和截断；
+`verify.afterEdit=true` 时，编辑成功后会按 `verify.only` 自动再跑一组，输出附在编辑结果后。
+本机有执行沙箱时再加一个 `job`：启动、观察或停止后台命令，输出写到
+`.hearth/jobs/<id>.log`，8 MiB 封顶、可按字节偏移分页读；每个 job 另有一份 `.hearth/jobs/<id>.json` manifest，
+所以重启后还能列出上次的作业，但新进程只把它标成 `orphaned`，不会声称还能 kill 或 resume；会话日志存在时再加一个只读的
+`session_trace`，用来按序号、类型或轮次回看已经写下的事件；Node 22 与 Edge/Chrome/Chromium 都在时加 `browser_check`（一次性的页面检查）与
 `browser_session`（同一页面上的多步操作，进程本地、重启即失）；操作者在配置里点名语言服务器时加只读的 `lsp`；
 Windows 且 `full-access` 时加 `pty`（ConPTY 终端；沙箱模式拿不到它，因为现有 enforcer 装不进一个
 `CreateProcessW` 的 pseudoconsole 进程）。每个已配置 MCP 服务声明的工具（各自一条 `ask` 规则，
@@ -166,18 +173,49 @@ Windows 且 `full-access` 时加 `pty`（ConPTY 终端；沙箱模式拿不到�
 模型就忘了那张图。浏览器里附加的图片从另一头走同一条路：正文在 `<dataDir>/blobs/`，
 日志里只有引用。
 
-`web_search` 需要一个 endpoint，因为没有 endpoint 的搜索提供商不存在。`config.json`：
+`read_pdf` 读 PDF 的文本层，而不是把页面当图片：它返回按页分段的文本，支持 `pages` 选页与
+`max_chars` 预算，`meta` 里记页数与是否截断。加密 PDF 直接拒绝；扫描件没有文本层时明确说
+“没有可提取文本”并标 `likelyScanned`，不返回一个空的成功。它不实现 OCR、解密或页面渲染，
+DCT/JPX/CCITT 这类图片滤镜只记 note，不把二进制噪声喂给文本解释器。
+
+`read_media` 读音频/视频的容器事实：时长、视频编码与分辨率、音频编码/采样率/声道，支持
+WAV、MP3、FLAC、OGG、MP4/MOV/M4A。它自身不解码；`frames` 调操作者给的 ffmpeg 取 1–12 张静帧，
+单帧上限 8 MiB、合计上限 16 MiB，`transcript` 调操作者给的 ASR 命令，缺任何一个都返回明确的
+`media_decoder_unavailable` /
+`media_asr_unavailable`，而不是空结果。受限模式里这两个动作会变成一次 **ask**，因为它们是
+进程而不是文件读；只读元数据仍是 allow。MP3 没有容器时长，报告的是 CBR 字节估算，摘要带 `~`，
+meta 带 `durationEstimated:true`。`attach` 把整个文件（上限 8 MiB）作为 Audio/Video part 交给模型：
+Gemini 的 `inlineData` 原生收音频和视频；OpenAI Chat/Responses 用 `input_audio` 收 WAV/MP3；
+Anthropic 和 OpenAI 的视频路径没有对应 part，会在文本里写一条明确的 omission 注记，不假装
+已经看过。抽出的帧和直传的文件都只进入当前回合；`read_media` 不像 `read_image` 那样把路径
+写进日志供下一轮重读。`--ssh-fs` 下也有远端 `read_media`：它用同一套容器解析读远端文件头尾，
+`attach` 仍限 8 MiB，但远端不跑 ffmpeg/ASR，`frames`/`transcript` 会明确拒绝。
+
+`web_search` 要么指向一个 JSON endpoint，要么用内置的免 key DuckDuckGo HTML 提供方。
+默认仍然不启用：查询会离开本机，这是操作者的决定，不由默认值代劳。写一个空的
+`"search": {}` 就是选择内置提供方；完全不写这个段则没有 `web_search`。`config.json`：
 
 ```json
 {
-  "search": { "endpoint": "https://search.example/v1/search", "key": "..." }
+  "search": { "provider": "duckduckgo" }
 }
 ```
 
-请求是 `POST {"query": "...", "count": n}`，设了 key 时带 `Authorization: Bearer <key>`；
-回复里的命中可以放在 `results`、`data`、`items`、`hits`、`web` 或 `web.results` 下，
-每条命中的字段可以写成 `url|link|href`、`title|name|heading`、`snippet|description|content|text`。
-别的一律报 `bad_content` 并附上回复前 400 字节，而不是被静默读成「没有结果」。
+或保留自定义端点：
+
+```json
+{
+  "search": { "provider": "json", "endpoint": "https://search.example/v1/search", "key": "..." }
+}
+```
+
+JSON 端点的请求是 `POST {"query": "...", "count": n}`，设了 key 时带
+`Authorization: Bearer <key>`；回复里的命中可以放在 `results`、`data`、`items`、`hits`、
+`web` 或 `web.results` 下，每条命中的字段可以写成 `url|link|href`、`title|name|heading`、
+`snippet|description|content|text`。`provider:"duckduckgo"` 时 `endpoint` 可省略（默认
+`https://html.duckduckgo.com/html/`），工具会解开 `uddg=` 跳转并读取
+`result__a` / `result__snippet`。别的一律报 `bad_content` 并附上回复前 400 字节，
+而不是被静默读成「没有结果」。
 
 两个网络工具在 `read-only` 与 `workspace-write` 下都是 `ask`：它们跑在 harness 里、不在沙箱里，
 所以审批提示是唯一的闸门。
@@ -275,10 +313,10 @@ cargo run --release -q -p hearth-bench --offline -- -strict
 `make release` 只对已安装的交叉目标做编译检查——它不链接，因为本机没有它们的链接器。
 
 `.github/workflows/ci.yml` 每次推送与 PR 跑四个 job：`test` 在 ubuntu 与 windows 上对着**最低**
-rustc（1.89）跑，`sandbox macos-latest`（`sandbox-exec` 的证据，真 macOS 内核），`lint` 在当前 stable 上
+rustc（1.100.1）跑，`sandbox macos-latest`（`sandbox-exec` 的证据，真 macOS 内核），`lint` 在当前 stable 上
 （`fmt --check`、`clippy --all-targets -D warnings`），以及 `web`（`npm ci`、`tsc --noEmit`、
 `vitest run`、`npm run build`，然后 `web/scripts/bundle-budget.cjs`——它把首屏压在 600 KiB gzip、
-把懒加载那一堆（Monaco 与它的语法）压在自己的上限内）。用两套工具链是因为 clippy 会在新版本里长出新
+把懒加载那一堆（Monaco 与它的语法）压在自己的上限内）。把下限和当前 stable 分开，是因为 clippy 会在新版本里长出新
 lint：否则在 stable 上开发的人可以写出一个钉死版本的工具链永远看不见的问题——`% 2 != 0` 变成
 `is_multiple_of` 就正是这件事。CI **刻意不**传 `--offline`（冷 runner 的 registry 是空的）；
 本地的 `Makefile` 与 `check.ps1` 传，因为本机连不上 crates.io。
@@ -302,10 +340,11 @@ lint：否则在 stable 上开发的人可以写出一个钉死版本的工具�
 
 - 附件正文既被**存下**也被**看懂**。POST /messages 把上传写进 `<dataDir>/blobs/`，事件里留一个引用
   （从不留字节：日志只追加，分叉会逐字复制它），而 `crates/cli/src/attachments.rs` 在构造一轮时
-  把一个 `image` 引用变回 `ContentPart::Image`，于是模型收到 `data:` URI、能看见这张图。
-  字节每轮都从 blob 存储重读，而不是缓存进历史，所以日志里没有 base64、图片在整个会话里都可见。
-  `read_image` 对工作区里的文件做同一件事。没有任何东西会把 `diff` 或 `file` 变成像素——
-  它们保持为工具可以打开的引用。
+  把一个 `image`/`audio`/`video` 引用变回 `ContentPart::Image`/`Audio`/`Video`，于是模型收到
+  `data:` URI、能看见图片或听到/看到音视频。单附件解码后 ≤8 MiB（编码后 ≤11 MiB 字符），
+  整条消息合计 ≤8 MiB。字节每轮都从 blob 存储重读，而不是缓存进历史，所以日志里没有 base64、
+  媒体在整个会话里都可见。`read_image` 对工作区里的文件做同一件事。没有任何东西会把 `diff`
+  或 `file` 变成像素——它们保持为工具可以打开的引用。
 
 - 基准移植在 `tools/bench`，记录了三份基线：本机 settled 树上的 windows/amd64，
   以及 GitHub runner 上的 linux/amd64 与 darwin/arm64。没有记录的平台打印一行 skip，
@@ -337,7 +376,12 @@ lint：否则在 stable 上开发的人可以写出一个钉死版本的工具�
   `failed to stat '...AppData\Local': Permission denied`——所以授权会走祖先目录，跳过盘根
   （改写 `E:\` 的 DACL 实测 160 s），并在被拒处停下。那次写入不是免费的：Windows 会重算整棵子树的继承，
   实测 `%TEMP%` 9 s、`AppData\Local` 11 s、`AppData` 20 s、用户目录根 25 s。每个目录每个身份只付一次——
-  重复授权靠先问 ACL 来跳过，超过两秒的停顿会打印它在做什么。每个 workspace 路径会在
+  重复授权靠先问 ACL 来跳过，超过两秒的停顿会打印它在做什么。`%TEMP%` 的写 ACE 有一个刻意的例外：
+  它不授给每个工作区自己的 package SID，也不是共享 capability，而是把子进程的 `TEMP`/`TMP`
+  指到一个每工作区私有的 `%TEMP%\hearth-scratch\<profile-hash>`，只授权那个小目录；否则每来一个
+  新工作区都会重写整个临时目录并永久多一条 `S-1-15-2-*` ACE。本机曾在 `%TEMP%` 上积累 278 条
+  这样的 ACE，单次授权从 9 s 涨到 80–100 s；共享 capability 的版本又会让所有工作区读到彼此的
+  临时文件，被 `windows_reads_are_granted_only_where_asked` 当场抓住。工作区路径会在
   `%LOCALAPPDATA%\Packages` 留下一个 profile（永久，按路径键）；`hearth doctor --prune-profiles` 删掉它们——
   这台机器上删了 106 个，之后计数读回 0。那个服务是这段故事里唯一不可靠的部分：
   在一台攒够这些 profile 的机器上，它会连续几分钟干脆拒绝**新**名字，所以已存在的 profile 靠 lookup 采纳、
@@ -373,6 +417,8 @@ lint：否则在 stable 上开发的人可以写出一个钉死版本的工具�
   （见 `crates/llm/README.md`）配私有 CA。移植期间没有对示例端点发过真实请求。
   2026-11-23 补了两轮真模型任务，但走的是本机网关的 `http://127.0.0.1`（模型是真的，TLS 那一段没经过），
   所以 `https://` 加根证书这条路径仍然只对着脚本化服务器验证过。
+- OpenAI 兼容、Anthropic Messages、Gemini 与 OpenAI Responses 四种线格式都在本机网关上跑过真实回合
+  （含工具调用、缓存读数与首 token 时间），但四者都走明文 loopback；TLS 路径仍未对着真实厂商端点验证。
 
 - 从本机做交叉目标 release 构建只是编译检查；见工具链一节与 `docs/release.md`。
   CI 用它声称的产物的原生 runner。

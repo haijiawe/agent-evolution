@@ -164,11 +164,11 @@ the condition, and the substring above is what the conformance suite asserts.
 
 ## 4. Event types
 
-The v1 type catalogue is **open**. These thirty nine types have producers in `hearth` today:
+The v1 type catalogue is **open**. These forty types have producers in `hearth` today:
 
 | `type` | Emitted when | Payload members in current producers |
 |     |     |     |
-| `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `workbench` (the capability pack in force, §4.0.14), optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 8 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
+| `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `workbench` (the capability pack in force, §4.0.14), optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 128 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
 | `session/system` | a resident loop records the pack prompt an HTTP-created `session/start` could not know | `system` (clipped body), `systemBytes` (full length), `systemFingerprint`, `systemTruncated`, optional `workbench` (§4.0.17) |
 | `session/end` | a **terminal** session finishes (a child session has one; a resumable one does not — see below) | `reason` (`completed` \| `aborted`), `turns` |
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
@@ -179,7 +179,7 @@ The v1 type catalogue is **open**. These thirty nine types have producers in `he
 | `step/end` | one model call finished | `index`, `reason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`) |
 | `llm/call` | a request is about to be sent | `model`, `messages` (count), `tools` (names), optional `temperature`, `maxTokens` |
 | `user/message` | user input is accepted (at turn start, or mid turn by a surface that supports steering — the surface writes this row when it takes the input in, and the loop only puts the text in front of the model at the next step boundary, never a second row) | `text`, `attachments` (array) |
-| `assistant/message` | model output for a step | `text`, `stopReason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`), optional `partial`, optional `reasoning` (§4.0.15), `usage` (`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`, optional `uncachedInputTokens` — §4.0.15), `durationMs` |
+| `assistant/message` | model output for a step | `text`, `stopReason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`), optional `partial`, optional `reasoning` (§4.0.15), `usage` (`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`, optional `uncachedInputTokens` — §4.0.15), `durationMs`, optional `firstTokenMs` (§4.0.20) |
 | `tool/call` | a tool is about to run | `callId`, `tool`, `args` (object) |
 | `tool/result` | a tool finished | `callId`, `tool`, `ok` (bool), `output`, optional `code` (when `ok` is false), `truncated`, `meta` (free form tool facts: `exitCode`, `bytes`, `durationMs`, …; `read_image` puts `imagePath`/`mediaType`/`bytes` here — §4.0.2) |
 | `approval/request` | a tool needs consent | `approvalId`, `callId`, `tool`, `args`, `reason`, optional `timeoutMs`, optional `kind` (`question` when the tool is `ask_user` and the answer is the decision's `note`) |
@@ -197,7 +197,7 @@ The v1 type catalogue is **open**. These thirty nine types have producers in `he
 | `compaction/end` | the transaction closes | `ok` (bool), optional `reason` (`empty` \| `error` \| `already compacted`) |
 | `compaction/summary-error` | a summary could not be produced, so the history stays visible (§4.0.6) | `reason` (`empty` \| `error`), `message` |
 | `request/header` | the loop names a request it is about to send (§4.0.7) | `reason` (`initial` \| `series` \| `change` \| `resume`), `model`, `messages` (count), `tools` (names) |
-| `request/context` | the loop names what a request actually carries (§4.0.9) | optional `provider`, `model`, `messages` (count), `tools` (count), optional `temperature`, optional `maxTokens`, optional `stop`, `systemBytes`, `systemFingerprint` |
+| `request/context` | the loop names what a request actually carries (§4.0.9) | optional `provider`, `model`, `messages` (count), `tools` (count), optional `temperature`, optional `maxTokens`, optional `stop`, `systemBytes`, `systemFingerprint`, optional `toolsFingerprint`, optional `pruned`, optional `prunedBytes`, optional `pruneBlocked`, optional `cacheMode`, optional `cacheScope`, optional `cacheRewrite` |
 | `assistant/attempt` | a provider attempt that did **not** become the visible answer (§4.0.7) | `attempt` (0 based), `outcome` (`retry` \| `error` \| `cancelled`), `retryable` (bool), optional `message`, optional `code` |
 | `agent/inbox` | one change to the durable input queues (§4.0.8) | `target` (`next turn` \| `next step`), `start`, `removed`, `inserted` (`[{id,text}]`) |
 | `agent/status` | a resident loop entered or left a phase (§4.0.8) | `phase` (`running` \| `maintenance` \| `idle`) |
@@ -207,6 +207,7 @@ The v1 type catalogue is **open**. These thirty nine types have producers in `he
 | `terminal/end` | a command from `terminal/run` ended, was cancelled, or never reaped a status (§4.0.12) | `command`, `cwd`, `exitCode`, `durationMs`, `cancelled`, `stdoutTail`, `stderrTail`, optional `message` |
 | `workbench/switch` | the session changed which capability pack it runs (§4.0.14) | `workbench` (slug now in force), optional `from` (the slug before it) |
 | `command/run` | a slash command of the surface was accepted and recorded (§4.0.16) | `command` (canonical text), `name` (bare command name), `outcome` (`handled`) |
+| `progress/update` | the model reported how far a long task has got (§4.0.19) | `text` (one line, at most 512 bytes), optional `percent` (0–100) |
 
 The optional `revision` on the three `goal/*` payloads is the version a
 multi writer continuation uses to decide, *before it writes*, whether it is still
@@ -324,7 +325,7 @@ An element of `attachments` is a **reference**, never a body:
 
 | member | type | when |
 |     |     |     |
-| `kind` | `file` \| `image` \| `diff` | always |
+| `kind` | `file` \| `image` \| `audio` \| `video` \| `diff` | always |
 | `id` | 32 hex characters | when the sender uploaded bytes; names a file in `<dataDir>/blobs/` |
 | `mediaType` | string | when the sender declared one |
 | `name` | string | when the sender named the file |
@@ -337,7 +338,9 @@ its size — projection, fork, the index, and every `GET /events` page, which
 returns whole event lines — the log is append only so a mistake could never be
 deleted, and a fork copies events verbatim so one screenshot costs twice its
 bytes. A reader that needs pixels must ask the server, and may assume `id` is
-absent (a `kind:"file"` attachment has no body at all).
+absent (a `kind:"file"` attachment has no body at all). An `image`, `audio` or
+`video` reference is turned into a model-facing content part when the turn is
+built; `diff` stays text the model may read.
 
 ### 4.0.2 `tool/result` images
 
@@ -568,7 +571,7 @@ recoverable from the log.
 it carried*, which is the question you ask when two runs over the same log
 disagree about an answer.
 
-  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,stop?,systemBytes,systemFingerprint}`
+  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,stop?,systemBytes,systemFingerprint,toolsFingerprint?,pruned?,prunedBytes?,pruneBlocked?,cacheMode?,cacheScope?,cacheRewrite?}`
   is written once per request, immediately after `request/header` and again
   before `llm/call`.
 
@@ -581,12 +584,20 @@ Every member is a scalar or a digest:
 | `messages` | How many messages went out. |
 | `tools` | How many tool specs went out (a count, not names: `request/header` already carries the names). |
 | `temperature`, `maxTokens`, `stop` | Present only when actually configured. A default the loop applies is not reported as a caller choice. |
-| `systemBytes` | Byte length of the system prompt. |
-| `systemFingerprint` | 16 lowercase hex characters: FNV 1a 64 of the system prompt. |
+| `systemBytes` | Byte length of the system block this request led with, after any hook rewrite. `0` when it led with none. |
+| `systemFingerprint` | 16 lowercase hex characters: FNV 1a 64 of that same block. A hook that rewrites the prompt moves this value — deliberately: the digest describes the wire, while `session/system` records what was configured. |
+| `toolsFingerprint` | 16 lowercase hex characters: FNV 1a 64 over the tool table in request order — each spec's name, description and canonically serialised parameter schema. Absent when the request carried no tools, and absent from rows written before this member existed. It exists because a name list cannot see an edited description, and that edit rewrites a cached prefix exactly as adding a tool does. |
+| `pruned` | How many tool results this request shortened. Absent means none were: the history went out as the log folded it. The number describes the wire — no `tool/result` record changes, and the log keeps every byte. |
+| `prunedBytes` | Bytes those results would have carried untrimmed, minus what they did carry. At least 1 whenever `pruned` is present, because a trim that would not save bytes is not applied. |
+| `pruneBlocked` | `true` when a trim was configured but the line's cache policy forbids rewriting history, so the history went out whole. A refusal is reported here rather than looking like a trim that found nothing. |
+| `cacheMode`, `cacheScope`, `cacheRewrite` | The policy this request was actually built under: `automatic`/`explicit`/`unknown`, `shared`/`account`/`unknown`, and whether a history rewrite was allowed. Absent from rows written before these members existed, where a reader falls back to its own table for `provider`. They exist because an operator's declaration lives in `config.json`, and a log must keep its meaning on a machine that never saw that file. |
 
 **The system prompt itself is never repeated here.** It is already on
 `session/start`; copying it per step would make this row the largest in the log
-for the smallest amount of new information. The fingerprint is a change detector,
+for the smallest amount of new information. Both members describe the block **as
+sent**: a `pre-step` or `request` hook may rewrite it, and when that happens this
+row and `session/system` disagree on purpose — one says what went out, the other
+says what was configured. The fingerprint is a change detector,
 not a security boundary: an adversary who can choose the prompt already writes
 the log. Its definition is frozen (`hearth_core::digest::fingerprint`) because
 these values are written down and compared later — a digest that moved with a
@@ -925,7 +936,7 @@ is on the log instead of only its size and fingerprint.
 
 | member | type | when |
 |     |     |     |
-| `system` | string | the body after the same 8 KiB clipping `session/start` uses; non-empty |
+| `system` | string | the body after the same 128 KiB clipping `session/start` uses; non-empty |
 | `systemBytes` | number | byte length of the **full** prompt, before clipping |
 | `systemFingerprint` | string | FNV-1a of the full prompt, the same value `request/context` reports |
 | `systemTruncated` | boolean | whether `system` is a clipped prefix |
@@ -970,6 +981,54 @@ Rules:
 4. **The index follows the log.** The SQLite `title` column is rebuilt from the
    log, so a rename that is only applied in memory would come back wrong after a
    restart; the rebuild path folds the same rule.
+
+### 4.0.19 `progress/update`
+
+A long task can say where it has got to without spending a message the model
+must answer. The `progress` tool hands one line to the loop; the loop appends
+this row after the tool's `tool/result`. It is a fact for the operator, not an
+instruction to the model.
+
+| member | type | when |
+|     |     |     |
+| `text` | string | one line, non-empty and at most 512 bytes; the writer clips a longer line and ends it with `…` |
+| `percent` | integer | optional, 0–100; absent when the work has no countable end |
+
+Rules:
+
+1. **A tool result is the only producer.** The loop reads
+   `meta.progress` from a finished call and writes the row itself; the tool
+   cannot append events, and a `post-tool` hook cannot forge or erase this
+   member. A missing or blank `text` writes no row; a `percent` outside 0–100
+   is dropped while the text still writes, rather than written as a number the
+   contract cannot describe.
+2. **It never enters model history.** The model receives the tool result that
+   confirms the update, not a second copy of its own sentence. A replay that
+   put `progress/update` rows into the prompt would change what the next turn
+   was asked to do.
+3. **The last row is the current state.** Readers draw the newest one and keep
+   the older rows as history; nothing is rewritten when progress moves.
+4. **An unknown member is data.** As everywhere in §4, a reader renders what it
+   understands and never rejects a log because a payload grew.
+
+### 4.0.20 `assistant/message`: first-token timing
+
+`firstTokenMs` is the number of milliseconds from the request start to the first
+non-empty output delta — visible text, reasoning, or a tool-call fragment. It is
+optional because a clock with millisecond resolution cannot measure a first token
+that arrives in the same millisecond as the request start, and a cancelled or
+failed stream may produce no output delta at all.
+
+The member exists so a reader can derive a decode window without guessing:
+`durationMs - firstTokenMs` is the time spent producing output, and output tokens
+divided by that window is the decode speed. **Absent is not zero.** A reader that
+finds no `firstTokenMs` MUST leave TTFT and decode speed blank; using the whole
+`durationMs` instead would silently include queueing and time-to-first-token in a
+number labelled "decode".
+
+The writer records the first delta of the attempt whose output the message
+carries. A retry that began before any output resets the measurement, so the
+number describes the visible answer rather than an abandoned attempt.
 
 > **Provenance note (2026-11-26).** Sections 4.0.13 onward and §5-§11 of this file
 > were lost by an editing accident and reconstructed from `events-v1.zh.md`, which was

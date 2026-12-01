@@ -43,10 +43,33 @@ impl Mode {
 }
 
 /// A tool allow/deny filter, the way a persona narrows a child's tools.
+///
+/// The filter is applied by [`crate::runner::Runner::child_tools`], not merely
+/// recorded: `allow` is an allow-list when present (`Some(vec![])` means "no
+/// tools"), and `deny` always wins over `allow`. Names are the advertised tool
+/// names (`fs_read`, `mcp__server__tool`, ...), so a filter never depends on a
+/// crate-private identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolFilter {
     pub allow: Option<Vec<String>>,
     pub deny: Option<Vec<String>>,
+}
+
+impl ToolFilter {
+    /// Whether `name` may be advertised to the child.
+    pub fn allows(&self, name: &str) -> bool {
+        if self
+            .deny
+            .as_ref()
+            .is_some_and(|deny| deny.iter().any(|item| item == name))
+        {
+            return false;
+        }
+        match &self.allow {
+            Some(allow) => allow.iter().any(|item| item == name),
+            None => true,
+        }
+    }
 }
 
 /// The child's configuration record.
@@ -96,6 +119,18 @@ impl Descriptor {
         self
     }
 
+    /// Record the persona this child was summoned as, if any.
+    pub fn with_persona(mut self, persona: impl Into<String>) -> Self {
+        self.persona = Some(persona.into());
+        self
+    }
+
+    /// Record the tool allow/deny filter that the runner applies to this child.
+    pub fn with_tool_filter(mut self, filter: ToolFilter) -> Self {
+        self.tool_filter = Some(filter);
+        self
+    }
+
     /// The payload recorded on the log. Absent members are omitted, not null.
     pub fn to_payload(&self) -> Value {
         let mut payload = serde_json::Map::new();
@@ -139,7 +174,7 @@ impl Descriptor {
         )
     }
 
-    fn from_payload(value: &Value) -> Option<Descriptor> {
+    pub(crate) fn from_payload(value: &Value) -> Option<Descriptor> {
         let object = value.as_object()?;
         if object.get("version").and_then(Value::as_u64)? != SUBAGENT_DESCRIPTOR_VERSION as u64 {
             return None;
@@ -200,6 +235,41 @@ pub fn fold(events: &[Event]) -> Option<Descriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_filter_allow_list_denies_everything_it_does_not_name() {
+        let filter = ToolFilter {
+            allow: Some(vec!["fs_read".into(), "fs_grep".into()]),
+            deny: None,
+        };
+        assert!(filter.allows("fs_read"));
+        assert!(filter.allows("fs_grep"));
+        assert!(!filter.allows("fs_write"));
+        assert!(!filter.allows("subagent"));
+
+        let none = ToolFilter {
+            allow: Some(Vec::new()),
+            deny: None,
+        };
+        assert!(
+            !none.allows("fs_read"),
+            "an explicit empty allow-list is no tools"
+        );
+        assert!(
+            ToolFilter::default().allows("fs_read"),
+            "no filter means all"
+        );
+    }
+
+    #[test]
+    fn a_tool_filter_deny_wins_over_allow() {
+        let filter = ToolFilter {
+            allow: Some(vec!["fs_read".into(), "fs_write".into()]),
+            deny: Some(vec!["fs_write".into()]),
+        };
+        assert!(filter.allows("fs_read"));
+        assert!(!filter.allows("fs_write"));
+    }
 
     #[test]
     fn a_one_shot_descriptor_round_trips_through_its_payload() {

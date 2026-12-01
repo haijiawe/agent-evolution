@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use hearth_core::{Error, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 
+pub mod subscription;
+
 /// Sandbox modes, ordered from most to least restrictive.
 pub const SANDBOX_READ_ONLY: &str = "read-only";
 /// The default: writes are confined to the workspace.
@@ -42,6 +44,21 @@ pub const MCP_TRANSPORT_STDIO: &str = "stdio";
 /// HTTP MCP transport.
 pub const MCP_TRANSPORT_HTTP: &str = "http";
 
+/// `cache.providers[].mode` names. They mirror `hearth_llm::CacheMode`, which
+/// this crate cannot import (L0 must not know the LLM crate).
+pub const CACHE_MODE_AUTOMATIC: &str = "automatic";
+/// The client marks the break points itself.
+pub const CACHE_MODE_EXPLICIT: &str = "explicit";
+/// Nothing was measured; the conservative answer.
+pub const CACHE_MODE_UNKNOWN: &str = "unknown";
+
+/// `cache.providers[].scope` names, mirroring `hearth_llm::CacheScope`.
+pub const CACHE_SCOPE_SHARED: &str = "shared";
+/// One cache per credential: a second account over the same bytes misses.
+pub const CACHE_SCOPE_ACCOUNT: &str = "account";
+/// Nothing was measured.
+pub const CACHE_SCOPE_UNKNOWN: &str = "unknown";
+
 /// Unusable `mcp.servers` entries, reported by [`Config::validate`] as a
 /// distinct type.
 ///
@@ -62,6 +79,61 @@ impl fmt::Display for MCPConfigError {
 }
 
 impl std::error::Error for MCPConfigError {}
+
+/// Optional OAuth settings for one HTTP MCP server.
+///
+/// An empty object is meaningful: it asks the CLI to discover the protected
+/// resource and authorization-server metadata from the server URL. Explicit
+/// endpoints win over discovery, and a configured `clientId` skips dynamic
+/// registration. Tokens live outside `config.json` (see `tokenFile`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MCPOAuthConfig {
+    /// Authorization endpoint, when the operator does not want discovery.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub authorization_url: String,
+    /// Token endpoint for the code exchange and refreshes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token_url: String,
+    /// RFC 7591 dynamic client registration endpoint.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub registration_url: String,
+    /// Pre-registered public client id. Empty asks for dynamic registration.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub client_id: String,
+    /// Optional client secret for a confidential client.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub client_secret: String,
+    /// Requested scopes. Empty uses the server's advertised defaults.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// RFC 8707 resource indicator. Empty uses the MCP server URL.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resource: String,
+    /// Loopback redirect URI. Empty means `http://127.0.0.1:0/callback`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub redirect_uri: String,
+    /// Token file. Relative paths resolve against `dataDir`, and the default is
+    /// `<dataDir>/mcp-oauth/<server>.json`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token_file: String,
+}
+
+impl MCPOAuthConfig {
+    /// True when the operator wrote any explicit setting. An empty object is
+    /// still a request for OAuth: only discovery fills the endpoints later.
+    pub fn is_configured(&self) -> bool {
+        !self.authorization_url.trim().is_empty()
+            || !self.token_url.trim().is_empty()
+            || !self.registration_url.trim().is_empty()
+            || !self.client_id.trim().is_empty()
+            || !self.client_secret.trim().is_empty()
+            || !self.scopes.is_empty()
+            || !self.resource.trim().is_empty()
+            || !self.redirect_uri.trim().is_empty()
+            || !self.token_file.trim().is_empty()
+    }
+}
 
 /// One entry of `"mcp": {"servers": [...]}`.
 ///
@@ -91,6 +163,9 @@ pub struct MCPServerConfig {
     /// One-call timeout; zero means the MCP package default.
     #[serde(skip_serializing_if = "is_zero_i32")]
     pub timeout_ms: i32,
+    /// OAuth for this HTTP server. `Some({})` asks for metadata discovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<MCPOAuthConfig>,
 }
 
 fn is_zero_i32(v: &i32) -> bool {
@@ -197,8 +272,8 @@ impl SubagentProviderConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SubagentConfig {
-    /// Nesting depth. Zero means the subagent package's own default, so the
-    /// number is not restated here.
+    /// Nesting depth. Zero leaves the `subagent` tool unregistered; a positive
+    /// value is the maximum delegation depth.
     #[serde(skip_serializing_if = "is_zero_i32")]
     pub max_depth: i32,
     /// How many children may run at once. Zero means the subagent package's own
@@ -354,6 +429,117 @@ impl Default for StoreConfig {
     }
 }
 
+/// What the harness is allowed to assume about a line's prompt cache.
+///
+/// The built-in table knows a handful of authorities; this section is how an
+/// operator declares one it does not (a gateway, a proxy, a regional host).
+/// It is also the only place a trim can be switched on, and the two are
+/// deliberately one section: a trim is only safe where the policy says the line
+/// tolerates a rewritten history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CacheConfig {
+    /// Per-authority declarations. A declaration replaces the built-in row for
+    /// that host; an unknown host with no declaration stays unknown.
+    pub providers: Vec<CacheProviderConfig>,
+    /// Shorten old tool results on the wire. Off unless stated.
+    pub prune: PruneConfig,
+}
+
+/// The model's context budget, as the operator knows it.
+///
+/// The loop cannot discover a window from the OpenAI wire; this section is how
+/// an operator states one. When `contextWindowTokens` is zero the loop keeps its
+/// historical byte threshold and writes nothing different. When it is set, the
+/// loop estimates tokens conservatively and compacts before the request can
+/// exceed the window. `maxOutputTokens` is sent as `max_tokens`; zero leaves the
+/// provider default in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextConfig {
+    /// Model context window in tokens. Zero means unknown.
+    pub context_window_tokens: u64,
+    /// Estimated input tokens that trigger compaction. Zero means 80% of the
+    /// space left after `reserveOutputTokens`.
+    pub compact_at_tokens: u64,
+    /// Output tokens held back from the input budget. Default 4096.
+    pub reserve_output_tokens: u64,
+    /// Sent as `max_tokens`. Zero means the provider default.
+    pub max_output_tokens: i64,
+    /// Tokens charged per image when estimating. Default 2048.
+    pub image_tokens: u64,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        ContextConfig {
+            context_window_tokens: 0,
+            compact_at_tokens: 0,
+            reserve_output_tokens: 4096,
+            max_output_tokens: 0,
+            image_tokens: 2048,
+        }
+    }
+}
+
+/// One operator declaration. Field names mirror `hearth_llm::CachePolicy`, and
+/// the strings mirror its enums; this crate is L0 and must not import the LLM
+/// crate to reuse its types.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CacheProviderConfig {
+    /// Authority as it appears in the base URL, e.g. `gateway.example.com:8443`.
+    pub host: String,
+    /// `automatic` | `explicit` | `unknown`.
+    pub mode: String,
+    /// `shared` | `account` | `unknown`.
+    pub scope: String,
+    /// Published cache lifetime in milliseconds; absent means unpublished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
+    /// Whether the cached span begins at the system prompt + tool table, which
+    /// is what makes a stable opening worth anything.
+    pub static_prefix: bool,
+    /// Whether the line still hits its cache when the history is rewritten
+    /// (a trim, a redaction). False is the conservative answer and the default.
+    pub allows_history_rewrite: bool,
+}
+
+impl Default for CacheProviderConfig {
+    fn default() -> Self {
+        CacheProviderConfig {
+            host: String::new(),
+            mode: CACHE_MODE_UNKNOWN.to_string(),
+            scope: CACHE_SCOPE_UNKNOWN.to_string(),
+            ttl_ms: None,
+            static_prefix: false,
+            allows_history_rewrite: false,
+        }
+    }
+}
+
+/// Request-level tool-result trim (§ADR-0009 W3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PruneConfig {
+    /// Off by default: a trim is only a win on a line that tolerates one.
+    pub enabled: bool,
+    /// Results kept at full length, counting back from the newest.
+    pub keep_recent: usize,
+    /// Byte cap for each older result.
+    pub max_output_bytes: usize,
+}
+
+impl Default for PruneConfig {
+    fn default() -> Self {
+        PruneConfig {
+            enabled: false,
+            keep_recent: 3,
+            max_output_bytes: 2048,
+        }
+    }
+}
+
 /// User-level configuration stored in `$HEARTH_HOME/config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -362,6 +548,14 @@ pub struct Config {
     pub profile: String,
     /// Default model id; empty means the profile decides.
     pub model: String,
+    /// Wire dialect the LLM client speaks: `openai`, `anthropic`, `gemini`,
+    /// `responses` or `codex`. Empty keeps the historical behaviour
+    /// (`HEARTH_PROVIDER`, then OpenAI-compatible). This names a protocol, not a
+    /// vendor: a gateway can expose any of them.
+    pub provider: String,
+    /// Provider base URL. Empty falls back to `HEARTH_BASE_URL`, then a
+    /// preset's endpoint, then the OpenAI default.
+    pub base_url: String,
     /// Optional PEM file holding extra CA roots (for example a private CA) for
     /// the LLM HTTPS client. Absent means the pinned public bundle only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -396,16 +590,83 @@ pub struct Config {
     pub web: WebConfig,
     /// Session-log durability.
     pub store: StoreConfig,
+    /// Prompt-cache policy and the request-level tool-result trim.
+    pub cache: CacheConfig,
+    /// Opt-in verification after a successful file edit.
+    pub verify: VerifyConfig,
+    /// Model context window and output budget.
+    pub context: ContextConfig,
+    /// OAuth 2.0 login settings for a provider that issues access tokens.
+    pub oauth: OAuthConfig,
+    /// Ordered backup routes. Empty keeps the single primary provider.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<FallbackRouteConfig>,
+}
+
+/// Automatic verification after a successful `fs_write`, `fs_edit` or
+/// `fs_apply_patch`. Off by default: running a repository's test command after
+/// every edit is a choice, not a default the harness may spend the operator's
+/// time and tokens on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VerifyConfig {
+    pub after_edit: bool,
+    /// `all`, `test`, `lint` or `build`. Empty means `all`. Defaults to `test`,
+    /// the cheapest useful check after an edit.
+    pub only: String,
+}
+
+impl Default for VerifyConfig {
+    fn default() -> Self {
+        Self {
+            after_edit: false,
+            only: "test".into(),
+        }
+    }
+}
+
+/// One ordered fallback route. The primary provider is always tried first;
+/// these are tried in file order only when its stream cannot open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FallbackRouteConfig {
+    /// A label that appears in errors. Empty is refused.
+    pub name: String,
+    /// Wire dialect: `openai`, `anthropic`, `gemini`, `responses` or `codex`.
+    /// Empty reuses the primary dialect.
+    pub provider: String,
+    /// Model id for this route. Empty reuses the request's model.
+    pub model: String,
+    /// Base URL. Empty reuses the primary endpoint when `provider` is unchanged;
+    /// changing the provider without a URL uses that provider's default endpoint.
+    pub base_url: String,
+    /// Environment variable holding this route's key. Empty reuses the primary
+    /// credentials, except that changing `provider` or `base_url` clears the
+    /// primary OAuth subscription. Set this for any route that leaves the primary
+    /// host.
+    pub api_key_env: String,
+}
+
+impl FallbackRouteConfig {
+    pub fn is_complete(&self) -> bool {
+        !self.name.trim().is_empty()
+    }
 }
 
 /// The search endpoint `web_search` posts to.
 ///
-/// The harness deliberately has no favourite search vendor: an empty `endpoint`
-/// means the tool does not exist for this session, which is more honest than a
-/// built-in default that would silently mail the operator's queries somewhere.
+/// An empty `endpoint` with an empty `provider` means the tool does not exist
+/// for this session. `provider: "duckduckgo"` or `provider: "bing"` is a
+/// built-in, key-free HTML provider; it is opt-in because every query leaves the
+/// machine. `provider: "json"` (or empty with an endpoint) keeps the generic
+/// JSON POST contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchConfig {
+    /// Built-in provider name: empty/`json` for the endpoint contract,
+    /// `duckduckgo` or `bing` for a key-free HTML page. Unknown names are
+    /// refused.
+    pub provider: String,
     /// Full URL of the endpoint; the request is a JSON `POST`.
     pub endpoint: String,
     /// Bearer token sent with the request. Empty means no `Authorization`.
@@ -415,6 +676,266 @@ pub struct SearchConfig {
 impl Default for Config {
     fn default() -> Self {
         Config::defaults()
+    }
+}
+
+/// OAuth 2.0 client settings for a provider that accepts a bearer access token.
+///
+/// `preset` selects a known subscription login (Anthropic, OpenAI Codex, Kimi,
+/// xAI, OpenRouter, GitHub Copilot, WorkBuddy) or an API-key line (RelayOne,
+/// OpenCode Zen); it fills the endpoints and public client id when the operator
+/// leaves them empty. Without a preset the operator registers an OAuth
+/// application with the provider and fills this section.
+/// `deviceAuthorizationUrl` selects the device flow; otherwise `authorizeUrl`
+/// selects the loopback authorization-code + PKCE flow. An empty `clientId` and
+/// empty `preset` mean OAuth is off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OAuthConfig {
+    /// Built-in subscription preset from [`subscription::LINES`]. OAuth lines
+    /// fill their public endpoints; API-key lines only record the line and let
+    /// `hearth auth login` store `HEARTH_API_KEY`. Empty means a custom
+    /// registration.
+    pub preset: String,
+    /// WorkBuddy deployment: `cn` (default) or `intl`. Only read by the
+    /// WorkBuddy preset.
+    pub region: String,
+    /// RFC 8628 device-authorization endpoint. Non-empty selects the device flow.
+    pub device_authorization_url: String,
+    /// OpenAI Codex's non-standard device poll endpoint and verification page.
+    /// The RFC 8628 fields above keep their standard meaning.
+    pub device_token_url: String,
+    pub device_verification_url: String,
+    /// Authorization endpoint for the loopback code flow, used when the device
+    /// endpoint is empty.
+    pub authorize_url: String,
+    /// Token endpoint for both the code exchange and refreshes.
+    pub token_url: String,
+    /// GitHub Copilot's second-stage token endpoint. The GitHub access token
+    /// from the device flow is exchanged here for a short-lived Copilot token.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub copilot_token_url: String,
+    /// The provider's client id for this application.
+    pub client_id: String,
+    /// Optional client secret. Public desktop clients normally leave this empty
+    /// and rely on PKCE.
+    pub client_secret: String,
+    /// Space-separated scopes. Empty sends no `scope` parameter.
+    pub scope: String,
+    /// Optional `audience` parameter for providers that need one.
+    pub audience: String,
+    /// Token endpoint encoding: `form` (default) or `json`. Anthropic's OAuth
+    /// endpoints take JSON and reject an `application/x-www-form-urlencoded`
+    /// body, so its preset sets this to `json`.
+    pub token_style: String,
+    /// Loopback redirect URI; `http://127.0.0.1:0/callback` asks the harness to
+    /// bind an ephemeral port. Ignored by the device flow.
+    pub redirect_uri: String,
+    /// Where the token file lives. Empty means `<dataDir>/oauth.json`.
+    pub token_file: String,
+}
+
+impl OAuthConfig {
+    /// True when the operator asked for OAuth at all.
+    pub fn is_configured(&self) -> bool {
+        !self.preset.trim().is_empty()
+            || !self.client_id.trim().is_empty()
+            || !self.token_url.trim().is_empty()
+            || !self.device_authorization_url.trim().is_empty()
+            || !self.authorize_url.trim().is_empty()
+    }
+
+    /// The selected preset, lowercased, or an empty string for a custom client.
+    pub fn preset_name(&self) -> String {
+        self.preset.trim().to_ascii_lowercase()
+    }
+
+    /// Fill a preset's public endpoints and client id. Explicit fields win, so
+    /// a caller can point a preset at a test server without editing the preset.
+    ///
+    /// Unknown presets are left untouched; [`Config::validate`] refuses them.
+    pub fn resolved(&self) -> Self {
+        let mut out = self.clone();
+        if let Some(line) = subscription::find(&self.preset_name()) {
+            out.preset = line.id.to_string();
+        }
+        match out.preset_name().as_str() {
+            "anthropic" | "claude" => {
+                if out.preset.trim().is_empty() {
+                    out.preset = "anthropic".to_string();
+                }
+                set_if_empty(&mut out.authorize_url, "https://claude.ai/oauth/authorize");
+                set_if_empty(
+                    &mut out.token_url,
+                    "https://platform.claude.com/v1/oauth/token",
+                );
+                set_if_empty(&mut out.client_id, "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
+                set_if_empty(
+                    &mut out.scope,
+                    "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload",
+                );
+                set_if_empty(&mut out.redirect_uri, "http://localhost:53692/callback");
+                set_if_empty(&mut out.token_style, "json");
+            }
+            "openai-codex" | "codex" => {
+                if out.preset.trim().is_empty() {
+                    out.preset = "openai-codex".to_string();
+                }
+                set_if_empty(
+                    &mut out.authorize_url,
+                    "https://auth.openai.com/oauth/authorize",
+                );
+                set_if_empty(&mut out.token_url, "https://auth.openai.com/oauth/token");
+                set_if_empty(&mut out.client_id, "app_EMoamEEZ73f0CkXaXp7hrann");
+                set_if_empty(&mut out.scope, "openid profile email offline_access");
+                set_if_empty(&mut out.redirect_uri, "http://localhost:1455/auth/callback");
+                set_if_empty(
+                    &mut out.device_authorization_url,
+                    "https://auth.openai.com/api/accounts/deviceauth/usercode",
+                );
+                set_if_empty(
+                    &mut out.device_token_url,
+                    "https://auth.openai.com/api/accounts/deviceauth/token",
+                );
+                set_if_empty(
+                    &mut out.device_verification_url,
+                    "https://auth.openai.com/codex/device",
+                );
+            }
+            "kimi" | "kimi-coding" => {
+                if out.preset.trim().is_empty() {
+                    out.preset = "kimi".to_string();
+                }
+                set_if_empty(
+                    &mut out.device_authorization_url,
+                    "https://auth.kimi.com/api/oauth/device_authorization",
+                );
+                set_if_empty(&mut out.token_url, "https://auth.kimi.com/api/oauth/token");
+                set_if_empty(&mut out.client_id, "17e5f671-d194-4dfb-9706-5516cb48c098");
+            }
+            "minimax-code" | "minimax" | "minimax-coding" => {
+                // MiniMax Code registers a public RFC 8628 client. The device
+                // flow additionally requires PKCE, which `oauth.rs` adds for
+                // this preset.
+                out.preset = "minimax-code".to_string();
+                set_if_empty(
+                    &mut out.device_authorization_url,
+                    "https://account.minimax.cn/oauth2/device/code",
+                );
+                set_if_empty(
+                    &mut out.token_url,
+                    "https://account.minimax.cn/oauth2/token",
+                );
+                set_if_empty(&mut out.client_id, "mcode-public");
+                set_if_empty(&mut out.scope, "agent.default");
+                set_if_empty(&mut out.audience, "agent-backend");
+                set_if_empty(&mut out.token_style, "form");
+            }
+            "minimax-code-global" | "minimax-global" | "minimax-code-intl" => {
+                out.preset = "minimax-code-global".to_string();
+                set_if_empty(
+                    &mut out.device_authorization_url,
+                    "https://account.minimax.io/oauth2/device/code",
+                );
+                set_if_empty(
+                    &mut out.token_url,
+                    "https://account.minimax.io/oauth2/token",
+                );
+                set_if_empty(&mut out.client_id, "mcode-public");
+                set_if_empty(&mut out.scope, "agent.default");
+                set_if_empty(&mut out.audience, "agent-backend");
+                set_if_empty(&mut out.token_style, "form");
+            }
+            "xai" | "grok" => {
+                if out.preset.trim().is_empty() {
+                    out.preset = "xai".to_string();
+                }
+                set_if_empty(
+                    &mut out.device_authorization_url,
+                    "https://auth.x.ai/oauth2/device/code",
+                );
+                set_if_empty(&mut out.token_url, "https://auth.x.ai/oauth2/token");
+                set_if_empty(&mut out.client_id, "b1a00492-073a-47ea-816f-4c329264a828");
+                set_if_empty(
+                    &mut out.scope,
+                    "openid profile email offline_access grok-cli:access api:access",
+                );
+            }
+            "openrouter" => {
+                if out.preset.trim().is_empty() {
+                    out.preset = "openrouter".to_string();
+                }
+                set_if_empty(&mut out.authorize_url, "https://openrouter.ai/auth");
+                set_if_empty(&mut out.token_url, "https://openrouter.ai/api/v1/auth/keys");
+            }
+            "github-copilot" | "copilot" => {
+                out.preset = "github-copilot".to_string();
+                set_if_empty(
+                    &mut out.device_authorization_url,
+                    "https://github.com/login/device/code",
+                );
+                set_if_empty(
+                    &mut out.token_url,
+                    "https://github.com/login/oauth/access_token",
+                );
+                set_if_empty(&mut out.client_id, "Iv1.b507a08c87ecfe98");
+                set_if_empty(&mut out.scope, "read:user");
+                set_if_empty(
+                    &mut out.copilot_token_url,
+                    "https://api.github.com/copilot_internal/v2/token",
+                );
+            }
+            "workbuddy" | "workbuddy-cn" => {
+                // WorkBuddy's browser authorization has no OAuth client id and
+                // no token URL in the RFC 8628 sense; the CLI polls its plugin
+                // endpoint with a state value. `region` selects the deployment.
+                out.preset = "workbuddy".to_string();
+                if out.region.trim().is_empty() {
+                    out.region = "cn".to_string();
+                }
+            }
+            "glm-coding-plan" | "glm" | "zcode" => {
+                // ZCode's CLI authorization also has no RFC 6749 endpoints: the
+                // CLI opens a flow id, the browser approves it, and the CLI polls
+                // for the OAuth access token before exchanging it for a Coding
+                // Plan key. `region` selects the deployment.
+                if out.region.trim().is_empty() {
+                    out.region = "cn".to_string();
+                }
+                out.preset = if out.region.trim().eq_ignore_ascii_case("intl") {
+                    "glm-coding-plan-intl".to_string()
+                } else {
+                    "glm-coding-plan".to_string()
+                };
+            }
+            "glm-coding-plan-intl" | "glm-intl" | "zai" => {
+                out.preset = "glm-coding-plan-intl".to_string();
+                out.region = "intl".to_string();
+            }
+            "relayone" => {
+                // An API-key line. Selecting the preset only gives the token
+                // store a name; `hearth auth login` reads HEARTH_API_KEY once
+                // and keeps it beside the OAuth tokens.
+                out.preset = "relayone".to_string();
+            }
+            "opencode-zen" | "opencode" => {
+                out.preset = "opencode-zen".to_string();
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// `json` when the token endpoint speaks JSON instead of form encoding.
+    /// Anthropic's OAuth endpoints do; the others use form encoding.
+    pub fn token_style(&self) -> String {
+        self.token_style.trim().to_ascii_lowercase()
+    }
+}
+
+fn set_if_empty(field: &mut String, value: &str) {
+    if field.trim().is_empty() {
+        *field = value.to_string();
     }
 }
 
@@ -439,6 +960,8 @@ impl Config {
         Config {
             profile: "default".to_string(),
             model: String::new(),
+            provider: String::new(),
+            base_url: String::new(),
             ca_file: None,
             data_dir: home,
             sandbox: SANDBOX_WORKSPACE_WRITE.to_string(),
@@ -459,6 +982,11 @@ impl Config {
             team: TeamConfig::default(),
             web: WebConfig::default(),
             store: StoreConfig::default(),
+            cache: CacheConfig::default(),
+            verify: VerifyConfig::default(),
+            context: ContextConfig::default(),
+            oauth: OAuthConfig::default(),
+            fallback: Vec::new(),
         }
     }
 
@@ -514,6 +1042,12 @@ impl Config {
         if let Some(v) = raw.model {
             self.model = v;
         }
+        if let Some(v) = raw.provider {
+            self.provider = v;
+        }
+        if let Some(v) = raw.base_url {
+            self.base_url = v;
+        }
         if let Some(v) = raw.ca_file {
             self.ca_file = Some(v);
         }
@@ -566,7 +1100,14 @@ impl Config {
                 self.sandbox_access.network = access.network;
             }
         }
-        if let Some(search) = raw.search {
+        if let Some(mut search) = raw.search {
+            // An explicitly present but empty `"search": {}` means "use the
+            // built-in provider"; an absent section still means "no search
+            // tool". Writing the section is the operator's opt-in to queries
+            // leaving the machine, so the default is not silent.
+            if search.provider.trim().is_empty() && search.endpoint.trim().is_empty() {
+                search.provider = "duckduckgo".to_string();
+            }
             self.search = search;
         }
         if let Some(plugins) = raw.plugins {
@@ -604,6 +1145,21 @@ impl Config {
             if let Some(fsync) = store.fsync {
                 self.store.fsync = fsync;
             }
+        }
+        if let Some(cache) = raw.cache {
+            self.cache = cache;
+        }
+        if let Some(verify) = raw.verify {
+            self.verify = verify;
+        }
+        if let Some(context) = raw.context {
+            self.context = context;
+        }
+        if let Some(oauth) = raw.oauth {
+            self.oauth = oauth;
+        }
+        if let Some(fallback) = raw.fallback {
+            self.fallback = fallback;
         }
     }
 
@@ -649,6 +1205,128 @@ impl Config {
                     format!("config: invalid store.fsync {other:?} (want turn|every)"),
                 ))
             }
+        }
+        match self.verify.only.trim().to_ascii_lowercase().as_str() {
+            "" | "all" | "test" | "lint" | "build" => {}
+            other => {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: invalid verify.only {other:?} (want all|test|lint|build)"),
+                ))
+            }
+        }
+        let provider = self.provider.trim().to_ascii_lowercase();
+        let legacy_provider = matches!(
+            provider.as_str(),
+            "" | "openai"
+                | "openai-compatible"
+                | "anthropic"
+                | "claude"
+                | "gemini"
+                | "google"
+                | "responses"
+                | "openai-responses"
+                | "codex"
+                | "openai-codex"
+                | "github-copilot"
+                | "copilot"
+        );
+        if !legacy_provider && subscription::find(&provider).is_none() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!(
+                    "config: invalid provider {provider:?} (want openai|anthropic|gemini|responses|codex or a built-in subscription id)"
+                ),
+            ));
+        }
+        let mut fallback_names = std::collections::BTreeSet::new();
+        for (index, route) in self.fallback.iter().enumerate() {
+            let name = route.name.trim();
+            if name.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: fallback[{index}].name is empty"),
+                ));
+            }
+            if !fallback_names.insert(name.to_ascii_lowercase()) {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: fallback names {name:?} twice"),
+                ));
+            }
+            let dialect = route.provider.trim().to_ascii_lowercase();
+            let known = matches!(
+                dialect.as_str(),
+                "" | "openai"
+                    | "openai-compatible"
+                    | "anthropic"
+                    | "claude"
+                    | "gemini"
+                    | "google"
+                    | "responses"
+                    | "openai-responses"
+                    | "codex"
+                    | "openai-codex"
+            );
+            if !known && subscription::find(&dialect).is_none() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: fallback[{index}].provider {dialect:?} is not a known dialect or subscription"
+                    ),
+                ));
+            }
+            let url = route.base_url.trim();
+            if !url.is_empty()
+                && !url.starts_with("https://")
+                && !url.starts_with("http://127.0.0.1")
+                && !url.starts_with("http://localhost")
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: fallback[{index}].baseUrl {url:?} must be https (or loopback for a local test server)"
+                    ),
+                ));
+            }
+            if !route.api_key_env.trim().is_empty()
+                && !route
+                    .api_key_env
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: fallback[{index}].apiKeyEnv {:?} is not an environment variable name",
+                        route.api_key_env
+                    ),
+                ));
+            }
+        }
+        match self.search.provider.trim().to_ascii_lowercase().as_str() {
+            "" | "json" | "generic" | "duckduckgo" | "ddg" | "bing" => {}
+            other => {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: invalid search.provider {other:?} (want json|duckduckgo|bing)"
+                    ),
+                ))
+            }
+        }
+        if matches!(
+            self.search.provider.trim().to_ascii_lowercase().as_str(),
+            "json" | "generic"
+        ) && self.search.endpoint.trim().is_empty()
+        {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: search.provider is json but search.endpoint is empty",
+            ));
+        }
+        if self.oauth.is_configured() {
+            validate_oauth(&self.oauth.resolved())?;
         }
         if self.subagent.max_depth < 0 {
             return Err(Error::new(
@@ -720,12 +1398,106 @@ impl Config {
                 ),
             ));
         }
+        if self.context.max_output_tokens < 0 {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!(
+                    "config: context.maxOutputTokens {} is negative (0 means the provider default)",
+                    self.context.max_output_tokens
+                ),
+            ));
+        }
+        if self.context.image_tokens == 0 {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: context.imageTokens 0 would make every image free in the budget; set at least 1",
+            ));
+        }
+        if self.context.context_window_tokens > 0 {
+            let window = self.context.context_window_tokens;
+            if self.context.reserve_output_tokens >= window {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: context.reserveOutputTokens {} leaves no input room in a {} token window",
+                        self.context.reserve_output_tokens, window
+                    ),
+                ));
+            }
+            if self.context.compact_at_tokens >= window {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: context.compactAtTokens {} must be below contextWindowTokens {}",
+                        self.context.compact_at_tokens, window
+                    ),
+                ));
+            }
+            if self.context.max_output_tokens as u64 > window {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: context.maxOutputTokens {} is larger than contextWindowTokens {}",
+                        self.context.max_output_tokens, window
+                    ),
+                ));
+            }
+        }
         let problems = self.mcp_warnings();
         if !problems.is_empty() {
             let message = format!("config: {}", problems.join("; "));
             return Err(
                 Error::new(ErrorKind::Invalid, message).with_source(MCPConfigError { problems })
             );
+        }
+        // A declaration is a promise about someone else's cache behaviour, so a
+        // typo in it must fail here rather than silently fall back to "unknown"
+        // and disable the very gate it was meant to open.
+        for (i, decl) in self.cache.providers.iter().enumerate() {
+            if decl.host.trim().is_empty() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: cache.providers[{i}].host is empty"),
+                ));
+            }
+            match decl.mode.as_str() {
+                CACHE_MODE_AUTOMATIC | CACHE_MODE_EXPLICIT | CACHE_MODE_UNKNOWN => {}
+                other => {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: cache.providers[{i}].mode {other:?} is not one of automatic|explicit|unknown"
+                        ),
+                    ))
+                }
+            }
+            match decl.scope.as_str() {
+                CACHE_SCOPE_SHARED | CACHE_SCOPE_ACCOUNT | CACHE_SCOPE_UNKNOWN => {}
+                other => {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: cache.providers[{i}].scope {other:?} is not one of shared|account|unknown"
+                        ),
+                    ))
+                }
+            }
+            // Two declarations for one host would make the winner depend on file
+            // order; the operator meant one of them.
+            for earlier in &self.cache.providers[..i] {
+                if earlier.host.eq_ignore_ascii_case(&decl.host) {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!("config: cache.providers declares {:?} twice", decl.host),
+                    ));
+                }
+            }
+        }
+        if self.cache.prune.enabled && self.cache.prune.max_output_bytes == 0 {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: cache.prune.maxOutputBytes is 0 (want a positive byte cap)",
+            ));
         }
         Ok(())
     }
@@ -991,9 +1763,152 @@ impl Config {
                     format!("{at}: timeoutMs {} is negative", server.timeout_ms),
                 ));
             }
+            if server.oauth.is_some() && server.effective_transport() != MCP_TRANSPORT_HTTP {
+                problems.push((
+                    index,
+                    format!("{at}: \"oauth\" is only supported for transport \"http\""),
+                ));
+                continue;
+            }
+            if let Some(oauth) = &server.oauth {
+                let mut bad = false;
+                for (field, url) in [
+                    ("authorizationUrl", oauth.authorization_url.as_str()),
+                    ("tokenUrl", oauth.token_url.as_str()),
+                    ("registrationUrl", oauth.registration_url.as_str()),
+                ] {
+                    if !url.trim().is_empty() && !oauth_https_or_loopback(url) {
+                        problems.push((
+                            index,
+                            format!(
+                                "{at}: oauth.{field} must be HTTPS (loopback HTTP is allowed for tests)"
+                            ),
+                        ));
+                        bad = true;
+                    }
+                }
+                if !oauth.redirect_uri.trim().is_empty() && !is_loopback_url(&oauth.redirect_uri) {
+                    problems.push((
+                        index,
+                        format!("{at}: oauth.redirectUri must be a loopback HTTP(S) URL"),
+                    ));
+                    bad = true;
+                }
+                for scope in &oauth.scopes {
+                    if scope.trim().is_empty() || scope.split_whitespace().count() != 1 {
+                        problems.push((
+                            index,
+                            format!("{at}: oauth.scopes entry {scope:?} is not one scope token"),
+                        ));
+                        bad = true;
+                    }
+                }
+                if bad {
+                    continue;
+                }
+            }
         }
         problems
     }
+}
+
+/// Validates the OAuth section only when the operator started filling it in.
+///
+/// The endpoint check is deliberately about transport, not reachability: a
+/// token over plain HTTP would leak the refresh token, so only loopback may use
+/// it (a local test server). A hosted provider must be HTTPS.
+fn validate_oauth(oauth: &OAuthConfig) -> Result<()> {
+    let preset = oauth.preset_name();
+    let line = subscription::find(&preset);
+    if line.is_none() && !preset.is_empty() {
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            format!(
+                "config: oauth.preset {preset:?} is unknown (want a built-in subscription id such as anthropic|openai-codex|kimi|workbuddy|relayone|qianwen-token-plan)"
+            ),
+        ));
+    }
+    let workbuddy = line.is_some_and(|line| line.auth == subscription::AuthKind::WorkBuddy);
+    let api_key_preset = line.is_some_and(subscription::SubscriptionLine::is_api_key);
+    let glm_flow = preset.starts_with("glm-coding-plan") && !api_key_preset;
+    if oauth.client_id.trim().is_empty()
+        && preset != "openrouter"
+        && !workbuddy
+        && !api_key_preset
+        && !glm_flow
+    {
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            "config: oauth.clientId is empty while oauth endpoints are set",
+        ));
+    }
+    if oauth.token_url.trim().is_empty() && !workbuddy && !api_key_preset && !glm_flow {
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            "config: oauth.tokenUrl is empty",
+        ));
+    }
+    let custom_flow =
+        oauth.device_authorization_url.trim().is_empty() && oauth.authorize_url.trim().is_empty();
+    if custom_flow && preset != "openai-codex" && !workbuddy && !api_key_preset && !glm_flow {
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            "config: oauth needs deviceAuthorizationUrl (device flow) or authorizeUrl (code flow)",
+        ));
+    }
+    if workbuddy || glm_flow {
+        match oauth.region.trim().to_ascii_lowercase().as_str() {
+            "" | "cn" | "intl" => {}
+            other => {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: oauth.region {other:?} is unknown (want cn|intl)"),
+                ))
+            }
+        }
+    }
+    for (name, url) in [
+        ("tokenUrl", oauth.token_url.as_str()),
+        (
+            "deviceAuthorizationUrl",
+            oauth.device_authorization_url.as_str(),
+        ),
+        ("authorizeUrl", oauth.authorize_url.as_str()),
+        ("copilotTokenUrl", oauth.copilot_token_url.as_str()),
+    ] {
+        if !url.is_empty() && !oauth_https_or_loopback(url) {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!("config: oauth.{name} must be HTTPS (loopback HTTP is allowed for tests)"),
+            ));
+        }
+    }
+    if !oauth.redirect_uri.trim().is_empty() && !is_loopback_url(&oauth.redirect_uri) {
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            "config: oauth.redirectUri must be a loopback HTTP(S) URL",
+        ));
+    }
+    match oauth.token_style().as_str() {
+        "" | "form" | "json" => {}
+        other => {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!("config: oauth.tokenStyle {other:?} is unknown (want form|json)"),
+            ))
+        }
+    }
+    Ok(())
+}
+
+fn oauth_https_or_loopback(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || is_loopback_url(&lower)
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:")
 }
 
 impl MCPServerConfig {
@@ -1123,6 +2038,8 @@ fn expand_tilde(path: &str) -> String {
 struct RawConfig {
     profile: Option<String>,
     model: Option<String>,
+    provider: Option<String>,
+    base_url: Option<String>,
     ca_file: Option<String>,
     data_dir: Option<String>,
     sandbox: Option<String>,
@@ -1139,6 +2056,11 @@ struct RawConfig {
     team: Option<RawTeamConfig>,
     web: Option<RawWebConfig>,
     store: Option<RawStoreConfig>,
+    cache: Option<CacheConfig>,
+    verify: Option<VerifyConfig>,
+    context: Option<ContextConfig>,
+    oauth: Option<OAuthConfig>,
+    fallback: Option<Vec<FallbackRouteConfig>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

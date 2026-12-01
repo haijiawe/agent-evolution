@@ -96,6 +96,12 @@ impl RemoteFs {
         self.shell.target()
     }
 
+    /// A clone of the transport, for tools that need both remote files and
+    /// remote commands (`verify` reads a manifest and then runs its commands).
+    pub fn shell(&self) -> RemoteShell {
+        self.shell.clone()
+    }
+
     pub fn workspace(&self) -> &str {
         self.shell.workspace()
     }
@@ -379,6 +385,85 @@ fi
             )));
         }
         Ok(data)
+    }
+
+    /// Read a bounded whole file for a caller that owns its own media cap.
+    /// `read_capped_with_limit` keeps the transfer bounded even when the remote
+    /// file grows between `stat` and this read.
+    pub fn read_bytes_capped(
+        &self,
+        rel: &str,
+        max: usize,
+        hard_limit: usize,
+    ) -> std::result::Result<Vec<u8>, RemoteFsError> {
+        let (data, size, truncated) = self.read_capped_with_limit(rel, max, hard_limit)?;
+        if truncated || size > max as u64 {
+            return Err(RemoteFsError::Io(format!(
+                "file {rel:?} is {size} bytes, above the {max} byte remote cap"
+            )));
+        }
+        Ok(data)
+    }
+
+    /// Read the first `head_len` and last `tail_len` bytes of one file, with a
+    /// length-prefixed body so binary bytes cannot be mistaken for a separator.
+    /// This is the remote counterpart of the local reader's two edge reads.
+    pub fn read_media_edges(
+        &self,
+        rel: &str,
+        head_len: usize,
+        tail_len: usize,
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), RemoteFsError> {
+        let rel = normalize_relative(rel)?;
+        let marker = Self::marker();
+        let script = format!(
+            "{}\nprintf '%s\\n' {}\nprintf '%s %s\\n' {} {}\nhead -c {} \"$target\" || exit 4\ntail -c {} \"$target\" || exit 4\n",
+            self.prelude(&rel),
+            shell_quote(&marker),
+            head_len,
+            tail_len,
+            head_len,
+            tail_len
+        );
+        let max = head_len.saturating_add(tail_len).saturating_add(64 * 1024);
+        let result = self.run(&script, None, FS_PROBE_BUDGET, max)?;
+        if result.exit_code == 255 {
+            return Err(RemoteFsError::Connection(stderr_text(&result)));
+        }
+        if result.exit_code != 0 {
+            return Err(classify(result.exit_code, &result));
+        }
+        if result.truncated {
+            return Err(RemoteFsError::Io(
+                "remote media edges filled the transport buffer".into(),
+            ));
+        }
+        let body = strip_marker(&result.stdout, &marker)
+            .ok_or_else(|| RemoteFsError::Io("remote media returned no data marker".into()))?;
+        let Some(newline) = body.iter().position(|byte| *byte == b'\n') else {
+            return Err(RemoteFsError::Io(
+                "remote media returned no length line".into(),
+            ));
+        };
+        let header = std::str::from_utf8(&body[..newline])
+            .map_err(|_| RemoteFsError::Io("remote media returned a malformed length".into()))?;
+        let mut lengths = header.split_whitespace();
+        let seen_head = lengths.next().and_then(|value| value.parse::<usize>().ok());
+        let seen_tail = lengths.next().and_then(|value| value.parse::<usize>().ok());
+        if seen_head != Some(head_len) || seen_tail != Some(tail_len) {
+            return Err(RemoteFsError::Io(
+                "remote media returned lengths that do not match the request".into(),
+            ));
+        }
+        let data = &body[newline + 1..];
+        if data.len() != head_len.saturating_add(tail_len) {
+            return Err(RemoteFsError::Io(format!(
+                "remote media returned {} bytes, expected {}",
+                data.len(),
+                head_len.saturating_add(tail_len)
+            )));
+        }
+        Ok((data[..head_len].to_vec(), data[head_len..].to_vec()))
     }
 
     fn read_capped_with_limit(
@@ -891,7 +976,7 @@ pub enum RemoteFsError {
 }
 
 impl RemoteFsError {
-    fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Invalid(_) => ERR_BAD_ARGS,
             Self::Outside(_) => CODE_OUTSIDE_WORKSPACE,
@@ -1735,6 +1820,19 @@ mod tests {
                 cancelled: false,
             })
         }
+    }
+
+    #[test]
+    fn remote_media_edges_are_split_by_the_advertised_lengths() {
+        let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
+        let mut body = b"4 4\n".to_vec();
+        body.extend_from_slice(b"HEAD");
+        body.extend_from_slice(b"TAIL");
+        let runner = Arc::new(ScriptedRunner::new(vec![body]));
+        let fs = RemoteFs::new(shell).with_runner(runner);
+        let (head, tail) = fs.read_media_edges("media/clip.mp4", 4, 4).expect("edges");
+        assert_eq!(head, b"HEAD");
+        assert_eq!(tail, b"TAIL");
     }
 
     #[test]

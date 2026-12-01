@@ -36,7 +36,7 @@ pub use domain::{
     Status, StopReason, CONTINUATION_PROMPT, DEFAULT_MAX_ROUNDS,
 };
 pub use events::{goal_continued, goal_created, goal_ended};
-pub use fold::{check_in, fence, fold, fold_and_decide, validate, CheckIn};
+pub use fold::{check_in, fence, fence_goal, fold, fold_and_decide, validate, CheckIn, GoalFold};
 pub use runtime::{next, reservation_to_open, Next, Snapshot};
 
 #[cfg(test)]

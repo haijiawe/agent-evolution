@@ -4,7 +4,7 @@
 //! id, a stderr pump logs (never parses) the error stream, and a reaper records
 //! why the child exited. stderr can never corrupt the protocol stream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, ExitStatus};
@@ -15,15 +15,39 @@ use std::time::{Duration, Instant};
 
 use crate::jsonrpc::{self, WireMessage};
 use crate::process::{self, SpawnSpec};
-use crate::{Conn, Error, Logger, Server};
+use crate::{Conn, Error, Logger, Notification, Server};
 
 pub(crate) const MAX_MESSAGE_BYTES: usize = 8 << 20;
 const MAX_STDERR_LINE: usize = 4 << 10;
 const READ_BUFFER: usize = 32 << 10;
 const CLOSE_GRACE: Duration = Duration::from_millis(250);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// A change notification is a signal, not a document. A server that sends an
+/// unbounded payload must not make the queue grow with it.
+const MAX_NOTIFICATION_PARAMS_BYTES: usize = 64 << 10;
+/// Bounded on purpose: a server that chatters while the model is busy must not
+/// turn into unbounded memory. The oldest notification is dropped first and the
+/// caller sees the newest state.
+const MAX_NOTIFICATIONS: usize = 128;
 
 type Pending = HashMap<u64, Sender<Result<WireMessage, Error>>>;
+
+/// Keep one notification bounded. The method still names what changed; only an
+/// oversized parameter body is replaced, so a huge update cannot crowd out the
+/// next 127 signals.
+fn compact_params(params: serde_json::Value) -> serde_json::Value {
+    let bytes = serde_json::to_vec(&params)
+        .map(|body| body.len())
+        .unwrap_or(0);
+    if bytes <= MAX_NOTIFICATION_PARAMS_BYTES {
+        return params;
+    }
+    serde_json::json!({
+        "truncated": true,
+        "bytes": bytes,
+        "note": format!("notification params exceeded {MAX_NOTIFICATION_PARAMS_BYTES} bytes"),
+    })
+}
 
 fn describe_exit(status: &Result<ExitStatus, io::Error>) -> String {
     match status {
@@ -61,6 +85,7 @@ struct StdioConn {
     tree: Mutex<Option<process::TreeHandle>>,
     stdin: Mutex<Option<ChildStdin>>,
     pending: Arc<Mutex<Pending>>,
+    notifications: Mutex<VecDeque<Notification>>,
     gone: Arc<Mutex<Option<String>>>,
     exit_reason: Arc<Mutex<String>>,
     exit_rx: Mutex<Receiver<()>>,
@@ -104,6 +129,7 @@ impl StdioConn {
             tree: Mutex::new(Some(tree)),
             stdin: Mutex::new(stdin),
             pending,
+            notifications: Mutex::new(VecDeque::new()),
             gone,
             exit_reason,
             exit_rx: Mutex::new(exit_rx),
@@ -171,6 +197,24 @@ impl StdioConn {
                 None
             }
         })
+    }
+
+    fn push_notification(&self, method: String, params: serde_json::Value) {
+        let params = compact_params(params);
+        let Ok(mut queue) = self.notifications.lock() else {
+            return;
+        };
+        if queue.len() >= MAX_NOTIFICATIONS {
+            queue.pop_front();
+        }
+        queue.push_back(Notification { method, params });
+    }
+
+    fn drain_notifications(&self) -> Vec<Notification> {
+        self.notifications
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
     }
 
     fn write_frame_inner(&self, payload: &[u8]) -> Result<(), Error> {
@@ -259,10 +303,10 @@ fn read_loop(stdout: ChildStdout, conn: &StdioConn) {
                         return;
                     }
                 }
-                _ => conn.logger.debug(&format!(
-                    "mcp: server {:?}: notification {method}",
-                    conn.name
-                )),
+                _ => {
+                    let params = message.params.clone().unwrap_or(serde_json::Value::Null);
+                    conn.push_notification(method, params);
+                }
             }
             continue;
         }
@@ -378,6 +422,10 @@ impl Conn for StdioConn {
     }
 
     fn set_protocol(&self, _version: &str) {}
+
+    fn take_notifications(&self) -> Vec<Notification> {
+        self.drain_notifications()
+    }
 
     fn close(&self) -> Result<(), Error> {
         // Closing stdin is a request, not a kill: a server that is mid-append

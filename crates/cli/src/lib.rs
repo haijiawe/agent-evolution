@@ -21,10 +21,13 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub mod attachments;
-pub mod bridges;
+pub use hearth_runtime::bridges;
+pub mod cacheprobe;
+pub mod cachewire;
 pub mod capabilities;
 pub mod chat;
-pub mod context_tools;
+pub use hearth_runtime::context_tools;
+pub mod contextwire;
 pub mod doctor;
 pub mod evalcmd;
 pub mod exec_sandbox;
@@ -35,8 +38,13 @@ pub mod goalfence;
 pub mod grants;
 pub mod importcmd;
 pub mod indexcmd;
+pub mod instructions;
+pub mod jobcmd;
 pub mod marketcmd;
+pub mod mcp_oauth;
+pub mod memory_prompt;
 pub mod memory_tool;
+pub mod oauth;
 pub mod office;
 pub mod plugincmd;
 pub mod pluginscaffold;
@@ -44,16 +52,18 @@ pub mod prcmd;
 pub mod remote;
 pub mod remote_workspace;
 pub mod resident;
+pub mod runtime_host;
 pub mod schedulecmd;
 pub mod sessioncmd;
 pub mod skillcmd;
 pub mod subagentcmd;
 pub mod teamcmd;
+pub mod telemetry;
 pub mod terminal;
 pub mod tracecmd;
 pub mod verifycmd;
 pub mod web;
-pub mod wiring;
+pub use hearth_runtime::wiring;
 pub mod workbenches;
 
 /// The four exit codes of the frozen contract (`docs/contracts/cli.md` §2.1):
@@ -230,6 +240,9 @@ usage:
   hearth web [flags]            serve the browser UI on loopback
   hearth session <command>      operate on a session log without running a turn
   hearth trace <sessionId>      summarize one session log for debugging
+  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)
+  hearth auth <command>         log in to an OAuth provider (login|status|logout)
+  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)
   hearth eval [flags]           run the deterministic agent-loop eval
   hearth verify [flags]         run the repository's declared verify commands
   hearth pr [flags]             render a PR draft from a session log
@@ -237,6 +250,8 @@ usage:
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
   hearth schedule <command>     record recurring prompts and run the ones due
+  hearth job daemon [flags]     run the background-job host for a workspace
+  hearth job stop [flags]       ask that host to stop and wait for it
   hearth plugin <command>       inspect the installed plugin set
   hearth expert <command>       list or show the expert roster
   hearth skill <command>        list or show the skills the model was offered
@@ -316,6 +331,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "index" => indexcmd::run(&args[1..], stdout, stderr),
         "goal" => goalcmd::run(&args[1..], stdout, stderr),
         "schedule" => schedulecmd::run(&args[1..], stdout, stderr),
+        "job" => jobcmd::run(&args[1..], stdout, stderr),
         "plugin" => plugincmd::run(&args[1..], stdout, stderr),
         "expert" => expertcmd::run(&args[1..], stdout, stderr),
         "skill" => skillcmd::run(&args[1..], stdout, stderr),
@@ -325,6 +341,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "import" => importcmd::run(&args[1..], stdout, stderr),
         "session" => sessioncmd::run(&args[1..], stdout, stderr),
         "trace" => tracecmd::run(&args[1..], stdout, stderr),
+        "cache" => cacheprobe::run(&args[1..], stdout, stderr),
+        "auth" => oauth::run(&args[1..], stdout, stderr),
+        "mcp" => mcp_oauth::run(&args[1..], stdout, stderr),
         "eval" => evalcmd::run(&args[1..], stdout, stderr),
         "verify" => verifycmd::run(&args[1..], stdout, stderr),
         "pr" => prcmd::run(&args[1..], stdout, stderr),
@@ -418,6 +437,153 @@ pub fn command_after_flags(args: &[String], value_flags: &[&str]) -> Option<Stri
     None
 }
 
+fn llm_api(api: hearth_config::subscription::WireApi) -> hearth_llm::Api {
+    match api {
+        hearth_config::subscription::WireApi::OpenAi => hearth_llm::Api::OpenAi,
+        hearth_config::subscription::WireApi::Responses => hearth_llm::Api::Responses,
+        hearth_config::subscription::WireApi::Codex => hearth_llm::Api::Codex,
+        hearth_config::subscription::WireApi::Anthropic => hearth_llm::Api::Anthropic,
+    }
+}
+
+/// Build LLM client options from the operator config.
+///
+/// `provider` selects the wire dialect; an empty value keeps the historical
+/// `HEARTH_PROVIDER` fallback inside `hearth-llm`. `caFile` is passed here and
+/// nowhere else: the tool HTTP client already honoured it, but the LLM client
+/// used to be built with `Options::default()` and silently ignored a private CA.
+pub fn llm_options(cfg: &hearth_config::Config) -> hearth_llm::Options {
+    let preset = if cfg.oauth.is_configured() {
+        cfg.oauth.resolved()
+    } else {
+        hearth_config::OAuthConfig::default()
+    };
+    let preset_name = preset.preset_name();
+    let provider_name = cfg.provider.trim().to_ascii_lowercase();
+    let preset_line = hearth_config::subscription::find(&preset_name);
+    let provider_line = hearth_config::subscription::find(&provider_name);
+    let preset_api = preset_line.map(|line| llm_api(line.api));
+    let explicit_api =
+        provider_line
+            .map(|line| llm_api(line.api))
+            .or(match provider_name.as_str() {
+                "anthropic" | "claude" => Some(hearth_llm::Api::Anthropic),
+                "gemini" | "google" => Some(hearth_llm::Api::Gemini),
+                "responses" | "openai-responses" => Some(hearth_llm::Api::Responses),
+                "codex" | "openai-codex" => Some(hearth_llm::Api::Codex),
+                "openai" | "openai-compatible" => Some(hearth_llm::Api::OpenAi),
+                _ => None,
+            });
+    let effective_api = explicit_api.or(preset_api);
+    let env_base = std::env::var("HEARTH_BASE_URL").unwrap_or_default();
+    let preset_base = if explicit_api.is_some() && explicit_api != preset_api {
+        ""
+    } else {
+        preset_line.map(|line| line.base_url).unwrap_or("")
+    };
+    let provider_base = provider_line.map(|line| line.base_url).unwrap_or("");
+    let base_url = if !cfg.base_url.trim().is_empty() {
+        cfg.base_url.trim().to_string()
+    } else if !env_base.trim().is_empty() {
+        // The client reads HEARTH_BASE_URL itself; keeping this empty preserves
+        // the documented env-over-preset order.
+        String::new()
+    } else if !provider_base.is_empty() {
+        provider_base.to_string()
+    } else {
+        preset_base.to_string()
+    };
+    let mut extra_headers = Vec::new();
+    let mut system_prefix = String::new();
+    if effective_api == Some(hearth_llm::Api::Anthropic)
+        && cfg.oauth.is_configured()
+        && preset_name != "claude-api"
+        && !preset_name.starts_with("minimax-code")
+    {
+        system_prefix = "You are Claude Code, Anthropic's official CLI for Claude.".to_string();
+        extra_headers.push((
+            "anthropic-beta".to_string(),
+            "claude-code-20250219,oauth-2025-04-20".to_string(),
+        ));
+        extra_headers.push(("user-agent".to_string(), "claude-cli/2.1.280".to_string()));
+        extra_headers.push(("x-app".to_string(), "cli".to_string()));
+    }
+    if preset_name.starts_with("minimax-code") {
+        // MiniMax Code's Messages surface identifies the official agent and
+        // enables interleaved thinking. Neither header is a secret; the OAuth
+        // bearer token remains the only credential.
+        extra_headers.push((
+            "anthropic-beta".to_string(),
+            "interleaved-thinking-2025-05-14".to_string(),
+        ));
+        extra_headers.push(("user-agent".to_string(), "MiniMaxAgent".to_string()));
+    }
+    if preset_name == "github-copilot" {
+        // Copilot's gateway identifies the editor and integration before it
+        // will route a chat request. The values mirror the published client;
+        // the short-lived token is still the only credential.
+        extra_headers.extend([
+            (
+                "User-Agent".to_string(),
+                "GitHubCopilotChat/0.35.0".to_string(),
+            ),
+            ("Editor-Version".to_string(), "vscode/1.107.0".to_string()),
+            (
+                "Editor-Plugin-Version".to_string(),
+                "copilot-chat/0.35.0".to_string(),
+            ),
+            (
+                "Copilot-Integration-Id".to_string(),
+                "vscode-chat".to_string(),
+            ),
+            (
+                "Openai-Intent".to_string(),
+                "conversation-edits".to_string(),
+            ),
+            ("X-Initiator".to_string(), "user".to_string()),
+        ]);
+    }
+    if preset_name == "workbuddy" {
+        // WorkBuddy's gateway identifies the CodeBuddy client before it routes
+        // a subscription request. The bearer token is still the only
+        // credential; international deployments additionally require one
+        // conversation-id group, which is not a secret.
+        extra_headers.extend(crate::oauth::workbuddy_chat_headers(&preset.region));
+    }
+    let dynamic_base = cfg.base_url.trim().is_empty()
+        && env_base.trim().is_empty()
+        && matches!(preset_name.as_str(), "github-copilot" | "workbuddy");
+    // The provider client owns the wire shape, so it needs the same resolved
+    // policy `cachewire::apply` gives the loop. Resolve it from the URL the
+    // client will actually call; an empty dynamic base keeps UNKNOWN, which
+    // sends no breakpoints.
+    let cache_target = if !base_url.trim().is_empty() {
+        base_url.as_str()
+    } else if !env_base.trim().is_empty() {
+        env_base.as_str()
+    } else if effective_api == Some(hearth_llm::Api::Anthropic) {
+        "https://api.anthropic.com"
+    } else {
+        ""
+    };
+    let cache = crate::cachewire::policy(cfg, cache_target);
+    hearth_llm::Options {
+        api: effective_api,
+        base_url,
+        system_prefix,
+        extra_headers,
+        ca_file: cfg.ca_file.as_deref().map(PathBuf::from),
+        cache,
+        api_key_provider: crate::oauth::token_source(cfg),
+        base_url_provider: if dynamic_base {
+            crate::oauth::base_url_source(cfg)
+        } else {
+            None
+        },
+        ..hearth_llm::Options::default()
+    }
+}
+
 /// The host a request will go to, as a label for `request/context`.
 ///
 /// The loop talks to a `Provider` and cannot see an endpoint through it, so the
@@ -435,4 +601,386 @@ pub fn provider_label(base_url: &str) -> String {
         return String::new();
     }
     authority.to_string()
+}
+
+/// Build the provider stack: the configured primary plus any ordered fallback
+/// routes. The returned label still describes the primary endpoint; the loop's
+/// `provider_name` is the line the turn normally speaks to, not every backup.
+///
+/// A fallback route is operator-declared configuration, so a route that cannot
+/// be built (missing env key, bad endpoint) stops the start with its name. A
+/// silent skip would leave an operator believing a backup exists that does not.
+fn fallback_config(
+    cfg: &hearth_config::Config,
+    route: &hearth_config::FallbackRouteConfig,
+) -> hearth_config::Config {
+    let mut options = cfg.clone();
+    let route_provider = route.provider.trim();
+    let provider_changed =
+        !route_provider.is_empty() && !route_provider.eq_ignore_ascii_case(cfg.provider.trim());
+    if !route_provider.is_empty() {
+        options.provider = route.provider.clone();
+    }
+    if !route.base_url.trim().is_empty() {
+        options.base_url = route.base_url.clone();
+    } else if provider_changed {
+        // A route that changes the wire dialect but not the endpoint would
+        // otherwise inherit the primary's base URL and send, say, Anthropic
+        // Messages to an OpenAI-compatible gateway. Let the new provider's
+        // default endpoint apply instead.
+        options.base_url.clear();
+    }
+    if !route.base_url.trim().is_empty() || provider_changed {
+        // A route with its own endpoint or provider is not the OAuth
+        // subscription the primary may be logged into. Keeping the primary's
+        // token source would send one provider's bearer to another provider's
+        // host.
+        options.oauth = hearth_config::OAuthConfig::default();
+    }
+    options
+}
+
+pub fn build_provider(
+    cfg: &hearth_config::Config,
+) -> hearth_core::Result<(std::sync::Arc<dyn hearth_llm::Provider>, String)> {
+    let primary = hearth_llm::Client::new(llm_options(cfg))?;
+    let label = provider_label(primary.base_url());
+    if cfg.fallback.is_empty() {
+        return Ok((std::sync::Arc::new(primary), label));
+    }
+
+    let mut routes: Vec<hearth_llm::Route> = Vec::new();
+    routes.push(hearth_llm::Route::new(
+        "primary",
+        std::sync::Arc::new(primary),
+    ));
+    for (index, route) in cfg.fallback.iter().enumerate() {
+        let options = fallback_config(cfg, route);
+        let mut llm = llm_options(&options);
+        if !route.api_key_env.trim().is_empty() {
+            let key = std::env::var(route.api_key_env.trim())
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    hearth_core::Error::new(
+                        hearth_core::ErrorKind::Invalid,
+                        format!(
+                            "config: fallback[{index}] {:?} names env {} but it is not set",
+                            route.name, route.api_key_env
+                        ),
+                    )
+                })?;
+            llm.api_key = key;
+            llm.api_key_provider = None;
+        }
+        let client = hearth_llm::Client::new(llm).map_err(|err| {
+            hearth_core::Error::new(
+                hearth_core::ErrorKind::Invalid,
+                format!(
+                    "config: fallback[{index}] {:?}: {}",
+                    route.name,
+                    err.message()
+                ),
+            )
+        })?;
+        let mut built = hearth_llm::Route::new(route.name.clone(), std::sync::Arc::new(client));
+        if !route.model.trim().is_empty() {
+            built = built.with_model(route.model.clone());
+        }
+        routes.push(built);
+    }
+    Ok((
+        std::sync::Arc::new(hearth_llm::Fallback::new(routes)),
+        label,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_provider_selects_the_wire_dialect() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.provider = "anthropic".into();
+        assert_eq!(llm_options(&cfg).api, Some(hearth_llm::Api::Anthropic));
+        cfg.provider = "gemini".into();
+        assert_eq!(llm_options(&cfg).api, Some(hearth_llm::Api::Gemini));
+        cfg.provider = "responses".into();
+        assert_eq!(llm_options(&cfg).api, Some(hearth_llm::Api::Responses));
+        cfg.provider = "openai".into();
+        assert_eq!(llm_options(&cfg).api, Some(hearth_llm::Api::OpenAi));
+        cfg.provider.clear();
+        assert_eq!(llm_options(&cfg).api, None);
+    }
+
+    #[test]
+    fn a_route_that_changes_provider_does_not_inherit_primary_oauth_or_endpoint() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.provider = "openai".into();
+        cfg.base_url = "https://primary.example/v1".into();
+        cfg.oauth = hearth_config::OAuthConfig {
+            preset: "github-copilot".into(),
+            ..hearth_config::OAuthConfig::default()
+        };
+
+        let changed = hearth_config::FallbackRouteConfig {
+            name: "backup".into(),
+            provider: "anthropic".into(),
+            ..hearth_config::FallbackRouteConfig::default()
+        };
+        let route = fallback_config(&cfg, &changed);
+        assert_eq!(route.provider, "anthropic");
+        assert!(route.base_url.is_empty(), "primary endpoint must not leak");
+        assert!(
+            !route.oauth.is_configured(),
+            "primary OAuth must not leak to another provider"
+        );
+
+        let same = hearth_config::FallbackRouteConfig {
+            name: "same-host".into(),
+            provider: "openai".into(),
+            ..hearth_config::FallbackRouteConfig::default()
+        };
+        let route = fallback_config(&cfg, &same);
+        assert_eq!(route.base_url, "https://primary.example/v1");
+        assert!(route.oauth.is_configured());
+    }
+
+    #[test]
+    fn a_subscription_preset_selects_the_dialect_and_its_headers() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.oauth = hearth_config::OAuthConfig {
+            preset: "anthropic".into(),
+            ..hearth_config::OAuthConfig::default()
+        };
+        cfg.base_url = "https://gateway.example/v1".into();
+        let options = llm_options(&cfg);
+        assert_eq!(options.api, Some(hearth_llm::Api::Anthropic));
+        assert_eq!(options.base_url, "https://gateway.example/v1");
+        assert!(options.system_prefix.contains("Claude Code"));
+        assert!(options
+            .extra_headers
+            .iter()
+            .any(|(name, value)| name == "anthropic-beta" && value.contains("oauth-2025-04-20")));
+
+        cfg.oauth.preset = "openai-codex".into();
+        assert_eq!(llm_options(&cfg).api, Some(hearth_llm::Api::Codex));
+        cfg.oauth.preset.clear();
+        cfg.provider = "codex".into();
+        assert_eq!(llm_options(&cfg).api, Some(hearth_llm::Api::Codex));
+    }
+
+    #[test]
+    fn github_copilot_gets_its_gateway_headers_and_dynamic_base() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.oauth = hearth_config::OAuthConfig {
+            preset: "github-copilot".into(),
+            ..hearth_config::OAuthConfig::default()
+        };
+        let options = llm_options(&cfg);
+        assert_eq!(options.api, Some(hearth_llm::Api::OpenAi));
+        assert_eq!(options.base_url, "https://api.individual.githubcopilot.com");
+        assert!(options.base_url_provider.is_some());
+        for (name, value) in [
+            ("Editor-Version", "vscode/1.107.0"),
+            ("Copilot-Integration-Id", "vscode-chat"),
+            ("Openai-Intent", "conversation-edits"),
+        ] {
+            assert!(
+                options
+                    .extra_headers
+                    .iter()
+                    .any(|(got, val)| got == name && val == value),
+                "missing {name}: {value}"
+            );
+        }
+
+        // An explicit endpoint or environment variable pins the client and
+        // wins over the token-provided host.
+        cfg.base_url = "http://127.0.0.1:3425/v1".into();
+        assert!(llm_options(&cfg).base_url_provider.is_none());
+    }
+
+    #[test]
+    fn api_key_subscription_lines_have_native_provider_names() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.provider = "relayone".into();
+        let relay = llm_options(&cfg);
+        assert_eq!(relay.api, Some(hearth_llm::Api::OpenAi));
+        assert_eq!(relay.base_url, "https://z1rry.cyou/v1");
+
+        cfg.provider = "opencode-zen".into();
+        let zen = llm_options(&cfg);
+        assert_eq!(zen.api, Some(hearth_llm::Api::Responses));
+        assert_eq!(zen.base_url, "https://opencode.ai/zen/v1");
+
+        cfg.provider.clear();
+        cfg.oauth.preset = "relayone".into();
+        let relay_preset = llm_options(&cfg);
+        assert_eq!(relay_preset.api, Some(hearth_llm::Api::OpenAi));
+        assert_eq!(relay_preset.base_url, "https://z1rry.cyou/v1");
+
+        cfg.oauth.preset = "opencode-zen".into();
+        let zen_preset = llm_options(&cfg);
+        assert_eq!(zen_preset.api, Some(hearth_llm::Api::Responses));
+        assert_eq!(zen_preset.base_url, "https://opencode.ai/zen/v1");
+    }
+
+    #[test]
+    fn every_api_key_line_gets_its_native_dialect_and_endpoint() {
+        for (id, api, base) in [
+            (
+                "claude-api",
+                hearth_llm::Api::Anthropic,
+                "https://api.anthropic.com/v1",
+            ),
+            (
+                "cline-pass",
+                hearth_llm::Api::OpenAi,
+                "https://api.cline.bot/api/v1",
+            ),
+            (
+                "command-code",
+                hearth_llm::Api::OpenAi,
+                "https://api.commandcode.ai/provider/v1",
+            ),
+            (
+                "opendesign",
+                hearth_llm::Api::OpenAi,
+                "https://amr-link.open-design.ai/v1",
+            ),
+            (
+                "qianwen-token-plan",
+                hearth_llm::Api::OpenAi,
+                "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+            ),
+            (
+                "alibaba-token-plan",
+                hearth_llm::Api::OpenAi,
+                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "tencent-tokenhub",
+                hearth_llm::Api::OpenAi,
+                "https://tokenhub.tencentmaas.com/plan/v3",
+            ),
+            (
+                "xiaomi-mimo",
+                hearth_llm::Api::OpenAi,
+                "https://token-plan-cn.xiaomimimo.com/v1",
+            ),
+            (
+                "volcengine-ark",
+                hearth_llm::Api::OpenAi,
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+            ),
+            (
+                "qianfan-token-plan",
+                hearth_llm::Api::OpenAi,
+                "https://qianfan.baidubce.com/v2/tokenplan/personal",
+            ),
+            (
+                "longcat",
+                hearth_llm::Api::OpenAi,
+                "https://api.longcat.chat/openai/v1",
+            ),
+            (
+                "opencode-go",
+                hearth_llm::Api::OpenAi,
+                "https://opencode.ai/inference/go/openai/v1",
+            ),
+            ("ollama", hearth_llm::Api::OpenAi, "https://ollama.com/v1"),
+            (
+                "step-code",
+                hearth_llm::Api::OpenAi,
+                "https://api.stepfun.com/step_plan/v1",
+            ),
+        ] {
+            let mut cfg = hearth_config::Config::defaults();
+            cfg.provider = id.into();
+            let options = llm_options(&cfg);
+            assert_eq!(options.api, Some(api), "dialect for {id}");
+            assert_eq!(options.base_url, base, "base for {id}");
+
+            cfg.provider.clear();
+            cfg.oauth.preset = id.into();
+            let preset = llm_options(&cfg);
+            assert_eq!(preset.api, Some(api), "preset dialect for {id}");
+            assert_eq!(preset.base_url, base, "preset base for {id}");
+        }
+    }
+
+    #[test]
+    fn claude_api_does_not_get_claude_code_oauth_identity() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.oauth.preset = "claude-api".into();
+        let options = llm_options(&cfg);
+        assert_eq!(options.api, Some(hearth_llm::Api::Anthropic));
+        assert!(options.system_prefix.is_empty());
+        assert!(!options
+            .extra_headers
+            .iter()
+            .any(|(name, _)| name == "anthropic-beta"));
+    }
+
+    #[test]
+    fn workbuddy_gets_its_identity_headers_and_dynamic_base() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.oauth = hearth_config::OAuthConfig {
+            preset: "workbuddy".into(),
+            region: "cn".into(),
+            ..hearth_config::OAuthConfig::default()
+        };
+        let options = llm_options(&cfg);
+        assert_eq!(options.api, Some(hearth_llm::Api::OpenAi));
+        assert!(options.base_url.is_empty());
+        assert!(
+            options.base_url_provider.is_some(),
+            "base={:?} preset={:?} region={:?} provider={:?} env={:?}",
+            options.base_url,
+            cfg.oauth.preset,
+            cfg.oauth.region,
+            cfg.provider,
+            std::env::var("HEARTH_BASE_URL")
+        );
+        for (name, value) in [
+            ("x-domain", "www.codebuddy.cn"),
+            ("x-product", "SaaS"),
+            ("x-ide-name", "CodeBuddyIDE"),
+        ] {
+            assert!(
+                options
+                    .extra_headers
+                    .iter()
+                    .any(|(got, val)| got == name && val == value),
+                "missing {name}: {value}"
+            );
+        }
+        assert!(!options
+            .extra_headers
+            .iter()
+            .any(|(name, _)| name == "x-conversation-id"));
+
+        cfg.oauth.region = "intl".into();
+        let intl = llm_options(&cfg);
+        assert!(intl
+            .extra_headers
+            .iter()
+            .any(|(name, _)| name == "x-conversation-id"));
+        assert!(intl
+            .extra_headers
+            .iter()
+            .any(|(name, _)| name == "acp-connection-id"));
+    }
+
+    #[test]
+    fn config_ca_file_reaches_the_llm_client() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.ca_file = Some("private-ca.pem".into());
+        assert_eq!(
+            llm_options(&cfg).ca_file.as_deref(),
+            Some(std::path::Path::new("private-ca.pem"))
+        );
+    }
 }

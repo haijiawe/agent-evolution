@@ -10,7 +10,7 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hearth_agent::{Agent, Options};
+use hearth_agent::{Agent, ContextBudget, Options};
 use hearth_core::{Event, EventType};
 use hearth_llm::{Delta, Request};
 
@@ -44,6 +44,29 @@ fn run_turn(
     let provider = Arc::new(ScriptedProvider::new(responses));
     let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
     opt.compact_after_bytes = threshold;
+    let agent = Agent::new(opt).expect("new agent");
+    let (_result, error) = agent.run(prompt);
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    provider
+}
+
+/// Runs one turn with only the token threshold active; the byte fallback is
+/// switched off so a passing case proves the estimator fired.
+fn run_turn_tokens(
+    path: &PathBuf,
+    compact_at_tokens: usize,
+    responses: Vec<Response>,
+    prompt: &str,
+) -> Arc<ScriptedProvider> {
+    let store = open_store(path);
+    let provider = Arc::new(ScriptedProvider::new(responses));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.compact_after_bytes = 0;
+    opt.context = ContextBudget {
+        window_tokens: 100_000,
+        compact_at_tokens,
+        image_tokens: 2048,
+    };
     let agent = Agent::new(opt).expect("new agent");
     let (_result, error) = agent.run(prompt);
     assert!(error.is_none(), "turn failed: {:?}", error);
@@ -167,6 +190,35 @@ fn zero_turns_automatic_compaction_off() {
         .collect();
     assert!(all.contains("OLD-MARKER-1"));
     assert!(!old.is_empty());
+}
+
+#[test]
+fn a_token_budget_compacts_without_a_byte_threshold() {
+    let (path, _old) = seeded_log("compact-tokens");
+    // The seeded history is ~4k ASCII bytes, well under any normal byte cap;
+    // 1000 estimated tokens is enough to force the token path, and the byte
+    // threshold is zero so only the estimator can have caused this.
+    let provider = run_turn_tokens(
+        &path,
+        1_000,
+        vec![text("SUMMARY-TOKENS"), text("done")],
+        "go",
+    );
+    let events = read_all(&open_store(&path));
+    assert_eq!(
+        compaction_events(&events)
+            .iter()
+            .map(|event| event.typ.as_str())
+            .collect::<Vec<_>>(),
+        vec!["compaction/start", "compaction/summary", "compaction/end"],
+        "token budget did not produce a compaction transaction"
+    );
+    let all: String = step_request(&provider.requests())
+        .messages
+        .iter()
+        .map(|message| message.content.clone())
+        .collect();
+    assert!(all.contains("SUMMARY-TOKENS"), "{all}");
 }
 
 #[test]

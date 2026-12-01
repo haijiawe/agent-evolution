@@ -61,6 +61,7 @@ const NO_INHERITANCE: u32 = 0x0;
 
 const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
 const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
 const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF7;
@@ -103,6 +104,12 @@ const INTERNET_CLIENT: &str = "S-1-15-3-1";
 /// another workspace's extra paths — the shared profile directory and the user's
 /// `AppData` — without gaining read or write access to anything under them.
 const TRAVERSE_CAPABILITY: &str = "S-1-15-3-2048-40";
+
+// No capability is dedicated to `%TEMP%`. A shared capability on that directory
+// would give every container read and write on every other workspace's scratch
+// files; the sandbox test that withholds a file under `%TEMP%` caught exactly that.
+// `run_in_container` instead redirects `TEMP`/`TMP` to a per-workspace scratch
+// directory and grants only that directory to the workspace's package SID.
 
 /// `OpenProcessToken` access for a read-only query.
 const TOKEN_QUERY: u32 = 0x0008;
@@ -589,7 +596,39 @@ fn capability_sid(text: &str) -> CoreResult<Sid> {
 /// so it lets the child *reach* a path without letting it *enumerate* the parent.
 ///
 /// The ancestors get the shared capability rather than `sid`: see TRAVERSE_CAPABILITY.
-fn grant_path(path: &Path, sid: Sid, access: u32) -> CoreResult<()> {
+/// Whether `path` is the process's temp directory.
+///
+/// Compared after canonicalization because `sandboxAccess.write` is user input:
+/// `%TEMP%`, `C:\Users\...\AppData\Local\Temp` and a trailing-slash spelling all
+/// name the same directory, and only the one the ACL lives on may take the
+/// non-inherited shortcut.
+/// The per-workspace directory a container sees as `%TEMP%`.
+///
+/// It sits under the machine temp directory but carries only the workspace's own
+/// package SID, so two workspaces do not share scratch files. The path is derived
+/// from the same stable hash as the profile: a random name would create a new
+/// directory and a new DACL on every command.
+fn scratch_dir(workspace: &str) -> PathBuf {
+    let name = profile_name(workspace);
+    let hash = name.strip_prefix(PROFILE_PREFIX).unwrap_or(&name);
+    std::env::temp_dir().join("hearth-scratch").join(hash)
+}
+
+fn is_temp_dir(path: &Path) -> bool {
+    let Some(temp) = std::env::var_os("TEMP")
+        .or_else(|| std::env::var_os("TMP"))
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::temp_dir()))
+    else {
+        return false;
+    };
+    match (std::fs::canonicalize(path), std::fs::canonicalize(temp)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn grant_path(path: &Path, sid: Sid, access: u32, inheritable: bool) -> CoreResult<()> {
     // The ancestors are shared real estate: they get the capability (one ACE for every
     // container this crate ever starts) while the path itself gets the workspace's own
     // package SID. See TRAVERSE_CAPABILITY for the cost this avoids and what it shares.
@@ -645,7 +684,15 @@ fn grant_path(path: &Path, sid: Sid, access: u32) -> CoreResult<()> {
         }
         ancestor = directory.parent();
     }
-    let result = grant_entry(path, sid, access, true);
+    let started = std::time::Instant::now();
+    debug_log(&format!("grant target {}", path.display()));
+    let result = grant_entry(path, sid, access, inheritable);
+    debug_log(&format!(
+        "grant target {} -> {} in {} ms",
+        path.display(),
+        result.is_ok(),
+        started.elapsed().as_millis()
+    ));
     unsafe { LocalFree(traverse) };
     result
 }
@@ -656,7 +703,7 @@ fn grant_path(path: &Path, sid: Sid, access: u32) -> CoreResult<()> {
 /// copy of it, so the owner keeps their own rights. Nothing is revoked — the
 /// container's token is what makes this a restriction, not the ACL.
 fn grant(path: &Path, sid: Sid, access: u32) -> CoreResult<()> {
-    grant_path(path, sid, access)
+    grant_path(path, sid, access, true)
 }
 
 /// Whether `path`'s DACL already lets `sid` do `access`.
@@ -904,11 +951,31 @@ pub fn run_in_container(
             ),
         ));
     }
+    let writable = spec.mode == "workspace-write";
+    let scratch = if writable
+        && spec
+            .extra_write
+            .iter()
+            .any(|extra| is_temp_dir(Path::new(extra)))
+    {
+        let directory = scratch_dir(&spec.workspace);
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            Error::new(
+                ErrorKind::Io,
+                format!(
+                    "sandbox: windows appcontainer: create scratch directory {}: {error}",
+                    directory.display()
+                ),
+            )
+        })?;
+        Some(directory)
+    } else {
+        None
+    };
     debug_log(&format!("profile: workspace={}", spec.workspace));
     let sid = package_sid(&spec.workspace)?;
     debug_log("profile: obtained");
 
-    let writable = spec.mode == "workspace-write";
     let outcome = (|| -> CoreResult<()> {
         debug_log("grant: workspace");
         // The workspace itself gets the package SID, and every ancestor gets a
@@ -921,6 +988,7 @@ pub fn run_in_container(
             workspace,
             sid,
             if writable { ACCESS_WRITE } else { ACCESS_READ },
+            true,
         )?;
         debug_log("grant: extras");
         if writable {
@@ -934,7 +1002,24 @@ pub fn run_in_container(
                         ),
                     ));
                 }
-                grant(path, sid, ACCESS_WRITE)?;
+                let result = if is_temp_dir(path) {
+                    // `%TEMP%` is shared real estate. Granting it to the workspace
+                    // would let every previous grant's ACE decide what this
+                    // container can read, and a grant to a shared capability makes
+                    // every workspace's scratch files visible to every container.
+                    // The child's TEMP/TMP point at a private directory instead;
+                    // only that directory gets this workspace's SID.
+                    let directory = scratch.as_ref().ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::Conflict,
+                            "sandbox: windows appcontainer: temp grant without a scratch directory",
+                        )
+                    })?;
+                    grant_path(directory, sid, ACCESS_WRITE, true)
+                } else {
+                    grant(path, sid, ACCESS_WRITE)
+                };
+                result?;
             }
         }
         for extra in &spec.extra_read {
@@ -960,9 +1045,40 @@ pub fn run_in_container(
         return Err(error);
     }
 
-    let exit = spawn(spec, sid, program, args, raw_cmd_line);
+    let exit = spawn(spec, sid, program, args, raw_cmd_line, scratch.as_deref());
     unsafe { LocalFree(sid) };
     exit
+}
+
+/// Build the child environment with `TEMP`/`TMP` pointed at the per-workspace
+/// scratch directory.
+///
+/// `CreateProcessW` normally inherits the parent block, but the parent's temp is
+/// the shared `%TEMP%` this process deliberately did not grant. The block is
+/// Unicode, null-separated, and sorted case-insensitively: that is the shape
+/// `CreateProcessW` documents, and a one-off encoding is not worth debugging.
+fn environment_block(scratch: &Path) -> Vec<u16> {
+    let mut entries: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
+        .filter_map(|(name, value)| name.into_string().ok().map(|name| (name, value)))
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("TEMP") && !name.eq_ignore_ascii_case("TMP"))
+        .collect();
+    entries.push(("TEMP".to_string(), scratch.as_os_str().to_owned()));
+    entries.push(("TMP".to_string(), scratch.as_os_str().to_owned()));
+    entries.sort_by(|left, right| {
+        left.0
+            .to_ascii_lowercase()
+            .cmp(&right.0.to_ascii_lowercase())
+    });
+
+    let mut block = Vec::new();
+    for (name, value) in entries {
+        block.extend(name.encode_utf16());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
 }
 
 fn spawn(
@@ -971,6 +1087,7 @@ fn spawn(
     program: &OsStr,
     args: &[String],
     raw_cmd_line: Option<&str>,
+    scratch: Option<&Path>,
 ) -> CoreResult<u32> {
     // Capabilities decide the network. No `internetClient` means the container has
     // no outbound sockets at all, which is what `allow_net == false` promises.
@@ -1071,6 +1188,16 @@ fn spawn(
     // the container can actually reach, and a relative path means what the tool
     // said it means.
     let directory = wide(OsStr::new(&spec.workspace));
+    let mut environment = scratch.map(environment_block);
+    let environment_ptr = environment
+        .as_mut()
+        .map_or(std::ptr::null_mut(), |block| block.as_mut_ptr().cast());
+    let creation_flags = EXTENDED_STARTUPINFO_PRESENT
+        | if environment.is_some() {
+            CREATE_UNICODE_ENVIRONMENT
+        } else {
+            0
+        };
 
     let created = unsafe {
         CreateProcessW(
@@ -1079,8 +1206,8 @@ fn spawn(
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             i32::from(redirect),
-            EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null_mut(),
+            creation_flags,
+            environment_ptr,
             directory.as_ptr(),
             &mut startup,
             &mut process,
@@ -1189,7 +1316,11 @@ fn debug_log(line: &str) {
         .open(path)
     {
         use std::io::Write;
-        let _ = writeln!(file, "{line}");
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(file, "{millis} {line}");
     }
 }
 
@@ -1345,7 +1476,8 @@ fn delete_profile(name: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        available, child_command_line, quote_argument, run_in_container, PruneReport, WrapperSpec,
+        already_granted, available, child_command_line, package_sid, quote_argument,
+        run_in_container, scratch_dir, PruneReport, WrapperSpec, ACCESS_WRITE,
     };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
@@ -1498,5 +1630,59 @@ mod tests {
             target.display()
         );
         let _ = std::fs::remove_dir_all(&sibling);
+    }
+
+    /// The temp grant must still let a container create a scratch file, and it
+    /// must not leave that container's own SID on `%TEMP%`.
+    ///
+    /// The second assertion is the regression this test exists for: granting temp
+    /// to a fresh package SID with inheritance rewrites the whole temp subtree
+    /// (measured 80–100 s once a few hundred stale ACEs were present) and adds one
+    /// more permanent ACE per workspace. The first assertion keeps the cheap
+    /// non-inherited capability grant honest: if it stopped allowing the write,
+    /// the fix would trade a hang for a broken build tool.
+    #[test]
+    fn a_command_inside_the_container_writes_temp_without_a_workspace_ace() {
+        if !available() {
+            eprintln!("skipping: this host cannot create an AppContainer");
+            return;
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after the epoch")
+            .as_nanos();
+        let root = scratch(&format!("temp-write-{nonce}"));
+        let temp = std::env::temp_dir();
+        let scratch = scratch_dir(&root.display().to_string());
+        let target = scratch.join(format!("hearth-temp-write-{nonce}.txt"));
+        let _ = std::fs::remove_file(&target);
+
+        let mut container = spec(&root);
+        container.extra_write = vec![temp.display().to_string()];
+        let command = format!("/c echo scratch> \"{}\"", target.display());
+        let code = run_in_container(
+            &container,
+            OsStr::new(&cmd_exe()),
+            &["/c".to_string()],
+            Some(&command),
+        )
+        .expect("spawn inside the container");
+        assert_eq!(code, 0, "cmd should be able to create a temp file");
+        assert_eq!(
+            std::fs::read_to_string(&target)
+                .expect("the temp write should have landed")
+                .trim(),
+            "scratch"
+        );
+        let sid = package_sid(&root.display().to_string()).expect("workspace package SID");
+        assert!(
+            !already_granted(&temp, sid, ACCESS_WRITE),
+            "the workspace SID must not get an ACE on %TEMP%"
+        );
+        assert!(
+            already_granted(&scratch, sid, ACCESS_WRITE),
+            "the private scratch directory must be writable by this workspace"
+        );
+        let _ = std::fs::remove_file(&target);
     }
 }

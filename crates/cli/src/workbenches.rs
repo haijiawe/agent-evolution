@@ -89,14 +89,11 @@ pub fn slug_in_force(log: &Path, fallback: &str) -> hearth_core::Result<String> 
         return Ok(fallback.to_string());
     }
     let store = hearth_session::Store::open(log, hearth_session::store::configured())?;
-    let mut events: Vec<hearth_core::Event> = Vec::new();
-    let read = store.read_from(1, |event| {
-        events.push(event.clone());
-        Ok(())
-    });
+    let mut projection = hearth_session::Projection::new();
+    let read = store.read_from(1, |event| projection.apply(event));
     drop(store);
     read?;
-    let snapshot = hearth_session::Projection::project(&events)?;
+    let snapshot = projection.into_snapshot();
     if snapshot.workbench.is_empty() {
         return Ok(fallback.to_string());
     }

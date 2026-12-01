@@ -1,14 +1,22 @@
 //! The contract between the agent loop and a language-model provider.
 //!
 //! Layer L2. `contract` is the frozen surface owned by the consumer; the
-//! OpenAI-compatible SSE client is added in W2 by the provider unit, behind
-//! that contract. Provider-specific options stay in the provider module.
+//! wire clients (OpenAI-compatible, Anthropic Messages, Gemini and OpenAI
+//! Responses) share one blocking transport behind it. Provider-specific
+//! options stay in the provider module.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+mod anthropic;
+mod cache;
 mod contract;
+mod fallback;
+mod gemini;
 mod openai;
+mod responses;
 mod sse;
 
+pub use cache::*;
 pub use contract::*;
+pub use fallback::*;
 pub use openai::*;

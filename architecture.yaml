@@ -13,7 +13,7 @@ layers:
   L0: [hearth-core, hearth-config]
   L1: [hearth-exec, hearth-sandbox, hearth-mcp, hearth-skill, hearth-net, hearth-experts, hearth-workbench]
   L2: [hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-agent, hearth-store, hearth-import, hearth-subagent, hearth-goal, hearth-schedule, hearth-market, hearth-plugin, hearth-team, hearth-context]
-  L3: [hearth-server, hearth-cli]
+  L3: [hearth-server, hearth-runtime, hearth-cli]
 
 # Same-layer edges the layer rule cannot judge but §2 forbids outright.
 # hearth-core is the vocabulary every crate shares, so it may import no other
@@ -52,3 +52,4 @@ documented_dirs:
   - bin
   - web
   - docs
+  - audit

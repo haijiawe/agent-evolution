@@ -25,6 +25,8 @@ enum Mode {
     TransportGone,
     Timeout,
     ToolError,
+    GetStream,
+    GetRejected,
 }
 
 #[derive(Default)]
@@ -120,6 +122,20 @@ fn write_chunked(stream: &mut TcpStream, chunks: &[Vec<u8>]) {
     let _ = stream.flush();
 }
 
+fn write_get_stream(stream: &mut TcpStream) {
+    let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nMcp-Session-Id: sess-42\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(header);
+    let event = br#"event: message
+data: {"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///watched"}}
+
+"#;
+    let _ = stream.write_all(format!("{:X}\r\n", event.len()).as_bytes());
+    let _ = stream.write_all(event);
+    let _ = stream.write_all(b"\r\n");
+    let _ = stream.flush();
+    thread::sleep(Duration::from_millis(200));
+}
+
 fn handle(mut stream: TcpStream, mode: Mode, state: &Captured) {
     // The listener is non-blocking so the accept loop can be stopped, and on
     // Windows an accepted socket *inherits* that flag. Without this line the
@@ -163,6 +179,18 @@ fn handle(mut stream: TcpStream, mode: Mode, state: &Captured) {
     state.sessions.lock().expect("lock").push(session);
     state.headers.lock().expect("lock").push(x_test);
 
+    if request_line.starts_with("GET ") {
+        if mode == Mode::GetRejected {
+            let _ = stream.write_all(
+                b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+        } else {
+            write_get_stream(&mut stream);
+        }
+        return;
+    }
+
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
     let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -191,7 +219,12 @@ fn handle(mut stream: TcpStream, mode: Mode, state: &Captured) {
     let result: Value = match method {
         "initialize" => json!({
             "protocolVersion": if mode == Mode::BadVersion { "1999-01-01" } else { "2025-06-18" },
-            "serverInfo": {"name":"fake-http","version":"2.0"}
+            "serverInfo": {"name":"fake-http","version":"2.0"},
+            "capabilities": if matches!(mode, Mode::GetStream | Mode::GetRejected) {
+                json!({"resources":{"subscribe":true}})
+            } else {
+                json!({})
+            }
         }),
         "tools/list" => {
             json!({"tools":[{"name":"echo","description":"echo","inputSchema":{"type":"object"}}]})
@@ -368,6 +401,42 @@ fn chunked_sse_stream_is_parsed() {
     client.initialize().expect("initialize");
     let result = client.call("echo", json!({"chunk":true})).expect("call");
     assert_eq!(text(&result), "{\"chunk\":true}");
+    let _ = client.close();
+    drop(fake);
+}
+
+#[test]
+fn a_declared_change_surface_opens_a_long_lived_get_stream() {
+    let (fake, mut client) = connect(Mode::GetStream, 3_000);
+    client.initialize().expect("initialize");
+    let mut notes = Vec::new();
+    for _ in 0..60 {
+        notes = client.notifications();
+        if !notes.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(notes.len(), 1, "expected one GET notification: {notes:?}");
+    assert_eq!(notes[0].method, "notifications/resources/updated");
+    assert_eq!(notes[0].params["uri"], "file:///watched");
+    let _ = client.close();
+    drop(fake);
+}
+
+#[test]
+fn a_rejected_get_stream_is_not_retried() {
+    let (fake, mut client) = connect(Mode::GetRejected, 3_000);
+    client.initialize().expect("initialize");
+    thread::sleep(Duration::from_millis(200));
+    assert!(client.notifications().is_empty());
+    let before = fake.state.count.load(Ordering::Acquire);
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        fake.state.count.load(Ordering::Acquire),
+        before,
+        "405 must stop the listener instead of reconnecting"
+    );
     let _ = client.close();
     drop(fake);
 }

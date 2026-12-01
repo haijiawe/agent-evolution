@@ -4,45 +4,37 @@
 //! child, or open a child log — it answers from the parent's own rows. That is
 //! the whole reason the catalog is on the parent log rather than only in memory.
 
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use hearth_core::event::{parse_log, Event, EventType};
+use hearth_core::event::{Event, EventType};
 use hearth_core::{Error, ErrorKind, Result as CoreResult};
 use hearth_session::Store;
 
 use crate::catalog::{self, CatalogEntry};
 use crate::child::{child_log_path, is_child_id};
-use crate::descriptor;
+use crate::descriptor::{self, Descriptor};
 use crate::names::{agent_path_segments, is_agent_name, join_agent_path, ROOT_AGENT_NAME};
 
-/// Every event on `path`, or an empty list if the file does not exist yet (a
-/// session that never ran a turn has no catalog and that is not an error).
-pub fn read_events(path: &Path) -> CoreResult<Vec<Event>> {
+/// The direct children recorded on a parent log at `path`.
+pub fn children_in_log(path: &Path) -> CoreResult<Vec<CatalogEntry>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
     let store = Store::open(path, hearth_session::Options::default())?;
-    let mut events = Vec::new();
-    store.read_from(0, |event| {
-        events.push(event.clone());
-        Ok(())
-    })?;
-    Ok(events)
-}
-
-/// The direct children recorded on a parent log at `path`.
-pub fn children_in_log(path: &Path) -> CoreResult<Vec<CatalogEntry>> {
-    Ok(catalog::fold(&read_events(path)?))
+    children(&store)
 }
 
 /// The direct children recorded in an open store.
 pub fn children(store: &Store) -> CoreResult<Vec<CatalogEntry>> {
-    let mut events = Vec::new();
+    let mut fold = catalog::CatalogFold::new();
     store.read_from(0, |event| {
-        events.push(event.clone());
+        fold.push(event);
         Ok(())
     })?;
-    Ok(catalog::fold(&events))
+    Ok(fold.finish())
 }
 
 /// A one-line-per-child rendering for `hearth subagent list`.
@@ -124,8 +116,8 @@ pub struct Node {
 /// [`Diagnostic`] and no children; its siblings are still walked.
 pub fn descendants(data_dir: &Path, root_session_id: &str) -> CoreResult<Vec<Node>> {
     let root_path = child_log_path(data_dir, root_session_id);
-    let events = read_log(&root_path)?.unwrap_or_default();
-    Ok(walk(data_dir, catalog::fold(&events), ROOT_AGENT_NAME, 1))
+    let entries = entries_in_log(&root_path)?;
+    Ok(walk(data_dir, entries, ROOT_AGENT_NAME, 1))
 }
 
 /// Resolve a name — `lead`, `agent-1`, `lead/agent-1/agent-2`, `agent-1/agent-2`
@@ -164,7 +156,7 @@ pub fn resolve_name(data_dir: &Path, root_session_id: &str, name: &str) -> CoreR
     }
 
     let root_path = child_log_path(data_dir, root_session_id);
-    let root_entries = catalog::fold(&read_log(&root_path)?.unwrap_or_default());
+    let root_entries = entries_in_log(&root_path)?;
 
     if walk.len() == 1 {
         let segment = walk[0];
@@ -188,7 +180,7 @@ pub fn resolve_name(data_dir: &Path, root_session_id: &str, name: &str) -> CoreR
         current.clone_from(&entry.child_id);
         walked = join_agent_path(&walked, segment);
         let path = child_log_path(data_dir, &current);
-        entries = catalog::fold(&read_log(&path)?.unwrap_or_default());
+        entries = entries_in_log(&path)?;
     }
     Ok(current)
 }
@@ -231,34 +223,109 @@ fn render_node(node: &Node, text: &mut String) {
     }
 }
 
-/// Read a log without touching the file, or `None` when there is no file.
+/// Parse a log one line at a time, enforcing what [`hearth_core::event::parse_log`]
+/// enforces across the whole file: dense `seq` from 1, unique ids, a known
+/// record version. Returns `false` when there is no file.
 ///
 /// Deliberately not [`Store::open`]: opening repairs a torn tail by truncating
-/// it, and a read command may not write to a session log. `hearth_core`'s
-/// `parse_log` is the same parser with the two checks one line cannot make
-/// (dense `seq`, unique ids), so a damaged child log is reported, not repaired.
-fn read_log(path: &Path) -> CoreResult<Option<Vec<Event>>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+/// it, and a read command may not write to a session log. A final line without
+/// its newline is a write that never committed; it is dropped here, in memory,
+/// and only it.
+pub(crate) fn scan_log(path: &Path, mut visit: impl FnMut(&Event)) -> CoreResult<bool> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
-    let text = std::str::from_utf8(&bytes).map_err(|error| {
-        Error::new(
-            ErrorKind::Json,
-            format!("{}: the log is not UTF-8: {error}", path.display()),
+    let mut reader = BufReader::new(file);
+    let mut raw = Vec::new();
+    let mut seen = HashSet::new();
+    let mut count: u64 = 0;
+    let mut line_no: usize = 0;
+    loop {
+        raw.clear();
+        let read = reader.read_until(b'\n', &mut raw)?;
+        if read == 0 {
+            break;
+        }
+        line_no += 1;
+        // A record without its newline never committed: the writer died
+        // mid-record. Drop it, and only it.
+        if raw.last() != Some(&b'\n') {
+            break;
+        }
+        let line = std::str::from_utf8(&raw).map_err(|error| {
+            Error::new(
+                ErrorKind::Json,
+                format!("{}: the log is not UTF-8: {error}", path.display()),
+            )
+        })?;
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event = Event::parse_line(line)
+            .map_err(|error| Error::new(error.kind(), format!("line {line_no}: {error}")))?;
+        let want = count + 1;
+        if event.seq != want {
+            return Err(Error::new(
+                ErrorKind::NotDense,
+                format!(
+                    "sequence numbers are not dense: expected {want}, found {} at line {line_no}",
+                    event.seq
+                ),
+            ));
+        }
+        if !seen.insert(event.id.clone()) {
+            return Err(Error::new(
+                ErrorKind::DuplicateId,
+                format!("duplicate event id {} at line {line_no}", event.id),
+            ));
+        }
+        count += 1;
+        visit(&event);
+    }
+    Ok(true)
+}
+
+/// The direct child rows on a log, streamed. A missing file has no rows; a
+/// damaged one is an error, because a tree must not present a corrupt child as
+/// an empty one.
+pub(crate) fn entries_in_log(path: &Path) -> CoreResult<Vec<CatalogEntry>> {
+    let mut fold = catalog::CatalogFold::new();
+    let existed = scan_log(path, |event| fold.push(event))?;
+    Ok(if existed { fold.finish() } else { Vec::new() })
+}
+
+/// What one child's log says about how it was configured and who it spawned.
+#[derive(Default)]
+struct ChildSummary {
+    descriptor: Option<Descriptor>,
+    descriptor_version: Option<u64>,
+    descriptor_seen: bool,
+    catalog: catalog::CatalogFold,
+}
+
+impl ChildSummary {
+    fn push(&mut self, event: &Event) {
+        if event.typ == EventType::SUBAGENT_DESCRIPTOR.as_str() && !self.descriptor_seen {
+            self.descriptor_seen = true;
+            if let Some(payload) = &event.payload {
+                self.descriptor_version =
+                    payload.get("version").and_then(serde_json::Value::as_u64);
+                self.descriptor = Descriptor::from_payload(payload);
+            }
+        }
+        self.catalog.push(event);
+    }
+
+    fn into_parts(self) -> (Option<Descriptor>, Option<u64>, Vec<CatalogEntry>) {
+        (
+            self.descriptor,
+            self.descriptor_version,
+            self.catalog.finish(),
         )
-    })?;
-    // A final chunk without its newline is a write that never committed: the
-    // writer died mid-record. `hearth_session`'s own recovery drops it too
-    // (`scan_log`: "A record without a terminating newline is a torn write"),
-    // but recovery truncates the file, and a read command may not. So the
-    // unfinished line is dropped here, in memory, and only it.
-    let committed = match text.rfind('\n') {
-        Some(end) => &text[..=end],
-        None => "",
-    };
-    Ok(Some(parse_log(committed)?))
+    }
 }
 
 /// The children of one node, sorted by the name they are known by.
@@ -273,8 +340,10 @@ fn walk(
     for entry in entries {
         let path = join_agent_path(parent_path, label(&entry));
         let log_path = child_log_path(data_dir, &entry.child_id);
-        let (diagnostic, children) = match read_log(&log_path) {
-            Ok(None) => (
+        let mut summary = ChildSummary::default();
+        let scanned = scan_log(&log_path, |event| summary.push(event));
+        let (diagnostic, children) = match scanned {
+            Ok(false) => (
                 Some(Diagnostic::Unavailable(format!(
                     "{}: no session log for this child",
                     log_path.display()
@@ -285,18 +354,18 @@ fn walk(
                 Some(Diagnostic::Corrupt(error.message().to_string())),
                 Vec::new(),
             ),
-            Ok(Some(events)) => match descriptor::fold(&events) {
-                None => (
-                    Some(Diagnostic::Unsupported(unsupported_detail(
-                        &events, &log_path,
-                    ))),
-                    Vec::new(),
-                ),
-                Some(_) => (
-                    None,
-                    walk(data_dir, catalog::fold(&events), &path, depth + 1),
-                ),
-            },
+            Ok(true) => {
+                let (descriptor, version, entries) = summary.into_parts();
+                match descriptor {
+                    None => (
+                        Some(Diagnostic::Unsupported(unsupported_detail(
+                            version, &log_path,
+                        ))),
+                        Vec::new(),
+                    ),
+                    Some(_) => (None, walk(data_dir, entries, &path, depth + 1)),
+                }
+            }
         };
         nodes.push(Node {
             entry,
@@ -347,13 +416,7 @@ fn not_found(segment: &str, walked: &str, entries: &[CatalogEntry]) -> Error {
 
 /// Why a parsed log yielded no descriptor: name the version it did write, if the
 /// payload still says.
-fn unsupported_detail(events: &[Event], log_path: &Path) -> String {
-    let version = events
-        .iter()
-        .find(|event| event.typ == EventType::SUBAGENT_DESCRIPTOR.as_str())
-        .and_then(|event| event.payload.as_ref())
-        .and_then(|payload| payload.get("version"))
-        .and_then(serde_json::Value::as_u64);
+fn unsupported_detail(version: Option<u64>, log_path: &Path) -> String {
     match version {
         Some(version) => format!(
             "{}: subagent/descriptor version {version} is not supported (this build reads {})",

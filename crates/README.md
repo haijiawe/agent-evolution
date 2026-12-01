@@ -1,4 +1,4 @@
-# crates/ — 二十五个 crate，一个边界一个
+# crates/ — 二十六个 crate，一个边界一个
 
 每加一个 crate 就是承诺一个别人不能越过的缝。这里不是「按功能分文件夹」，而是**按依赖方向分层**：
 低层不知道高层存在，`tools/archcheck` 会把指向上层的 `Cargo.toml` 依赖变成构建失败。
@@ -51,6 +51,7 @@
 | [`team/`](team/README.md) | L2 | 共享工作板 + 每 worker 一个信箱的并行 |
 | [`context/`](context/README.md) | L2 | 可命名、可还原、可搜索的压缩块 |
 | [`server/`](server/README.md) | L3 | 日志之上的 HTTP/1.1 与 WebSocket |
+| [`runtime/`](runtime/README.md) | L3 | 可复用 agent 装配层：桥、上下文工具与 tool wiring |
 | [`cli/`](cli/README.md) | L3 | `hearth` 这个可执行文件 |
 
 ## 我想做 X，去哪
@@ -65,7 +66,35 @@
 | 改系统的说话方式 | `cli/src/lib.rs` 的 `USAGE` | `docs/contracts/cli.md`；`cli/tests/cli.rs` 逐字比对 usage |
 | 改界面 | `web/src/`（`components/` 放屏幕，`state/` 放 reducer） | `web/README.md`；没有 npm 依赖预算，加库要先问 |
 | 加一个平台集成 | 新建一个 L1 或 L2 crate | `architecture.yaml` 分层 + 七键 frontmatter + 四个中文小节 |
-| 让某个能力可开关 | `config/` 一个段 | `cli/src/wiring.rs` 接线；**默认必须是关** |
+| 让某个能力可开关 | `config/` 一个段 | `runtime/src/wiring.rs` 接线；**默认必须是关** |
+
+## 把 agent 搬走：三层边界
+
+`crates/agent` 只是一轮对话循环和摘要器，不是完整的 agent runtime。搬运时按依赖闭包分三层，
+不要按目录名整块拷；`cargo tree` 是这里的验收工具，不是目录列表。
+
+| 目标 | 需要带走的 crate | 还需要什么 | 难度 |
+| --- | --- | --- | --- |
+| 只要 agent loop | `core`、`llm`、`session`、`context`、`agent` | 宿主自己实现 `ToolRunner`，并提供日志事件源；需要配置和数据目录时再加 `config` | 低 |
+| 要能跑工具 | 上面的，再加 `tool`、`exec`、`net` | `tool` 带注册表、策略与审批；需要沙箱时再加 `sandbox`，需要 HTTP/WS 或索引时再加 `protocol`、`store` | 中 |
+| 要完整产品 | 其余全部产品 crate（`sandbox`、`config`、`protocol`、`store`、`mcp`、`skill`、`experts`、`workbench`、`plugin`、`subagent`、`team`、`goal`、`schedule`、`market`、`import`、`server`、`cli`） | `runtime/src/wiring.rs` 是实际装配根；`web` 与 `apps/desktop` 是另外两个前端入口 | 高 |
+
+先量依赖闭包：
+
+```powershell
+cargo tree --offline -p hearth-agent --edges normal --depth 2
+cargo tree --offline -p hearth-cli --edges normal --depth 1
+```
+
+第一条会显示 `hearth-agent` 只依赖 `hearth-context`、`hearth-core`、`hearth-llm`、`hearth-session`
+这几个内部 crate；第二条会显示 `hearth-cli` 直接依赖几乎所有产品 crate。**这意味着“搬 loop”很容易，
+“搬完整产品”不是目录复制，而是要用 `crates/runtime/src/wiring.rs` 的装配层，而不是把 CLI 整个拖走。**
+
+`crates/runtime` 已经是独立的 L3 装配层；下一步是把它稳定成 `RuntimeOptions`/`Runtime` 门面。
+在门面稳定前，外部宿主可以先依赖这个 crate，但不要依赖 `hearth-cli`：那会把 server、UI 相关
+依赖一起拖进去。`protocol` 与 `web/src/api/protocol.ts` 是手工镜像，没有生成器；搬 UI 或改
+wire 类型时两边必须一起动。冻结契约 `docs/contracts/` 和语言中立的 `tests/` 应当随
+agent 一起带走，它们是兼容性的判据。
 
 ## 新 crate 的规矩
 

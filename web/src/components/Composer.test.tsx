@@ -285,9 +285,11 @@ describe('Composer attachments', () => {
     const view = mount(<Composer disabled={false} onSend={vi.fn(async () => true)} />);
 
     const input = fileInputOf(view.container);
-    expect(input.getAttribute('aria-label')).toBe('添加图片或 .diff/.patch 文件');
+    expect(input.getAttribute('aria-label')).toBe('添加图片、音频、视频或 .diff/.patch 文件');
     expect(input.multiple).toBe(true);
-    expect(input.accept).toBe('image/*,.diff,.patch');
+    expect(input.accept).toBe(
+      'image/*,audio/*,video/*,.diff,.patch,.wav,.mp3,.m4a,.flac,.ogg,.mp4,.mov,.webm',
+    );
     // Not display:none and not `hidden`: an invisible input cannot be reached
     // with Tab, and picking a file is the only way to attach one.
     expect(input.hidden).toBe(false);

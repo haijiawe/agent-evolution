@@ -5,7 +5,7 @@
 use hearth_core::{Event, EventType};
 use hearth_goal::{
     continuation_prompt, fold, goal_continued, goal_created, goal_ended, validate, Action, Goal,
-    Status, StopReason, CONTINUATION_PROMPT, DEFAULT_MAX_ROUNDS,
+    GoalFold, Status, StopReason, CONTINUATION_PROMPT, DEFAULT_MAX_ROUNDS,
 };
 use serde_json::{json, Value};
 
@@ -42,6 +42,32 @@ fn a_new_goal_is_active_and_wants_round_one() {
     assert_eq!(goal.status, Status::Active);
     assert_eq!(goal.rounds, 0);
     assert_eq!(goal.next_action(), Action::Continue { round: 1 });
+}
+
+#[test]
+fn a_streaming_fold_matches_the_slice_fold() {
+    let log = vec![
+        event(EventType::TURN_START, json!({"number": 1})),
+        created("g1", "finish the port", 3),
+        continued("g1", 1),
+        event(EventType::GOAL_CREATED, json!({"goalId": "g2"})),
+        ended("g2", "complete"),
+    ];
+    let mut cursor = GoalFold::new();
+    for event in &log {
+        cursor.push(event);
+    }
+    assert_eq!(cursor.finish(), fold(&log));
+}
+
+#[test]
+fn a_seeded_fold_only_applies_what_is_pushed() {
+    let goal = Goal::new("g1", "finish the port", 3);
+    let mut cursor = GoalFold::from_goal(goal.clone());
+    assert_eq!(cursor.goal(), Some(&goal));
+    cursor.push(&continued("g1", 1));
+    let folded = cursor.finish().expect("the seed survives");
+    assert_eq!(folded.rounds, 1);
 }
 
 #[test]
