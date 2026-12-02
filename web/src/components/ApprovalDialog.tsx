@@ -7,6 +7,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ApprovalDecision, PendingApproval } from '../api/types';
 import { t as ui } from '../i18n';
+import { approvalRiskOf, riskActionText, riskLevelText, riskScopeText } from './approvalRisk';
 
 
 export interface ApprovalDialogProps {
@@ -55,6 +56,8 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
   // already records. Only the words differ.
   const question = pending.tool === 'ask_user';
   const escalation = escalationKind(pending);
+  const risk = useMemo(() => approvalRiskOf(pending), [pending]);
+  const scope = riskScopeText(risk, pending.tool);
 
   const submit = async (decision: ApprovalDecision): Promise<void> => {
     // An answered question with no words is not an answer. Checked before the
@@ -86,6 +89,19 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
           {pending.reason ?? (question ? ui("dyn.7dfbeaa387") : ui("dyn.b54fa80460"))}
         </p>
 
+        <div className={`approval-risk approval-risk-${risk.level}`} data-approval-risk>
+          <div className="approval-risk-head">
+            <span className={`approval-risk-level approval-risk-level-${risk.level}`}>
+              {ui('风险')} {riskLevelText(risk.level)}
+            </span>
+            <strong className="approval-risk-action">{riskActionText(risk, pending.tool)}</strong>
+          </div>
+          {scope !== null && <p className="approval-risk-scope">{scope}</p>}
+          <ul className="approval-risk-reasons">
+            {risk.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+        </div>
+
         {escalation !== null && (
           <div className="approval-escalation" role="alert">
             <strong>
@@ -115,8 +131,8 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
         </dl>
 
         {args !== '' && (
-          <details className="tool-section" open>
-            <summary>{ui('ui.749d765242')}</summary>
+          <details className="tool-section">
+            <summary>{ui('原始参数')}</summary>
             <pre className="mono tool-args">{args}</pre>
           </details>
         )}

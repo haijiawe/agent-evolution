@@ -1,6 +1,6 @@
 // 统计条的折算：只用日志真记下来的时间戳，没记的字段不许补零。
 import { describe, expect, it } from 'vitest';
-import { cacheFactsOf, statsNodesOf, tokenUsageOf } from './sessionStats';
+import { cacheFactsOf, contextFactsOf, statsNodesOf, tokenUsageOf } from './sessionStats';
 import type { Row } from './rows';
 
 function turn(turnNumber: number, phase: 'start' | 'end', ts: number): Row {
@@ -187,5 +187,63 @@ describe('cacheFactsOf', () => {
       provider: 'api.openai.com', requests: 0, undeclared: 1, pruned: 1, prunedBytes: 12, blocked: 0,
     });
     expect(facts?.mode).toBeUndefined();
+  });
+});
+
+describe('contextFactsOf', () => {
+  it('只读最后一次 request/context，并把它后面第一条已落定的回答算成这次请求的用量', () => {
+    const rows: Row[] = [
+      context(1, { model: 'old-model', messages: 2, contextWindow: 32_000 }),
+      assistant(2, 10, { usage: { inputTokens: 90, outputTokens: 10 } }),
+      context(3, {
+        provider: 'api.example.test', model: 'new-model', messages: 5, tools: 3,
+        systemBytes: 400, maxTokens: 8_000, contextWindow: 128_000,
+        pruned: 2, prunedBytes: 300,
+      }),
+      assistant(5, 20, { streaming: true, usage: { uncachedInputTokens: 1_000 } }),
+      assistant(4, 20, {
+        usage: { uncachedInputTokens: 1_000, cacheReadTokens: 200, cacheWriteTokens: 50, outputTokens: 77 },
+      }),
+    ];
+    expect(contextFactsOf(rows)).toEqual({
+      provider: 'api.example.test',
+      model: 'new-model',
+      messages: 5,
+      tools: 3,
+      systemBytes: 400,
+      maxTokens: 8_000,
+      contextWindow: 128_000,
+      pruned: 2,
+      prunedBytes: 300,
+      uncachedInputTokens: 1_000,
+      promptTokens: 1_250,
+      cacheReadTokens: 200,
+      cacheWriteTokens: 50,
+      outputTokens: 77,
+    });
+  });
+
+  it('inputTokens 与缓存桶同时出现时不猜：保留原值，但不造 promptTokens', () => {
+    const rows: Row[] = [
+      context(1),
+      assistant(2, 10, { usage: { inputTokens: 1_000, cacheReadTokens: 400, cacheWriteTokens: 100, outputTokens: 5 } }),
+    ];
+    const facts = contextFactsOf(rows);
+    expect(facts?.uncachedInputTokens).toBeUndefined();
+    expect(facts?.promptTokens).toBeUndefined();
+    expect(facts?.cacheReadTokens).toBe(400);
+    expect(facts?.cacheWriteTokens).toBe(100);
+    expect(facts?.outputTokens).toBe(5);
+  });
+
+  it('没有回答时只报请求事实，不把 0 当作已用量', () => {
+    const facts = contextFactsOf([context(1, { model: 'm', contextWindow: 64_000 })]);
+    expect(facts).toMatchObject({ model: 'm', contextWindow: 64_000, pruned: 0, prunedBytes: 0 });
+    expect(facts?.promptTokens).toBeUndefined();
+    expect(facts?.outputTokens).toBeUndefined();
+  });
+
+  it('没有 request/context 时返回 undefined，界面据此不画上下文账', () => {
+    expect(contextFactsOf([assistant(1, 10, { usage: { inputTokens: 3 } })])).toBeUndefined();
   });
 });

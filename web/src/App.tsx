@@ -11,6 +11,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useS
 import { HearthClient, captureToken } from './api/client';
 import { fetchHealth } from './api/health';
 import type { SessionSummary } from './api/protocol';
+import { StatusAwaitingApproval } from './api/protocol';
 import { setWorkbenchesClient } from './api/workbenches';
 import { AppFrame } from './components/frame/AppFrame';
 import {
@@ -23,6 +24,7 @@ import { DockPanel, type DockTab } from './components/dock/DockPanel';
 import { BrowserPanel } from './components/dock/BrowserPanel';
 import { Presents } from './components/Presents';
 import { openInWorkbench } from './state/openInWorkbench';
+import { readFile } from './api/workbench';
 import { TerminalPanel } from './components/ide/TerminalPanel';
 // The width decision, not the workbench: importing the hook from Workbench.tsx
 // dragged the editor, the diff list and the file tree into the first-screen
@@ -48,11 +50,23 @@ const SettingsPageLazy = lazy(async () => {
   const module = await import('./components/SettingsPage');
   return { default: module.SettingsPage };
 });
+// The command surface is the same deal: it is only rendered while open, so a
+// reader who never presses Ctrl+K never downloads it. Both halves share one
+// chunk because they share one overlay vocabulary.
+const CommandPaletteLazy = lazy(async () => {
+  const module = await import('./components/CommandPalette');
+  return { default: module.CommandPalette };
+});
+const ShortcutsDialogLazy = lazy(async () => {
+  const module = await import('./components/CommandPalette');
+  return { default: module.ShortcutsDialog };
+});
 import { DockStore, KNOWN_DOCK_TABS, withGlobalDockTabs } from './state/dock';
 import { readRightWidth, writeRightWidth } from './state/frame';
 import { TerminalStore } from './state/terminal';
 import { WorkbenchesStore } from './state/workbenches';
 import { dismissNotice, keepNoticeOpen, noteApiFailure, useQuotaNotice } from './state/notice';
+import { loadPins, savePins } from './state/pins';
 import { QuotaNoticeHost } from './vendor/chat/chat/QuotaNoticeHost';
 import { t, useLocale } from './i18n';
 
@@ -103,6 +117,8 @@ export function App({ baseUrl }: AppProps) {
   // it never lingers in the address bar, history or a screenshot.
   const [token] = useState(() => captureToken());
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.hash));
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const locale = useLocale();
 
   // 设置是窗口级 dialog，不是一条把主内容换成设置页的路由：打开时底下的会话
@@ -114,10 +130,7 @@ export function App({ baseUrl }: AppProps) {
     if (route.name !== 'settings') lastRoute.current = route;
   }, [route]);
   const viewRoute = route.name === 'settings' ? lastRoute.current : route;
-
-  useEffect(() => {
-    document.title = t('app.title');
-  }, [locale]);
+  const routeSessionId = viewRoute.name === 'session' ? viewRoute.id : null;
 
   useEffect(() => {
     const onHashChange = (): void => setRoute(parseRoute(window.location.hash));
@@ -157,7 +170,6 @@ export function App({ baseUrl }: AppProps) {
 
   // One terminal per session, owned here: the terminal tab and the compact
   // drawer under the diff must share one socket and one log.
-  const routeSessionId = viewRoute.name === 'session' ? viewRoute.id : null;
   const terminalStore = useMemo(
     () => (routeSessionId === null ? null : new TerminalStore({ sessionId: routeSessionId })),
     [routeSessionId],
@@ -187,34 +199,6 @@ export function App({ baseUrl }: AppProps) {
     };
   }, [api, workbenches]);
 
-  // The sidebar's session list. A counter drops answers that arrive out of
-  // order: creating a session refreshes the list while the mount read may still
-  // be in flight, and the older page must not overwrite the newer one.
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(true);
-  const [sessionsError, setSessionsError] = useState<string | null>(null);
-  const loadSeq = useRef(0);
-  const reloadSessions = useCallback(() => {
-    const mine = (loadSeq.current += 1);
-    setSessionsLoading(true);
-    api.listSessions().then(
-      (page) => {
-        if (mine !== loadSeq.current) return;
-        setSessions(page.sessions);
-        setSessionsError(null);
-        setSessionsLoading(false);
-      },
-      (error: unknown) => {
-        if (mine !== loadSeq.current) return;
-        setSessionsError(error instanceof Error ? error.message : String(error));
-        setSessionsLoading(false);
-      },
-    );
-  }, [api]);
-  useEffect(() => {
-    reloadSessions();
-  }, [reloadSessions, route]);
-
   const open = useCallback((id: string) => {
     window.location.hash = '#/s/' + encodeURIComponent(id);
   }, []);
@@ -232,11 +216,161 @@ export function App({ baseUrl }: AppProps) {
     window.location.hash = previous ?? '#/';
   }, []);
 
+  // The sidebar's session list. A counter drops answers that arrive out of
+  // order: creating a session refreshes the list while the mount read may still
+  // be in flight, and the older page must not overwrite the newer one.
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadSeq = useRef(0);
+  const reloadSessions = useCallback(() => {
+    const mine = (loadSeq.current += 1);
+    setSessionsLoading(true);
+    api.listSessions({ limit: 50 }).then(
+      (page) => {
+        if (mine !== loadSeq.current) return;
+        setSessions(page.sessions);
+        setNextCursor(page.nextCursor === undefined || page.nextCursor === '' ? null : page.nextCursor);
+        setSessionsError(null);
+        setSessionsLoading(false);
+      },
+      (error: unknown) => {
+        if (mine !== loadSeq.current) return;
+        setSessionsError(error instanceof Error ? error.message : String(error));
+        setSessionsLoading(false);
+      },
+    );
+  }, [api]);
+  const loadMoreSessions = useCallback(() => {
+    if (nextCursor === null || loadingMore) return;
+    const mine = loadSeq.current;
+    setLoadingMore(true);
+    api.listSessions({ cursor: nextCursor, limit: 50 }).then(
+      (page) => {
+        if (mine !== loadSeq.current) return;
+        setSessions((current) => {
+          const seen = new Set(current.map((session) => session.id));
+          return [...current, ...page.sessions.filter((session) => !seen.has(session.id))];
+        });
+        setNextCursor(page.nextCursor === undefined || page.nextCursor === '' ? null : page.nextCursor);
+        setLoadingMore(false);
+      },
+      (error: unknown) => {
+        if (mine !== loadSeq.current) return;
+        setSessionsError(error instanceof Error ? error.message : String(error));
+        setLoadingMore(false);
+      },
+    );
+  }, [api, nextCursor, loadingMore]);
+
+  useEffect(() => {
+    reloadSessions();
+  }, [reloadSessions, route]);
+
+  // A list that only reloads on navigation hides the one thing this column is
+  // for: work changing while the reader is looking at something else. Polling
+  // stops while the tab is hidden, and an approval badge disappears on the next
+  // poll after the decision lands — no separate invalidation channel required.
+  useEffect(() => {
+    const tick = (): void => {
+      if (document.visibilityState === 'visible') reloadSessions();
+    };
+    const timer = window.setInterval(tick, 20_000);
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') reloadSessions();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [reloadSessions]);
+
+  // Pins are a browser preference; the log never learns about them.
+  const [pins, setPins] = useState<ReadonlySet<string>>(() => loadPins());
+  const togglePin = useCallback((id: string) => {
+    setPins((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      savePins(next);
+      return next;
+    });
+  }, []);
+
+  const archiveOne = useCallback(
+    (id: string) => {
+      api.archiveSession(id).then(
+        () => reloadSessions(),
+        (error: unknown) => setSessionsError(error instanceof Error ? error.message : String(error)),
+      );
+    },
+    [api, reloadSessions],
+  );
+  const archiveMany = useCallback(
+    (ids: string[]) => {
+      void Promise.all(ids.map((id) => api.archiveSession(id))).then(
+        () => reloadSessions(),
+        (error: unknown) => setSessionsError(error instanceof Error ? error.message : String(error)),
+      );
+    },
+    [api, reloadSessions],
+  );
+  const deleteOne = useCallback(
+    (id: string) => {
+      const session = sessions.find((candidate) => candidate.id === id);
+      const label = (session?.title ?? '').trim() === '' ? id : (session?.title ?? '');
+      if (!window.confirm(t('删除会话「{title}」？日志会被移除，不能撤销。', { title: label }))) return;
+      api.deleteSession(id).then(
+        () => {
+          if (routeSessionId === id) back();
+          reloadSessions();
+        },
+        (error: unknown) => setSessionsError(error instanceof Error ? error.message : String(error)),
+      );
+    },
+    [api, sessions, routeSessionId, back, reloadSessions],
+  );
+
+  // The tab title is the only notification channel this build has. Say the
+  // number, not a dot: "2" tells the reader whether to switch now.
+  const waitingCount = sessions.filter((session) => session.status === StatusAwaitingApproval).length;
+  useEffect(() => {
+    document.title = waitingCount > 0 ? `${String(waitingCount)} · ${t('app.title')}` : t('app.title');
+  }, [waitingCount, locale]);
+
   // Alt+N starts a new session. Not Ctrl+N: Chrome and Edge reserve that for a
   // new browser window and a page cannot take it back, so a Ctrl+N hint would be
   // a shortcut that works in some hosts and silently does nothing in others.
+  //
+  // Ctrl/Cmd+K and `?` live here too. `?` is ignored while the focus is in a
+  // field: a question mark in a prompt is text, not a command.
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      const target = event.target;
+      const typing =
+        target instanceof HTMLElement &&
+        (target.closest('input, textarea, select, [contenteditable="true"]') !== null ||
+          target.isContentEditable);
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        setCommandOpen((open) => !open);
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === '?' && !typing) {
+        event.preventDefault();
+        setCommandOpen(false);
+        setShortcutsOpen(true);
+        return;
+      }
+      if (event.key === 'Escape' && !typing) {
+        setCommandOpen(false);
+        setShortcutsOpen(false);
+        return;
+      }
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (event.key !== 'n' && event.key !== 'N') return;
       event.preventDefault();
@@ -266,6 +400,8 @@ export function App({ baseUrl }: AppProps) {
     },
     [workbenches, reloadSessions, open],
   );
+
+  const searchMessages = useCallback((query: string) => api.searchAll(query, 12), [api]);
 
   // --- frame geometry -------------------------------------------------------
   const [viewport, setViewport] = useState(() => window.innerWidth);
@@ -392,6 +528,35 @@ export function App({ baseUrl }: AppProps) {
     docks.setOpen(sessionId, next);
   }, [docks, sessionId, dock.open, dock.fullscreen]);
 
+  const toggleSidebar = useCallback(() => {
+    onCollapsedChange(!collapsed);
+  }, [onCollapsedChange, collapsed]);
+
+  const openPlanPanel = useCallback(() => {
+    if (sessionId === '') return;
+    dockTouched.current.add(sessionId);
+    docks.setOpen(sessionId, true);
+    docks.setActive(sessionId, 'plan');
+    // The strip disappears with the switch; put focus on the tab it opened
+    // instead of dropping it on <body>.
+    window.setTimeout(() => {
+      document.getElementById('dock-tab-plan')?.focus();
+    }, 0);
+  }, [docks, sessionId]);
+
+  const openChangesPanel = useCallback(() => {
+    if (sessionId === '') return;
+    // The reader asked for the per-turn list from the chat footer: open the
+    // track if it was closed and make sure the files page is the one that will
+    // carry it. Workbench itself switches the centre pane to the per-turn view
+    // on the request counter.
+    dockTouched.current.add(sessionId);
+    docks.setOpen(sessionId, true);
+    docks.setActive(sessionId, 'files');
+  }, [docks, sessionId]);
+
+  const loadArtifact = useCallback((path: string) => readFile(sessionId, path), [sessionId]);
+
   const workspaces = useMemo(() => {
     const seen: string[] = [];
     for (const session of sessions) {
@@ -447,6 +612,14 @@ export function App({ baseUrl }: AppProps) {
               onRetry={reloadSessions}
               onToggleCollapsed={() => onCollapsedChange(!collapsed)}
               version={version}
+              pins={pins}
+              onTogglePin={togglePin}
+              onArchive={archiveOne}
+              onArchiveMany={archiveMany}
+              onDelete={deleteOne}
+              hasMore={nextCursor !== null}
+              loadingMore={loadingMore}
+              onLoadMore={loadMoreSessions}
             />
           }
           right={
@@ -474,6 +647,10 @@ export function App({ baseUrl }: AppProps) {
                 presents={
                   <Presents
                     load={() => api.presents()}
+                    workspace={
+                      sessions.find((session) => session.id === viewRoute.id)?.workspace ?? undefined
+                    }
+                    loadFile={loadArtifact}
                     onOpen={(path) => {
                       dockTouched.current.add(viewRoute.id);
                       docks.setOpen(viewRoute.id, true);
@@ -514,25 +691,8 @@ export function App({ baseUrl }: AppProps) {
               {...(terminalStore === null ? {} : { terminalStore })}
               planSlot={planSlot}
               planSummarySlot={planSummarySlot}
-              onOpenPlan={() => {
-                dockTouched.current.add(viewRoute.id);
-                docks.setOpen(viewRoute.id, true);
-                docks.setActive(viewRoute.id, 'plan');
-                // The strip disappears with the switch; put focus on the tab it
-                // opened instead of dropping it on <body>.
-                window.setTimeout(() => {
-                  document.getElementById('dock-tab-plan')?.focus();
-                }, 0);
-              }}
-              onOpenChanges={() => {
-                // The reader asked for the per-turn list from the chat footer:
-                // open the track if it was closed and make sure the files page
-                // is the one that will carry it. Workbench itself switches the
-                // centre pane to the per-turn view on the request counter.
-                dockTouched.current.add(viewRoute.id);
-                docks.setOpen(viewRoute.id, true);
-                docks.setActive(viewRoute.id, 'files');
-              }}
+              onOpenPlan={openPlanPanel}
+              onOpenChanges={openChangesPanel}
               onWorkbenchKnown={onWorkbenchKnown}
             />
           ) : (
@@ -577,6 +737,29 @@ export function App({ baseUrl }: AppProps) {
         renderSlotChain={(_key, _owner, options) => options.fallback}
         t={t}
       />
+      {commandOpen ? (
+        <Suspense fallback={null}>
+          <CommandPaletteLazy
+            open
+            sessions={sessions}
+            activeId={routeSessionId}
+            onClose={() => setCommandOpen(false)}
+            onOpenSession={open}
+            onNew={back}
+            onSettings={settings}
+            onToggleSidebar={toggleSidebar}
+            onOpenPlan={openPlanPanel}
+            onOpenChanges={openChangesPanel}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            searchAll={searchMessages}
+          />
+        </Suspense>
+      ) : null}
+      {shortcutsOpen ? (
+        <Suspense fallback={null}>
+          <ShortcutsDialogLazy open onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

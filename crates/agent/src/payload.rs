@@ -200,6 +200,7 @@ pub fn request_context(
     tools: usize,
     temperature: Option<f64>,
     max_tokens: Option<i64>,
+    context_window: usize,
     stop: &[String],
     system_bytes: usize,
     system_fingerprint: &str,
@@ -219,6 +220,12 @@ pub fn request_context(
     }
     if let Some(max_tokens) = max_tokens {
         m.insert("maxTokens".into(), json!(max_tokens));
+    }
+    // Zero is "the operator did not state a window", not a window of zero. The
+    // loop never guesses one from the model name, and a reader must be able to
+    // tell the difference between "small window" and "unrecorded".
+    if context_window > 0 {
+        m.insert("contextWindow".into(), json!(context_window));
     }
     if !stop.is_empty() {
         m.insert("stop".into(), json!(stop));

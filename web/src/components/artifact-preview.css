@@ -1,0 +1,106 @@
+/* Read-only artifact viewer inside the handoff pane. */
+
+.artifact-preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+
+.artifact-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-open {
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+
+.artifact-note {
+  margin: 8px;
+  font-size: 11px;
+}
+
+.artifact-parse-error {
+  color: var(--warn);
+}
+
+.artifact-error {
+  margin: 8px;
+}
+
+.artifact-markdown {
+  max-height: 42vh;
+  overflow: auto;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.artifact-pre {
+  max-height: 42vh;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.artifact-table-wrap {
+  max-height: 42vh;
+  overflow: auto;
+}
+
+.artifact-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 11px;
+}
+
+.artifact-table th,
+.artifact-table td {
+  max-width: 220px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.artifact-html {
+  width: 100%;
+  height: 320px;
+  border: 0;
+  background: #fff;
+}

@@ -663,6 +663,76 @@ body {
   color: var(--text-muted);
 }
 
+/* The risk card answers the first three questions in order: what is it doing,
+ * where, and why is it at this level. The raw JSON stays one disclosure below,
+ * because a person should not have to parse it to understand the ask. */
+.approval-risk {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  font-size: 12px;
+}
+
+.approval-risk-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.approval-risk-level {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 17px;
+}
+
+.approval-risk-level-medium {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.approval-risk-level-high,
+.approval-risk-level-critical {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.approval-risk-action {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.approval-risk-scope {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.approval-risk-reasons {
+  margin: 5px 0 0;
+  padding-left: 16px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.approval-risk-high,
+.approval-risk-critical {
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+}
+
+.approval-risk-medium {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
 /* The one approval that removes the sandbox. Tinted, not coloured red for its
  * own sake: the operator has to see that this call is different in kind from a
  * normal in-workspace write before they press allow. */
@@ -1202,6 +1272,43 @@ body {
   margin: 10px 0 0;
   padding: 0;
   list-style: none;
+}
+
+/* The handoff pane is also the acceptance desk: a list of deliveries plus the
+   one the reader asked to inspect. In the narrow dock the list stays above the
+   preview; the preview itself scrolls. */
+.presents-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  margin-top: 10px;
+}
+
+.presents-workspace .presents-list {
+  margin-top: 0;
+}
+
+.presents-workspace-split .presents-list {
+  max-height: 42%;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.present-row-selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.present-select {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.present-select-on {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .present-row {

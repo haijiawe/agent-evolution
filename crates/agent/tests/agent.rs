@@ -1534,6 +1534,9 @@ fn the_request_context_row_names_what_went_out() {
     opt.clock = fixed_clock();
     // What the CLI sets when the base URL named a host.
     opt.provider_name = "api.example.test:8443".into();
+    // An operator-stated window travels with the request facts. Zero (the
+    // default) means "not stated" and is omitted; this test pins the stated form.
+    opt.context.window_tokens = 128_000;
     let agent = Agent::new(opt).expect("new agent");
 
     let (_result, error) = agent.run("ping");
@@ -1563,6 +1566,7 @@ fn the_request_context_row_names_what_went_out() {
     // Nothing was configured, so the sampling members are absent, not null.
     assert!(payload.get("temperature").is_none());
     assert!(payload.get("maxTokens").is_none());
+    assert_eq!(payload["contextWindow"], json!(128_000));
     assert!(payload.get("stop").is_none());
 }
 
@@ -1591,6 +1595,10 @@ fn a_request_with_no_named_endpoint_omits_the_provider() {
     assert!(
         payload.get("provider").is_none(),
         "an unstated endpoint must be absent, not empty: {payload}"
+    );
+    assert!(
+        payload.get("contextWindow").is_none(),
+        "an unstated window must be absent, not zero: {payload}"
     );
 }
 

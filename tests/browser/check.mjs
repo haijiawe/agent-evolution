@@ -32,6 +32,10 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const IS_WINDOWS = process.platform === 'win32';
+// CDP modifier bits: Alt=1, Ctrl=2, Meta=4, Shift=8. The UI accepts either
+// Ctrl+K or Cmd+K; use the platform's own command key so the gate tests the
+// gesture a user would actually make.
+const COMMAND_MODIFIER = process.platform === 'darwin' ? 4 : 2;
 const EXE = IS_WINDOWS ? 'hearth.exe' : 'hearth';
 
 const USAGE = `usage: node tests/browser/check.mjs [flags]
@@ -393,16 +397,21 @@ function temporaryRoot() {
 const GATE_REPLY = 'BROWSER GATE TURN OK';
 const APPROVAL_PROMPT = 'BROWSER GATE APPROVAL';
 const APPROVAL_REPLY = 'BROWSER GATE APPROVAL OK';
+const PRESENT_PROMPT = 'BROWSER GATE PRESENT';
+const PRESENT_REPLY = 'BROWSER GATE PRESENT OK';
+const PRESENT_FILE = 'gate-note.md';
+const PRESENT_MARKER = 'Browser Gate Preview';
 const GATE_TOOL_CALL = 'call_browser_gate';
+const PRESENT_TOOL_CALL = 'call_browser_present';
 
-function requestHasText(request, text) {
-  return JSON.stringify(request.messages ?? []).includes(text);
-}
-
-function requestHasToolResult(request) {
-  return (request.messages ?? []).some(
-    (message) => message.role === 'tool' || message.role === 'function',
-  );
+function lastUserText(request) {
+  const messages = request.messages ?? [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') {
+      return JSON.stringify(messages[index].content ?? '');
+    }
+  }
+  return '';
 }
 
 function startMockProvider() {
@@ -448,9 +457,7 @@ function startMockProvider() {
         res.write('data: [DONE]\n\n');
         res.end();
       };
-      if (requestHasToolResult(parsed)) {
-        text(APPROVAL_REPLY);
-      } else if (requestHasText(parsed, APPROVAL_PROMPT)) {
+      const toolCall = (id, name, args) => {
         res.write(
           chunk({
             role: 'assistant',
@@ -458,16 +465,9 @@ function startMockProvider() {
             tool_calls: [
               {
                 index: 0,
-                id: GATE_TOOL_CALL,
+                id,
                 type: 'function',
-                function: {
-                  name: 'fs_write',
-                  arguments: JSON.stringify({
-                    path: '../outside.txt',
-                    content: 'browser gate\n',
-                    escalate: true,
-                  }),
-                },
+                function: { name, arguments: JSON.stringify(args) },
               },
             ],
           }),
@@ -475,6 +475,26 @@ function startMockProvider() {
         res.write(chunk({}, 'tool_calls'));
         res.write('data: [DONE]\n\n');
         res.end();
+      };
+      const lastMessage = (parsed.messages ?? []).at(-1);
+      const lastIsToolResult =
+        lastMessage?.role === 'tool' || lastMessage?.role === 'function';
+      const currentUser = lastUserText(parsed);
+      if (lastIsToolResult) {
+        // A present result carries the relative path it handed over; the
+        // approval result carries the escalated outside path.
+        text(JSON.stringify(parsed.messages ?? []).includes(PRESENT_FILE) ? PRESENT_REPLY : APPROVAL_REPLY);
+      } else if (currentUser.includes(APPROVAL_PROMPT)) {
+        toolCall(GATE_TOOL_CALL, 'fs_write', {
+          path: '../outside.txt',
+          content: 'browser gate\n',
+          escalate: true,
+        });
+      } else if (currentUser.includes(PRESENT_PROMPT)) {
+        toolCall(PRESENT_TOOL_CALL, 'present', {
+          path: PRESENT_FILE,
+          description: 'Browser gate preview',
+        });
       } else {
         text(GATE_REPLY);
       }
@@ -802,6 +822,102 @@ async function assertTurn(cdp, provider, timeoutMs) {
   return `turn reply=${JSON.stringify(GATE_REPLY)} requests=${provider.requests.length}`;
 }
 
+async function pressKey(cdp, { key, code, windowsVirtualKeyCode, modifiers = 0 }) {
+  const base = { key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode, modifiers };
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+}
+
+async function assertTaskControls(cdp, timeoutMs) {
+  const search = '.nav-search input';
+  await waitSelector(cdp, search, timeoutMs, 'sidebar search');
+  await waitVisible(cdp, search, timeoutMs, 'sidebar search');
+  const placeholder = await cdp.evaluate(
+    `document.querySelector(${JSON.stringify(search)})?.getAttribute('placeholder') || ''`,
+  );
+  if (!placeholder.includes('搜索')) {
+    fail(`browser-check: sidebar search placeholder is ${JSON.stringify(placeholder)}`);
+  }
+
+  const filters = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.nav-filter')).map((el) => (el.textContent || '').trim())`,
+  );
+  for (const label of ['全部', '待批', '固定', '归档']) {
+    if (!filters.some((text) => text.startsWith(label))) {
+      fail(`browser-check: sidebar filter ${JSON.stringify(label)} is missing (got ${JSON.stringify(filters)})`);
+    }
+  }
+  const pressed = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.nav-filter[aria-pressed="true"]')).map((el) => (el.textContent || '').trim())`,
+  );
+  if (!pressed.some((text) => text.startsWith('全部'))) {
+    fail(`browser-check: the default filter is not 全部 (got ${JSON.stringify(pressed)})`);
+  }
+
+  await cdp.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.nav-filter')).find((el) => (el.textContent || '').trim().startsWith('待批'));
+    button?.click();
+    return true;
+  })()`);
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const button = Array.from(document.querySelectorAll('.nav-filter')).find((el) => (el.textContent || '').trim().startsWith('待批'));
+      return button?.getAttribute('aria-pressed') === 'true';
+    })()`,
+    timeoutMs,
+    'the 待批 filter to become active',
+  );
+  await cdp.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.nav-filter')).find((el) => (el.textContent || '').trim().startsWith('全部'));
+    button?.click();
+    return true;
+  })()`);
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const button = Array.from(document.querySelectorAll('.nav-filter')).find((el) => (el.textContent || '').trim().startsWith('全部'));
+      return button?.getAttribute('aria-pressed') === 'true';
+    })()`,
+    timeoutMs,
+    'the 全部 filter to become active again',
+  );
+
+  return 'console sidebar search filters=4';
+}
+
+async function assertContextLedger(cdp, timeoutMs) {
+  await waitSelector(cdp, '.context-ledger', timeoutMs, 'context ledger');
+  await waitVisible(cdp, '.context-ledger', timeoutMs, 'context ledger');
+  const ledger = await cdp.evaluate(
+    `(document.querySelector('.context-ledger')?.innerText || '').trim()`,
+  );
+  if (!ledger.includes('上下文')) {
+    fail(`browser-check: context ledger does not name itself: ${JSON.stringify(ledger)}`);
+  }
+  return `context ledger ${JSON.stringify(ledger.split('\n')[0])}`;
+}
+
+async function assertCommandPalette(cdp, timeoutMs) {
+  await pressKey(cdp, { key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: COMMAND_MODIFIER });
+  await waitSelector(cdp, '.cmdk-dialog', timeoutMs, 'command palette');
+  await waitVisible(cdp, '.cmdk-dialog', timeoutMs, 'command palette');
+  const label = await cdp.evaluate(
+    `document.querySelector('.cmdk-dialog')?.getAttribute('aria-label') || ''`,
+  );
+  if (label !== '命令面板') {
+    fail(`browser-check: command palette is labelled ${JSON.stringify(label)}, expected 命令面板`);
+  }
+  await pressKey(cdp, { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.cmdk-dialog') === null`,
+    timeoutMs,
+    'the command palette to close',
+  );
+  return 'command palette Ctrl+K open Escape close';
+}
+
 async function assertApprovalTurn(cdp, provider, timeoutMs) {
   await submitComposer(cdp, APPROVAL_PROMPT, timeoutMs);
 
@@ -811,7 +927,7 @@ async function assertApprovalTurn(cdp, provider, timeoutMs) {
   const text = await cdp.evaluate(
     `(document.querySelector(${JSON.stringify(dialog)})?.innerText || '').trim()`,
   );
-  for (const expected of ['工作区外访问', 'fs_write', GATE_TOOL_CALL]) {
+  for (const expected of ['工作区外访问', 'fs_write', GATE_TOOL_CALL, '范围：工作区外', '只对这一次调用生效']) {
     if (!text.includes(expected)) {
       fail(`browser-check: approval dialog did not show ${JSON.stringify(expected)}`);
     }
@@ -834,10 +950,58 @@ async function assertApprovalTurn(cdp, provider, timeoutMs) {
   if (provider.requests.length < 3) {
     fail(`browser-check: expected a request after the tool result, got ${provider.requests.length}`);
   }
-  if (!provider.requests.some(requestHasToolResult)) {
+  if (
+    !provider.requests.some((request) =>
+      (request.messages ?? []).some(
+        (message) => message.role === 'tool' || message.role === 'function',
+      ),
+    )
+  ) {
     fail('browser-check: the provider never received the tool result after the approval');
   }
   return `approval tool=${GATE_TOOL_CALL} reply=${JSON.stringify(APPROVAL_REPLY)} requests=${provider.requests.length}`;
+}
+
+async function assertPresentPreview(cdp, timeoutMs) {
+  await submitComposer(cdp, PRESENT_PROMPT, timeoutMs);
+  await waitForExpression(
+    cdp,
+    `document.body.innerText.includes(${JSON.stringify(PRESENT_REPLY)})`,
+    timeoutMs,
+    'the reply after presenting a file',
+  );
+
+  const tab = '[data-testid="dock-tab-presents"]';
+  await waitSelector(cdp, tab, timeoutMs, 'presents tab');
+  await waitVisible(cdp, tab, timeoutMs, 'presents tab');
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(tab)}).click(); true`);
+  await waitSelector(cdp, '.present-row .present-select', timeoutMs, 'present row');
+  await cdp.evaluate(`document.querySelector('.present-row .present-select').click(); true`);
+
+  const preview = '[data-artifact-preview]';
+  await waitSelector(cdp, preview, timeoutMs, 'artifact preview');
+  await waitVisible(cdp, preview, timeoutMs, 'artifact preview');
+  await waitForExpression(
+    cdp,
+    `(document.querySelector(${JSON.stringify(preview)} + ' .artifact-markdown')?.innerText || '').includes(${JSON.stringify(PRESENT_MARKER)})`,
+    timeoutMs,
+    'the markdown preview to finish loading',
+  );
+  const text = await cdp.evaluate(
+    `(document.querySelector(${JSON.stringify(preview)})?.innerText || '').trim()`,
+  );
+  const label = await cdp.evaluate(
+    `document.querySelector(${JSON.stringify(preview)})?.getAttribute('aria-label') || ''`,
+  );
+  if (label !== '交付预览') {
+    fail(`browser-check: artifact preview label is ${JSON.stringify(label)}`);
+  }
+  for (const expected of [PRESENT_FILE, PRESENT_MARKER]) {
+    if (!text.includes(expected)) {
+      fail(`browser-check: artifact preview did not show ${JSON.stringify(expected)}: ${JSON.stringify(text.slice(0, 300))}`);
+    }
+  }
+  return `present preview ${PRESENT_FILE} markdown`;
 }
 
 async function assertNarrow(cdp, timeoutMs) {
@@ -915,6 +1079,12 @@ async function main() {
   const binary = hearthBinary(opts.binary);
   const browser = browserBinary(opts.browser);
   const temp = temporaryRoot();
+  const workspace = path.join(temp, 'workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.writeFileSync(
+    path.join(workspace, PRESENT_FILE),
+    `# ${PRESENT_MARKER}\n\nDelivered from the real browser gate.\n`,
+  );
   const evidenceDir = opts.screenshotDir;
   const checks = [];
   let provider = null;
@@ -965,8 +1135,12 @@ async function main() {
     checks.push(await assertCookie(cdp, opts.timeoutMs));
     checks.push(await assertWebSocket(cdp, opts.timeoutMs));
     checks.push(await assertUi(cdp, opts.timeoutMs));
+    checks.push(await assertTaskControls(cdp, opts.timeoutMs));
+    checks.push(await assertCommandPalette(cdp, opts.timeoutMs));
     checks.push(await assertTurn(cdp, provider, opts.timeoutMs));
+    checks.push(await assertContextLedger(cdp, opts.timeoutMs));
     checks.push(await assertApprovalTurn(cdp, provider, opts.timeoutMs));
+    checks.push(await assertPresentPreview(cdp, opts.timeoutMs));
     consoleFailures(cdp, { allowAbortedWebSocket: true });
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');

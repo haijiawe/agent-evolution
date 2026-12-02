@@ -8,15 +8,20 @@
 //
 //   * A remote handoff can be opened only when the manifest recorded the host
 //     and workspace (the `remote` object) and the caller supplied a workspace
-//     opener. A local absolute path is still shown as text: the browser's file
-//     routes take workspace-relative paths, and inventing one from an absolute
-//     path would be a guess.
+//     opener. A local absolute path is shown as text unless the caller also
+//     supplied the session workspace, in which case it is converted to the
+//     workspace-relative path the file routes actually accept. Without that
+//     fact, inventing a relative path from an absolute one would be a guess.
 //   * It cannot tell whether the file still exists. The manifest records the
 //     size the file had when it was presented, and the pane labels it that way.
 //   * It does not hide the fact that the list is partial. `skipped` and
 //     `truncated` are shown as their own sentence, because a short list that
 //     looks complete is worse than a short list that says it is short.
-import { useEffect, useRef, useState } from 'react';
+//
+// When `loadFile` is supplied, selecting a local handoff renders its text in
+// place: markdown, JSON, CSV/TSV, HTML (in an empty sandbox) or plain text. The
+// workbench route stays available for binary, truncated and full-fidelity cases.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   baseName,
   formatBytes,
@@ -26,8 +31,9 @@ import {
   type Present,
   type PresentReport,
 } from '../api/presents';
+import type { FileText } from '../api/workbench';
 import { t as ui } from '../i18n';
-
+import { ArtifactPreview } from './ArtifactPreview';
 
 export interface PresentsProps {
   /**
@@ -41,32 +47,96 @@ export interface PresentsProps {
    */
   load: () => Promise<unknown>;
   /**
-   * Ask the host to open a remote handoff. The argument is workspace-relative,
-   * already derived from the manifest's `remote` pair. Returning false means
-   * the host has no workbench to receive it, and the pane says so rather than
-   * pretending the click opened something.
+   * Ask the host to open a handoff. The argument is workspace-relative when the
+   * conversion succeeded, or derived from the manifest's `remote` pair.
+   * Returning false means the host has no workbench to receive it, and the pane
+   * says so rather than pretending the click opened something.
    */
   onOpen?: (path: string) => boolean;
+  /** The session workspace, used only to turn an absolute local path into a
+   * workspace-relative path. Absent means local paths stay read-only text. */
+  workspace?: string;
+  /** Reads one workspace-relative file for the inline preview. */
+  loadFile?: (path: string) => Promise<FileText>;
 }
 
 function describeError(cause: unknown): string {
-  return cause instanceof Error ? cause.message : ui("dyn.61b0382ae1");
+  return cause instanceof Error ? cause.message : ui('dyn.61b0382ae1');
 }
 
 function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
+function normalizePath(path: string): string {
+  let value = path.trim();
+  if (value.startsWith('\\\\?\\UNC\\')) value = `\\\\${value.slice(8)}`;
+  else if (value.startsWith('\\\\?\\')) value = value.slice(4);
+  return value.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function isAbsolute(path: string): boolean {
+  return path.startsWith('/') || /^[A-Za-z]:\//.test(path);
+}
+
+/**
+ * The workspace-relative spelling of a presented path, or null when the path is
+ * absolute but outside the workspace (or the workspace is unknown).
+ *
+ * A Windows workspace is compared case-insensitively; a POSIX one is not. A
+ * relative path is already what the file route takes, so it passes through.
+ * This function does not decide whether the server will allow the read: the
+ * server owns containment, and this only stops the browser from guessing.
+ */
+export function workspaceRelativePath(path: string, workspace: string | undefined): string | null {
+  const target = normalizePath(path);
+  if (target === '') return null;
+  if (!isAbsolute(target)) return target.replace(/^\.\//, '');
+  if (workspace === undefined) return null;
+  const root = normalizePath(workspace);
+  if (root === '') return null;
+  const windows = /^[A-Za-z]:\//.test(target) || target.startsWith('//');
+  const left = windows ? target.toLowerCase() : target;
+  const right = windows ? root.toLowerCase() : root;
+  if (left === right) return '';
+  if (!left.startsWith(`${right}/`)) return null;
+  return target.slice(root.length + 1);
+}
+
+function previewPathOf(handoff: Present, workspace: string | undefined): string | null {
+  if (handoff.remote !== undefined) return null;
+  return workspaceRelativePath(handoff.path, workspace);
+}
+
+function openPathOf(handoff: Present, workspace: string | undefined): string | null {
+  const remote = openablePath(handoff);
+  if (remote !== null) return remote;
+  const relative = previewPathOf(handoff, workspace);
+  return relative === null || relative === '' ? null : relative;
+}
+
+function presentKey(handoff: Present): string {
+  return `${String(handoff.ts)}:${handoff.path}`;
+}
+
 function HandoffRow({
   handoff,
+  workspace,
+  selected,
   onOpen,
+  onSelect,
+  previewable,
 }: {
   handoff: Present;
+  workspace: string | undefined;
+  selected: boolean;
   onOpen: ((path: string) => boolean) | undefined;
+  onSelect: (() => void) | undefined;
+  previewable: boolean;
 }) {
-  const openPath = openablePath(handoff);
+  const openPath = openPathOf(handoff, workspace);
   return (
-    <li className="present-row">
+    <li className={`present-row${selected ? ' present-row-selected' : ''}`}>
       <div className="present-head">
         <span className="mono present-name" title={handoff.path}>
           {baseName(handoff.path)}
@@ -77,6 +147,16 @@ function HandoffRow({
         <time className="muted mono present-when" dateTime={handoff.ts > 0 ? new Date(handoff.ts).toISOString() : undefined}>
           {formatWhen(handoff.ts)}
         </time>
+        {previewable && onSelect !== undefined && (
+          <button
+            type="button"
+            className={`button button-ghost present-select${selected ? ' present-select-on' : ''}`}
+            aria-pressed={selected}
+            onClick={onSelect}
+          >
+            {selected ? ui('正在预览') : ui('预览')}
+          </button>
+        )}
       </div>
       {handoff.description !== '' && <p className="present-description">{handoff.description}</p>}
       {onOpen !== undefined && openPath !== null ? (
@@ -101,12 +181,13 @@ function HandoffRow({
   );
 }
 
-export function Presents({ load, onOpen }: PresentsProps) {
+export function Presents({ load, onOpen, workspace, loadFile }: PresentsProps) {
   const [report, setReport] = useState<PresentReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [reading, setReading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
 
   // Held in a ref so a parent passing a fresh arrow each render does not become
   // a fetch loop; the effect re-runs only on an explicit retry.
@@ -124,6 +205,7 @@ export function Presents({ load, onOpen }: PresentsProps) {
       .then((value: unknown) => {
         if (!live) return;
         setReport(parseReport(value));
+        setSelected(null);
       })
       .catch((cause: unknown) => {
         if (!live) return;
@@ -150,6 +232,13 @@ export function Presents({ load, onOpen }: PresentsProps) {
         return sent;
       };
 
+  const chosen = useMemo(
+    () => handoffs.find((handoff) => presentKey(handoff) === selected) ?? null,
+    [handoffs, selected],
+  );
+  const chosenPath = chosen === null ? null : previewPathOf(chosen, workspace);
+  const previewReady = chosen !== null && chosenPath !== null && chosenPath !== '' && loadFile !== undefined;
+
   return (
     <section className="presents" aria-label={ui('ui.3973ef8efa')}>
       <div className="presents-head">
@@ -162,7 +251,7 @@ export function Presents({ load, onOpen }: PresentsProps) {
           }}
           disabled={reading}
         >
-          {reading && report === null ? ui("dyn.fcabadb2a7") : ui("dyn.7784972fc8")}
+          {reading && report === null ? ui('dyn.fcabadb2a7') : ui('dyn.7784972fc8')}
         </button>
       </div>
       <p className="muted presents-note">{ui('ui.af0a9df8b1')}<code>present</code>{ui('ui.b6deab2e1a')}</p>
@@ -184,23 +273,44 @@ export function Presents({ load, onOpen }: PresentsProps) {
       )}
 
       {handoffs.length > 0 && report !== null && (
-        <>
+        <div className={`presents-workspace${previewReady ? ' presents-workspace-split' : ''}`}>
           <ul className="presents-list">
-            {handoffs.map((handoff) => (
-              <HandoffRow
-                key={`${String(handoff.ts)}:${handoff.path}`}
-                handoff={handoff}
-                onOpen={open}
-              />
-            ))}
+            {handoffs.map((handoff) => {
+              const relative = previewPathOf(handoff, workspace);
+              return (
+                <HandoffRow
+                  key={presentKey(handoff)}
+                  handoff={handoff}
+                  workspace={workspace}
+                  selected={selected === presentKey(handoff)}
+                  onOpen={open}
+                  previewable={loadFile !== undefined && relative !== null && relative !== ''}
+                  onSelect={() => setSelected((current) => (current === presentKey(handoff) ? null : presentKey(handoff)))}
+                />
+              );
+            })}
           </ul>
+          {previewReady && chosenPath !== null && loadFile !== undefined && (
+            <ArtifactPreview
+              path={chosenPath}
+              loadFile={loadFile}
+              {...(open === undefined ? {} : { onOpenInWorkbench: open })}
+            />
+          )}
+          {chosen !== null && !previewReady && (
+            <p className="muted presents-note">
+              {chosen.remote !== undefined
+                ? ui('远端交付物不在本机工作区，不能在这里预览；用工作台打开。')
+                : ui('这个交付物没有可预览的工作区相对路径；用工作台打开。')}
+            </p>
+          )}
           {(report.skipped > 0 || report.truncated || report.note !== null) && (
             <p className="muted presents-partial">
               {report.skipped > 0 && <>{plural(report.skipped, ui('presents.lines'), ui('presents.lines'))}{ui('ui.05c9d08227')}</>}
               {report.truncated && <>{ui('ui.3c6e0a815e')}</>}
               {report.note !== null && <>{report.note} </>}{ui('ui.2507ccdd6b')}</p>
           )}
-        </>
+        </div>
       )}
     </section>
   );

@@ -1,0 +1,190 @@
+/* The context chip and its disclosure. The chip sits in .chat-stats; the panel
+ * opens upward because the stats row is already at the bottom of the centre
+ * column, above the composer. */
+.context-ledger {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.context-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.context-pill::-webkit-details-marker {
+  display: none;
+}
+
+.context-pill:hover,
+.context-pill:focus-visible {
+  background: var(--overlay-1);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.context-pill-label {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.context-pill-value {
+  font-family: var(--ui-font-family-code);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.context-pill-good .context-pill-value {
+  color: var(--alias-state-success-primary);
+}
+
+.context-pill-warn .context-pill-value {
+  color: var(--warn);
+}
+
+.context-pill-bad .context-pill-value {
+  color: var(--bad);
+}
+
+.context-meter {
+  display: inline-block;
+  width: 42px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.context-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.context-pill-warn .context-meter > span {
+  background: var(--warn);
+}
+
+.context-pill-bad .context-meter > span {
+  background: var(--bad);
+}
+
+.context-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(70vh, 460px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.context-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.context-panel-head strong {
+  font-size: 12px;
+}
+
+.context-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0 0;
+}
+
+.context-grid dt {
+  color: var(--text-muted);
+}
+
+.context-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.context-grid-bottom {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.context-occupancy {
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+}
+
+.context-occupancy-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.context-bar {
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.context-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.context-bar-warn {
+  background: var(--warn);
+}
+
+.context-bar-bad {
+  background: var(--bad);
+}
+
+.context-note {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+}
+
+.context-foot {
+  margin: 10px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .context-panel {
+    position: fixed;
+    right: 12px;
+    bottom: 64px;
+    width: calc(100vw - 24px);
+  }
+}

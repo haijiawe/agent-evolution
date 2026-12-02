@@ -1580,6 +1580,7 @@ impl Agent {
                 req.tools.len(),
                 req.temperature,
                 req.max_tokens,
+                self.opt.context.window_tokens,
                 &req.stop,
                 system_bytes,
                 &system_fingerprint,

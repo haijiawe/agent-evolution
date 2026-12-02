@@ -290,3 +290,136 @@ describe('Sidebar', () => {
     expect(sessions.map((s) => s.id)).toEqual(before);
   });
 });
+
+describe('Sidebar task controls', () => {
+  it('searches title, workspace, model and id; Escape clears the box', () => {
+    const sessions = [
+      summary({ id: 's-alpha', title: 'Fix login', workspace: 'D:\\one', model: 'claude' }),
+      summary({ id: 's-beta', title: 'Write docs', workspace: 'D:\\two', model: 'gpt' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions })} />);
+    const input = live.container.querySelector('.nav-search input') as HTMLInputElement;
+    expect(input).not.toBeNull();
+
+    const type = (value: string): void => {
+      interact(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    type('login');
+    expect([...live.container.querySelectorAll('.nav-session')].map((row) => row.getAttribute('data-session-id')))
+      .toEqual(['s-alpha']);
+    type('gpt');
+    expect([...live.container.querySelectorAll('.nav-session')].map((row) => row.getAttribute('data-session-id')))
+      .toEqual(['s-beta']);
+    type('s-alpha');
+    expect([...live.container.querySelectorAll('.nav-session')].map((row) => row.getAttribute('data-session-id')))
+      .toEqual(['s-alpha']);
+    type('nothing');
+    expect(live.container.textContent).toContain('没有符合条件的会话');
+
+    interact(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(input.value).toBe('');
+    expect(live.container.querySelectorAll('.nav-session')).toHaveLength(2);
+  });
+
+  it('filters pinned, waiting and archived sessions as three different questions', () => {
+    const sessions = [
+      summary({ id: 's-pin', title: 'pinned', status: 'idle' }),
+      summary({ id: 's-wait', title: 'waiting', status: 'awaiting_approval' }),
+      summary({ id: 's-arch', title: 'archived', archived: true }),
+      summary({ id: 's-live', title: 'live' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions, pins: new Set(['s-pin']) })} />);
+    const clickFilter = (label: string): void => {
+      const button = [...live!.container.querySelectorAll<HTMLButtonElement>('.nav-filter')]
+        .find((node) => node.textContent?.startsWith(label));
+      expect(button).toBeDefined();
+      interact(() => button?.click());
+    };
+
+    clickFilter('固定');
+    expect([...live.container.querySelectorAll('.nav-session')].map((row) => row.getAttribute('data-session-id')))
+      .toEqual(['s-pin']);
+    clickFilter('待批');
+    expect([...live.container.querySelectorAll('.nav-session')].map((row) => row.getAttribute('data-session-id')))
+      .toEqual(['s-wait']);
+    clickFilter('归档');
+    expect([...live.container.querySelectorAll('.nav-session')].map((row) => row.getAttribute('data-session-id')))
+      .toEqual(['s-arch']);
+  });
+
+  it('runs pin, archive and delete from the row, with the pin marker visible', () => {
+    const pinned = vi.fn();
+    const archived = vi.fn();
+    const deleted = vi.fn();
+    live = mount(
+      <Sidebar
+        {...props({
+          sessions: [summary({ id: 's-one', title: 'One' })],
+          onTogglePin: pinned,
+          onArchive: archived,
+          onDelete: deleted,
+        })}
+      />,
+    );
+    const actions = [...live.container.querySelectorAll<HTMLButtonElement>('.nav-row-action')];
+    expect(actions.map((button) => button.getAttribute('title'))).toEqual([
+      '固定到顶部', '归档：不再开始新工作，但保留日志', '删除：移除会话日志，不能撤销',
+    ]);
+    interact(() => actions[0]?.click());
+    interact(() => actions[1]?.click());
+    interact(() => actions[2]?.click());
+    expect(pinned).toHaveBeenCalledWith('s-one');
+    expect(archived).toHaveBeenCalledWith('s-one');
+    expect(deleted).toHaveBeenCalledWith('s-one');
+  });
+
+  it('selects many rows and sends one batch archive instead of N writes', () => {
+    const archiveMany = vi.fn();
+    const archiveOne = vi.fn();
+    live = mount(
+      <Sidebar
+        {...props({
+          sessions: [summary({ id: 's-a' }), summary({ id: 's-b' })],
+          onArchiveMany: archiveMany,
+          onArchive: archiveOne,
+        })}
+      />,
+    );
+    const choose = [...live.container.querySelectorAll<HTMLButtonElement>('.nav-filter')]
+      .find((node) => node.textContent === '选择');
+    interact(() => choose?.click());
+    const boxes = [...live.container.querySelectorAll<HTMLInputElement>('.nav-select')];
+    expect(boxes).toHaveLength(2);
+    interact(() => boxes[0]?.click());
+    interact(() => boxes[1]?.click());
+    const archive = [...live.container.querySelectorAll<HTMLButtonElement>('.nav-batch-btn')]
+      .find((node) => node.textContent === '归档所选');
+    expect(archive?.disabled).toBe(false);
+    interact(() => archive?.click());
+    expect(archiveMany).toHaveBeenCalledTimes(1);
+    expect(archiveMany.mock.calls[0]?.[0]).toEqual(['s-a', 's-b']);
+    expect(archiveOne).not.toHaveBeenCalled();
+    expect(live.container.querySelector('.nav-batch')).toBeNull();
+  });
+
+  it('shows one load-more control and disables it while the next page is in flight', () => {
+    const loadMore = vi.fn();
+    live = mount(<Sidebar {...props({ sessions: [summary({ id: 's-a' })], hasMore: true, onLoadMore: loadMore })} />);
+    const more = live.container.querySelector<HTMLButtonElement>('.nav-more');
+    expect(more?.textContent).toBe('加载更多');
+    interact(() => more?.click());
+    expect(loadMore).toHaveBeenCalledTimes(1);
+
+    live.rerender(<Sidebar {...props({ sessions: [summary({ id: 's-a' })], hasMore: true, loadingMore: true, onLoadMore: loadMore })} />);
+    const busy = live.container.querySelector<HTMLButtonElement>('.nav-more');
+    expect(busy?.disabled).toBe(true);
+    expect(busy?.textContent).toBe('正在加载…');
+  });
+});

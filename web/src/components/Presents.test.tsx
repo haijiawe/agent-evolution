@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Presents } from './Presents';
+import { Presents, workspaceRelativePath } from './Presents';
 import { interact, mount, waitFor } from '../test/render';
 
 async function renderLoad(load: () => Promise<unknown>, onOpen?: (path: string) => boolean) {
@@ -154,6 +154,63 @@ describe('Presents', () => {
     });
     await waitFor(() => calls === 2);
     expect(calls).toBe(2);
+    view.unmount();
+  });
+});
+
+describe('workspaceRelativePath', () => {
+  it('converts a Windows path without caring about case', () => {
+    expect(workspaceRelativePath('C:\\Work\\Repo\\out\\a.md', 'c:/work/repo')).toBe('out/a.md');
+  });
+
+  it('keeps POSIX comparison case-sensitive', () => {
+    expect(workspaceRelativePath('/srv/repo/out/a.md', '/srv/repo')).toBe('out/a.md');
+    expect(workspaceRelativePath('/srv/Repo/out/a.md', '/srv/repo')).toBeNull();
+  });
+
+  it('returns null outside the workspace or when the workspace is unknown', () => {
+    expect(workspaceRelativePath('/srv/other/a.md', '/srv/repo')).toBeNull();
+    expect(workspaceRelativePath('/srv/repo/a.md', undefined)).toBeNull();
+  });
+
+  it('strips the extended-length prefix and lets relative paths through', () => {
+    expect(workspaceRelativePath('\\\\?\\C:\\repo\\a.md', 'C:\\repo')).toBe('a.md');
+    expect(workspaceRelativePath('./reports/a.md', undefined)).toBe('reports/a.md');
+  });
+});
+
+describe('Presents acceptance view', () => {
+  it('previews a local handoff only when the workspace can make it relative', async () => {
+    const read = vi.fn((path: string) =>
+      Promise.resolve({
+        path,
+        size: 5,
+        text: '# hi\n\nbody',
+        truncated: false,
+        binary: false,
+        sha256: '0'.repeat(64),
+      }),
+    );
+    const view = mount(
+      <Presents load={() => Promise.resolve(ROWS)} workspace={'D:\\out'} loadFile={read} />,
+    );
+    await waitFor(() => !(view.container.textContent ?? '').includes('正在读取清单…'));
+    const selects = [...view.container.querySelectorAll<HTMLElement>('.present-select')];
+    expect(selects).toHaveLength(2);
+    interact(() => {
+      selects[1]?.click();
+    });
+    await waitFor(() => read.mock.calls.length > 0);
+    await waitFor(() => view.container.querySelector('.artifact-markdown h1')?.textContent === 'hi');
+    expect(read).toHaveBeenCalledWith('older.md');
+    expect(view.container.querySelector('.presents-workspace-split')).not.toBeNull();
+    view.unmount();
+  });
+
+  it('keeps local paths as text when no workspace was supplied', async () => {
+    const view = await renderLoad(() => Promise.resolve(ROWS));
+    expect(view.container.querySelector('.present-path')?.textContent).toBe('D:\\out\\report.csv');
+    expect(view.container.querySelector('.present-select')).toBeNull();
     view.unmount();
   });
 });

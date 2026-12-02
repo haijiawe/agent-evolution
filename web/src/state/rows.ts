@@ -160,6 +160,8 @@ export interface RequestContextRow extends RowBase {
   tools?: number;
   temperature?: number;
   maxTokens?: number;
+  /** The model window the operator stated; absent means nobody did. */
+  contextWindow?: number;
   systemBytes?: number;
   systemFingerprint?: string;
   systemText?: string;
@@ -518,6 +520,7 @@ export function rowFromEvent(
       const tools = num(payload['tools']);
       const temperature = num(payload['temperature']);
       const maxTokens = num(payload['maxTokens']);
+      const contextWindow = num(payload['contextWindow']);
       const systemBytes = num(payload['systemBytes']);
       const toolsFingerprint = str(payload['toolsFingerprint']);
       const pruned = num(payload['pruned']);
@@ -533,6 +536,7 @@ export function rowFromEvent(
         ...(tools === undefined ? {} : { tools }),
         ...(temperature === undefined ? {} : { temperature }),
         ...(maxTokens === undefined ? {} : { maxTokens }),
+        ...(contextWindow === undefined ? {} : { contextWindow }),
         ...(systemBytes === undefined ? {} : { systemBytes }),
         ...(str(payload['systemFingerprint']) === undefined
           ? {}

@@ -171,3 +171,80 @@ export function cacheFactsOf(rows: readonly Row[]): CacheFacts | undefined {
   }
   return seen ? facts : undefined;
 }
+
+/**
+ * The latest request's context account, copied from `request/context` and the
+ * first assistant answer after it.
+ *
+ * Occupancy is **prompt input**, not prompt plus completion: a model's window
+ * holds what was sent to it, and the reply has its own output cap. The bucket
+ * arithmetic is deliberately conservative — when `inputTokens` coexists with a
+ * cache bucket, the two dialects disagree about whether the cached part is
+ * included, so `promptTokens` stays undefined rather than becoming a number
+ * that is right on one provider and double-counted on another.
+ *
+ * `contextWindow` is the operator's declaration. Absence means nobody stated
+ * one; it is never inferred from the model id.
+ */
+export interface ContextFacts {
+  provider?: string;
+  model?: string;
+  messages?: number;
+  tools?: number;
+  systemBytes?: number;
+  maxTokens?: number;
+  contextWindow?: number;
+  promptTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  uncachedInputTokens?: number;
+  pruned: number;
+  prunedBytes: number;
+}
+
+export function contextFactsOf(rows: readonly Row[]): ContextFacts | undefined {
+  let at = -1;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (rows[index]?.kind === 'context') {
+      at = index;
+      break;
+    }
+  }
+  if (at < 0) return undefined;
+  const row = rows[at];
+  if (row === undefined || row.kind !== 'context') return undefined;
+  const facts: ContextFacts = {
+    ...(row.provider === undefined ? {} : { provider: row.provider }),
+    ...(row.model === undefined ? {} : { model: row.model }),
+    ...(row.messages === undefined ? {} : { messages: row.messages }),
+    ...(row.tools === undefined ? {} : { tools: row.tools }),
+    ...(row.systemBytes === undefined ? {} : { systemBytes: row.systemBytes }),
+    ...(row.maxTokens === undefined ? {} : { maxTokens: row.maxTokens }),
+    ...(row.contextWindow === undefined ? {} : { contextWindow: row.contextWindow }),
+    pruned: row.pruned ?? 0,
+    prunedBytes: row.prunedBytes ?? 0,
+  };
+  // The answer to this request is the first settled assistant row after it.
+  for (let index = at + 1; index < rows.length; index += 1) {
+    const answer = rows[index];
+    if (answer === undefined || answer.kind !== 'assistant' || answer.streaming) continue;
+    const usage = answer.usage;
+    if (usage === undefined) return facts;
+    const read = usage.cacheReadTokens ?? 0;
+    const write = usage.cacheWriteTokens ?? 0;
+    const output = usage.outputTokens ?? 0;
+    if (usage.uncachedInputTokens !== undefined) {
+      facts.uncachedInputTokens = usage.uncachedInputTokens;
+      facts.promptTokens = usage.uncachedInputTokens + read + write;
+    } else if (usage.inputTokens !== undefined && read + write === 0) {
+      facts.uncachedInputTokens = usage.inputTokens;
+      facts.promptTokens = usage.inputTokens;
+    }
+    facts.cacheReadTokens = read;
+    facts.cacheWriteTokens = write;
+    facts.outputTokens = output;
+    return facts;
+  }
+  return facts;
+}

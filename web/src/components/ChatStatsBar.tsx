@@ -10,11 +10,12 @@ import { EMPTY_CHAT_SNAPSHOT } from '../vendor/chat/contract/snapshot';
 import type { ChatSnapshot } from '../vendor/chat/contract/snapshot';
 import type { PerformanceUsageMode } from '../vendor/chat/contract/slots';
 import type { UseProjection } from '../vendor/chat/shims/session-controller';
-import { statsNodesOf, tokenUsageOf, cacheFactsOf } from '../state/sessionStats';
+import { statsNodesOf, tokenUsageOf, cacheFactsOf, contextFactsOf } from '../state/sessionStats';
 import type { CacheFacts } from '../state/sessionStats';
 import type { Row } from '../state/rows';
 import { statsCountText } from '../i18n';
 import { t } from './chatSeats';
+import { ContextLedger } from './ContextLedger';
 
 export interface ChatStatsBarProps {
   rows: readonly Row[];
@@ -84,6 +85,10 @@ export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
   const tokenUsage = useMemo(() => tokenUsageOf(rows), [rows, rowKeys]);
   // 日志里没有任何 request/context 时返回 undefined：没有请求就没有账，不画。
   const cache = useMemo(() => cacheFactsOf(rows), [rows, rowKeys]);
+  // A context row alone is a reason to draw the strip: the operator can inspect
+  // a request even when no turn/tool timing is available (for example, a
+  // request that failed before producing an answer).
+  const context = useMemo(() => contextFactsOf(rows), [rows, rowKeys]);
   const cacheNote = cache?.mode === undefined ? undefined : cacheBadge(cache);
   const useProjection: UseProjection = <K extends keyof import('../vendor/chat/shims/session-controller').ProjectionMap>(
     key: K,
@@ -94,7 +99,7 @@ export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
   }), [nodes]);
   // 原件的座位签名是选择器钩子；这里它就是「对这份快照取值」，不需要订阅。
   const useChat = <U,>(selector: (value: ChatSnapshot) => U): U => selector(snapshot);
-  if (nodes.length === 0) return null;
+  if (nodes.length === 0 && context === undefined) return null;
   // The vendored pill asks for one template with two counts. Give it units that
   // already agree with their count, so English does not say "1 turns · 1 steps".
   const statsT: typeof t = (key, params) => {
@@ -110,6 +115,7 @@ export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
       {cacheNote === undefined ? null : (
         <span className="chat-cache" title={cacheNote.title} data-chat-cache>{cacheNote.text}</span>
       )}
+      <ContextLedger rows={rows} rowKeys={rowKeys} />
     </div>
   );
 }

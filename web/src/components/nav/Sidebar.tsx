@@ -1,5 +1,5 @@
-// Left navigation column: brand, new-session action, sessions grouped by
-// workspace, a pinned settings control and the version.
+// Left navigation column: brand, new-session action, task controls, sessions
+// grouped by workspace, a pinned settings control and the version.
 //
 // Shape borrowed from @deepseek-ai/dsh-client-ui-sidebar 0.2.2-rc.5
 // (src/client/SidebarRoot.tsx, MIT, Copyright (c) 2025 DeepSeek): a column that
@@ -10,14 +10,16 @@
 //
 // This component is presentation only: every fact arrives as a prop and every
 // action leaves as a callback. It fetches nothing, so a test can drive every
-// state without a server.
-import { useMemo, type ReactElement } from 'react';
+// state without a server. Search, filter, pinning and selection are view state;
+// the App owns the session list and the archive/delete writes.
+import { useMemo, useState, type ReactElement } from 'react';
 import type { SessionSummary } from '../../api/protocol';
 import { StatusAwaitingApproval } from '../../api/protocol';
 import { formatRelative, shortWorkspace, workspaceName } from './format';
 import '../../styles/nav.css';
 import { t as ui } from '../../i18n';
 
+export type SidebarFilter = 'all' | 'waiting' | 'pinned' | 'archived';
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -37,11 +39,28 @@ export interface SidebarProps {
    * could never get the navigation back (Mod+B is not discoverable).
    */
   onToggleCollapsed?: () => void;
+  /** Pinned session ids. Optional: a caller without persistent pins shows none. */
+  pins?: ReadonlySet<string>;
+  onTogglePin?: (id: string) => void;
+  /** Archive one session. The row stays in the list; the archive flag moves. */
+  onArchive?: (id: string) => void;
+  /** Delete the session log. The App confirms before calling this. */
+  onDelete?: (id: string) => void;
+  /** One write for a batch, so a selection does not fire N independent reloads. */
+  onArchiveMany?: (ids: string[]) => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 interface Group {
   workspace: string;
   sessions: SessionSummary[];
+}
+
+/** Whether a session is archived. Absent means live, which is the old wire. */
+function archivedOf(session: SessionSummary): boolean {
+  return session.archived === true;
 }
 
 /**
@@ -76,10 +95,16 @@ function workspaceTitle(workspace: string): string {
  * "Top" means the top of the whole column, not of its group: an approval is the
  * one thing in this column that blocks on the person reading it, and a group
  * header can be scrolled off-screen. The order inside each bucket is preserved
- * (the server already sorts by updatedAt), so paging stays stable.
+ * (the server already sorts by updatedAt), so paging stays stable. Pinned rows
+ * move to the front of whichever bucket they belong to.
  */
-export function groupSessions(sessions: SessionSummary[]): { waiting: SessionSummary[]; groups: Group[] } {
-  const waiting = sessions.filter((session) => session.status === StatusAwaitingApproval);
+export function groupSessions(
+  sessions: SessionSummary[],
+  pins: ReadonlySet<string> = new Set(),
+): { waiting: SessionSummary[]; groups: Group[] } {
+  const byPin = (left: SessionSummary, right: SessionSummary): number =>
+    Number(pins.has(right.id)) - Number(pins.has(left.id));
+  const waiting = sessions.filter((session) => session.status === StatusAwaitingApproval).sort(byPin);
   const rest = sessions.filter((session) => session.status !== StatusAwaitingApproval);
   const byWorkspace = new Map<string, Group>();
   for (const session of rest) {
@@ -91,6 +116,7 @@ export function groupSessions(sessions: SessionSummary[]): { waiting: SessionSum
       group.sessions.push(session);
     }
   }
+  for (const group of byWorkspace.values()) group.sessions.sort(byPin);
   const groups = [...byWorkspace.values()];
   return { waiting, groups };
 }
@@ -106,26 +132,80 @@ function statusTone(status: string): 'wait' | 'busy' | 'good' | 'muted' {
 }
 
 function statusWord(status: string): string {
-  if (status === StatusAwaitingApproval) return ui("dyn.1d4631e011");
-  if (status === 'running') return ui("status.running");
-  if (status === 'idle') return ui("status.idle");
-  if (status === 'ended') return ui("status.ended");
-  if (status === 'aborted') return ui("status.aborted");
+  if (status === StatusAwaitingApproval) return ui('dyn.1d4631e011');
+  if (status === 'running') return ui('status.running');
+  if (status === 'idle') return ui('status.idle');
+  if (status === 'ended') return ui('status.ended');
+  if (status === 'aborted') return ui('status.aborted');
   return status;
+}
+
+function searchable(session: SessionSummary): string {
+  return [session.title ?? '', session.workspace, session.model ?? '', session.id].join('\n').toLowerCase();
 }
 
 export function Sidebar(props: SidebarProps) {
   const { collapsed, sessions, activeId, loading, error, version } = props;
-  const { waiting, groups } = useMemo(() => groupSessions(sessions), [sessions]);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<SidebarFilter>('all');
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const pins = props.pins ?? new Set<string>();
+  const needle = query.trim().toLowerCase();
+
+  const visible = useMemo(() => {
+    const matched = needle === '' ? sessions : sessions.filter((session) => searchable(session).includes(needle));
+    if (filter === 'archived') return matched.filter(archivedOf);
+    const live = matched.filter((session) => !archivedOf(session));
+    if (filter === 'waiting') return live.filter((session) => session.status === StatusAwaitingApproval);
+    if (filter === 'pinned') return live.filter((session) => pins.has(session.id));
+    return live;
+  }, [sessions, needle, filter, pins]);
+
+  const { waiting, groups } = useMemo(() => groupSessions(visible, pins), [visible, pins]);
   const empty = sessions.length === 0;
+  const filteredEmpty = !empty && visible.length === 0;
+  const archivedCount = sessions.filter(archivedOf).length;
+
+  const toggleSelected = (id: string): void => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = (): void => {
+    setSelected((current) => {
+      const all = visible.every((session) => current.has(session.id));
+      if (all) {
+        const next = new Set(current);
+        for (const session of visible) next.delete(session.id);
+        return next;
+      }
+      return new Set([...current, ...visible.map((session) => session.id)]);
+    });
+  };
+
+  const archiveSelected = (): void => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    if (props.onArchiveMany !== undefined) props.onArchiveMany(ids);
+    else for (const id of ids) props.onArchive?.(id);
+    setSelected(new Set());
+    setSelecting(false);
+  };
 
   const renderRow = (session: SessionSummary): ReactElement => {
     const active = session.id === activeId;
+    const pinned = pins.has(session.id);
+    const archived = archivedOf(session);
     // 标题缺席时写「未命名会话」，不把日志 id 抬到标题位置。id 仍是会话在
     // 日志里的真身份，完整地留在 hover 的 title 里；把 s_xxx 当作读者扫视的
     // 第一行，只是在把内部命名当成内容。没有标题的会话靠相对时间区分。
     const hasTitle = (session.title ?? '').trim() !== '';
-    const label = hasTitle ? (session.title ?? '') : ui("dyn.16abc19987");
+    const label = hasTitle ? (session.title ?? '') : ui('dyn.16abc19987');
     const when = formatRelative(session.updatedAt);
     // 折叠成 56px 的图标轨道后，行里只剩状态点；标题本身也被 CSS 隐掉。此时
     // tooltip 若只给日志 id，十个会话看起来就是十个点。宽轨里标题会被省略号
@@ -134,24 +214,73 @@ export function Sidebar(props: SidebarProps) {
       ? `${label}\n${when} · ${statusWord(session.status)}\n${session.id}`
       : `${label}\n${session.workspace === '' ? '' : shortWorkspace(session.workspace) + '\n'}${session.id}`;
     return (
-      <button
-        key={session.id}
-        type="button"
-        className={`nav-session${active ? ' nav-session-active' : ''}`}
-        data-session-id={session.id}
-        aria-current={active ? 'page' : undefined}
-        title={title}
-        onClick={() => props.onOpen(session.id)}
-      >
-        <span className={`nav-dot nav-dot-${statusTone(session.status)}`} aria-hidden="true" />
-        <span
-          className={`nav-session-title${hasTitle ? '' : ' nav-session-untitled'}`}
+      <li className={`nav-session-row${pinned ? ' nav-session-row-pinned' : ''}`} key={session.id}>
+        {selecting && (
+          <input
+            type="checkbox"
+            className="nav-select"
+            aria-label={ui('选择会话 {title}', { title: label })}
+            checked={selected.has(session.id)}
+            onChange={() => toggleSelected(session.id)}
+          />
+        )}
+        <button
+          type="button"
+          className={`nav-session${active ? ' nav-session-active' : ''}`}
+          data-session-id={session.id}
+          aria-current={active ? 'page' : undefined}
+          title={title}
+          onClick={() => props.onOpen(session.id)}
         >
-          {label}
-        </span>
-        <span className="nav-session-time">{formatRelative(session.updatedAt)}</span>
-        {collapsed && <span className="nav-sr">{statusWord(session.status)}</span>}
-      </button>
+          <span className={`nav-dot nav-dot-${statusTone(session.status)}`} aria-hidden="true" />
+          <span className={`nav-session-title${hasTitle ? '' : ' nav-session-untitled'}`}>{label}</span>
+          {pinned && (
+            <span className="nav-pin" aria-label={ui('已固定')} title={ui('已固定')}>
+              ★
+            </span>
+          )}
+          {archived && <span className="nav-archived">{ui('已归档')}</span>}
+          <span className="nav-session-time">{formatRelative(session.updatedAt)}</span>
+          {collapsed && <span className="nav-sr">{statusWord(session.status)}</span>}
+        </button>
+        {!collapsed && (
+          <span className="nav-row-actions">
+            {props.onTogglePin !== undefined && (
+              <button
+                type="button"
+                className={`nav-row-action${pinned ? ' nav-row-action-on' : ''}`}
+                aria-label={pinned ? ui('取消固定 {title}', { title: label }) : ui('固定 {title}', { title: label })}
+                title={pinned ? ui('取消固定') : ui('固定到顶部')}
+                onClick={() => props.onTogglePin?.(session.id)}
+              >
+                ★
+              </button>
+            )}
+            {props.onArchive !== undefined && !archived && (
+              <button
+                type="button"
+                className="nav-row-action"
+                aria-label={ui('归档 {title}', { title: label })}
+                title={ui('归档：不再开始新工作，但保留日志')}
+                onClick={() => props.onArchive?.(session.id)}
+              >
+                ⌄
+              </button>
+            )}
+            {props.onDelete !== undefined && (
+              <button
+                type="button"
+                className="nav-row-action nav-row-action-danger"
+                aria-label={ui('删除 {title}', { title: label })}
+                title={ui('删除：移除会话日志，不能撤销')}
+                onClick={() => props.onDelete?.(session.id)}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        )}
+      </li>
     );
   };
 
@@ -171,9 +300,9 @@ export function Sidebar(props: SidebarProps) {
             type="button"
             className="nav-toggle"
             data-testid="sidebar-toggle"
-            aria-label={collapsed ? ui("ui.ef97660135") : ui("dyn.364ffce5a1")}
+            aria-label={collapsed ? ui('ui.ef97660135') : ui('dyn.364ffce5a1')}
             aria-expanded={!collapsed}
-            title={collapsed ? ui("ui.589a159954") : ui("dyn.405d8088bb")}
+            title={collapsed ? ui('ui.589a159954') : ui('dyn.405d8088bb')}
             onClick={props.onToggleCollapsed}
           >
             <span aria-hidden="true">{collapsed ? '»' : '«'}</span>
@@ -193,10 +322,81 @@ export function Sidebar(props: SidebarProps) {
         </button>
       </div>
 
+      {!collapsed && (
+        <div className="nav-taskbar">
+          <label className="nav-search">
+            <span className="nav-search-glyph" aria-hidden="true">
+              ⌕
+            </span>
+            <input
+              type="search"
+              value={query}
+              placeholder={ui('搜索标题、项目、模型或 id')}
+              aria-label={ui('搜索会话')}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query !== '') {
+                  event.stopPropagation();
+                  setQuery('');
+                }
+              }}
+            />
+          </label>
+          <div className="nav-filters" role="group" aria-label={ui('筛选会话')}>
+            {(
+              [
+                ['all', ui('全部')],
+                ['waiting', ui('待批')],
+                ['pinned', ui('固定')],
+                ['archived', ui('归档')],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`nav-filter${filter === key ? ' nav-filter-on' : ''}`}
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+                {key === 'waiting' && waiting.length > 0 ? <span className="nav-filter-count">{String(waiting.length)}</span> : null}
+                {key === 'archived' && archivedCount > 0 ? <span className="nav-filter-count">{String(archivedCount)}</span> : null}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`nav-filter nav-filter-select${selecting ? ' nav-filter-on' : ''}`}
+              aria-pressed={selecting}
+              title={ui('批量归档')}
+              onClick={() => {
+                setSelecting((current) => !current);
+                setSelected(new Set());
+              }}
+            >
+              {selecting ? ui('取消') : ui('选择')}
+            </button>
+          </div>
+          {selecting && (
+            <div className="nav-batch" role="group" aria-label={ui('批量操作')}>
+              <button type="button" className="nav-batch-btn" onClick={toggleAllVisible}>
+                {visible.length > 0 && visible.every((session) => selected.has(session.id)) ? ui('取消全选') : ui('全选')}
+              </button>
+              <span className="nav-batch-count">{ui('已选 {count} 个', { count: String(selected.size) })}</span>
+              <button
+                type="button"
+                className="nav-batch-btn nav-batch-primary"
+                disabled={selected.size === 0}
+                onClick={archiveSelected}
+              >
+                {ui('归档所选')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="nav-scroll">
-        {loading && (
-          <p className="nav-note" role="status">{ui('ui.7831691938')}</p>
-        )}
+        {loading && <p className="nav-note" role="status">{ui('ui.7831691938')}</p>}
 
         {error !== null && (
           <div className="nav-error" role="alert">
@@ -208,8 +408,10 @@ export function Sidebar(props: SidebarProps) {
 
         {/* Loading and error each own the column: a retry button above a stale
             list would have the reader guess which list they are looking at. */}
-        {!loading && error === null && empty && (
-          <p className="nav-note">{ui('ui.64b2e8ca5d')}</p>
+        {!loading && error === null && empty && <p className="nav-note">{ui('ui.64b2e8ca5d')}</p>}
+
+        {!loading && error === null && filteredEmpty && (
+          <p className="nav-note">{ui('没有符合条件的会话')}</p>
         )}
 
         {!loading && error === null && waiting.length > 0 && (
@@ -228,11 +430,22 @@ export function Sidebar(props: SidebarProps) {
                 {/* 文件夹是个纯 CSS 画的线框图标：emoji 在深色底上是彩色的，
                     和这一列的线条图标不是一套。 */}
                 <span className="nav-folder" aria-hidden="true" />
-                <span className="nav-group-name">{workspaceName(group.workspace) || ui("dyn.2a5a3f2383")}</span>
+                <span className="nav-group-name">{workspaceName(group.workspace) || ui('dyn.2a5a3f2383')}</span>
               </h2>
               <ul className="nav-list">{group.sessions.map(renderRow)}</ul>
             </section>
           ))}
+
+        {!loading && error === null && props.hasMore === true && (
+          <button
+            type="button"
+            className="nav-more"
+            disabled={props.loadingMore === true}
+            onClick={props.onLoadMore}
+          >
+            {props.loadingMore === true ? ui('正在加载…') : ui('加载更多')}
+          </button>
+        )}
       </div>
 
       <div className="nav-foot">
@@ -242,7 +455,7 @@ export function Sidebar(props: SidebarProps) {
           </span>
           <span className="nav-action-text">{ui('ui.7debf9cb03')}</span>
         </button>
-        <span className="nav-version" title={ui("dyn.372fd13547", { v1: version })}>
+        <span className="nav-version" title={ui('dyn.372fd13547', { v1: version })}>
           {version === '' ? '—' : `v${version.replace(/^v/, '')}`}
         </span>
       </div>

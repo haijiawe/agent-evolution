@@ -182,7 +182,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 | `compaction/end` | 事务关闭 | `ok`（布尔），可选的 `reason`（`empty` \| `error` \| `already compacted`） |
 | `compaction/summary-error` | 摘要没能产出，所以历史仍然可见（§4.0.6） | `reason`（`empty` \| `error`）、`message` |
 | `request/header` | 循环为它即将发出的请求命名（§4.0.7） | `reason`（`initial` \| `series` \| `change` \| `resume`）、`model`、`messages`（数量）、`tools`（名字） |
-| `request/context` | 循环记录一个请求实际携带了什么（§4.0.9） | 可选的 `provider`、`model`、`messages`（数量）、`tools`（数量）、可选的 `temperature`、可选的 `maxTokens`、可选的 `stop`、`systemBytes`、`systemFingerprint`、可选的 `toolsFingerprint`、可选的 `pruned`、可选的 `prunedBytes`、可选的 `pruneBlocked`、可选的 `cacheMode`、可选的 `cacheScope`、可选的 `cacheRewrite` |
+| `request/context` | 循环记录一个请求实际携带了什么（§4.0.9） | 可选的 `provider`、`model`、`messages`（数量）、`tools`（数量）、可选的 `temperature`、可选的 `maxTokens`、可选的 `contextWindow`、可选的 `stop`、`systemBytes`、`systemFingerprint`、可选的 `toolsFingerprint`、可选的 `pruned`、可选的 `prunedBytes`、可选的 `pruneBlocked`、可选的 `cacheMode`、可选的 `cacheScope`、可选的 `cacheRewrite` |
 | `assistant/attempt` | 一次**没有**成为可见答案的 provider 尝试（§4.0.7） | `attempt`（从 0 开始）、`outcome`（`retry` \| `error` \| `cancelled`）、`retryable`（布尔），可选的 `message`，可选的 `code` |
 | `agent/inbox` | 对持久输入队列的一次改动（§4.0.8） | `target`（`next turn` \| `next step`）、`start`、`removed`、`inserted`（`[{id,text}]`） |
 | `agent/status` | 一个常驻循环进入或离开某个阶段（§4.0.8） | `phase`（`running` \| `maintenance` \| `idle`） |
@@ -522,7 +522,7 @@ id，都会在写出第一个事件之前失败。这就是让子会话挺过重
 `request/header` 回答请求*为什么*存在。`request/context` 回答*它携带了什么*，这是当
 两次对同一条日志的运行对某个答案意见不一致时你要问的问题。
 
-  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,stop?,systemBytes,systemFingerprint,toolsFingerprint?,pruned?,prunedBytes?,pruneBlocked?,cacheMode?,cacheScope?,cacheRewrite?}`
+  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,contextWindow?,stop?,systemBytes,systemFingerprint,toolsFingerprint?,pruned?,prunedBytes?,pruneBlocked?,cacheMode?,cacheScope?,cacheRewrite?}`
   对每个请求写一次，紧跟 `request/header` 之后，并且在 `llm/call` 之前再写一次。
 
 每个成员都是一个标量或一份摘要：
@@ -534,6 +534,7 @@ id，都会在写出第一个事件之前失败。这就是让子会话挺过重
 | `messages` | 发出了多少条消息。 |
 | `tools` | 发出了多少份工具规格（一个计数，不是名字：`request/header` 已经携带了名字）。 |
 | `temperature`、`maxTokens`、`stop` | 仅当确实配置了时存在。循环施加的默认值不作为调用方的选择报告。 |
+| `contextWindow` | 操作者为按 token 压缩声明的模型上下文窗口。没有人声明时缺席：循环不会从模型 id 推断窗口，读者也不得把缺席当成一个零大小的窗口。 |
 | `systemBytes` | 这次请求打头的那段 system 块（任何 hook 改写之后）的字节长度。没有这样的块时为 `0`。 |
 | `systemFingerprint` | 16 个小写十六进制字符：同一段块的 FNV 1a 64。改写提示词的 hook 会让这个值移动——这是刻意的：它描述的是发出去的字节，而 `session/system` 记录的是配置。 |
 | `toolsFingerprint` | 16 个小写十六进制字符：对按请求顺序排列的工具表做的 FNV 1a 64——每份规格的名字、描述与规范序列化后的参数 schema。请求没有携带工具时缺席，本成员出现之前写下的行里也缺席。它存在是因为名字列表看不见一次描述改动，而那次改动照样会重写缓存前缀，效果与新增一个工具相同。 |

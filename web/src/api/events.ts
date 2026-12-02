@@ -246,6 +246,11 @@ export interface RequestContextPayload {
   tools?: number;
   temperature?: number;
   maxTokens?: number;
+  /**
+   * The model window the operator stated for token-based compaction. Absent
+   * means nobody stated one; the UI must not infer it from the model name.
+   */
+  contextWindow?: number;
   stop?: string[];
   /** Bytes in the complete model-facing system prompt. */
   systemBytes?: number;

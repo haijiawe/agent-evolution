@@ -39,6 +39,8 @@ describe('ApprovalDialog', () => {
     // A normal approval is not decorated with the warning.
     const plain = mount(<ApprovalDialog pending={pending} onDecide={() => undefined} />);
     expect(plain.container.textContent).not.toContain('无沙箱执行');
+    expect(plain.container.textContent).toContain('未申请越界');
+    expect(plain.container.textContent).not.toContain('工作区内');
     plain.unmount();
   });
 

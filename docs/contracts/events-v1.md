@@ -197,7 +197,7 @@ The v1 type catalogue is **open**. These forty types have producers in `hearth` 
 | `compaction/end` | the transaction closes | `ok` (bool), optional `reason` (`empty` \| `error` \| `already compacted`) |
 | `compaction/summary-error` | a summary could not be produced, so the history stays visible (§4.0.6) | `reason` (`empty` \| `error`), `message` |
 | `request/header` | the loop names a request it is about to send (§4.0.7) | `reason` (`initial` \| `series` \| `change` \| `resume`), `model`, `messages` (count), `tools` (names) |
-| `request/context` | the loop names what a request actually carries (§4.0.9) | optional `provider`, `model`, `messages` (count), `tools` (count), optional `temperature`, optional `maxTokens`, optional `stop`, `systemBytes`, `systemFingerprint`, optional `toolsFingerprint`, optional `pruned`, optional `prunedBytes`, optional `pruneBlocked`, optional `cacheMode`, optional `cacheScope`, optional `cacheRewrite` |
+| `request/context` | the loop names what a request actually carries (§4.0.9) | optional `provider`, `model`, `messages` (count), `tools` (count), optional `temperature`, optional `maxTokens`, optional `contextWindow`, optional `stop`, `systemBytes`, `systemFingerprint`, optional `toolsFingerprint`, optional `pruned`, optional `prunedBytes`, optional `pruneBlocked`, optional `cacheMode`, optional `cacheScope`, optional `cacheRewrite` |
 | `assistant/attempt` | a provider attempt that did **not** become the visible answer (§4.0.7) | `attempt` (0 based), `outcome` (`retry` \| `error` \| `cancelled`), `retryable` (bool), optional `message`, optional `code` |
 | `agent/inbox` | one change to the durable input queues (§4.0.8) | `target` (`next turn` \| `next step`), `start`, `removed`, `inserted` (`[{id,text}]`) |
 | `agent/status` | a resident loop entered or left a phase (§4.0.8) | `phase` (`running` \| `maintenance` \| `idle`) |
@@ -571,7 +571,7 @@ recoverable from the log.
 it carried*, which is the question you ask when two runs over the same log
 disagree about an answer.
 
-  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,stop?,systemBytes,systemFingerprint,toolsFingerprint?,pruned?,prunedBytes?,pruneBlocked?,cacheMode?,cacheScope?,cacheRewrite?}`
+  `request/context{provider?,model,messages,tools,temperature?,maxTokens?,contextWindow?,stop?,systemBytes,systemFingerprint,toolsFingerprint?,pruned?,prunedBytes?,pruneBlocked?,cacheMode?,cacheScope?,cacheRewrite?}`
   is written once per request, immediately after `request/header` and again
   before `llm/call`.
 
@@ -584,6 +584,7 @@ Every member is a scalar or a digest:
 | `messages` | How many messages went out. |
 | `tools` | How many tool specs went out (a count, not names: `request/header` already carries the names). |
 | `temperature`, `maxTokens`, `stop` | Present only when actually configured. A default the loop applies is not reported as a caller choice. |
+| `contextWindow` | The model context window the operator stated for token-based compaction. Absent when nobody stated one: the loop does not infer a window from the model id, and a reader must not treat absence as a zero-sized window. |
 | `systemBytes` | Byte length of the system block this request led with, after any hook rewrite. `0` when it led with none. |
 | `systemFingerprint` | 16 lowercase hex characters: FNV 1a 64 of that same block. A hook that rewrites the prompt moves this value — deliberately: the digest describes the wire, while `session/system` records what was configured. |
 | `toolsFingerprint` | 16 lowercase hex characters: FNV 1a 64 over the tool table in request order — each spec's name, description and canonically serialised parameter schema. Absent when the request carried no tools, and absent from rows written before this member existed. It exists because a name list cannot see an edited description, and that edit rewrites a cached prefix exactly as adding a tool does. |
