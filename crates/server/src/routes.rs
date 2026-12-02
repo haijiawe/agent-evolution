@@ -130,6 +130,16 @@ pub const ROUTES: &[Route] = &[
         purpose: "折出这个会话的目标（没有目标时是 null，不是 404）",
     },
     Route {
+        method: "POST",
+        path: "/api/sessions/{id}/goal",
+        purpose: "给这个会话记录一个新目标（已有进行中的目标时拒绝）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/goal/end",
+        purpose: "结束当前目标，只接受 complete / blocked / cancelled",
+    },
+    Route {
         method: "GET",
         path: "/api/sessions/{id}/todos",
         purpose: "折出这个会话当前的计划（从没写过时是空列表，不是 404）",
@@ -198,6 +208,16 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/schedules",
         purpose: "本进程看到的定时任务，以及每条规则的下一次触发时刻（只读，不触发）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/schedules",
+        purpose: "新增一条定时任务；先解析规则，失败时不写注册表",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/schedules/{id}",
+        purpose: "删除一条定时任务；返回删除后的完整注册表报告",
     },
     Route {
         method: "GET",

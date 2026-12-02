@@ -1,0 +1,16 @@
+{
+  "name": "schedules_delete_unknown_404",
+  "description": "Deleting an id the registry does not hold is 404 not_found, not a successful no-op that would teach a stale tab its removal worked.",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/schedules/t_doesnotexist"
+  },
+  "expect": {
+    "status": 404,
+    "jsonContains": {
+      "error": {
+        "code": "not_found"
+      }
+    }
+  }
+}

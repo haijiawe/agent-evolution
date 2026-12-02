@@ -62,8 +62,12 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     })),
     teams: vi.fn(async () => ({ boards: [] })),
     getGoal: vi.fn(async () => null),
+    startGoal: vi.fn(async () => null),
+    endGoal: vi.fn(async () => null),
     presents: vi.fn(async () => ({ presents: [], skipped: 0, truncated: false, note: null })),
     schedules: vi.fn(async () => ({ tasks: [], path: '', diagnostics: [] })),
+    addSchedule: vi.fn(async () => ({ tasks: [], path: '', diagnostics: [] })),
+    removeSchedule: vi.fn(async () => ({ tasks: [], path: '', diagnostics: [] })),
     searchWorkspace: vi.fn(async () => ({ query: '', files: 0, truncated: false, hits: [] })),
     searchAll: vi.fn(async () => ({ query: '', sessions: 0, truncated: false, hits: [], diagnostics: [] })),
     // 计划面板不住在这里，但 HearthApi 是同一张接口：少一个方法 tsc 会红。

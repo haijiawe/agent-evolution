@@ -130,3 +130,137 @@
     width: calc(100vw - 16px);
   }
 }
+
+/* ── 定时任务的新建/删除控件 ──
+ * The read-only preview uses the same MorrowSchedules without `toolbar` or
+ * `rowActions`; these rules are therefore scoped to the classes this file
+ * introduces, not to the row itself. The form stays inside the drawer's
+ * scrolling body so a narrow window can still reach the create button.
+ */
+
+.hs-sched-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.hs-sched-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface) 36%, transparent);
+}
+
+.hs-sched-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+}
+
+.hs-sched-field input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  color: var(--text);
+  font: inherit;
+}
+
+.hs-sched-field input:focus {
+  border-color: var(--gold);
+  outline: none;
+}
+
+.hs-sched-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hs-sched-preset {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.hs-sched-preset[aria-pressed='true'] {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.hs-sched-form-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.hs-sched-primary,
+.hs-sched-cancel,
+.hs-sched-remove {
+  padding: 6px 12px;
+  border: 1px solid var(--gold);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hs-sched-primary {
+  align-self: flex-start;
+}
+
+.hs-sched-cancel {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.hs-sched-remove {
+  padding: 3px 8px;
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.hs-sched-primary:hover:not(:disabled),
+.hs-sched-cancel:hover:not(:disabled),
+.hs-sched-remove:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--text);
+}
+
+.hs-sched-primary:disabled,
+.hs-sched-cancel:disabled,
+.hs-sched-remove:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.hs-sched-actions {
+  flex: 0 0 auto;
+}
+
+.hs-sched-error {
+  margin: 0;
+  color: var(--text);
+  background: color-mix(in srgb, var(--danger, #c33) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger, #c33) 55%, var(--line));
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

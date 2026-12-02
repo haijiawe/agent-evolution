@@ -18,6 +18,7 @@ const EN_BY_ZH: Record<string, string> = {
   "当前客户端没有重命名入口": "This client has no rename endpoint",
   "记忆": "Memory",
   "定时": "Schedules",
+  "目标": "Goal",
   "会话工具": "Session tools",
   "模型自己的记事本": "The model's own notepad",
   "网络": "Network",

@@ -1,0 +1,28 @@
+{
+  "name": "goal_start_201",
+  "description": "Starting a goal appends goal/created and answers 201 with the folded goal: active, at round 1, with the budget the request named.",
+  "setup": "session",
+  "request": {
+    "method": "POST",
+    "path": "/api/sessions/$SESSION/goal",
+    "body": {
+      "text": "finish the console",
+      "maxRounds": 4
+    }
+  },
+  "expect": {
+    "status": 201,
+    "jsonContains": {
+      "goal": {
+        "text": "finish the console",
+        "maxRounds": 4,
+        "rounds": 0,
+        "status": "active",
+        "nextRound": 2
+      }
+    },
+    "notEmpty": [
+      "goal.id"
+    ]
+  }
+}

@@ -1,16 +1,15 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
 //
 // 定时任务面板（搬自 Morrow 的 features/schedules.tsx）。
-// 数据来自 GET /api/schedules —— 那是本轮新加的路由，读的是
-// <dataDir>/schedules/tasks.json。
+// 数据来自 GET /api/schedules —— 读的是 <dataDir>/schedule/tasks.json。
 //
 // 四条规矩：
 //   1. 空列表不是错误：没排过任务是一个事实。
 //   2. nextMs 为 null 是「这条规则没有下一次」，不是「未知」，也不是失败。
 //   3. 诊断是人话，只显示不解析。
-//   4. 服务端只读不触发：这个面板不提供「立即运行」按钮，因为那需要一条
+//   4. 服务端只管理不触发：这个面板不提供「立即运行」按钮，因为那需要一条
 //      会开启一轮对话的 POST —— 本单不做，所以不做假按钮。
-import type { JSX } from 'react';
+import type { JSX, ReactNode } from 'react';
 import type { MorrowSchedule } from './types';
 
 export interface MorrowSchedulesProps {
@@ -21,6 +20,14 @@ export interface MorrowSchedulesProps {
    * being copied onto every task.
    */
   diagnostics?: readonly string[];
+  /**
+   * Optional create/delete controls. The preview shell leaves these absent and
+   * stays read-only; the production utility panel passes them. Keeping one
+   * component means a row fix lands in both, while the write surface is still
+   * an explicit prop rather than a mode guessed from the environment.
+   */
+  toolbar?: ReactNode;
+  rowActions?: (task: MorrowSchedule) => ReactNode;
   onClose: () => void;
 }
 
@@ -45,6 +52,8 @@ function formatWhen(ms: number | null): string {
 export function MorrowSchedules({
   schedules,
   diagnostics = [],
+  toolbar,
+  rowActions,
   onClose,
 }: MorrowSchedulesProps): JSX.Element {
   return (
@@ -66,11 +75,14 @@ export function MorrowSchedules({
             ))}
           </div>
         )}
+        {toolbar}
         {schedules.length === 0 ? (
           <div className="mo-canvas-empty">
             <p className="mo-canvas-empty-title">还没有定时任务</p>
             <p className="mo-canvas-empty-hint">
-              用 hearth schedule add 排一条；这里显示的是它写下的注册表。
+              {toolbar === undefined
+                ? '用 hearth schedule add 排一条；这里显示的是它写下的注册表。'
+                : '用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。'}
             </p>
           </div>
         ) : (
@@ -85,6 +97,9 @@ export function MorrowSchedules({
                   下一次 {formatWhen(task.nextMs)}
                 </span>
                 <span className="mo-sched-runs mo-mono">已跑 {task.runs} 次</span>
+                {rowActions === undefined ? null : (
+                  <span className="mo-sched-actions">{rowActions(task)}</span>
+                )}
                 {task.diagnostics.length === 0 ? null : (
                   <span className="mo-sched-note">{task.diagnostics.join('；')}</span>
                 )}

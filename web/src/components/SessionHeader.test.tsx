@@ -57,6 +57,7 @@ function render(overrides: Partial<SessionHeaderProps> = {}) {
     onOpenSearch: () => opened.push('search'),
     onOpenMemory: () => opened.push('memory'),
     onOpenSchedules: () => opened.push('schedules'),
+    onOpenGoal: () => opened.push('goal'),
     onBack: () => wentBack.push(1),
   };
   const mounted = mount(<SessionHeader {...Object.assign({}, base, overrides)} />);
@@ -155,19 +156,26 @@ describe('SessionHeader', () => {
     view.unmount();
   });
 
-  it('三个工具入口各自回调，且没有入口时不画空按钮', () => {
+  it('四个工具入口各自回调，且没有入口时不画空按钮', () => {
     const view = render();
     interact(() => {
       must<HTMLButtonElement>(view.container, '[data-testid="session-open-search"]').click();
       must<HTMLButtonElement>(view.container, '[data-testid="session-open-memory"]').click();
+      must<HTMLButtonElement>(view.container, '[data-testid="session-open-goal"]').click();
       must<HTMLButtonElement>(view.container, '[data-testid="session-open-schedules"]').click();
     });
-    expect(view.opened).toEqual(['search', 'memory', 'schedules']);
+    expect(view.opened).toEqual(['search', 'memory', 'goal', 'schedules']);
 
-    view.update({ onOpenSearch: undefined, onOpenMemory: undefined, onOpenSchedules: undefined });
+    view.update({
+      onOpenSearch: undefined,
+      onOpenMemory: undefined,
+      onOpenSchedules: undefined,
+      onOpenGoal: undefined,
+    });
     expect(view.container.querySelector('[data-testid="session-open-search"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="session-open-memory"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="session-open-schedules"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="session-open-goal"]')).toBeNull();
     view.unmount();
   });
 

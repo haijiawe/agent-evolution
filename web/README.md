@@ -143,9 +143,13 @@ source map 保持关闭（它们会把源码也打进二进制）。
 
 ## 本版边界
 
+- 目标与定时任务是这一版新增的两条写路径。目标只往会话日志追加 `goal/created` /
+  `goal/ended`，不会自动开一轮；定时任务只改 `<dataDir>/schedule/tasks.json`，
+  触发仍由 `hearth schedule run` 负责，界面不提供「立即运行」。
 - 交付物预览是只读的：Markdown、JSON、CSV/TSV、HTML（空沙箱，脚本不运行）与纯文本
   可以就地读；二进制、被截断的文件、以及远端工作区里的交付物仍交给右栏工作台。
 - 审批卡解释的是一条调用，不是一份权限。批准只对这一次生效，界面不提供会话中途
   放宽沙箱的开关；`escalate: true` 只说明服务端在请求越界，不是「已授权」。
-- PR、CI、review queue、每会话 worktree、文件级 rewind 都没有浏览器路由；界面不
-  画一个点了会撒谎的按钮。命令面只调用真实存在的 `GET /api/search` 与会话路由。
+- Provider/模型账号、Skill/MCP 安装启停、PR/CI/review、每会话 worktree、文件级
+  rewind、Team 派工与消息队列都没有浏览器写路由；界面不画一个点了会撒谎的按钮。
+  命令面只调用真实存在的 `GET /api/search` 与会话路由。

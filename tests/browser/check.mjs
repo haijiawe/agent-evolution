@@ -918,6 +918,32 @@ async function assertCommandPalette(cdp, timeoutMs) {
   return 'command palette Ctrl+K open Escape close';
 }
 
+async function assertGoalPanel(cdp, timeoutMs) {
+  const opener = '[data-testid="session-open-goal"]';
+  await waitSelector(cdp, opener, timeoutMs, 'goal opener');
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(opener)}).click(); true`);
+  await waitSelector(cdp, '.goal-panel', timeoutMs, 'goal panel');
+  await waitVisible(cdp, '.goal-panel', timeoutMs, 'goal panel');
+  const text = await cdp.evaluate(
+    `(document.querySelector('.goal-panel')?.innerText || '').trim()`,
+  );
+  for (const expected of ['这个会话还没有目标', '要持续做什么', '记录目标']) {
+    if (!text.includes(expected)) {
+      fail(`browser-check: goal panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(text)}`);
+    }
+  }
+  await cdp.evaluate(
+    `document.querySelector('.hs-utility .mo-canvas-close').click(); true`,
+  );
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.hs-utility') === null`,
+    timeoutMs,
+    'the goal panel to close',
+  );
+  return 'goal panel open close';
+}
+
 async function assertApprovalTurn(cdp, provider, timeoutMs) {
   await submitComposer(cdp, APPROVAL_PROMPT, timeoutMs);
 
@@ -1137,6 +1163,7 @@ async function main() {
     checks.push(await assertUi(cdp, opts.timeoutMs));
     checks.push(await assertTaskControls(cdp, opts.timeoutMs));
     checks.push(await assertCommandPalette(cdp, opts.timeoutMs));
+    checks.push(await assertGoalPanel(cdp, opts.timeoutMs));
     checks.push(await assertTurn(cdp, provider, opts.timeoutMs));
     checks.push(await assertContextLedger(cdp, opts.timeoutMs));
     checks.push(await assertApprovalTurn(cdp, provider, opts.timeoutMs));

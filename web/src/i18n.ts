@@ -56,6 +56,7 @@ const ZH: Record<string, string> = {
   "搜索": "搜索",
   "记忆": "记忆",
   "定时": "定时",
+  "目标": "目标",
   "会话工具": "会话工具",
   "settings.modal.note": "外观、字号与过程档位即时保存在本机；能力、工作台与沙箱是只读的。",
   "settings.modal.done": "完成",

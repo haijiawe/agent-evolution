@@ -61,6 +61,7 @@ export interface SessionHeaderProps {
   onOpenSearch?(): void;
   onOpenMemory?(): void;
   onOpenSchedules?(): void;
+  onOpenGoal?(): void;
   onBack(): void;
 }
 
@@ -81,6 +82,7 @@ export function SessionHeader({
   onOpenSearch,
   onOpenMemory,
   onOpenSchedules,
+  onOpenGoal,
   onBack,
 }: SessionHeaderProps) {
   const word = ui(STATUS_WORDS[status]);
@@ -170,7 +172,8 @@ export function SessionHeader({
 
       {(onOpenSearch !== undefined ||
         onOpenMemory !== undefined ||
-        onOpenSchedules !== undefined) && (
+        onOpenSchedules !== undefined ||
+        onOpenGoal !== undefined) && (
         <div className="hs-tools" role="group" aria-label={ui('会话工具')}>
           {onOpenSearch !== undefined && (
             <button
@@ -194,6 +197,18 @@ export function SessionHeader({
               onClick={onOpenMemory}
             >
               {ui('记忆')}
+            </button>
+          )}
+          {onOpenGoal !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-goal"
+              title={ui('目标')}
+              aria-label={ui('目标')}
+              onClick={onOpenGoal}
+            >
+              {ui('目标')}
             </button>
           )}
           {onOpenSchedules !== undefined && (

@@ -1,24 +1,25 @@
-//! Scheduled tasks as a read-only wire value.
+//! Scheduled tasks as a wire value and two small write operations.
 //!
-//! Layer L3. `hearth-schedule` owns the registry (`<dataDir>/schedules/tasks.json`);
-//! this module carries it to the browser and nothing else, the same way
-//! `teams` and `present_route` do for their files. Three rules follow:
+//! Layer L3. `hearth-schedule` owns the registry (`<dataDir>/schedule/tasks.json`);
+//! this module carries it to the browser and accepts the two writes the
+//! console needs: add one task, remove one task. Three rules follow:
 //!
-//! 1. **Read, do not create.** A missing registry is an empty list, never a
-//!    file to open for append -- and `Registry::open` creates nothing, but
-//!    answering through `task::Due` would still mean this route decides what
-//!    is due. It does not: the CLI owns the tick.
-//! 2. **No clock on this route.** Every occurrence is computed against the
+//! 1. **Read never creates.** A missing registry is an empty list, never a
+//!    file to open for append. `Registry::open` creates nothing, and answering
+//!    through `task::Due` would mean this route decides what is due. It does
+//!    not: the CLI owns the tick.
+//! 2. **Write parses first.** A rule that cannot fire is rejected before the
+//!    registry is touched; the report after a successful write is the same
+//!    report GET produces.
+//! 3. **No clock on the read route.** Every occurrence is computed against the
 //!    `now_ms` the caller passes, so a test pins instants instead of the day
 //!    the suite happens to run. The HTTP handler passes the wall clock once,
 //!    at the edge.
-//! 3. **An unreadable registry is a diagnostic, not a 500.** An operator with
-//!    a truncated `tasks.json` must see the file path and the parse error,
-//!    not a stack trace.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use hearth_schedule::Registry;
+use hearth_core::ErrorKind;
+use hearth_schedule::{parse_rule, Registry, Task};
 
 /// One row of the answer: the task as stored, plus the next instant the rule
 /// produces. `nextMs` is `null` when the rule has no further occurrence --
@@ -48,6 +49,33 @@ pub struct Report {
     /// Human sentences; absent on a healthy registry. Never parsed by the
     /// browser, only shown.
     pub diagnostics: Vec<String>,
+}
+
+/// `POST /api/schedules`: add one task to the registry.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddRequest {
+    pub rule: String,
+    pub prompt: String,
+    /// Session to continue when the task fires; absent means a fresh session
+    /// per occurrence, exactly like `hearth schedule add` without `--target`.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// DTSTART in epoch milliseconds. Missing means "now, on the minute", the
+    /// same anchor the CLI chooses when `--start` is absent.
+    #[serde(default)]
+    pub start_ms: Option<i64>,
+}
+
+/// Why an add/remove could not answer. Kept apart so the HTTP layer can use
+/// 404 for a missing id, 422 for a rule the engine cannot fire, and 500 for a
+/// registry it could not read or write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    NotFound,
+    Invalid(String),
+    Conflict(String),
+    Read(String),
 }
 
 /// Read the registry and resolve each task's next occurrence against `now_ms`.
@@ -103,4 +131,66 @@ pub fn report(data_dir: &std::path::Path, now_ms: i64) -> Report {
         path,
         diagnostics,
     }
+}
+
+/// Add one task, then answer with the same report the GET route produces.
+///
+/// The rule is parsed before the registry is touched: a stored rule that cannot
+/// fire is a task that will be skipped on every tick, and the operator would
+/// have no way to tell that from a rule that simply has not come due yet.
+pub fn add(
+    data_dir: &std::path::Path,
+    request: &AddRequest,
+    now_ms: i64,
+) -> Result<Report, Problem> {
+    let rule = request.rule.trim();
+    let prompt = request.prompt.trim();
+    if rule.is_empty() || prompt.is_empty() {
+        return Err(Problem::Invalid(
+            "rule and prompt are both required".to_string(),
+        ));
+    }
+    parse_rule(rule).map_err(|error| Problem::Invalid(error.message().to_string()))?;
+    let start_ms = request
+        .start_ms
+        .unwrap_or_else(|| now_ms.div_euclid(60_000) * 60_000);
+    if start_ms < 0 {
+        return Err(Problem::Invalid(
+            "startMs must not be before the Unix epoch".to_string(),
+        ));
+    }
+    let mut task = Task::new(rule, prompt, start_ms, now_ms);
+    if let Some(target) = request
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        task.target = Some(target.to_string());
+    }
+    let registry = Registry::open(data_dir.join("schedule"));
+    registry.add(task).map_err(|error| match error.kind() {
+        ErrorKind::Invalid => Problem::Invalid(error.message().to_string()),
+        ErrorKind::Conflict => Problem::Conflict(error.message().to_string()),
+        _ => Problem::Read(error.message().to_string()),
+    })?;
+    Ok(report(data_dir, now_ms))
+}
+
+/// Remove one task by id, then answer with the same report the GET route
+/// produces. A missing id is a 404, not a successful no-op: the caller asked
+/// for a specific row, and saying "removed" about a row that was never there
+/// would teach the UI to ignore a stale list.
+pub fn remove(data_dir: &std::path::Path, id: &str, now_ms: i64) -> Result<Report, Problem> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(Problem::NotFound);
+    }
+    let registry = Registry::open(data_dir.join("schedule"));
+    registry.remove(id).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => Problem::NotFound,
+        ErrorKind::Invalid => Problem::Invalid(error.message().to_string()),
+        _ => Problem::Read(error.message().to_string()),
+    })?;
+    Ok(report(data_dir, now_ms))
 }

@@ -283,20 +283,167 @@ fn an_unknown_session_is_not_found() {
 }
 
 #[test]
-fn any_method_but_get_is_not_allowed() {
+fn put_and_delete_are_not_allowed() {
     let fixture = Fixture::start("method");
     let session = fixture.create_session();
-    for method in ["POST", "PUT", "DELETE"] {
+    for method in ["PUT", "DELETE"] {
         let (status, headers, bytes) = fixture.api(
             method,
             &format!("/api/sessions/{session}/goal"),
             Some(&json!({})),
         );
         assert_eq!(status, 405, "{method} should not be allowed");
-        assert_eq!(header(&headers, "Allow"), Some("GET"));
+        assert_eq!(header(&headers, "Allow"), Some("GET, POST"));
         let body: Value = serde_json::from_slice(&bytes).expect("decode 405");
         assert_eq!(body["error"]["code"], "method_not_allowed");
     }
+}
+
+#[test]
+fn posting_a_goal_appends_it_and_answers_with_the_fold() {
+    let fixture = Fixture::start("start");
+    let session = fixture.create_session();
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/goal"),
+        Some(&json!({ "text": "ship the write route", "maxRounds": 4 })),
+    );
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+    let body: Value = serde_json::from_slice(&bytes).expect("decode start");
+    assert_eq!(body["goal"]["text"], "ship the write route");
+    assert_eq!(body["goal"]["maxRounds"], 4);
+    assert_eq!(body["goal"]["rounds"], 0);
+    assert_eq!(body["goal"]["status"], "active");
+    assert_eq!(body["goal"]["nextRound"], 2);
+    assert!(
+        body["goal"]["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "the route must report the id it wrote: {body}"
+    );
+
+    // Reading back is the same fold, not a second interpretation.
+    let (status, read_back) = fixture.goal(&session);
+    assert_eq!(status, 200);
+    assert_eq!(read_back, body);
+}
+
+#[test]
+fn a_second_start_is_conflict_until_the_first_goal_ends() {
+    let fixture = Fixture::start("conflict");
+    let session = fixture.create_session();
+    let path = format!("/api/sessions/{session}/goal");
+
+    let (status, _, bytes) = fixture.api("POST", &path, Some(&json!({ "text": "first" })));
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, _, bytes) = fixture.api("POST", &path, Some(&json!({ "text": "second" })));
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&bytes));
+    let body: Value = serde_json::from_slice(&bytes).expect("decode conflict");
+    assert_eq!(body["error"]["code"], "conflict");
+
+    let (status, read_back) = fixture.goal(&session);
+    assert_eq!(status, 200);
+    assert_eq!(read_back["goal"]["text"], "first");
+}
+
+#[test]
+fn ending_a_goal_writes_the_reason_and_note() {
+    let fixture = Fixture::start("end");
+    let session = fixture.create_session();
+    let path = format!("/api/sessions/{session}/goal");
+    let (status, _, bytes) = fixture.api("POST", &path, Some(&json!({ "text": "ship it" })));
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &format!("{path}/end"),
+        Some(&json!({ "reason": "complete", "note": "landed" })),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let body: Value = serde_json::from_slice(&bytes).expect("decode end");
+    assert_eq!(body["goal"]["status"], "complete");
+    assert!(body["goal"].get("nextRound").is_none());
+
+    // The note is in the log, not in the browser's memory. A restart still
+    // folds the same status and the same text.
+    let (status, read_back) = fixture.goal(&session);
+    assert_eq!(status, 200);
+    assert_eq!(read_back["goal"]["status"], "complete");
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &format!("{path}/end"),
+        Some(&json!({ "reason": "blocked" })),
+    );
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&bytes));
+}
+
+#[test]
+fn a_goal_can_be_started_again_after_it_ends() {
+    let fixture = Fixture::start("again");
+    let session = fixture.create_session();
+    let path = format!("/api/sessions/{session}/goal");
+    let (status, _, _) = fixture.api("POST", &path, Some(&json!({ "text": "first" })));
+    assert_eq!(status, 201);
+    let (status, _, _) = fixture.api(
+        "POST",
+        &format!("{path}/end"),
+        Some(&json!({ "reason": "cancelled" })),
+    );
+    assert_eq!(status, 200);
+    let (status, _, bytes) = fixture.api("POST", &path, Some(&json!({ "text": "second" })));
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+    let body: Value = serde_json::from_slice(&bytes).expect("decode second");
+    assert_eq!(body["goal"]["text"], "second");
+    assert_eq!(body["goal"]["status"], "active");
+}
+
+#[test]
+fn a_goal_request_that_cannot_run_is_unprocessable() {
+    let fixture = Fixture::start("invalid");
+    let session = fixture.create_session();
+    let path = format!("/api/sessions/{session}/goal");
+
+    for body in [
+        json!({ "text": "   " }),
+        json!({ "text": "budget zero", "maxRounds": 0 }),
+    ] {
+        let (status, _, bytes) = fixture.api("POST", &path, Some(&body));
+        assert_eq!(status, 422, "{body}: {}", String::from_utf8_lossy(&bytes));
+    }
+
+    // A body without the required `text` member is not a Text value at all;
+    // `parse_json` calls that a 400 before the route sees it. A present but
+    // empty text is the 422 above — the two are different sentences.
+    let (status, _, bytes) = fixture.api("POST", &path, Some(&json!({ "maxRounds": 3 })));
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, _, bytes) = fixture.api("POST", &path, None);
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/goal/end"),
+        Some(&json!({ "reason": "exhausted" })),
+    );
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&bytes));
+}
+
+#[test]
+fn a_goal_write_on_an_unknown_session_is_not_found() {
+    let fixture = Fixture::start("unknown-write");
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        "/api/sessions/s_01jya7c9q3r5t7v9w1x3y5zz/goal",
+        Some(&json!({ "text": "nowhere" })),
+    );
+    assert_eq!(status, 404, "{}", String::from_utf8_lossy(&bytes));
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        "/api/sessions/s_01jya7c9q3r5t7v9w1x3y5zz/goal/end",
+        Some(&json!({ "reason": "complete" })),
+    );
+    assert_eq!(status, 404, "{}", String::from_utf8_lossy(&bytes));
 }
 
 #[test]

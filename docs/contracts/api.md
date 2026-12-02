@@ -177,13 +177,17 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 28 | `POST` | `/api/sessions/{id}/rename` | Give the session a name; unfolds to the last row | `201` |
 | 29 | `POST` | `/api/sessions/{id}/archive` | Declare that it starts no new work; idempotent | `201` |
 | 30 | `POST` | `/api/sessions/{id}/delete` | Remove the log itself; the only destructive route | `200` |
-| 31 | `GET` | `/api/schedules` | Scheduled tasks on this machine, read-only | `200` |
+| 31 | `GET` | `/api/schedules` | Scheduled tasks on this machine; a read never creates the registry | `200` |
 | 32 | `GET` | `/api/memory` | Cross-session memory for one scope | `200` |
 | 33 | `POST` | `/api/memory` | Append one memory entry | `201` |
 | 34 | `POST` | `/api/memory/forget` | Forget one entry by appending a row | `200` |
 | 35 | `GET` | `/api/sessions/{id}/todos` | The plan the session is currently working to | `200` |
 | 36 | `GET` | `/api/sessions/{id}/activity` | Every tool call and what the log says it did; `?limit=` | `200` |
 | 37 | `GET` | `/api/search` | Messages mentioning `?q=` in **every** session log | `200` |
+| 38 | `POST` | `/api/sessions/{id}/goal` | Record the goal this session should pursue | `201` |
+| 39 | `POST` | `/api/sessions/{id}/goal/end` | End the active goal with an operator reason | `200` |
+| 40 | `POST` | `/api/schedules` | Add one scheduled task after parsing its rule | `201` |
+| 41 | `DELETE` | `/api/schedules/{id}` | Remove one scheduled task | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -813,7 +817,7 @@ A session that has one:
 - The route creates nothing: no log, no directory, no lock, no store handle.
   Reading a session that does not exist must not bring it into being.
 - `404 not_found` — no such session. `405 method_not_allowed` — any method other
-  than `GET`. `500 log_read_failed` — the log exists but its bytes could not be
+  than `GET` or `POST`; the `Allow` header is `GET, POST`. `500 log_read_failed` — the log exists but its bytes could not be
   read; that is not "no such session", because the session may be perfectly fine.
 - `hearth goal status --json` folds the same records but names the id `goalId`
   and carries no `nextRound`. This route is the HTTP shape; a client porting one
@@ -1453,17 +1457,44 @@ keeps its own index must rebuild it.
 
 ### 4.31 `GET /api/schedules`
 
-The scheduled tasks this machine holds, read-only. It answers from `<dataDir>/schedule/`
-— **singular**, matching what `hearth schedule` writes; a plural path would read a
-directory nobody writes and answer an empty list that looks correct.
+The scheduled tasks this machine holds, and the next instant each rule produces.
+It answers from `<dataDir>/schedule/` — **singular**, matching what
+`hearth schedule` writes; a plural path would read a directory nobody writes and
+answer an empty list that looks correct.
 
 ```json
-{"tasks": [{"name": "nightly", "rrule": "FREQ=DAILY", "enabled": true, "nextRunAt": 1794787200000}], "path": "…/schedule", "diagnostics": []}
+{
+  "tasks": [
+    {
+      "id": "t_01jya7c9q3r5t7v9w1x3y5z7",
+      "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "prompt": "check the overnight logs",
+      "target": "s_01jya7c9q3r5t7v9w1x3y5z7",
+      "createdMs": 1794700000000,
+      "startMs": 1794700000000,
+      "lastRunMs": null,
+      "runs": 0,
+      "nextMs": 1794787200000
+    }
+  ],
+  "path": "…/schedule/tasks.json",
+  "diagnostics": []
+}
 ```
 
-`diagnostics` carries the lines this build could not parse, so a broken entry is visible
-rather than silently absent. There is no route that **runs** a task: a GET that starts a
-turn is a scheduler nobody asked for.
+- `target` is the session a firing continues; `null` means a fresh session per
+  occurrence, the same distinction `hearth schedule add` makes without
+  `--target`.
+- `nextMs` is `null` when the rule has no further occurrence. That is a fact
+  about the rule, not an error; `diagnostics` carries a sentence naming the task
+  so the row is not silently mistaken for "not due yet".
+- `diagnostics` also carries the lines this build could not parse, so a broken
+  entry is visible rather than silently absent.
+- The read creates nothing: a missing registry is `{"tasks":[], …}` with `200`,
+  not a file opened for append.
+- There is no route that **runs** a task: a GET that starts a turn is a
+  scheduler nobody asked for. Firing still belongs to `hearth schedule run` or
+  an external timer.
 
 ### 4.32 `GET /api/memory`
 
@@ -1632,6 +1663,84 @@ GET /api/search?q=login&limit=50
 - This is not §4.22 with the session dropped: §4.22 searches the **files** in one
   session's workspace, this searches the **transcripts** of every session on the
   machine. Neither can answer the other's question.
+
+### 4.38 `POST /api/sessions/{id}/goal`
+
+Record a goal at the end of the session log, as `goal/created`, and answer
+`201` with the fold §4.14 would return after the append.
+
+```json
+{"text": "finish the console", "maxRounds": 10}
+```
+
+- `text` is required non-blank UTF-8 and is trimmed; blank is `422
+  unprocessable_entity`, and a body whose shape does not carry `text` is `400
+  bad_request`. `maxRounds` may be omitted and defaults to
+  `hearth_goal::DEFAULT_MAX_ROUNDS` (10); `0` is `422`, because a goal that can
+  never run is not a budget.
+- The check for an existing `active` goal and the append run under one session
+  lock. Two concurrent starts therefore cannot both write `goal/created`; the
+  second answers `409 conflict` with `this session already pursues an active
+  goal`.
+- The response is the log's fold, not a view built from the request. `goal.id`
+  is the id the appended event carries; `status` is `active`, `rounds` is `0`
+  and `nextRound` is `2` for a fresh goal.
+- This records the goal; it does **not** open a turn. The next round still
+  comes from an operator message or the CLI's goal loop, so a browser tab
+  cannot spend model credit just by saving a form.
+- `404 not_found` for an unknown session, `500 log_read_failed` when the log
+  cannot be read, `500 internal` when the append fails. `405
+  method_not_allowed` carries `Allow: GET, POST` on this path.
+
+### 4.39 `POST /api/sessions/{id}/goal/end`
+
+Close the active goal, as `goal/ended`, and answer `200` with the fold after
+the append. The goal is no longer active and carries no `nextRound`.
+
+```json
+{"reason": "blocked", "note": "waiting on a token"}
+```
+
+- `reason` is one of `complete`, `blocked`, `cancelled`. `exhausted` is the
+  turn loop's own budget decision and is refused here with `422`: an operator
+  cannot spend a budget the loop has not spent.
+- `note` is optional; it is trimmed, an all-whitespace note is omitted, and a
+  note over the server's text limit is `400 bad_request`.
+- No active goal is `409 conflict` (`this session has no active goal to
+  end`); a second end is therefore refused rather than appending a duplicate.
+- `404 not_found` for an unknown session, `500 log_read_failed` /
+  `500 internal` for read and append failures. `405 method_not_allowed` with
+  `Allow: POST`.
+
+### 4.40 `POST /api/schedules`
+
+Add one task and answer `201` with the same full report §4.31 produces after
+the write.
+
+```json
+{"rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "check the overnight logs", "target": "s_…", "startMs": 1794700000000}
+```
+
+- `rule` and `prompt` are required and trimmed. `startMs` is DTSTART in epoch
+  milliseconds; omitted means "now, on the minute", the anchor the CLI chooses
+  without `--start`. `target` omitted or blank means a fresh session per
+  occurrence.
+- The rule is parsed **before** the registry is touched. A rule the engine
+  cannot fire, a blank `rule`/`prompt`, or a negative `startMs` is `422
+  unprocessable_entity` and leaves no `tasks.json` behind.
+- A registry that refuses the write is `409 conflict` when the registry says
+  so and `500 internal` when it could not be read or written; neither is
+  reported as an empty list.
+- This writes the registry; it does not fire the task. Firing still belongs to
+  `hearth schedule run` or an external timer.
+
+### 4.41 `DELETE /api/schedules/{id}`
+
+Remove one task by id and answer `200` with the report after the removal. An
+unknown or blank id is `404 not_found`: a stale tab must not be told its
+removal worked. A registry that cannot be read or written is `500 internal`.
+`405 method_not_allowed` carries `Allow: DELETE`.
+
 ## 5. Error envelope
 
 Every non-2xx response with a body uses exactly this shape:

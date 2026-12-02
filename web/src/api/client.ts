@@ -358,9 +358,24 @@ export interface HearthApi {
   teams(): Promise<TeamBoardReport>;
   /** The goal a session pursues, or null when it pursues none. */
   getGoal(id: string): Promise<Goal | null>;
+  /** Record a goal at the end of the log; does not start a turn. */
+  startGoal(id: string, text: string, maxRounds: number): Promise<Goal | null>;
+  /** Record why the active goal stopped. */
+  endGoal(
+    id: string,
+    reason: 'complete' | 'blocked' | 'cancelled',
+    note?: string,
+  ): Promise<Goal | null>;
   /** Files the model handed over with `present`; one GET, no session. */
   presents(): Promise<PresentReport>;
   schedules(): Promise<ScheduleReport>;
+  addSchedule(input: {
+    rule: string;
+    prompt: string;
+    target?: string;
+    startMs?: number;
+  }): Promise<ScheduleReport>;
+  removeSchedule(id: string): Promise<ScheduleReport>;
   /**
    * 在一个会话的工作区里按子串搜文本行（§4.22）。
    *
@@ -652,6 +667,31 @@ export class HearthClient implements HearthApi {
     return this.request<unknown>(`/api/sessions/${encodeURIComponent(id)}/goal`).then(parseGoal);
   }
 
+  /**
+   * Record a new goal at the end of this session's log.
+   *
+   * This does not start a turn. The server writes `goal/created`; the next
+   * turn still has to be asked for. The UI must not label this "run".
+   */
+  startGoal(id: string, text: string, maxRounds: number): Promise<Goal | null> {
+    return this.request<unknown>(`/api/sessions/${encodeURIComponent(id)}/goal`, {
+      method: 'POST',
+      body: JSON.stringify({ text, maxRounds }),
+    }).then(parseGoal);
+  }
+
+  /** Record that the active goal stopped, with the operator's reason. */
+  endGoal(
+    id: string,
+    reason: 'complete' | 'blocked' | 'cancelled',
+    note?: string,
+  ): Promise<Goal | null> {
+    return this.request<unknown>(`/api/sessions/${encodeURIComponent(id)}/goal/end`, {
+      method: 'POST',
+      body: JSON.stringify(note === undefined ? { reason } : { reason, note }),
+    }).then(parseGoal);
+  }
+
   presents(): Promise<PresentReport> {
     // Same reason as `teams`: newer than the frozen protocol module, so the
     // answer is parsed defensively. Raising here would read as "the route is
@@ -664,6 +704,26 @@ export class HearthClient implements HearthApi {
     // protocol module, so the answer is parsed defensively. Raising here would
     // read as "the route is broken" when the truth is "nothing is scheduled".
     return this.request<unknown>('/api/schedules').then(parseSchedules);
+  }
+
+  /** Add one task; the answer is the whole registry, already re-read. */
+  addSchedule(input: {
+    rule: string;
+    prompt: string;
+    target?: string;
+    startMs?: number;
+  }): Promise<ScheduleReport> {
+    return this.request<unknown>('/api/schedules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then(parseSchedules);
+  }
+
+  /** Remove one task; the answer is the whole registry after the remove. */
+  removeSchedule(id: string): Promise<ScheduleReport> {
+    return this.request<unknown>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }).then(parseSchedules);
   }
 
   searchWorkspace(id: string, query: string, limit = 200): Promise<WorkspaceSearch> {

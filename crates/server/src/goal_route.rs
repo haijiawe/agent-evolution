@@ -1,10 +1,12 @@
-//! The goal a session is working toward, as a read-only wire value.
+//! The goal a session is working toward: the read projection and the two
+//! request shapes the write routes accept.
 //!
 //! Layer L3. A goal is not server state: it is three `goal/*` lines in the
 //! session log, and `hearth_goal::fold` is the state machine that turns them
 //! back into a [`hearth_goal::Goal`]. This module carries that fold to the
-//! browser and nothing else, so `GET /api/sessions/{id}/goal` answers on a box
-//! that has never run a turn and on a session whose model provider is dead.
+//! browser and names what a write request must contain, so
+//! `GET /api/sessions/{id}/goal` answers on a box that has never run a turn
+//! and on a session whose model provider is dead.
 //!
 //! Three rules for what belongs here:
 //!
@@ -58,6 +60,28 @@ pub struct Reply {
     pub goal: Option<GoalView>,
 }
 
+/// `POST /api/sessions/{id}/goal`: begin pursuing one goal.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartRequest {
+    pub text: String,
+    /// The turn budget. Missing means [`hearth_goal::DEFAULT_MAX_ROUNDS`], the
+    /// same default `hearth goal start` uses.
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+}
+
+/// `POST /api/sessions/{id}/goal/end`: record why the goal stopped.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndRequest {
+    /// `complete`, `blocked` or `cancelled`; `exhausted` is the loop's own
+    /// decision and is not accepted from an operator.
+    pub reason: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 /// One goal, as the browser sees it. camelCase, like the rest of the API.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +123,18 @@ pub fn report(events: &[Event]) -> Reply {
 /// id in `server.rs`). This function opens the file for reading only; it never
 /// creates one, appends nothing, and takes no lock.
 pub fn read(path: &Path) -> Result<Reply, Problem> {
+    let goal = read_folded(path)?;
+    Ok(Reply {
+        goal: goal.as_ref().map(view),
+    })
+}
+
+/// The folded goal, before it is turned into the browser's wire view.
+///
+/// The write routes need the goal id and revision to build `goal/ended`, and a
+/// `GoalView` has already dropped both. This is the same read as [`read`]; the
+/// split exists so a handler never reconstructs a `Goal` from a view.
+pub fn read_folded(path: &Path) -> Result<Option<Goal>, Problem> {
     let metadata = fs::metadata(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Problem::NotFound
@@ -137,9 +173,7 @@ pub fn read(path: &Path) -> Result<Reply, Problem> {
         // about an empty file.
         return Err(Problem::NotFound);
     }
-    Ok(Reply {
-        goal: fold.finish().as_ref().map(view),
-    })
+    Ok(fold.finish())
 }
 
 /// Project one folded goal, taking the next round from `next_action`.

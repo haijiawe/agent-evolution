@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use hearth_schedule::{Registry, Task};
 use hearth_server::api::Options;
 use hearth_server::Server;
+use serde_json::{json, Value};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -75,11 +76,25 @@ impl Fixture {
     }
 
     fn get(&self, path: &str) -> String {
+        self.api("GET", path, None).2
+    }
+
+    /// One request with the same headers the browser sends. The body is an
+    /// optional JSON value; every write route requires an Origin and the
+    /// protocol header, so tests must not take a shortcut around them.
+    fn api(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Vec<(String, String)>, String) {
+        let payload = body.map(|value| value.to_string()).unwrap_or_default();
         let bearer = format!("Bearer {}", self.token);
         let origin = format!("http://{}", self.addr);
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\nOrigin: {origin}\r\nAuthorization: {bearer}\r\n\r\n",
-            self.addr
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\nOrigin: {origin}\r\nAuthorization: {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            self.addr,
+            payload.len()
         );
         let mut stream = TcpStream::connect(&self.addr).expect("connect");
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -90,7 +105,21 @@ impl Fixture {
             .windows(4)
             .position(|window| window == b"\r\n\r\n")
             .expect("header terminator");
-        String::from_utf8(response[split + 4..].to_vec()).expect("utf8 body")
+        let head = String::from_utf8_lossy(&response[..split]);
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .expect("status line");
+        let headers = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+            .collect();
+        let body = String::from_utf8(response[split + 4..].to_vec()).expect("utf8 body");
+        (status, headers, body)
     }
 }
 
@@ -135,4 +164,98 @@ fn an_unreadable_registry_explains_itself_instead_of_failing() {
     let body = fixture.get("/api/schedules");
     assert!(body.contains("\"tasks\":[]"), "{body}");
     assert!(body.contains("could not be read"), "{body}");
+}
+
+#[test]
+fn posting_a_task_writes_it_and_returns_the_same_report_as_get() {
+    let fixture = Fixture::start("add");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({
+            "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+            "prompt": "read the inbox",
+            "target": "s_01jya7c9q3r5t7v9w1x3y5zz",
+        })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let task = &report["tasks"][0];
+    assert_eq!(task["prompt"], "read the inbox");
+    assert_eq!(task["rule"], "FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+    assert_eq!(task["target"], "s_01jya7c9q3r5t7v9w1x3y5zz");
+    assert!(task["nextMs"].is_i64(), "{report}");
+    assert_eq!(report["diagnostics"], json!([]));
+
+    let body = fixture.get("/api/schedules");
+    let read_back: Value = serde_json::from_str(&body).expect("decode get");
+    assert_eq!(read_back, report);
+}
+
+#[test]
+fn deleting_a_task_removes_the_row_and_returns_the_remaining_report() {
+    let fixture = Fixture::start("delete");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=HOURLY;BYMINUTE=0", "prompt": "tick" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id").to_string();
+
+    let (status, _, body) = fixture.api("DELETE", &format!("/api/schedules/{id}"), None);
+    assert_eq!(status, 200, "{body}");
+    let after: Value = serde_json::from_str(&body).expect("decode delete");
+    assert_eq!(after["tasks"], json!([]));
+    assert_eq!(after["diagnostics"], json!([]));
+
+    let (status, _, body) = fixture.api("DELETE", &format!("/api/schedules/{id}"), None);
+    assert_eq!(status, 404, "{body}");
+    assert!(
+        body.contains("no such scheduled task"),
+        "a stale delete must say the row is gone: {body}"
+    );
+}
+
+#[test]
+fn an_invalid_rule_is_rejected_before_the_registry_is_written() {
+    let fixture = Fixture::start("bad-rule");
+    for body in [
+        json!({ "rule": "not an rrule", "prompt": "never" }),
+        json!({ "rule": "FREQ=DAILY", "prompt": "   " }),
+        json!({ "rule": "", "prompt": "empty rule" }),
+        json!({ "rule": "FREQ=DAILY", "prompt": "past", "startMs": -1 }),
+    ] {
+        let (status, _, message) = fixture.api("POST", "/api/schedules", Some(&body));
+        assert_eq!(status, 422, "{body}: {message}");
+    }
+    let path = fixture.data_dir.join("schedule").join("tasks.json");
+    assert!(
+        !path.exists(),
+        "a rejected rule must not leave a registry behind: {}",
+        path.display()
+    );
+}
+
+#[test]
+fn schedule_writes_on_an_unknown_id_are_not_found() {
+    let fixture = Fixture::start("unknown-id");
+    let (status, _, body) =
+        fixture.api("DELETE", "/api/schedules/s_01jya7c9q3r5t7v9w1x3y5zz", None);
+    assert_eq!(status, 404, "{body}");
+}
+
+#[test]
+fn unsupported_methods_name_what_is_allowed() {
+    let fixture = Fixture::start("method");
+    let (status, headers, _) = fixture.api("PUT", "/api/schedules", Some(&json!({})));
+    assert_eq!(status, 405);
+    assert_eq!(
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Allow"))
+            .map(|(_, value)| value.as_str()),
+        Some("GET, POST")
+    );
 }

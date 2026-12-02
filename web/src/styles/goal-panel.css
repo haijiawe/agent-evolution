@@ -1,0 +1,144 @@
+/* The goal editor inside the production utility drawer.
+ *
+ * The drawer already owns the deep-sea surface; these rules only lay out the
+ * form. Every colour comes from a shell token so the panel follows the same
+ * light/dark treatment as the rest of the drawer, and no new accent is
+ * introduced for a button that writes a log row.
+ */
+
+.goal-panel {
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.goal-panel-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-body);
+}
+
+.goal-current {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--gold);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface) 42%, transparent);
+}
+
+.goal-current.goal-blocked,
+.goal-current.goal-cancelled,
+.goal-current.goal-exhausted {
+  border-left-color: var(--text-muted);
+}
+
+.goal-current-text {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-body-lg);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.goal-current-meta {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+.goal-start,
+.goal-end {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.goal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+}
+
+.goal-field textarea,
+.goal-field input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.goal-field textarea:focus,
+.goal-field input:focus {
+  border-color: var(--gold);
+  outline: none;
+}
+
+.goal-budget input {
+  max-width: 110px;
+  font-family: var(--font-mono);
+}
+
+.goal-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.goal-primary,
+.goal-secondary {
+  align-self: flex-start;
+  padding: 7px 14px;
+  border: 1px solid var(--gold);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.goal-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--gold) 24%, transparent);
+}
+
+.goal-secondary {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.goal-secondary:hover:not(:disabled) {
+  border-color: var(--text-muted);
+  color: var(--text);
+}
+
+.goal-primary:disabled,
+.goal-secondary:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.goal-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.goal-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger, #c33) 55%, var(--line));
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: color-mix(in srgb, var(--danger, #c33) 10%, transparent);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

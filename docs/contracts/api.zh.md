@@ -157,13 +157,17 @@ the Rust signatures live in the crates' README.md files.
 | 28 | `POST` | `/api/sessions/{id}/rename` | 给会话改名；折叠时取最后一条 | `201` |
 | 29 | `POST` | `/api/sessions/{id}/archive` | 声明它不再开始新工作；幂等 | `201` |
 | 30 | `POST` | `/api/sessions/{id}/delete` | 删掉日志本身；唯一一条破坏性路由 | `200` |
-| 31 | `GET` | `/api/schedules` | 这台机器上的定时任务，只读 | `200` |
+| 31 | `GET` | `/api/schedules` | 这台机器上的定时任务；读不会创建注册表 | `200` |
 | 32 | `GET` | `/api/memory` | 某一个作用域下的跨会话记忆 | `200` |
 | 33 | `POST` | `/api/memory` | 追加一条记忆 | `201` |
 | 34 | `POST` | `/api/memory/forget` | 追加一行忘记某条记忆 | `200` |
 | 35 | `GET` | `/api/sessions/{id}/todos` | 这个会话当前正在走的计划 | `200` |
 | 36 | `GET` | `/api/sessions/{id}/activity` | 每个工具调用，以及日志给出的结论；`?limit=` | `200` |
 | 37 | `GET` | `/api/search` | 在**所有**会话日志里找提到 `?q=` 的消息 | `200` |
+| 38 | `POST` | `/api/sessions/{id}/goal` | 记录这个会话要持续追的目标 | `201` |
+| 39 | `POST` | `/api/sessions/{id}/goal/end` | 用操作者给的 reason 结束当前目标 | `200` |
+| 40 | `POST` | `/api/schedules` | 先解析规则，再新增一条定时任务 | `201` |
+| 41 | `DELETE` | `/api/schedules/{id}` | 删掉一条定时任务 | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -700,8 +704,8 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
   相同。文件缺失、目录为空、日志空白不是三个不同的答案。
 - 路由什么都不创建：没有日志、没有目录、没有锁、没有 store 句柄。读取一个不存在的会话
   不得把它带入存在。
-- `404 not_found` ——没有这个会话。`405 method_not_allowed` ——`GET` 以外的任何方法。
-  `500 log_read_failed` ——日志存在但它的字节读不了；那不是“没有这个会话”，因为这个会话
+- `404 not_found` ——没有这个会话。`405 method_not_allowed` ——`GET` 或 `POST` 以外的任何方法；
+  `Allow` 头是 `GET, POST`。`500 log_read_failed` ——日志存在但它的字节读不了；那不是“没有这个会话”，因为这个会话
   可能完好无损。
 - `hearth goal status --json` 折叠同样的记录，但把 id 叫作 `goalId`，且不带 `nextRound`。
   这个路由是 HTTP 形状；在两者之间移植的客户端要重命名字段，而不是假设它们逐字节相同。
@@ -1239,16 +1243,38 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
 
 ### 4.31 `GET /api/schedules`
 
-这台机器上的定时任务，只读。它从 `<dataDir>/schedule/` 读——**单数**，与
-`hearth schedule` 写的那个目录一致；写成复数会去读一个没人写的目录，返回一个看着
-完全合理的空列表。
+这台机器上的定时任务，以及每条规则算出的下一次触发时刻。它从 `<dataDir>/schedule/`
+读——**单数**，与 `hearth schedule` 写的那个目录一致；写成复数会去读一个没人写的
+目录，返回一个看着完全合理的空列表。
 
 ```json
-{"tasks": [{"name": "nightly", "rrule": "FREQ=DAILY", "enabled": true, "nextRunAt": 1794787200000}], "path": "…/schedule", "diagnostics": []}
+{
+  "tasks": [
+    {
+      "id": "t_01jya7c9q3r5t7v9w1x3y5z7",
+      "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "prompt": "check the overnight logs",
+      "target": "s_01jya7c9q3r5t7v9w1x3y5z7",
+      "createdMs": 1794700000000,
+      "startMs": 1794700000000,
+      "lastRunMs": null,
+      "runs": 0,
+      "nextMs": 1794787200000
+    }
+  ],
+  "path": "…/schedule/tasks.json",
+  "diagnostics": []
+}
 ```
 
-`diagnostics` 装着这个构建解析不了的行，所以一条坏记录是看得见的，而不是悄悄缺席。
-没有**触发**任务的路由：一个会开启回合的 GET 是没人要求的调度器。
+- `target` 是触发时要继续的会话；`null` 表示每次开一个新会话，与
+  `hearth schedule add` 不带 `--target` 时的区别相同。
+- `nextMs` 为 `null` 表示这条规则没有下一次。这是规则的事实，不是错误；
+  `diagnostics` 会带一句点名这条任务的话，免得这一行被误读成“还没到时间”。
+- `diagnostics` 也装着这个构建解析不了的行，所以一条坏记录是看得见的，而不是悄悄缺席。
+- 读不创建任何东西：注册表不存在时是 `{"tasks":[], …}` 配 `200`，不是打开一个文件准备追加。
+- 没有**触发**任务的路由：一个会开启回合的 GET 是没人要求的调度器。触发仍归
+  `hearth schedule run` 或外部定时器。
 
 ### 4.32 `GET /api/memory`
 
@@ -1393,6 +1419,69 @@ GET /api/search?q=login&limit=50
   `hits: []` 配 `sessions: 0`。
 - 它不是去掉会话 id 的 §4.22：§4.22 搜的是一条会话工作区里的**文件**，这里搜的是这台机器上每条会话的
   **转录**。两者谁都回答不了对方的问题。
+
+### 4.38 `POST /api/sessions/{id}/goal`
+
+在会话日志末尾记录一个目标，写成 `goal/created`，并返回 `201` 和追加之后 §4.14 会折出的结果。
+
+```json
+{"text": "finish the console", "maxRounds": 10}
+```
+
+- `text` 必填、非空白、UTF-8，会被 trim；空白是 `422 unprocessable_entity`，
+  而正文形状里没有 `text` 是 `400 bad_request`。`maxRounds` 可省，默认
+  `hearth_goal::DEFAULT_MAX_ROUNDS`（10）；`0` 是 `422`，因为一个永远跑不了的
+  目标不是预算。
+- “是否已有 `active` 目标”的检查和追加在同一把会话锁里。两个并发的 start 因此
+  不会各写一条 `goal/created`；第二个返回 `409 conflict`，句子是
+  `this session already pursues an active goal`。
+- 响应是日志折出来的结果，不是拿请求拼出来的视图。`goal.id` 是追加事件里带的
+  id；新目标的 `status` 是 `active`，`rounds` 是 `0`，`nextRound` 是 `2`。
+- 它只记录目标，**不开启回合**。下一轮仍来自操作者的消息或 CLI 的 goal 循环，
+  所以浏览器不会因为保存一张表单就花掉模型额度。
+- 未知会话是 `404 not_found`；日志读不了是 `500 log_read_failed`；追加失败是
+  `500 internal`。`405 method_not_allowed` 的 `Allow` 是 `GET, POST`。
+
+### 4.39 `POST /api/sessions/{id}/goal/end`
+
+结束当前目标，写成 `goal/ended`，并返回 `200` 和追加之后折出的结果。目标不再是
+active，也不带 `nextRound`。
+
+```json
+{"reason": "blocked", "note": "waiting on a token"}
+```
+
+- `reason` 只能是 `complete`、`blocked`、`cancelled`。`exhausted` 是回合循环自己
+  的预算决定，这里用 `422` 拒绝：操作者不能替循环花掉它没花的预算。
+- `note` 可选；会被 trim，全空白视作省略，超过服务端文本上限是 `400 bad_request`。
+- 没有 active 目标是 `409 conflict`（`this session has no active goal to end`）；
+  第二次 end 因此会被拒绝，而不是追加一条重复记录。
+- 未知会话是 `404 not_found`；读失败是 `500 log_read_failed`，追加失败是
+  `500 internal`。`405 method_not_allowed` 的 `Allow` 是 `POST`。
+
+### 4.40 `POST /api/schedules`
+
+新增一条任务，返回 `201` 和写入后 §4.31 会给出的完整报告。
+
+```json
+{"rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "check the overnight logs", "target": "s_…", "startMs": 1794700000000}
+```
+
+- `rule` 与 `prompt` 必填且会被 trim。`startMs` 是 epoch 毫秒的 DTSTART；省略
+  表示“现在，按分钟向下取整”，也就是 CLI 不带 `--start` 时的锚点。`target`
+  省略或空白表示每次触发开一个新会话。
+- 规则在碰注册表**之前**先解析。引擎跑不了的规则、空白的 `rule`/`prompt`、负的
+  `startMs` 都是 `422 unprocessable_entity`，并且不会留下 `tasks.json`。
+- 注册表拒绝写入时，注册表自己说冲突是 `409 conflict`；读写失败是
+  `500 internal`。两者都不会被报告成空列表。
+- 它只写注册表，不触发任务。触发仍归 `hearth schedule run` 或外部定时器。
+
+### 4.41 `DELETE /api/schedules/{id}`
+
+按 id 删掉一条任务，返回 `200` 和删除后的报告。未知或空白的 id 是
+`404 not_found`：一个过期的标签页不能被告诉它的删除成功了。注册表读写失败是
+`500 internal`。`405 method_not_allowed` 的 `Allow` 是 `DELETE`。
+
 ## 5. 错误信封
 
 每一个带正文的非 2xx 响应都恰好使用这个形状：

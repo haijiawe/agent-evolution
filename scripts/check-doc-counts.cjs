@@ -75,11 +75,14 @@ function expect(label, actual, pattern, source) {
 }
 
 const crates = countCrates();
+const eventCases = countFiles('tests/conformance/cases/events', '.json');
+const httpCases = countFiles('tests/conformance/cases/http', '.json');
+const wsCases = countFiles('tests/conformance/cases/ws', '.json');
 expect('product crates', crates, /([一二三四五六七八九十百零]+)个产品 crate/, 'README.md');
 expect('docs Markdown files', countFiles('docs', '.md'), /显示 (\d+) 个 Markdown/, 'docs/README.md');
-expect('event conformance cases', countFiles('tests/conformance/cases/events', '.json'), /(\d+) 个事件用例/, 'docs/README.md');
-expect('HTTP conformance cases', countFiles('tests/conformance/cases/http', '.json'), /(\d+) 个 HTTP 用例/, 'docs/README.md');
-expect('WS conformance cases', countFiles('tests/conformance/cases/ws', '.json'), /(\d+) 个 WS 用例/, 'docs/README.md');
+expect('event conformance cases', eventCases, /(\d+) 个事件用例/, 'docs/README.md');
+expect('HTTP conformance cases', httpCases, /(\d+) 个 HTTP 用例/, 'docs/README.md');
+expect('WS conformance cases', wsCases, /(\d+) 个 WS 用例/, 'docs/README.md');
 expect('event types', countEventTypes(), /现有 (\d+) 项/, 'docs/agent-gaps.md');
 
 if (problems.length > 0) {
@@ -88,5 +91,5 @@ if (problems.length > 0) {
 }
 console.log(
   `check-doc-counts: ok (${crates} crates, ${countFiles('docs', '.md')} docs, ` +
-    `${countEventTypes()} event types, 38/55/8 conformance files)`,
+    `${countEventTypes()} event types, ${eventCases}/${httpCases}/${wsCases} conformance files)`,
 );

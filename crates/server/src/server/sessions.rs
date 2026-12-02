@@ -1,6 +1,46 @@
 //! Session list, detail, event window, fork, archive, delete, and rename routes.
 
 use super::*;
+use hearth_goal::{Goal, Status, StopReason};
+
+/// The three goal routes share one translation from a log problem to a status:
+/// a missing log is 404, an unreadable one is 500. Two routes disagreeing about
+/// whether a session exists is worse than agreeing about an empty file.
+fn goal_failure(problem: crate::goal_route::Problem) -> ApiFailure {
+    match problem {
+        crate::goal_route::Problem::NotFound => {
+            ApiFailure::new(404, code::NOT_FOUND, "no such session")
+        }
+        crate::goal_route::Problem::Read => ApiFailure::new(
+            500,
+            code::LOG_READ_FAILED,
+            "the session log could not be read",
+        ),
+    }
+}
+
+/// The schedule routes distinguish the same three outcomes as the goal routes:
+/// missing (404), a request the registry refuses (422/409), and a registry
+/// that could not be read or written (500). A corrupted file must not look
+/// like "nothing is scheduled".
+fn schedule_failure(problem: crate::schedule_route::Problem) -> ApiFailure {
+    match problem {
+        crate::schedule_route::Problem::NotFound => {
+            ApiFailure::new(404, code::NOT_FOUND, "no such scheduled task")
+        }
+        crate::schedule_route::Problem::Invalid(message) => {
+            ApiFailure::new(422, code::UNPROCESSABLE, message)
+        }
+        crate::schedule_route::Problem::Conflict(message) => {
+            ApiFailure::new(409, code::CONFLICT, message)
+        }
+        crate::schedule_route::Problem::Read(message) => ApiFailure::new(
+            500,
+            code::INTERNAL,
+            format!("the schedule registry could not be read or written: {message}"),
+        ),
+    }
+}
 
 impl Server {
     pub(super) fn fold_session(&self, id: &str) -> std::result::Result<SessionState, FoldError> {
@@ -214,13 +254,35 @@ impl Server {
         // box that has never scheduled anything, because "no tasks" is a fact.
         // It does not tick: the CLI owns delivery, and a GET that opened a turn
         // would be a scheduler nobody asked for.
-        if segments.len() == 1 && segments[0] == "schedules" {
-            return match request.method.as_str() {
-                "GET" => Ok(Response::json(
+        if segments.first().copied() == Some("schedules") {
+            let data_dir = self.shared.options.data_dir.clone();
+            return match (segments.len(), request.method.as_str()) {
+                (1, "GET") => Ok(Response::json(
                     200,
-                    &crate::schedule_route::report(&self.shared.options.data_dir, now_millis()),
+                    &crate::schedule_route::report(&data_dir, now_millis()),
                 )),
-                _ => Err(method_not_allowed("GET")),
+                (1, "POST") => {
+                    self.prepare_post(request)?;
+                    let body: crate::schedule_route::AddRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "a scheduled task needs a rule and a prompt",
+                            )
+                        })?;
+                    crate::schedule_route::add(&data_dir, &body, now_millis())
+                        .map(|report| Response::json(201, &report))
+                        .map_err(schedule_failure)
+                }
+                (2, "DELETE") => {
+                    crate::schedule_route::remove(&data_dir, segments[1], now_millis())
+                        .map(|report| Response::json(200, &report))
+                        .map_err(schedule_failure)
+                }
+                (1, _) => Err(method_not_allowed("GET, POST")),
+                (2, _) => Err(method_not_allowed("DELETE")),
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
         }
         if segments.len() == 1 && segments[0] == "presents" {
@@ -353,6 +415,7 @@ impl Server {
                 "archive" if request.method == "POST" => self.handle_archive(request, segments[1]),
                 "command" if request.method == "POST" => self.handle_command(request, segments[1]),
                 "goal" if request.method == "GET" => self.handle_goal(segments[1]),
+                "goal" if request.method == "POST" => self.handle_goal_start(request, segments[1]),
                 "todos" if request.method == "GET" => self.handle_todos(segments[1]),
                 "activity" if request.method == "GET" => self.handle_activity(request, segments[1]),
                 "subagents" if request.method == "GET" => self.handle_subagents(segments[1]),
@@ -382,7 +445,7 @@ impl Server {
                 "steer" => Err(method_not_allowed("POST")),
                 "workbench" => Err(method_not_allowed("POST")),
                 "command" => Err(method_not_allowed("POST")),
-                "goal" => Err(method_not_allowed("GET")),
+                "goal" => Err(method_not_allowed("GET, POST")),
                 "todos" => Err(method_not_allowed("GET")),
                 "activity" => Err(method_not_allowed("GET")),
                 "subagents" => Err(method_not_allowed("GET")),
@@ -393,6 +456,12 @@ impl Server {
                 "search" => Err(method_not_allowed("GET")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             },
+            4 if segments[2] == "goal" && segments[3] == "end" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_goal_end(request, segments[1])
+            }
             4 if segments[2] == "approvals" => {
                 if request.method != "POST" {
                     return Err(method_not_allowed("POST"));
@@ -420,19 +489,144 @@ impl Server {
         if !valid_session_id(id) {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
         }
-        let reply =
-            crate::goal_route::read(&self.session_path(id)).map_err(|problem| match problem {
-                crate::goal_route::Problem::NotFound => {
-                    ApiFailure::new(404, code::NOT_FOUND, "no such session")
-                }
-                // The log exists but its bytes did not come back. Calling that
-                // "no such session" would blame the caller for the disk.
-                crate::goal_route::Problem::Read => ApiFailure::new(
-                    500,
-                    code::LOG_READ_FAILED,
-                    "the session log could not be read",
-                ),
-            })?;
+        let reply = crate::goal_route::read(&self.session_path(id)).map_err(goal_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    /// Record a new goal at the end of a session log.
+    ///
+    /// The read of "is there already an active goal?" and the append run under
+    /// one session lock. Without that, two concurrent starts could both see no
+    /// goal and write two `goal/created` lines; the fold would keep the last
+    /// one, but the first would still be in the log as a goal nobody chose.
+    ///
+    /// The response is the fold after the append, not a view built from the
+    /// request. That is the same rule the read route follows: the log is the
+    /// only thing that says what happened.
+    pub(super) fn handle_goal_start(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let body: crate::goal_route::StartRequest = self
+            .parse_json(request)?
+            .ok_or_else(|| ApiFailure::new(422, code::UNPROCESSABLE, "a goal needs a text"))?;
+        let text = body.text.trim();
+        if text.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a goal needs a text: say what to keep working on",
+            ));
+        }
+        if text.len() > MAX_TEXT {
+            return Err(ApiFailure::bad(format!(
+                "goal text exceeds {MAX_TEXT} bytes"
+            )));
+        }
+        let max_rounds = body.max_rounds.unwrap_or(hearth_goal::DEFAULT_MAX_ROUNDS);
+        if max_rounds == 0 {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "maxRounds must be at least 1, or the goal can never run",
+            ));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let log = self.session_path(id);
+        let current = crate::goal_route::read_folded(&log).map_err(goal_failure)?;
+        if current
+            .as_ref()
+            .is_some_and(|goal| goal.status == Status::Active)
+        {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "this session already pursues an active goal",
+            ));
+        }
+        let goal_id = hearth_core::new_id().map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not allocate a goal id: {error}"),
+            )
+        })?;
+        let goal = Goal::new(goal_id, text, max_rounds);
+        hearth_goal::validate(&goal).map_err(|error| {
+            ApiFailure::new(422, code::UNPROCESSABLE, error.message().to_string())
+        })?;
+        let event = hearth_goal::goal_created(id, &goal);
+        self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the goal: {error}"),
+            )
+        })?;
+        drop(_guard);
+        drop(_slot);
+
+        let reply = crate::goal_route::read(&log).map_err(goal_failure)?;
+        Ok(Response::json(201, &reply))
+    }
+
+    /// Record that the active goal is over. Only the operator's three reasons
+    /// are accepted here; `exhausted` belongs to the turn loop's budget check.
+    pub(super) fn handle_goal_end(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let body: crate::goal_route::EndRequest = self.parse_json(request)?.ok_or_else(|| {
+            ApiFailure::new(422, code::UNPROCESSABLE, "a goal end needs a reason")
+        })?;
+        let reason = match body.reason.trim() {
+            "complete" => StopReason::Complete,
+            "blocked" => StopReason::Blocked,
+            "cancelled" => StopReason::Cancelled,
+            other => {
+                return Err(ApiFailure::new(
+                    422,
+                    code::UNPROCESSABLE,
+                    format!("reason {other:?} is not one of complete, blocked or cancelled"),
+                ))
+            }
+        };
+        let note = body
+            .note
+            .as_deref()
+            .map(str::trim)
+            .filter(|note| !note.is_empty());
+        if note.map(str::len).unwrap_or(0) > MAX_NOTE {
+            return Err(ApiFailure::bad(format!("note exceeds {MAX_NOTE} bytes")));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let log = self.session_path(id);
+        let current = crate::goal_route::read_folded(&log).map_err(goal_failure)?;
+        let Some(goal) = current.filter(|goal| goal.status == Status::Active) else {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "this session has no active goal to end",
+            ));
+        };
+        let event = hearth_goal::goal_ended(id, &goal, reason, note);
+        self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the goal end: {error}"),
+            )
+        })?;
+        drop(_guard);
+        drop(_slot);
+
+        let reply = crate::goal_route::read(&log).map_err(goal_failure)?;
         Ok(Response::json(200, &reply))
     }
 

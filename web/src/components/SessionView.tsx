@@ -648,6 +648,7 @@ export function SessionView({
           state.session === null ? undefined : () => setUtility('memory')
         }
         onOpenSchedules={() => setUtility('schedules')}
+        onOpenGoal={() => setUtility('goal')}
         onBack={onBack}
       />
       <TaskBar
@@ -686,6 +687,8 @@ export function SessionView({
             sessionId={sessionId}
             workspace={state.session?.workspace ?? ''}
             panel={utility}
+            goal={goal}
+            onGoalChanged={setGoal}
             onClose={() => setUtility(null)}
           />
         </Suspense>

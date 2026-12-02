@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import type { HearthApi } from '../api/client';
 import type { ScheduleReport } from '../api/schedules';
 import { SessionUtilities } from './SessionUtilities';
-import { interact, mount, waitFor } from '../test/render';
+import { interact, mount, typeInto, waitFor } from '../test/render';
 
 // The production CSS is not injected into jsdom (Vitest stubs CSS imports),
 // so the breakpoint guard reads the source the same way `firstScreen.test.ts`
@@ -57,6 +57,8 @@ describe('SessionUtilities', () => {
         sessionId="s-1"
         workspace="/work"
         panel="schedules"
+        goal={null}
+        onGoalChanged={() => {}}
         onClose={onClose}
       />,
     );
@@ -72,6 +74,66 @@ describe('SessionUtilities', () => {
       scrim.click();
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('creates and deletes a task through the production controls', async () => {
+    const addSchedule = vi.fn(async () => ({
+      ...report(),
+      tasks: [{ ...report().tasks[0], id: 'b2c', prompt: '新的提醒' }],
+    }));
+    const removeSchedule = vi.fn(async (_id: string) => ({ ...report(), tasks: [] }));
+    const api = {
+      schedules: async () => report(),
+      addSchedule,
+      removeSchedule,
+    } as unknown as HearthApi;
+    const view = mount(
+      <SessionUtilities
+        api={api}
+        sessionId="s-1"
+        workspace="/work"
+        panel="schedules"
+        goal={null}
+        onGoalChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => view.container.querySelectorAll('.mo-sched').length === 1);
+    const create = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '新建任务',
+    );
+    if (create === undefined) throw new Error('missing create button');
+    interact(() => create.click());
+
+    const prompt = view.container.querySelector<HTMLInputElement>(
+      'input[placeholder="到点时要 agent 做什么"]',
+    );
+    if (prompt === null) throw new Error('missing prompt input');
+    typeInto(prompt, '新的提醒');
+    const submit = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '创建',
+    );
+    if (submit === undefined) throw new Error('missing submit button');
+    interact(() => submit.click());
+
+    await waitFor(() => addSchedule.mock.calls.length === 1);
+    expect(addSchedule).toHaveBeenCalledWith({
+      rule: 'FREQ=DAILY;BYHOUR=9;BYMINUTE=0',
+      prompt: '新的提醒',
+      target: 's-1',
+    });
+    expect(view.container.textContent).toContain('新的提醒');
+
+    const remove = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '删除',
+    );
+    if (remove === undefined) throw new Error('missing remove button');
+    interact(() => remove.click());
+    await waitFor(() => removeSchedule.mock.calls.length === 1);
+    expect(removeSchedule).toHaveBeenCalledWith('b2c');
+    expect(view.container.textContent).toContain('还没有定时任务');
     view.unmount();
   });
 });
