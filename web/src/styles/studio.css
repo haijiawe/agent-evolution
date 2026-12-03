@@ -388,6 +388,16 @@
   .screen-session .hs-tool {
     padding: 2px 7px;
   }
+
+  /* The session utilities (delivery, usage, teams) are siblings of the chat
+   * host. When one of them is expanded on a phone, the sum of their
+   * min-content heights exceeds the viewport and the host — flex-basis 0 —
+   * collapses to nothing: its reading-mode bar then paints over the delivery
+   * panel and the conversation disappears. A floor keeps the conversation
+   * readable and lets the page scroll to the utility panels instead. */
+  .screen-session .chatview-host {
+    min-height: min(240px, 40vh);
+  }
 }
 
 /* A 400px chat column still carries the full header: return, status, title,
@@ -447,6 +457,11 @@
   .screen-session .hs-tools {
     gap: 0;
     padding-left: 2px;
+    /* English tool names are wider than their Chinese counterparts. At 320px
+     * the six labels still measure 291px inside a 264px row; wrapping the last
+     * one onto a third header line is better than clipping Worktree. */
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
 
   .screen-session .hs-tool {

@@ -1744,6 +1744,93 @@ async function assertNarrow(cdp, timeoutMs) {
   return 'narrow 700px drawer button visible; delivery and team forms fit the viewport';
 }
 
+/// A phone-width chat column is where the six session tools stop fitting on one
+/// row and the reading-mode segment used to squeeze "Detailed" out of its own
+/// overflow box. Both are layout contracts, not cosmetic preferences: every
+/// control must stay inside the viewport and every reading mode must be whole.
+async function assertPhone(cdp, timeoutMs) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 320,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  // The 700px checks above scroll the transcript to the delivery form. Return
+  // the reading surface to its top before judging the phone header, so the
+  // screenshot shows the header and the first rows instead of a mid-scroll
+  // frame with the task bar covering the reading-mode bar.
+  await cdp.evaluate(`(() => {
+    document.querySelector('.chatview-stage')?.scrollTo(0, 0);
+    document.querySelector('.screen-session')?.scrollTo(0, 0);
+  })()`);
+  // The header height changes as the tool rail wraps; let the layout settle
+  // before measuring, or the screenshot catches the row half-way through it.
+  await sleep(250);
+  await waitSelector(cdp, '[data-testid="session-header"]', timeoutMs, 'phone session header');
+  const layout = await cdp.evaluate(`(() => {
+    const head = document.querySelector('[data-testid="session-header"]');
+    const tools = [...document.querySelectorAll('.hs-tool')];
+    const modes = [...document.querySelectorAll('.transcript-detail-option')];
+    const bar = document.querySelector('.transcript-detail');
+    const rect = (el) => el.getBoundingClientRect();
+    const headRect = head === null ? null : rect(head);
+    const headStyle = head === null ? null : getComputedStyle(head);
+    return {
+      tools: tools.length,
+      head: headRect === null ? null : { top: Math.round(headRect.top), bottom: Math.round(headRect.bottom), height: Math.round(headRect.height), cssHeight: headStyle.height, minHeight: headStyle.minHeight, flexWrap: headStyle.flexWrap, inline: head.getAttribute('style') },
+      toolRects: tools.map((el) => {
+        const r = rect(el);
+        return { text: (el.textContent || '').trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) };
+      }),
+      toolsClipped: tools.filter((el) => {
+        const r = rect(el);
+        return r.left < -1 || r.right > window.innerWidth + 1
+          || (headRect !== null && (r.top < headRect.top - 1 || r.bottom > headRect.bottom + 1));
+      }).map((el) => (el.textContent || '').trim()),
+      modes: modes.map((el) => (el.textContent || '').trim()),
+      modesClipped: modes.filter((el) => {
+        const r = rect(el);
+        return bar === null || r.left < rect(bar).left - 1 || r.right > rect(bar).right + 1;
+      }).map((el) => (el.textContent || '').trim()),
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+      bars: (() => {
+        const one = (sel) => {
+          const el = document.querySelector(sel);
+          if (el === null) return null;
+          const r = rect(el);
+          const s = getComputedStyle(el);
+          return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height), flex: s.flex, minH: s.minHeight };
+        };
+        return { task: one('.task-bar'), detail: one('.transcript-detail-bar'), host: one('.chatview-host') };
+      })(),
+    };
+  })()`);
+  if (layout.tools !== 6) {
+    fail(`browser-check: phone header rendered ${layout.tools} of 6 session tools: ${JSON.stringify(layout)}`);
+  }
+  if (layout.toolsClipped.length > 0) {
+    fail(`browser-check: phone header clips session tools: ${JSON.stringify(layout)}`);
+  }
+  if (layout.modes.length !== 3 || layout.modesClipped.length > 0) {
+    fail(`browser-check: phone reading-mode control clips an option: ${JSON.stringify(layout)}`);
+  }
+  if (layout.scrollWidth > layout.clientWidth + 1) {
+    fail(`browser-check: the 320px page scrolls horizontally: ${JSON.stringify(layout)}`);
+  }
+  const bars = layout.bars;
+  if (bars.host === null || bars.host.height < 200) {
+    fail(`browser-check: phone chat host collapsed under the utility panels: ${JSON.stringify(layout)}`);
+  }
+  if (bars.task !== null && bars.detail !== null && bars.detail.top < bars.task.bottom - 1) {
+    fail(`browser-check: phone task bar covers the reading-mode bar: ${JSON.stringify(layout)}`);
+  }
+  if (bars.detail !== null && bars.host !== null && bars.detail.bottom > bars.host.bottom + 1) {
+    fail(`browser-check: phone reading-mode bar overflows the chat host: ${JSON.stringify(layout)}`);
+  }
+  return 'phone 320px header wraps all six tools; conversation and reading modes keep their floor';
+}
+
 async function capture(cdp, file) {
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   if (!shot.data) fail(`browser-check: screenshot ${file} had no data`);
@@ -1878,6 +1965,9 @@ async function main() {
     checks.push(await assertNarrow(cdp, opts.timeoutMs));
     const narrowFile = path.join(evidenceDir, `browser-gate-${stamp}-700.png`);
     checks.push(`screenshot 700x900 ${narrowFile} (${await capture(cdp, narrowFile)} bytes)`);
+    checks.push(await assertPhone(cdp, opts.timeoutMs));
+    const phoneFile = path.join(evidenceDir, `browser-gate-${stamp}-320.png`);
+    checks.push(`screenshot 320x900 ${phoneFile} (${await capture(cdp, phoneFile)} bytes)`);
     consoleFailures(cdp, { allowAbortedWebSocket: true });
 
     await cdp.send('Browser.close').catch(() => {});

@@ -67,4 +67,22 @@ describe('i18n table', () => {
       await setLocale(previous);
     }
   });
+
+  it('uses the active language between process labels', async () => {
+    const previous = getLocale();
+    try {
+      await setLocale('en');
+      expect(t('message.stepProcess.comma')).toBe(', ');
+      expect(t('message.stepProcess.joinTwo', { first: 'Web search', second: 'read file' })).toBe(
+        'Web search, read file',
+      );
+      await setLocale('zh');
+      expect(t('message.stepProcess.comma')).toBe('、');
+      expect(t('message.stepProcess.joinTwo', { first: '联网搜索', second: '读取文件' })).toBe(
+        '联网搜索、读取文件',
+      );
+    } finally {
+      await setLocale(previous);
+    }
+  });
 });

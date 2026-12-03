@@ -122,9 +122,11 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatG
           {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
         </span>
       </span>
-      <TextShimmer active={!data.closed}>
-        <TextShimmer className={css.label}>{title}</TextShimmer>
-      </TextShimmer>
+      {/* One shimmer, not two. The outer wrapper used to be the flex item, so
+          its automatic minimum width was the longest unbreakable title and the
+          button clipped it without an ellipsis. The label itself owns the
+          shrink and the ellipsis. */}
+      <TextShimmer active={!data.closed} className={css.label}>{title}</TextShimmer>
     </button>
   )
 })

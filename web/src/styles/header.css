@@ -19,6 +19,11 @@
 .hs-head {
   display: flex;
   align-items: center;
+  /* The session screen is a column flex container. A header with the default
+   * flex-shrink:1 is squeezed to its 54px min-height when the transcript plus
+   * composer overflow, which pushes the wrapped tool rail below the header's
+   * own box. The header owns its height; nothing below it may take that away. */
+  flex: 0 0 auto;
   gap: 10px;
   height: 44px;
   min-height: 44px;

@@ -32,6 +32,12 @@
   padding: 4px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
+  /* The stage after it is position:relative and its scrolled content can paint
+   * over this bar's first line. Keep the bar in its own stacking level above
+   * the stage; otherwise "精简 / 标准 / 详细" loses its top half at the moment
+   * the transcript is scrolled. */
+  position: relative;
+  z-index: 1;
   /* 这一条常驻在滚动区上方，不跟着虚拟化的行一起动。 */
   min-height: 0;
 }
@@ -45,6 +51,10 @@
 
 .transcript-detail {
   display: inline-flex;
+  /* The segmented control is the operation; the collapsed-row count is the
+   * explanation. Let the count ellipsize instead of squeezing the third option
+   * out of the control's overflow box at phone widths. */
+  flex: 0 0 auto;
   overflow: hidden;
   border: 1px solid var(--border-strong);
   border-radius: var(--ui-radius-sm);
@@ -95,6 +105,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* At phone widths the count can only render as "311 process ro…"; the three
+ * reading modes are the operation and keep the row. */
+@container chat-column (max-width: 420px) {
+  .transcript-detail-hidden {
+    display: none;
+  }
 }
 
 /* ChatView 宿主：外层仍是「条 + 舞台」两段，与 Transcript 同一套视觉。

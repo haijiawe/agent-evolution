@@ -5,6 +5,11 @@
 // EN is keyed by the Chinese source string so one translation covers every key
 // that shares it; duplicate keys in ZH still get the same sentence.
 const EN_BY_ZH: Record<string, string> = {
+  // Process titles are composed from translated labels plus a separator. The
+  // separator is a Chinese enumeration comma, so it needs its own entry or the
+  // English title reads "Web search、read file、run command".
+  "、": ", ",
+  "{first}、{second}": "{first}, {second}",
   "该路径": "this path",
   "该文件": "this file",
   "隐藏": "Hide",
