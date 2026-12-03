@@ -192,7 +192,7 @@ W1–W7 只让 `hearth trace` 看得见策略、断裂与裁剪，界面一个�
 
 ### 5.5 W9：并发冷启动闸门（2026-12-03）
 
-§5.4 的 `--cache-friendly` 守住的是**顺序**会话：同一会话第 2、3 轮复用第 1 轮写下的前缀。它守不住**并发**：团队的四名 worker 在同一进程里、用同一份 system 与工具表同时起步时，四个请求都在第一个请求完成 prefill 之前发出，于是四条账单都按全价算；等第一个请求把前缀写进缓存，已经没有请求可救了。
+§5.4 的 `--cache-friendly` 守住的是**顺序**会话：同一会话第 2、3 轮复用第 1 轮写下的前缀。它守不住**并发**：当前 team worker 的 system 与工具表都是空的，团队的四名 worker 在同一进程里同时起步时，四个请求都在第一个请求完成 prefill 之前发出，于是四条账单都按全价算；等第一个请求把前缀写进缓存，已经没有请求可救了。
 
 **做法。** `GatedProvider` 包在每条 provider 线路外面，按 `provider + model + system 指纹 + tools 指纹` 分组；组内第一个请求是 leader，后来者最多等 `GATE_WAIT = 2.5s`，leader 的首个流事件到达、报错或关闭时唤醒。leader 完成后只在自己声明了 `ttl_ms` 时才把组记为 warm；没有 TTL 就只协调这一波，不猜下一波。**key 不含 user message**：两个 worker 的任务不同，但开头字节相同，仍应共用一次 preheat。
 
@@ -219,14 +219,16 @@ gate on    6113 input, 5888 cacheRead  (worker 1)
 gate off   7915 input,    0 cacheRead  (four workers, four cold starts)
 ```
 
-闸门组里 3/4 命中；用同样的四 worker 结构、另起一段唯一的同正文提示（避免上一轮已经写热），把 `staticPrefix` 改成 `false` 后，四个 worker 全部冷启动。两段正文不同，长度因此不同（6113 对 7915）；比较的是同前缀组内 0/4 与 3/4 的命中，不是同一串字节的严格 A/B。这是 W9 在真实团队路径上的对照。**但这组对照只覆盖“同正文”的 worker**：四个专家正文逐字节相同，所以 `system` 指纹相同；真实团队里各专家的简报不同时，`system` 指纹不同，本来就不会进同一个闸门组——这是当前分组键的边界，不是回归。若要让“不同简报但共享长公共前缀”的团队也串行，需要另算公共前缀，当前没有做，也不在这条 ADR 的承诺里。
+闸门组里 3/4 命中；用同样的四 worker 结构、另起一段唯一的同正文提示（避免上一轮已经写热），把 `staticPrefix` 改成 `false` 后，四个 worker 全部冷启动。两段正文不同，长度因此不同（6113 对 7915）；比较的是同前缀组内 0/4 与 3/4 的命中，不是同一串字节的严格 A/B。这是 W9 在真实团队路径上的对照。
+
+**但这组对照只覆盖“同正文”的 worker。** 当前 `hearth team` 起 worker 时没有设置共享 system，专家简报是首条 user message；四个 worker 的 `system` 与 `tools` 都为空，所以闸门键相同，**异构专家也会进同一组**。leader 之后能否命中，取决于四份简报从第一个字节起共享多少前缀；本次四份正文逐字节相同，才有 3/4。异构专家没有跑，不能把 3/4 外推到异构团队。若要让“不同简报但共享长公共前缀”的团队也稳定受益，需要给 team worker 一个共享 system，或把键改成真正的公共前缀；当前没有做，也不在这条 ADR 的承诺里。
 
 真实 Hearth 团队 4 worker 的异构（不同专家简报）对照仍未跑；这组 A/B 是“同前缀 fan-out”的验收，不是对所有团队拓扑的缓存提升承诺。
 
 ## 6. 风险与未验证
 
 - **W9 的等待是有界的，不是保证。** leader 2.5s 内没有首个流事件，后来者照常出发，仍可能冷；一个慢 leader 最坏让同组请求多等 2.5s。闸门只在 `staticPrefix=true` 且 `mode!=unknown` 的线路上运行；`ttl_ms` 缺失时只协调当前一波，不把“热”记到下一波。
-- **W9 的分组键是完整 `system + tools` 指纹，不是公共前缀。** 四份不同专家简报的团队 worker 会落入不同组，闸门不会让它们互相等待；只有同正文 worker（例如同一角色的 fan-out）共享一组。真实团队 A/B 已用同正文四 worker 跑出 3/4 命中，但没有覆盖异构团队；要覆盖异构团队，需要另设计“公共前缀”键并验证，当前不做。真实 Hearth 异构团队对照仍未跑。
+- **W9 的分组键是完整 `system + tools` 指纹，不是公共前缀。** 当前 team worker 的 `system` 与 `tools` 都为空，所以不同正文的专家也会落入同一组：闸门会串行化它们，但能否命中取决于首条 user message 从第一个字节起共享多少前缀；异构专家没有实测，可能只拿到很少命中却多等一会儿。同正文四 worker 已跑出 3/4 命中对 0/4 冷启动。要保证异构团队收益，需要给 worker 共享 system，或另设计“公共前缀”键并验证，当前不做。
 - **W9 的门禁（2026-12-03）：** `cargo test --offline` 全仓通过（`hearth-llm` 33 条库测试 + 71 条 openai 集成测试；`hearth-cli` 411 条库测试）；`pwsh -File check.ps1` 的 fmt、lint、links、doc-counts、protocol、translations、arch、test、eval、web-typecheck、web-test、web-build、web-budget 全部绿，退出码 0；真实 Hearth 团队同正文四 worker A/B 为 `3/4` 命中对 `0/4` 命中。**本轮没有跑 `-Browser`。** `hearth.exe` 已用当前代码重编，真实团队对照用的就是这份二进制。
 - **验证到什么程度：** `cargo test --offline` 全仓（退出码 0，无失败）；`cargo test -p hearth-agent --offline --test agent`（33 passed，含修剪两条与 golden 字节）；`cargo test -p hearth-cli --offline --test cli`（44 passed，含四条新的端到端用例与 `trace_reports_the_request_trim_and_the_refused_one`）；`cargo test -p hearth-config --offline`（34 passed，含三条 cache 段）；`cargo test -p hearth-cli --offline --lib cachewire`（3 passed）；`cargo test -p hearth-cli --offline --lib cacheprobe`（7 passed）；`cargo clippy -p hearth-llm -p hearth-config -p hearth-agent -p hearth-cli --offline --all-targets -- -D warnings`（干净）；`cargo run -q -p archcheck --offline`（`ok`）。构建与测试用 `CARGO_TARGET_DIR=C:\hearth-target` 绕开本检出的非 ASCII 路径，见 `.cargo/config.toml`；CLI 集成用例里有 11 条 `pr_*` 会 spawn `git`，所以 PATH 必须包含 `D:\Dev\Git\cmd`，否则它们会以「spawn git」失败而不是以产品缺陷失败。**`make check` 里的 web 构建与真实浏览器验收这一轮补跑了**：`npm run typecheck`（0）、`npm test`（112 files / 1080 tests）、`npm run audit:i18n`（0）、`npm run audit:light`（0）、`npm run build`（0）、`npm run budget`（eager 202,862 gzip / 上限 614,400）；真实界面用无头 Chrome 对 `hearth web` 截了一张会话页，徽标在统计条里正常显示（`3 轮 · 3 步 | 21.5K tokens · 缓存命中 64% | 缓存 自动/未知`）。**注意：前端改动必须重编 `hearth-cli` 才能在界面上生效**，原因见 §5.3。
 - **文档门禁：** `node scripts/check-links.cjs` → 426 条相对链接、1165 条反引号路径、139 个文件，全部解析；`node scripts/check-doc-counts.cjs` → 26 个 crate、32 份文档、40 个事件类型、39/57/8 个一致性文件；`node scripts/check-translations.cjs` → 3 对译文结构一致（W5 改了 `events-v1` 两份，必须同时绿）。见 §7。

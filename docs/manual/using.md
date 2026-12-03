@@ -393,7 +393,7 @@ hearth chat --continue --cache-friendly "继续上一件事"
 
 `--cache-friendly` 不选会话，只跳过压缩并比较上一条 `request/context` 的 `systemFingerprint` / `toolsFingerprint`：没变打印 `cache: prefix unchanged`，变了打印 `cache: prefix drift` 和第一处动过的指纹。动态内容（`AGENTS.md`、memory）在 system 末尾，工具表在同一会话里保持同一份，这两条是代码已经守住的；`--cache-friendly` 只是把「压缩改写历史」这个最大的本地漂移源关掉，并在发请求前把漂移说出来。
 
-**②″ 并发首步只让一个请求先冷启动。** 团队 worker、兄弟子代理如果在同一进程里同时起步，**且 system 与工具表逐字节相同**，本来会各自付一次冷启动。线路声明了 `staticPrefix: true` 时，`hearth` 会让组内第一个请求先发，其余最多等 2.5 秒；第一个请求的首个流事件一到，其余立刻出发，吃到已经写好的前缀。它只协调**当前这一波**，不把历史消息算进缓存；没有 `ttlMs` 就不假定下一波还热，未声明 `staticPrefix` 的线路完全不受影响。分组键是完整的 system+tools 指纹：各专家简报不同的团队不会进同一组，也不会因此多等；这是保守边界。真实网关的 4 并发对照与 `GatedProvider` 的边界见 [24-adr-prompt-cache.md](../24-adr-prompt-cache.md) §5.5。
+**②″ 并发首步只让一个请求先冷启动。** 团队 worker、兄弟子代理如果在同一进程里同时起步，**且 system 与工具表逐字节相同**，本来会各自付一次冷启动。线路声明了 `staticPrefix: true` 时，`hearth` 会让组内第一个请求先发，其余最多等 2.5 秒；第一个请求的首个流事件一到，其余立刻出发，吃到已经写好的前缀。它只协调**当前这一波**，不把历史消息算进缓存；没有 `ttlMs` 就不假定下一波还热，未声明 `staticPrefix` 的线路完全不受影响。分组键是完整的 system+tools 指纹；team worker 目前两者为空，所以不同专家的 worker 也会同组，是否命中取决于首条 user message 的公共前缀——同正文的 fan-out 才有实测的 3/4 命中。真实网关的 4 并发对照与 `GatedProvider` 的边界见 [24-adr-prompt-cache.md](../24-adr-prompt-cache.md) §5.5。
 
 **③ 测量。** 要打开 `allowsHistoryRewrite`、或想知道一条线路的缓存能活多久，先量：
 
