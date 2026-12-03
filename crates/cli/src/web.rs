@@ -1370,6 +1370,17 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // taken here because this is the layer allowed to read `config.json`
         // and the token file; the server only serialises it.
         providers: crate::providers::report(&cfg, &model),
+        // The read-only environment report. It runs the same checks as the CLI,
+        // including the configured base URL, and never mutates anything; the
+        // server only owns the HTTP response.
+        doctor_admin: Some(std::sync::Arc::new(crate::doctoradmin::DoctorAdmin)
+            as hearth_server::doctor_route::AdminHandle),
+        // The derived index. The CLI resolves the data directory and runs the
+        // same commands as `hearth index`; the server never opens SQLite.
+        index_admin: Some(
+            std::sync::Arc::new(crate::indexadmin::IndexAdmin::default())
+                as hearth_server::index_route::AdminHandle,
+        ),
         // The write half of the same panel. It owns `config.json` and the token
         // file; the server only sees the trait and never learns either path.
         provider_admin: Some(

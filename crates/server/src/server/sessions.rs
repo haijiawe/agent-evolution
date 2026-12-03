@@ -270,6 +270,79 @@ impl Server {
                 _ => Err(method_not_allowed("GET")),
             };
         }
+        // The derived session index: `GET /api/index` reads the totals and
+        // `POST /api/index/rebuild` re-derives them from the logs. The CLI owns
+        // the data directory; a server embedded without it says 501 rather than
+        // opening a database it was never told about.
+        if segments.first().copied() == Some("index") {
+            let admin = || {
+                self.shared.options.index_admin.as_ref().ok_or_else(|| {
+                    ApiFailure::new(
+                        501,
+                        code::NOT_IMPLEMENTED,
+                        "the session index is not available in this process",
+                    )
+                })
+            };
+            match (segments.len(), request.method.as_str()) {
+                (1, "GET") => {
+                    return admin()?
+                        .stats()
+                        .map(|report| Response::json(200, &report))
+                        .map_err(|message| {
+                            ApiFailure::new(
+                                500,
+                                code::INTERNAL,
+                                format!("the session index could not be read: {message}"),
+                            )
+                        });
+                }
+                (1, _) => return Err(method_not_allowed("GET")),
+                (2, "POST") if segments[1] == "rebuild" => {
+                    self.prepare_post(request)?;
+                    return admin()?
+                        .rebuild()
+                        .map(|report| Response::json(200, &report))
+                        .map_err(|message| {
+                            ApiFailure::new(
+                                500,
+                                code::INTERNAL,
+                                format!("the session index could not be rebuilt: {message}"),
+                            )
+                        });
+                }
+                (2, _) if segments[1] == "rebuild" => return Err(method_not_allowed("POST")),
+                _ => {}
+            }
+        }
+        // The same environment report the CLI prints. Like `capabilities`, it
+        // describes the process rather than one log; unlike `capabilities`, it
+        // may do bounded I/O (git, a model probe, a disk stat), so the handle is
+        // supplied by the CLI and a server embedded without one answers 501.
+        if segments.len() == 1 && segments[0] == "doctor" {
+            return match request.method.as_str() {
+                "GET" => {
+                    let admin = self.shared.options.doctor_admin.as_ref().ok_or_else(|| {
+                        ApiFailure::new(
+                            501,
+                            code::NOT_IMPLEMENTED,
+                            "environment diagnostics are not available in this process",
+                        )
+                    })?;
+                    admin
+                        .report()
+                        .map(|report| Response::json(200, &report))
+                        .map_err(|message| {
+                            ApiFailure::new(
+                                500,
+                                code::INTERNAL,
+                                format!("environment diagnostics could not run: {message}"),
+                            )
+                        })
+                }
+                _ => Err(method_not_allowed("GET")),
+            };
+        }
         // The model line this process started with. Like `capabilities`, it is a
         // process fact from an in-memory snapshot: building it needs `config.json`
         // and the token file, which this crate must not learn to read. A server

@@ -160,8 +160,9 @@ describe('MorrowTerminal', () => {
     socket.drop('forbidden');
 
     // 「连不上」必须说出原因，并且把输入行禁掉 —— 一个还能按的输入行是句谎话。
-    const notice = view.container.querySelector('.wb-term-notice');
-    expect(notice?.textContent ?? '').toContain('forbidden');
+    const hint = view.container.querySelector('.wb-term-hint.is-dead');
+    expect(hint?.textContent ?? '').toContain('forbidden');
+    expect(view.container.querySelector('.wb-term-state')?.textContent).toBe('已断开');
     expect(commandLine(view.container).disabled).toBe(true);
     view.unmount();
   });

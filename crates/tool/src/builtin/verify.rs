@@ -29,6 +29,9 @@ use crate::Tool;
 
 pub const VERIFY_FAILED: &str = "verify_failed";
 pub const VERIFY_UNAVAILABLE: &str = "verify_unavailable";
+/// A required group had no commands at all. Distinct from a command failing:
+/// the absence of a check is a gap, not a red test.
+pub const VERIFY_INCOMPLETE: &str = "verify_incomplete";
 
 #[derive(Debug, Deserialize)]
 struct VerifyArgs {
@@ -38,6 +41,10 @@ struct VerifyArgs {
     /// Per-command timeout. Zero uses the shell tool's default.
     #[serde(default, rename = "timeout_ms")]
     timeout_ms: i64,
+    /// Groups that must be declared and pass for this call to count as a
+    /// complete gate. Empty preserves the old "run what is declared" meaning.
+    #[serde(default)]
+    require: Vec<String>,
 }
 
 /// A tool that executes the manifest's declared checks.
@@ -102,18 +109,23 @@ impl Tool for VerifyTool {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "verify".into(),
-            description: "Run the declared checks in .hearth/environment.json (test, lint, build). Use after editing instead of guessing commands. Missing declarations report unavailable, never a pass.".into(),
+            description: "Run declared test/lint/build. require:[...] fails on a missing group; no manifest is unavailable, never a pass.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
                     "only":{
                         "type":"string",
                         "enum":["all","test","lint","build"],
-                        "description":"Which declared group to run. Defaults to all."
+                        "description":"Group to run; default all. Use all with require."
                     },
                     "timeout_ms":{
                         "type":"integer",
-                        "description":"Per-command timeout in milliseconds; 0 uses the shell default."
+                        "description":"Timeout ms; 0 uses default."
+                    },
+                    "require":{
+                        "type":"array",
+                        "items":{"type":"string","enum":["test","lint","build"]},
+                        "description":"Groups that must be declared and pass."
                     }
                 },
                 "additionalProperties":false
@@ -131,6 +143,16 @@ impl Tool for VerifyTool {
             return Result::error(
                 ERR_BAD_ARGS,
                 format!("verify: unknown only={only:?}; want all, test, lint or build"),
+            );
+        }
+        let require = match normalize_require(&args.require) {
+            Ok(require) => require,
+            Err(message) => return Result::error(ERR_BAD_ARGS, message),
+        };
+        if !require.is_empty() && !only.is_empty() && only != "all" {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "verify: require checks all groups; use only=all or omit only when require is set",
             );
         }
         let load = match &self.remote_fs {
@@ -155,6 +177,15 @@ impl Tool for VerifyTool {
         };
 
         let groups = select_groups(&manifest.verify, &only);
+        let missing_required: Vec<String> = require
+            .iter()
+            .filter(|group| {
+                groups
+                    .iter()
+                    .any(|(name, commands)| *name == group.as_str() && commands.is_empty())
+            })
+            .cloned()
+            .collect();
         let mut rows = Vec::new();
         let mut failed = 0usize;
         let mut ran = 0usize;
@@ -213,15 +244,15 @@ impl Tool for VerifyTool {
         if ran == 0 {
             text.push_str("\nNo commands were declared for the requested group(s).\n");
         }
+        if !missing_required.is_empty() {
+            text.push_str(&format!(
+                "\nRequired group(s) not declared: {}\nThis is not a pass; add a real command or report the gap as open.\n",
+                missing_required.join(", ")
+            ));
+        }
         let (text, cut) = truncate(&text, self.limits);
-        let mut out = if ran == 0 {
-            Result::error(
-                VERIFY_UNAVAILABLE,
-                "verify: no commands were declared for the requested group(s); this is not a pass",
-            )
-        } else if failed == 0 {
-            Result::ok(text.clone())
-        } else {
+        let verified = failed == 0 && ran > 0 && missing_required.is_empty();
+        let mut out = if failed > 0 {
             Result::error(
                 VERIFY_FAILED,
                 format!(
@@ -229,19 +260,36 @@ impl Tool for VerifyTool {
                     failed
                 ),
             )
+        } else if !missing_required.is_empty() {
+            Result::error(
+                VERIFY_INCOMPLETE,
+                format!(
+                    "verify: required group(s) {} have no commands; this is not a pass",
+                    missing_required.join(", ")
+                ),
+            )
+        } else if ran == 0 {
+            Result::error(
+                VERIFY_UNAVAILABLE,
+                "verify: no commands were declared for the requested group(s); this is not a pass",
+            )
+        } else {
+            Result::ok(text.clone())
         };
-        // On failure, and when nothing was declared, the table is the useful
-        // part, not the one-line error. Keep it in `output` so the model can
-        // see which group was empty or act on the first failure.
-        if failed > 0 || ran == 0 {
+        // On failure, incompleteness, or an empty selection, the table is the
+        // useful part, not the one-line error. Keep it in `output` so the model
+        // can see which group was empty or act on the first failure.
+        if failed > 0 || ran == 0 || !missing_required.is_empty() {
             out.output = text;
         }
         out.truncated = cut;
         out.meta.insert("present".into(), json!(true));
-        out.meta
-            .insert("verified".into(), json!(failed == 0 && ran > 0));
+        out.meta.insert("verified".into(), json!(verified));
         out.meta.insert("ran".into(), json!(ran));
         out.meta.insert("failed".into(), json!(failed));
+        out.meta.insert("required".into(), json!(require));
+        out.meta
+            .insert("missingRequired".into(), json!(missing_required));
         out.meta.insert("results".into(), Value::Array(rows));
         if let Some(remote) = &self.remote {
             out.meta
@@ -251,6 +299,25 @@ impl Tool for VerifyTool {
         }
         out
     }
+}
+
+fn normalize_require(values: &[String]) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for raw in values {
+        let group = raw.trim().to_ascii_lowercase();
+        if group.is_empty() {
+            return Err("verify: require contains an empty group".into());
+        }
+        if !matches!(group.as_str(), "test" | "lint" | "build") {
+            return Err(format!(
+                "verify: unknown require={group:?}; want test, lint or build"
+            ));
+        }
+        if !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    Ok(out)
 }
 
 fn select_groups<'a>(verify: &'a VerifyCommands, only: &str) -> Vec<(&'static str, &'a [String])> {
@@ -271,7 +338,21 @@ fn select_groups<'a>(verify: &'a VerifyCommands, only: &str) -> Vec<(&'static st
 mod tests {
     use super::*;
     use crate::builtin::environment::VerifyCommands;
-    use crate::contract::Call;
+    use crate::contract::{Call, ERR_BAD_ARGS};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn workspace(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-verify-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".hearth")).unwrap();
+        dir
+    }
+
+    fn write_manifest(dir: &Path, body: &str) {
+        fs::write(dir.join(".hearth/environment.json"), body).unwrap();
+    }
 
     #[test]
     fn select_groups_honours_the_requested_group() {
@@ -298,6 +379,86 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(result.meta.get("verified"), Some(&json!(false)));
         assert_eq!(result.meta.get("present"), Some(&json!(false)));
+    }
+
+    #[test]
+    fn a_required_group_with_no_commands_is_not_a_pass() {
+        let dir = workspace("require-missing");
+        write_manifest(&dir, r#"{"version":1,"verify":{"test":["echo test"]}}"#);
+        let tool = VerifyTool::new(Limits::default());
+        let result = tool.call(Call::new(
+            "c",
+            "verify",
+            json!({"require":["test","build"]}),
+            dir.to_string_lossy().into_owned(),
+        ));
+        assert!(result.is_error, "{}", result.output);
+        assert_eq!(result.code, VERIFY_INCOMPLETE);
+        assert_eq!(result.meta.get("verified"), Some(&json!(false)));
+        assert_eq!(result.meta.get("missingRequired"), Some(&json!(["build"])));
+        assert!(
+            result
+                .output
+                .contains("Required group(s) not declared: build"),
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output.contains("[test] ok: echo test"),
+            "{}",
+            result.output
+        );
+    }
+
+    #[test]
+    fn require_cannot_be_combined_with_a_narrow_only() {
+        let tool = VerifyTool::new(Limits::default());
+        let result = tool.call(Call::new(
+            "c",
+            "verify",
+            json!({"only":"test","require":["build"]}),
+            ".",
+        ));
+        assert!(result.is_error);
+        assert_eq!(result.code, ERR_BAD_ARGS);
+        assert!(
+            result.output.contains("require checks all groups"),
+            "{}",
+            result.output
+        );
+    }
+
+    #[test]
+    fn all_required_groups_that_pass_is_verified() {
+        let dir = workspace("require-pass");
+        write_manifest(
+            &dir,
+            r#"{"version":1,"verify":{"test":["echo test"],"lint":["echo lint"],"build":["echo build"]}}"#,
+        );
+        let tool = VerifyTool::new(Limits::default());
+        let result = tool.call(Call::new(
+            "c",
+            "verify",
+            json!({"require":["test","lint","build"]}),
+            dir.to_string_lossy().into_owned(),
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(result.meta.get("verified"), Some(&json!(true)));
+        assert_eq!(result.meta.get("missingRequired"), Some(&json!([])));
+        assert_eq!(result.meta.get("ran"), Some(&json!(3)));
+    }
+
+    #[test]
+    fn an_unknown_required_group_is_a_usage_error() {
+        let tool = VerifyTool::new(Limits::default());
+        let result = tool.call(Call::new("c", "verify", json!({"require":["deploy"]}), "."));
+        assert!(result.is_error);
+        assert_eq!(result.code, ERR_BAD_ARGS);
+        assert!(
+            result.output.contains("unknown require"),
+            "{}",
+            result.output
+        );
     }
 
     #[test]

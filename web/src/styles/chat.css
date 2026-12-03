@@ -158,6 +158,7 @@
 /* 回合尾里的改动摘要：与尾注同一条阅读列，不另起卡片、不另开浮层。
  * 一轮写过文件才出现；点击把右栏切到「本轮改动」的逐文件列表。 */
 .chat-turn-foot {
+  width: 100%;
   max-width: var(--chat-content-width);
   margin: 2px auto 0;
 }

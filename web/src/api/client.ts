@@ -38,6 +38,8 @@ import {
 } from './capabilityAdmin';
 import { parseUsage, type SessionUsage } from './usage';
 import { parseModels, type ProviderModelsReport } from './models';
+import { parseDoctorReport, type DoctorReport } from './doctor';
+import { parseIndexReport, type IndexReport } from './index';
 import { parseGoal, type Goal } from './goal';
 import {
   parseInbox,
@@ -427,6 +429,12 @@ export interface HearthApi {
   capabilities(): Promise<CapabilityReport>;
   /** The model line this process started with; a read-only snapshot. */
   providers(): Promise<ProviderReport>;
+  /** The same read-only environment report as `hearth doctor`. */
+  doctor(): Promise<DoctorReport>;
+  /** Totals from the derived session index; `available:false` before the first rebuild. */
+  indexStats(): Promise<IndexReport>;
+  /** Drop and re-derive the index from the append-only session logs. */
+  rebuildIndex(): Promise<IndexReport>;
   /** Models this workspace has seen in session logs; not an upstream catalogue. */
   providerModels(): Promise<ProviderModelsReport>;
   /** Switch to a line that already has a credential; restart is required. */
@@ -819,10 +827,37 @@ export class HearthClient implements HearthApi {
     return this.request<unknown>('/api/capabilities').then(parseReport);
   }
 
+  /**
+   * The same endpoint, still undecoded. `CapabilityReport` only names the six
+   * configured groups; tools / routes / events exist in the snapshot but not in
+   * that type. Callers that must draw all nine read this instead.
+   */
+  capabilitySnapshot(): Promise<unknown> {
+    return this.request<unknown>('/api/capabilities');
+  }
+
   providers(): Promise<ProviderReport> {
     // Same reason as `capabilities`: the route is newer than the frozen
     // protocol, and `available:false` is a fact the pane renders, not an error.
     return this.request<unknown>('/api/providers').then(parseProviders);
+  }
+
+  doctor(): Promise<DoctorReport> {
+    // The doctor runs on demand and may take a second; the panel owns the
+    // loading state. A 501 from a server embedded without a CLI is an error
+    // here because there is no report to degrade to.
+    return this.request<unknown>('/api/doctor').then(parseDoctorReport);
+  }
+
+  indexStats(): Promise<IndexReport> {
+    return this.request<unknown>('/api/index').then(parseIndexReport);
+  }
+
+  rebuildIndex(): Promise<IndexReport> {
+    // No body: the action is the route, and the server requires an Origin but
+    // not a payload. The panel owns the busy state; a rebuild can take seconds
+    // on a large data directory.
+    return this.request<unknown>('/api/index/rebuild', { method: 'POST' }).then(parseIndexReport);
   }
 
   providerModels(): Promise<ProviderModelsReport> {

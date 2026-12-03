@@ -51,6 +51,14 @@
   font-size: var(--fs-xs);
 }
 
+.morrow-root .mo-term-body .wb-term-state.is-dead {
+  color: var(--rust);
+}
+
+.morrow-root .mo-term-body .wb-term-hint.is-dead {
+  color: var(--amber);
+}
+
 .morrow-root .mo-term-body .wb-term-actions {
   gap: 4px;
 }

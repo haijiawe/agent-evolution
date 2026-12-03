@@ -225,6 +225,9 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 76 | `GET` | `/api/github/credential` | Whether a GitHub token is saved; never the token | `200` |
 | 77 | `POST` | `/api/github/credential` | Save one GitHub token in the OS credential store | `200` |
 | 78 | `DELETE` | `/api/github/credential` | Delete the saved GitHub token | `200` |
+| 79 | `GET` | `/api/doctor` | The same read-only environment checks as `hearth doctor` | `200` |
+| 80 | `GET` | `/api/index` | The totals of the derived session index, or `available:false` | `200` |
+| 81 | `POST` | `/api/index/rebuild` | Drop and re-derive the index from the session logs | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2471,6 +2474,81 @@ Delete the saved token. The request carries `Origin` like any state-changing
 request (§2). `200` answers the status after deletion; deleting when nothing was
 saved is also `200` with `saved:false`. `501` means no CLI; a store failure is
 `500`.
+
+### 4.80 `GET /api/doctor`
+
+The same read-only environment report as `hearth doctor --json`. The server does
+not own the checks; the CLI installs a handle at startup and this route only
+serialises its answer.
+
+- The route performs bounded I/O (git, a disk stat, and one request to the
+  configured model base URL when a model is configured). It never writes config,
+  the workspace or the data directory.
+- `status` is one of `ok`, `warn`, `fail`, `skip`. A `skip` means the check did
+  not run; it is never reported as `ok`.
+- `hint` is omitted when the check has no next step.
+- A server embedded without the CLI answers `501`; a handle that cannot produce
+  a report answers `500` rather than returning a partial or invented one.
+
+```json
+{
+  "version": "0.4.0",
+  "os": "windows",
+  "arch": "x86_64",
+  "rustVersion": "rustc 1.85.0",
+  "configPath": "C:/Users/me/.hearth/config.json",
+  "workspace": "D:/work/demo",
+  "durationMs": 55,
+  "checks": [
+    { "name": "config", "status": "ok", "detail": "C:/Users/me/.hearth/config.json" },
+    { "name": "model", "status": "ok", "detail": "HTTP 200 from the configured base URL" },
+    { "name": "mcp", "status": "skip", "detail": "not configured", "hint": "install one to see it here" }
+  ]
+}
+```
+
+### 4.81 `GET /api/index`
+
+The totals of the derived SQLite index, read through the same CLI handle that
+implements `hearth index`. The server never opens the database itself.
+
+- `available` is `true` only when an index file exists. A fresh install answers
+  `200` with `available:false` and no `stats`; it does not report zero rows for a
+  data directory that may hold a thousand logs.
+- `db` is the resolved index path. `mode` is `read-only` for this route.
+- A file that exists but cannot be read is `500`; a server embedded without the
+  CLI is `501`.
+- `POST` is `405`; the rebuild has its own route.
+
+```json
+{
+  "available": true,
+  "db": "C:/Users/me/.hearth/index.db",
+  "mode": "read-only",
+  "stats": { "sessions": 7, "events": 91, "bytes": 4096 }
+}
+```
+
+### 4.82 `POST /api/index/rebuild`
+
+Drops the index and re-derives it from `<dataDir>/sessions/*.jsonl`, exactly as
+`hearth index --rebuild --json` does. The session logs are read-only inputs;
+nothing under `sessions/` is rewritten.
+
+- Requires `Origin` like every other `POST`; the body is ignored and may be
+  empty.
+- Success is `200` with the same shape as §4.81 and `mode:"rebuilt"`, measured
+  after the rebuild.
+- A failed rebuild is `500`; `GET` is `405`; no CLI handle is `501`.
+
+```json
+{
+  "available": true,
+  "db": "C:/Users/me/.hearth/index.db",
+  "mode": "rebuilt",
+  "stats": { "sessions": 7, "events": 91, "bytes": 4096 }
+}
+```
 
 ## 5. Error envelope
 

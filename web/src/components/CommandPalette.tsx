@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { SearchHit, SessionSummary } from '../api/protocol';
 import { t as ui } from '../i18n';
+import { formatRelative } from './nav/format';
 import '../styles/command.css';
 
 export interface CommandPaletteProps {
@@ -31,6 +32,8 @@ interface Entry {
   label: string;
   detail?: string;
   hint?: string;
+  /** Full value behind a truncated detail; a hover should show what the row cut. */
+  title?: string;
   run: () => void;
 }
 
@@ -190,7 +193,11 @@ export function CommandPalette(props: CommandPaletteProps): ReactElement | null 
         id: `session:${session.id}`,
         group: ui('会话'),
         label: sessionLabel(session),
-        detail: session.workspace,
+        // A fleet of empty titles all read "未命名会话", and the workspace alone
+        // often repeats. The age is the cheapest fact that tells two rows apart,
+        // and the full path stays in the title attribute when the detail is cut.
+        detail: `${formatRelative(session.updatedAt)} · ${session.workspace}`,
+        title: session.workspace,
         hint: session.id === activeId ? ui('当前') : undefined,
         run: run(() => props.onOpenSession(session.id)),
       }));
@@ -276,6 +283,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactElement | null 
                   role="option"
                   aria-selected={index === active}
                   className={`cmdk-item${index === active ? ' cmdk-item-active' : ''}`}
+                  title={entry.title}
                   onMouseEnter={() => setActive(index)}
                   onClick={() => activate(index)}
                 >

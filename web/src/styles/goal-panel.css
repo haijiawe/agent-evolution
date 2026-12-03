@@ -91,8 +91,14 @@
   flex-wrap: wrap;
 }
 
+/* `.morrow-root button` resets padding, border and background at a higher
+ * specificity than a bare class. These two selectors carry the same rules for
+ * both contexts: a standalone GoalPanel and the production drawer. Without the
+ * scoped half the submit buttons render as 20px-high text with no fill. */
 .goal-primary,
-.goal-secondary {
+.goal-secondary,
+.morrow-root .goal-primary,
+.morrow-root .goal-secondary {
   align-self: flex-start;
   padding: 7px 14px;
   border: 1px solid var(--gold);
@@ -103,23 +109,28 @@
   cursor: pointer;
 }
 
-.goal-primary:hover:not(:disabled) {
+.goal-primary:hover:not(:disabled),
+.morrow-root .goal-primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--gold) 24%, transparent);
 }
 
-.goal-secondary {
+.goal-secondary,
+.morrow-root .goal-secondary {
   border-color: var(--line);
   background: transparent;
   color: var(--text-muted);
 }
 
-.goal-secondary:hover:not(:disabled) {
+.goal-secondary:hover:not(:disabled),
+.morrow-root .goal-secondary:hover:not(:disabled) {
   border-color: var(--text-muted);
   color: var(--text);
 }
 
 .goal-primary:disabled,
-.goal-secondary:disabled {
+.goal-secondary:disabled,
+.morrow-root .goal-primary:disabled,
+.morrow-root .goal-secondary:disabled {
   opacity: 0.55;
   cursor: progress;
 }

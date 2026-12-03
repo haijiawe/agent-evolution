@@ -120,7 +120,9 @@ function decode(value: unknown): ConnectorReport {
 let sharedClient: HearthClient | null = null;
 function defaultSource(): Promise<unknown> {
   sharedClient ??= new HearthClient({ token: captureToken() });
-  return sharedClient.capabilities();
+  // 不能走 capabilities()：它按 CapabilityReport 解码，只留下六组，tools /
+  // routes / events 会在到达 decode 之前就被丢掉，面板于是永远显示三个 0。
+  return sharedClient.capabilitySnapshot();
 }
 
 export interface MorrowConnectorsProps {

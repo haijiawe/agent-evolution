@@ -9,7 +9,10 @@
 4. 从真实输入框发一条消息，模型回合经本地脚本化 provider 返回并在 transcript 里显示；
 5. 同一页触发一次工作区外 `fs_write`，审批框出现、批准后工具执行、tool result 回到
    provider，最终回复显示；
-6. 1440×900 与 700×900 两个视口下布局正确，窄窗出现抽屉按钮。
+6. 1440×900 与 700×900 两个视口下布局正确，窄窗出现抽屉按钮；
+7. 可访问性审计：可见按钮都有可访问名称、表单控件都有 label、`id` 不重复、只有一个 `main`；
+8. 设置页的环境诊断入口能拉到报告，且空报告不会被画成成功；
+9. 设置页的搜索索引能读出总数，并真的执行一次重建（门禁的临时 home 让这件事可丢弃）。
 
 它于 2026-11-28 加入仓库，用来替代过去放在 `D:\tmp-shots` 的一次性 CDP 探针——那些脚本
 抓到了 cookie、子协议、`Sec-WebSocket-Accept` 补位三个真实缺陷，但它们不在仓库里，无法复跑。
@@ -36,6 +39,10 @@ node tests/browser/check.mjs
 node tests/browser/check.mjs --binary C:\hearth-target\hearth\debug\hearth.exe
 node tests/browser/check.mjs --browser "C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
+
+`check.ps1 -Browser` 现在把 Edge 与 Chrome 当成两台必须到场的浏览器：先跑
+`browser-edge`，再跑 `browser-chrome`，两步各自出图、各自计失败。任一可执行文件缺失都会
+失败，而不是由默认发现顺序悄悄只跑其中一台。
 
 退出码：`0` 全部断言通过；`1` 断言失败、浏览器/服务起不来或找不到浏览器；`2` 用法错误。
 **找不到浏览器是失败，不是跳过**——一条跑不了的检查不能冒充通过。

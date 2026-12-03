@@ -1605,7 +1605,10 @@ mod tests {
         // downgraded to orphaned.
         let second = JobTool::new(Limits::default(), None);
         let mut saw_exit = false;
-        for _ in 0..100 {
+        // The daemon is a real process; under a loaded `cargo test --workspace`
+        // two seconds is not always enough for it to publish the exit. Keep the
+        // wait bounded, but leave room for the machine to be busy.
+        for _ in 0..250 {
             let status = second.call(call(&dir, json!({"action":"status","id":id})));
             assert!(!status.is_error, "{}", status.output);
             if status.output.contains(": exited") {

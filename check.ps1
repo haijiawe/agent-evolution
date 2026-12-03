@@ -55,6 +55,20 @@ function Step {
     }
 }
 
+# The browser gate is run once per installed Chromium. They are separate Steps
+# so one browser's failure cannot be hidden by the other's screenshot, and a
+# host missing either browser fails instead of silently grading only the one it
+# happened to find.
+function Find-Browser {
+    param([string]$Vendor, [string]$Exe)
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+        if (-not $base) { continue }
+        $candidate = Join-Path $base (Join-Path $Vendor (Join-Path 'Application' $Exe))
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
 Step 'fmt'  { cargo fmt --all -- --check }
 if (-not $SkipLint) {
     Step 'lint' { cargo clippy --workspace --all-targets --offline -- -D warnings }
@@ -71,9 +85,28 @@ Step 'web-test' { Push-Location web; try { npm test } finally { Pop-Location } }
 Step 'web-build' { Push-Location web; try { npm run build } finally { Pop-Location } }
 Step 'web-budget' { Push-Location web; try { npm run budget } finally { Pop-Location } }
 if ($Browser) {
-    Step 'browser' {
+    $edge = Find-Browser 'Microsoft\Edge' 'msedge.exe'
+    $chrome = Find-Browser 'Google\Chrome' 'chrome.exe'
+    Step 'browser-edge' {
         cargo build -q -p hearth-cli --offline
-        if ($LASTEXITCODE -eq 0) { node tests/browser/check.mjs }
+        if ($LASTEXITCODE -ne 0) { return }
+        if (-not $edge) {
+            Write-Host "   Edge not found; the browser gate requires it on this host" -ForegroundColor Red
+            $global:LASTEXITCODE = 1
+            return
+        }
+        node tests/browser/check.mjs --browser $edge
+    }
+    Step 'browser-chrome' {
+        if (-not $chrome) {
+            Write-Host "   Chrome not found; the browser gate requires it on this host" -ForegroundColor Red
+            $global:LASTEXITCODE = 1
+            return
+        }
+        # Chrome writes to its own directory so an Edge failure and a Chrome
+        # failure leave two distinguishable sets of screenshots.
+        $shots = Join-Path $env:TEMP 'hearth-chrome-gate'
+        node tests/browser/check.mjs --browser $chrome --screenshot-dir $shots
     }
     Step 'browser-tool' {
         cargo run -q -p hearth-tool --offline --example browser_check

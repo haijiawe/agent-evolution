@@ -433,7 +433,7 @@ export function ProviderSection({
           <div className="settings-provider-probe">
             <button
               type="button"
-              className="button button-ghost"
+              className="button"
               data-testid="settings-provider-probe"
               disabled={busy !== ''}
               onClick={() => {

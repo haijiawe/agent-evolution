@@ -3,7 +3,7 @@
 // surface stays the largest thing on screen; opening it is a deliberate "show
 // me the receipts" action, not another permanent dashboard row.
 import { fileUnit, t as ui } from '../i18n';
-import { planCounts, type Plan } from '../state/plan';
+import type { Plan } from '../state/plan';
 import type { TurnChangeFile } from '../state/turnChanges';
 
 export interface WorkSurfaceDetailsProps {
@@ -17,12 +17,6 @@ export interface WorkSurfaceDetailsProps {
   workbench: string;
   model: string;
   blocksLabel: string | null;
-}
-
-function planSummary(plan: Plan | null): string {
-  if (plan === null) return ui('surface.noPlanShort');
-  const counts = planCounts(plan.items);
-  return `${String(counts.completed)}/${String(plan.items.length)}`;
 }
 
 export function WorkSurfaceDetails({
@@ -45,7 +39,8 @@ export function WorkSurfaceDetails({
       <summary className="cv-sections-summary">
         <span>{ui('surface.details')}</span>
         <span className="cv-sections-counts">
-          <span>{`${ui('surface.progress')} ${planSummary(plan)}`}</span>
+          {/* Progress is already the plan strip directly above this strip. Do not
+              repeat the same 6/6 twice; the expanded section still has the list. */}
           <span>{`${ui('surface.artifacts')} ${String(files.length)}`}</span>
           <span>{`${ui('surface.context')} ${String(contextCount)}`}</span>
         </span>

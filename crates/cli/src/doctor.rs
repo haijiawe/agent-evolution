@@ -558,19 +558,28 @@ fn check_model(options: &DoctorOptions<'_>) -> Check {
     if config.model.is_empty() {
         return Check::new("model", Status::Skip, "no model configured");
     }
-    let base = std::env::var("HEARTH_BASE_URL")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+    let options = crate::llm_options(config);
+    let base = if !options.base_url.trim().is_empty() {
+        options.base_url
+    } else {
+        std::env::var("HEARTH_BASE_URL")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+    };
     let url = format!("{}/models", base.trim_end_matches('/'));
     match http_head(&url, std::env::var("HEARTH_API_KEY").ok().as_deref()) {
         Err(HeadError::Build(err)) => Check::new(
             "model",
             Status::Warn,
-            format!("model {:?}: cannot build a request for {url}: {err}", config.model),
+            format!(
+                "model {:?}: cannot build a request for {url}: {err}",
+                config.model
+            ),
         )
         .with_hint(
-            "check HEARTH_BASE_URL: it must be an http(s) base URL such as https://api.openai.com/v1",
+            "check baseUrl in config.json (or HEARTH_BASE_URL): it must be an http(s) base URL \
+             such as https://api.openai.com/v1",
         ),
         Err(HeadError::Transport(err)) => Check::new(
             "model",
@@ -578,7 +587,8 @@ fn check_model(options: &DoctorOptions<'_>) -> Check {
             format!("model {:?}: {url} is not reachable: {err}", config.model),
         )
         .with_hint(
-            "offline is supported; start the endpoint (or fix HEARTH_BASE_URL) before the first turn",
+            "offline is supported; start the endpoint (or fix baseUrl in config.json / \
+             HEARTH_BASE_URL) before the first turn",
         ),
         Ok(status) if (200..300).contains(&status) => Check::new(
             "model",
@@ -603,8 +613,8 @@ fn check_model(options: &DoctorOptions<'_>) -> Check {
             format!("model {:?}: {url} answered HTTP {status}", config.model),
         )
         .with_hint(format!(
-            "the endpoint is reachable but {url} did not succeed; check HEARTH_BASE_URL points \
-             at an OpenAI-compatible API"
+            "the endpoint is reachable but {url} did not succeed; check baseUrl in config.json \
+             (or HEARTH_BASE_URL) points at an OpenAI-compatible API"
         )),
     }
 }

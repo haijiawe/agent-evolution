@@ -105,14 +105,35 @@ describe('NewSessionPage', () => {
     expect(requests).toEqual([{ workspace: 'D:\\work', workbench: 'general', model: 'claude-x' }]);
   });
 
-  it('offers recent workspaces through a datalist', () => {
+  it('offers recent workspaces through a datalist and one-click chips', () => {
     live = mount(<NewSessionPage {...props()} />);
     const { container } = live;
     const input = container.querySelector('.nav-input') as HTMLInputElement;
+    expect(input.getAttribute('placeholder')).toBe('必须是已存在的绝对路径，例如 D:\\hearth');
     const listId = input.getAttribute('list');
     expect(listId).not.toBeNull();
     const options = [...container.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'));
     expect(options).toEqual(['D:\\hearth', 'D:\\notes']);
+
+    const chips = [...container.querySelectorAll('.nav-workspace-chip')] as HTMLButtonElement[];
+    expect(chips.map((chip) => chip.textContent)).toEqual(['hearth', 'notes']);
+    expect(chips.map((chip) => chip.getAttribute('title'))).toEqual(['D:\\hearth', 'D:\\notes']);
+    expect(chips.map((chip) => chip.getAttribute('aria-label'))).toEqual(['D:\\hearth', 'D:\\notes']);
+    interact(() => chips[1].click());
+    expect(input.value).toBe('D:\\notes');
+    expect(chips[1].getAttribute('aria-pressed')).toBe('true');
+    expect(chips[0].getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('explains a non-empty relative workspace instead of only disabling the button', () => {
+    live = mount(<NewSessionPage {...props()} />);
+    const { container } = live;
+    const input = container.querySelector('.nav-input') as HTMLInputElement;
+    typeInto(input, 'hearth');
+    const button = container.querySelector('.nav-create') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(container.querySelector('.nav-form-hint')?.textContent).toBe('必须是已存在的绝对路径，例如 D:\\hearth');
   });
 
   it('says the server has no packs instead of faking a create button', () => {

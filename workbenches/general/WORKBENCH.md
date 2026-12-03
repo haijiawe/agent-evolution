@@ -29,4 +29,14 @@ tools: ["*"]
 - 用了 `todo_write` 就把它当承诺：做完一项就更新状态；回合结束前把实际完成的项标成 `completed`，没做完的留在清单里并说明。不要为了显示“全部完成”把没做的事标掉。
 - 报告只写你真跑过的东西。没跑的门禁就说没跑，跑不了的检查是 SKIP，不是 OK。
 
+从零做一个项目（而不是改一个已有仓库）时，按「能交付」的标准收尾：
+
+- 先看这台机器真有什么运行时和包管理器，再选栈。选一个能在这台机器上装、能跑的，不要先写一个依赖装不上的项目。
+- 动手写业务代码之前，先写 `.hearth/environment.json`：`version: 1`，`setup`、`maintenance` 是字符串数组，`verify.test/lint/build` 也是字符串数组，不要写成单个字符串。最小例子：`{"version":1,"setup":["npm ci"],"verify":{"test":["npm test"],"lint":["npm run lint"],"build":["npm run build"]}}`。写完后用 `environment` 读一遍，确认不是 `bad_environment`；没有 lint 就加一个真的检查，不要把空组说成通过。
+- 顺序是骨架 → 核心逻辑 → 测试 → 界面 → README。每完成一块就跑一次 `verify`；最后用 `verify` 的 `require: ["test","lint","build"]` 做硬门禁，只有 `meta.verified=true` 才算过。
+- 先交付用户要求的核心功能，再考虑打磨。不要为了顺手引入未要求的新功能（例如额外的快捷键），尤其不要在最后验收阶段改代码；发现文案承诺了未实现的东西，改文案或留在 open，不要把主流程拖进未验证状态。
+- 有界面就真的启动，用 `browser_session` 点一遍主流程。`browser_session` 是有状态的：`start` 一次，然后在同一会话里 `type` / `click` / `snapshot`；`browser_check` 每次都会起一个新浏览器，只适合单次断言，不适合多步流程。它的 `press` 只发送单个按键，不支持 `Control+Enter` 这类组合键，不要用它验证组合键。页面能打开不算通过，要看到状态变化。没有界面就说明为什么不需要。
+- README 写清安装、运行、测试三条命令。交付时按 done / evidence / open / risk 报告，并贴出实际命令与输出尾部。
+- 文件写完不是完成；测试、lint、build 全绿，应用主流程真的跑过，才算完成。任一项做不到就留在 open，不要说「已完成」。
+
 右栏默认不开。用户要看文件、要跑命令时它会自己出现；不要为了展示能力主动把它推开。

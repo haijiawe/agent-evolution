@@ -1,8 +1,8 @@
-// 设置页：外观、过程可见性、模型与线路、工作台、能力、沙箱与审批、关于。
+// 设置页：外观、过程可见性、模型与线路、工作台、能力、沙箱与审批、环境诊断、搜索索引、关于。
 //
 // 形状是设置工作台：左侧是 tablist，右侧一次只显示一节。这里没有改成路由，
 // 因为设置页还没有深链需求，为它加一套 hash 规则会和 App.tsx 的路由抢所有权。
-// 七节仍全部留在 DOM 里，但未选中的节带 hidden，读屏和 Tab 顺序都不会穿过它们。
+// 九节仍全部留在 DOM 里，但未选中的节带 hidden，读屏和 Tab 顺序都不会穿过它们。
 //
 // 三条设计约束，写在源代码里因为它们会被读者质疑：
 //
@@ -37,6 +37,8 @@ import { PacksList } from './settings/PacksList';
 import { ProviderSection } from './settings/ProviderSection';
 import { SectionShell } from './settings/SectionShell';
 import { CapabilityAdmin } from './settings/CapabilityAdmin';
+import { DoctorSection } from './settings/DoctorSection';
+import { IndexSection } from './settings/IndexSection';
 import '../styles/settings.css';
 import { setLocale, useLocale, t as ui } from '../i18n';
 
@@ -107,6 +109,8 @@ const SECTION_LINKS = [
   { id: 'workbenches', label: 'settings.section.workbenches', glyph: '▦' },
   { id: 'capabilities', label: 'settings.section.capabilities', glyph: '✦' },
   { id: 'sandbox', label: 'settings.section.sandbox', glyph: '⚿' },
+  { id: 'diagnostics', label: 'settings.section.diagnostics', glyph: '✚' },
+  { id: 'index', label: 'settings.section.index', glyph: '⌕' },
   { id: 'about', label: 'settings.section.about', glyph: 'ⓘ' },
 ] as const;
 
@@ -650,7 +654,7 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
             lead={ui('ui.46ba82963e')}
             active={activeSection === 'sandbox'}
           >
-            <div className="settings-readonly" data-testid="settings-sandbox-readonly">
+            <div className="settings-readonly settings-sandbox" data-testid="settings-sandbox-readonly">
               <p className="settings-callout" role="note">{ui('ui.6363b31351')}</p>
               <dl className="settings-kv">
                 <dt>
@@ -661,10 +665,30 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
                   <code className="settings-pack-code">--approve</code>
                 </dt>
                 <dd>{ui('ui.7984203bd3')}</dd>
-                <dt>{ui('ui.7d026912ae')}</dt>
-                <dd>{ui('ui.2fcc6c941c')}</dd>
               </dl>
+              <div className="settings-why">
+                <h3 className="settings-why-title">{ui('ui.7d026912ae')}</h3>
+                <p className="settings-why-body">{ui('ui.2fcc6c941c')}</p>
+              </div>
             </div>
+          </SectionShell>
+
+          <SectionShell
+            id="diagnostics"
+            title={ui('settings.section.diagnostics')}
+            lead={ui('settings.doctor.lead')}
+            active={activeSection === 'diagnostics'}
+          >
+            <DoctorSection client={clientFor()} />
+          </SectionShell>
+
+          <SectionShell
+            id="index"
+            title={ui('settings.section.index')}
+            lead={ui('settings.index.lead')}
+            active={activeSection === 'index'}
+          >
+            <IndexSection client={clientFor()} />
           </SectionShell>
 
           <SectionShell

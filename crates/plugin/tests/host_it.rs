@@ -503,7 +503,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     let host = scratch.host();
     host.load("dying")
         .expect("the handshake arrives before it leaves");
-    std::thread::sleep(Duration::from_millis(150));
+    // The plugin leaves 20 ms after its handshake. Give the process table time
+    // to report that under a loaded `cargo test --workspace`; the assertion is
+    // still "the next call notices", not "the watcher was fast".
+    std::thread::sleep(Duration::from_millis(500));
     let error = host.tools("dying").expect_err("the child is gone");
     assert_eq!(error.kind(), Kind::ChildExited, "{}", error.message());
     // The exit status is in the message: "it died" without a code leaves the

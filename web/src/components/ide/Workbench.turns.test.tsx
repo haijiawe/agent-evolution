@@ -54,12 +54,13 @@ const TURNS: TurnChangeTurn[] = [
   },
 ];
 
-function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll('button')).find(
-    (button) => (button.textContent ?? '').trim() === text,
-  );
-  if (found === undefined) throw new Error(`no button labelled ${text}`);
-  return found;
+function chooseView(container: HTMLElement, value: 'editor' | 'turns' | 'diff'): void {
+  const select = container.querySelector<HTMLSelectElement>('.wb-view-select');
+  if (select === null) throw new Error('no workbench view select');
+  interact(() => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 }
 
 describe('Workbench — 本轮改动', () => {
@@ -77,9 +78,7 @@ describe('Workbench — 本轮改动', () => {
     );
     await waitFor(() => view.container.querySelector('.wb-pane-tree') !== null);
 
-    interact(() => {
-      buttonByText(view.container, '本轮改动').click();
-    });
+    chooseView(view.container, 'turns');
     await waitFor(() => view.container.querySelector('.wb-turn') !== null);
     expect(view.container.textContent).toContain('第 1 轮');
     expect(view.container.querySelector('.wb-turn-path')?.textContent).toBe('src/main.rs');
@@ -99,9 +98,7 @@ describe('Workbench — 本轮改动', () => {
       />,
     );
     await waitFor(() => view.container.querySelector('.wb-pane-tree') !== null);
-    interact(() => {
-      buttonByText(view.container, '本轮改动').click();
-    });
+    chooseView(view.container, 'turns');
     await waitFor(() => view.container.querySelector('.wb-turn-file') !== null);
 
     const row = view.container.querySelector<HTMLButtonElement>('.wb-turn-file');

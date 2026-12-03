@@ -1723,6 +1723,39 @@ fn doctor_json_has_the_stable_key_set_and_twelve_checks_in_order() {
 }
 
 #[test]
+fn doctor_model_check_uses_the_configured_base_url() {
+    let fake = FakeLlm::start();
+    let dir = TempDir::new("doctor-config-base");
+    dir.write(
+        "config.json",
+        &format!(
+            r#"{{"model":"fake","baseUrl":"{}","sandbox":"workspace-write"}}"#,
+            fake.base_url()
+        ),
+    );
+    let _home = HearthHome::set(&dir);
+    let (code, stdout, stderr) = run_cli(&["doctor", "--json"]);
+    assert_eq!(code, 0, "unexpected failure: {stdout}\n{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let model = value["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["name"] == "model")
+        .expect("model check");
+    assert_eq!(model["status"], "ok", "model check: {model}");
+    let detail = model["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains(fake.host()),
+        "doctor must probe the configured endpoint, got: {detail}"
+    );
+    assert!(
+        !detail.contains("api.openai.com"),
+        "configured baseUrl must win over the default, got: {detail}"
+    );
+}
+
+#[test]
 fn doctor_text_table_names_the_same_checks_in_the_same_order() {
     let dir = TempDir::new("doctor-text");
     dir.write(
@@ -2009,6 +2042,38 @@ fn a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace() {
         )),
         "{stdout}"
     );
+}
+
+#[test]
+fn no_tools_reports_zero_tools_and_an_empty_json_list() {
+    let dir = TempDir::new("chat-no-tools");
+    let fake = FakeLlm::start();
+    let home = dir.path.to_str().expect("utf8 temp path").to_string();
+    let _env = EnvVars::set(&[
+        ("HEARTH_HOME", Some(home.as_str())),
+        ("HEARTH_BASE_URL", Some(fake.base_url())),
+        ("HEARTH_API_KEY", Some("test-key")),
+    ]);
+
+    let (code, stdout, stderr) = run_cli(&[
+        "chat",
+        "--model",
+        "fake",
+        "--session",
+        "nt",
+        "--no-tools",
+        "--json",
+        "hello",
+    ]);
+    assert_eq!(code, 0, "no-tools turn: {stderr}");
+    assert!(
+        stderr.contains("tools=0"),
+        "diagnostic must not count wiring: {stderr}"
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("one JSON report on stdout");
+    assert_eq!(report["tools"], serde_json::json!([]));
+    assert_eq!(fake.count(), 1);
 }
 
 #[test]

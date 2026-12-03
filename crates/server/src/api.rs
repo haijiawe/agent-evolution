@@ -181,6 +181,14 @@ pub struct Options {
     /// server embedded in a test: it can serve the route without claiming a
     /// provider it never built.
     pub providers: crate::providers_route::Report,
+    /// The read-only environment report for `GET /api/doctor`. `None` means this
+    /// server was embedded without a CLI, so the route answers 501 rather than
+    /// inventing checks it cannot run.
+    pub doctor_admin: Option<crate::doctor_route::AdminHandle>,
+    /// The derived session index. `None` means this server was embedded without
+    /// a CLI, so the index routes answer 501 instead of reading a data
+    /// directory they were never told about.
+    pub index_admin: Option<crate::index_route::AdminHandle>,
     /// The write half of the provider panel. `None` means this server was
     /// embedded without a CLI, so the provider write routes answer 501 instead
     /// of pretending to edit a config or a token file.
@@ -239,6 +247,8 @@ impl Default for Options {
             rate_limit: RateLimit::default(),
             capabilities: crate::capabilities::Report::default(),
             providers: crate::providers_route::Report::default(),
+            doctor_admin: None,
+            index_admin: None,
             provider_admin: None,
             maintenance_admin: None,
             control_admin: None,

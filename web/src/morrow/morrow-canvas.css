@@ -53,10 +53,21 @@
   line-height: var(--lh-copy);
 }
 
-/* 窄窗口收起右画布：不给中列留一条 0px 边线 */
+/* 窄窗口把右栏变成覆盖在中列上的抽屉。
+ *
+ * 这里原来写的是 display:none。后果不是「画布收起了」，而是连接器、记忆、
+ * 项目、改动、搜索、技能、目标、检查点、终端、计划、进展、查找、协作这些
+ * 入口全部还在预览条上，点下去状态变了却什么也不出现——一个按了没反应的按钮
+ * 比没有按钮更糟。抽屉保留完整高度，收起仍走每块面板自己的「收起」。 */
 @media (max-width: 1279px) {
   .morrow-root .mo-canvas-track {
-    display: none;
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 30;
+    display: flex;
+    width: min(420px, 100%);
+    max-width: 100%;
+    box-shadow: -18px 0 40px color-mix(in srgb, var(--bg) 55%, transparent);
   }
 }
 

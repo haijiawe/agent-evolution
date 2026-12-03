@@ -217,6 +217,7 @@
   font-size: 12px;
   line-height: 1.7;
   color: var(--text-muted);
+  text-wrap: pretty;
 }
 
 .settings-section-card {
@@ -328,6 +329,40 @@
 .settings-kv dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* The two flags are separate rows, not a run-on paragraph: the flag is the
+ * label and the sentence is the meaning. The "why" answer below is prose, so it
+ * stops pretending to be a third flag. */
+.settings-sandbox .settings-kv {
+  row-gap: 12px;
+}
+
+.settings-sandbox .settings-kv dt {
+  padding-top: 1px;
+}
+
+.settings-sandbox .settings-kv dd {
+  line-height: 1.65;
+}
+
+.settings-why {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-why-title {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.settings-why-body {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.7;
 }
 
 /* --- 字号行 --- */
@@ -564,6 +599,12 @@
   gap: 6px;
 }
 
+/* A read button in a column is still a button: without this it stretches to
+   the full card and reads as a disabled text field. */
+.settings-provider-block > .button {
+  align-self: flex-start;
+}
+
 .settings-provider-catalog {
   border: 1px solid var(--border);
   border-radius: var(--ui-radius-sm);
@@ -749,9 +790,9 @@
   .settings-nav {
     flex: 0 0 auto;
     flex-direction: row;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 4px 2px;
     padding: 8px 12px;
     border-right: none;
     border-bottom: 1px solid var(--border);
@@ -853,4 +894,163 @@
     overflow: visible;
     row-gap: 2px;
   }
+}
+
+/* --- 环境诊断 --- */
+
+.settings-doctor {
+  display: grid;
+  gap: 12px;
+}
+
+.doctor-actions {
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.doctor-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.doctor-paths {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.doctor-paths dt {
+  color: var(--text-muted);
+}
+
+.doctor-paths dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.doctor-checks {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.doctor-check {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.doctor-status {
+  align-self: start;
+  padding: 1px 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.doctor-status-ok {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.doctor-status-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.doctor-status-fail {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.doctor-status-skip,
+.doctor-status-unknown {
+  border-style: dashed;
+}
+
+.doctor-check-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.doctor-check-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.doctor-check-detail,
+.doctor-check-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.doctor-check-hint {
+  color: var(--text);
+}
+
+.doctor-error {
+  display: grid;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--bad);
+  border-radius: var(--ui-radius-sm);
+  font-size: 12px;
+}
+
+.doctor-error p {
+  margin: 0;
+}
+
+.settings-index {
+  display: grid;
+  gap: 12px;
+}
+
+.index-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.index-error {
+  padding: 9px 11px;
+  border: 1px solid var(--bad);
+  border-radius: var(--ui-radius-sm);
+  font-size: 12px;
+}
+
+.index-error p {
+  margin: 0;
+}
+
+.index-paths {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.index-paths dt {
+  color: var(--text-muted);
+}
+
+.index-paths dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

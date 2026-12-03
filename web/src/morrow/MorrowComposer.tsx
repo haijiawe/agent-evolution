@@ -68,6 +68,7 @@ export function MorrowComposer({
         rows={2}
         value={draft}
         disabled={blocked}
+        aria-label={disabled ? '等待审批，暂时不能输入' : steering ? '引导正在运行的回合' : '给代理发消息'}
         placeholder={disabled ? '等待审批，暂时不能输入' : steering ? '引导正在运行的回合' : '给代理发消息'}
         onChange={(event) => changeDraft(event.target.value)}
         onKeyDown={(event) => {

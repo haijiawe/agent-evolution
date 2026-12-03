@@ -90,6 +90,36 @@ body {
   cursor: default;
 }
 
+/* The shared text field. Delivery, capability, subagent and team panels all use
+ * `className="input"`; without this block the browser's default white field
+ * ignores the theme and every form looks like it belongs to another product. */
+.input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.input:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+textarea.input {
+  resize: vertical;
+  line-height: 1.5;
+}
+
 .button-primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -117,6 +147,30 @@ body {
   padding: 0;
   cursor: pointer;
   text-align: left;
+}
+
+/* One focus ring for every control that does not draw its own. Components that
+ * deliberately replace it (the session table row, the workbench grip, Monaco)
+ * keep their own rule and win by specificity; everything else gets the same
+ * 2px ring and offset, so keyboard focus never depends on which panel drew the
+ * button. */
+:where(button, a[href], input, select, textarea, [tabindex]:not([tabindex='-1'])):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Respect the OS "reduce motion" setting globally instead of asking every
+ * animation to remember it. Duration is shortened rather than set to zero so
+ * transitionend listeners still fire. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .banner {
@@ -1235,6 +1289,7 @@ body {
 }
 
 .teams-dispatch-team {
+  width: 100%;
   min-width: 180px;
 }
 
@@ -1244,6 +1299,25 @@ body {
 
 .teams-dispatch-submit {
   margin-left: 2px;
+}
+
+@container work-surface (max-width: 360px) {
+  .teams-dispatch {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .teams-dispatch-label {
+    width: 100%;
+  }
+  .teams-dispatch-team,
+  .teams-dispatch-parallel {
+    width: 100%;
+    min-width: 0;
+  }
+  .teams-dispatch-submit {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 
 .teams-notice {
@@ -2773,6 +2847,10 @@ body {
   color: var(--text-muted);
 }
 
+.wb-term-state.is-dead {
+  color: var(--bad);
+}
+
 .wb-term-actions {
   margin-left: auto;
   display: flex;
@@ -2829,6 +2907,10 @@ body {
 .wb-term-hint {
   margin: 0;
   color: var(--text-muted);
+}
+
+.wb-term-hint.is-dead {
+  color: var(--warn);
 }
 
 .wb-term-notice {

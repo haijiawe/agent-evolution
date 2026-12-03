@@ -220,8 +220,13 @@ describe('TerminalPanel', () => {
     // only report as a connection that never opened.
     fake.closeWith('');
 
-    const notice = view.container.querySelector('.wb-term-notice');
-    expect(notice?.textContent).toContain('这个会话是只读模式启动的，没有终端');
+    const hint = view.container.querySelector('.wb-term-hint.is-dead');
+    expect(hint?.textContent).toContain('这个会话是只读模式启动的，没有终端');
+    // The header must not call a dead socket "idle" while the body says it is
+    // unreachable: both surfaces describe the same terminal.
+    expect(view.container.querySelector('.wb-term-state')?.textContent).toBe('已断开');
+    // The reason moves into the empty log, not a banner below a blank pane.
+    expect(view.container.querySelector('.wb-term-notice')).toBeNull();
     expect(connect).toHaveBeenCalledTimes(1);
     // Typing into a socket that is gone would queue a command nobody sends.
     expect(input(view.container).disabled).toBe(true);

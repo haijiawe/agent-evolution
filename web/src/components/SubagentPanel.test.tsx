@@ -22,9 +22,18 @@ function tree(rows: SubagentRow[], count = rows.length): SubagentTree {
 describe('SubagentPanel', () => {
   it('stays out of the way when the session never delegated', () => {
     const { container, unmount } = mount(<SubagentPanel tree={tree([])} />);
-    // The tree is empty, but the panel carries the create form; it must say so
-    // plainly rather than rendering a zero-row table.
+    // No create form is offered here, so the panel still has to say the tree is
+    // empty rather than rendering a zero-row table.
     expect(container.textContent).toContain('没有子代理');
+    unmount();
+  });
+
+  it('does not repeat the empty tree when the create form is offered', () => {
+    const { container, unmount } = mount(
+      <SubagentPanel tree={tree([])} onSpawn={async () => undefined} />,
+    );
+    expect(container.textContent).toContain('本会话下有 0 个子代理');
+    expect(container.querySelector('.subagents-empty')).toBeNull();
     unmount();
   });
 

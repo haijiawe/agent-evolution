@@ -31,6 +31,8 @@ pub mod contextwire;
 pub mod control;
 pub mod delivery;
 pub mod doctor;
+/// The `GET /api/doctor` adapter: the same report `hearth doctor --json` prints.
+pub mod doctoradmin;
 pub mod evalcmd;
 pub mod exec_sandbox;
 pub mod expertcmd;
@@ -41,6 +43,9 @@ pub mod goalcmd;
 pub mod goalfence;
 pub mod grants;
 pub mod importcmd;
+/// The `GET /api/index` and `POST /api/index/rebuild` adapter: the same totals
+/// `hearth index --json` prints.
+pub mod indexadmin;
 pub mod indexcmd;
 pub mod instructions;
 pub mod jobcmd;

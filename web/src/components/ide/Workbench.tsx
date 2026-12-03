@@ -240,6 +240,23 @@ export function Workbench({
   // the operator to ignore buttons.
   const dirtyCount = state.open.filter((entry) => entry.draft !== null).length;
 
+  // One view at a time. Three separate toggle buttons read as a second tab
+  // row underneath the dock's tabs; a single labelled select keeps the
+  // hierarchy to one tab layer and leaves the toolbar for actions.
+  const view = state.showTurns ? 'turns' : state.showDiff ? 'diff' : 'editor';
+  function chooseView(next: string): void {
+    if (next === 'turns') {
+      if (!state.showTurns) store.toggleTurns();
+      return;
+    }
+    if (next === 'diff') {
+      if (!state.showDiff) store.toggleDiff();
+      return;
+    }
+    if (state.showTurns) store.toggleTurns();
+    if (state.showDiff) store.toggleDiff();
+  }
+
   // The two change modes share one node so the docked split can wrap either
   // without repeating the diff's callbacks twice.
   const changePane: ReactNode =
@@ -323,24 +340,23 @@ export function Workbench({
           >
             {treeOpen ? ui("dyn.5fad9463b8") : ui("dyn.4f99b824f8")}
           </button>
-          <button
-            type="button"
-            className={state.showTurns ? 'button button-primary' : 'button button-ghost'}
-            aria-pressed={state.showTurns}
-            title={ui('ui.791f80e3f2')}
-            onClick={() => {
-              store.toggleTurns();
-            }}
-          >{ui('ui.3d32e0a3a6')}</button>
-          <button
-            type="button"
-            className={state.showDiff ? 'button button-primary' : 'button button-ghost'}
-            aria-pressed={state.showDiff}
-            title={ui('ui.4f43c7e692')}
-            onClick={() => {
-              store.toggleDiff();
-            }}
-          >{ui('ui.aaef5de1ad')}</button>
+          <span className="wb-view">
+            <span className="wb-view-label">{ui('ui.wb-view')}</span>
+            <span className="wb-view-select-wrap">
+              <select
+                className="wb-view-select"
+                aria-label={ui('ui.wb-view')}
+                value={view}
+                onChange={(event) => {
+                  chooseView(event.target.value);
+                }}
+              >
+                <option value="editor">{ui('ui.49deaf7da2')}</option>
+                <option value="turns">{ui('ui.3d32e0a3a6')}</option>
+                <option value="diff">{ui('ui.aaef5de1ad')}</option>
+              </select>
+            </span>
+          </span>
           {/* 停靠时终端由外层停靠页签承载；这里再放一个入口会让右栏出现两个「终端」。 */}
           {!dock && (
             <button

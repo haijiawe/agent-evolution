@@ -261,22 +261,22 @@ fn serve_provider_stream(stream: &mut TcpStream, state: &Arc<Mutex<ProviderState
 
     if let Reply::Error(status, message) = &reply {
         let body = json!({"error": {"message": message, "type": "invalid_request_error"}});
-        write!(
+        // The client may already have closed after deciding this response is
+        // the failure it wanted to see. A provider thread is not the assertion;
+        // a broken pipe here would only turn a passing test into a panic line.
+        let _ = write!(
             stream,
             "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.to_string().len(),
             body
-        )
-        .unwrap();
-        stream.flush().unwrap();
+        );
+        let _ = stream.flush();
         return;
     }
 
-    stream
-        .write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        )
-        .unwrap();
+    let _ = stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+    );
     match reply {
         Reply::Text(text) => {
             let parts = fragments(&text);
@@ -358,12 +358,14 @@ fn serve_provider_stream(stream: &mut TcpStream, state: &Arc<Mutex<ProviderState
         Reply::EchoTool => unreachable!("EchoTool was resolved before writing"),
         Reply::Error(..) => unreachable!("Error was answered before writing"),
     }
-    stream.write_all(b"data: [DONE]\n\n").unwrap();
-    stream.flush().unwrap();
+    let _ = stream.write_all(b"data: [DONE]\n\n");
+    let _ = stream.flush();
 }
 
 fn write_chunk(stream: &mut TcpStream, value: Value) {
-    write!(stream, "data: {value}\n\n").unwrap();
+    // Same reason as the error path: a client that already has what it needs
+    // may close first, and that is not a test failure.
+    let _ = write!(stream, "data: {value}\n\n");
 }
 
 fn fragments(text: &str) -> Vec<String> {

@@ -24,6 +24,9 @@ pub mod control_route;
 /// The last `hearth verify` and `hearth pr` reports recorded for one session.
 /// Private: a wire shape for one route, not part of this crate's boundary.
 mod delivery_route;
+/// The environment report from `hearth doctor`, produced by a CLI-installed
+/// handle. Public because the trait is implemented outside this crate.
+pub mod doctor_route;
 /// One session's goal, folded from its log for `GET /api/sessions/{id}/goal`.
 /// Private for the same reason as `teams`: a wire shape for one route, not
 /// part of this crate's boundary.
@@ -31,6 +34,9 @@ mod goal_route;
 /// One session's durable input queues, folded from `agent/inbox`. Private: a
 /// wire shape for one route, not part of this crate's public boundary.
 mod inbox_route;
+/// The session index behind `hearth index`, produced by a CLI-installed handle.
+/// Public for the same reason as `doctor_route`.
+pub mod index_route;
 /// Workspace worktrees and pre-edit checkpoints. Public because `hearth-cli`
 /// implements the process-spawning half and hands it to [`api::Options`].
 pub mod maintenance_route;

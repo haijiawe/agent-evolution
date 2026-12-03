@@ -65,6 +65,32 @@ describe('client events and fork', () => {
   });
 });
 
+describe('capability snapshot', () => {
+  it('keeps the tool/route/event keys that the typed report does not declare', async () => {
+    const snapshot = {
+      mode: 'full-access',
+      workspace: 'C:/w',
+      model: 'm',
+      plugins: [],
+      experts: [],
+      teams: [],
+      bundles: [],
+      skills: [],
+      mcp: [],
+      tools: [{ name: 'shell', detail: '', active: true }],
+      routes: [{ name: 'GET /api/capabilities', detail: '', active: true }],
+      events: ['turn/start'],
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(snapshot));
+    const client = new HearthClient({ token: 'tok', fetchImpl });
+
+    await expect(client.capabilitySnapshot()).resolves.toEqual(snapshot);
+    // The typed reader is still allowed to drop them; the panels that need all
+    // nine groups must ask for the raw snapshot instead.
+    await expect(client.capabilities()).resolves.not.toHaveProperty('tools');
+  });
+});
+
 describe('captureToken', () => {
   it('stores the URL token for this tab and strips it from the address bar', () => {
     const storage = new MemoryStorage();

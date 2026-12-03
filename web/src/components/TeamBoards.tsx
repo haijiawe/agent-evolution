@@ -624,7 +624,7 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
                 setTeam(event.target.value);
               }}
               list={rosterId}
-              placeholder="输入或选择名册里的 team slug"
+              placeholder="队名 slug"
               aria-label="队伍 slug"
               autoComplete="off"
             />

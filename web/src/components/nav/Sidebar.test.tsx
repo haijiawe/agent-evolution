@@ -328,6 +328,28 @@ describe('Sidebar task controls', () => {
     expect(live.container.querySelectorAll('.nav-session')).toHaveLength(2);
   });
 
+  it('offers a way out of an empty filter', () => {
+    const sessions = [
+      summary({ id: 's-alpha', title: 'login' }),
+      summary({ id: 's-beta', title: 'settings' }),
+    ];
+    live = mount(<Sidebar {...props({ sessions })} />);
+    const { container } = live;
+    const waiting = [...container.querySelectorAll<HTMLButtonElement>('.nav-filter')]
+      .find((node) => node.textContent?.startsWith('待批'));
+    expect(waiting).toBeDefined();
+    interact(() => waiting?.click());
+    expect(container.textContent).toContain('没有符合条件的会话');
+    expect(container.querySelectorAll('.nav-session')).toHaveLength(0);
+
+    const clear = container.querySelector('.nav-clear-filters') as HTMLButtonElement;
+    expect(clear.textContent).toBe('清除筛选');
+    interact(() => clear.click());
+    expect(container.querySelectorAll('.nav-session')).toHaveLength(2);
+    expect(container.querySelector('.nav-filter-on')?.textContent).toContain('全部');
+    expect(container.textContent).not.toContain('没有符合条件的会话');
+  });
+
   it('filters pinned, waiting and archived sessions as three different questions', () => {
     const sessions = [
       summary({ id: 's-pin', title: 'pinned', status: 'idle' }),

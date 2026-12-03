@@ -27,6 +27,27 @@ function failureText(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
+function failureSummary(text: string): string {
+  if (/not a git repository|not a git repo/i.test(text)) {
+    return '这个工作区不是 Git 仓库，工作树需要一个仓库才能用。';
+  }
+  if (/worktree list failed/i.test(text)) return '列不出工作树。';
+  return text;
+}
+
+function LoadFailure({ text, onRetry }: { text: string; onRetry(): void }): JSX.Element {
+  return (
+    <div className="hs-maint-load-error" role="alert">
+      <p className="hs-maint-error">读不出来：{failureSummary(text)}</p>
+      <details className="hs-maint-raw">
+        <summary>技术细节</summary>
+        <pre>{text}</pre>
+      </details>
+      <button type="button" className="hs-maint-action" onClick={onRetry}>再试一次</button>
+    </div>
+  );
+}
+
 function bytesText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -110,7 +131,9 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
   const [tab, setTab] = useState<Tab>('worktrees');
   const [worktrees, setWorktrees] = useState<WorktreeReport | null>(null);
   const [checkpoints, setCheckpoints] = useState<CheckpointReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [worktreeError, setWorktreeError] = useState<string | null>(null);
+  const [checkpointError, setCheckpointError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -121,13 +144,14 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
     let live = true;
     setWorktrees(null);
     setCheckpoints(null);
-    setError(null);
+    setWorktreeError(null);
+    setCheckpointError(null);
     api.worktrees(sessionId).then(
       (next) => {
         if (live) setWorktrees(next);
       },
       (failure: unknown) => {
-        if (live) setError(failureText(failure));
+        if (live) setWorktreeError(failureText(failure));
       },
     );
     api.checkpoints(sessionId).then(
@@ -135,13 +159,13 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
         if (live) setCheckpoints(next);
       },
       (failure: unknown) => {
-        if (live) setError(failureText(failure));
+        if (live) setCheckpointError(failureText(failure));
       },
     );
     return () => {
       live = false;
     };
-  }, [api, sessionId]);
+  }, [api, sessionId, reloadKey]);
 
   async function runWorktree(action: WorktreeAction, target: string): Promise<void> {
     const key = `worktree:${action}:${target}`;
@@ -211,17 +235,9 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
     }
   }
 
-  if (error !== null && worktrees === null && checkpoints === null) {
-    return (
-      <section className="hs-maint" aria-label="工作树与恢复点">
-        <header className="hs-maint-head">
-          <span className="hs-maint-heading">工作树与恢复点</span>
-          <button type="button" className="hs-maint-close" onClick={onClose}>收起</button>
-        </header>
-        <p className="hs-maint-error" role="alert">读不出来：{error}</p>
-      </section>
-    );
-  }
+  const retry = (): void => {
+    setReloadKey((n) => n + 1);
+  };
 
   return (
     <section className="hs-maint" aria-label="工作树与恢复点">
@@ -275,7 +291,9 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
               {busy !== null && busy.startsWith('worktree:create') ? '创建中…' : '创建'}
             </button>
           </form>
-          {worktrees === null ? (
+          {worktreeError !== null ? (
+            <LoadFailure text={worktreeError} onRetry={retry} />
+          ) : worktrees === null ? (
             <p className="hs-maint-idle">读取中…</p>
           ) : (
             <>
@@ -315,7 +333,9 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
         </div>
       ) : (
         <div className="hs-maint-body">
-          {checkpoints === null ? (
+          {checkpointError !== null ? (
+            <LoadFailure text={checkpointError} onRetry={retry} />
+          ) : checkpoints === null ? (
             <p className="hs-maint-idle">读取中…</p>
           ) : (
             <>

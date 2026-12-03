@@ -141,9 +141,9 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
         <p className="banner banner-error" role="alert">子代理操作失败：{actionError}</p>
       )}
       {rows.length === 0 ? (
-        <p className="subagents-empty">
-          {onSpawn === undefined ? '没有子代理。' : '还没有子代理；可以用上面的按钮新建一个。'}
-        </p>
+        onSpawn === undefined ? (
+          <p className="subagents-empty">没有子代理。</p>
+        ) : null
       ) : (
       <ul className="subagent-list">
         {rows.map((row) => (

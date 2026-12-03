@@ -212,7 +212,14 @@ pub struct Options {
 }
 
 impl Options {
-    /// Build options with the Go defaults (24 steps, 2 retries, wall clock).
+    /// Build options with the project defaults (64 steps, 2 retries, wall clock).
+    ///
+    /// A real project is not four files: it needs writes, a verification loop,
+    /// and a browser check. At 24 steps a competent run reaches the first
+    /// `verify` and is cut off before it can fix or report. At 48 it reaches
+    /// the browser and is cut off while fixing the first real UI failure. 64
+    /// leaves room for one repair loop without turning a stuck turn into an
+    /// unbounded bill.
     pub fn new(
         provider: Arc<dyn Provider>,
         log: Arc<dyn EventLog>,
@@ -229,7 +236,7 @@ impl Options {
             system: String::new(),
             workbench: String::new(),
             tools: None,
-            max_steps: 24,
+            max_steps: 64,
             max_retries: 2,
             max_parallel: DEFAULT_MAX_PARALLEL,
             compact_after_bytes: DEFAULT_COMPACT_AFTER_BYTES,

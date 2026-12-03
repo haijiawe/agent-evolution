@@ -100,6 +100,25 @@ describe('MaintenancePanel', () => {
     view.unmount();
   });
 
+  it('shows a worktree read failure instead of staying on 读取中 and keeps checkpoints reachable', async () => {
+    const api = fakeApi({
+      worktrees: vi.fn(async () => {
+        throw new Error('not a git repository');
+      }),
+    });
+    const view = mount(<MaintenancePanel api={api} sessionId="s-1" onClose={() => {}} />);
+
+    await waitFor(() => view.container.textContent?.includes('读不出来') === true);
+    expect(view.container.textContent).toContain('not a git repository');
+    expect(view.container.textContent).not.toContain('读取中…');
+
+    const checkpointsTab = view.container.querySelectorAll<HTMLButtonElement>('.hs-maint-tab')[1];
+    if (checkpointsTab === undefined) throw new Error('missing checkpoints tab');
+    interact(() => checkpointsTab.click());
+    await waitFor(() => view.container.querySelectorAll('[data-testid^="checkpoint-"]').length === 1);
+    view.unmount();
+  });
+
   it('restores a checkpoint and shows a partial failure as partial', async () => {
     const restore = vi.fn(async (): Promise<RestoreReply> => ({
       restored: ['src/main.rs'],

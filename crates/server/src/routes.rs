@@ -36,6 +36,21 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/doctor",
+        purpose: "与 `hearth doctor` 相同的只读环境检查；无法运行的检查报 SKIP，不报 OK",
+    },
+    Route {
+        method: "GET",
+        path: "/api/index",
+        purpose: "与 `hearth index` 相同的索引总数；索引不存在时 available=false，不编造 0 行",
+    },
+    Route {
+        method: "POST",
+        path: "/api/index/rebuild",
+        purpose: "丢弃并从会话日志重建派生索引，返回重建后的总数",
+    },
+    Route {
+        method: "GET",
         path: "/api/providers",
         purpose: "本进程启动时使用的线路、模型、协议、端点与凭据来源（只读快照）",
     },

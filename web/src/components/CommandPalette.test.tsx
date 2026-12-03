@@ -51,6 +51,25 @@ describe('CommandPalette', () => {
     view.unmount();
   });
 
+  it('puts a distinct age on identical session titles', () => {
+    const now = Date.now();
+    const p = props({
+      sessions: [
+        { ...session('s-one', ''), updatedAt: now - 5 * 60_000 },
+        { ...session('s-two', ''), updatedAt: now - 2 * 3_600_000 },
+      ],
+    });
+    const view = mount(<CommandPalette {...p} />);
+    const details = [...view.container.querySelectorAll('.cmdk-item-detail')].map(
+      (node) => node.textContent ?? '',
+    );
+    expect(details).toHaveLength(2);
+    expect(details[0]).toContain('·');
+    expect(details[0]).toContain('D:\\hearth');
+    expect(details[0]).not.toBe(details[1]);
+    view.unmount();
+  });
+
   it('filters local sessions by workspace and model, not only title', async () => {
     const p = props();
     const view = mount(<CommandPalette {...p} />);

@@ -463,8 +463,7 @@ export function App({ baseUrl }: AppProps) {
 
   // 会话列表里没有 workbench 字段，详情读回来才知道它跑在哪个包下，所以由 SessionView 报上来。
   // 报上来之后才按包的 dock 自动开页——这是「声明」而不是「猜测」：coding 声明 files，
-  // writing 声明 manuscript；general 声明 none，桌面端仍开文件页作为工作现场，
-  // 因为这一版的默认构图就是「任务、对话、现场」三块，不是纯聊天。
+  // writing 声明 manuscript；general 声明 none，桌面端就保持收起，对话优先。
   const [allowedTabs, setAllowedTabs] = useState<readonly DockTab[]>([
     'files',
     'plan',
@@ -488,21 +487,14 @@ export function App({ baseUrl }: AppProps) {
       // 计划与浏览器不依赖包声明：计划读会话日志，浏览器是读者的预览面。
       setAllowedTabs(withGlobalDockTabs(declared));
       if (!dockTouched.current.has(sessionId)) {
-        // 桌面上的默认构图是「对话窄栏 + 工作现场常驻」。声明了 dock 的包照它
-        // 的声明开；声明 none 的包（general）没有自己的现场页，就开文件页——
-        // 一个空文件树也比把右栏收起来更诚实：它至少说明工作区在这里。
-        // 窄窗不这么做，那里的右栏是抽屉，默认展开会把对话盖住。
-        const defaultPack =
-          wide && pack.dock === 'none'
-            ? {
-                dock: 'files',
-                tabs: pack.tabs.includes('files') ? pack.tabs : ['files', ...pack.tabs],
-              }
-            : pack;
-        docks.applyPack(sessionId, defaultPack);
+        // 对话优先：声明了 dock 的包按它开；声明 none 的包（general）保持
+        // 收起，右栏只在读者点工作区/文件/终端/改动时按需展开。以前的
+        // 「空文件树也比收起更诚实」会让一个空右栏占掉一半宽度，把对话
+        // 挤成窄栏；这里不再替读者做那个决定。
+        docks.applyPack(sessionId, pack);
       }
     },
-    [sessionId, workbenches, docks, wide],
+    [sessionId, workbenches, docks],
   );
 
   // 包到达前，把持久化恢复的当前页临时并入可见集合；包一到就回到它声明的顺序，

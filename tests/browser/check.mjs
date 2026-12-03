@@ -760,7 +760,6 @@ async function assertUi(cdp, timeoutMs) {
   const selectors = [
     ['[data-testid="frame-sidebar"]', 'sidebar'],
     ['[data-testid="frame-centre"]', 'centre column'],
-    ['[data-testid="frame-right"]', 'right column'],
     ['[data-testid="session-header"]', 'session header'],
     ['.composer-input', 'composer input'],
   ];
@@ -768,6 +767,71 @@ async function assertUi(cdp, timeoutMs) {
     await waitSelector(cdp, selector, timeoutMs, label);
     await waitVisible(cdp, selector, timeoutMs, label);
   }
+  await waitSelector(cdp, '[data-testid="frame-right"]', timeoutMs, 'right column');
+  // The right dock is opt-in for the general workbench: it must start closed,
+  // then open and close from the session header toggle. A zero-width track is
+  // the contract, not a missing column.
+  const startWidth = await cdp.evaluate(
+    `(() => { const el = document.querySelector('[data-testid="frame-right"]'); return el ? el.getBoundingClientRect().width : -1; })()`,
+  );
+  if (startWidth >= 1) {
+    fail(`browser-check: the right dock starts open at ${startWidth}px, expected closed`);
+  }
+  const toggle = '[data-testid="session-right-toggle"]';
+  await waitVisible(cdp, toggle, timeoutMs, 'right toggle');
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(toggle)}).click(); true`);
+  await waitForExpression(
+    cdp,
+    `(() => { const el = document.querySelector('[data-testid="frame-right"]'); return el !== null && el.getBoundingClientRect().width >= 300; })()`,
+    timeoutMs,
+    'the open right dock to reach 300px',
+  );
+  const openWidth = await cdp.evaluate(
+    `(() => { const el = document.querySelector('[data-testid="frame-right"]'); return el ? el.getBoundingClientRect().width : 0; })()`,
+  );
+  if (openWidth < 300) {
+    fail(`browser-check: the open right dock is ${openWidth}px wide, expected at least 300`);
+  }
+  // The workbench has one view selector, not a second row of tabs. It must be
+  // present, start on the editor, and actually switch the centre pane.
+  await waitSelector(cdp, '.wb-view-select', timeoutMs, 'workbench view select');
+  const viewStart = await cdp.evaluate(
+    `document.querySelector('.wb-view-select')?.value || ''`,
+  );
+  if (viewStart !== 'editor') {
+    fail(`browser-check: workbench view starts at ${JSON.stringify(viewStart)}, expected "editor"`);
+  }
+  await cdp.evaluate(`(() => {
+    const el = document.querySelector('.wb-view-select');
+    el.value = 'turns';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value;
+  })()`);
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.wb-turn-pane') !== null`,
+    timeoutMs,
+    'the per-turn changes pane',
+  );
+  await cdp.evaluate(`(() => {
+    const el = document.querySelector('.wb-view-select');
+    el.value = 'editor';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value;
+  })()`);
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.wb-view-select')?.value === 'editor'`,
+    timeoutMs,
+    'the workbench view to return to the editor',
+  );
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(toggle)}).click(); true`);
+  await waitForExpression(
+    cdp,
+    `(() => { const el = document.querySelector('[data-testid="frame-right"]'); return el !== null && el.getBoundingClientRect().width < 1; })()`,
+    timeoutMs,
+    'the right dock to close again',
+  );
   await waitSelector(cdp, '[data-testid="chatview-no-messages"], [data-testid="transcript-no-messages"]', timeoutMs, 'empty transcript');
   const title = await waitText(cdp, '[data-testid="session-header-title"]', timeoutMs);
   const status = await cdp.evaluate(
@@ -784,7 +848,7 @@ async function assertUi(cdp, timeoutMs) {
     'document.querySelectorAll(\'[data-testid="frame-sidebar"]\').length',
   );
   if (frameCount !== 1) fail(`browser-check: found ${frameCount} sidebars, expected 1`);
-  return `ui title=${JSON.stringify(title)} status=${JSON.stringify(status)}`;
+  return `ui title=${JSON.stringify(title)} status=${JSON.stringify(status)} dock=${openWidth}px`;
 }
 
 async function waitForExpression(cdp, expression, timeoutMs, label) {
@@ -908,7 +972,33 @@ async function assertTaskControls(cdp, timeoutMs) {
     'the 全部 filter to become active again',
   );
 
-  return 'console sidebar search filters=4';
+  // An empty result must offer a way out, not just a dead sentence. Type a
+  // query no title can carry, then clear it from the empty-state button.
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector('.nav-search input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'zz-no-session-matches-zz');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  })()`);
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.nav-clear-filters') !== null`,
+    timeoutMs,
+    'the clear-filters button in an empty search',
+  );
+  await cdp.evaluate(`document.querySelector('.nav-clear-filters').click(); true`);
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const input = document.querySelector('.nav-search input');
+      return input !== null && input.value === '' && document.querySelector('.nav-clear-filters') === null;
+    })()`,
+    timeoutMs,
+    'the search and filter state to reset',
+  );
+
+  return 'console sidebar search filters=4 empty-search reset';
 }
 
 async function assertContextLedger(cdp, timeoutMs) {
@@ -1192,6 +1282,29 @@ async function assertGoalPanel(cdp, timeoutMs) {
       fail(`browser-check: goal panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(text)}`);
     }
   }
+  // The Morrow root resets every button to bare text. The goal submit button
+  // must still be a real button, not a 20px label that looks like a heading.
+  const submit = await cdp.evaluate(`(() => {
+    const button = document.querySelector('.goal-primary');
+    if (button === null) return null;
+    const style = getComputedStyle(button);
+    const rect = button.getBoundingClientRect();
+    return {
+      height: rect.height,
+      paddingLeft: parseFloat(style.paddingLeft),
+      borderWidth: parseFloat(style.borderTopWidth),
+      background: style.backgroundColor,
+    };
+  })()`);
+  if (
+    submit === null ||
+    submit.height < 28 ||
+    submit.paddingLeft < 8 ||
+    submit.borderWidth < 1 ||
+    submit.background === 'rgba(0, 0, 0, 0)'
+  ) {
+    fail(`browser-check: the goal submit button lost its button treatment: ${JSON.stringify(submit)}`);
+  }
   await cdp.evaluate(
     `document.querySelector('.hs-utility .mo-canvas-close').click(); true`,
   );
@@ -1202,6 +1315,40 @@ async function assertGoalPanel(cdp, timeoutMs) {
     'the goal panel to close',
   );
   return 'goal panel open close';
+}
+
+async function assertDrawerButtonTreatment(cdp, timeoutMs) {
+  const opener = '[data-testid="session-open-schedules"]';
+  await waitSelector(cdp, opener, timeoutMs, 'schedules opener');
+  await clickSelector(cdp, opener, timeoutMs, 'schedules opener');
+  await waitSelector(cdp, '.hs-sched-primary', timeoutMs, 'schedules primary button');
+  const schedule = await cdp.evaluate(`(() => {
+    const button = document.querySelector('.hs-sched-primary');
+    if (button === null) return null;
+    const style = getComputedStyle(button);
+    const rect = button.getBoundingClientRect();
+    return {
+      height: rect.height,
+      paddingLeft: parseFloat(style.paddingLeft),
+      borderWidth: parseFloat(style.borderTopWidth),
+    };
+  })()`);
+  if (
+    schedule === null ||
+    schedule.height < 28 ||
+    schedule.paddingLeft < 8 ||
+    schedule.borderWidth < 1
+  ) {
+    fail(`browser-check: the schedules primary button lost its button treatment: ${JSON.stringify(schedule)}`);
+  }
+  await cdp.evaluate(`document.querySelector('.hs-utility-scrim').click(); true`);
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.hs-utility') === null`,
+    timeoutMs,
+    'the schedules panel to close',
+  );
+  return 'drawer buttons schedules';
 }
 
 async function assertApprovalTurn(cdp, provider, timeoutMs) {
@@ -1259,6 +1406,16 @@ async function assertPresentPreview(cdp, timeoutMs) {
 
   const tab = '[data-testid="dock-tab-presents"]';
   await waitSelector(cdp, tab, timeoutMs, 'presents tab');
+  const tabWidth = await cdp.evaluate(
+    `(() => { const el = document.querySelector(${JSON.stringify(tab)}); return el ? el.getBoundingClientRect().width : 0; })()`,
+  );
+  if (tabWidth < 1) {
+    // The general workbench opens with the dock closed; a delivery event is
+    // not a reason to force a column over the conversation.
+    const toggle = '[data-testid="session-right-toggle"]';
+    await waitVisible(cdp, toggle, timeoutMs, 'right toggle');
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(toggle)}).click(); true`);
+  }
   await waitVisible(cdp, tab, timeoutMs, 'presents tab');
   await cdp.evaluate(`document.querySelector(${JSON.stringify(tab)}).click(); true`);
   await waitSelector(cdp, '.present-row .present-select', timeoutMs, 'present row');
@@ -1355,6 +1512,199 @@ async function assertDeliveryAndTeams(cdp, timeoutMs) {
   return 'delivery empty read-only panel; team boards roster datalist and dispatch form';
 }
 
+/// Checks that the shell is usable without seeing it: every visible control has
+/// a name a screen reader can announce, form fields have a label, and there is
+/// exactly one main landmark. This is deliberately a page-wide gate rather than
+/// a per-component test — a control that loses its label in an unfamiliar panel
+/// is exactly the regression a component test would miss.
+async function assertAccessibility(cdp) {
+  const audit = await cdp.evaluate(`(() => {
+    const visible = (el) => {
+      const style = getComputedStyle(el);
+      return el.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+    };
+    const byId = (id) => document.getElementById(id);
+    const nameOf = (el) => {
+      const labelledBy = (el.getAttribute('aria-labelledby') || '')
+        .split(/\\s+/)
+        .filter(Boolean)
+        .map((id) => byId(id)?.textContent || '')
+        .join(' ')
+        .trim();
+      return (
+        (el.getAttribute('aria-label') || '').trim() ||
+        labelledBy ||
+        (el.getAttribute('title') || '').trim() ||
+        (el.innerText || el.textContent || '').trim()
+      );
+    };
+    const labelled = (el) => {
+      if ((el.getAttribute('aria-label') || '').trim()) return true;
+      if ((el.getAttribute('aria-labelledby') || '').trim()) return true;
+      if (el.closest('label')) return true;
+      const id = el.getAttribute('id');
+      return Boolean(id && document.querySelector('label[for="' + CSS.escape(id) + '"]'));
+    };
+    const buttons = [...document.querySelectorAll('button')].filter(visible);
+    const unnamedButtons = buttons
+      .filter((el) => !nameOf(el))
+      .map((el) => el.outerHTML.slice(0, 160));
+    const fields = [...document.querySelectorAll('input, select, textarea')]
+      .filter(visible)
+      .filter((el) => !['hidden', 'submit', 'button', 'reset'].includes((el.getAttribute('type') || '').toLowerCase()));
+    const unlabeledFields = fields
+      .filter((el) => !labelled(el))
+      .map((el) => el.outerHTML.slice(0, 160));
+    const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
+    const duplicateIds = [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))];
+    const mains = [...document.querySelectorAll('main, [role="main"]')].filter(visible);
+    return {
+      buttons: buttons.length,
+      unnamedButtons,
+      fields: fields.length,
+      unlabeledFields,
+      duplicateIds,
+      mains: mains.length,
+    };
+  })()`);
+
+  const problems = [];
+  if (audit.unnamedButtons.length) {
+    problems.push(`${audit.unnamedButtons.length} unnamed button(s): ${audit.unnamedButtons.join(' | ')}`);
+  }
+  if (audit.unlabeledFields.length) {
+    problems.push(`${audit.unlabeledFields.length} unlabeled field(s): ${audit.unlabeledFields.join(' | ')}`);
+  }
+  if (audit.duplicateIds.length) {
+    problems.push(`duplicate id(s): ${audit.duplicateIds.join(', ')}`);
+  }
+  if (audit.mains !== 1) {
+    problems.push(`expected one main landmark, found ${audit.mains}`);
+  }
+  if (problems.length) fail(`browser-check: accessibility: ${problems.join('; ')}`);
+  return `a11y ${audit.buttons} buttons named, ${audit.fields} fields labelled, one main landmark`;
+}
+
+async function assertDiagnostics(cdp, timeoutMs) {
+  const before = await cdp.evaluate('location.hash');
+  await cdp.evaluate("location.hash = '#/settings'");
+  await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'settings page');
+  await clickSelector(cdp, '[data-testid="settings-nav-diagnostics"]', timeoutMs, 'diagnostics tab');
+  await waitSelector(
+    cdp,
+    '[data-testid="settings-doctor-checks"], [data-testid="settings-doctor-error"]',
+    timeoutMs,
+    'doctor report',
+  );
+
+  const result = await cdp.evaluate(`(() => {
+    const error = document.querySelector('[data-testid="settings-doctor-error"]');
+    const rows = [...document.querySelectorAll('[data-testid="settings-doctor-check"]')];
+    return {
+      error: error ? (error.innerText || '').trim() : '',
+      rows: rows.length,
+      ok: rows.filter((row) => row.dataset.status === 'ok').length,
+      skip: rows.filter((row) => row.dataset.status === 'skip').length,
+      empty: document.querySelector('[data-testid="settings-doctor-empty"]') !== null,
+    };
+  })()`);
+  if (result.error) fail(`browser-check: diagnostics failed: ${result.error}`);
+  if (result.rows < 8) fail(`browser-check: diagnostics returned ${result.rows} checks`);
+  if (result.empty) fail('browser-check: diagnostics painted an empty report as a report');
+
+  await cdp.evaluate(`location.hash = ${JSON.stringify(before)}`);
+  await waitSelector(cdp, '[data-testid="frame-centre"]', timeoutMs, 'session frame after diagnostics');
+  return `diagnostics ${result.rows} checks (${result.ok} ok, ${result.skip} skip)`;
+}
+
+/// The index panel is the one settings section that writes. The gate exercises
+/// both halves against the real CLI-installed handle: the initial read must
+/// distinguish "missing" from "zero rows", and the rebuild must return totals
+/// from the new index. The gate's temp home makes the rebuild disposable.
+async function assertIndex(cdp, timeoutMs) {
+  const before = await cdp.evaluate('location.hash');
+  await cdp.evaluate("location.hash = '#/settings'");
+  await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'settings page for index');
+  await clickSelector(cdp, '[data-testid="settings-nav-index"]', timeoutMs, 'index tab');
+  await waitSelector(
+    cdp,
+    '[data-testid="settings-index-summary"], [data-testid="settings-index-missing"], [data-testid="settings-index-error"]',
+    timeoutMs,
+    'index status',
+  );
+
+  const initial = await cdp.evaluate(`(() => {
+    const error = document.querySelector('[data-testid="settings-index-error"]');
+    return {
+      error: error ? (error.innerText || '').trim() : '',
+      missing: document.querySelector('[data-testid="settings-index-missing"]') !== null,
+      summary: (document.querySelector('[data-testid="settings-index-summary"]')?.innerText || '').trim(),
+    };
+  })()`);
+  if (initial.error) fail(`browser-check: index read failed: ${initial.error}`);
+  if (!initial.missing && initial.summary === '') {
+    fail('browser-check: index panel showed neither totals nor a missing-index state');
+  }
+
+  await clickSelector(cdp, '[data-testid="settings-index-rebuild"]', timeoutMs, 'rebuild index button');
+  await waitSelector(
+    cdp,
+    '[data-testid="settings-index-rebuilt"], [data-testid="settings-index-error"]',
+    timeoutMs,
+    'index rebuild result',
+  );
+  const rebuilt = await cdp.evaluate(`(() => {
+    const error = document.querySelector('[data-testid="settings-index-error"]');
+    return {
+      error: error ? (error.innerText || '').trim() : '',
+      summary: (document.querySelector('[data-testid="settings-index-summary"]')?.innerText || '').trim(),
+      mode: (document.querySelector('[data-testid="settings-index-mode"]')?.innerText || '').trim(),
+      confirmed: document.querySelector('[data-testid="settings-index-rebuilt"]') !== null,
+    };
+  })()`);
+  if (rebuilt.error) fail(`browser-check: index rebuild failed: ${rebuilt.error}`);
+  if (!rebuilt.confirmed) fail('browser-check: rebuild finished without a confirmation');
+  if (!/[0-9]+/.test(rebuilt.summary)) fail('browser-check: rebuilt index reported no totals');
+
+  await cdp.evaluate(`location.hash = ${JSON.stringify(before)}`);
+  await waitSelector(cdp, '[data-testid="frame-centre"]', timeoutMs, 'session frame after index');
+  return `index ${rebuilt.summary} (${rebuilt.mode})`;
+}
+
+async function assertWideLayout(cdp) {
+  const layout = await cdp.evaluate(
+    `(() => {
+      const screen = document.querySelector('.screen-session');
+      if (screen === null) return null;
+      const right = screen.getBoundingClientRect().right;
+      const head = screen.querySelector('.hs-head');
+      const delivery = screen.querySelector('.delivery-publish-form');
+      const teams = screen.querySelector('.teams-dispatch');
+      return {
+        screen: { scrollWidth: screen.scrollWidth, clientWidth: screen.clientWidth },
+        header: head === null ? null : { scrollWidth: head.scrollWidth, clientWidth: head.clientWidth },
+        deliveryRight: delivery === null ? null : Math.round(delivery.getBoundingClientRect().right),
+        teamsRight: teams === null ? null : Math.round(teams.getBoundingClientRect().right),
+        right: Math.round(right),
+      };
+    })()`,
+  );
+  if (layout === null) return 'wide 1440px session column not mounted';
+  if (layout.screen.scrollWidth > layout.screen.clientWidth + 1) {
+    fail(`browser-check: wide session column scrolls horizontally: ${JSON.stringify(layout)}`);
+  }
+  if (layout.header !== null && layout.header.scrollWidth > layout.header.clientWidth + 1) {
+    fail(`browser-check: wide session header overflows its column: ${JSON.stringify(layout)}`);
+  }
+  if (layout.deliveryRight !== null && layout.deliveryRight > layout.right + 1) {
+    fail(`browser-check: wide PR form is clipped: ${JSON.stringify(layout)}`);
+  }
+  if (layout.teamsRight !== null && layout.teamsRight > layout.right + 1) {
+    fail(`browser-check: wide team dispatch form is clipped: ${JSON.stringify(layout)}`);
+  }
+  return 'wide 1440px session column, header and forms fit';
+}
+
 async function assertNarrow(cdp, timeoutMs) {
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 700,
@@ -1373,7 +1723,25 @@ async function assertNarrow(cdp, timeoutMs) {
   if (!sidebarMode.includes('frame-sidebar-drawer')) {
     fail(`browser-check: at 700px the sidebar is not in drawer mode: ${JSON.stringify(sidebarMode)}`);
   }
-  return 'narrow 700px drawer button visible';
+  const overflow = await cdp.evaluate(
+    `(() => {
+      const doc = document.documentElement;
+      const form = document.querySelector('.delivery-publish-form');
+      return {
+        scrollWidth: doc.scrollWidth,
+        clientWidth: doc.clientWidth,
+        formRight: form === null ? null : Math.round(form.getBoundingClientRect().right),
+        viewport: window.innerWidth,
+      };
+    })()`,
+  );
+  if (overflow.scrollWidth > overflow.clientWidth + 1) {
+    fail(`browser-check: the 700px page scrolls horizontally: ${JSON.stringify(overflow)}`);
+  }
+  if (overflow.formRight !== null && overflow.formRight > overflow.viewport + 1) {
+    fail(`browser-check: the PR form is clipped at 700px: ${JSON.stringify(overflow)}`);
+  }
+  return 'narrow 700px drawer button visible; delivery and team forms fit the viewport';
 }
 
 async function capture(cdp, file) {
@@ -1486,16 +1854,21 @@ async function main() {
     checks.push(await assertCookie(cdp, opts.timeoutMs));
     checks.push(await assertWebSocket(cdp, opts.timeoutMs));
     checks.push(await assertUi(cdp, opts.timeoutMs));
+    checks.push(await assertAccessibility(cdp));
+    checks.push(await assertDiagnostics(cdp, opts.timeoutMs));
+    checks.push(await assertIndex(cdp, opts.timeoutMs));
     checks.push(await assertTaskControls(cdp, opts.timeoutMs));
     checks.push(await assertCommandPalette(cdp, opts.timeoutMs));
     checks.push(await assertGoalPanel(cdp, opts.timeoutMs));
     checks.push(await assertInboxPanel(cdp, opts.timeoutMs));
+    checks.push(await assertDrawerButtonTreatment(cdp, opts.timeoutMs));
     checks.push(await assertProviderPanel(cdp, opts.timeoutMs));
     checks.push(await assertTurn(cdp, provider, opts.timeoutMs));
     checks.push(await assertContextLedger(cdp, opts.timeoutMs));
     checks.push(await assertApprovalTurn(cdp, provider, opts.timeoutMs));
     checks.push(await assertPresentPreview(cdp, opts.timeoutMs));
     checks.push(await assertDeliveryAndTeams(cdp, opts.timeoutMs));
+    checks.push(await assertWideLayout(cdp));
     consoleFailures(cdp, { allowAbortedWebSocket: true });
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');

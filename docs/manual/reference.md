@@ -96,7 +96,7 @@ CI 把 Rust 部分放在 `test` job、前端四步放在 `web` job；`check.ps1`
 cargo build -p hearth-cli --offline
 node tests/browser/check.mjs          # 或 make browser-check（本机无 make，未实测）
 cargo run -q -p hearth-tool --offline --example browser_check
-pwsh -File check.ps1 -Browser         # 全量门禁后再跑上面两条
+pwsh -File check.ps1 -Browser         # 全量门禁后再跑界面门禁（Edge 与 Chrome 各一遍）和工具示例
 ```
 
 它启动真实 `hearth web` 二进制，用 Edge/Chrome headless + CDP 断言 cookie、WebSocket

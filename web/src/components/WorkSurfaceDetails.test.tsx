@@ -42,7 +42,9 @@ describe('WorkSurfaceDetails', () => {
     const details = mounted.container.querySelector('details');
     expect(details).not.toBeNull();
     expect(details?.open).toBe(false);
-    expect(mounted.container.textContent).toContain('进展 1/2');
+    // The plan strip above this strip owns the progress count; the collapsed
+    // evidence strip only promises files and context.
+    expect(mounted.container.textContent).not.toContain('进展 1/2');
     expect(mounted.container.textContent).toContain('改动 1');
     expect(mounted.container.textContent).toContain('上下文 3');
 
@@ -51,6 +53,7 @@ describe('WorkSurfaceDetails', () => {
       details?.dispatchEvent(new Event('toggle'));
     });
     expect(details?.open).toBe(true);
+    expect(mounted.container.textContent).toContain('读现有接口');
     expect(mounted.container.textContent).toContain('接上保存按钮');
     expect(mounted.container.textContent).toContain('web/src/App.tsx');
     expect(mounted.container.textContent).toContain('hearth-master');
@@ -76,7 +79,6 @@ describe('WorkSurfaceDetails', () => {
 
     expect(mounted.container.textContent).toContain('这个会话还没有写下计划');
     expect(mounted.container.textContent).toContain('本轮没有可逐文件查看的改动');
-    expect(mounted.container.textContent).toContain('进展 未计划');
     expect(mounted.container.textContent).toContain('上下文 3');
     mounted.unmount();
   });

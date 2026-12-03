@@ -100,7 +100,7 @@ pub use shell::{
     SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
 };
 pub use todo::TodoWriteTool;
-pub use verify::{VerifyTool, VERIFY_FAILED, VERIFY_UNAVAILABLE};
+pub use verify::{VerifyTool, VERIFY_FAILED, VERIFY_INCOMPLETE, VERIFY_UNAVAILABLE};
 pub use web::{SearchConfig, SearchKind, WebFetchTool, WebSearchTool, WEB_CODE_BAD_CONTENT};
 pub use worktree::{RemoteWorktreeTool, WorktreeTool};
 

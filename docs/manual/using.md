@@ -24,7 +24,7 @@
 | `todo_write` | 维护本轮的任务清单 |
 | `progress` | 给操作者写一行长任务进展；只进会话日志，不进下一轮的模型历史 |
 | `environment` | 读 `.hearth/environment.json` 里声明的 setup / maintenance / verify 命令，只读不执行 |
-| `verify` | 真正运行 `.hearth/environment.json` 的 verify.test/lint/build；失败返回 `verify_failed`，声明存在但所选组没有命令返回 `verify_unavailable`，缺清单返回 `ok` 且 `meta.verified=false`，都不把“没声明”说成通过；`--ssh-fs` 下从远端读同一份清单并在远端执行 |
+| `verify` | 真正运行 `.hearth/environment.json` 的 verify.test/lint/build；失败返回 `verify_failed`，声明存在但所选组没有命令返回 `verify_unavailable`，缺清单返回 `ok` 且 `meta.verified=false`，都不把“没声明”说成通过；带 `require:["test","lint","build"]` 时，任一必需组没有命令返回 `verify_incomplete` 且 `verified=false`；`--ssh-fs` 下从远端读同一份清单并在远端执行 |
 | `present` | 把一个文件交给操作者（登记路径，不改内容） |
 | `worktree` | 在 git 里建、列、删、合并、回收工作树；`merge` 要求父/子树 clean，`reclaim` 只删已合并且 clean 的树；同时识别 `<dataDir>/worktrees` 下的子代理工作树，合并/回收按子树的真实分支名操作 |
 | `checkpoint` | 在 `.hearth/checkpoints/` 里建/列/恢复/丢弃工作区快照；文件工具写盘前自动调用，恢复是破坏性动作 |
@@ -62,6 +62,12 @@
 只跑共享树探测并退出（不要求清单，必须与 `--ssh`/`--ssh-workspace` 同用），适合在
 CI 或挂载变更后先确认两边仍是同一棵活树。它不审批、不升级，因为命令是操作者主动要求
 跑的；清单缺失或某段为空退 `1`，而不是假装通过。
+
+`verify` 工具另有 `require` 参数：`{"require":["test","lint","build"]}` 要求这三个组都
+必须声明并全部通过；缺任一组返回 `verify_incomplete`，`meta.verified=false`，不会把
+“没声明”混进通过里。它不能和收窄的 `only` 同时用——`require` 是整项目的门禁，不是
+单组检查。新建项目的默认规则要求用这个形式收尾；`hearth verify` CLI 的 `--only` 仍是
+单组运行，不做整项目声明完整性判断。
 
 `verify.afterEdit=true` 时，`fs_write`、`fs_edit`、`fs_apply_patch` 成功后会再走一次同一个
 `verify` 工具；`verify.only` 默认 `test`，可选 `all`/`test`/`lint`/`build`。验证输出附在编辑
@@ -174,6 +180,11 @@ Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID�
 **没有 capability 所以没有出站 socket**，job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
 进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 用 Landlock，macOS 用 `sandbox-exec`。
 一个无法约束的沙箱会**拒绝启动**，而不是安静地不受约束地启动。
+
+默认的只读授权只覆盖小的工具配置目录。一个目录超过 5000 个条目时不会被默认递归授权：
+给整棵树写继承 ACE 的代价会落在命令启动之前，实测 `~/.rustup` 有 284,063 个文件，
+足以让一次 `shell` 在真正执行前超时。需要它时在 `sandboxAccess.read` 里显式写出，
+代价由你按名字承担；`workspace-write` 下命令能读写工作区，但不会自动获得宿主工具链目录。
 
 审批三档：`web`（在界面里点）、`never`、`always`。命中危险清单、或策略要求人裁决的动作，
 会先写 `approval/request` 再等人；`never` 下没人可等，于是这类动作直接拒绝。

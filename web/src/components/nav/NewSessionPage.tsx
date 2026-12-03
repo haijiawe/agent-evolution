@@ -15,6 +15,7 @@ import type { WorkbenchInfo } from '../../api/protocol';
 import { packGlyph } from '../PackGlyph';
 import '../../styles/nav.css';
 import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
+import { workspaceName } from './format';
 
 
 export interface CreateRequest {
@@ -43,10 +44,14 @@ const LIST_ID = 'nav-recent-workspaces';
  * "Absolute-looking" is all a browser can honestly check — whether the path
  * exists is the server's answer, and it arrives as createError.
  */
+export function looksAbsoluteWorkspace(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed !== '' && /^([A-Za-z]:[\\/]|\\\\|\/)/.test(trimmed);
+}
+
 export function canCreate(input: { pack: WorkbenchInfo | undefined; workspace: string; creating: boolean }): boolean {
   if (input.creating || input.pack === undefined) return false;
-  const trimmed = input.workspace.trim();
-  return trimmed !== '' && /^([A-Za-z]:[\\/]|\\\\|\/)/.test(trimmed);
+  return looksAbsoluteWorkspace(input.workspace);
 }
 
 function PackCard(props: {
@@ -100,6 +105,7 @@ export function NewSessionPage(props: NewSessionPageProps) {
   const picked = packs.find((pack) => pack.slug === chosen);
   const selected = picked ?? packs.find((pack) => pack.slug === defaultSlug) ?? packs[0];
   const trimmed = workspace.trim();
+  const workspaceInvalid = trimmed !== '' && !looksAbsoluteWorkspace(trimmed);
   const canSubmit = canCreate({ pack: selected, workspace, creating });
 
   const builtin = packs.filter((pack) => pack.builtin);
@@ -174,17 +180,20 @@ export function NewSessionPage(props: NewSessionPageProps) {
           )}
 
           <div className="nav-form">
-            <label className="nav-field">
-              <span className="nav-field-label">{ui('ui.a1ff8da47d')}</span>
+            <div className="nav-field">
+              <label className="nav-field-label" htmlFor="nav-workspace-input">{ui('ui.a1ff8da47d')}</label>
               <input
+                id="nav-workspace-input"
                 type="text"
                 className="nav-input mono"
                 list={workspaces.length > 0 ? LIST_ID : undefined}
                 placeholder={ui('ui.aecbe52138')}
                 value={workspace}
+                aria-invalid={workspaceInvalid || undefined}
+                aria-describedby="nav-workspace-hint"
                 onChange={(event) => setWorkspace(event.currentTarget.value)}
               />
-            </label>
+            </div>
             {workspaces.length > 0 && (
               <datalist id={LIST_ID}>
                 {workspaces.map((path) => (
@@ -204,16 +213,37 @@ export function NewSessionPage(props: NewSessionPageProps) {
               />
             </label>
 
+            {workspaces.length > 0 && (
+              <div className="nav-workspace-recent" aria-label={ui('最近使用')}>
+                <span className="nav-workspace-recent-label">{ui('最近使用')}</span>
+                {workspaces.slice(0, 4).map((path) => (
+                  <button
+                    key={path}
+                    type="button"
+                    className="nav-workspace-chip mono"
+                    title={path}
+                    aria-label={path}
+                    aria-pressed={trimmed === path}
+                    onClick={() => setWorkspace(path)}
+                  >
+                    {workspaceName(path) || path}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="nav-form-foot">
               <button type="button" className="nav-create" disabled={!canSubmit} onClick={submit}>
                 {creating ? ui("dyn.f5fd2680d8") : ui("dyn.69feaeaa1c")}
               </button>
-              <span className="muted nav-form-hint">
+              <span className="muted nav-form-hint" id="nav-workspace-hint">
                 {selected === undefined
                   ? ui("dyn.3b4cf62a24")
                   : trimmed === ''
                     ? ui("dyn.b7b2e99bcf")
-                    : ui("dyn.d842788e41", { v1: selected.name })}
+                    : workspaceInvalid
+                      ? ui('ui.aecbe52138')
+                      : ui("dyn.d842788e41", { v1: selected.name })}
               </span>
             </div>
 

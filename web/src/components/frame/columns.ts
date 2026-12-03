@@ -7,10 +7,9 @@
  * the occupant closes it (rightbar becomes 0 on its own), and only once the right
  * track is gone may the centre drop below CENTER_MIN.
  *
- * The default widths are no longer byte-for-byte DSH. 方案 C「双区工坊」把默认构图
- * 改成 248 / 约 0.55 / 余下：左栏是会话导航，中列只放对话，右栏是常驻画布。
- * 在 1440px 的窗口上这正好落到 248 + 400 + 792：对话是一条窄的遥控器，
- * 工作现场拿走剩下的宽度。窄窗仍按上面的让位顺序先收右栏，不牺牲对话的可读宽度。
+ * The default widths are no longer byte-for-byte DSH. 方案 C「双区工坊」后来
+ * 改成对话优先：右栏默认收起；需要时按 0.42 视口展开，1440 上是 248 / 587 / 605，
+ * 对话不再被挤到 400。只有拖动到极限才允许右栏拿走 0.7。
  */
 
 /** Resolved widths for one frame. */
@@ -40,7 +39,7 @@ export const RIGHTBAR_MIN = 300;
 /** Maximum normal right panel width as a fraction of the frame. */
 export const RIGHTBAR_MAX_RATIO = 0.7;
 /** First-open right panel preference as a fraction of the frame. */
-export const RIGHTBAR_DEFAULT_RATIO = 0.55;
+export const RIGHTBAR_DEFAULT_RATIO = 0.42;
 
 /**
  * Clamp a panel width into its contract range.

@@ -56,6 +56,14 @@ const READ_CANDIDATES: &[&str] = &[
 /// them ask first.
 const WRITE_CANDIDATES: &[&str] = &["tmp"];
 
+/// Default read grants are conveniences, not promises. A directory with hundreds
+/// of thousands of files costs Windows minutes to propagate one inheritable ACE
+/// (measured: 284,063 files in `~/.rustup`), and the shell call times out before
+/// the command even starts. Defaults therefore skip a tree larger than this; an
+/// explicit `sandboxAccess.read` entry is always granted, because the operator
+/// asked for that cost by name.
+const MAX_DEFAULT_READ_ENTRIES: usize = 5_000;
+
 /// Everything one sandboxed execution gets from the config.
 ///
 /// One struct rather than three return values: the three answer one question ("what
@@ -80,7 +88,20 @@ pub fn effective(cfg: &Config) -> Grants {
     let home = home_dir();
     let read = match &cfg.sandbox_access.read {
         Some(explicit) => expand_all(explicit, home.as_deref()),
-        None => candidates(home.as_deref(), READ_CANDIDATES),
+        None => candidates(home.as_deref(), READ_CANDIDATES)
+            .into_iter()
+            .filter(|path| {
+                let cheap = default_read_is_cheap(Path::new(path), MAX_DEFAULT_READ_ENTRIES);
+                if !cheap {
+                    eprintln!(
+                        "hearth: sandbox: skipping default read grant {path}: more than \
+                         {MAX_DEFAULT_READ_ENTRIES} entries; add it to sandboxAccess.read to \
+                         grant it explicitly"
+                    );
+                }
+                cheap
+            })
+            .collect(),
     };
     let write = match &cfg.sandbox_access.write {
         Some(explicit) => expand_all(explicit, home.as_deref()),
@@ -98,6 +119,65 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
+}
+
+/// Whether a default read grant is small enough to be worth an inheritable ACE.
+///
+/// A file is always cheap. A directory is walked with a hard cap and answered
+/// "no" as soon as the cap is crossed; the walk itself must never cost what the
+/// grant would. An unreadable directory is left in the list so the enforcer can
+/// fail loudly instead of silently dropping a grant it could not inspect.
+fn default_read_is_cheap(path: &Path, limit: usize) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return true;
+    };
+    if !meta.is_dir() {
+        return true;
+    }
+    count_entries(path, limit).is_none_or(|count| count <= limit)
+}
+
+/// A tree can also be expensive without holding many files: thousands of tiny
+/// directories cost one directory open each, and a junction can point back at an
+/// ancestor. The walk therefore stops after this many directories as well, and
+/// never follows a symlink.
+const MAX_DEFAULT_READ_DIRECTORIES: usize = 256;
+
+/// Count entries under `root`, stopping as soon as `limit` is exceeded.
+///
+/// Returns `None` when a directory cannot be read: that is not evidence of a
+/// large tree, and the caller must not turn it into a silent skip.
+fn count_entries(root: &Path, limit: usize) -> Option<usize> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let mut stack = vec![root.to_path_buf()];
+    let mut count = 0usize;
+    let mut directories = 0usize;
+    while let Some(directory) = stack.pop() {
+        directories += 1;
+        if directories > MAX_DEFAULT_READ_DIRECTORIES || std::time::Instant::now() > deadline {
+            return Some(limit + 1);
+        }
+        let entries = std::fs::read_dir(&directory).ok()?;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            count += 1;
+            if count > limit || std::time::Instant::now() > deadline {
+                return Some(count.max(limit + 1));
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Some(count)
 }
 
 fn temp_dir() -> Option<PathBuf> {
@@ -187,6 +267,39 @@ mod tests {
             assert!(Path::new(path).is_absolute(), "{path} is not absolute");
             assert!(Path::new(path).exists(), "{path} does not exist");
         }
+    }
+
+    #[test]
+    fn a_default_read_tree_over_the_cap_is_skipped() {
+        let root = std::env::temp_dir().join(format!("hearth-grants-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create the test tree");
+        for index in 0..6 {
+            std::fs::write(root.join(format!("{index}.txt")), b"x").expect("write a test file");
+        }
+        // Six entries fit under a cap of six, but not under five. The walk must
+        // stop at the cap rather than count the whole tree.
+        assert!(default_read_is_cheap(&root, 6));
+        assert!(!default_read_is_cheap(&root, 5));
+        // A plain file is always one entry, whatever the cap.
+        assert!(default_read_is_cheap(&root.join("0.txt"), 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tree_spread_over_too_many_directories_is_skipped() {
+        let root = std::env::temp_dir().join(format!("hearth-grants-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create the test tree");
+        for index in 0..(MAX_DEFAULT_READ_DIRECTORIES + 2) {
+            let dir = root.join(format!("d{index}"));
+            std::fs::create_dir_all(&dir).expect("create a test directory");
+            std::fs::write(dir.join("x.txt"), b"x").expect("write a test file");
+        }
+        // Fewer than the entry cap, but more directories than the walk will open:
+        // a junction cycle must not turn a cheap-looking tree into a hang.
+        assert!(!default_read_is_cheap(&root, 5_000));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // -----------------------------------------------------------------------

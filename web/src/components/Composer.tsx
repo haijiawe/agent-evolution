@@ -187,6 +187,7 @@ export function Composer({
 
       <textarea
         className="composer-input"
+        aria-label={placeholder}
         ref={area}
         value={draft}
         rows={2}

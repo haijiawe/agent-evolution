@@ -1802,7 +1802,11 @@ fn execute_turn(
     for note in &wired.notes {
         let _ = writeln!(stderr, "hearth chat: {note}");
     }
-    let tool_names = wired.names();
+    let tool_names = if opts.no_tools {
+        Vec::new()
+    } else {
+        wired.names()
+    };
     let auto_verify = (cfg.verify.after_edit
         && wired
             .executor()

@@ -20,7 +20,7 @@
   --content-font-size-secondary: 12.5px;
   --ui-specific-input-major: 13px;
   /* 没有右栏时，阅读列可以宽一点；有右栏时由下面的 :has 收窄到 460。 */
-  --chat-content-width: 560px;
+  --chat-content-width: 760px;
 }
 
 /* 右栏真正开着时，对话列让位给画布。只看 data-right-open，不看路由：
@@ -333,6 +333,25 @@
   color: var(--text-muted);
 }
 
+/* At about 620px the header is five pixels too wide for its own column once the
+ * title is already down to an ellipsis. Give the gaps and padding first, before
+ * the 560px rules start hiding controls. */
+@container chat-column (max-width: 700px) {
+  .screen-session .hs-head {
+    gap: 8px;
+    padding: 0 10px;
+  }
+
+  .screen-session .hs-tools {
+    gap: 1px;
+    padding-left: 3px;
+  }
+
+  .screen-session .hs-tool {
+    padding: 1px 5px;
+  }
+}
+
 /* A 400px chat column still carries the full header: return, status, title,
  * workbench, model, three tools, right toggle. Media queries see 1440 here, so
  * the query is against the chat column itself. The two paddings and the gaps
@@ -374,6 +393,26 @@
 
   .screen-session .hs-rename {
     display: none;
+  }
+}
+
+/* The chat column can be 384px wide when the work surface is dragged open.
+ * The title and model are already out of the visual race at that size; the
+ * remaining controls still need 23px, and padding is the cheapest place to
+ * find it without clipping the right toggle. */
+@container chat-column (max-width: 420px) {
+  .screen-session .hs-head {
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .screen-session .hs-tools {
+    gap: 0;
+    padding-left: 2px;
+  }
+
+  .screen-session .hs-tool {
+    padding: 1px 3px;
   }
 }
 
@@ -456,11 +495,24 @@
 }
 
 .transcript-shell {
-  --chat-content-width: 520px;
+  /* 与 composer 共用同一个阅读宽度：正文和输入框不能一窄一宽。 */
+  --chat-content-width: inherit;
 }
 
 .row {
   max-width: var(--chat-content-width);
+}
+
+/* 对话下方的辅助块（子代理、交付、成本、团队）也站在同一条阅读列上。
+   它们以前被窄中栏夹着，看起来自然是齐的；中栏放宽后如果不收宽，会从
+   侧栏边缘一直铺到窗口右边，和居中的正文错位。 */
+.screen-session > .subagents,
+.screen-session > .delivery,
+.screen-session > .session-usage,
+.screen-session > .session-teams {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin-inline: auto;
 }
 
 /* 用户消息是一张右侧的纸片：浅底、细边、右下角收一点，像被夹进稿纸里。 */
@@ -783,6 +835,23 @@ section.capabilities {
   min-width: 0;
 }
 
+/* 停靠时外层页签已经写了「工作区」，底部状态栏也有在线与模型；
+   抬头再把名字、状态和同一批改动数字各写一遍，只是三条重复的传话。
+   留下可展开的证据条本身，它才是这一栏独有的东西。 */
+.wb-dock .cv-head-top,
+.wb-dock .cv-metrics {
+  display: none;
+}
+
+.wb-dock .cv-sections {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.wb-dock .cv-sections-summary {
+  padding-top: 0;
+}
+
 /* 非停靠模式下 Workbench 仍是一个 IDE：head 留在工具栏左侧。 */
 .wb-toolbar > .cv-head,
 .wb-canvas-head > .cv-head {
@@ -818,6 +887,66 @@ section.capabilities {
   border-color: transparent;
   color: var(--text);
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.wb-dock .wb-view {
+  margin-left: 2px;
+}
+
+/* 工作区里的三种看法收成一个下拉，而不是并排三个按钮。
+   外面已经有「工作区 / 计划 / 交付 / 终端 / 浏览器」一排页签，再来一排
+   同样份量的文字按钮，读者会以为这是第二层标签。 */
+.wb-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wb-view-label {
+  color: var(--text-muted);
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
+}
+
+.wb-view-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.wb-view-select-wrap::after {
+  content: '▾';
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  font-size: 9px;
+  pointer-events: none;
+}
+
+.wb-view-select {
+  appearance: none;
+  min-width: 72px;
+  min-height: 24px;
+  padding: 2px 20px 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.wb-view-select:hover {
+  border-color: var(--text-muted);
+}
+
+.wb-view-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .wb-dock .wb-tools .wb-link-state {
@@ -965,11 +1094,13 @@ section.capabilities {
 /* 文件树、diff、终端：所有行都以「纸上的字」为准，不用卡片堆叠。 */
 .wb-dock .wb-empty {
   /* A blank editor that starts at the very top-left reads as a failed load.
-   * Give the empty state the middle of the canvas and a readable measure; it
-   * is a starting point, not a leftover. */
+   * The slot is already a column flex container, so auto margins put the
+   * starting point in the middle of the canvas; padding no longer has to fake
+   * that position with a viewport-height guess. When the message is taller than
+   * the pane the auto margins collapse to zero and scrolling still works. */
   max-width: 460px;
-  margin: 0 auto;
-  padding: clamp(28px, 12vh, 120px) 18px 22px;
+  margin: auto;
+  padding: 24px 18px;
   font-size: 12.5px;
   line-height: 1.8;
   color: var(--text-muted);

@@ -205,6 +205,9 @@ the Rust signatures live in the crates' README.md files.
 | 76 | `GET` | `/api/github/credential` | 是否已保存 GitHub 令牌；永远不回传令牌本身 | `200` |
 | 77 | `POST` | `/api/github/credential` | 把一个 GitHub 令牌写进系统凭据存储 | `200` |
 | 78 | `DELETE` | `/api/github/credential` | 删除已保存的 GitHub 令牌 | `200` |
+| 79 | `GET` | `/api/doctor` | 与 `hearth doctor` 相同的只读环境检查 | `200` |
+| 80 | `GET` | `/api/index` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
+| 81 | `POST` | `/api/index/rebuild` | 从会话日志丢弃并重建索引 | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2107,6 +2110,75 @@ Manager），永远不写 `config.json`、argv 或日志。响应里永远没有
 删除已保存的令牌。和其它改变状态的请求一样，请求必须携带 `Origin`（§2）。`200`
 回答删除后的状态；本来就没有保存时也是 `200` 且 `saved:false`。`501` 表示没有
 CLI；存储失败是 `500`。
+
+### 4.80 `GET /api/doctor`
+
+与 `hearth doctor --json` 相同的只读环境报告。检查不由服务器实现：CLI 在启动时装入一个
+句柄，这条路由只负责把它的回答序列化。
+
+- 这条路由会做有界的 I/O（git、一次磁盘统计，以及在配置了模型时向配置的 base URL 发一次
+  请求）。它从不写配置、工作区或数据目录。
+- `status` 是 `ok`、`warn`、`fail`、`skip` 之一。`skip` 表示检查没有运行，绝不会被报成
+  `ok`。
+- 检查没有下一步时省略 `hint`。
+- 没有 CLI 的内嵌服务器回答 `501`；句柄无法产出报告时回答 `500`，而不是返回一份不完整或
+  编造的报告。
+
+```json
+{
+  "version": "0.4.0",
+  "os": "windows",
+  "arch": "x86_64",
+  "rustVersion": "rustc 1.85.0",
+  "configPath": "C:/Users/me/.hearth/config.json",
+  "workspace": "D:/work/demo",
+  "durationMs": 55,
+  "checks": [
+    { "name": "config", "status": "ok", "detail": "C:/Users/me/.hearth/config.json" },
+    { "name": "model", "status": "ok", "detail": "HTTP 200 from the configured base URL" },
+    { "name": "mcp", "status": "skip", "detail": "not configured", "hint": "install one to see it here" }
+  ]
+}
+```
+
+### 4.81 `GET /api/index`
+
+派生 SQLite 索引的总数，通过与 `hearth index` 相同的 CLI 句柄读取。服务器自己从不打开
+数据库。
+
+- 只有索引文件存在时 `available` 才是 `true`。全新安装回答 `200`、
+  `available:false`，且没有 `stats`；它不会为一个可能装着一千份日志的数据目录报零行。
+- `db` 是解析后的索引路径。本路由的 `mode` 是 `read-only`。
+- 文件存在但读不出来是 `500`；没有 CLI 的内嵌服务器是 `501`。
+- `POST` 是 `405`；重建有自己的路由。
+
+```json
+{
+  "available": true,
+  "db": "C:/Users/me/.hearth/index.db",
+  "mode": "read-only",
+  "stats": { "sessions": 7, "events": 91, "bytes": 4096 }
+}
+```
+
+### 4.82 `POST /api/index/rebuild`
+
+丢弃索引并从 `<dataDir>/sessions/*.jsonl` 重新推导，行为和
+`hearth index --rebuild --json` 完全一致。会话日志是只读输入；`sessions/` 下的文件不会被
+改写。
+
+- 和其它 `POST` 一样要求 `Origin`；请求体被忽略，可以为空。
+- 成功是 `200`，形状与 §4.81 相同，`mode:"rebuilt"`，总数在重建之后测量。
+- 重建失败是 `500`；`GET` 是 `405`；没有 CLI 句柄是 `501`。
+
+```json
+{
+  "available": true,
+  "db": "C:/Users/me/.hearth/index.db",
+  "mode": "rebuilt",
+  "stats": { "sessions": 7, "events": 91, "bytes": 4096 }
+}
+```
 
 ## 5. 错误信封
 

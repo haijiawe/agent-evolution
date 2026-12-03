@@ -35,7 +35,9 @@
   background: color-mix(in srgb, var(--surface) 70%, transparent);
 }
 
-.hs-maint-tab {
+/* The drawer's button reset outranks a single class; keep these actions in the
+ * same scope the reset uses so their padding and surfaces survive. */
+.morrow-root .hs-maint-tab {
   padding: 4px 10px;
   border: 0;
   border-radius: 999px;
@@ -46,13 +48,13 @@
   cursor: pointer;
 }
 
-.hs-maint-tab.is-on {
+.morrow-root .hs-maint-tab.is-on {
   background: var(--surface);
   color: var(--ink);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 12%, transparent);
 }
 
-.hs-maint-close {
+.morrow-root .hs-maint-close {
   padding: 4px 0 4px 8px;
   border: 0;
   background: transparent;
@@ -104,8 +106,8 @@
   font-size: 12px;
 }
 
-.hs-maint-primary,
-.hs-maint-action {
+.morrow-root .hs-maint-primary,
+.morrow-root .hs-maint-action {
   padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -116,13 +118,13 @@
   cursor: pointer;
 }
 
-.hs-maint-primary {
+.morrow-root .hs-maint-primary {
   border-color: color-mix(in srgb, var(--gold) 55%, var(--line));
   background: color-mix(in srgb, var(--gold) 18%, var(--surface));
 }
 
-.hs-maint-primary:disabled,
-.hs-maint-action:disabled {
+.morrow-root .hs-maint-primary:disabled,
+.morrow-root .hs-maint-action:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -208,6 +210,39 @@
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.6;
+}
+
+/* A failed worktree read must not leave the tab saying "读取中…" forever: the
+ * retry lives next to the reason, and the other tab stays reachable. */
+.hs-maint-load-error {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin: 12px 4px;
+}
+
+.hs-maint-raw {
+  max-width: 100%;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.hs-maint-raw summary {
+  width: max-content;
+  cursor: pointer;
+}
+
+.hs-maint-raw pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .hs-maint-note,

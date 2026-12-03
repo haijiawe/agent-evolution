@@ -20,7 +20,15 @@ export interface CapabilityListsProps {
 
 function EntryList({ entries }: { entries: readonly CapabilityEntry[] }) {
   if (entries.length === 0) {
-    return <p className="settings-note">{ui('ui.2ea57272c2')}</p>;
+    return (
+      <span
+        className="settings-badge"
+        data-testid="settings-capability-empty"
+        title={ui('ui.2ea57272c2')}
+      >
+        {ui('dyn.f1b46a8c5d')}
+      </span>
+    );
   }
   return (
     <ul className="settings-list">

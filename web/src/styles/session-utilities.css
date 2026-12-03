@@ -184,7 +184,9 @@
   gap: 6px;
 }
 
-.hs-sched-preset {
+/* The drawer's button reset outranks a single class, so every action that has to
+ * look like a button has to carry the drawer scope with it. */
+.morrow-root .hs-sched-preset {
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -195,7 +197,7 @@
   cursor: pointer;
 }
 
-.hs-sched-preset[aria-pressed='true'] {
+.morrow-root .hs-sched-preset[aria-pressed='true'] {
   border-color: var(--gold);
   color: var(--gold);
 }
@@ -205,13 +207,13 @@
   gap: 8px;
 }
 
-.hs-sched-primary,
-.hs-sched-cancel,
-.hs-sched-edit,
-.hs-sched-run,
-.hs-sched-pause,
-.hs-sched-resume,
-.hs-sched-remove {
+.morrow-root .hs-sched-primary,
+.morrow-root .hs-sched-cancel,
+.morrow-root .hs-sched-edit,
+.morrow-root .hs-sched-run,
+.morrow-root .hs-sched-pause,
+.morrow-root .hs-sched-resume,
+.morrow-root .hs-sched-remove {
   padding: 6px 12px;
   border: 1px solid var(--gold);
   border-radius: var(--r-sm);
@@ -221,17 +223,17 @@
   cursor: pointer;
 }
 
-.hs-sched-primary {
+.morrow-root .hs-sched-primary {
   align-self: flex-start;
 }
 
-.hs-sched-cancel {
+.morrow-root .hs-sched-cancel {
   border-color: var(--line);
   background: transparent;
   color: var(--text-muted);
 }
 
-.hs-sched-remove {
+.morrow-root .hs-sched-remove {
   padding: 3px 8px;
   border-color: var(--line);
   background: transparent;
@@ -246,10 +248,10 @@
   justify-content: flex-end;
 }
 
-.hs-sched-edit,
-.hs-sched-run,
-.hs-sched-pause,
-.hs-sched-resume {
+.morrow-root .hs-sched-edit,
+.morrow-root .hs-sched-run,
+.morrow-root .hs-sched-pause,
+.morrow-root .hs-sched-resume {
   padding: 3px 8px;
   border-color: var(--line);
   background: transparent;
@@ -257,34 +259,56 @@
   font-size: var(--fs-xs);
 }
 
-.hs-sched-pause {
+.morrow-root .hs-sched-pause {
   color: var(--gold);
 }
 
-.hs-sched-primary:hover:not(:disabled),
-.hs-sched-cancel:hover:not(:disabled),
-.hs-sched-edit:hover:not(:disabled),
-.hs-sched-run:hover:not(:disabled),
-.hs-sched-pause:hover:not(:disabled),
-.hs-sched-resume:hover:not(:disabled),
-.hs-sched-remove:hover:not(:disabled) {
+.morrow-root .hs-sched-primary:hover:not(:disabled),
+.morrow-root .hs-sched-cancel:hover:not(:disabled),
+.morrow-root .hs-sched-edit:hover:not(:disabled),
+.morrow-root .hs-sched-run:hover:not(:disabled),
+.morrow-root .hs-sched-pause:hover:not(:disabled),
+.morrow-root .hs-sched-resume:hover:not(:disabled),
+.morrow-root .hs-sched-remove:hover:not(:disabled) {
   border-color: var(--gold);
   color: var(--text);
 }
 
-.hs-sched-primary:disabled,
-.hs-sched-cancel:disabled,
-.hs-sched-edit:disabled,
-.hs-sched-run:disabled,
-.hs-sched-pause:disabled,
-.hs-sched-resume:disabled,
-.hs-sched-remove:disabled {
+.morrow-root .hs-sched-primary:disabled,
+.morrow-root .hs-sched-cancel:disabled,
+.morrow-root .hs-sched-edit:disabled,
+.morrow-root .hs-sched-run:disabled,
+.morrow-root .hs-sched-pause:disabled,
+.morrow-root .hs-sched-resume:disabled,
+.morrow-root .hs-sched-remove:disabled {
   opacity: 0.55;
   cursor: progress;
 }
 
 .hs-sched-actions {
   flex: 0 0 auto;
+}
+
+/* A scheduled row carries five pieces of text plus four actions. At the narrow
+ * drawer width they used to sit on one baseline, which made every action a
+ * ~20px target. The actions get their own line and a real target height; the
+ * row still keeps the rule and next-run facts above them. */
+@media (max-width: 760px) {
+  .morrow-root .mo-sched-actions {
+    flex: 1 0 100%;
+    display: block;
+    margin-top: 4px;
+  }
+
+  .morrow-root .mo-sched-actions .hs-sched-row-actions {
+    gap: 6px;
+  }
+
+  .morrow-root .mo-sched-actions button {
+    min-height: 26px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
 }
 
 .hs-sched-error {
@@ -424,7 +448,8 @@
   gap: 4px;
 }
 
-.hs-inbox-move {
+.hs-inbox-move,
+.morrow-root .hs-inbox-move {
   padding: 2px 6px;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -436,12 +461,14 @@
   cursor: pointer;
 }
 
-.hs-inbox-move:hover:not(:disabled) {
+.hs-inbox-move:hover:not(:disabled),
+.morrow-root .hs-inbox-move:hover:not(:disabled) {
   border-color: var(--gold);
   color: var(--text);
 }
 
-.hs-inbox-move:disabled {
+.hs-inbox-move:disabled,
+.morrow-root .hs-inbox-move:disabled {
   opacity: 0.4;
   cursor: default;
 }
@@ -473,7 +500,8 @@
   overflow-wrap: anywhere;
 }
 
-.hs-inbox-cancel {
+.hs-inbox-cancel,
+.morrow-root .hs-inbox-cancel {
   flex: 0 0 auto;
   padding: 3px 8px;
   border: 1px solid var(--line);
@@ -485,12 +513,14 @@
   cursor: pointer;
 }
 
-.hs-inbox-cancel:hover:not(:disabled) {
+.hs-inbox-cancel:hover:not(:disabled),
+.morrow-root .hs-inbox-cancel:hover:not(:disabled) {
   border-color: var(--gold);
   color: var(--text);
 }
 
-.hs-inbox-cancel:disabled {
+.hs-inbox-cancel:disabled,
+.morrow-root .hs-inbox-cancel:disabled {
   opacity: 0.55;
   cursor: progress;
 }
@@ -636,6 +666,52 @@
   min-width: 140px;
   flex: 1;
   font-size: 12px;
+}
+.delivery-draft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.delivery-draft input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.delivery-publish-submit {
+  display: inline-flex;
+  margin-top: 8px;
+  min-width: 96px;
+}
+
+/* The work surface can be dragged down to 300px while the window stays wide.
+ * Below 360px four fields cannot share a row without one of them being clipped,
+ * so the form keeps its fields at full width instead of shrinking them. */
+@container work-surface (max-width: 360px) {
+  .delivery-publish-row {
+    flex-direction: column;
+  }
+  .delivery-publish-row label {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+  .delivery-credential-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .delivery-credential-form label {
+    width: 100%;
+    min-width: 0;
+  }
+  .delivery-credential-form .button,
+  .delivery-publish-submit {
+    width: 100%;
+  }
+  .delivery-when {
+    margin-left: 0;
+  }
 }
 .delivery-table {
   width: 100%;

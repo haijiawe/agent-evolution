@@ -32,6 +32,17 @@ describe('i18n table', () => {
     }
   });
 
+  it('translates the empty-goal headline and the turn-done line', async () => {
+    const previous = getLocale();
+    try {
+      await setLocale('en');
+      expect(t('task.noGoal')).toBe('No goal recorded yet');
+      expect(t('task.activity.done')).toBe('This turn is done; changes are ready to inspect');
+    } finally {
+      await setLocale(previous);
+    }
+  });
+
   it('pluralizes both counts in the stats pill', async () => {
     const previous = getLocale();
     try {

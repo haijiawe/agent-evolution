@@ -411,7 +411,19 @@ export function Sidebar(props: SidebarProps) {
         {!loading && error === null && empty && <p className="nav-note">{ui('ui.64b2e8ca5d')}</p>}
 
         {!loading && error === null && filteredEmpty && (
-          <p className="nav-note">{ui('没有符合条件的会话')}</p>
+          <div className="nav-empty-filter">
+            <p className="nav-note">{ui('没有符合条件的会话')}</p>
+            <button
+              type="button"
+              className="nav-retry nav-clear-filters"
+              onClick={() => {
+                setQuery('');
+                setFilter('all');
+              }}
+            >
+              {ui('清除筛选')}
+            </button>
+          </div>
         )}
 
         {!loading && error === null && waiting.length > 0 && (

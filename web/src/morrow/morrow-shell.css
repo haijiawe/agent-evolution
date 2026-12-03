@@ -585,7 +585,63 @@
   flex: 1 1 auto;
 }
 
-/* 绐勭獥鍙ｏ細宸︽爮鏀惰捣涓?0锛屼笉缁欎腑鍒楃暀涓€鏉＄┖杞?*/
+/* 窄窗口：左栏收起，预览条与标题栏各自换行。
+ * 15 个预览入口挤在一行时每个字都会被压成竖排，标题栏的三段网格也会让
+ * 中间标题和右侧状态互相盖住。这里让预览条换行、标题栏改成两行。 */
+@media (max-width: 760px) {
+  .morrow-root .mo-preview-bar {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 6px 8px;
+  }
+
+  .morrow-root .mo-preview-bar .mo-spacer {
+    display: none;
+  }
+
+  .morrow-root .mo-preview-bar .mo-link {
+    white-space: nowrap;
+  }
+
+  .morrow-root .tb-root.titlebar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'left right'
+      'center center';
+    height: auto;
+    min-height: var(--titlebar-h);
+    padding: 4px 8px;
+    row-gap: 2px;
+  }
+
+  .morrow-root .tb-left {
+    grid-area: left;
+  }
+
+  .morrow-root .tb-center {
+    grid-area: center;
+    justify-self: stretch;
+    justify-content: flex-start;
+    width: 100%;
+    padding: 0;
+  }
+
+  .morrow-root .tb-right {
+    grid-area: right;
+    padding-left: 0;
+  }
+
+  .morrow-root .tb-title {
+    max-width: 100%;
+  }
+
+  .morrow-root .tb-goal-text,
+  .morrow-root .tb-sep,
+  .morrow-root .tb-right > .mo-mono {
+    display: none;
+  }
+}
+
 @media (max-width: 1023px) {
   .morrow-root .sidebar {
     display: none;

@@ -99,6 +99,16 @@ function click(button: HTMLButtonElement): void {
   });
 }
 
+/** The workbench view is one select; tests drive it the way a reader does. */
+function chooseView(container: HTMLElement, value: 'editor' | 'turns' | 'diff'): void {
+  const select = container.querySelector<HTMLSelectElement>('.wb-view-select');
+  if (select === null) throw new Error('no workbench view select');
+  interact(() => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 describe('Workbench', () => {
   it('starts the docked work surface with the file tree open', async () => {
     const view = mount(
@@ -315,7 +325,7 @@ describe('Workbench', () => {
     );
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
 
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
     await waitFor(() => (view.container.textContent ?? '').includes('没有改动的文件'));
     expect(view.container.textContent).toContain('工作区不是 git');
     // The editor is replaced, not stacked behind the list.
@@ -396,7 +406,7 @@ describe('Workbench', () => {
     );
     await waitFor(() => view.container.querySelector('.wb-empty-title') !== null);
 
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
 
     await waitFor(() => view.container.querySelector('.wb-change-split') !== null);
     // The diff keeps the top of the pane; the terminal is the bottom drawer.
@@ -423,7 +433,7 @@ describe('Workbench', () => {
       />,
     );
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
 
     await waitFor(() => view.container.querySelector('.wb-diff-row') !== null);
     expect(view.container.textContent).toContain('+3');
@@ -530,7 +540,7 @@ describe('Workbench', () => {
       />,
     );
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
 
     // 500 是可自愈的失败：store 自己按 400/1200/3000ms 重试三次，消息要等阶梯
     // 走完（约 4.6s）才落到面板上。这里的等待必须比阶梯长，否则量到的是重试还
@@ -559,7 +569,7 @@ describe('Workbench', () => {
       />,
     );
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
 
     await waitFor(() => view.container.querySelector('.wb-diff-toggle') !== null);
     const toggle = view.container.querySelector<HTMLButtonElement>('.wb-diff-toggle');
@@ -606,7 +616,7 @@ describe('Workbench', () => {
       />,
     );
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
     await waitFor(() => view.container.querySelector('.wb-diff-toggle') !== null);
     const caret = view.container.querySelector<HTMLButtonElement>('.wb-diff-toggle');
     if (caret === null) throw new Error('no caret');
@@ -740,7 +750,7 @@ describe('useWideLayout', () => {
       />,
     );
     await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
-    click(buttonByText(view.container, '改动'));
+    chooseView(view.container, 'diff');
     await waitFor(() => view.container.querySelector('.wb-diff-toggle') !== null);
 
     const toggle = view.container.querySelector<HTMLButtonElement>('.wb-diff-toggle');

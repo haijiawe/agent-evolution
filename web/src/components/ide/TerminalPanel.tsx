@@ -5,8 +5,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, MutableRefObject } from 'react';
 import { TerminalStore } from '../../state/terminal';
-import type { TerminalConnect } from '../../state/terminal';
+import type { TerminalConnect, TerminalState } from '../../state/terminal';
 import { t as ui } from '../../i18n';
+
+
+function stateText(state: TerminalState): string {
+  if (state.dead) return ui('status.disconnected');
+  return state.running ? ui('status.running') : ui('status.idle');
+}
 
 
 export type {
@@ -115,7 +121,7 @@ export function TerminalPanel({ sessionId, connect, store: shared }: TerminalPan
     <div className="wb-term">
       <div className="wb-term-head">
         <span className="wb-term-title">{ui('ui.7f55a26d7d')}</span>
-        <span className="wb-term-state">{state.running ? ui("status.running") : ui("status.idle")}</span>
+        <span className={state.dead ? 'wb-term-state is-dead' : 'wb-term-state'}>{stateText(state)}</span>
         <div className="wb-term-actions">
           <button type="button" className="button button-ghost" onClick={clearLog}>{ui('ui.e8db7ce0cc')}</button>
           <button
@@ -134,9 +140,13 @@ export function TerminalPanel({ sessionId, connect, store: shared }: TerminalPan
             {row.text === '' ? '\u00a0' : row.text}
           </div>
         ))}
-        {state.rows.length === 0 ? <p className="wb-term-hint">{ui('ui.09e6c999d6')}</p> : null}
+        {state.rows.length === 0 ? (
+          <p className={state.dead ? 'wb-term-hint is-dead' : 'wb-term-hint'}>
+            {state.dead ? state.notice ?? ui('dyn.3540daf5f3') : ui('ui.09e6c999d6')}
+          </p>
+        ) : null}
       </div>
-      {state.notice !== null ? (
+      {state.notice !== null && !(state.dead && state.rows.length === 0) ? (
         <p className="wb-term-notice" role="alert">
           {state.notice}
         </p>
@@ -213,7 +223,7 @@ export function TerminalDock({ store }: { store: TerminalStore }) {
     <section className="wb-term wb-term-dock" aria-label={ui('ui.7f55a26d7d')}>
       <div className="wb-term-head">
         <span className="wb-term-title">{ui('ui.7f55a26d7d')}</span>
-        <span className="wb-term-state">{state.running ? ui("status.running") : ui("status.idle")}</span>
+        <span className={state.dead ? 'wb-term-state is-dead' : 'wb-term-state'}>{stateText(state)}</span>
         <div className="wb-term-actions">
           <button
             type="button"
@@ -239,9 +249,13 @@ export function TerminalDock({ store }: { store: TerminalStore }) {
             {row.text === '' ? '\u00a0' : row.text}
           </div>
         ))}
-        {rows.length === 0 ? <p className="wb-term-hint">{ui('ui.540bbaf832')}</p> : null}
+        {rows.length === 0 ? (
+          <p className={state.dead ? 'wb-term-hint is-dead' : 'wb-term-hint'}>
+            {state.dead ? state.notice ?? ui('dyn.3540daf5f3') : ui('ui.540bbaf832')}
+          </p>
+        ) : null}
       </div>
-      {state.notice !== null ? (
+      {state.notice !== null && !(state.dead && rows.length === 0) ? (
         <p className="wb-term-notice" role="alert">
           {state.notice}
         </p>
