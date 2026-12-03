@@ -1,6 +1,6 @@
 # ADR-0009 —— 前缀缓存是「不变量」，不是开关
 
-- **状态：** 2026-11-30 **W1–W8 已实现**（W1/W2/W3/W4/W5/W6 接线到 `[cache]` 配置段与 `chat`/`web` 两个入口；W7 把解析后的策略写进 `request/context`，`trace` 读日志而不是自己重算；W8 的界面徽标已验收），各有回归测试，并有两条进程内的端到端用例（假 provider）；`hearth cache probe` 已在一条真实线路上跑出结果（`ttl >= 35m`，见 §5.1 实测记录）；显式 `cache_control` 已接到 Messages wire（2026-11-30，§5.1）；续热的调度仍未做。
+- **状态：** 2026-12-03 **W1–W9 已实现**（W1/W2/W3/W4/W5/W6 接线到 `[cache]` 配置段与 `chat`/`web` 两个入口；W7 把解析后的策略写进 `request/context`，`trace` 读日志而不是自己重算；W8 的界面徽标已验收；W9 的并发冷启动闸门只对声明了 `staticPrefix` 的线路启用），各有回归测试，并有两条进程内的端到端用例（假 provider）；`hearth cache probe` 已在一条真实线路上跑出结果（`ttl >= 35m`，见 §5.1 实测记录）；显式 `cache_control` 已接到 Messages wire（2026-11-30，§5.1）；续热的调度仍未做。
 - **决策人：** 用户：2026-11-29 读完一份第三方 DSH 插件的缓存实现后，要求把其中可迁移的部分落成本树的判断，而不是照抄那套机器。
 - **关联：** [ADR-0002](08-rust-port.md) 的 crate 边界；[22 PTY](22-adr-agent-pty.md) 的「没有就说不支持」；[21 其他 agent](21-other-agents.md) 的「每种只借一件事」。
 
@@ -190,8 +190,44 @@ W1–W7 只让 `hearth trace` 看得见策略、断裂与裁剪，界面一个�
 
 第二轮打印 `cache: prefix unchanged (system eb0fa38e5bc848a0, tools 742e607f24dccd5b)`；第一轮从旧日志的 `tools (none)` 恢复到 25 个工具，因此先报了一次预期内的 `prefix drift`。这组数字证明旗标和前缀报告在真实线路上可用，不证明 Anthropic 断点在真实账号上可用——本机没有可用的 Anthropic 凭据，断点只由 wire 字节测试和脚本 HTTP server 覆盖。
 
+### 5.5 W9：并发冷启动闸门（2026-12-03）
+
+§5.4 的 `--cache-friendly` 守住的是**顺序**会话：同一会话第 2、3 轮复用第 1 轮写下的前缀。它守不住**并发**：团队的四名 worker 在同一进程里、用同一份 system 与工具表同时起步时，四个请求都在第一个请求完成 prefill 之前发出，于是四条账单都按全价算；等第一个请求把前缀写进缓存，已经没有请求可救了。
+
+**做法。** `GatedProvider` 包在每条 provider 线路外面，按 `provider + model + system 指纹 + tools 指纹` 分组；组内第一个请求是 leader，后来者最多等 `GATE_WAIT = 2.5s`，leader 的首个流事件到达、报错或关闭时唤醒。leader 完成后只在自己声明了 `ttl_ms` 时才把组记为 warm；没有 TTL 就只协调这一波，不猜下一波。**key 不含 user message**：两个 worker 的任务不同，但开头字节相同，仍应共用一次 preheat。
+
+**只在声明过的线路上启用。** `build_provider` 用 `cachewire::policy` 给每条线路做判断；`staticPrefix=false` 或 `mode=unknown` 的线路原样透传，不增加延迟。`ttl_ms` 来自 `[cache]` 声明；`127.0.0.1:3425` 需要操作者显式写 `staticPrefix:true` 才会启用。
+
+**边界。** 它不把 history 计入缓存，也不改 provider 的 wire 字节；如果 leader 2.5s 内没有首事件，后来者照常出发，可能仍然冷——这是有界等待的代价。它也不能替代账号亲和：Hearth 仍是一个 provider 一个凭据，没有可亲和的池。**续热仍不做**，理由见 §5 非目标。
+
+**真实对照（magpie，`auto/deepseek-v4.1-flash`）。** 同一个 6218 token 的前缀，直接 `/v1/chat/completions`：
+
+```text
+4 个并发冷请求：cached = 0, 0, 0, 0
+先 1 个，再并发 3 个：first 0；next 5888, 5888, 5888  (94.7%)
+```
+
+这组数字证明网关确实存在“并发全冷、串行后热”的窗口；`GatedProvider` 的单测用假 provider 证明同一窗口在代码路径上被关掉。2026-12-03 另外用真实 `GatedProvider` 对同一网关发了 4 个并发请求（同一个 6k 级 system 前缀，无工具），`cacheRead` 依次为 `6016, 0, 6016, 6016`：1 个 leader 冷启动，3 个 follower 命中。
+
+**真实 Hearth 团队对照（2026-12-03）。** 用临时 `HEARTH_HOME` 和四份正文逐字节相同的专家简报（slug 不同，正文相同；无工具），`hearth team ... --max-parallel 4` 同时起四个 worker，线路声明 `staticPrefix:true`、`ttlMs=600000`。四个 worker 都是 `1 turn`、答案 `ok`，用量为：
+
+```text
+gate on    6113 input, 5888 cacheRead  (worker 1)
+           6113 input, 5888 cacheRead  (worker 2)
+           6113 input, 5888 cacheRead  (worker 3)
+           6113 input,    0 cacheRead  (worker 4, leader)
+gate off   7915 input,    0 cacheRead  (four workers, four cold starts)
+```
+
+闸门组里 3/4 命中；用同样的四 worker 结构、另起一段唯一的同正文提示（避免上一轮已经写热），把 `staticPrefix` 改成 `false` 后，四个 worker 全部冷启动。两段正文不同，长度因此不同（6113 对 7915）；比较的是同前缀组内 0/4 与 3/4 的命中，不是同一串字节的严格 A/B。这是 W9 在真实团队路径上的对照。**但这组对照只覆盖“同正文”的 worker**：四个专家正文逐字节相同，所以 `system` 指纹相同；真实团队里各专家的简报不同时，`system` 指纹不同，本来就不会进同一个闸门组——这是当前分组键的边界，不是回归。若要让“不同简报但共享长公共前缀”的团队也串行，需要另算公共前缀，当前没有做，也不在这条 ADR 的承诺里。
+
+真实 Hearth 团队 4 worker 的异构（不同专家简报）对照仍未跑；这组 A/B 是“同前缀 fan-out”的验收，不是对所有团队拓扑的缓存提升承诺。
+
 ## 6. 风险与未验证
 
+- **W9 的等待是有界的，不是保证。** leader 2.5s 内没有首个流事件，后来者照常出发，仍可能冷；一个慢 leader 最坏让同组请求多等 2.5s。闸门只在 `staticPrefix=true` 且 `mode!=unknown` 的线路上运行；`ttl_ms` 缺失时只协调当前一波，不把“热”记到下一波。
+- **W9 的分组键是完整 `system + tools` 指纹，不是公共前缀。** 四份不同专家简报的团队 worker 会落入不同组，闸门不会让它们互相等待；只有同正文 worker（例如同一角色的 fan-out）共享一组。真实团队 A/B 已用同正文四 worker 跑出 3/4 命中，但没有覆盖异构团队；要覆盖异构团队，需要另设计“公共前缀”键并验证，当前不做。真实 Hearth 异构团队对照仍未跑。
+- **W9 的门禁（2026-12-03）：** `cargo test --offline` 全仓通过（`hearth-llm` 33 条库测试 + 71 条 openai 集成测试；`hearth-cli` 411 条库测试）；`pwsh -File check.ps1` 的 fmt、lint、links、doc-counts、protocol、translations、arch、test、eval、web-typecheck、web-test、web-build、web-budget 全部绿，退出码 0；真实 Hearth 团队同正文四 worker A/B 为 `3/4` 命中对 `0/4` 命中。**本轮没有跑 `-Browser`。** `hearth.exe` 已用当前代码重编，真实团队对照用的就是这份二进制。
 - **验证到什么程度：** `cargo test --offline` 全仓（退出码 0，无失败）；`cargo test -p hearth-agent --offline --test agent`（33 passed，含修剪两条与 golden 字节）；`cargo test -p hearth-cli --offline --test cli`（44 passed，含四条新的端到端用例与 `trace_reports_the_request_trim_and_the_refused_one`）；`cargo test -p hearth-config --offline`（34 passed，含三条 cache 段）；`cargo test -p hearth-cli --offline --lib cachewire`（3 passed）；`cargo test -p hearth-cli --offline --lib cacheprobe`（7 passed）；`cargo clippy -p hearth-llm -p hearth-config -p hearth-agent -p hearth-cli --offline --all-targets -- -D warnings`（干净）；`cargo run -q -p archcheck --offline`（`ok`）。构建与测试用 `CARGO_TARGET_DIR=C:\hearth-target` 绕开本检出的非 ASCII 路径，见 `.cargo/config.toml`；CLI 集成用例里有 11 条 `pr_*` 会 spawn `git`，所以 PATH 必须包含 `D:\Dev\Git\cmd`，否则它们会以「spawn git」失败而不是以产品缺陷失败。**`make check` 里的 web 构建与真实浏览器验收这一轮补跑了**：`npm run typecheck`（0）、`npm test`（112 files / 1080 tests）、`npm run audit:i18n`（0）、`npm run audit:light`（0）、`npm run build`（0）、`npm run budget`（eager 202,862 gzip / 上限 614,400）；真实界面用无头 Chrome 对 `hearth web` 截了一张会话页，徽标在统计条里正常显示（`3 轮 · 3 步 | 21.5K tokens · 缓存命中 64% | 缓存 自动/未知`）。**注意：前端改动必须重编 `hearth-cli` 才能在界面上生效**，原因见 §5.3。
 - **文档门禁：** `node scripts/check-links.cjs` → 361 条相对链接、1082 条反引号路径、128 个文件，全部解析；`node scripts/check-translations.cjs` → 3 对译文结构一致（W5 改了 `events-v1` 两份，必须同时绿）。见 §7。
 - **W2 的盲区**（hook 层漂移）已在上面写明；不要把它当成「全覆盖的漂移检测」。
@@ -213,4 +249,5 @@ W1–W7 只让 `hearth trace` 看得见策略、断裂与裁剪，界面一个�
 - 端到端测试台：`crates/cli/tests/cli.rs` 加进程内 `FakeLlm`（SSE + 可预测的 `usage`，可脚本化一次工具调用）与四个用例：`a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace`、`a_declared_cache_policy_reaches_the_trace`、`a_trim_on_a_line_that_allows_it_reaches_the_wire_and_the_trace`、`web_turns_apply_the_declared_cache_policy`（后者的工具函数是 `web_request`/`free_loopback_port`/`WebChild`：一个最小 HTTP 客户端、一个随机回环端口、一个负责杀子进程的 `Drop`）。第二条在 W7 之前是红的；第三条是 W3 允许分支第一次端到端跑通；第四条是 `web` 唯一一次被真起起来。
 - 测试：agent 两条（修好/被拒）、CLI 一条 trace 用例 + 两条探针用例、config 三条（读取与默认、拼写拒绝、重复 host 与零字节上限）、cachewire 三条、cacheprobe 七条。未新增事件类型（只加可选成员），`crates/context` 未改。
 - W8（界面）：`web/src/api/events.ts` 镜像七个成员；`web/src/state/rows.ts` 透传并保持缺席；`web/src/state/sessionStats.ts` 加 `cacheFactsOf`；`web/src/components/ChatStatsBar.tsx` 加只读徽标；`web/src/i18n.ts` 与 `web/src/i18n.en.ts` 各 16 条；`web/src/styles/chat.css` 一处；测试 `web/src/state/sessionStats.test.ts`、`web/src/components/ChatStatsBar.test.tsx`、`web/src/state/rows.test.tsx`。
+- W9（并发冷启动）：新增 `crates/llm/src/gate.rs`（`GatedProvider`/`PrefixGate`/`Lease`/`prefix_group_key` 与 9 条单测）；`crates/llm/src/lib.rs` 导出；`crates/cli/src/lib.rs` 的 `gated_route` 按 `cachewire::policy` 包装 primary 与每条 fallback，`staticPrefix=false` 或 `mode=unknown` 不包，并加一条 `only_a_declared_static_prefix_is_gated` 接线单测。没有新增依赖、没有改 wire 字节、没有新增事件类型。
 - 没有改 `crates/context`、没有新增依赖、没有改事件类型（`hearth trace` 的 JSON 只增了 `summary.prefix`、`summary.provider`、`summary.tokens.hit`、`summary.prune` 与三个 `summary.cache*`；日志只增了七个可选成员：`toolsFingerprint`、`pruned`、`prunedBytes`、`pruneBlocked`、`cacheMode`、`cacheScope`、`cacheRewrite`）。

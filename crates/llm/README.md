@@ -2,7 +2,7 @@
 dir: crates/llm
 layer: L2
 role: provider contract and SSE clients for OpenAI-compatible, Anthropic Messages, Gemini and Responses APIs
-public: [Provider, Stream, Request, Message, ToolSpec, Delta, Usage, Aggregator, ProviderError, Client, Options, Api, OpenAiStream, Canceller, CacheMode, CacheScope, CachePolicy, policy_for, host_key, tools_fingerprint]
+public: [Provider, Stream, Request, Message, ToolSpec, Delta, Usage, Aggregator, ProviderError, Client, Options, Api, OpenAiStream, Canceller, CacheMode, CacheScope, CachePolicy, policy_for, host_key, tools_fingerprint, GatedProvider, prefix_group_key, GATE_WAIT]
 may_import: [hearth-core]
 must_not:
   - import a crate from a higher layer
@@ -29,6 +29,10 @@ Anthropic 适配器把 system 消息提到顶层 `system`，把连续 tool resul
 ### 前缀缓存的能力表
 
 `cache.rs` 只回答一个问题：**这条线路对前缀缓存承诺了什么**。`CacheMode`（automatic/explicit/unknown）、`CacheScope`（shared/account/unknown）、`CachePolicy`（再加 TTL、静态前缀、是否允许改写历史），内置表里只有厂商文档明确写过的三行（`api.openai.com`、`api.deepseek.com`、`api.anthropic.com`），**都不允许改写历史**；不认识的 host 一律是 `UNKNOWN`，也就是「不知道，因此不许可」。`host_key` 把 base URL 归一成 host（保留端口，IPv6 字面量不吃端口剥离），`tools_fingerprint` 按请求顺序串 name/description/规范 JSON schema 再取指纹。这张表是**声明**，不是探测：它不猜供应商行为，只让循环与 `hearth trace` 有同一个可引用的答案。`mode = explicit` 时，`anthropic.rs` 在 system、最后一个工具、最后一条消息的最后一个内容块各发一个 `cache_control:{"type":"ephemeral"}` 断点；`automatic` 与 `unknown` 的请求字节不变。
+
+### 并发冷启动闸门
+
+`gate.rs` 的 `GatedProvider` 只在 `static_prefix` 为真且 mode 已知时包住线路：同 `provider + model + system 指纹 + tools 指纹` 的并发请求，第一个当 leader，后来者最多等 2.5 秒；leader 首个流事件到达即放行。它不改变 wire 字节，也不把 user message 放进分组键；`ttl_ms` 缺失时只协调当前一波。CLI 的 `build_provider` 用 `cachewire::policy` 逐条线路决定包不包，未声明的线路完全不受影响。分组键是完整的 system+tools，所以正文不同的团队专家不会共享一组——这是保守的边界，不是漏接线。
 
 ## 公开面
 

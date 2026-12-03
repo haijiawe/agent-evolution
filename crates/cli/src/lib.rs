@@ -693,20 +693,38 @@ fn fallback_config(
     options
 }
 
+/// Put the prefix gate around a route only when that route has declared a
+/// reusable opening. A route whose policy is unknown keeps its old behaviour:
+/// an unproven cache is not worth a two-and-a-half second delay.
+fn gated_route(
+    provider: std::sync::Arc<dyn hearth_llm::Provider>,
+    label: &str,
+    cfg: &hearth_config::Config,
+) -> std::sync::Arc<dyn hearth_llm::Provider> {
+    let policy = crate::cachewire::policy(cfg, label);
+    if policy.static_prefix && policy.mode != hearth_llm::CacheMode::Unknown {
+        std::sync::Arc::new(hearth_llm::GatedProvider::new(
+            provider,
+            label.to_string(),
+            policy,
+        ))
+    } else {
+        provider
+    }
+}
+
 pub fn build_provider(
     cfg: &hearth_config::Config,
 ) -> hearth_core::Result<(std::sync::Arc<dyn hearth_llm::Provider>, String)> {
     let primary = hearth_llm::Client::new(llm_options(cfg))?;
     let label = provider_label(primary.base_url());
+    let primary = gated_route(std::sync::Arc::new(primary), &label, cfg);
     if cfg.fallback.is_empty() {
-        return Ok((std::sync::Arc::new(primary), label));
+        return Ok((primary, label));
     }
 
     let mut routes: Vec<hearth_llm::Route> = Vec::new();
-    routes.push(hearth_llm::Route::new(
-        "primary",
-        std::sync::Arc::new(primary),
-    ));
+    routes.push(hearth_llm::Route::new("primary", primary));
     for (index, route) in cfg.fallback.iter().enumerate() {
         let options = fallback_config(cfg, route);
         let mut llm = llm_options(&options);
@@ -736,7 +754,9 @@ pub fn build_provider(
                 ),
             )
         })?;
-        let mut built = hearth_llm::Route::new(route.name.clone(), std::sync::Arc::new(client));
+        let route_label = provider_label(client.base_url());
+        let client = gated_route(std::sync::Arc::new(client), &route_label, &options);
+        let mut built = hearth_llm::Route::new(route.name.clone(), client);
         if !route.model.trim().is_empty() {
             built = built.with_model(route.model.clone());
         }
@@ -1053,5 +1073,41 @@ mod tests {
             llm_options(&cfg).ca_file.as_deref(),
             Some(std::path::Path::new("private-ca.pem"))
         );
+    }
+
+    #[test]
+    fn only_a_declared_static_prefix_is_gated() {
+        struct Probe;
+        impl hearth_llm::Provider for Probe {
+            fn stream(
+                &self,
+                _request: &hearth_llm::Request,
+            ) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
+                Err(hearth_core::Error::new(
+                    hearth_core::ErrorKind::Invalid,
+                    "probe",
+                ))
+            }
+        }
+
+        let probe: std::sync::Arc<dyn hearth_llm::Provider> = std::sync::Arc::new(Probe);
+        let plain = hearth_config::Config::defaults();
+        let same = gated_route(std::sync::Arc::clone(&probe), "127.0.0.1:3425", &plain);
+        assert!(std::sync::Arc::ptr_eq(&same, &probe));
+
+        let mut declared = plain;
+        declared
+            .cache
+            .providers
+            .push(hearth_config::CacheProviderConfig {
+                host: "127.0.0.1:3425".into(),
+                mode: hearth_config::CACHE_MODE_AUTOMATIC.into(),
+                scope: hearth_config::CACHE_SCOPE_SHARED.into(),
+                ttl_ms: Some(35 * 60 * 1000),
+                static_prefix: true,
+                allows_history_rewrite: false,
+            });
+        let wrapped = gated_route(std::sync::Arc::clone(&probe), "127.0.0.1:3425", &declared);
+        assert!(!std::sync::Arc::ptr_eq(&wrapped, &probe));
     }
 }
