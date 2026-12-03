@@ -121,7 +121,7 @@
 .hs-model {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 18ch;
+  max-width: 14ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -170,7 +170,10 @@
 
 .hs-picker {
   position: relative;
-  flex: 0 1 auto;
+  /* The current workbench is the one label here that must stay readable; the
+   * model beside it is background and already repeated in the status bar. Let
+   * the model take the truncation, not the picker. */
+  flex: 0 0 auto;
   min-width: 0;
 }
 

@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import { captureToken, HearthClient, type MemoryEntry, type MemoryList, type MemoryScope } from '../api/client';
+import { t as ui } from '../i18n';
 import './morrow-memory.css';
 
 /**
@@ -58,7 +59,7 @@ function defaultSource(): MemoryApi {
 
 /** 时间：记忆的 ts 是毫秒。0 或缺字段说「不知道」，不是 1970 年。 */
 function formatWhen(ms: number): string {
-  if (ms <= 0) return '时间未知';
+  if (ms <= 0) return ui('时间未知');
   const date = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
   return (
@@ -178,23 +179,23 @@ export function MorrowMemory({
   const entries = report === null ? [] : report.entries;
 
   return (
-    <section className="mo-canvas-track" aria-label="记忆">
+    <section className="mo-canvas-track" aria-label={ui('记忆')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">记忆</span>
+        <span className="mo-canvas-title mo-truncate">{ui('记忆')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('收起')}>
+          {ui('收起')}
         </button>
       </header>
       <div className="mo-canvas-body">
         <p className="mo-mem-note">
           {scope === 'global'
-            ? '全局记忆跨工作区：换一个项目、换一个会话，它都还在。'
-            : '项目记忆只属于一个工作区，查询时必须点名那个工作区。'}
+            ? ui('全局记忆跨工作区：换一个项目、换一个会话，它都还在。')
+            : ui('项目记忆只属于一个工作区，查询时必须点名那个工作区。')}
         </p>
         {/* 切换器永远画出来，哪怕这次读失败了：它回答的是「你在看哪一边」，
             而这正是记忆为空时最容易被误解的地方。 */}
-        <div className="mo-mem-scopes" role="group" aria-label="记忆作用域">
+        <div className="mo-mem-scopes" role="group" aria-label={ui('记忆作用域')}>
           {(['project', 'global'] as const).map((value) => (
             <button
               key={value}
@@ -203,46 +204,45 @@ export function MorrowMemory({
               aria-pressed={value === scope}
               onClick={() => chooseScope(value)}
             >
-              {SCOPE_TITLE[value]}
+              {ui(SCOPE_TITLE[value])}
             </button>
           ))}
         </div>
         {/* 项目记忆是按工作区筛的，所以「在查哪一个」必须写在面板上：同一个路径下
             没有记忆，和这个面板根本没在查，长得一模一样。 */}
         {scope === 'project' && workspace !== '' ? (
-          <p className="mo-mem-workspace mo-mono">工作区 {workspace}</p>
+          <p className="mo-mem-workspace mo-mono">{ui('工作区 {v1}', { v1: workspace })}</p>
         ) : null}
 
         {blocked ? (
           <p className="mo-mem-note">
-            项目记忆按工作区查，而这一屏没有拿到工作区路径，所以没有发这个请求 ——
-            这里不是「没有记忆」，是「没有查」。
+            {ui('项目记忆按工作区查，而这一屏没有拿到工作区路径，所以没有发这个请求 —— 这里不是「没有记忆」，是「没有查」。')}
           </p>
         ) : error !== null ? (
           <div className="mo-mem-error" role="status">
-            <p className="mo-mem-error-title">读不到记忆</p>
+            <p className="mo-mem-error-title">{ui('读不到记忆')}</p>
             <p className="mo-mem-error-body">{error}</p>
             <p className="mo-mem-note">
-              这不代表没有记忆 —— 只是这一次没读到。别把它当成空的。
+              {ui('这不代表没有记忆 —— 只是这一次没读到。别把它当成空的。')}
             </p>
             <button
               type="button"
               className="mo-mem-retry"
               onClick={() => setNonce((n) => n + 1)}
             >
-              再读一次
+              {ui('再读一次')}
             </button>
           </div>
         ) : report === null ? (
-          <p className="mo-mem-loading">正在读取{SCOPE_TITLE[scope]}…</p>
+          <p className="mo-mem-loading">{ui('正在读取{v1}…', { v1: ui(SCOPE_TITLE[scope]) })}</p>
         ) : (
           <>
             <p className="mo-mem-path mo-mono">{report.path === '' ? '' : report.path}</p>
             {entries.length === 0 ? (
               <p className="mo-mem-empty">
-                这个作用域下一条记忆都没有。{scope === 'global'
-                  ? '项目记忆要切到「项目记忆」才看得见。'
-                  : '全局记忆要切到「全局记忆」才看得见。'}
+                {ui('这个作用域下一条记忆都没有。')}{scope === 'global'
+                  ? ui('项目记忆要切到「项目记忆」才看得见。')
+                  : ui('全局记忆要切到「全局记忆」才看得见。')}
               </p>
             ) : (
               <ul className="mo-mem-list">
@@ -254,19 +254,18 @@ export function MorrowMemory({
                       className="mo-mem-forget"
                       onClick={() => setPendingId(entry.id)}
                       disabled={pendingId !== null}
-                      aria-label={'忘记这一条：' + entry.text}
+                      aria-label={ui('忘记这一条：{v1}', { v1: entry.text })}
                     >
-                      忘记
+                      {ui('忘记')}
                     </button>
                     <span className="mo-mem-meta mo-mono">
                       #{entry.seq} · {formatWhen(entry.ts)}
                       {entry.workspace === '' ? '' : ' · ' + entry.workspace}
                     </span>
                     {pendingId === entry.id ? (
-                      <div className="mo-mem-ask" role="group" aria-label="确认忘记">
+                      <div className="mo-mem-ask" role="group" aria-label={ui('确认忘记')}>
                         <p className="mo-mem-ask-text">
-                          永远忘掉这一条？记忆没有撤销：服务端只会再追加一行 forget，
-                          这一行之后就折叠不回来了。
+                          {ui('永远忘掉这一条？记忆没有撤销：服务端只会再追加一行 forget，这一行之后就折叠不回来了。')}
                         </p>
                         <div className="mo-mem-ask-actions">
                           <button
@@ -277,14 +276,14 @@ export function MorrowMemory({
                               void confirmForget(entry.id);
                             }}
                           >
-                            确认删除
+                            {ui('确认删除')}
                           </button>
                           <button
                             type="button"
                             className="mo-mem-cancel"
                             onClick={() => setPendingId(null)}
                           >
-                            取消
+                            {ui('取消')}
                           </button>
                         </div>
                       </div>
@@ -306,8 +305,8 @@ export function MorrowMemory({
           <textarea
             className="mo-mem-input"
             value={draft}
-            aria-label={'新的' + SCOPE_TITLE[scope]}
-            placeholder={blocked ? '项目记忆需要一个工作区路径' : '记一条值得跨会话留下来的事…'}
+            aria-label={ui('新的{v1}', { v1: ui(SCOPE_TITLE[scope]) })}
+            placeholder={blocked ? ui('项目记忆需要一个工作区路径') : ui('记一条值得跨会话留下来的事…')}
             disabled={blocked}
             onChange={(event) => setDraft(event.target.value)}
             rows={3}
@@ -321,10 +320,10 @@ export function MorrowMemory({
                 void submit();
               }}
             >
-              记住
+              {ui('记住')}
             </button>
             <p className="mo-mem-hint">
-              写进{SCOPE_TITLE[scope]}：追加一行，立刻落盘，重启也在。
+              {ui('写进{v1}：追加一行，立刻落盘，重启也在。', { v1: ui(SCOPE_TITLE[scope]) })}
             </p>
           </div>
         </div>

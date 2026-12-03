@@ -73,21 +73,30 @@ function ProviderModels({
   return (
     <section className="settings-provider-block" aria-labelledby="settings-provider-models-title">
       <h3 className="settings-group-title" id="settings-provider-models-title">
-        工作区已见模型
+        {ui('settings.provider.models.title')}
       </h3>
       <p className="settings-note">
-        读会话日志里出现过的模型 id，不是上游目录；本机不联网查询供应商可用模型。
-        {configured !== '' ? `当前配置：${configured}。` : ''}
+        {ui('settings.provider.models.hint')}
+        {configured !== ''
+          ? ` ${ui('settings.provider.models.configured', { v1: configured })}`
+          : ''}
       </p>
       <button type="button" className="button" onClick={run} disabled={busy}>
-        {busy ? '读取中…' : report === null ? '查看已见模型' : '重新读取'}
+        {busy
+          ? ui('settings.provider.models.loading')
+          : report === null
+            ? ui('settings.provider.models.show')
+            : ui('settings.provider.models.reload')}
       </button>
       {error === null ? null : (
         <p className="settings-note settings-provider-error" role="alert">{error}</p>
       )}
       {report === null ? null : report.models.length === 0 ? (
         <p className="settings-note" data-testid="settings-provider-models-empty">
-          没有记录：扫了 {report.scanned} 份会话日志，其中 {report.unreadable} 份读不了。
+          {ui('settings.provider.models.empty', {
+            v1: String(report.scanned),
+            v2: String(report.unreadable),
+          })}
           {report.note}
         </p>
       ) : (
@@ -95,13 +104,15 @@ function ProviderModels({
           {report.models.map((row) => (
             <li key={row.model}>
               <code>{row.model}</code>
-              <span className="muted">{row.sessions} 个会话</span>
+              <span className="muted">
+                {ui('settings.provider.models.sessions', { v1: String(row.sessions) })}
+              </span>
             </li>
           ))}
         </ul>
       )}
       {report !== null && report.truncated ? (
-        <p className="settings-note">日志超过扫描上限，以上不是全部。</p>
+        <p className="settings-note">{ui('settings.provider.models.truncated')}</p>
       ) : null}
     </section>
   );
@@ -444,7 +455,7 @@ export function ProviderSection({
             </button>
             {probeError !== null ? (
               <p className="settings-note settings-provider-error" role="alert">
-                {ui('settings.provider.probe.failed')}：{probeError}
+                {ui('settings.provider.probe.failed')}: {probeError}
               </p>
             ) : null}
             {probe !== null ? (

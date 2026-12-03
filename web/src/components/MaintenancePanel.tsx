@@ -13,6 +13,7 @@ import type {
   WorktreeReport,
   WorktreeRow,
 } from '../api/maintenance';
+import { t as ui } from '../i18n';
 import './maintenance-panel.css';
 
 type Tab = 'worktrees' | 'checkpoints';
@@ -29,21 +30,21 @@ function failureText(failure: unknown): string {
 
 function failureSummary(text: string): string {
   if (/not a git repository|not a git repo/i.test(text)) {
-    return '这个工作区不是 Git 仓库，工作树需要一个仓库才能用。';
+    return ui('这个工作区不是 Git 仓库，工作树需要一个仓库才能用。');
   }
-  if (/worktree list failed/i.test(text)) return '列不出工作树。';
+  if (/worktree list failed/i.test(text)) return ui('列不出工作树。');
   return text;
 }
 
 function LoadFailure({ text, onRetry }: { text: string; onRetry(): void }): JSX.Element {
   return (
     <div className="hs-maint-load-error" role="alert">
-      <p className="hs-maint-error">读不出来：{failureSummary(text)}</p>
+      <p className="hs-maint-error">{ui('读不出来：{v1}', { v1: failureSummary(text) })}</p>
       <details className="hs-maint-raw">
-        <summary>技术细节</summary>
+        <summary>{ui('技术细节')}</summary>
         <pre>{text}</pre>
       </details>
-      <button type="button" className="hs-maint-action" onClick={onRetry}>再试一次</button>
+      <button type="button" className="hs-maint-action" onClick={onRetry}>{ui('再试一次')}</button>
     </div>
   );
 }
@@ -55,7 +56,7 @@ function bytesText(bytes: number): string {
 }
 
 function whenText(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '时间未记录';
+  if (!Number.isFinite(ms) || ms <= 0) return ui('时间未记录');
   return new Date(ms).toLocaleString();
 }
 
@@ -74,19 +75,19 @@ function WorktreeRowView({
         <div className="hs-maint-title">
           <span className="mo-mono">{row.name}</span>
           <span className="hs-maint-branch mo-mono">{row.branch}</span>
-          {row.managed ? <span className="hs-maint-tag">子代理</span> : null}
+          {row.managed ? <span className="hs-maint-tag">{ui('子代理')}</span> : null}
         </div>
         <div className="hs-maint-path mo-mono" title={row.path}>{row.path}</div>
       </div>
       <div className="hs-maint-actions">
         <button type="button" className="hs-maint-action" disabled={busy} onClick={() => onAction('merge')}>
-          合并
+          {ui('合并')}
         </button>
         <button type="button" className="hs-maint-action" disabled={busy} onClick={() => onAction('reclaim')}>
-          回收
+          {ui('回收')}
         </button>
         <button type="button" className="hs-maint-action hs-maint-danger" disabled={busy} onClick={() => onAction('remove')}>
-          删除
+          {ui('删除')}
         </button>
       </div>
     </li>
@@ -109,18 +110,18 @@ function CheckpointRowView({
       <div className="hs-maint-main">
         <div className="hs-maint-title">
           <span className="mo-mono">{row.id.slice(0, 8)}</span>
-          <span className="hs-maint-branch">{row.reason || row.source || '写前快照'}</span>
+          <span className="hs-maint-branch">{row.reason || row.source || ui('写前快照')}</span>
         </div>
         <div className="hs-maint-path">
-          {whenText(row.createdAt)} · {row.files} 个文件 · {bytesText(row.bytes)}
+          {whenText(row.createdAt)} · {row.files} {ui('个文件')} · {bytesText(row.bytes)}
         </div>
       </div>
       <div className="hs-maint-actions">
         <button type="button" className="hs-maint-action" disabled={busy} onClick={onRestore}>
-          恢复
+          {ui('maint.restore')}
         </button>
         <button type="button" className="hs-maint-action hs-maint-danger" disabled={busy} onClick={onDiscard}>
-          丢弃
+          {ui('丢弃')}
         </button>
       </div>
     </li>
@@ -176,12 +177,12 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
       setWorktrees(await api.worktreeAction(sessionId, action, target));
       setNotice(
         action === 'create'
-          ? `已创建工作树 ${target}`
+          ? ui('已创建工作树 {v1}', { v1: target })
           : action === 'merge'
-            ? `已合并 ${target}`
+            ? ui('已合并 {v1}', { v1: target })
             : action === 'reclaim'
-              ? `已回收 ${target}`
-              : `已删除 ${target}`,
+              ? ui('已回收 {v1}', { v1: target })
+              : ui('已删除 {v1}', { v1: target }),
       );
       setName('');
       setConfirming(null);
@@ -195,7 +196,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
   async function createWorktree(): Promise<void> {
     const target = name.trim();
     if (target === '') {
-      setActionError('工作树名字不能为空。');
+      setActionError(ui('工作树名字不能为空。'));
       return;
     }
     await runWorktree('create', target);
@@ -210,8 +211,8 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
       setCheckpoints(reply.checkpoints);
       setNotice(
         reply.partial
-          ? `部分恢复：${reply.failed ?? '有文件没有写回'}`
-          : `已恢复 ${reply.restored.length} 个文件`,
+          ? ui('部分恢复：{v1}', { v1: reply.failed ?? ui('有文件没有写回') })
+          : ui('已恢复 {v1} 个文件', { v1: String(reply.restored.length) }),
       );
     } catch (failure: unknown) {
       setActionError(failureText(failure));
@@ -226,7 +227,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
     setNotice(null);
     try {
       setCheckpoints(await api.discardCheckpoint(sessionId, id));
-      setNotice('已丢弃这个恢复点');
+      setNotice(ui('已丢弃这个恢复点'));
       setConfirming(null);
     } catch (failure: unknown) {
       setActionError(failureText(failure));
@@ -240,10 +241,10 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
   };
 
   return (
-    <section className="hs-maint" aria-label="工作树与恢复点">
+    <section className="hs-maint" aria-label={ui('工作树与恢复点')}>
       <header className="hs-maint-head">
-        <span className="hs-maint-heading">工作树与恢复点</span>
-        <div className="hs-maint-tabs" role="tablist" aria-label="维护类型">
+        <span className="hs-maint-heading">{ui('工作树与恢复点')}</span>
+        <div className="hs-maint-tabs" role="tablist" aria-label={ui('维护类型')}>
           <button
             type="button"
             role="tab"
@@ -251,7 +252,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
             className={`hs-maint-tab${tab === 'worktrees' ? ' is-on' : ''}`}
             onClick={() => setTab('worktrees')}
           >
-            工作树
+            {ui('工作树')}
           </button>
           <button
             type="button"
@@ -260,10 +261,10 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
             className={`hs-maint-tab${tab === 'checkpoints' ? ' is-on' : ''}`}
             onClick={() => setTab('checkpoints')}
           >
-            恢复点
+            {ui('恢复点')}
           </button>
         </div>
-        <button type="button" className="hs-maint-close" onClick={onClose}>收起</button>
+        <button type="button" className="hs-maint-close" onClick={onClose}>{ui('收起')}</button>
       </header>
 
       {notice === null ? null : <p className="hs-maint-notice" role="status">{notice}</p>}
@@ -279,22 +280,22 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
             }}
           >
             <label className="hs-maint-field">
-              <span>新工作树</span>
+              <span>{ui('新工作树')}</span>
               <input
                 value={name}
                 maxLength={64}
                 onChange={(event) => setName(event.target.value)}
-                placeholder="例如 turn-2"
+                placeholder={ui('例如 turn-2')}
               />
             </label>
             <button type="submit" className="hs-maint-primary" disabled={busy !== null}>
-              {busy !== null && busy.startsWith('worktree:create') ? '创建中…' : '创建'}
+              {busy !== null && busy.startsWith('worktree:create') ? ui('创建中…') : ui('创建')}
             </button>
           </form>
           {worktreeError !== null ? (
             <LoadFailure text={worktreeError} onRetry={retry} />
           ) : worktrees === null ? (
-            <p className="hs-maint-idle">读取中…</p>
+            <p className="hs-maint-idle">{ui('读取中…')}</p>
           ) : (
             <>
               <p className="hs-maint-hint mo-mono" title={worktrees.root}>{worktrees.root}</p>
@@ -302,7 +303,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
                 <p className="hs-maint-note" key={line}>{line}</p>
               ))}
               {worktrees.worktrees.length === 0 ? (
-                <p className="hs-maint-idle">还没有工作树。新建一个后，模型可以在里面改文件而不弄脏主工作区。</p>
+                <p className="hs-maint-idle">{ui('还没有工作树。新建一个后，模型可以在里面改文件而不弄脏主工作区。')}</p>
               ) : (
                 <ul className="hs-maint-list">
                   {worktrees.worktrees.map((row) => (
@@ -316,8 +317,8 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
                             setConfirming(`worktree:${action}:${row.name}`);
                             setNotice(
                               action === 'remove'
-                                ? '再点一次“删除”会丢弃这个工作树里未提交的改动。'
-                                : '再点一次“回收”会删除这个已经合并且干净的工作树。',
+                                ? ui('再点一次“删除”会丢弃这个工作树里未提交的改动。')
+                                : ui('再点一次“回收”会删除这个已经合并且干净的工作树。'),
                             );
                             return;
                           }
@@ -336,7 +337,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
           {checkpointError !== null ? (
             <LoadFailure text={checkpointError} onRetry={retry} />
           ) : checkpoints === null ? (
-            <p className="hs-maint-idle">读取中…</p>
+            <p className="hs-maint-idle">{ui('读取中…')}</p>
           ) : (
             <>
               <p className="hs-maint-hint mo-mono" title={checkpoints.path}>{checkpoints.path}</p>
@@ -344,7 +345,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
                 <p className="hs-maint-note" key={line}>{line}</p>
               ))}
               {checkpoints.checkpoints.length === 0 ? (
-                <p className="hs-maint-idle">还没有恢复点。文件工具在第一次写入前会自动留一个。</p>
+                <p className="hs-maint-idle">{ui('还没有恢复点。文件工具在第一次写入前会自动留一个。')}</p>
               ) : (
                 <ul className="hs-maint-list">
                   {checkpoints.checkpoints.map((row) => (
@@ -356,7 +357,7 @@ export function MaintenancePanel({ api, sessionId, onClose }: MaintenancePanelPr
                       onDiscard={() => {
                         if (confirming !== `discard:${row.id}`) {
                           setConfirming(`discard:${row.id}`);
-                          setNotice('再点一次“丢弃”会删掉这个快照；工作区里的文件不会被改动。');
+                          setNotice(ui('再点一次“丢弃”会删掉这个快照；工作区里的文件不会被改动。'));
                           return;
                         }
                         void discard(row.id);

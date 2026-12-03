@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { HearthApi } from '../api/client';
 import type { InboxItem, InboxReport } from '../api/inbox';
+import { t as ui } from '../i18n';
 
 function failureText(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
@@ -26,11 +27,11 @@ function short(text: string): string {
 /** `来源 web · 2026-12-03 09:41`; pieces the log did not record are left out. */
 function metaOf(row: InboxItem): string {
   const parts: string[] = [];
-  if (row.source !== undefined) parts.push(`来源 ${row.source}`);
+  if (row.source !== undefined) parts.push(ui('来源 {v1}', { v1: row.source }));
   if (row.at !== undefined) {
     const when = new Date(row.at);
     if (!Number.isNaN(when.getTime())) {
-      parts.push(when.toLocaleString('zh-CN', { hour12: false }));
+      parts.push(when.toLocaleString(undefined, { hour12: false }));
     }
   }
   return parts.join(' · ');
@@ -61,7 +62,7 @@ function Queue({
       </header>
       <p className="hs-inbox-hint">{hint}</p>
       {rows.length === 0 ? (
-        <p className="hs-inbox-empty">没有待处理的消息。</p>
+        <p className="hs-inbox-empty">{ui('没有待处理的消息。')}</p>
       ) : (
         <ol className="hs-inbox-list">
           {rows.map((row, index) => (
@@ -79,8 +80,8 @@ function Queue({
                   className="hs-inbox-move"
                   disabled={index === 0 || movingId === row.id || busyId === row.id}
                   onClick={() => onMove(row.id, index - 1)}
-                  title="在这条队列里上移一位"
-                  aria-label="上移"
+                  title={ui('在这条队列里上移一位')}
+                  aria-label={ui('上移')}
                 >
                   ↑
                 </button>
@@ -91,8 +92,8 @@ function Queue({
                     index === rows.length - 1 || movingId === row.id || busyId === row.id
                   }
                   onClick={() => onMove(row.id, index + 1)}
-                  title="在这条队列里下移一位"
-                  aria-label="下移"
+                  title={ui('在这条队列里下移一位')}
+                  aria-label={ui('下移')}
                 >
                   ↓
                 </button>
@@ -101,9 +102,9 @@ function Queue({
                   className="hs-inbox-cancel"
                   disabled={busyId === row.id || movingId === row.id}
                   onClick={() => onCancel(row.id)}
-                  title="在 agent 领取之前撤回这条消息"
+                  title={ui('在 agent 领取之前撤回这条消息')}
                 >
-                  {busyId === row.id ? '撤回中…' : '撤回'}
+                  {busyId === row.id ? ui('撤回中…') : ui('撤回')}
                 </button>
               </div>
             </li>
@@ -206,10 +207,10 @@ export function InboxPanel({
   const total = report === null ? 0 : report.nextTurn.length + report.nextStep.length;
 
   return (
-    <section className="mo-canvas-track" aria-label="输入队列">
+    <section className="mo-canvas-track" aria-label={ui('输入队列')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">输入队列</span>
-        <span className="hs-inbox-total">{total === 0 ? '空' : `${total} 条待处理`}</span>
+        <span className="mo-canvas-title mo-truncate">{ui('输入队列')}</span>
+        <span className="hs-inbox-total">{total === 0 ? ui('空') : ui('{v1} 条待处理', { v1: String(total) })}</span>
         <span className="mo-spacer" />
         <button
           type="button"
@@ -219,47 +220,47 @@ export function InboxPanel({
           onClick={() => void pause(report?.paused !== true)}
           title={
             report?.paused === true
-              ? '恢复后，下一次领取才会投递排队的消息'
-              : '保留队列，但停止领取；不取消已经运行的回合'
+              ? ui('恢复后，下一次领取才会投递排队的消息')
+              : ui('保留队列，但停止领取；不取消已经运行的回合')
           }
         >
-          {pausing ? '写入中…' : report?.paused === true ? '恢复投递' : '暂停投递'}
+          {pausing ? ui('写入中…') : report?.paused === true ? ui('恢复投递') : ui('暂停投递')}
         </button>
         <button
           type="button"
           className="mo-canvas-close"
           onClick={() => void load()}
-          title="重新读取队列"
+          title={ui('重新读取队列')}
         >
-          刷新
+          {ui('刷新')}
         </button>
         <button
           type="button"
           className="mo-canvas-close"
           data-testid="inbox-close"
           onClick={onClose}
-          title="收起"
+          title={ui('收起')}
         >
-          收起
+          {ui('收起')}
         </button>
       </header>
       <div className="mo-canvas-body">
         {error !== null ? (
           <p className="hs-inbox-error" role="alert">
-            读不出来：{error}
+            {ui('读不出来：{v1}', { v1: error })}
           </p>
         ) : report === null ? (
-          <p className="hs-inbox-empty">读取中…</p>
+          <p className="hs-inbox-empty">{ui('读取中…')}</p>
         ) : (
           <>
             {report.paused ? (
               <p className="hs-inbox-paused" role="status">
-                队列已暂停：消息会保留，但不会被领取；恢复投递后从队头继续。
+                {ui('队列已暂停：消息会保留，但不会被领取；恢复投递后从队头继续。')}
               </p>
             ) : null}
             <Queue
-              label="下一轮"
-              hint="这一轮结束后，作为新提示开一轮。"
+              label={ui('下一轮')}
+              hint={ui('这一轮结束后，作为新提示开一轮。')}
               rows={report.nextTurn}
               busyId={busyId}
               movingId={movingId}
@@ -267,8 +268,8 @@ export function InboxPanel({
               onMove={(id, to) => void move(id, to)}
             />
             <Queue
-              label="下一步"
-              hint="下一次模型调用前注入，不打断当前步骤。"
+              label={ui('下一步')}
+              hint={ui('下一次模型调用前注入，不打断当前步骤。')}
               rows={report.nextStep}
               busyId={busyId}
               movingId={movingId}
@@ -284,7 +285,7 @@ export function InboxPanel({
         )}
         {report === null ? null : (
           <p className="hs-inbox-foot">
-            队列折到日志第 {report.lastSeq} 行；已被领取的消息不在这里。
+            {ui('队列折到日志第 {v1} 行；已被领取的消息不在这里。', { v1: String(report.lastSeq) })}
           </p>
         )}
       </div>

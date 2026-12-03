@@ -17,6 +17,7 @@ import { MorrowMemory } from '../morrow/MorrowMemory';
 import { MorrowSchedules } from '../morrow/MorrowSchedules';
 import { MorrowSearch } from '../morrow/MorrowSearch';
 import type { MorrowSchedule } from '../morrow/types';
+import { t as ui } from '../i18n';
 import '../morrow/morrow.css';
 import '../morrow/fonts';
 import '../styles/session-utilities.css';
@@ -47,12 +48,12 @@ function failureText(failure: unknown): string {
 }
 
 function titleOf(panel: SessionUtilityPanel): string {
-  if (panel === 'search') return '搜索工作区';
-  if (panel === 'memory') return '记忆';
-  if (panel === 'goal') return '目标';
-  if (panel === 'inbox') return '输入队列';
-  if (panel === 'maintenance') return '工作树与恢复点';
-  return '定时任务';
+  if (panel === 'search') return ui('搜索工作区');
+  if (panel === 'memory') return ui('记忆');
+  if (panel === 'goal') return ui('目标');
+  if (panel === 'inbox') return ui('输入队列');
+  if (panel === 'maintenance') return ui('工作树与恢复点');
+  return ui('定时任务');
 }
 
 function LoadingPanel({
@@ -69,8 +70,8 @@ function LoadingPanel({
       <header className="mo-canvas-head">
         <span className="mo-canvas-title mo-truncate">{title}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('收起')}>
+          {ui('收起')}
         </button>
       </header>
       <div className="mo-canvas-body">
@@ -147,7 +148,7 @@ function SchedulesPanel({
     const body = prompt.trim();
     const expression = rule.trim();
     if (expression === '' || body === '') {
-      setActionError('规则和提示都要填。');
+      setActionError(ui('规则和提示都要填。'));
       return;
     }
     setBusy(true);
@@ -205,7 +206,7 @@ function SchedulesPanel({
       setReport(await api.runSchedule(task.id));
       // The route only queues the request; execution belongs to the tick. Say
       // that instead of claiming a turn already opened.
-      setActionNotice('已排队：下一次 tick 会运行这条任务。');
+      setActionNotice(ui('已排队：下一次 tick 会运行这条任务。'));
     } catch (failure: unknown) {
       setActionError(failureText(failure));
     } finally {
@@ -226,10 +227,10 @@ function SchedulesPanel({
   }
 
   if (error !== null) {
-    return <LoadingPanel title="定时任务" text={`读不出来：${error}`} onClose={onClose} />;
+    return <LoadingPanel title={ui('定时任务')} text={ui('读不出来：{v1}', { v1: error })} onClose={onClose} />;
   }
   if (report === null) {
-    return <LoadingPanel title="定时任务" text="读取中…" onClose={onClose} />;
+    return <LoadingPanel title={ui('定时任务')} text={ui('读取中…')} onClose={onClose} />;
   }
 
   const toolbar = (
@@ -243,17 +244,17 @@ function SchedulesPanel({
           }}
         >
           <label className="hs-sched-field">
-            <span>提示</span>
+            <span>{ui('提示')}</span>
             <input
               value={prompt}
               maxLength={4000}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder="到点时要 agent 做什么"
+              placeholder={ui('到点时要 agent 做什么')}
               autoFocus
             />
           </label>
           <label className="hs-sched-field">
-            <span>规则</span>
+            <span>{ui('规则')}</span>
             <input
               className="mo-mono"
               value={rule}
@@ -262,7 +263,7 @@ function SchedulesPanel({
               placeholder="FREQ=DAILY;BYHOUR=9;BYMINUTE=0"
             />
           </label>
-          <div className="hs-sched-presets" aria-label="规则预设">
+          <div className="hs-sched-presets" aria-label={ui('规则预设')}>
             {SCHEDULE_PRESETS.map((preset) => (
               <button
                 key={preset.rule}
@@ -271,13 +272,13 @@ function SchedulesPanel({
                 aria-pressed={rule === preset.rule}
                 onClick={() => setRule(preset.rule)}
               >
-                {preset.label}
+                {ui(preset.label)}
               </button>
             ))}
           </div>
           <div className="hs-sched-form-actions">
             <button type="submit" className="hs-sched-primary" disabled={busy}>
-              {busy ? '保存中…' : editingId === null ? '创建' : '保存'}
+              {busy ? ui('保存中…') : editingId === null ? ui('创建') : ui('保存')}
             </button>
             <button
               type="button"
@@ -289,7 +290,7 @@ function SchedulesPanel({
                 setActionError(null);
               }}
             >
-              取消
+              {ui('取消')}
             </button>
           </div>
         </form>
@@ -302,7 +303,7 @@ function SchedulesPanel({
             setFormOpen(true);
           }}
         >
-          新建任务
+          {ui('新建任务')}
         </button>
       )}
       {actionError === null ? null : (
@@ -328,18 +329,18 @@ function SchedulesPanel({
               removingId === task.id || togglingId === task.id || runningId === task.id
             }
             onClick={() => void runNow(task)}
-            title="排队一次手工运行；真正开回合的是下一次 schedule tick"
+            title={ui('排队一次手工运行；真正开回合的是下一次 schedule tick')}
           >
-            {runningId === task.id ? '排队中…' : '立即运行'}
+            {runningId === task.id ? ui('排队中…') : ui('立即运行')}
           </button>
           <button
             type="button"
             className="hs-sched-edit"
             disabled={removingId === task.id || togglingId === task.id}
             onClick={() => beginEdit(task)}
-            title="修改这条定时任务的规则或提示"
+            title={ui('修改这条定时任务的规则或提示')}
           >
-            编辑
+            {ui('编辑')}
           </button>
           <button
             type="button"
@@ -348,20 +349,20 @@ function SchedulesPanel({
             onClick={() => void togglePaused(task)}
             title={
               task.paused === true
-                ? '恢复后下一次到点会重新开回合'
-                : '暂停后保留规则与历史，但不再到点开回合'
+                ? ui('恢复后下一次到点会重新开回合')
+                : ui('暂停后保留规则与历史，但不再到点开回合')
             }
           >
-            {togglingId === task.id ? '切换中…' : task.paused === true ? '恢复' : '暂停'}
+            {togglingId === task.id ? ui('切换中…') : task.paused === true ? ui('恢复') : ui('暂停')}
           </button>
           <button
             type="button"
             className="hs-sched-remove"
             disabled={removingId === task.id || togglingId === task.id}
             onClick={() => void remove(task.id)}
-            title="删除这条定时任务"
+            title={ui('删除这条定时任务')}
           >
-            {removingId === task.id ? '删除中…' : '删除'}
+            {removingId === task.id ? ui('删除中…') : ui('删除')}
           </button>
         </div>
       )}
@@ -385,7 +386,7 @@ export function SessionUtilities({
       <button
         type="button"
         className="hs-utility-scrim"
-        aria-label="关闭工具面板"
+        aria-label={ui('关闭工具面板')}
         onClick={onClose}
       />
       <div

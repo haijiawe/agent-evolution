@@ -333,22 +333,60 @@
   color: var(--text-muted);
 }
 
-/* At about 620px the header is five pixels too wide for its own column once the
- * title is already down to an ellipsis. Give the gaps and padding first, before
- * the 560px rules start hiding controls. */
+/* Below 700px the header cannot keep six tool labels, the title and the
+ * workbench picker on one row. Give the tools their own row instead of letting
+ * the picker collapse into its neighbour; the 560px rules below still remove
+ * the title and model when the column gets narrower. */
 @container chat-column (max-width: 700px) {
   .screen-session .hs-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 54px;
+    padding: 4px 10px 5px;
+    row-gap: 4px;
     gap: 8px;
-    padding: 0 10px;
   }
 
+  /* The title used to keep flex-basis:auto, so in a wrapping row its
+   * max-content width pushed it onto a line of its own and the header grew to
+   * four rows. A zero basis lets it shrink on the first row; only the tool rail
+   * is allowed to take a line of its own. */
+  .screen-session .hs-title {
+    flex: 1 1 0;
+  }
+
+  /* The model is background information and is repeated in the status bar.
+   * Keeping it here while the picker was squeezed to 8px put the wrong fact
+   * first. */
+  .screen-session .hs-model {
+    display: none;
+  }
+
+  .screen-session .hs-picker {
+    flex: 0 0 auto;
+  }
+
+  .screen-session .hs-right {
+    order: 1;
+  }
+
+  /* At this width the six promoted tools and the workbench picker cannot share
+   * one line with a readable title: the picker was measured at 8px wide and its
+   * label painted over the tool rail. Give the tools a row of their own; the
+   * title keeps the first row, and every control stays visible instead of being
+   * clipped or shrunk into its neighbour. */
   .screen-session .hs-tools {
-    gap: 1px;
-    padding-left: 3px;
+    order: 2;
+    flex: 0 0 100%;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 4px 0 0;
+    border-top: 1px solid var(--border);
+    border-left: 0;
   }
 
   .screen-session .hs-tool {
-    padding: 1px 5px;
+    padding: 2px 7px;
   }
 }
 
@@ -361,7 +399,7 @@
 @container chat-column (max-width: 560px) {
   .screen-session .hs-head {
     gap: 6px;
-    padding: 0 8px;
+    padding: 4px 8px 5px;
   }
 
   .screen-session .hs-tools {
@@ -403,7 +441,7 @@
 @container chat-column (max-width: 420px) {
   .screen-session .hs-head {
     gap: 4px;
-    padding: 0 6px;
+    padding: 4px 6px 5px;
   }
 
   .screen-session .hs-tools {

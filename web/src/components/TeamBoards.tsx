@@ -149,7 +149,7 @@ function TaskTable({ tasks }: { tasks: readonly TeamTask[] }) {
           <th scope="col">{ui('ui.3172b317f9')}</th>
           <th scope="col">{ui('ui.62e951a692')}</th>
           <th scope="col">{ui('ui.974d383f36')}</th>
-          <th scope="col">依赖</th>
+          <th scope="col">{ui('依赖')}</th>
         </tr>
       </thead>
       <tbody>
@@ -323,7 +323,7 @@ function BoardItem({
             type="button"
             className="button team-board-stop"
             disabled={stopping}
-            title="本进程启动的团队会收到取消请求并在宽限后终止；别的进程启动的板只写取消文件"
+            title={ui('本进程启动的团队会收到取消请求并在宽限后终止；别的进程启动的板只写取消文件')}
             onClick={() => {
               setStopping(true);
               setStopError(null);
@@ -332,8 +332,8 @@ function BoardItem({
                 .then((reply) => {
                   setStopNotice(
                     reply.stopped
-                      ? `已停止：${board.board}`
-                      : `已请求停止：${board.board}；该进程由别处启动，将在 worker 边界退出`,
+                      ? ui('已停止：{v1}', { v1: board.board })
+                      : ui('已请求停止：{v1}；该进程由别处启动，将在 worker 边界退出', { v1: board.board }),
                   );
                 })
                 .catch((cause: unknown) => {
@@ -344,7 +344,7 @@ function BoardItem({
                 });
             }}
           >
-            {stopping ? '停止中…' : '停止'}
+            {stopping ? ui('停止中…') : ui('停止')}
           </button>
         )}
         {onRetry === undefined || !board.tasks.some((task) => task.status !== 'completed') ? null : (
@@ -352,14 +352,14 @@ function BoardItem({
             type="button"
             className="button team-board-retry"
             disabled={retrying}
-            title="在同一块板上重跑这支队伍；已完成任务跳过，待办任务重新认领"
+            title={ui('在同一块板上重跑这支队伍；已完成任务跳过，待办任务重新认领')}
             onClick={() => {
               setRetrying(true);
               setRetryError(null);
               setRetryNotice(null);
               onRetry(board.board, board.team)
                 .then((reply) => {
-                  setRetryNotice(`已重试：${reply.board}（pid ${String(reply.pid)}）`);
+                  setRetryNotice(ui('已重试：{v1}（pid {v2}）', { v1: reply.board, v2: String(reply.pid) }));
                 })
                 .catch((cause: unknown) => {
                   setRetryError(describeError(cause));
@@ -369,7 +369,7 @@ function BoardItem({
                 });
             }}
           >
-            {retrying ? '重试中…' : '重试待办'}
+            {retrying ? ui('重试中…') : ui('重试待办')}
           </button>
         )}
         {onLog === undefined ? null : (
@@ -398,12 +398,12 @@ function BoardItem({
                 });
             }}
           >
-            {logBusy ? '读取日志…' : logOpen ? '收起日志' : '日志'}
+            {logBusy ? ui('读取日志…') : logOpen ? ui('收起日志') : ui('日志')}
           </button>
         )}
         {stopError === null ? null : (
           <p className="banner banner-error team-board-stop-error" role="alert">
-            停止失败：{stopError}
+            {ui('停止失败：{v1}', { v1: stopError })}
           </p>
         )}
         {stopNotice === null ? null : (
@@ -413,7 +413,7 @@ function BoardItem({
         )}
         {retryError === null ? null : (
           <p className="banner banner-error team-board-retry-error" role="alert">
-            重试失败：{retryError}
+            {ui('重试失败：{v1}', { v1: retryError })}
           </p>
         )}
         {retryNotice === null ? null : (
@@ -425,17 +425,17 @@ function BoardItem({
           <div className="team-board-log">
             {logError !== null ? (
               <p className="banner banner-error" role="alert">
-                日志读取失败：{logError}
+                {ui('日志读取失败：{v1}', { v1: logError })}
               </p>
             ) : null}
             {log === null ? (
-              logBusy ? <p className="muted">读取中…</p> : null
+              logBusy ? <p className="muted">{ui('读取中…')}</p> : null
             ) : (
               <>
                 {log.truncated ? (
-                  <p className="muted">日志超过 1 MiB，以下只显示前 1 MiB；完整内容请在本机打开。</p>
+                  <p className="muted">{ui('日志超过 1 MiB，以下只显示前 1 MiB；完整内容请在本机打开。')}</p>
                 ) : null}
-                <pre className="mono team-board-log-text">{log.log === '' ? '（日志为空）' : log.log}</pre>
+                <pre className="mono team-board-log-text">{log.log === '' ? ui('（日志为空）') : log.log}</pre>
               </>
             )}
           </div>
@@ -557,7 +557,7 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
       Number.isFinite(maxParallel) && maxParallel > 0 ? maxParallel : undefined,
     )
       .then((reply) => {
-        setNotice(`已派工：${reply.board}（pid ${String(reply.pid)}）`);
+        setNotice(ui('已派工：{v1}（pid {v2}）', { v1: reply.board, v2: String(reply.pid) }));
         setTeam('');
         setAttempt((previous) => previous + 1);
       })
@@ -571,11 +571,13 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
 
   const stopBoard = (board: string): Promise<TeamStopReply> => {
     if (stop === undefined) {
-      return Promise.reject(new Error('这个挂载没有停止入口'));
+      return Promise.reject(new Error(ui('这个挂载没有停止入口')));
     }
     return stop(board).then((reply) => {
       setNotice(
-        reply.stopped ? `已停止：${board}` : `已请求停止：${board}（另一个进程持有）`,
+        reply.stopped
+          ? ui('已停止：{v1}', { v1: board })
+          : ui('已请求停止：{v1}（另一个进程持有）', { v1: board }),
       );
       setAttempt((previous) => previous + 1);
       return reply;
@@ -584,10 +586,10 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
 
   const retryBoard = (board: string, team: string): Promise<TeamDispatchReply> => {
     if (retry === undefined) {
-      return Promise.reject(new Error('这个挂载没有重试入口'));
+      return Promise.reject(new Error(ui('这个挂载没有重试入口')));
     }
     return retry(board, team).then((reply) => {
-      setNotice(`已重试：${reply.board}（pid ${String(reply.pid)}）`);
+      setNotice(ui('已重试：{v1}（pid {v2}）', { v1: reply.board, v2: String(reply.pid) }));
       setAttempt((previous) => previous + 1);
       return reply;
     });
@@ -610,13 +612,13 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
       </div>
       <p className="muted teams-note">{ui('ui.f31bae8ea0')}<code>hearth team run</code>{ui('ui.dcd4550f8e')}</p>
       {rosterError === null ? null : (
-        <p className="banner banner-error" role="alert">名册读取失败：{rosterError}（仍可手填 slug）</p>
+        <p className="banner banner-error" role="alert">{ui('名册读取失败：{v1}（仍可手填 slug）', { v1: rosterError })}</p>
       )}
 
       {dispatch === undefined ? null : (
         <form className="teams-dispatch" onSubmit={submit}>
           <label className="teams-dispatch-label">
-            队伍
+            {ui('队伍')}
             <input
               className="input teams-dispatch-team"
               value={team}
@@ -624,8 +626,8 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
                 setTeam(event.target.value);
               }}
               list={rosterId}
-              placeholder="队名 slug"
-              aria-label="队伍 slug"
+              placeholder={ui('队名 slug')}
+              aria-label={ui('队伍 slug')}
               autoComplete="off"
             />
             <datalist id={rosterId}>
@@ -637,7 +639,7 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
             </datalist>
           </label>
           <label className="teams-dispatch-label">
-            并行
+            {ui('并行')}
             <input
               className="input teams-dispatch-parallel"
               type="number"
@@ -646,8 +648,8 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
               onChange={(event) => {
                 setParallel(event.target.value);
               }}
-              placeholder="默认"
-              aria-label="最大并行数"
+              placeholder={ui('默认')}
+              aria-label={ui('最大并行数')}
             />
           </label>
           <button
@@ -655,7 +657,7 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
             className="button button-primary teams-dispatch-submit"
             disabled={sending || team.trim() === ''}
           >
-            {sending ? '派工中…' : '派工'}
+            {sending ? ui('派工中…') : ui('派工')}
           </button>
         </form>
       )}
@@ -663,7 +665,7 @@ export function TeamBoards({ load, dispatch, roster, log, stop, retry }: TeamBoa
         <p className="teams-notice" role="status">{notice}</p>
       )}
       {dispatchError === null ? null : (
-        <p className="banner banner-error" role="alert">派工失败：{dispatchError}</p>
+        <p className="banner banner-error" role="alert">{ui('派工失败：{v1}', { v1: dispatchError })}</p>
       )}
 
       {reading && <p className="muted teams-note team-reading">{ui('ui.bb18bc1af4')}</p>}

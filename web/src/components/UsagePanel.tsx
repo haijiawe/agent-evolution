@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { SessionUsage } from '../api/usage';
 import { ApiError } from '../api/client';
+import { t as ui } from '../i18n';
 
 export interface UsagePanelProps {
   session: string;
@@ -49,9 +50,9 @@ export function UsagePanel({ session, load }: UsagePanelProps) {
   }, [load, session, attempt]);
 
   return (
-    <section className="usage-panel" aria-label="会话用量">
+    <section className="usage-panel" aria-label={ui('会话用量')}>
       <div className="usage-head">
-        <h3 className="usage-title">会话用量</h3>
+        <h3 className="usage-title">{ui('会话用量')}</h3>
         <button
           type="button"
           className="button usage-refresh"
@@ -60,62 +61,62 @@ export function UsagePanel({ session, load }: UsagePanelProps) {
             setAttempt((previous) => previous + 1);
           }}
         >
-          {busy ? '读取中…' : '刷新'}
+          {busy ? ui('读取中…') : ui('刷新')}
         </button>
       </div>
       <p className="muted usage-note">
-        只汇总日志里 <code>assistant/message.usage</code> 写下的 token；本版本没有价格表，不显示金额。
+        {ui('只汇总日志里')} <code>assistant/message.usage</code>{ui('写下的 token；本版本没有价格表，不显示金额。')}
       </p>
       {error === null ? null : (
         <p className="banner banner-error" role="alert">
-          用量读取失败：{error}
+          {ui('用量读取失败：{v1}', { v1: error })}
         </p>
       )}
       {usage === null ? (
-        busy ? <p className="muted">读取中…</p> : null
+        busy ? <p className="muted">{ui('读取中…')}</p> : null
       ) : (
         <>
           <dl className="usage-grid">
             <div>
-              <dt>模型</dt>
-              <dd className="mono">{usage.model === '' ? '未知' : usage.model}</dd>
+              <dt>{ui('模型')}</dt>
+              <dd className="mono">{usage.model === '' ? ui('未知') : usage.model}</dd>
             </div>
             <div>
-              <dt>轮次</dt>
+              <dt>{ui('轮次')}</dt>
               <dd className="mono">{thousands(usage.turns)}</dd>
             </div>
             <div>
-              <dt>输入 token</dt>
+              <dt>{ui('输入 token')}</dt>
               <dd className="mono">{thousands(usage.inputTokens)}</dd>
             </div>
             <div>
-              <dt>输出 token</dt>
+              <dt>{ui('输出 token')}</dt>
               <dd className="mono">{thousands(usage.outputTokens)}</dd>
             </div>
             <div>
-              <dt>缓存读</dt>
+              <dt>{ui('缓存读')}</dt>
               <dd className="mono">{thousands(usage.cacheReadTokens)}</dd>
             </div>
             <div>
-              <dt>缓存写</dt>
+              <dt>{ui('缓存写')}</dt>
               <dd className="mono">{thousands(usage.cacheWriteTokens)}</dd>
             </div>
             <div>
-              <dt>最近上下文</dt>
+              <dt>{ui('最近上下文')}</dt>
               <dd className="mono">{thousands(usage.contextTokens)}</dd>
             </div>
             <div>
-              <dt>压缩次数</dt>
+              <dt>{ui('压缩次数')}</dt>
               <dd className="mono">{thousands(usage.compactions)}</dd>
             </div>
           </dl>
           {usage.reportedMessages === 0 ? (
             <p className="banner usage-unreported" role="status">
-              这次会话的上游没有回报 usage，token 数值不可知，不是 0。
+              {ui('这次会话的上游没有回报 usage，token 数值不可知，不是 0。')}
             </p>
           ) : (
             <p className="muted usage-reported">
-              已汇总 {thousands(usage.reportedMessages)} 条带 usage 的助手消息。
+              {ui('已汇总 {v1} 条带 usage 的助手消息。', { v1: thousands(usage.reportedMessages) })}
             </p>
           )}
         </>

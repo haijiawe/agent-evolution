@@ -12,6 +12,7 @@ import {
   goalStatusLabel,
   type Goal,
 } from '../api/goal';
+import { t as ui } from '../i18n';
 
 export interface GoalPanelProps {
   api: HearthApi;
@@ -48,18 +49,22 @@ export function GoalPanel({
 
   const active = current?.status === 'active';
   const status = current === null
-    ? '这个会话还没有目标。'
-    : `${goalStatusLabel(current.status)} · 第 ${currentRound(current)} / ${current.maxRounds} 轮`;
+    ? ui('这个会话还没有目标。')
+    : ui('{v1} · 第 {v2} / {v3} 轮', {
+        v1: goalStatusLabel(current.status),
+        v2: String(currentRound(current)),
+        v3: String(current.maxRounds),
+      });
 
   async function start(): Promise<void> {
     const body = text.trim();
     const budget = Number.parseInt(maxRounds, 10);
     if (body === '') {
-      setError('写一句要持续做的事，再记录目标。');
+      setError(ui('写一句要持续做的事，再记录目标。'));
       return;
     }
     if (!Number.isFinite(budget) || budget < 1) {
-      setError('轮数至少是 1。');
+      setError(ui('轮数至少是 1。'));
       return;
     }
     setBusy(true);
@@ -67,7 +72,7 @@ export function GoalPanel({
     try {
       const next = await api.startGoal(sessionId, body, budget);
       if (next === null) {
-        setError('服务端没有返回目标；刷新后再看一次日志。');
+        setError(ui('服务端没有返回目标；刷新后再看一次日志。'));
         return;
       }
       setCurrent(next);
@@ -87,7 +92,7 @@ export function GoalPanel({
     try {
       const next = await api.endGoal(sessionId, reason, note.trim() || undefined);
       if (next === null) {
-        setError('服务端没有返回目标；刷新后再看一次日志。');
+        setError(ui('服务端没有返回目标；刷新后再看一次日志。'));
         return;
       }
       setCurrent(next);
@@ -101,12 +106,12 @@ export function GoalPanel({
   }
 
   return (
-    <section className="mo-canvas-track" aria-label="目标">
+    <section className="mo-canvas-track" aria-label={ui('目标')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">目标</span>
+        <span className="mo-canvas-title mo-truncate">{ui('目标')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('收起')}>
+          {ui('收起')}
         </button>
       </header>
       <div className="mo-canvas-body goal-panel">
@@ -115,8 +120,10 @@ export function GoalPanel({
           <div className={`goal-current goal-${current.status}`}>
             <p className="goal-current-text">{current.text}</p>
             <p className="goal-current-meta">
-              已继续 {current.rounds} 次
-              {current.nextRound === undefined ? ' · 没有下一轮承诺' : ` · 下一轮 ${current.nextRound}`}
+              {ui('已继续 {v1} 次', { v1: String(current.rounds) })}
+              {current.nextRound === undefined
+                ? ui(' · 没有下一轮承诺')
+                : ui(' · 下一轮 {v1}', { v1: String(current.nextRound) })}
             </p>
           </div>
         )}
@@ -124,12 +131,12 @@ export function GoalPanel({
         {active ? (
           <div className="goal-end">
             <label className="goal-field">
-              <span>结束备注（可选）</span>
+              <span>{ui('结束备注（可选）')}</span>
               <input
                 value={note}
                 maxLength={2000}
                 onChange={(event) => setNote(event.target.value)}
-                placeholder="为什么停在这里"
+                placeholder={ui('为什么停在这里')}
               />
             </label>
             <div className="goal-actions">
@@ -139,7 +146,7 @@ export function GoalPanel({
                 disabled={busy}
                 onClick={() => void end('complete')}
               >
-                标记完成
+                {ui('标记完成')}
               </button>
               <button
                 type="button"
@@ -147,24 +154,24 @@ export function GoalPanel({
                 disabled={busy}
                 onClick={() => void end('blocked')}
               >
-                标记受阻
+                {ui('标记受阻')}
               </button>
             </div>
           </div>
         ) : (
           <div className="goal-start">
             <label className="goal-field">
-              <span>{current === null ? '要持续做什么' : '下一个目标'}</span>
+              <span>{current === null ? ui('要持续做什么') : ui('下一个目标')}</span>
               <textarea
                 value={text}
                 maxLength={2000}
                 rows={3}
                 onChange={(event) => setText(event.target.value)}
-                placeholder="例如：把 P1 的写路径补齐，并让每条拒绝都有测试"
+                placeholder={ui('例如：把 P1 的写路径补齐，并让每条拒绝都有测试')}
               />
             </label>
             <label className="goal-field goal-budget">
-              <span>轮数预算</span>
+              <span>{ui('轮数预算')}</span>
               <input
                 type="number"
                 min={1}
@@ -179,10 +186,10 @@ export function GoalPanel({
               disabled={busy}
               onClick={() => void start()}
             >
-              记录目标
+              {ui('记录目标')}
             </button>
             <p className="goal-hint">
-              记录不会自动开启下一轮；发消息或由 CLI 的 goal 回合继续。
+              {ui('记录不会自动开启下一轮；发消息或由 CLI 的 goal 回合继续。')}
             </p>
           </div>
         )}

@@ -11,6 +11,7 @@
 //      会开启一轮对话的 POST —— 本单不做，所以不做假按钮。
 import type { JSX, ReactNode } from 'react';
 import type { MorrowSchedule } from './types';
+import { t as ui } from '../i18n';
 
 export interface MorrowSchedulesProps {
   schedules: readonly MorrowSchedule[];
@@ -32,7 +33,7 @@ export interface MorrowSchedulesProps {
 }
 
 function formatWhen(ms: number | null): string {
-  if (ms === null) return '不再触发';
+  if (ms === null) return ui('不再触发');
   if (ms <= 0) return '—';
   const date = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
@@ -57,12 +58,12 @@ export function MorrowSchedules({
   onClose,
 }: MorrowSchedulesProps): JSX.Element {
   return (
-    <section className="mo-canvas-track" aria-label="定时任务">
+    <section className="mo-canvas-track" aria-label={ui('定时任务')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">定时任务</span>
+        <span className="mo-canvas-title mo-truncate">{ui('定时任务')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('收起')}>
+          {ui('收起')}
         </button>
       </header>
       <div className="mo-canvas-body">
@@ -78,11 +79,11 @@ export function MorrowSchedules({
         {toolbar}
         {schedules.length === 0 ? (
           <div className="mo-canvas-empty">
-            <p className="mo-canvas-empty-title">还没有定时任务</p>
+            <p className="mo-canvas-empty-title">{ui('还没有定时任务')}</p>
             <p className="mo-canvas-empty-hint">
               {toolbar === undefined
-                ? '用 hearth schedule add 排一条；这里显示的是它写下的注册表。'
-                : '用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。'}
+                ? ui('用 hearth schedule add 排一条；这里显示的是它写下的注册表。')
+                : ui('用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。')}
             </p>
           </div>
         ) : (
@@ -94,9 +95,9 @@ export function MorrowSchedules({
                   {task.rule}
                 </span>
                 <span className="mo-sched-next mo-mono">
-                  下一次 {formatWhen(task.nextMs)}
+                  {ui('下一次 {v1}', { v1: formatWhen(task.nextMs) })}
                 </span>
-                <span className="mo-sched-runs mo-mono">已跑 {task.runs} 次</span>
+                <span className="mo-sched-runs mo-mono">{ui('已跑 {v1} 次', { v1: String(task.runs) })}</span>
                 {rowActions === undefined ? null : (
                   <span className="mo-sched-actions">{rowActions(task)}</span>
                 )}

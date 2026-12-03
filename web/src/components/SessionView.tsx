@@ -625,12 +625,12 @@ export function SessionView({
       />
 
       <details className="session-usage">
-        <summary className="session-usage-summary">成本与上下文</summary>
+        <summary className="session-usage-summary">{ui('成本与上下文')}</summary>
         <UsagePanel session={sessionId} load={(id) => api.usage(id)} />
       </details>
 
       <details className="session-teams">
-        <summary className="session-teams-summary">团队工作板</summary>
+        <summary className="session-teams-summary">{ui('团队工作板')}</summary>
         <TeamBoards
           load={() => api.teams()}
           roster={() => api.teamRoster()}

@@ -13,6 +13,7 @@ import {
   type VerifyReport,
 } from '../api/delivery';
 import { ApiError } from '../api/client';
+import { t as ui } from '../i18n';
 
 export interface CredentialApi {
   load: () => Promise<GithubCredentialStatus>;
@@ -44,9 +45,9 @@ function statusTone(status: string): string {
 
 function VerifyBlock({ report }: { report: VerifyReport }) {
   return (
-    <section className="delivery-block" aria-label="验证结果">
+    <section className="delivery-block" aria-label={ui('验证结果')}>
       <div className="delivery-block-head">
-        <h4 className="delivery-block-title">验证</h4>
+        <h4 className="delivery-block-title">{ui('验证')}</h4>
         <span className={`pill ${report.passed === report.total ? 'delivery-pass' : 'delivery-fail'}`}>
           {verifySummary(report)}
         </span>
@@ -55,7 +56,7 @@ function VerifyBlock({ report }: { report: VerifyReport }) {
       <p className="muted delivery-meta">
         <code>{report.manifest}</code>
         {report.sandbox === '' ? null : <> · sandbox <code>{report.sandbox}</code></>}
-        {report.dryRun ? <> · 只规划，未运行</> : null}
+        {report.dryRun ? <> · {ui('只规划，未运行')}</> : null}
         {report.remote !== undefined ? <> · <code>{report.remote.target}</code></> : null}
       </p>
       {report.error !== undefined && (
@@ -65,10 +66,10 @@ function VerifyBlock({ report }: { report: VerifyReport }) {
         <table className="delivery-table">
           <thead>
             <tr>
-              <th scope="col">阶段</th>
-              <th scope="col">命令</th>
-              <th scope="col">结果</th>
-              <th scope="col">耗时</th>
+              <th scope="col">{ui('阶段')}</th>
+              <th scope="col">{ui('命令')}</th>
+              <th scope="col">{ui('结果')}</th>
+              <th scope="col">{ui('耗时')}</th>
             </tr>
           </thead>
           <tbody>
@@ -88,7 +89,7 @@ function VerifyBlock({ report }: { report: VerifyReport }) {
       )}
       {report.commands.some((command) => command.status === 'fail' && command.output !== '') && (
         <details className="delivery-output">
-          <summary>失败输出</summary>
+          <summary>{ui('失败输出')}</summary>
           {report.commands
             .filter((command) => command.status === 'fail' && command.output !== '')
             .map((command, index) => (
@@ -104,37 +105,37 @@ function VerifyBlock({ report }: { report: VerifyReport }) {
 
 function PullRequestBody({ report }: { report: PrReport }) {
   return (
-    <section className="delivery-block" aria-label="PR 草稿">
+    <section className="delivery-block" aria-label={ui('PR 草稿')}>
       <div className="delivery-block-head">
-        <h4 className="delivery-block-title">PR 草稿</h4>
+        <h4 className="delivery-block-title">{ui('PR 草稿')}</h4>
         <span className="muted delivery-when">{when(report.recordedAt)}</span>
       </div>
-      <p className="delivery-pr-title">{report.title === '' ? '（无标题）' : report.title}</p>
+      <p className="delivery-pr-title">{report.title === '' ? ui('（无标题）') : report.title}</p>
       {report.error !== undefined && (
         <p className="banner banner-error" role="alert">{report.error}</p>
       )}
       {report.git !== undefined && report.git !== null && (
         <p className="muted delivery-meta">
-          分支 <code>{report.git.branch}</code> · 基于 <code>{report.git.base}</code> ·{' '}
-          {report.git.changedFiles} 个文件改动
-          {report.git.clean ? ' · 工作树干净' : ''}
+          {ui('分支')} <code>{report.git.branch}</code> · {ui('基于')} <code>{report.git.base}</code> ·{' '}
+          {report.git.changedFiles} {ui('个文件改动')}
+          {report.git.clean ? ` · ${ui('工作树干净')}` : ''}
         </p>
       )}
       {report.publish !== undefined && report.publish !== null && (
         <p className="delivery-publish">
           {report.publish.pullRequest !== undefined ? (
             <>
-              已创建 PR #{String(report.publish.pullRequest.number)}：
+              {ui('已创建 PR #{v1}：', { v1: String(report.publish.pullRequest.number) })}
               <a href={report.publish.pullRequest.url} target="_blank" rel="noreferrer">
                 {report.publish.pullRequest.url}
               </a>
             </>
           ) : report.publish.error !== undefined ? (
-            <>发布失败：{report.publish.error}</>
+            <>{ui('发布失败：{v1}', { v1: report.publish.error })}</>
           ) : report.publish.attempted ? (
-            <>发布已尝试，没有返回 PR</>
+            <>{ui('发布已尝试，没有返回 PR')}</>
           ) : (
-            <>仅草稿，未发布</>
+            <>{ui('仅草稿，未发布')}</>
           )}
         </p>
       )}
@@ -196,15 +197,15 @@ function PublishForm({
 
   return (
     <form className="delivery-publish-form" onSubmit={submit} data-testid="publish-form">
-      <h4 className="delivery-block-title">创建 PR</h4>
+      <h4 className="delivery-block-title">{ui('创建 PR')}</h4>
       <p className="muted delivery-note">
-        调用 <code>hearth pr --publish</code>：工作树必须干净，不会提交或强推。token
-        可以只随这一次请求发送，也可以使用下方已保存的系统凭据；两者都不回显。创建结果写入本会话的{' '}
-        <code>pr.json</code>，完成后刷新本面板。
+        {ui('运行')} <code>hearth pr --publish</code>
+        {ui('：工作树必须干净，不会提交或强推。token 可以只随这一次请求发送，也可以使用下方已保存的系统凭据；两者都不回显。创建结果写入本会话的')}{' '}
+        <code>pr.json</code>{ui('，完成后刷新本面板。')}
       </p>
       <div className="delivery-publish-row">
         <label>
-          仓库
+          {ui('仓库')}
           <input
             className="input"
             value={repo}
@@ -215,7 +216,7 @@ function PublishForm({
           />
         </label>
         <label>
-          基分支
+          {ui('基分支')}
           <input
             className="input"
             value={base}
@@ -226,7 +227,7 @@ function PublishForm({
           />
         </label>
         <label>
-          标题（可选）
+          {ui('标题（可选）')}
           <input
             className="input"
             value={title}
@@ -235,13 +236,13 @@ function PublishForm({
           />
         </label>
         <label>
-          GitHub token{hasSavedToken ? '（留空使用已保存凭据）' : ''}
+          GitHub token{hasSavedToken ? ui('（留空使用已保存凭据）') : ''}
           <input
             className="input"
             type="password"
             value={token}
             onChange={(event) => setToken(event.target.value)}
-            placeholder={hasSavedToken ? '留空则使用系统凭据' : 'ghp_… / github_pat_…'}
+            placeholder={hasSavedToken ? ui('留空则使用系统凭据') : 'ghp_… / github_pat_…'}
             autoComplete="off"
             spellCheck={false}
             required={!hasSavedToken}
@@ -254,7 +255,7 @@ function PublishForm({
           checked={draft}
           onChange={(event) => setDraft(event.target.checked)}
         />
-        作为草稿 PR 创建
+        {ui('作为草稿 PR 创建')}
       </label>
       <button
         type="submit"
@@ -266,10 +267,10 @@ function PublishForm({
           (token.trim() === '' && !hasSavedToken)
         }
       >
-        {busy ? '启动中…' : '创建 PR'}
+        {busy ? ui('启动中…') : ui('创建 PR')}
       </button>
       {error === null ? null : (
-        <p className="banner banner-error" role="alert">创建失败：{error}</p>
+        <p className="banner banner-error" role="alert">{ui('创建失败：{v1}', { v1: error })}</p>
       )}
     </form>
   );
@@ -319,25 +320,24 @@ function CredentialBox({
   };
 
   return (
-    <section className="delivery-credential" aria-label="GitHub 系统凭据">
-      <h4 className="delivery-block-title">GitHub 系统凭据</h4>
+    <section className="delivery-credential" aria-label={ui('GitHub 系统凭据')}>
+      <h4 className="delivery-block-title">{ui('GitHub 系统凭据')}</h4>
       <p className="muted delivery-note">
-        保存在本机操作系统凭据存储（Windows Credential Manager），不写配置文件、不回显。
-        这里只保存一个令牌；创建 PR 时可以留空自动使用它。
+        {ui('保存在本机操作系统凭据存储（Windows Credential Manager），不写配置文件、不回显。这里只保存一个令牌；创建 PR 时可以留空自动使用它。')}
       </p>
       <p className="delivery-credential-status" data-testid="github-credential-status">
         {status === null
-          ? '读取中…'
+          ? ui('读取中…')
           : status.saved
-            ? `已保存 · ${status.backend}`
+            ? ui('已保存 · {v1}', { v1: status.backend })
             : status.available
-              ? `未保存 · ${status.backend}`
+              ? ui('未保存 · {v1}', { v1: status.backend })
               : status.note}
       </p>
       {status !== null && !status.available ? null : (
         <form className="delivery-credential-form" onSubmit={save}>
           <label>
-            新 token
+            {ui('新 token')}
             <input
               className="input"
               type="password"
@@ -354,7 +354,7 @@ function CredentialBox({
             className="button"
             disabled={busy || token.trim() === ''}
           >
-            {busy ? '保存中…' : '保存到系统凭据'}
+            {busy ? ui('保存中…') : ui('保存到系统凭据')}
           </button>
           {status?.saved === true && (
             <button
@@ -363,13 +363,13 @@ function CredentialBox({
               onClick={remove}
               disabled={busy}
             >
-              删除已保存凭据
+              {ui('删除已保存凭据')}
             </button>
           )}
         </form>
       )}
       {error === null ? null : (
-        <p className="banner banner-error" role="alert">凭据操作失败：{error}</p>
+        <p className="banner banner-error" role="alert">{ui('凭据操作失败：{v1}', { v1: error })}</p>
       )}
     </section>
   );
@@ -392,7 +392,7 @@ export function DeliveryPanel({ report, error, sessionId, publish, credential }:
         if (!live) return;
         setCredentialStatus(null);
         setCredentialError(
-          cause instanceof Error ? cause.message : '读取系统凭据状态失败',
+          cause instanceof Error ? cause.message : ui('读取系统凭据状态失败'),
         );
       },
     );
@@ -407,7 +407,7 @@ export function DeliveryPanel({ report, error, sessionId, publish, credential }:
   return (
     <details className="delivery" data-testid="delivery-panel">
       <summary className="delivery-summary">
-        交付检查
+        {ui('交付检查')}
         {hasVerify || hasPr ? (
           <span className="delivery-badge">
             {hasVerify ? 'verify' : null}
@@ -417,12 +417,12 @@ export function DeliveryPanel({ report, error, sessionId, publish, credential }:
         ) : null}
       </summary>
       <p className="muted delivery-note">
-        verify 仍由命令行运行：<code>hearth verify --session {sessionId}</code>，刷新后读取报告。
-        创建 PR 可用下方表单，也可运行 <code>hearth pr --session {sessionId} --publish</code>。
+        {ui('verify 仍由命令行运行：')}<code>hearth verify --session {sessionId}</code>{ui('，刷新后读取报告。创建 PR 可用下方表单，也可运行')}{' '}
+        <code>hearth pr --session {sessionId} --publish</code>
       </p>
       {accepted !== null && (
         <p className="banner delivery-publish-accepted" role="status">
-          已启动 PR 创建（日志 <code>{accepted.log}</code>）。完成后刷新本面板查看结果。
+          {ui('已启动 PR 创建（日志')} <code>{accepted.log}</code>{ui('）。完成后刷新本面板查看结果。')}
         </p>
       )}
       {credential === undefined ? null : (
@@ -437,7 +437,7 @@ export function DeliveryPanel({ report, error, sessionId, publish, credential }:
       )}
       {credentialError === null ? null : (
         <p className="banner banner-error" role="alert">
-          系统凭据状态读取失败：{credentialError}
+          {ui('系统凭据状态读取失败：{v1}', { v1: credentialError })}
         </p>
       )}
       {publish === undefined ? null : (
@@ -449,14 +449,14 @@ export function DeliveryPanel({ report, error, sessionId, publish, credential }:
         />
       )}
       {error !== undefined && error !== null && (
-        <p className="banner banner-error" role="alert">交付报告读取失败：{error}</p>
+        <p className="banner banner-error" role="alert">{ui('交付报告读取失败：{v1}', { v1: error })}</p>
       )}
       {report === null && error === undefined ? (
-        <p className="muted delivery-empty">读取中…</p>
+        <p className="muted delivery-empty">{ui('读取中…')}</p>
       ) : null}
       {report !== null && !hasVerify && !hasPr && (
         <p className="muted delivery-empty">
-          还没有记录。这个会话没有跑过 verify，也没有生成过 PR 草稿。
+          {ui('还没有记录。这个会话没有跑过 verify，也没有生成过 PR 草稿。')}
         </p>
       )}
       {report?.verify !== undefined && <VerifyBlock report={report.verify} />}

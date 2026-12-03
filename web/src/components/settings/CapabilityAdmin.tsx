@@ -5,6 +5,7 @@
 // which asks the CLI; a failure is printed instead of an empty list, and a
 // disabled skill still shows its directory so the operator can find the file.
 import { useState } from 'react';
+import { t as ui } from '../../i18n';
 import type {
   McpReport,
   MutationReply,
@@ -48,7 +49,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
     setNotice(null);
     action()
       .then((reply) => {
-        setNotice(reply.message || `${reply.name}: ${reply.enabled ? '已启用' : '已停用'}`);
+        setNotice(reply.message || `${reply.name}: ${reply.enabled ? ui('已启用') : ui('已停用')}`);
         after();
       })
       .catch((cause: unknown) => setError(messageOf(cause)))
@@ -76,31 +77,41 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
   };
 
   return (
-    <section className="settings-capability-admin" aria-label="技能与 MCP 管理">
+    <section className="settings-capability-admin" aria-label={ui('cap.admin.title')}>
       {error === null ? null : (
         <p className="banner banner-error" role="alert">{error}</p>
       )}
       {notice === null ? null : <p className="settings-note" role="status">{notice}</p>}
 
       <details className="settings-capability-block">
-        <summary>技能（安装与启停）</summary>
+        <summary>{ui('cap.skills.title')}</summary>
         <p className="settings-note">
-          停用是把 <code>SKILL.md</code> 改名为 <code>SKILL.md.disabled</code>，不删除文件；
-          安装是复制一个本地目录到第一个技能根。新会话才会看到变化。
+          {ui('cap.skills.disable.prefix')} <code>SKILL.md</code>{' '}
+          {ui('cap.skills.disable.middle')} <code>SKILL.md.disabled</code>
+          {ui('cap.skills.disable.suffix')}
         </p>
         <button type="button" className="button" onClick={loadSkills} disabled={busy !== null}>
-          {busy === 'skills' ? '读取中…' : skills === null ? '读取技能列表' : '刷新技能列表'}
+          {busy === 'skills'
+            ? ui('cap.loading')
+            : skills === null
+              ? ui('cap.skills.load')
+              : ui('cap.skills.refresh')}
         </button>
         {skills === null ? null : (
           <>
             <p className="settings-note">
-              根：{skills.roots.length === 0 ? '未配置' : skills.roots.join('、')}
+              {ui('cap.skills.roots', {
+                v1:
+                  skills.roots.length === 0
+                    ? ui('cap.skills.roots.none')
+                    : skills.roots.join(', '),
+              })}
             </p>
             <ul className="settings-capability-list">
               {skills.skills.map((skill) => (
                 <li key={`${skill.root}/${skill.name}`}>
                   <code>{skill.name}</code>
-                  <span className="muted">{skill.enabled ? '已启用' : '已停用'}</span>
+                  <span className="muted">{skill.enabled ? ui('已启用') : ui('已停用')}</span>
                   <button
                     type="button"
                     className="button"
@@ -113,7 +124,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
                       )
                     }
                   >
-                    {skill.enabled ? '停用' : '启用'}
+                    {skill.enabled ? ui('停用') : ui('启用')}
                   </button>
                 </li>
               ))}
@@ -137,31 +148,36 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
           }}
         >
           <label>
-            本地技能目录
+            {ui('cap.skills.dir')}
             <input
               className="input"
               value={skillDir}
-              placeholder="D:\\skills\\my-skill（须含 SKILL.md）"
+              placeholder={ui('cap.skills.dir.placeholder')}
               onChange={(event) => setSkillDir(event.target.value)}
             />
           </label>
           <button type="submit" className="button" disabled={busy !== null || skillDir.trim() === ''}>
-            {busy === 'skill-install' ? '安装中…' : '安装'}
+            {busy === 'skill-install' ? ui('cap.skills.installing') : ui('安装')}
           </button>
         </form>
       </details>
 
       <details className="settings-capability-block">
-        <summary>MCP（安装与启停）</summary>
+        <summary>{ui('cap.mcp.title')}</summary>
         <p className="settings-note">
-          启停只改 <code>config.json</code> 里的 <code>disabled</code>，条目和命令都保留；
-          新会话才会连接或跳过它。
+          {ui('cap.mcp.toggle.prefix')} <code>config.json</code>{' '}
+          {ui('cap.mcp.toggle.middle')} <code>disabled</code>
+          {ui('cap.mcp.toggle.suffix')}
         </p>
         <button type="button" className="button" onClick={loadMcp} disabled={busy !== null}>
-          {busy === 'mcp' ? '读取中…' : mcp === null ? '读取 MCP 列表' : '刷新 MCP 列表'}
+          {busy === 'mcp'
+            ? ui('cap.loading')
+            : mcp === null
+              ? ui('cap.mcp.load')
+              : ui('cap.mcp.refresh')}
         </button>
         {mcp === null ? null : mcp.servers.length === 0 ? (
-          <p className="settings-note">config.json 里没有 MCP 服务器。</p>
+          <p className="settings-note">{ui('cap.mcp.empty')}</p>
         ) : (
           <ul className="settings-capability-list">
             {mcp.servers.map((server) => (
@@ -171,7 +187,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
                   {server.transport} · {server.url || server.command.join(' ')}
                 </span>
                 <span className={server.complete ? 'muted' : 'banner banner-error'}>
-                  {server.problem || (server.complete ? '可启动' : '配置不完整')}
+                  {server.problem || (server.complete ? ui('cap.mcp.ready') : ui('cap.mcp.incomplete'))}
                 </span>
                 <button
                   type="button"
@@ -185,7 +201,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
                     )
                   }
                 >
-                  {server.enabled ? '停用' : '启用'}
+                  {server.enabled ? ui('停用') : ui('启用')}
                 </button>
                 <button
                   type="button"
@@ -195,7 +211,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
                     perform(`mcp-remove:${server.name}`, () => client.removeMcp(server.name), loadMcp)
                   }
                 >
-                  删除
+                  {ui('删除')}
                 </button>
               </li>
             ))}
@@ -210,7 +226,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
             const command = mcpCommand.trim() === '' ? [] : mcpCommand.trim().split(/\s+/);
             const url = mcpUrl.trim();
             if (command.length === 0 && url === '') {
-              setError('至少填一个启动命令或一个 HTTP URL');
+              setError(ui('cap.mcp.needTarget'));
               return;
             }
             perform(
@@ -231,16 +247,16 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
           }}
         >
           <label>
-            名称
+            {ui('cap.mcp.name')}
             <input
               className="input"
               value={mcpName}
-              placeholder="例如 filesystem"
+              placeholder={ui('cap.mcp.name.placeholder')}
               onChange={(event) => setMcpName(event.target.value)}
             />
           </label>
           <label>
-            stdio 命令（空格分隔，可选）
+            {ui('cap.mcp.command')}
             <input
               className="input"
               value={mcpCommand}
@@ -249,7 +265,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
             />
           </label>
           <label>
-            或 HTTP URL
+            {ui('cap.mcp.url')}
             <input
               className="input"
               value={mcpUrl}
@@ -258,7 +274,7 @@ export function CapabilityAdmin({ client }: { client: CapabilityAdminClient }) {
             />
           </label>
           <button type="submit" className="button" disabled={busy !== null || mcpName.trim() === ''}>
-            {busy === 'mcp-install' ? '写入中…' : '添加'}
+            {busy === 'mcp-install' ? ui('写入中…') : ui('添加')}
           </button>
         </form>
       </details>

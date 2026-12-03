@@ -84,7 +84,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
             setActionError(null);
           }}
         >
-          {spawnOpen ? '收起' : '新建子代理'}
+          {spawnOpen ? ui('收起') : ui('新建子代理')}
         </button>
         {spawnOpen ? (
           <form
@@ -100,7 +100,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                 .then(() => {
                   setSpawnText('');
                   setSpawnOpen(false);
-                  setNotice('已创建子代理；它写入自己的日志，完成后出现在列表里');
+                  setNotice(ui('已创建子代理；它写入自己的日志，完成后出现在列表里'));
                 })
                 .catch((cause: unknown) => {
                   setActionError(cause instanceof Error ? cause.message : String(cause));
@@ -109,14 +109,14 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
             }}
           >
             <p className="muted subagent-spawn-note">
-              新建一个纯对话子代理（不装配工具）。它有自己的会话日志，父会话只记录目录行。
+              {ui('新建一个纯对话子代理（不装配工具）。它有自己的会话日志，父会话只记录目录行。')}
             </p>
             <textarea
               className="input subagent-prompt-text"
               value={spawnText}
               rows={3}
-              placeholder="这个子代理要做什么"
-              aria-label="新子代理的指令"
+              placeholder={ui('这个子代理要做什么')}
+              aria-label={ui('新子代理的指令')}
               onChange={(event) => setSpawnText(event.target.value)}
             />
             <button
@@ -124,7 +124,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
               className="button button-primary"
               disabled={busy !== null || spawnText.trim() === ''}
             >
-              {busy === 'spawn' ? '创建中…' : '创建'}
+              {busy === 'spawn' ? ui('创建中…') : ui('创建')}
             </button>
           </form>
         ) : null}
@@ -138,11 +138,11 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
       {spawnForm}
       {notice === null ? null : <p className="subagents-notice" role="status">{notice}</p>}
       {actionError === null ? null : (
-        <p className="banner banner-error" role="alert">子代理操作失败：{actionError}</p>
+        <p className="banner banner-error" role="alert">{ui('子代理操作失败：{v1}', { v1: actionError })}</p>
       )}
       {rows.length === 0 ? (
         onSpawn === undefined ? (
-          <p className="subagents-empty">没有子代理。</p>
+          <p className="subagents-empty">{ui('没有子代理。')}</p>
         ) : null
       ) : (
       <ul className="subagent-list">
@@ -176,7 +176,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                   setActionError(null);
                 }}
               >
-                派工
+                {ui('派工')}
               </button>
             ) : null}
             {onInterrupt !== undefined && row.timing?.active === true ? (
@@ -185,10 +185,10 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                 className="button subagent-action subagent-stop"
                 disabled={busy !== null}
                 onClick={() => {
-                  run(`stop:${row.sessionId}`, () => onInterrupt(row.sessionId), `已请求停止 ${row.name ?? row.sessionId}`);
+                  run(`stop:${row.sessionId}`, () => onInterrupt(row.sessionId), ui('已请求停止 {v1}', { v1: row.name ?? row.sessionId }));
                 }}
               >
-                {busy === `stop:${row.sessionId}` ? '停止中…' : '停止'}
+                {busy === `stop:${row.sessionId}` ? ui('停止中…') : ui('停止')}
               </button>
             ) : null}
             {target === row.sessionId && onPrompt !== undefined ? (
@@ -201,7 +201,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                   run(
                     `prompt:${row.sessionId}`,
                     () => onPrompt(row.sessionId, trimmed),
-                    `已派工给 ${row.name ?? row.sessionId}；进度看子代理日志`,
+                    ui('已派工给 {v1}；进度看子代理日志', { v1: row.name ?? row.sessionId }),
                   );
                 }}
               >
@@ -209,8 +209,8 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                   className="input subagent-prompt-text"
                   value={text}
                   rows={2}
-                  placeholder="追加一轮的指令"
-                  aria-label={`给 ${row.name ?? row.sessionId} 的指令`}
+                  placeholder={ui('追加一轮的指令')}
+                  aria-label={ui('给 {v1} 的指令', { v1: row.name ?? row.sessionId })}
                   onChange={(event) => {
                     setText(event.target.value);
                   }}
@@ -220,7 +220,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                   className="button button-primary"
                   disabled={busy !== null || text.trim() === ''}
                 >
-                  {busy === `prompt:${row.sessionId}` ? '派工中…' : '发送'}
+                  {busy === `prompt:${row.sessionId}` ? ui('派工中…') : ui('发送')}
                 </button>
                 <button
                   type="button"
@@ -230,7 +230,7 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
                     setText('');
                   }}
                 >
-                  取消
+                  {ui('取消')}
                 </button>
               </form>
             ) : null}
