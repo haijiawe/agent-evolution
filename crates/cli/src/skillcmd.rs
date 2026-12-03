@@ -42,12 +42,19 @@ of disappearing from the roster.
 commands:
   list                 every skill the scanner accepted, with the root it came from
   show <name>          print one skill's path and body
+  disable <name>       rename its SKILL.md to SKILL.md.disabled (the scanner
+                       then skips it; nothing is deleted)
+  enable <name>        rename SKILL.md.disabled back to SKILL.md
+  install --from <dir> copy one skill directory into the first writable root
 
 flags:
   --json               machine-readable output
   --data-dir <dir>     data directory (default: the hearth home's configured dataDir)
   --root <dir>         skill root; may be repeated (default: the configured skill
                        roots, then <dataDir>/skills)
+  --from <dir>         the skill directory to install (must contain SKILL.md)
+  --as <name>          install under this name instead of the source directory
+  --force              replace an existing installed directory
   -h, --help           this message
 
 stdout: the listing or the skill. Skipped entries and warnings go to stderr,
@@ -56,13 +63,16 @@ verbatim, because those are the reason a skill is missing from the listing.
 exit codes: 0 ok, 1 failure, 2 usage
 ";
 
-const VALUE_FLAGS: &[&str] = &["data-dir", "root"];
+const VALUE_FLAGS: &[&str] = &["data-dir", "root", "from", "as"];
 
 #[derive(Debug, Default)]
 struct Options {
     json: bool,
     data_dir: String,
     roots: Vec<String>,
+    from: String,
+    rename: String,
+    force: bool,
 }
 
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
@@ -99,6 +109,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     match command.as_str() {
         "list" => list(&set, &roots, opt.json, stdout, stderr),
         "show" => show(&set, &reordered, opt.json, stdout, stderr),
+        "disable" => toggle(&set, &roots, &reordered, false, stdout, stderr),
+        "enable" => toggle(&set, &roots, &reordered, true, stdout, stderr),
+        "install" => install(&opt, &roots, stdout, stderr),
         other => {
             let _ = writeln!(stderr, "hearth skill: unknown command {other:?}\n\n{USAGE}");
             EXIT_USAGE
@@ -153,6 +166,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
             "json" if inline.is_none() => opt.json = true,
             "data-dir" => opt.data_dir = take(&mut i)?,
             "root" => opt.roots.push(take(&mut i)?),
+            "from" => opt.from = take(&mut i)?,
+            "as" => opt.rename = take(&mut i)?,
+            "force" if inline.is_none() => opt.force = true,
             "" => {}
             other => {
                 let _ = writeln!(stderr, "hearth skill: unknown flag --{other}");
@@ -424,6 +440,337 @@ fn known(set: &SkillSet) -> String {
 fn usage(stderr: &mut dyn Write, message: &str) -> i32 {
     let _ = writeln!(stderr, "hearth skill: {message}\n\n{USAGE}");
     EXIT_USAGE
+}
+
+fn toggle(
+    set: &SkillSet,
+    roots: &[PathBuf],
+    args: &[String],
+    enable: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    let Some(name) = args.iter().find(|arg| !arg.starts_with('-')) else {
+        return usage(
+            stderr,
+            if enable {
+                "enable needs a skill name"
+            } else {
+                "disable needs a skill name"
+            },
+        );
+    };
+    // Positionals include the command itself; the name is the first bare word
+    // after it. `args` is the reordered argv, so skip the command token.
+    let Some(name) = args
+        .iter()
+        .skip_while(|arg| arg.as_str() != "disable" && arg.as_str() != "enable")
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        .or(Some(name))
+    else {
+        return EXIT_USAGE;
+    };
+    if enable {
+        let found = match disabled_skill(roots, name) {
+            Ok(path) => path,
+            Err(message) => {
+                let _ = writeln!(stderr, "hearth skill: {message}");
+                return EXIT_FAILURE;
+            }
+        };
+        let target = found.with_file_name("SKILL.md");
+        if target.exists() {
+            let _ = writeln!(
+                stderr,
+                "hearth skill: {} already has a SKILL.md; refusing to overwrite it",
+                target.display()
+            );
+            return EXIT_FAILURE;
+        }
+        if let Err(error) = std::fs::rename(&found, &target) {
+            let _ = writeln!(stderr, "hearth skill: rename {}: {error}", found.display());
+            return EXIT_FAILURE;
+        }
+        let _ = writeln!(stdout, "enabled {name} ({})", target.display());
+        return EXIT_OK;
+    }
+    let Some(skill) = set.skills.iter().find(|skill| skill.name == *name) else {
+        let _ = writeln!(
+            stderr,
+            "hearth skill: no enabled skill named {name:?} (known: {})",
+            known(set)
+        );
+        return EXIT_FAILURE;
+    };
+    let source = PathBuf::from(&skill.path);
+    let target = source.with_file_name("SKILL.md.disabled");
+    if target.exists() {
+        let _ = writeln!(
+            stderr,
+            "hearth skill: {} already exists; refusing to overwrite it",
+            target.display()
+        );
+        return EXIT_FAILURE;
+    }
+    if let Err(error) = std::fs::rename(&source, &target) {
+        let _ = writeln!(stderr, "hearth skill: rename {}: {error}", source.display());
+        return EXIT_FAILURE;
+    }
+    let _ = writeln!(stdout, "disabled {name} ({})", target.display());
+    EXIT_OK
+}
+
+fn disabled_skill(roots: &[PathBuf], name: &str) -> std::result::Result<PathBuf, String> {
+    for root in roots {
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.filter_map(std::result::Result::ok) {
+            let path = entry.path().join("SKILL.md.disabled");
+            if !path.is_file() {
+                continue;
+            }
+            let title = frontmatter_name(&path)
+                .unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+            if title == name {
+                return Ok(path);
+            }
+        }
+    }
+    Err(format!("no disabled skill named {name:?}"))
+}
+
+fn frontmatter_name(path: &Path) -> Option<String> {
+    let body = std::fs::read_to_string(path).ok()?;
+    let mut lines = body.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        let line = line.trim();
+        if line == "---" {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("name:") {
+            let value = value.trim().trim_matches('"').trim_matches('\'');
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn install(
+    opt: &Options,
+    roots: &[PathBuf],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    if opt.from.trim().is_empty() {
+        return usage(stderr, "install needs --from <skill directory>");
+    }
+    let source = PathBuf::from(opt.from.trim());
+    if !source.join("SKILL.md").is_file() {
+        let _ = writeln!(stderr, "hearth skill: {} has no SKILL.md", source.display());
+        return EXIT_FAILURE;
+    }
+    let Some(root) = roots.first() else {
+        let _ = writeln!(stderr, "hearth skill: no skill root is configured");
+        return EXIT_FAILURE;
+    };
+    let directory = if opt.rename.trim().is_empty() {
+        source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        opt.rename.trim().to_string()
+    };
+    if directory.is_empty()
+        || directory == "."
+        || directory == ".."
+        || directory.contains('/')
+        || directory.contains('\\')
+    {
+        let _ = writeln!(stderr, "hearth skill: invalid install name {directory:?}");
+        return EXIT_FAILURE;
+    }
+    let destination = root.join(&directory);
+    if destination.exists() {
+        if !opt.force {
+            let _ = writeln!(
+                stderr,
+                "hearth skill: {} already exists (use --force to replace it)",
+                destination.display()
+            );
+            return EXIT_FAILURE;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&destination) {
+            let _ = writeln!(
+                stderr,
+                "hearth skill: remove {}: {error}",
+                destination.display()
+            );
+            return EXIT_FAILURE;
+        }
+    }
+    if let Err(error) = copy_tree(&source, &destination) {
+        let _ = writeln!(stderr, "hearth skill: install: {error}");
+        let _ = std::fs::remove_dir_all(&destination);
+        return EXIT_FAILURE;
+    }
+    // Installed means the same scanner that feeds the model accepts it. A copy
+    // that lands on disk but is skipped for broken frontmatter is not installed.
+    match hearth_skill::scan(std::slice::from_ref(root)) {
+        Ok(set)
+            if set
+                .skills
+                .iter()
+                .any(|skill| Path::new(&skill.dir).ends_with(&directory)) =>
+        {
+            let _ = writeln!(stdout, "installed {directory} into {}", root.display());
+            EXIT_OK
+        }
+        Ok(set) => {
+            let _ = std::fs::remove_dir_all(&destination);
+            let _ = writeln!(
+                stderr,
+                "hearth skill: the copied skill was rejected by the scanner: {}",
+                set.skipped.join("; ")
+            );
+            EXIT_FAILURE
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&destination);
+            let _ = writeln!(stderr, "hearth skill: scan after install: {error}");
+            EXIT_FAILURE
+        }
+    }
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = destination.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The settings page's skill list: accepted skills plus disabled ones.
+pub fn catalog() -> std::result::Result<hearth_server::control_route::SkillsReport, String> {
+    let opt = Options::default();
+    let roots = resolve_roots(&opt);
+    let set = hearth_skill::scan(&roots).map_err(|error| error.to_string())?;
+    let mut skills: Vec<hearth_server::control_route::SkillEntry> = set
+        .skills
+        .iter()
+        .map(|skill| hearth_server::control_route::SkillEntry {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            root: root_of(skill, &roots),
+            dir: skill.dir.clone(),
+            path: skill.path.clone(),
+            enabled: true,
+        })
+        .collect();
+    for root in &roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.filter_map(std::result::Result::ok) {
+            let path = entry.path().join("SKILL.md.disabled");
+            if !path.is_file() {
+                continue;
+            }
+            let name = frontmatter_name(&path)
+                .unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+            if skills.iter().any(|skill| skill.name == name) {
+                continue;
+            }
+            skills.push(hearth_server::control_route::SkillEntry {
+                name,
+                description: String::new(),
+                root: root.to_string_lossy().into_owned(),
+                dir: entry.path().to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
+                enabled: false,
+            });
+        }
+    }
+    Ok(hearth_server::control_route::SkillsReport {
+        roots: roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect(),
+        skills,
+    })
+}
+
+/// The CLI half of the settings-page switch. It reuses the same rename the
+/// command uses, so the panel and the command cannot disagree.
+pub fn set_enabled(
+    name: &str,
+    enabled: bool,
+) -> std::result::Result<hearth_server::control_route::MutationReply, String> {
+    let opt = Options::default();
+    let roots = resolve_roots(&opt);
+    let set = hearth_skill::scan(&roots).map_err(|error| error.to_string())?;
+    let command = if enabled { "enable" } else { "disable" };
+    let args = vec![command.to_string(), name.to_string()];
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = toggle(&set, &roots, &args, enabled, &mut out, &mut err);
+    if code != EXIT_OK {
+        return Err(String::from_utf8_lossy(&err).trim().to_string());
+    }
+    Ok(hearth_server::control_route::MutationReply {
+        name: name.to_string(),
+        enabled,
+        message: String::from_utf8_lossy(&out).trim().to_string(),
+    })
+}
+
+pub fn install_dir(
+    from: &str,
+    rename: &str,
+    force: bool,
+) -> std::result::Result<hearth_server::control_route::MutationReply, String> {
+    let target = if rename.trim().is_empty() {
+        Path::new(from)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        rename.to_string()
+    };
+    let opt = Options {
+        from: from.to_string(),
+        rename: target.clone(),
+        force,
+        ..Options::default()
+    };
+    let roots = resolve_roots(&opt);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = install(&opt, &roots, &mut out, &mut err);
+    if code != EXIT_OK {
+        return Err(String::from_utf8_lossy(&err).trim().to_string());
+    }
+    Ok(hearth_server::control_route::MutationReply {
+        name: target,
+        enabled: true,
+        message: String::from_utf8_lossy(&out).trim().to_string(),
+    })
 }
 
 #[cfg(test)]

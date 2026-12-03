@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hearth_server::api::Options;
+use hearth_server::api::{Options, StaticSource};
 use hearth_server::Server;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -33,6 +33,10 @@ struct Fixture {
 
 impl Fixture {
     fn start(label: &str) -> Self {
+        Self::start_with(label, StaticSource::Embedded)
+    }
+
+    fn start_with(label: &str, static_source: StaticSource) -> Self {
         let data_dir = std::env::temp_dir().join(format!(
             "hearth-static-gzip-{}-{}-{}",
             label,
@@ -45,6 +49,7 @@ impl Fixture {
             addr: "127.0.0.1:0".to_string(),
             data_dir: data_dir.clone(),
             version: "static-gzip-test".to_string(),
+            static_source,
             ..Options::default()
         };
         let server = Server::new(options).expect("start server");
@@ -180,6 +185,42 @@ fn q_zero_is_a_refusal_not_a_request() {
         "q=0 is an explicit refusal; compressing anyway makes the body unreadable"
     );
     assert!(body.starts_with(b"<!doctype html>"));
+}
+
+#[test]
+fn a_windows_drive_relative_static_path_falls_back_to_the_shell() {
+    let base = std::env::temp_dir().join(format!(
+        "hearth-static-dir-{}-{}",
+        std::process::id(),
+        NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+    ));
+    let site = base.join("site");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&site).expect("site");
+    fs::write(
+        site.join("index.html"),
+        "<!doctype html><title>shell</title>",
+    )
+    .expect("index");
+    fs::write(base.join("secret.txt"), "TOP SECRET").expect("secret");
+
+    let fixture = Fixture::start_with("drive-relative", StaticSource::Dir(site));
+    // No Authorization on purpose: static assets are public, and the attack was
+    // that this path reached a file outside the asset root *without* a token.
+    let (status, _, body) = fixture.get("/C:../secret.txt", &[]);
+    assert_eq!(status, 200);
+    assert!(
+        !body
+            .windows(b"TOP SECRET".len())
+            .any(|w| w == b"TOP SECRET"),
+        "a drive-relative segment must not read beside the asset root"
+    );
+    assert!(
+        body.windows(b"<!doctype html>".len())
+            .any(|w| w == b"<!doctype html>"),
+        "a refused asset path falls back to the SPA shell"
+    );
+    let _ = fs::remove_dir_all(base);
 }
 
 #[test]

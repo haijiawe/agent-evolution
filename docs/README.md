@@ -2,18 +2,18 @@
 
 这棵树是 `hearth`，一个 Rust 实现：二十六个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：39 个事件用例、57 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
 
-下面每一篇文档都属于两类之一，而类别很重要：**决策**（decision）记录某件事为什么是现在这样，并且不该自行改变；**记录**（record）是对已经发生的工作的叙述，带提交和数字，预期是收尾而不是继续延长。一个已经执行完的计划留在树里就是记录，因为它里面的验收标准是那份工作形状唯一的书面出处。
+下面每一篇文档主要属于三类：**决策**（decision）记录某件事为什么是现在这样，并且不该自行改变；**记录**（record）是对已经发生的工作的叙述，带提交和数字，预期是收尾而不是继续延长；**手册**（handbook）面向使用者与维护者，按任务组织，不替代决策与记录。一个已经执行完的计划留在树里就是记录，因为它里面的验收标准是那份工作形状唯一的书面出处。
 
 编号从 08 开始，是因为 01–07 写在被本树取代的那棵 Go 树里，并在 2026-11-17 随它一起删除。保留这些编号而不是重新压实，是为了让既有引用（`docs/contracts/` 里、各 crate README 里、提交里的引用）仍能解析；这个目录里没有缺东西——本来就没有过 01 可丢。后面的文档提到某个已退役编号时，会说清楚这一点，并给出它实际指的是哪一节。
 
-`ls docs` 会显示 31 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：决策（为什么长这样）、生态（对树外的人承诺什么）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
+`ls docs` 会显示 32 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：手册（怎么用）、规划（还没发生的）、决策（为什么长这样）、生态（对树外的人承诺什么）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
 
 ## 从这里开始
 
 | 如果你想 | 读 |
 | --- | --- |
 | 知道这棵树是什么、怎么构建 | [../README.md](../README.md) |
-| 想快速知道这棵树能做什么、agent 有哪些能力 | [manual.md](manual.md)（说明书；不是决策也不是记录） |
+| 想快速知道这棵树能做什么、agent 有哪些能力 | [manual.md](manual.md)（手册总览；分册见下） |
 | 从别人手里接过这棵树 | [13-handover.md](13-handover.md) |
 | 知道一次改动必须遵守哪些规则 | [../AGENTS.md](../AGENTS.md) |
 | 知道什么被冻结、不许动 | [contracts/README.md](contracts/README.md) |
@@ -21,6 +21,28 @@
 | 规划下一块工作 | [agent-gaps.md](agent-gaps.md)（缺什么的账本） |
 | 搭 SSH 远端工作区 | [19-adr-remote-workspace.md](19-adr-remote-workspace.md)（共享树怎么接、只读树为什么被拒）；远端文件工具与 `web --ssh-fs` 的文件面/终端见 [20-adr-remote-filesystem.md](20-adr-remote-filesystem.md) |
 | 判断某个文件/功能是被删了，还是从没存在过 | [removals.md](removals.md)（删除与改名台账） |
+
+## 手册分册 —— 使用者与维护者的主线
+
+[manual.md](manual.md) 是总览；正文按用途拆成五册，避免把教程、操作指南、参考与解释混在
+一个文件里：
+
+| 分册 | 回答什么 | 类型 |
+| --- | --- | --- |
+| [概述与快速开始](manual/overview.md) | 定位、技术栈与版本基线、构建、首次运行 | 教程 + 解释 |
+| [使用与能力](manual/using.md) | 工具、沙箱、目标、技能、子代理、工作台、界面 | 操作指南 + 参考 |
+| [架构与安全](manual/architecture.md) | 事件日志、执行流程、crate 分层、安全模型 | 解释 |
+| [参考与运维](manual/reference.md) | CLI、HTTP/WS、构建、发布、边界 | 参考 |
+| [验证记录与限制](manual/verification.md) | 本机实测证据与明确不声称的能力 | 记录 |
+
+`ls docs` 只数顶层 Markdown；`manual/` 下的分册不计入上面那个 32，但同样受
+`check-links.cjs` 检查。
+
+## 规划 —— 还没发生的
+
+| 文档 | 回答什么、谁读 | 状态 |
+| --- | --- | --- |
+| [27 通用 Agent 路线](27-general-agent-roadmap.md) | 从编码宿主到本地通用工作台还缺什么、按什么顺序补、每波的验收——下一轮规划者 | 提案（2026-12-02）；Office 原生 CLI 已支持 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工 |
 
 ## 决策 —— 为什么长成这个样子
 
@@ -74,7 +96,7 @@
 | [ci](ci.md) | CI 跑什么、每轮跑到了什么、哪些只是排练过——工作流编辑者 | 已交付 |
 | [release](release.md) | 一个产物声称什么、不声称什么——发布构建者 | 已交付 |
 | [web-ui](web-ui.md) | 10k 事件的转录能不能稳住 60 fps——转录负责人 | 已交付 |
-| [office](office-run.md) | Office 技能是不是真的产出了文档——技能编辑者 | 已交付 |
+| [office](office-run.md) | Python 版 Office 技能当时产出了什么、缺了什么——历史记录 | 历史记录（已被原生 `hearth office` 取代） |
 
 ## 契约 —— 冻结的接口面
 
@@ -89,9 +111,9 @@
 
 ## 状态，照着诚实的读法
 
-`已交付` 是文档自身的证据，不是这张表的看法。[08](08-rust-port.md) 和 [bench](bench.md) 的抬头行曾经自相矛盾（"accepted, in progress" 底下配一张每波都已进场的波次表；"no baseline has been recorded" 底下配一个有三行的基线文件），做法是改正它们，而不是留着一个已知的谎。[09](09-platform-tier.md) 是故意 `部分交付` 的：P1–P5 已进，而它刻意没造的那一项是纯 Rust 文档写出器——它的 §5 说，只有当"装一个二进制就能用"成为硬需求时，这东西才值得写。
+`已交付` 是文档自身的证据，不是这张表的看法。[08](08-rust-port.md) 和 [bench](bench.md) 的抬头行曾经自相矛盾（"accepted, in progress" 底下配一张每波都已进场的波次表；"no baseline has been recorded" 底下配一个有三行的基线文件），做法是改正它们，而不是留着一个已知的谎。[09](09-platform-tier.md) 是 `部分交付`：P1–P4 已进；它当时刻意没造纯 Rust 文档写出器，这个判断已在 2026-12-02 被 [27](27-general-agent-roadmap.md) 改写为“原生 Rust、CLI 先行”，并落地为 `hearth office` 的 DOCX/XLSX 读写与 PPTX 标题/要点读写。
 [ci](ci.md) 与 [release](release.md) 作为文档已交付，两者现在描述的都是真跑过的运行，在托管 runner 上，带 run id。
-[office](office-run.md) 是同一类记录，对象是 Office 技能：随树发布的指令产出了什么、缺了什么、什么从未被验证。
+[office](office-run.md) 是同一类历史记录，对象是 Python 版 Office 技能：随树发布的指令当时产出了什么、缺了什么、什么从未被验证。
 [dsh vs hearth](dsh-vs-hearth.md) 一开头就写明版本边界——它读的是 rc.5 源码，却复用 rc.1 的性能数字，并在下任何结论之前先声明这一点；[dsh 对比](dsh-comparison.md) 则是那些数字及其测量方法所在之处，这就是两者分成两个文件而不是一个的原因。
 [agent 对比](agent-comparison.md) 把同一份 rc.5 源码收窄到 agent 执行层：循环形状、inbox、扩展点、流式记账、取消、子代理、team/goal 与压缩。它把 `hearth` 读作 `forge-go` 的 Rust 移植（`forge-go` 由 DSH 团队写成），所以两者不同之处是两个各自演化的设计之间的差异，不是移植 bug；
 [agent 缺口](agent-gaps.md) 是 DSH 有而本树没有的东西的账本，评级 P0–P2，规划下一波时打开的就是它。当这张表和某篇文档冲突时，文档是事实来源，表才是 bug。

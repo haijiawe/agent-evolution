@@ -36,6 +36,101 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/providers",
+        purpose: "本进程启动时使用的线路、模型、协议、端点与凭据来源（只读快照）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/select",
+        purpose: "切换 config.json 里的线路与模型；只对已有凭据的线路成功，重启后生效",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/key",
+        purpose: "为一条 API-key 线路写入凭据并切换过去；key 不进入响应或日志",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/oauth",
+        purpose: "为一条 OAuth 线路启动浏览器登录，返回可轮询的登录句柄",
+    },
+    Route {
+        method: "GET",
+        path: "/api/providers/oauth/{id}",
+        purpose: "读取浏览器登录的授权地址、用户码与状态（不含令牌）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/probe",
+        purpose: "向一条线路发一次最小的真实请求，报告状态与延迟；失败也是 200",
+    },
+    Route {
+        method: "GET",
+        path: "/api/providers/models",
+        purpose: "本工作区真正用过的模型与各自会话数（扫日志头部，不联网）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/github/credential",
+        purpose: "报告系统凭据存储里是否已有 GitHub 令牌；永远不回传令牌本身",
+    },
+    Route {
+        method: "POST",
+        path: "/api/github/credential",
+        purpose: "把一个 GitHub 令牌写进系统凭据存储；令牌只在请求体里出现一次",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/github/credential",
+        purpose: "删除系统凭据存储里的 GitHub 令牌；返回删除后的状态",
+    },
+    Route {
+        method: "GET",
+        path: "/api/skills",
+        purpose: "已配置根下启用与停用的技能，含被改名为 SKILL.md.disabled 的",
+    },
+    Route {
+        method: "POST",
+        path: "/api/skills/install",
+        purpose: "把一个本地技能目录复制进第一个根，复制后必须被扫描器接受",
+    },
+    Route {
+        method: "POST",
+        path: "/api/skills/{name}/enable",
+        purpose: "把 SKILL.md.disabled 改回 SKILL.md；不覆盖已有文件",
+    },
+    Route {
+        method: "POST",
+        path: "/api/skills/{name}/disable",
+        purpose: "把 SKILL.md 改名为 SKILL.md.disabled；不删除技能",
+    },
+    Route {
+        method: "GET",
+        path: "/api/mcp",
+        purpose: "config.json 里的 MCP 服务器，含停用条目与校验诊断",
+    },
+    Route {
+        method: "POST",
+        path: "/api/mcp/install",
+        purpose: "往 config.json 加一条 MCP 服务器；加锁、校验、保留备份",
+    },
+    Route {
+        method: "POST",
+        path: "/api/mcp/{name}/enable",
+        purpose: "清除一条 MCP 服务器的 disabled 标志",
+    },
+    Route {
+        method: "POST",
+        path: "/api/mcp/{name}/disable",
+        purpose: "给一条 MCP 服务器写 disabled，保留命令与凭据配置",
+    },
+    Route {
+        method: "POST",
+        path: "/api/mcp/{name}/remove",
+        purpose: "从 config.json 删除一条 MCP 服务器；不卸载软件包",
+    },
+    Route {
+        method: "GET",
         path: "/api/workbenches",
         purpose: "本进程能提供哪些工作台能力包（提示词正文不在这里）",
     },
@@ -45,9 +140,34 @@ pub const ROUTES: &[Route] = &[
         purpose: "列出 agent 团队留下的工作板",
     },
     Route {
+        method: "POST",
+        path: "/api/teams",
+        purpose: "用名册里的一支队伍开一块新板并异步派工（`{team, maxParallel?}`）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/teams/roster",
+        purpose: "CLI 名册里的团队，供派工下拉选择；只读 Markdown 扫描",
+    },
+    Route {
         method: "GET",
         path: "/api/teams/{board}",
         purpose: "读一块工作板：任务、拥有者、诊断行",
+    },
+    Route {
+        method: "GET",
+        path: "/api/teams/{board}/log",
+        purpose: "读这次团队派工的后台日志（有上限，超长标记 truncated）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/teams/{board}/retry",
+        purpose: "在已有板上重跑同一支队伍，跳过已完成任务，重新认领待办任务",
+    },
+    Route {
+        method: "POST",
+        path: "/api/teams/{board}/stop",
+        purpose: "请求停止这次团队派工；本进程的子进程会等宽限后杀掉，别处启动的只写取消文件",
     },
     Route {
         method: "GET",
@@ -141,6 +261,26 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/sessions/{id}/inbox",
+        purpose: "折出这个会话的两条输入队列（没有排队消息时是空列表，不是 404）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/inbox/cancel",
+        purpose: "撤掉一条还没被领取的排队消息（按 id，不整队清空）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/inbox/move",
+        purpose: "在同一条队列里移动一条待处理消息；一条 splice 完成重排",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/inbox/pause",
+        purpose: "暂停或恢复队列投递；状态写在日志里，不取消已运行的回合",
+    },
+    Route {
+        method: "GET",
         path: "/api/sessions/{id}/todos",
         purpose: "折出这个会话当前的计划（从没写过时是空列表，不是 404）",
     },
@@ -153,6 +293,61 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/sessions/{id}/subagents",
         purpose: "这个会话派出的子代理树，带计时与诊断",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/subagents",
+        purpose: "新建一个纯对话子代理；服务端先写目录行，再启动子进程",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/subagents/{child}/prompt",
+        purpose: "向一个可续的子代理追加一轮（`{text}`）；只启动进程，不等回答",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/subagents/{child}/interrupt",
+        purpose: "给一个子代理写取消标记；运行器在下一次轮询时停止",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sessions/{id}/delivery",
+        purpose: "这个会话最近一次 verify 与 PR 草稿报告（只读缓存，没有运行就不存在）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sessions/{id}/usage",
+        purpose: "从上游真正回报的用量里折出 token 总量与最后一次上下文；不算钱",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/pr/publish",
+        purpose: "启动 PR 写入进程；token 走 stdin，不落盘、不回显",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sessions/{id}/worktrees",
+        purpose: "列出这个会话工作区里的隔离检出与子代理 worktree（只读）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/worktrees",
+        purpose: "创建、删除、合并或回收一个 worktree（create/remove/merge/reclaim）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sessions/{id}/checkpoints",
+        purpose: "列出写文件前的恢复点（只读；缺失目录是空列表）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/checkpoints/{checkpointId}/restore",
+        purpose: "把一个恢复点里的文件字节写回工作区，可能返回 partial",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/sessions/{id}/checkpoints/{checkpointId}",
+        purpose: "丢弃一个恢复点；不碰工作区里的文件",
     },
     Route {
         method: "GET",
@@ -220,6 +415,16 @@ pub const ROUTES: &[Route] = &[
         purpose: "删除一条定时任务；返回删除后的完整注册表报告",
     },
     Route {
+        method: "PATCH",
+        path: "/api/schedules/{id}",
+        purpose: "修改一条定时任务的规则、提示词、起始时刻或暂停状态；返回完整报告",
+    },
+    Route {
+        method: "POST",
+        path: "/api/schedules/{id}/run",
+        purpose: "为下一条 tick 排队一次手工运行；不清除规则、历史或暂停状态",
+    },
+    Route {
         method: "GET",
         path: "/api/memory",
         purpose: "折出活着的记忆（`?scope=global|project`，project 还需要 `workspace`）",
@@ -259,7 +464,7 @@ mod tests {
     fn every_row_is_a_method_path_pair() {
         for route in ROUTES {
             assert!(
-                ["GET", "POST", "PUT", "DELETE"].contains(&route.method),
+                ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&route.method),
                 "{} is not an HTTP method",
                 route.method
             );

@@ -517,6 +517,176 @@
   background: var(--bg-sunken);
 }
 
+/* --- 模型与线路（只读快照） --- */
+
+.settings-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-provider-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-md);
+  background: var(--bg-sunken);
+}
+
+.settings-provider-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.settings-provider-id {
+  margin: 2px 0 0;
+  font-family: var(--mono);
+  font-size: var(--hearth-font-size-code, 11px);
+  color: var(--text-muted);
+}
+
+.settings-provider-facts {
+  padding: 0 2px;
+}
+
+.settings-provider-error {
+  color: var(--danger, #c0564a);
+}
+
+.settings-provider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-provider-catalog {
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-sm);
+  padding: 8px 10px;
+  background: var(--bg-sunken);
+}
+
+.settings-provider-catalog > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.settings-provider-catalog[open] > summary {
+  margin-bottom: 8px;
+}
+
+.settings-provider-write {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--bg-sunken);
+}
+
+.settings-provider-write-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-provider-field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-provider-text {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-provider-field .settings-note {
+  grid-column: 2;
+}
+
+.settings-provider-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.settings-provider-accounts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.settings-provider-account {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.settings-provider-account.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.settings-provider-account:disabled {
+  cursor: default;
+}
+
+.settings-provider-line-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.settings-provider-login {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--bg);
+}
+
+.settings-provider-login-link {
+  color: var(--accent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.settings-provider-login-code {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-provider-login-code code {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.settings-provider-write .settings-group-title {
+  margin: 0;
+}
+
 /* --- 底栏 --- */
 
 .settings-dialog-foot {

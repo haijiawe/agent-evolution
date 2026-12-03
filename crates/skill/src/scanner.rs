@@ -181,6 +181,14 @@ fn scan_dir(fs: &dyn Fs, dir: &str, set: &mut Set, providers: &mut BTreeMap<Stri
         }
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // A directory holding only `SKILL.md.disabled` is a skill the
+            // operator switched off on purpose. It is not a malformed entry,
+            // so it is neither accepted nor reported as skipped -- the settings
+            // panel lists it from the disabled file itself.
+            let disabled = format!("{dir}/{SKILL_FILE_NAME}.disabled");
+            if matches!(fs.metadata(Path::new(&disabled)), Ok(meta) if !meta.is_dir) {
+                return;
+            }
             set.skipped.push(format!("{dir}: no SKILL.md"));
             return;
         }
@@ -660,6 +668,19 @@ mod tests {
                 seam: Seam::None,
                 want_skills: vec![],
                 want_skipped: vec!["{base}/root/empty: no SKILL.md"],
+                want_warnings: vec![],
+            },
+            ScanCase {
+                name: "a disabled skill is absent, not skipped",
+                files: vec![
+                    ("root/quiet/SKILL.md.disabled", valid("quiet", "Quiet")),
+                    ("root/loud/SKILL.md", valid("loud", "Loud")),
+                ],
+                dirs: vec![],
+                roots: vec!["root"],
+                seam: Seam::None,
+                want_skills: vec!["loud: Loud []"],
+                want_skipped: vec![],
                 want_warnings: vec![],
             },
             ScanCase {

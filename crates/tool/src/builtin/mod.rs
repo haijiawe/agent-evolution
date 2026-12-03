@@ -1,6 +1,6 @@
 //! The built-in tools and their small helpers.
 //!
-//! Eighteen are registered in every local turn; `session_trace` joins them when
+//! The common tools are registered in every local turn; `session_trace` joins them when
 //! the turn has a log, `goal_end` when a goal loop is open, `browser_check` and
 //! `browser_session` when Node 22 and a Chromium browser are available, `lsp`
 //! when the operator named a language server, and `pty` only in full-access;
@@ -16,6 +16,7 @@ pub mod checkpoint;
 pub mod computer;
 pub mod danger;
 pub mod environment;
+pub mod final_answer;
 pub mod fs;
 pub mod goal;
 pub mod image;
@@ -67,6 +68,7 @@ pub use environment::{
     EnvironmentLoad, EnvironmentManifest, EnvironmentTool, RemoteEnvironmentTool,
     CODE_BAD_ENVIRONMENT, CODE_UNSUPPORTED_ENVIRONMENT, ENVIRONMENT_PATH,
 };
+pub use final_answer::FinalAnswerTool;
 pub use fs::{FsEdit, FsGlob, FsGrep, FsRead, FsWrite, CODE_AMBIGUOUS, CODE_BINARY};
 pub use goal::{GoalEndTool, GOAL_META_KEY};
 pub use image::{ReadImageTool, ALLOWED_MEDIA_TYPES, MAX_IMAGE_BYTES};
@@ -142,6 +144,11 @@ pub struct Options {
     /// has nothing to say in a turn nobody is looping over, and offering it
     /// would let the model believe a sentence it wrote stopped something.
     pub goal: bool,
+    /// Evaluation-only `final_answer`. The tool exists so `hearth eval` can
+    /// read an exact value from `meta.finalAnswer`; a normal chat has no
+    /// evaluator and already ends with assistant text. Registering it in every
+    /// turn let a model call it and leave the CLI with an empty final message.
+    pub final_answer: bool,
     /// The append-only log this turn appends to. When set, `session_trace` can
     /// read earlier events; when absent the tool is not registered, because a
     /// trace tool without a log has no address it can trust.
@@ -249,6 +256,14 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     // One line for the operator, never a model message: it writes only to the
     // log, so every mode (and remote file mode) can offer it.
     tools.push(Arc::new(ProgressTool));
+
+    // Evaluation-only: `hearth eval` needs a machine-readable answer, while a
+    // normal turn's assistant text is already the answer. Keeping this out of
+    // the chat tool surface is what stops a model from ending a chat with an
+    // 8 KiB value the CLI never renders.
+    if options.final_answer {
+        tools.push(Arc::new(FinalAnswerTool));
+    }
 
     // Only where a person is reachable. See `Options::asker`.
     if let Some(asker) = &options.asker {

@@ -38,10 +38,10 @@
 
 | 看起来顺手的事 | 为什么不做 |
 | --- | --- |
-| PR / CI / review queue | 后端没有 HTTP 路由；CLI 的 `hearth pr` 不能被浏览器直接调用。伪造一个「创建 PR」按钮会让界面比能力更会说话。 |
-| 每会话 worktree / 环境容量 | 没有会话级 worktree 创建路由，也没有容量与排队数据。环境徽标只能显示已有的 workspace，不能编一个。 |
-| durable message queue | `steer` 是进程内注入，进程停就丢；真正的队列要先进事件日志，属于后端协议。 |
-| 文件级 rewind | 日志只追加，树上没有「某个 seq 时的文件内容」快照；现有 checkpoint 是完整回合的 fork 点。 |
+| PR / CI / review queue | 只读交付面板已在 2026-12-03 接上：`hearth verify --session` / `hearth pr` 把结果写到 `<dataDir>/reports/sessions/<id>/`，`GET …/delivery` 只读，会话页展示。浏览器仍不能创建 PR、看 CI 或 review 队列；伪造一个「创建 PR」按钮会让界面比能力更会说话。 |
+| 每会话 worktree / 环境容量 | 会话级 worktree 路由与面板已在 2026-12-03 补上；容量与排队数据仍没有，环境徽标只能显示已有的 workspace。 |
+| durable message queue 的完整控制 | 查看、单条撤回、队列内排序、暂停/恢复、来源与时间已在 2026-12-03 补上（`GET /api/sessions/{id}/inbox`、`POST …/inbox/cancel`、`POST …/inbox/move`、`POST …/inbox/pause`）；暂停是日志控制行，只阻止下一次领取，不取消已运行回合。 |
+| 文件级 rewind | checkpoint 的列出、恢复与丢弃已在 2026-12-03 接上会话级路由；完整回合的 fork 点仍在 `/fork`。 |
 | skills / MCP 安装、启用、删除 | 没有写接口；当前设置页只读。界面不假装能改。 |
 | 在界面里放宽沙箱 | `--approve` 是启动时的签字；界面只做「更严」和「看懂这一条」，不做后门。 |
 | 行内 diff 评论持久化 | 没有评论存储与同步协议。本版先把交付物预览与逐文件 diff 放到同一验收台；不写一个只存在本机却看起来像团队评论的功能。 |
@@ -118,8 +118,8 @@ unknowns:  真实浏览器视觉验收是否通过；全量 check.ps1 是否受�
 | 前端构建 | `cd web; npm run build` | 通过（仅有 Monaco 大 chunk 的既有警告） |
 | 首屏预算 | `cd web; node scripts/bundle-budget.cjs` | eager 682005 raw / 212946 gzip；cap 2019227 raw / 614400 gzip |
 | 文案审计 | `cd web; npm run audit:i18n` | 退出 0；`zhKeys=1065`、`enValues=999`、`missingEn=0`、`unknown=0` |
-| 文档 | `node scripts/check-doc-counts.cjs`、`node scripts/check-links.cjs`、`node scripts/check-translations.cjs`、`node scripts/check-protocol.cjs` | 30 篇文档、416 条相对链接、1141 条反引号路径、3 对译文、57 个协议形状全部通过 |
-| 真实浏览器 | `node tests/browser/check.mjs --binary D:\hearth-target\debug\hearth.exe` | 12 项全 PASS：cookie、WebSocket 101 子协议、三列外壳、左栏搜索与四个筛选、`Ctrl+K` 命令面开关、真实回合、上下文账、`fs_write` 审批（含范围行）、`present` 交付预览、1440×900 截图、700px 抽屉、窄屏截图 |
+| 文档 | `node scripts/check-doc-counts.cjs`、`node scripts/check-links.cjs`、`node scripts/check-translations.cjs`、`node scripts/check-protocol.cjs` | 32 篇文档、425 条相对链接、1160 条反引号路径、3 对译文、57 个协议形状全部通过 |
+| 真实浏览器 | `node tests/browser/check.mjs --binary D:\hearth-target\debug\hearth.exe` | 16 项全 PASS：cookie、WebSocket 101 子协议、三列外壳、左栏搜索与四个筛选、`Ctrl+K` 命令面开关、真实回合、上下文账、`fs_write` 审批（含范围行）、`present` 交付预览、PR/verify 只读空面板、团队名册 datalist 与派工表单、Provider 真实探测、1440×900 截图、700px 抽屉、窄屏截图 |
 
 浏览器证据：
 
@@ -136,7 +136,7 @@ Markdown 正文读到 `Browser Gate Preview` 后才算通过。交付预览的�
 
 ### 仍未纳入本版
 
-PR/CI、每会话 worktree、durable message queue、文件级 rewind、skills/MCP 写管理、
+PR/CI、durable queue 的 worker 生命周期、文件级 rewind、skills/MCP 写管理、
 行内 diff 评论持久化。理由见 §2.2；它们需要后端协议，不能由前端单独做完。
 
 ### 风险

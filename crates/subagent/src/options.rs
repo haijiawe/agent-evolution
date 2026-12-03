@@ -194,6 +194,9 @@ pub struct Options {
     /// not a silent fallback: a typo must not turn "run in a worker" into "run
     /// here".
     pub backend_name: Option<String>,
+    /// A pre-minted child id, used when a control surface has already recorded
+    /// the catalog row before the child starts. Empty means "mint one now".
+    pub child_id: String,
 }
 
 impl Options {
@@ -230,6 +233,7 @@ impl Options {
             backend: None,
             providers: crate::providers::Providers::new(),
             backend_name: None,
+            child_id: String::new(),
         }
     }
 

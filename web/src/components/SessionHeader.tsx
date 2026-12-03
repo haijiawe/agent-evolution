@@ -57,11 +57,13 @@ export interface SessionHeaderProps {
   onSwitch(slug: string): void;
   /** Rename the session. Absent when the host has no rename endpoint. */
   onRename?(title: string): void;
-  /** The three Morrow panels promoted into the production shell. */
+  /** The Morrow panels promoted into the production shell. */
   onOpenSearch?(): void;
   onOpenMemory?(): void;
   onOpenSchedules?(): void;
   onOpenGoal?(): void;
+  onOpenInbox?(): void;
+  onOpenMaintenance?(): void;
   onBack(): void;
 }
 
@@ -83,6 +85,8 @@ export function SessionHeader({
   onOpenMemory,
   onOpenSchedules,
   onOpenGoal,
+  onOpenInbox,
+  onOpenMaintenance,
   onBack,
 }: SessionHeaderProps) {
   const word = ui(STATUS_WORDS[status]);
@@ -173,7 +177,9 @@ export function SessionHeader({
       {(onOpenSearch !== undefined ||
         onOpenMemory !== undefined ||
         onOpenSchedules !== undefined ||
-        onOpenGoal !== undefined) && (
+        onOpenGoal !== undefined ||
+        onOpenInbox !== undefined ||
+        onOpenMaintenance !== undefined) && (
         <div className="hs-tools" role="group" aria-label={ui('会话工具')}>
           {onOpenSearch !== undefined && (
             <button
@@ -221,6 +227,30 @@ export function SessionHeader({
               onClick={onOpenSchedules}
             >
               {ui('定时')}
+            </button>
+          )}
+          {onOpenInbox !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-inbox"
+              title={ui('队列')}
+              aria-label={ui('队列')}
+              onClick={onOpenInbox}
+            >
+              {ui('队列')}
+            </button>
+          )}
+          {onOpenMaintenance !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-maintenance"
+              title={ui('tool.worktree')}
+              aria-label={ui('tool.worktree')}
+              onClick={onOpenMaintenance}
+            >
+              {ui('tool.worktree')}
             </button>
           )}
         </div>

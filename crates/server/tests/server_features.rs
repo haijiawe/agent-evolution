@@ -596,6 +596,95 @@ fn cookie_auth_and_loopback_only_binding() {
 }
 
 #[test]
+fn a_second_start_reuses_the_token_and_leaves_a_lock_file() {
+    let dir = unique_dir("token-reuse");
+    let options = || Options {
+        addr: "127.0.0.1:0".to_string(),
+        data_dir: dir.clone(),
+        ..Options::default()
+    };
+    let first = Server::new(options()).expect("first server");
+    let token = first.token().to_string();
+    drop(first);
+    let second = Server::new(options()).expect("second server");
+    assert_eq!(second.token(), token, "a restart must not mint a new token");
+    assert!(
+        dir.join("token.lock").exists(),
+        "the cross-process token lock is missing"
+    );
+    drop(second);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn concurrent_first_starts_agree_on_one_token() {
+    let dir = unique_dir("token-race");
+    let mut workers = Vec::new();
+    for _ in 0..8 {
+        let dir = dir.clone();
+        workers.push(std::thread::spawn(move || {
+            let server = Server::new(Options {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir,
+                ..Options::default()
+            })
+            .expect("concurrent server");
+            server.token().to_string()
+        }));
+    }
+    let tokens = workers
+        .into_iter()
+        .map(|worker| worker.join().expect("worker"))
+        .collect::<Vec<_>>();
+    assert!(
+        tokens.windows(2).all(|pair| pair[0] == pair[1]),
+        "every first start must read the same token: {tokens:?}"
+    );
+    assert!(dir.join("token.lock").exists(), "the lock file is missing");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_non_ascii_or_non_utf8_authorization_header_is_a_401_not_a_panic() {
+    let fixture = Fixture::default();
+
+    // `é` starts at byte 6, so the old `trimmed[..7]` cut through its UTF-8
+    // encoding. This request must be refused before the protocol check, not
+    // take the worker thread down.
+    let (status, _, _) = fixture.raw_request(
+        "GET",
+        "/api/sessions",
+        &[("X-Hearth-Protocol", "1"), ("Authorization", "abcdefé")],
+        &[],
+    );
+    assert_eq!(status, 401, "a non-ASCII bearer is not a credential");
+
+    // The HTTP parser decodes malformed bytes lossily. A replacement character
+    // beginning at byte 5 spans byte 7, which is the other way to cut a code
+    // point; send the bytes rather than a Rust `&str` so this stays a wire test.
+    let mut request = format!(
+        "GET /api/sessions HTTP/1.1\r\nHost: {}\r\nX-Hearth-Protocol: 1\r\nAuthorization: ",
+        fixture.addr
+    )
+    .into_bytes();
+    request.extend_from_slice(b"abcde\xff\r\nConnection: close\r\n\r\n");
+    let mut stream = TcpStream::connect(&fixture.addr).expect("connect");
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    stream.write_all(&request).expect("write request");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("read response");
+    let head = String::from_utf8_lossy(&response);
+    assert!(
+        head.starts_with("HTTP/1.1 401"),
+        "invalid UTF-8 header: {head}"
+    );
+
+    // The listener is still serving after both malformed credentials.
+    let (status, _, _) = fixture.raw_request("GET", "/healthz", &[], &[]);
+    assert_eq!(status, 200, "the server survived the malformed headers");
+}
+
+#[test]
 fn cancel_and_steer_act_on_a_live_turn() {
     let stop = Arc::new(AtomicBool::new(false));
     let runner_stop = Arc::clone(&stop);
@@ -1372,13 +1461,15 @@ fn a_board_written_by_hand_is_listed() {
                 "id": "t1",
                 "subject": "Add the teams route",
                 "status": "completed",
-                "owner": "api-reviewer"
+                "owner": "api-reviewer",
+                "blockedBy": []
             },
             {
                 "id": "t2",
                 "subject": "Write the contract",
                 "status": "pending",
-                "owner": null
+                "owner": null,
+                "blockedBy": []
             }
         ])
     );
@@ -1529,20 +1620,36 @@ fn a_worker_that_has_not_finished_is_not_reported_as_failed() {
 }
 
 #[test]
-fn the_team_boards_route_is_read_only() {
-    let data_dir = unique_dir("teams-read-only");
+fn the_team_boards_route_keeps_writes_explicit() {
+    let data_dir = unique_dir("teams-write-paths");
     write_board(&data_dir, "release-squad-20261118-002223", None, &[]);
     let fixture = fixture_for(&data_dir);
 
-    for method in ["POST", "DELETE"] {
-        let (status, headers, bytes) = fixture.api(method, "/api/teams", None, &[]);
-        assert_eq!(status, 405, "{method}: {}", String::from_utf8_lossy(&bytes));
-        assert!(headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("allow") && value == "GET"));
-        let body: Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(body["error"]["code"], "method_not_allowed");
-    }
+    // A read is still a read. DELETE is not a way to remove a board, and a
+    // POST to the board itself is not a hidden action.
+    let (status, headers, bytes) = fixture.api("DELETE", "/api/teams", None, &[]);
+    assert_eq!(status, 405, "{}", String::from_utf8_lossy(&bytes));
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("allow") && value == "GET, POST"));
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(body["error"]["code"], "method_not_allowed");
+
+    // Dispatch is a write route now. An empty body is refused before anything
+    // starts; with no CLI admin this server answers 501 rather than pretending.
+    let (status, _, bytes) = fixture.api("POST", "/api/teams", None, &[]);
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&bytes));
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        "/api/teams",
+        Some(&json!({"team": "release-squad"})),
+        &[],
+    );
+    assert_eq!(status, 501, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, _, bytes) =
+        fixture.api("GET", "/api/teams/release-squad-20261118-002223", None, &[]);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     let (status, _, bytes) = fixture.api(
         "POST",
         "/api/teams/release-squad-20261118-002223",
@@ -1557,11 +1664,22 @@ fn the_team_boards_route_is_read_only() {
         &[],
     );
     assert_eq!(status, 405, "{}", String::from_utf8_lossy(&bytes));
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        "/api/teams/release-squad-20261118-002223/stop",
+        None,
+        &[],
+    );
+    assert_eq!(status, 501, "{}", String::from_utf8_lossy(&bytes));
 
     // Nothing was created or removed by any of that.
     let dir = data_dir.join("teams").join("release-squad-20261118-002223");
     assert!(dir.is_dir());
     assert!(!dir.join("board.json").exists());
+    let entries = std::fs::read_dir(data_dir.join("teams"))
+        .expect("teams")
+        .count();
+    assert_eq!(entries, 1, "a refused dispatch left a new directory behind");
 }
 
 #[test]
@@ -1776,12 +1894,12 @@ fn a_session_that_never_existed_is_not_an_empty_tree() {
 }
 
 #[test]
-fn the_subagent_tree_route_is_read_only() {
+fn the_subagent_tree_route_has_no_generic_writer() {
     let fixture = Fixture::default();
     let workspace = fixture.data_dir().join("workspace-subagents-post");
     let session = fixture.create_session(&workspace);
     let (status, _, _) = fixture.api(
-        "POST",
+        "PUT",
         &format!("/api/sessions/{session}/subagents"),
         Some(&json!({})),
         &[],

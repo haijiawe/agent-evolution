@@ -42,6 +42,65 @@ fn schedule_failure(problem: crate::schedule_route::Problem) -> ApiFailure {
     }
 }
 
+/// The provider write routes translate a CLI-side failure without ever reading
+/// its config: a malformed request is 400, a line that needs a different
+/// credential is 409, an unknown login handle is 404, and an unwired server is
+/// 501. The message is the CLI's sentence; no token is allowed to be in it.
+fn provider_admin_failure(error: crate::providers_route::AdminError) -> ApiFailure {
+    use crate::providers_route::AdminErrorKind;
+    let (status, code) = match error.kind {
+        AdminErrorKind::BadRequest => (400, code::BAD_REQUEST),
+        AdminErrorKind::Conflict => (409, code::CONFLICT),
+        AdminErrorKind::NotFound => (404, code::NOT_FOUND),
+        AdminErrorKind::Unavailable => (501, code::NOT_IMPLEMENTED),
+        AdminErrorKind::Internal => (500, code::INTERNAL),
+    };
+    ApiFailure::new(status, code, error.message)
+}
+
+/// The maintenance routes use the same status vocabulary as the provider
+/// panel: a server without a CLI is 501, a missing row is 404, a dirty tree is
+/// 409, a malformed action is 422, and a failed git/snapshot operation is 500.
+fn maintenance_failure(problem: crate::maintenance_route::Problem) -> ApiFailure {
+    let status = problem.status();
+    let code = match status {
+        404 => code::NOT_FOUND,
+        409 => code::CONFLICT,
+        422 => code::UNPROCESSABLE,
+        501 => code::NOT_IMPLEMENTED,
+        _ => code::INTERNAL,
+    };
+    ApiFailure::new(status, code, problem.message().to_string())
+}
+
+/// The control routes speak the same vocabulary: a server without a CLI is
+/// 501, a missing child or board is 404, a state that forbids the action is
+/// 409, a malformed prompt is 422, and a failed process start is 500.
+fn control_failure(problem: crate::control_route::Problem) -> ApiFailure {
+    let status = problem.status();
+    let code = match status {
+        404 => code::NOT_FOUND,
+        409 => code::CONFLICT,
+        422 => code::UNPROCESSABLE,
+        501 => code::NOT_IMPLEMENTED,
+        _ => code::INTERNAL,
+    };
+    ApiFailure::new(status, code, problem.message().to_string())
+}
+
+/// One path segment a team or board name may be. Deliberately narrower than
+/// `hearth-team::valid_name`: no dot, so `..` cannot be expressed at all, and
+/// no uppercase, because board names are timestamps and slugs.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'))
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
 impl Server {
     pub(super) fn fold_session(&self, id: &str) -> std::result::Result<SessionState, FoldError> {
         if !valid_session_id(id) {
@@ -87,6 +146,7 @@ impl Server {
             pending: HashMap::new(),
             answered: HashSet::new(),
             idem: HashMap::new(),
+            inbox: hearth_agent::Inbox::default(),
         };
         let mut saw_event = false;
         visit_values(&read_path, |value| {
@@ -210,6 +270,144 @@ impl Server {
                 _ => Err(method_not_allowed("GET")),
             };
         }
+        // The model line this process started with. Like `capabilities`, it is a
+        // process fact from an in-memory snapshot: building it needs `config.json`
+        // and the token file, which this crate must not learn to read. A server
+        // embedded without that snapshot answers 200 with `available:false`,
+        // because "I cannot describe my line" is a fact, not a missing route.
+        //
+        // The write half is deliberately a trait from `hearth-cli`: this crate
+        // checks the HTTP shape, never reads a config or a token file, and maps
+        // "needs a credential" to 409 so the panel can say what to do next.
+        if segments.first().copied() == Some("providers") {
+            let method = request.method.as_str();
+            let admin = || {
+                self.shared.options.provider_admin.as_ref().ok_or_else(|| {
+                    ApiFailure::new(
+                        501,
+                        code::NOT_IMPLEMENTED,
+                        "provider administration is not available in this process",
+                    )
+                })
+            };
+            return match (segments.len(), method) {
+                (1, "GET") => Ok(Response::json(200, &self.shared.options.providers)),
+                (1, _) => Err(method_not_allowed("GET")),
+                (2, "POST") if segments[1] == "select" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::SelectRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "a provider switch needs a provider",
+                            )
+                        })?;
+                    admin()?
+                        .select(body)
+                        .map(|mutation| Response::json(200, &mutation))
+                        .map_err(provider_admin_failure)
+                }
+                (2, "POST") if segments[1] == "key" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::KeyRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "an API key needs a provider and a key",
+                            )
+                        })?;
+                    admin()?
+                        .set_key(body)
+                        .map(|mutation| Response::json(200, &mutation))
+                        .map_err(provider_admin_failure)
+                }
+                (2, "POST") if segments[1] == "oauth" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::OAuthRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "a browser login needs a provider",
+                            )
+                        })?;
+                    admin()?
+                        .begin_oauth(body)
+                        .map(|start| Response::json(202, &start))
+                        .map_err(provider_admin_failure)
+                }
+                (2, "POST") if segments[1] == "probe" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::ProbeRequest =
+                        self.parse_json(request)?.unwrap_or_default();
+                    admin()?
+                        .probe(body)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
+                (3, "GET") if segments[1] == "oauth" => admin()?
+                    .oauth_status(segments[2])
+                    .map(|status| Response::json(200, &status))
+                    .map_err(provider_admin_failure),
+                (2, "GET") if segments[1] == "models" => {
+                    Ok(Response::json(200, &self.observed_models()))
+                }
+                (2, _) if segments[1] == "models" => Err(method_not_allowed("GET")),
+                (2, _) if matches!(segments[1], "select" | "key" | "oauth" | "probe") => {
+                    Err(method_not_allowed("POST"))
+                }
+                (3, _) if segments[1] == "oauth" => Err(method_not_allowed("GET")),
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
+            };
+        }
+        if segments.first().copied() == Some("github") {
+            return match (segments.len(), request.method.as_str()) {
+                (2, "GET") if segments[1] == "credential" => self.handle_github_credential(),
+                (2, "POST") if segments[1] == "credential" => {
+                    self.handle_github_credential_save(request)
+                }
+                (2, "DELETE") if segments[1] == "credential" => {
+                    self.handle_github_credential_remove(request)
+                }
+                (2, _) if segments[1] == "credential" => {
+                    Err(method_not_allowed("GET, POST, DELETE"))
+                }
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
+            };
+        }
+        if segments.first().copied() == Some("skills") {
+            return match (segments.len(), request.method.as_str()) {
+                (1, "GET") => self.handle_skills(),
+                (2, "POST") if segments[1] == "install" => self.handle_skill_install(request),
+                (3, "POST") if segments[2] == "enable" => {
+                    self.handle_skill_toggle(segments[1], true)
+                }
+                (3, "POST") if segments[2] == "disable" => {
+                    self.handle_skill_toggle(segments[1], false)
+                }
+                (1, _) => Err(method_not_allowed("GET")),
+                (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
+                (3, _) => Err(method_not_allowed("POST")),
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
+            };
+        }
+        if segments.first().copied() == Some("mcp") {
+            return match (segments.len(), request.method.as_str()) {
+                (1, "GET") => self.handle_mcp(),
+                (2, "POST") if segments[1] == "install" => self.handle_mcp_install(request),
+                (3, "POST") if segments[2] == "enable" => self.handle_mcp_toggle(segments[1], true),
+                (3, "POST") if segments[2] == "disable" => {
+                    self.handle_mcp_toggle(segments[1], false)
+                }
+                (3, "POST") if segments[2] == "remove" => self.handle_mcp_remove(segments[1]),
+                (1, _) => Err(method_not_allowed("GET")),
+                (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
+                (3, _) => Err(method_not_allowed("POST")),
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
+            };
+        }
         // A window on what `hearth team run` left behind: two GETs that read
         // files and start nothing. It sits beside `capabilities` for the same
         // reason -- it describes the machine, not one session log -- and it
@@ -219,10 +417,24 @@ impl Server {
             return match segments.len() {
                 1 => match request.method.as_str() {
                     "GET" => Ok(Response::json(200, &self.team_boards()?)),
-                    _ => Err(method_not_allowed("GET")),
+                    "POST" => self.handle_team_dispatch(request),
+                    _ => Err(method_not_allowed("GET, POST")),
                 },
                 2 => match request.method.as_str() {
+                    "GET" if segments[1] == "roster" => self.handle_team_roster(),
                     "GET" => self.handle_team_board(segments[1]),
+                    _ => Err(method_not_allowed("GET")),
+                },
+                3 if segments[2] == "retry" => match request.method.as_str() {
+                    "POST" => self.handle_team_retry(request, segments[1]),
+                    _ => Err(method_not_allowed("POST")),
+                },
+                3 if segments[2] == "stop" => match request.method.as_str() {
+                    "POST" => self.handle_team_stop(request, segments[1]),
+                    _ => Err(method_not_allowed("POST")),
+                },
+                3 if segments[2] == "log" => match request.method.as_str() {
+                    "GET" => self.handle_team_log(segments[1]),
                     _ => Err(method_not_allowed("GET")),
                 },
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
@@ -276,12 +488,34 @@ impl Server {
                         .map_err(schedule_failure)
                 }
                 (2, "DELETE") => {
+                    self.prepare_post(request)?;
                     crate::schedule_route::remove(&data_dir, segments[1], now_millis())
                         .map(|report| Response::json(200, &report))
                         .map_err(schedule_failure)
                 }
+                (2, "PATCH") => {
+                    self.prepare_post(request)?;
+                    let body: crate::schedule_route::UpdateRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "a schedule update needs at least one field",
+                            )
+                        })?;
+                    crate::schedule_route::update(&data_dir, segments[1], &body, now_millis())
+                        .map(|report| Response::json(200, &report))
+                        .map_err(schedule_failure)
+                }
+                (3, "POST") if segments[2] == "run" => {
+                    self.prepare_post(request)?;
+                    crate::schedule_route::run(&data_dir, segments[1], now_millis())
+                        .map(|report| Response::json(200, &report))
+                        .map_err(schedule_failure)
+                }
                 (1, _) => Err(method_not_allowed("GET, POST")),
-                (2, _) => Err(method_not_allowed("DELETE")),
+                (2, _) => Err(method_not_allowed("DELETE, PATCH")),
+                (3, _) => Err(method_not_allowed("POST")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
         }
@@ -416,9 +650,19 @@ impl Server {
                 "command" if request.method == "POST" => self.handle_command(request, segments[1]),
                 "goal" if request.method == "GET" => self.handle_goal(segments[1]),
                 "goal" if request.method == "POST" => self.handle_goal_start(request, segments[1]),
+                "inbox" if request.method == "GET" => self.handle_inbox(segments[1]),
                 "todos" if request.method == "GET" => self.handle_todos(segments[1]),
+                "usage" if request.method == "GET" => self.handle_usage(segments[1]),
                 "activity" if request.method == "GET" => self.handle_activity(request, segments[1]),
+                "subagents" if request.method == "POST" => {
+                    self.handle_subagent_spawn(request, segments[1])
+                }
                 "subagents" if request.method == "GET" => self.handle_subagents(segments[1]),
+                "delivery" if request.method == "GET" => self.handle_delivery(segments[1]),
+                "worktrees" if request.method == "GET" || request.method == "POST" => {
+                    self.handle_worktrees(request, segments[1])
+                }
+                "checkpoints" if request.method == "GET" => self.handle_checkpoints(segments[1]),
                 "files" if request.method == "GET" => {
                     self.handle_workspace_files(request, segments[1])
                 }
@@ -446,9 +690,14 @@ impl Server {
                 "workbench" => Err(method_not_allowed("POST")),
                 "command" => Err(method_not_allowed("POST")),
                 "goal" => Err(method_not_allowed("GET, POST")),
+                "inbox" => Err(method_not_allowed("GET")),
                 "todos" => Err(method_not_allowed("GET")),
+                "usage" => Err(method_not_allowed("GET")),
                 "activity" => Err(method_not_allowed("GET")),
-                "subagents" => Err(method_not_allowed("GET")),
+                "subagents" => Err(method_not_allowed("GET, POST")),
+                "delivery" => Err(method_not_allowed("GET")),
+                "worktrees" => Err(method_not_allowed("GET, POST")),
+                "checkpoints" => Err(method_not_allowed("GET")),
                 "files" => Err(method_not_allowed("GET")),
                 "file" => Err(method_not_allowed("GET, PUT")),
                 "revert" => Err(method_not_allowed("POST")),
@@ -456,17 +705,65 @@ impl Server {
                 "search" => Err(method_not_allowed("GET")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             },
+            4 if segments[2] == "pr" && segments[3] == "publish" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_pr_publish(request, segments[1])
+            }
             4 if segments[2] == "goal" && segments[3] == "end" => {
                 if request.method != "POST" {
                     return Err(method_not_allowed("POST"));
                 }
                 self.handle_goal_end(request, segments[1])
             }
+            4 if segments[2] == "inbox" && segments[3] == "cancel" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_inbox_cancel(request, segments[1])
+            }
+            4 if segments[2] == "inbox" && segments[3] == "move" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_inbox_move(request, segments[1])
+            }
+            4 if segments[2] == "inbox" && segments[3] == "pause" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_inbox_pause(request, segments[1])
+            }
             4 if segments[2] == "approvals" => {
                 if request.method != "POST" {
                     return Err(method_not_allowed("POST"));
                 }
                 self.handle_approval(request, segments[1], segments[3])
+            }
+            4 if segments[2] == "checkpoints" => {
+                if request.method != "DELETE" {
+                    return Err(method_not_allowed("DELETE"));
+                }
+                self.handle_checkpoint_discard(request, segments[1], segments[3])
+            }
+            5 if segments[2] == "checkpoints" && segments[4] == "restore" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_checkpoint_restore(request, segments[1], segments[3])
+            }
+            5 if segments[2] == "subagents" && segments[4] == "prompt" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_subagent_prompt(request, segments[1], segments[3])
+            }
+            5 if segments[2] == "subagents" && segments[4] == "interrupt" => {
+                if request.method != "POST" {
+                    return Err(method_not_allowed("POST"));
+                }
+                self.handle_subagent_interrupt(request, segments[1], segments[3])
             }
             4 if segments[2] == "attachments" => {
                 if request.method != "GET" {
@@ -630,6 +927,210 @@ impl Server {
         Ok(Response::json(200, &reply))
     }
 
+    /// One session's two durable input queues, folded from `agent/inbox`.
+    ///
+    /// Read-only: no store is opened, no file is created, and a session with no
+    /// queued message is `{"nextTurn":[],"nextStep":[]}` rather than a 404. Only
+    /// a missing or unreadable log prevents an answer, and those are not the
+    /// same failure.
+    pub(super) fn handle_inbox(&self, id: &str) -> ApiResult<Response> {
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        Ok(Response::json(
+            200,
+            &crate::inbox_route::Reply::from_inbox(&state.inbox, state.last_seq),
+        ))
+    }
+
+    /// Remove one still-pending queued message by id.
+    ///
+    /// The fold and the splice run under one session lock. Without that, two
+    /// cancels could both read the same queue and the second splice would
+    /// address a row the first one already moved; the event fold would skip it
+    /// and the operator would be told a message was gone when it was not.
+    pub(super) fn handle_inbox_cancel(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let body: crate::inbox_route::CancelRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(
+                    422,
+                    code::UNPROCESSABLE,
+                    "a queue cancel needs the id of a pending message",
+                )
+            })?;
+        let message_id = body.id.trim();
+        if message_id.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a queue cancel needs the id of a pending message",
+            ));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        let Some(event) = hearth_agent::inbox::remove(id, &state.inbox, message_id) else {
+            return Err(ApiFailure::new(
+                404,
+                code::NOT_FOUND,
+                "no such pending message",
+            ));
+        };
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the queue cancel: {error}"),
+            )
+        })?;
+        drop(_guard);
+        drop(_slot);
+        Ok(Response::json(
+            200,
+            &crate::inbox_route::CancelReply {
+                id: message_id.to_string(),
+                cancelled: true,
+                seq,
+            },
+        ))
+    }
+
+    /// Move one still-pending message inside its own queue.
+    ///
+    /// The fold and the splice run under the same session lock as cancel, for the
+    /// same reason: the destination index is relative to the snapshot the route
+    /// just read. A cross-queue move is refused rather than guessed -- moving a
+    /// `next-step` message to `next-turn` would change when the model sees it,
+    /// and that is a different promise than reordering.
+    pub(super) fn handle_inbox_move(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let body: crate::inbox_route::MoveRequest = self.parse_json(request)?.ok_or_else(|| {
+            ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a queue move needs a message id and a destination index",
+            )
+        })?;
+        let message_id = body.id.trim();
+        if message_id.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a queue move needs a message id and a destination index",
+            ));
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        let Some((target, from)) = state.inbox.find(message_id) else {
+            return Err(ApiFailure::new(
+                404,
+                code::NOT_FOUND,
+                "no such pending message",
+            ));
+        };
+        let len = state.inbox.queue(target).len();
+        if body.to_index >= len {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                format!("toIndex must be below {len} for this queue"),
+            ));
+        }
+        if body.to_index == from {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "the message is already at that index",
+            ));
+        }
+        let Some(event) =
+            hearth_agent::inbox::move_item(id, &state.inbox, message_id, body.to_index)
+        else {
+            return Err(ApiFailure::new(
+                404,
+                code::NOT_FOUND,
+                "no such pending message",
+            ));
+        };
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the queue move: {error}"),
+            )
+        })?;
+        drop(_guard);
+        drop(_slot);
+        Ok(Response::json(
+            200,
+            &crate::inbox_route::MoveReply {
+                id: message_id.to_string(),
+                to_index: body.to_index,
+                seq,
+            },
+        ))
+    }
+
+    /// Pause or resume delivery for both queues.
+    ///
+    /// The state is one `agent/inbox` row, so a second process sees the same
+    /// answer and a restart cannot lose it. A no-op request appends nothing and
+    /// replies `seq: 0`; that is different from "a row was written at seq 0",
+    /// which the log never assigns. Pausing never cancels a turn that is already
+    /// running; it stops the next claim.
+    pub(super) fn handle_inbox_pause(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let body: crate::inbox_route::PauseRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(
+                    422,
+                    code::UNPROCESSABLE,
+                    "a queue pause needs a paused boolean",
+                )
+            })?;
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if state.inbox.paused == body.paused {
+            return Ok(Response::json(
+                200,
+                &crate::inbox_route::PauseReply {
+                    paused: body.paused,
+                    seq: 0,
+                },
+            ));
+        }
+        let event = hearth_agent::inbox::set_paused(id, body.paused);
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the queue pause: {error}"),
+            )
+        })?;
+        drop(_guard);
+        drop(_slot);
+        Ok(Response::json(
+            200,
+            &crate::inbox_route::PauseReply {
+                paused: body.paused,
+                seq,
+            },
+        ))
+    }
+
     /// One session's current plan, folded from the `todo_write` calls in its log.
     ///
     /// This is a read and nothing else, so it answers on a session that has never
@@ -681,6 +1182,146 @@ impl Server {
         let workspace = crate::workspace_route::workspace_of(&self.session_path(id))
             .map_err(workspace_failure)?;
         Ok(workspace)
+    }
+
+    /// The maintenance admin for this process, or the failure that says why the
+    /// route cannot answer. A server embedded without a CLI has no way to spawn
+    /// git, so it refuses instead of reporting an empty worktree list.
+    fn maintenance_admin(&self) -> ApiResult<&crate::maintenance_route::AdminHandle> {
+        self.shared
+            .options
+            .maintenance_admin
+            .as_ref()
+            .ok_or_else(|| {
+                ApiFailure::new(
+                    501,
+                    code::NOT_IMPLEMENTED,
+                    "workspace maintenance is not available in this process",
+                )
+            })
+    }
+
+    /// `GET|POST /api/sessions/{id}/worktrees`.
+    ///
+    /// GET lists only what lives under the workspace or the harness's own
+    /// worktree root. POST is one of four named actions; the name is an argv
+    /// element in the CLI, never a shell fragment, and the workspace comes from
+    /// the session log rather than from the request.
+    pub(super) fn handle_worktrees(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        let workspace = self.session_workspace(id)?;
+        let admin = self.maintenance_admin()?;
+        match request.method.as_str() {
+            "GET" => admin
+                .worktrees(&workspace)
+                .map(|report| Response::json(200, &report))
+                .map_err(maintenance_failure),
+            "POST" => {
+                if !self.shared.options.workspace_write {
+                    return Err(ApiFailure::new(
+                        403,
+                        code::FORBIDDEN,
+                        "this server was started without permission to edit the workspace",
+                    ));
+                }
+                self.prepare_post(request)?;
+                let body: crate::maintenance_route::WorktreeRequest =
+                    self.parse_json(request)?.ok_or_else(|| {
+                        ApiFailure::new(
+                            422,
+                            code::UNPROCESSABLE,
+                            "a worktree action needs `action` and `name`",
+                        )
+                    })?;
+                let action = body.action.trim().to_ascii_lowercase();
+                if !crate::maintenance_route::valid_worktree_action(&action) {
+                    return Err(ApiFailure::new(
+                        422,
+                        code::UNPROCESSABLE,
+                        "action must be create, remove, merge or reclaim",
+                    ));
+                }
+                let name = body.name.trim();
+                if name.is_empty() {
+                    return Err(ApiFailure::new(
+                        422,
+                        code::UNPROCESSABLE,
+                        "a worktree action needs a name",
+                    ));
+                }
+                admin
+                    .worktree_action(&workspace, &action, name)
+                    .map(|report| Response::json(200, &report))
+                    .map_err(maintenance_failure)
+            }
+            _ => Err(method_not_allowed("GET, POST")),
+        }
+    }
+
+    /// `GET /api/sessions/{id}/checkpoints`.
+    ///
+    /// A missing `.hearth/checkpoints` directory is an empty list; a directory
+    /// that exists but cannot be read is a diagnostic, because those are
+    /// different facts and one of them means "your snapshots are still there".
+    pub(super) fn handle_checkpoints(&self, id: &str) -> ApiResult<Response> {
+        let workspace = self.session_workspace(id)?;
+        self.maintenance_admin()?
+            .checkpoints(&workspace)
+            .map(|report| Response::json(200, &report))
+            .map_err(maintenance_failure)
+    }
+
+    /// `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`.
+    ///
+    /// Restoring writes file bytes, so it obeys the same permission as a save.
+    /// The reply says `partial:true` when any path failed; the UI must not turn
+    /// that into "restored".
+    pub(super) fn handle_checkpoint_restore(
+        &self,
+        request: &Request,
+        id: &str,
+        checkpoint_id: &str,
+    ) -> ApiResult<Response> {
+        if !self.shared.options.workspace_write {
+            return Err(ApiFailure::new(
+                403,
+                code::FORBIDDEN,
+                "this server was started without permission to edit the workspace",
+            ));
+        }
+        self.prepare_post(request)?;
+        let workspace = self.session_workspace(id)?;
+        if checkpoint_id.trim().is_empty() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such checkpoint"));
+        }
+        self.maintenance_admin()?
+            .restore_checkpoint(&workspace, checkpoint_id)
+            .map(|reply| Response::json(200, &reply))
+            .map_err(maintenance_failure)
+    }
+
+    /// `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`.
+    pub(super) fn handle_checkpoint_discard(
+        &self,
+        request: &Request,
+        id: &str,
+        checkpoint_id: &str,
+    ) -> ApiResult<Response> {
+        if !self.shared.options.workspace_write {
+            return Err(ApiFailure::new(
+                403,
+                code::FORBIDDEN,
+                "this server was started without permission to edit the workspace",
+            ));
+        }
+        self.prepare_post(request)?;
+        let workspace = self.session_workspace(id)?;
+        if checkpoint_id.trim().is_empty() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such checkpoint"));
+        }
+        self.maintenance_admin()?
+            .discard_checkpoint(&workspace, checkpoint_id)
+            .map(|report| Response::json(200, &report))
+            .map_err(maintenance_failure)
     }
 
     /// One directory of the session's workspace.
@@ -973,12 +1614,576 @@ impl Server {
         Ok(Response::json(200, &reply))
     }
 
+    /// `POST /api/sessions/{id}/subagents`: create one new one-shot child.
+    ///
+    /// The server chooses the child id and sibling name, records the
+    /// `subagent/catalog` row itself (it is this log's writer), then asks the
+    /// CLI to start a process for that id. The child writes its own log; it
+    /// never appends to this one. If the process cannot start, the catalog row
+    /// is still a true record that a child was created and failed to launch.
+    pub(super) fn handle_subagent_spawn(
+        &self,
+        request: &Request,
+        parent: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(parent) || !self.session_path(parent).is_file() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let parsed: crate::control_route::SubagentSpawnRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        let prompt = parsed.prompt.trim().to_string();
+        if prompt.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a new subagent needs a non-empty prompt",
+            ));
+        }
+        let Some(admin) = self.shared.options.control_admin.as_ref() else {
+            return Err(ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner for subagents",
+            ));
+        };
+        let nodes = hearth_subagent::list::descendants(&self.shared.options.data_dir, parent)
+            .map_err(|error| {
+                ApiFailure::new(
+                    500,
+                    code::LOG_READ_FAILED,
+                    format!("the subagent tree could not be read: {}", error.message()),
+                )
+            })?;
+        let mut names = std::collections::BTreeSet::new();
+        let mut stack = nodes;
+        while let Some(node) = stack.pop() {
+            if let Some(name) = node.entry.name {
+                names.insert(name);
+            }
+            stack.extend(node.children);
+        }
+        let name = hearth_subagent::names::reserve(&names, None)
+            .map_err(|error| ApiFailure::new(500, code::INTERNAL, error.message()))?;
+        let child = hearth_core::new_id()
+            .map_err(|error| ApiFailure::new(500, code::INTERNAL, error.message()))?;
+        let request = crate::control_route::SubagentSpawnRequest {
+            prompt,
+            label: parsed.label.trim().to_string(),
+        };
+        let reply = admin
+            .spawn_subagent(parent, &child, &name, &request)
+            .map_err(control_failure)?;
+        let entry =
+            hearth_subagent::CatalogEntry::new(child.clone(), hearth_subagent::Mode::OneShot)
+                .with_name(name.clone());
+        let mut event = Event::new(
+            parent,
+            EventType::SUBAGENT_CATALOG,
+            Some(entry.to_payload()),
+        );
+        event.turn = 0;
+        self.append_locked(parent, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!(
+                    "the subagent catalog row could not be written: {}",
+                    error.message()
+                ),
+            )
+        })?;
+        Ok(Response::json(202, &reply))
+    }
+
+    /// `POST /api/sessions/{id}/subagents/{child}/prompt`: append one turn to
+    /// an existing continuable child. The parent relation and the child mode
+    /// come from the parent's own catalog rows, not from the caller. The CLI
+    /// starts a second process; this route answers 202 once that process exists,
+    /// because the model's answer belongs to the child log, not to HTTP.
+    pub(super) fn handle_subagent_prompt(
+        &self,
+        request: &Request,
+        parent: &str,
+        child: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(parent) || !self.session_path(parent).is_file() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        if !hearth_subagent::is_child_id(child) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such child"));
+        }
+        let mode = crate::control_route::child_mode(&self.shared.options.data_dir, parent, child)
+            .map_err(control_failure)?
+            .ok_or_else(|| ApiFailure::new(404, code::NOT_FOUND, "no such child"))?;
+        if mode != hearth_subagent::Mode::Continuable {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "this child is one-shot; only a continuable child accepts another turn",
+            ));
+        }
+        // The catalog row can outlive the log (a child log deleted by hand).
+        // A prompt process that can only fail is a 409 here, not a 202 that
+        // sends the operator to a log file to discover it.
+        if !hearth_subagent::child_log_path(&self.shared.options.data_dir, child).is_file() {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "this child has no session log to resume",
+            ));
+        }
+        let body: crate::control_route::PromptRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "a prompt needs a text body")
+            })?;
+        let text = body.text.trim();
+        if text.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "the prompt is empty",
+            ));
+        }
+        if text.len() > 16 * 1024 {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "the prompt is longer than 16 KiB",
+            ));
+        }
+        let admin = self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner, so it cannot prompt a child",
+            )
+        })?;
+        let reply = admin
+            .prompt_child(parent, child, text)
+            .map_err(control_failure)?;
+        Ok(Response::json(202, &reply))
+    }
+
+    /// `POST /api/sessions/{id}/subagents/{child}/interrupt`: write the cancel
+    /// marker the runner polls. The relation comes from the catalog; the actor
+    /// is always the operator, who may interrupt any descendant.
+    pub(super) fn handle_subagent_interrupt(
+        &self,
+        request: &Request,
+        parent: &str,
+        child: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(parent) || !self.session_path(parent).is_file() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        if !hearth_subagent::is_child_id(child) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such child"));
+        }
+        let related =
+            crate::control_route::is_descendant(&self.shared.options.data_dir, parent, child)
+                .map_err(control_failure)?;
+        if !related {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such child"));
+        }
+        hearth_subagent::cancel_file::request(&self.shared.options.data_dir, child).map_err(
+            |error| {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    format!(
+                        "the cancel marker could not be written: {}",
+                        error.message()
+                    ),
+                )
+            },
+        )?;
+        Ok(Response::json(
+            200,
+            &serde_json::json!({"child": child, "requested": true}),
+        ))
+    }
+
+    /// The last verify and pull-request reports recorded by the CLI for one
+    /// session. A read of two cache files: no command is started and no log is
+    /// touched. A session with no recorded report answers with both fields
+    /// absent, because "never ran it" is a fact about a session that exists.
+    fn observed_models(&self) -> crate::model_route::ModelsReport {
+        crate::model_route::observed(
+            &self.shared.options.data_dir,
+            &self.shared.options.providers.model,
+        )
+    }
+
+    pub(super) fn handle_usage(&self, id: &str) -> ApiResult<Response> {
+        match crate::usage_route::summarize(&self.shared.options.data_dir, id) {
+            Ok(usage) => Ok(Response::json(200, &usage)),
+            Err(crate::usage_route::SummaryError::NotFound) => {
+                Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"))
+            }
+            Err(crate::usage_route::SummaryError::Unreadable(error)) => Err(ApiFailure::new(
+                500,
+                code::LOG_READ_FAILED,
+                format!("the session log could not be read: {}", error.message()),
+            )),
+        }
+    }
+
+    pub(super) fn handle_pr_publish(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) || !self.session_path(id).is_file() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let body: crate::control_route::PrPublishRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(
+                    422,
+                    code::UNPROCESSABLE,
+                    "a publish needs a repo and a base branch; token may come from the request or the system credential",
+                )
+            })?;
+        let admin = self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner, so it cannot publish a pull request",
+            )
+        })?;
+        admin
+            .publish_pr(id, &body)
+            .map(|reply| Response::json(202, &reply))
+            .map_err(control_failure)
+    }
+
+    pub(super) fn handle_delivery(&self, id: &str) -> ApiResult<Response> {
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        if !self.session_path(id).is_file() {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let report =
+            crate::delivery_route::read(&self.shared.options.data_dir, id).map_err(|error| {
+                ApiFailure::new(
+                    500,
+                    code::LOG_READ_FAILED,
+                    format!("the delivery report could not be read: {}", error.0),
+                )
+            })?;
+        Ok(Response::json(200, &report))
+    }
+
     /// Every board under `<dataDir>/teams/`. A data dir without that directory
     /// answers `{"boards":[]}` and is left without one: creating it here would
     /// make a read look like a run.
     pub(super) fn team_boards(&self) -> ApiResult<teams::Boards> {
         teams::list(&self.shared.options.data_dir)
             .map_err(|error| ApiFailure::new(500, code::LOG_READ_FAILED, error.0))
+    }
+
+    fn capability_admin(
+        &self,
+    ) -> std::result::Result<&std::sync::Arc<dyn crate::control_route::Admin>, ApiFailure> {
+        self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no CLI, so it cannot read or change installed capabilities",
+            )
+        })
+    }
+
+    fn control_admin(
+        &self,
+        action: &str,
+    ) -> std::result::Result<&std::sync::Arc<dyn crate::control_route::Admin>, ApiFailure> {
+        self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                format!("this server has no CLI, so it cannot {action}"),
+            )
+        })
+    }
+
+    /// `GET /api/github/credential`: whether a token exists, never the token.
+    pub(super) fn handle_github_credential(&self) -> ApiResult<Response> {
+        let admin = self.control_admin("read the GitHub credential")?;
+        let status = admin.github_credential().map_err(control_failure)?;
+        Ok(Response::json(200, &status))
+    }
+
+    /// `POST /api/github/credential`: save one token in the system store.
+    pub(super) fn handle_github_credential_save(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::GithubCredentialRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.token.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a credential needs a token",
+            ));
+        }
+        let admin = self.control_admin("save the GitHub credential")?;
+        let status = admin
+            .set_github_credential(&body.token)
+            .map_err(control_failure)?;
+        Ok(Response::json(200, &status))
+    }
+
+    /// `DELETE /api/github/credential`: remove the one saved token.
+    pub(super) fn handle_github_credential_remove(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let admin = self.control_admin("remove the GitHub credential")?;
+        let status = admin.remove_github_credential().map_err(control_failure)?;
+        Ok(Response::json(200, &status))
+    }
+
+    pub(super) fn handle_skills(&self) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let report = admin.skills().map_err(control_failure)?;
+        Ok(Response::json(200, &report))
+    }
+
+    pub(super) fn handle_skill_toggle(&self, name: &str, enabled: bool) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let reply = admin
+            .set_skill_enabled(name, enabled)
+            .map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_skill_install(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::SkillInstallRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(
+                    422,
+                    code::UNPROCESSABLE,
+                    "an install needs a source directory",
+                )
+            })?;
+        if body.from.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "an install needs a source directory",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.install_skill(&body).map_err(control_failure)?;
+        Ok(Response::json(201, &reply))
+    }
+
+    pub(super) fn handle_mcp(&self) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let report = admin.mcp().map_err(control_failure)?;
+        Ok(Response::json(200, &report))
+    }
+
+    pub(super) fn handle_mcp_toggle(&self, name: &str, enabled: bool) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let reply = admin
+            .set_mcp_enabled(name, enabled)
+            .map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_mcp_install(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::McpInstallRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.name.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "an MCP server needs a name",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.install_mcp(&body).map_err(control_failure)?;
+        Ok(Response::json(201, &reply))
+    }
+
+    pub(super) fn handle_mcp_remove(&self, name: &str) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let reply = admin.remove_mcp(name).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    /// `GET /api/teams/roster`: the CLI-owned roster, used to populate the
+    /// dispatch form. The route is read-only, but a server without a CLI still
+    /// answers 501 rather than exposing an empty roster that would look like
+    /// "no teams are installed".
+    pub(super) fn handle_team_roster(&self) -> ApiResult<Response> {
+        let admin = self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner, so it cannot read the roster",
+            )
+        })?;
+        let roster = admin.team_roster().map_err(control_failure)?;
+        Ok(Response::json(200, &roster))
+    }
+
+    /// `GET /api/teams/{board}/log`: the background process log written by
+    /// `Control::dispatch_team`. It is a bounded read; a missing log is 404,
+    /// and a line-truncated answer says so instead of pretending it is whole.
+    pub(super) fn handle_team_log(&self, board: &str) -> ApiResult<Response> {
+        if !plain_name(board) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such board"));
+        }
+        let path = self
+            .shared
+            .options
+            .data_dir
+            .join("reports")
+            .join("teams")
+            .join(format!("{board}.log"));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ApiFailure::new(404, code::NOT_FOUND, "no such log"))
+            }
+            Err(error) => {
+                return Err(ApiFailure::new(
+                    500,
+                    code::LOG_READ_FAILED,
+                    format!("the team log could not be read: {error}"),
+                ))
+            }
+        };
+        const LIMIT: usize = 1 << 20;
+        let truncated = bytes.len() > LIMIT;
+        let slice = if truncated {
+            &bytes[..LIMIT]
+        } else {
+            &bytes[..]
+        };
+        let log = String::from_utf8_lossy(slice).into_owned();
+        Ok(Response::json(
+            200,
+            &crate::control_route::TeamLog {
+                board: board.to_string(),
+                log,
+                truncated,
+            },
+        ))
+    }
+
+    /// `POST /api/teams`: start one roster team on a fresh board. The CLI owns
+    /// the roster and the workers; this route only validates the name shape and
+    /// hands the request over. A server without a CLI answers 501.
+    pub(super) fn handle_team_dispatch(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::TeamDispatchRequest = self
+            .parse_json(request)?
+            .ok_or_else(|| ApiFailure::new(422, code::UNPROCESSABLE, "a dispatch needs a team"))?;
+        let team = body.team.trim();
+        if !plain_name(team) {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a team slug is one path segment of lowercase letters, digits and hyphens",
+            ));
+        }
+        if body.max_parallel == Some(0) {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "maxParallel must be at least 1",
+            ));
+        }
+        let admin = self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner, so it cannot dispatch a team",
+            )
+        })?;
+        let reply = admin
+            .dispatch_team(&crate::control_route::TeamDispatchRequest {
+                team: team.to_string(),
+                max_parallel: body.max_parallel,
+            })
+            .map_err(control_failure)?;
+        Ok(Response::json(202, &reply))
+    }
+
+    /// `POST /api/teams/{board}/retry`: run the same team into an existing
+    /// board. Completed tasks are skipped by the CLI; the pending/failed rows
+    /// are claimed again. This never edits a terminal task back to `pending`
+    /// from the browser — the board's own transitions remain the only writer.
+    pub(super) fn handle_team_retry(&self, request: &Request, board: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !plain_name(board) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such board"));
+        }
+        let body: crate::control_route::TeamDispatchRequest = self
+            .parse_json(request)?
+            .ok_or_else(|| ApiFailure::new(422, code::UNPROCESSABLE, "a retry needs a team"))?;
+        let team = body.team.trim();
+        if !plain_name(team) {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a team slug is one path segment of lowercase letters, digits and hyphens",
+            ));
+        }
+        if body.max_parallel == Some(0) {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "maxParallel must be at least 1",
+            ));
+        }
+        let admin = self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner, so it cannot retry a team",
+            )
+        })?;
+        let reply = admin
+            .retry_team(
+                board,
+                &crate::control_route::TeamDispatchRequest {
+                    team: team.to_string(),
+                    max_parallel: body.max_parallel,
+                },
+            )
+            .map_err(control_failure)?;
+        Ok(Response::json(202, &reply))
+    }
+
+    /// `POST /api/teams/{board}/stop`: stop a run this process started. A board
+    /// that already finished, or one started by another process, is a conflict:
+    /// guessing a pid from a directory name is how a stale board kills a
+    /// stranger.
+    pub(super) fn handle_team_stop(&self, request: &Request, board: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !plain_name(board) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such board"));
+        }
+        let admin = self.shared.options.control_admin.as_ref().ok_or_else(|| {
+            ApiFailure::new(
+                501,
+                code::NOT_IMPLEMENTED,
+                "this server has no process runner, so it cannot stop a team",
+            )
+        })?;
+        let reply = admin.stop_team(board).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
     }
 
     pub(super) fn handle_team_board(&self, name: &str) -> ApiResult<Response> {

@@ -34,6 +34,8 @@ manifest, or a section with no commands, is a failure: \"nothing to run\" is not
 
 Flags:
   --workspace <dir>   workspace root (default: the current directory)
+  --session <id>      record the report for this session, for the browser panel
+  --data-dir <dir>    data directory used by --session (default: config.json's dataDir)
   --sandbox <mode>    read-only, workspace-write or full-access (default: config)
   --ssh <target>      run each command on an OpenSSH host (requires --sandbox full-access and --ssh-workspace)
   --ssh-workspace <dir> absolute remote directory; must be the same writable tree as --workspace
@@ -85,6 +87,8 @@ struct Options {
     dry_run: bool,
     remote_check: bool,
     workspace: String,
+    session: String,
+    data_dir: Option<PathBuf>,
     sandbox: String,
     ssh: String,
     ssh_workspace: String,
@@ -149,6 +153,8 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut dry_run = false;
     let mut remote_check = false;
     let mut workspace = String::new();
+    let mut session = String::new();
+    let mut data_dir: Option<PathBuf> = None;
     let mut sandbox = String::new();
     let mut ssh = String::new();
     let mut ssh_workspace = String::new();
@@ -192,6 +198,14 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             }
             "workspace" => {
                 workspace = value(name, inline, args, &mut index, stderr)?;
+            }
+            "session" => {
+                session = value(name, inline, args, &mut index, stderr)?;
+            }
+            "data-dir" => {
+                data_dir = Some(PathBuf::from(value(
+                    name, inline, args, &mut index, stderr,
+                )?));
             }
             "sandbox" => {
                 sandbox = value(name, inline, args, &mut index, stderr)?;
@@ -273,6 +287,8 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         dry_run,
         remote_check,
         workspace,
+        session,
+        data_dir,
         sandbox,
         ssh,
         ssh_workspace,
@@ -541,6 +557,16 @@ fn finish(
     stderr: &mut dyn Write,
     code: i32,
 ) -> i32 {
+    // The cache is a convenience for the browser panel; a disk that refuses it
+    // must not turn a passing verification into a failure. Say so once and keep
+    // the command's verdict.
+    if !options.session.is_empty() {
+        if let Some(dir) = &options.data_dir {
+            if let Err(error) = crate::delivery::record(dir, &options.session, "verify", &report) {
+                let _ = writeln!(stderr, "hearth verify: report not recorded: {error}");
+            }
+        }
+    }
     if options.json {
         let write = write_json(stdout, stderr, "verify", &report);
         return if write == EXIT_OK { code } else { write };
@@ -623,7 +649,24 @@ fn finish(
     code
 }
 
-fn execute(options: Options, cfg: &Config, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+fn execute(
+    mut options: Options,
+    cfg: &Config,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    if !options.session.is_empty() && options.data_dir.is_none() {
+        match crate::delivery::data_dir("", &cfg.data_dir) {
+            Ok(dir) => options.data_dir = Some(dir),
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "hearth verify: cannot resolve the data directory: {error}"
+                );
+                return EXIT_FAILURE;
+            }
+        }
+    }
     let mode = match resolve_sandbox(&options.sandbox, cfg) {
         Ok(mode) => mode,
         Err(error) => {

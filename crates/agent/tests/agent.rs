@@ -56,6 +56,18 @@ fn tool_call_step() -> Vec<Delta> {
     ]
 }
 
+/// One step that emits a progress note and a tool call, then stops with
+/// `tool_calls`. The narration is deliberately non-empty: `RunResult.last_text`
+/// must not become the accumulated transcript.
+fn narrated_tool_call_step(text: &str) -> Vec<Delta> {
+    let mut deltas = vec![Delta {
+        text: text.into(),
+        ..Default::default()
+    }];
+    deltas.extend(tool_call_step());
+    deltas
+}
+
 /// Final step: text, usage, and a normal stop.
 fn final_step(text: &str) -> Vec<Delta> {
     vec![
@@ -76,6 +88,58 @@ fn final_step(text: &str) -> Vec<Delta> {
             ..Default::default()
         },
     ]
+}
+
+/// A step that calls `final_answer` with `answer` and stops for tool calls.
+fn final_answer_step(answer: &str) -> Vec<Delta> {
+    vec![
+        Delta {
+            tool_call: Some(ToolCallDelta {
+                index: 0,
+                id: "call_final".into(),
+                name: "final_answer".into(),
+                args_fragment: json!({"answer": answer}).to_string(),
+            }),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("tool_calls".into()),
+            ..Default::default()
+        },
+    ]
+}
+
+/// A runner whose only tool behaves like `final_answer`: it returns the value
+/// in `meta.finalAnswer` and asks the loop to conclude.
+struct FinalAnswerEcho {
+    calls: Mutex<Vec<ToolCall>>,
+}
+
+impl FinalAnswerEcho {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl ToolRunner for FinalAnswerEcho {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "final_answer".into(),
+            description: "End the turn with the answer".into(),
+            schema: json!({"type": "object"}),
+        }]
+    }
+
+    fn run(&self, call: ToolCall) -> CoreResult<ToolResult> {
+        self.calls.lock().expect("calls lock").push(call);
+        Ok(ToolResult {
+            output: "42".into(),
+            meta: Some(json!({"conclude": true, "finalAnswer": "42"})),
+            ..Default::default()
+        })
+    }
 }
 
 /// Golden-byte stability for a two-step turn (tool call -> tool result -> text).
@@ -116,6 +180,146 @@ fn two_step_turn_golden_bytes() {
         golden.trim_end(),
         "canonical event JSON drifted from golden.\nACTUAL:\n{}",
         actual
+    );
+}
+
+/// `text` keeps the whole transcript for partial rendering, but a caller that
+/// scores an answer must read `last_text`: a narration step must not poison the
+/// final answer (GAIA eval did exactly that before this field existed).
+#[test]
+fn last_text_is_only_the_final_assistant_message() {
+    let path = temp_log("last-text");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(narrated_tool_call_step("I'll check the file.")),
+        Response::Deltas(final_step("42")),
+    ]));
+    let tools = Arc::new(EchoTool::new());
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.tools = Some(tools.clone());
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("ping");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.steps, 2);
+    assert_eq!(result.text, "I'll check the file.42");
+    assert_eq!(result.last_text, "42");
+    assert_eq!(result.reason, TURN_COMPLETED);
+}
+
+/// A concluding tool is the only place an exact answer can come from; the last
+/// assistant message is empty because the tool call ended the turn.
+#[test]
+fn final_answer_is_carried_outside_the_assistant_text() {
+    let path = temp_log("final-answer");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(
+        final_answer_step("42"),
+    )]));
+    let tools = Arc::new(FinalAnswerEcho::new());
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.tools = Some(tools.clone());
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("answer");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.steps, 1);
+    assert_eq!(result.reason, TURN_COMPLETED);
+    assert_eq!(result.final_answer.as_deref(), Some("42"));
+    assert_eq!(
+        result.last_text, "",
+        "the tool call does not become narration"
+    );
+    assert_eq!(tools.calls.lock().expect("calls").len(), 1);
+}
+
+/// Near the end of a turn the model gets one budget note. It is request-only:
+/// the durable history still has no such system message.
+#[test]
+fn a_budget_note_appears_once_in_the_last_five_steps() {
+    let path = temp_log("budget-note");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(tool_call_step()),
+        Response::Deltas(final_step("done")),
+    ]));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.tools = Some(Arc::new(EchoTool::new()));
+    opt.max_steps = 6;
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (_result, error) = agent.run("ping");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let first = requests[0]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        first.contains("near its step limit") && first.contains("5 steps left"),
+        "the first request must carry the budget note: {first}"
+    );
+    let second = requests[1]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !second.contains("near its step limit"),
+        "the note must not persist after the step it warned about: {second}"
+    );
+}
+
+#[test]
+fn a_small_step_budget_still_gets_one_budget_note() {
+    // `remaining == 5` never happens when the whole turn has three steps; the
+    // note must still arrive exactly once, on the first request.
+    let path = temp_log("small-budget-note");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(tool_call_step()),
+        Response::Deltas(final_step("done")),
+    ]));
+    let mut opt = Options::new(provider.clone(), Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.tools = Some(Arc::new(EchoTool::new()));
+    opt.max_steps = 3;
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (_result, error) = agent.run("ping");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let first = requests[0]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        first.contains("near its step limit") && first.contains("2 steps left"),
+        "a three-step turn must be warned at its start: {first}"
+    );
+    let second = requests[1]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !second.contains("near its step limit"),
+        "the note must not repeat after the warned step: {second}"
     );
 }
 
@@ -1224,6 +1428,55 @@ fn a_queued_turn_survives_in_the_log_until_kick_runs_it() {
     assert_eq!(queued, 4, "two enqueues plus two claims are four rows");
     let turns = events.iter().filter(|e| e.typ == "turn/start").count();
     assert_eq!(turns, 2);
+}
+
+#[test]
+fn a_paused_queue_keeps_the_message_until_resume() {
+    let path = temp_log("inbox-pause");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(final_step(
+        "ran after resume",
+    ))]));
+    let mut opt = Options::new(provider, Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.max_steps = 2;
+    let agent = Agent::new(opt).expect("new agent");
+
+    agent
+        .enqueue("hold this turn", Target::NextTurn)
+        .expect("queue");
+    agent.set_paused(true).expect("pause");
+    assert!(agent.pending().expect("pending").paused);
+
+    let (results, error) = agent.kick();
+    assert!(error.is_none(), "a paused kick is not an error: {error:?}");
+    assert!(results.is_empty(), "a paused queue claims nothing");
+    let pending = agent.pending().expect("pending");
+    assert_eq!(pending.next_turn.len(), 1, "the message is still queued");
+
+    let events = read_all(&open_store(&path));
+    assert_eq!(
+        events.iter().filter(|e| e.typ == "turn/start").count(),
+        0,
+        "a paused queue must not start a turn"
+    );
+    let inbox_rows = events.iter().filter(|e| e.typ == "agent/inbox").count();
+    agent.set_paused(true).expect("pause again");
+    assert_eq!(
+        read_all(&open_store(&path))
+            .iter()
+            .filter(|e| e.typ == "agent/inbox")
+            .count(),
+        inbox_rows,
+        "pausing an already paused queue appends nothing"
+    );
+
+    agent.set_paused(false).expect("resume");
+    let (results, error) = agent.kick();
+    assert!(error.is_none(), "kick failed after resume: {error:?}");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].text, "ran after resume");
+    assert!(agent.pending().expect("pending").is_empty());
 }
 
 #[test]

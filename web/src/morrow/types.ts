@@ -108,6 +108,10 @@ export interface MorrowSchedule {
   nextMs: number | null;
   lastRunMs: number | null;
   runs: number;
+  /** True when the panel paused it; older preview fixtures omit the field. */
+  paused?: boolean;
+  /** A queued manual run, when the console asked for one. */
+  runRequestedMs?: number | null;
   /** registry 读坏时，服务端给的人话诊断。 */
   diagnostics: readonly string[];
 }

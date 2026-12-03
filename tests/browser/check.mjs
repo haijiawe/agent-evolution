@@ -354,6 +354,31 @@ async function waitText(cdp, selector, timeoutMs) {
   fail(`browser-check: ${selector} stayed empty`);
 }
 
+/**
+ * Click a selector once it exists.
+ *
+ * A second `querySelector` after `waitSelector` is not the same observation:
+ * React may replace the header between the two evaluations, so the node can be
+ * gone by the time the click runs. Retrying the click is the honest test of
+ * "this control is reachable", not an assertion that a node survives a render.
+ */
+async function clickSelector(cdp, selector, timeoutMs, label = selector) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const clicked = await cdp.evaluate(
+      `(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node) return false;
+        node.click();
+        return true;
+      })()`,
+    );
+    if (clicked) return;
+    await sleep(50);
+  }
+  fail(`browser-check: ${label} never became clickable`);
+}
+
 async function waitVisible(cdp, selector, timeoutMs, label = selector) {
   const started = Date.now();
   let last = null;
@@ -918,10 +943,245 @@ async function assertCommandPalette(cdp, timeoutMs) {
   return 'command palette Ctrl+K open Escape close';
 }
 
+async function assertInboxPanel(cdp, timeoutMs) {
+  const opener = '[data-testid="session-open-inbox"]';
+  await waitSelector(cdp, opener, timeoutMs, 'inbox opener');
+  await clickSelector(cdp, opener, timeoutMs, 'inbox opener');
+  await waitSelector(cdp, '.hs-inbox-queue', timeoutMs, 'inbox panel');
+  await waitVisible(cdp, '.hs-inbox-queue', timeoutMs, 'inbox panel');
+  const text = await cdp.evaluate(
+    `(document.querySelector('.hs-utility')?.innerText || '').trim()`,
+  );
+  for (const expected of ['输入队列', '下一轮', '下一步', '没有待处理的消息', '已被领取的消息不在这里']) {
+    if (!text.includes(expected)) {
+      fail(`browser-check: inbox panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(text)}`);
+    }
+  }
+  await clickSelector(cdp, '.hs-utility [data-testid="inbox-pause"]', timeoutMs, 'the inbox pause button');
+  await waitForExpression(
+    cdp,
+    `(document.querySelector('.hs-utility')?.innerText || '').includes('队列已暂停')`,
+    timeoutMs,
+    'the paused banner',
+  );
+  await clickSelector(cdp, '.hs-utility [data-testid="inbox-pause"]', timeoutMs, 'the inbox resume button');
+  await waitForExpression(
+    cdp,
+    `!(document.querySelector('.hs-utility')?.innerText || '').includes('队列已暂停')`,
+    timeoutMs,
+    'the paused banner to clear',
+  );
+  await clickSelector(
+    cdp,
+    '.hs-utility [data-testid="inbox-close"]',
+    timeoutMs,
+    'the inbox close button',
+  );
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.hs-utility') === null`,
+    timeoutMs,
+    'the inbox panel to close',
+  );
+  return 'inbox panel open close';
+}
+
+async function assertProviderPanel(cdp, timeoutMs) {
+  await clickSelector(cdp, '.nav-foot button.nav-action', timeoutMs, 'the settings opener');
+  await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'settings page');
+  await clickSelector(
+    cdp,
+    '[data-testid="settings-nav-provider"]',
+    timeoutMs,
+    'the model-line tab',
+  );
+  await waitSelector(cdp, '[data-testid="settings-provider"]', timeoutMs, 'provider panel');
+  const text = await cdp.evaluate(
+    `(document.querySelector('[data-testid="settings-provider"]')?.innerText || '').trim()`,
+  );
+  for (const expected of ['当前进程', 'fake', '由环境或令牌决定', '环境变量', '切换线路', '内置线路', '账号']) {
+    if (!text.includes(expected)) {
+      fail(`browser-check: provider panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(text)}`);
+    }
+  }
+  await waitSelector(cdp, '[data-testid="settings-provider-model"]', timeoutMs, 'provider model input');
+  await waitSelector(cdp, '[data-testid="settings-provider-key"]', timeoutMs, 'provider key input');
+  await waitSelector(
+    cdp,
+    '[data-testid="settings-provider-key-account"]',
+    timeoutMs,
+    'provider key account input',
+  );
+  const keyValue = await cdp.evaluate(
+    `document.querySelector('[data-testid="settings-provider-key"]')?.value || ''`,
+  );
+  if (keyValue !== '') {
+    fail('browser-check: provider key input started with a value');
+  }
+
+  // The probe is a real request through the server's CLI admin, not a UI-only
+  // animation. The scripted provider answers it; the assertion is that a
+  // result appears and carries a status, not that the line is healthy.
+  await clickSelector(
+    cdp,
+    '[data-testid="settings-provider-probe"]',
+    timeoutMs,
+    'provider probe button',
+  );
+  await waitForExpression(
+    cdp,
+    `(() => { const panel = document.querySelector('[data-testid="settings-provider"]'); const text = panel?.innerText || ''; return document.querySelector('[data-testid="settings-provider-probe-result"]') !== null || text.includes('探测失败'); })()`,
+    timeoutMs,
+    'provider probe result or failure',
+  );
+  const probeText = await cdp.evaluate(
+    `(document.querySelector('[data-testid="settings-provider-probe-result"]')?.innerText || '').trim()`,
+  );
+  if (probeText === '') {
+    const failure = await cdp.evaluate(
+      `Array.from(document.querySelectorAll('.settings-provider-error')).map((node) => node.innerText.trim()).join(' | ')`,
+    );
+    fail(`browser-check: provider probe failed instead of answering: ${JSON.stringify(failure)}`);
+  }
+  if (!probeText.includes('HTTP') && !probeText.includes('状态')) {
+    fail(`browser-check: provider probe result had no status: ${JSON.stringify(probeText)}`);
+  }
+
+  // Exercise the real write path, not just its controls: choose an API-key
+  // line, submit a throwaway key, and observe the server's restart notice.
+  // The turn later in this gate still goes to the scripted provider because
+  // the running process resolved its provider at startup.
+  const keyLine = await cdp.evaluate(
+    `(() => { const el = document.querySelector('[data-testid="settings-provider-key-line"]'); return el instanceof HTMLSelectElement ? el.options[0]?.value || '' : ''; })()`,
+  );
+  if (keyLine === '') {
+    fail('browser-check: provider key form had no API-key line');
+  }
+  const selected = await cdp.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="settings-provider-key-line"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(el, ${JSON.stringify(keyLine)});
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value;
+  })()`);
+  if (selected !== keyLine) {
+    fail(`browser-check: provider key line did not accept ${JSON.stringify(keyLine)}`);
+  }
+  const typedAccount = await cdp.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="settings-provider-key-account"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, 'gate-account');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return el.value;
+  })()`);
+  if (typedAccount !== 'gate-account') {
+    fail('browser-check: provider key account input did not accept the test account');
+  }
+  const typedKey = await cdp.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="settings-provider-key"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, 'browser-gate-key');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return el.value;
+  })()`);
+  if (typedKey !== 'browser-gate-key') {
+    fail('browser-check: provider key input did not accept the test key');
+  }
+  await waitForExpression(
+    cdp,
+    `(() => { const el = document.querySelector('[data-testid="settings-provider-key-submit"]'); return el !== null && !el.disabled; })()`,
+    timeoutMs,
+    'an enabled provider key submit button',
+  );
+  await cdp.evaluate(
+    `document.querySelector('[data-testid="settings-provider-key-submit"]').click(); true`,
+  );
+  await waitForExpression(
+    cdp,
+    `document.querySelector('[data-testid="settings-provider-notice"]') !== null`,
+    timeoutMs,
+    'a provider write notice',
+  );
+  const notice = await cdp.evaluate(
+    `(document.querySelector('[data-testid="settings-provider-notice"]')?.innerText || '').trim()`,
+  );
+  if (!notice.includes('已写入')) {
+    fail(`browser-check: provider write notice did not confirm the config write: ${JSON.stringify(notice)}`);
+  }
+  const cleared = await cdp.evaluate(
+    `document.querySelector('[data-testid="settings-provider-key"]')?.value || ''`,
+  );
+  if (cleared !== '') {
+    fail('browser-check: provider key input kept the submitted key');
+  }
+  // The capabilities section is the write half of skills/MCP. Both lists are
+  // answered by the CLI process, so opening them proves the browser -> server ->
+  // CLI seam without mutating the temporary home: we only read.
+  await cdp.evaluate(
+    `document.querySelector('[data-testid="settings-nav-capabilities"]').click(); true`,
+  );
+  await waitForExpression(
+    cdp,
+    `document.querySelector('[data-section="capabilities"]')?.hidden === false`,
+    timeoutMs,
+    'the capabilities section to become active',
+  );
+  await waitSelector(cdp, '.settings-capability-admin', timeoutMs, 'the capability admin panel');
+  // Both blocks are collapsed by default; open them the way a reader would, so
+  // the buttons below are actually rendered.
+  await cdp.evaluate(
+    `document.querySelectorAll('.settings-capability-admin details').forEach((node) => { node.open = true; }); true`,
+  );
+  const capabilityLabels = await cdp.evaluate(
+    `(document.querySelector('.settings-capability-admin')?.innerText || '')`,
+  );
+  for (const label of ['技能（安装与启停）', 'MCP（安装与启停）']) {
+    if (!capabilityLabels.includes(label)) {
+      fail(`browser-check: capability panel is missing ${label}`);
+    }
+  }
+  const clickCapabilityButton = async (text, next) => {
+    const clicked = await cdp.evaluate(`(() => {
+      const button = Array.from(document.querySelectorAll('.settings-capability-admin button'))
+        .find((node) => (node.textContent || '').trim() === ${JSON.stringify(text)});
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!clicked) {
+      const available = await cdp.evaluate(
+        `Array.from(document.querySelectorAll('.settings-capability-admin button')).map((node) => (node.textContent || '').trim()).join(' | ')`,
+      );
+      fail(`browser-check: capability button ${text} is missing (have: ${available})`);
+    }
+    await waitForExpression(
+      cdp,
+      `(() => Array.from(document.querySelectorAll('.settings-capability-admin button'))
+        .some((node) => (node.textContent || '').trim() === ${JSON.stringify(next)}))()`,
+      timeoutMs,
+      `the ${text} result`,
+    );
+    const error = await cdp.evaluate(
+      `(document.querySelector('.settings-capability-admin .banner-error')?.textContent || '').trim()`,
+    );
+    if (error !== '') fail(`browser-check: ${text} failed: ${error}`);
+  };
+  await clickCapabilityButton('读取技能列表', '刷新技能列表');
+  await clickCapabilityButton('读取 MCP 列表', '刷新 MCP 列表');
+  await clickSelector(cdp, '[data-testid="settings-close"]', timeoutMs, 'the settings close button');
+  await waitForExpression(
+    cdp,
+    `document.querySelector('[data-testid="settings-page"]') === null`,
+    timeoutMs,
+    'the settings page to close',
+  );
+  return 'provider panel open account key write close';
+}
+
 async function assertGoalPanel(cdp, timeoutMs) {
   const opener = '[data-testid="session-open-goal"]';
   await waitSelector(cdp, opener, timeoutMs, 'goal opener');
-  await cdp.evaluate(`document.querySelector(${JSON.stringify(opener)}).click(); true`);
+  await clickSelector(cdp, opener, timeoutMs, 'goal opener');
   await waitSelector(cdp, '.goal-panel', timeoutMs, 'goal panel');
   await waitVisible(cdp, '.goal-panel', timeoutMs, 'goal panel');
   const text = await cdp.evaluate(
@@ -1028,6 +1288,71 @@ async function assertPresentPreview(cdp, timeoutMs) {
     }
   }
   return `present preview ${PRESENT_FILE} markdown`;
+}
+
+async function assertDeliveryAndTeams(cdp, timeoutMs) {
+  const delivery = '[data-testid="delivery-panel"]';
+  await waitSelector(cdp, delivery, timeoutMs, 'delivery panel');
+  const summary = await cdp.evaluate(
+    `(document.querySelector(${JSON.stringify(delivery)} + ' > summary')?.innerText || '').trim()`,
+  );
+  if (!summary.includes('交付检查')) {
+    fail(`browser-check: delivery panel summary is ${JSON.stringify(summary)}`);
+  }
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(delivery)} + ' > summary').click(); true`);
+  await waitForExpression(
+    cdp,
+    `(document.querySelector(${JSON.stringify(delivery)})?.innerText || '').includes('还没有记录')`,
+    timeoutMs,
+    'the empty delivery report',
+  );
+  const deliveryText = await cdp.evaluate(
+    `(document.querySelector(${JSON.stringify(delivery)})?.innerText || '').trim()`,
+  );
+  for (const expected of [
+    'verify 仍由命令行运行',
+    '创建 PR',
+    'hearth verify --session',
+    'hearth pr --session',
+    'GitHub 系统凭据',
+  ]) {
+    if (!deliveryText.includes(expected)) {
+      fail(`browser-check: delivery panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(deliveryText.slice(0, 300))}`);
+    }
+  }
+  const credentialStatus = await cdp.evaluate(
+    `(document.querySelector('[data-testid="github-credential-status"]')?.innerText || '').trim()`,
+  );
+  if (!/^(已保存|未保存) · windows-credential-manager$/.test(credentialStatus)) {
+    fail(`browser-check: credential status is ${JSON.stringify(credentialStatus)}`);
+  }
+  const credentialInput = await cdp.evaluate(
+    `document.querySelector('[data-testid="github-token-input"]') !== null`,
+  );
+  if (!credentialInput) {
+    fail('browser-check: the saved-credential input is not rendered beside the PR form');
+  }
+
+  const teams = '.session-teams';
+  await waitSelector(cdp, `${teams} > summary`, timeoutMs, 'team boards summary');
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(`${teams} > summary`)}).click(); true`);
+  await waitSelector(cdp, '.teams-dispatch', timeoutMs, 'team dispatch form');
+  const teamsText = await cdp.evaluate(
+    `(document.querySelector(${JSON.stringify(teams)})?.innerText || '').trim()`,
+  );
+  for (const expected of ['团队工作板', '队伍', '派工']) {
+    if (!teamsText.includes(expected)) {
+      fail(`browser-check: team boards did not show ${JSON.stringify(expected)}: ${JSON.stringify(teamsText.slice(0, 300))}`);
+    }
+  }
+  await waitSelector(cdp, '.teams-dispatch-team + datalist', timeoutMs, 'team roster datalist');
+  const rosterWired = await cdp.evaluate(
+    `(() => { const input = document.querySelector('.teams-dispatch-team'); return input instanceof HTMLInputElement && input.list !== null && input.list.options.length >= 0; })()`,
+  );
+  if (!rosterWired) {
+    fail('browser-check: the team dispatch input is not wired to the roster datalist');
+  }
+  return 'delivery empty read-only panel; team boards roster datalist and dispatch form';
 }
 
 async function assertNarrow(cdp, timeoutMs) {
@@ -1164,10 +1489,13 @@ async function main() {
     checks.push(await assertTaskControls(cdp, opts.timeoutMs));
     checks.push(await assertCommandPalette(cdp, opts.timeoutMs));
     checks.push(await assertGoalPanel(cdp, opts.timeoutMs));
+    checks.push(await assertInboxPanel(cdp, opts.timeoutMs));
+    checks.push(await assertProviderPanel(cdp, opts.timeoutMs));
     checks.push(await assertTurn(cdp, provider, opts.timeoutMs));
     checks.push(await assertContextLedger(cdp, opts.timeoutMs));
     checks.push(await assertApprovalTurn(cdp, provider, opts.timeoutMs));
     checks.push(await assertPresentPreview(cdp, opts.timeoutMs));
+    checks.push(await assertDeliveryAndTeams(cdp, opts.timeoutMs));
     consoleFailures(cdp, { allowAbortedWebSocket: true });
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');

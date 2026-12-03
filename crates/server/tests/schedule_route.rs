@@ -88,11 +88,34 @@ impl Fixture {
         path: &str,
         body: Option<&Value>,
     ) -> (u16, Vec<(String, String)>, String) {
+        self.api_with_origin(method, path, body, true)
+    }
+
+    fn api_without_origin(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Vec<(String, String)>, String) {
+        self.api_with_origin(method, path, body, false)
+    }
+
+    fn api_with_origin(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        with_origin: bool,
+    ) -> (u16, Vec<(String, String)>, String) {
         let payload = body.map(|value| value.to_string()).unwrap_or_default();
         let bearer = format!("Bearer {}", self.token);
-        let origin = format!("http://{}", self.addr);
+        let origin = if with_origin {
+            format!("Origin: http://{}\r\n", self.addr)
+        } else {
+            String::new()
+        };
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\nOrigin: {origin}\r\nAuthorization: {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\n{origin}Authorization: {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
             self.addr,
             payload.len()
         );
@@ -219,6 +242,171 @@ fn deleting_a_task_removes_the_row_and_returns_the_remaining_report() {
 }
 
 #[test]
+fn patching_a_task_changes_it_and_pausing_keeps_it_out_of_the_tick() {
+    let fixture = Fixture::start("patch");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=HOURLY;BYMINUTE=0", "prompt": "tick" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id").to_string();
+
+    let (status, _, body) = fixture.api(
+        "PATCH",
+        &format!("/api/schedules/{id}"),
+        Some(&json!({ "prompt": "stand up", "paused": true })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let after: Value = serde_json::from_str(&body).expect("decode patch");
+    assert_eq!(after["tasks"][0]["prompt"], "stand up");
+    assert_eq!(after["tasks"][0]["paused"], true);
+    assert_eq!(after["tasks"][0]["rule"], "FREQ=HOURLY;BYMINUTE=0");
+
+    // Paused is a property of the registry, not only of the answer: the tick
+    // reads the same file and must see it.
+    let registry = Registry::open(fixture.data_dir.join("schedule"));
+    assert!(
+        registry.due(i64::MAX).expect("due works").is_empty(),
+        "a paused task must not be handed to the tick"
+    );
+
+    let (status, _, body) = fixture.api(
+        "PATCH",
+        &format!("/api/schedules/{id}"),
+        Some(&json!({ "paused": false, "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let resumed: Value = serde_json::from_str(&body).expect("decode resume");
+    assert_eq!(resumed["tasks"][0]["paused"], false);
+    assert_eq!(
+        resumed["tasks"][0]["rule"],
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"
+    );
+}
+
+#[test]
+fn a_patch_with_nothing_to_change_or_a_bad_rule_is_refused_without_writing() {
+    let fixture = Fixture::start("patch-invalid");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=HOURLY;BYMINUTE=0", "prompt": "tick" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id").to_string();
+
+    let (status, _, body) = fixture.api("PATCH", &format!("/api/schedules/{id}"), Some(&json!({})));
+    assert_eq!(status, 422, "{body}");
+
+    let (status, _, body) = fixture.api(
+        "PATCH",
+        &format!("/api/schedules/{id}"),
+        Some(&json!({ "rule": "not an rrule" })),
+    );
+    assert_eq!(status, 422, "{body}");
+
+    let read_back: Value =
+        serde_json::from_str(&fixture.get("/api/schedules")).expect("decode get");
+    assert_eq!(read_back["tasks"][0]["rule"], "FREQ=HOURLY;BYMINUTE=0");
+    assert_eq!(read_back["tasks"][0]["prompt"], "tick");
+    assert_eq!(read_back["tasks"][0]["paused"], false);
+
+    let (status, _, body) = fixture.api(
+        "PATCH",
+        "/api/schedules/s_01jya7c9q3r5t7v9w1x3y5zz",
+        Some(&json!({ "paused": true })),
+    );
+    assert_eq!(status, 404, "{body}");
+}
+
+#[test]
+fn patching_a_task_needs_the_same_origin_as_every_other_write() {
+    let fixture = Fixture::start("patch-origin");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=HOURLY;BYMINUTE=0", "prompt": "tick" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id").to_string();
+
+    let (status, _, body) = fixture.api_without_origin(
+        "PATCH",
+        &format!("/api/schedules/{id}"),
+        Some(&json!({ "paused": true })),
+    );
+    assert_eq!(status, 403, "{body}");
+    let after: Value = serde_json::from_str(&fixture.get("/api/schedules")).expect("decode get");
+    assert_eq!(after["tasks"][0]["paused"], false);
+}
+
+#[test]
+fn running_a_task_now_queues_one_delivery_without_firing_a_turn() {
+    let fixture = Fixture::start("run-now");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "now" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id").to_string();
+
+    let (status, _, body) = fixture.api("POST", &format!("/api/schedules/{id}/run"), None);
+    assert_eq!(status, 200, "{body}");
+    let queued: Value = serde_json::from_str(&body).expect("decode run");
+    assert!(queued["tasks"][0]["runRequestedMs"].is_i64(), "{queued}");
+    assert_eq!(queued["tasks"][0]["runs"], 0, "a queue is not a run yet");
+
+    // The tick reads the same registry: a paused task with a queued manual run
+    // is delivered once, and the request is cleared when the run is recorded.
+    let (status, _, _) = fixture.api(
+        "PATCH",
+        &format!("/api/schedules/{id}"),
+        Some(&json!({ "paused": true })),
+    );
+    assert_eq!(status, 200);
+    let registry = Registry::open(fixture.data_dir.join("schedule"));
+    let due = registry.due(i64::MAX).expect("due works");
+    assert_eq!(due.len(), 1, "a manual run wins over pause");
+    registry
+        .mark_run(&id, due[0].at_ms)
+        .expect("record the manual run");
+    let after = registry.get(&id).expect("get").expect("present");
+    assert_eq!(after.run_requested_ms, None);
+    assert_eq!(after.runs, 1);
+
+    let (status, _, body) = fixture.api("POST", "/api/schedules/nope/run", None);
+    assert_eq!(status, 404, "{body}");
+}
+
+#[test]
+fn running_a_task_now_needs_the_same_origin_as_every_other_write() {
+    let fixture = Fixture::start("run-origin");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=HOURLY;BYMINUTE=0", "prompt": "tick" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id").to_string();
+
+    let (status, _, body) =
+        fixture.api_without_origin("POST", &format!("/api/schedules/{id}/run"), None);
+    assert_eq!(status, 403, "{body}");
+    let after: Value = serde_json::from_str(&fixture.get("/api/schedules")).expect("decode get");
+    assert!(
+        after["tasks"][0]["runRequestedMs"].is_null(),
+        "a cross-site run must not queue anything: {after}"
+    );
+}
+
+#[test]
 fn an_invalid_rule_is_rejected_before_the_registry_is_written() {
     let fixture = Fixture::start("bad-rule");
     for body in [
@@ -226,6 +414,9 @@ fn an_invalid_rule_is_rejected_before_the_registry_is_written() {
         json!({ "rule": "FREQ=DAILY", "prompt": "   " }),
         json!({ "rule": "", "prompt": "empty rule" }),
         json!({ "rule": "FREQ=DAILY", "prompt": "past", "startMs": -1 }),
+        json!({ "rule": "FREQ=DAILY", "prompt": "escape", "target": "../../outside" }),
+        json!({ "rule": "FREQ=DAILY", "prompt": "escape", "target": "C:evil" }),
+        json!({ "rule": "FREQ=DAILY", "prompt": "escape", "target": ".hidden" }),
     ] {
         let (status, _, message) = fixture.api("POST", "/api/schedules", Some(&body));
         assert_eq!(status, 422, "{body}: {message}");
@@ -244,6 +435,28 @@ fn schedule_writes_on_an_unknown_id_are_not_found() {
     let (status, _, body) =
         fixture.api("DELETE", "/api/schedules/s_01jya7c9q3r5t7v9w1x3y5zz", None);
     assert_eq!(status, 404, "{body}");
+}
+
+#[test]
+fn deleting_a_task_needs_the_same_origin_as_every_other_write() {
+    let fixture = Fixture::start("delete-origin");
+    let (status, _, body) = fixture.api(
+        "POST",
+        "/api/schedules",
+        Some(&json!({ "rule": "FREQ=HOURLY;BYMINUTE=0", "prompt": "tick" })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let report: Value = serde_json::from_str(&body).expect("decode add");
+    let id = report["tasks"][0]["id"].as_str().expect("id");
+
+    let (status, _, body) =
+        fixture.api_without_origin("DELETE", &format!("/api/schedules/{id}"), None);
+    assert_eq!(status, 403, "{body}");
+    let after = fixture.get("/api/schedules");
+    assert!(
+        after.contains(id),
+        "a cross-site delete must leave the task in place: {after}"
+    );
 }
 
 #[test]

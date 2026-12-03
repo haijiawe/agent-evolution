@@ -207,6 +207,10 @@
 
 .hs-sched-primary,
 .hs-sched-cancel,
+.hs-sched-edit,
+.hs-sched-run,
+.hs-sched-pause,
+.hs-sched-resume,
 .hs-sched-remove {
   padding: 6px 12px;
   border: 1px solid var(--gold);
@@ -235,8 +239,34 @@
   font-size: var(--fs-xs);
 }
 
+.hs-sched-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.hs-sched-edit,
+.hs-sched-run,
+.hs-sched-pause,
+.hs-sched-resume {
+  padding: 3px 8px;
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.hs-sched-pause {
+  color: var(--gold);
+}
+
 .hs-sched-primary:hover:not(:disabled),
 .hs-sched-cancel:hover:not(:disabled),
+.hs-sched-edit:hover:not(:disabled),
+.hs-sched-run:hover:not(:disabled),
+.hs-sched-pause:hover:not(:disabled),
+.hs-sched-resume:hover:not(:disabled),
 .hs-sched-remove:hover:not(:disabled) {
   border-color: var(--gold);
   color: var(--text);
@@ -244,6 +274,10 @@
 
 .hs-sched-primary:disabled,
 .hs-sched-cancel:disabled,
+.hs-sched-edit:disabled,
+.hs-sched-run:disabled,
+.hs-sched-pause:disabled,
+.hs-sched-resume:disabled,
 .hs-sched-remove:disabled {
   opacity: 0.55;
   cursor: progress;
@@ -263,4 +297,375 @@
   font-size: var(--fs-small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.hs-sched-notice {
+  margin: 0;
+  color: var(--text-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+  font-size: var(--fs-small);
+}
+
+/* ── 输入队列 ──
+ * Two queues in one drawer. The split is the product fact, not a visual choice:
+ * "next turn" opens a fresh turn after this one, while "next step" is injected
+ * before the next model call and can change the answer already in progress.
+ * They therefore get separate headings, hints and counts even when both are
+ * empty, so a reader never has to remember which list is which.
+ */
+
+.hs-inbox-total {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-ui);
+  white-space: nowrap;
+}
+
+.hs-inbox-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface) 28%, transparent);
+}
+
+.hs-inbox-queue + .hs-inbox-queue {
+  margin-top: 10px;
+}
+
+.hs-inbox-queue-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.hs-inbox-queue-name {
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+
+.hs-inbox-count {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gold) 16%, transparent);
+  color: var(--gold);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+.hs-inbox-hint,
+.hs-inbox-empty,
+.hs-inbox-foot {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+}
+
+.hs-inbox-empty {
+  padding: 6px 0;
+}
+
+.hs-inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hs-inbox-paused {
+  margin: 0 0 10px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--line));
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--gold) 8%, transparent);
+  color: var(--text);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+}
+
+.hs-inbox-paused-btn {
+  border-color: var(--gold) !important;
+  color: var(--text) !important;
+}
+
+.hs-inbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg) 40%, transparent);
+}
+
+.hs-inbox-index {
+  flex: 0 0 auto;
+  min-width: 1.4em;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.hs-inbox-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hs-inbox-move {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.hs-inbox-move:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--text);
+}
+
+.hs-inbox-move:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.hs-inbox-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hs-inbox-meta {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.hs-inbox-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hs-inbox-cancel {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.hs-inbox-cancel:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--text);
+}
+
+.hs-inbox-cancel:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.hs-inbox-error {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger, #c33) 55%, var(--line));
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--danger, #c33) 10%, transparent);
+  color: var(--text);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hs-inbox-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-xs);
+}
+
+
+/* 交付检查：verify / PR 的只读缓存。默认收起，展开后是一张窄表。 */
+.delivery {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.session-teams {
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+.session-teams-summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.session-teams .teams {
+  margin-top: 0;
+  border-top: 0;
+  padding: 0 12px 12px;
+}
+.delivery-summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.delivery-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.delivery-note,
+.delivery-empty {
+  margin: 0 12px 10px;
+  font-size: 12px;
+}
+.delivery-block {
+  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+}
+.delivery-block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.delivery-block-title {
+  margin: 0;
+  font-size: 13px;
+}
+.delivery-when {
+  margin-left: auto;
+  font-size: 11px;
+}
+.delivery-meta {
+  margin: 4px 0 8px;
+  font-size: 12px;
+}
+.delivery-pr-title {
+  margin: 4px 0 6px;
+  font-weight: 600;
+}
+.delivery-publish {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.delivery-credential {
+  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+}
+.delivery-credential .delivery-note {
+  margin: 4px 0 8px;
+}
+.delivery-credential-status {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.delivery-credential-form {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.delivery-credential-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  font-size: 12px;
+}
+.delivery-publish-form {
+  border-top: 1px solid var(--line);
+  padding: 10px 12px 12px;
+}
+.delivery-publish-form .delivery-note {
+  margin: 4px 0 10px;
+}
+.delivery-publish-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.delivery-publish-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  flex: 1;
+  font-size: 12px;
+}
+.delivery-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.delivery-table th,
+.delivery-table td {
+  text-align: left;
+  padding: 5px 6px;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+}
+.delivery-command {
+  max-width: 360px;
+  overflow-wrap: anywhere;
+}
+.delivery-pass { color: var(--patina); }
+.delivery-fail { color: var(--danger); }
+.delivery-planned { color: var(--text-3); }
+.delivery-output {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.delivery-pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--code-bg);
+  border-radius: 6px;
+  white-space: pre-wrap;
 }

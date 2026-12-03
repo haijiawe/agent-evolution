@@ -34,7 +34,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use hearth_core::Event;
+use hearth_core::{ErrorKind, Event};
 use serde_json::{json, Value};
 
 /// How much of a file the UI is handed in one response.
@@ -68,6 +68,9 @@ pub enum Problem {
     NoSession,
     /// The log is there but its bytes did not come back.
     Read,
+    /// The log is readable but declares a version this build does not know.
+    /// Unlike a torn or foreign line, this refuses the whole file.
+    BadLog,
     /// The path itself is not acceptable (absolute, `..`, a drive letter).
     BadPath,
     /// The path is acceptable but names nothing.
@@ -258,8 +261,14 @@ pub fn workspace_of(log_path: &Path) -> Result<String, Problem> {
         if line.is_empty() {
             continue;
         }
-        let event: Event = match serde_json::from_str(line) {
+        let event = match Event::parse_line(line) {
             Ok(event) => event,
+            // A future version is not a torn line: this build cannot know what
+            // the rest of the file means. Refuse the whole read instead of
+            // skipping it and reporting a workspace from an older record.
+            Err(error) if error.kind() == ErrorKind::UnsupportedVersion => {
+                return Err(Problem::BadLog)
+            }
             // A torn last line is not this route's business; a session whose
             // start record is unreadable simply has no workspace to report.
             Err(_) => continue,
@@ -320,18 +329,40 @@ pub fn components(relative: &str) -> Result<Vec<String>, Problem> {
 /// differences Windows hands back.
 pub fn resolve(workspace: &str, relative: &str) -> Result<(String, PathBuf), Problem> {
     let parts = components(relative)?;
+    let clean = parts.join("/");
+    let root = fs::canonicalize(workspace).map_err(|_| Problem::NotFound)?;
     let mut path = PathBuf::from(workspace);
     for part in &parts {
         path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                // A symlink or Windows junction inside the workspace is not a
+                // path this route will follow. Checking only `canonicalize` on
+                // the final target misses the new-file case: a missing leaf
+                // under an existing junction has no target to canonicalize.
+                if meta.file_type().is_symlink() {
+                    return Err(Problem::BadPath);
+                }
+                let canonical = fs::canonicalize(&path).map_err(|_| Problem::BadPath)?;
+                if !canonical.starts_with(&root) {
+                    return Err(Problem::BadPath);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // The deepest existing ancestor is what a write will actually
+                // traverse. Canonicalise that ancestor, not just the lexical
+                // path, so a junction cannot redirect the missing tail.
+                let parent = path.parent().unwrap_or(&root);
+                let canonical_parent = fs::canonicalize(parent).map_err(|_| Problem::BadPath)?;
+                if !canonical_parent.starts_with(&root) {
+                    return Err(Problem::BadPath);
+                }
+                return Ok((clean, path));
+            }
+            Err(_) => return Err(Problem::Read),
+        }
     }
-    let clean = parts.join("/");
-    let root = fs::canonicalize(workspace).map_err(|_| Problem::NotFound)?;
-    let target = match fs::canonicalize(&path) {
-        Ok(target) => target,
-        // Nothing there yet: the lexical check is all there is to check, and it
-        // already refused every way out.
-        Err(_) => return Ok((clean, path)),
-    };
+    let target = fs::canonicalize(&path).map_err(|_| Problem::NotFound)?;
     if !target.starts_with(&root) {
         return Err(Problem::BadPath);
     }
@@ -645,7 +676,13 @@ fn write_atomically(parent: &Path, path: &Path, bytes: &[u8]) -> Result<(), Prob
         std::process::id()
     ));
     let written = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
+        // `create_new` refuses a pre-existing path. Without it a predictable
+        // temp name next to a symlink would let the write land somewhere other
+        // than the directory `resolve` approved.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
         file.write_all(bytes)?;
         // The rename is the commit point; without this the name can point at
         // bytes the filesystem has not been told about.
@@ -1218,11 +1255,16 @@ mod tests {
     fn workspace_of_reads_the_start_record_from_the_log() {
         let root = scratch("workspace-of");
         let log = root.join("s1.jsonl");
-        let event = Event::new(
+        let mut event = Event::new(
             "s1",
             hearth_core::EventType("session/start"),
             Some(serde_json::json!({"workspace": "E:/ws"})),
         );
+        // `Event::new` leaves the envelope for the store to stamp; this test
+        // writes the line itself, so stamp the fields `parse_line` validates.
+        event.seq = 1;
+        event.id = "e1".to_string();
+        event.ts = 1;
         fs::write(&log, format!("{}\n", event.canonical().expect("event"))).expect("log");
 
         assert_eq!(workspace_of(&log).expect("workspace"), "E:/ws");
@@ -1230,6 +1272,14 @@ mod tests {
             workspace_of(&root.join("missing.jsonl")),
             Err(Problem::NoSession)
         );
+    }
+
+    #[test]
+    fn a_future_version_log_is_refused_instead_of_skipped() {
+        let root = scratch("workspace-of-v2");
+        let log = root.join("s2.jsonl");
+        fs::write(&log, "{\"v\":2}\n").expect("future log");
+        assert_eq!(workspace_of(&log), Err(Problem::BadLog));
     }
 
     #[test]
@@ -1286,6 +1336,43 @@ mod tests {
         let workspace = root.join("ws");
         let refused = read_file(workspace.to_str().expect("utf8"), "escape");
         assert_eq!(refused, Err(Problem::BadPath));
+    }
+
+    #[test]
+    fn a_new_file_below_a_directory_junction_is_refused() {
+        let root = scratch("junction-new-file");
+        let workspace = root.join("ws");
+        let outside = root.join("outside");
+        fs::create_dir_all(&workspace).expect("workspace");
+        fs::create_dir_all(&outside).expect("outside");
+        let link = workspace.join("link");
+
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        assert!(
+            made,
+            "could not create the junction/symlink needed to exercise the escape"
+        );
+
+        let refused = write_file(
+            workspace.to_str().expect("utf8"),
+            "link/new.txt",
+            "escaped",
+            None,
+        );
+        assert_eq!(refused, Err(Problem::BadPath));
+        assert!(
+            !outside.join("new.txt").exists(),
+            "a new file crossed the directory junction"
+        );
     }
 
     #[test]

@@ -320,7 +320,7 @@ impl Runner {
             Ok(())
         })?;
         let pending = hearth_agent::inbox::fold(&events);
-        let msg = hearth_agent::inbox::Msg::new(notice)?;
+        let msg = hearth_agent::inbox::Msg::new(notice)?.with_source("subagent");
         let event = hearth_agent::inbox::enqueue(
             &self.options.parent_session_id,
             hearth_agent::inbox::Target::NextTurn,
@@ -792,6 +792,7 @@ impl Runner {
                     backend: None,
                     providers: crate::providers::Providers::new(),
                     backend_name: None,
+                    child_id: String::new(),
                 };
                 let nested = Arc::new(Runner::new(nested_opt)?);
                 tools.push(guard(nested.tool(), terminated.as_ref()));

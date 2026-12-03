@@ -1787,8 +1787,9 @@ fn execute_turn(
         exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
         approver,
         mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
-        memory: Some(Arc::new(crate::memory_tool::MemoryTool::new(
+        memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
             data_dir.clone(),
+            cfg,
         ))),
         limits: DefaultLimits,
         system: system.clone(),

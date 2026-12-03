@@ -36,6 +36,10 @@ pub struct Row {
     pub last_run_ms: Option<i64>,
     pub runs: u32,
     pub next_ms: Option<i64>,
+    /// True when the operator paused the task; the tick skips it until resumed.
+    pub paused: bool,
+    /// A queued manual run, in epoch milliseconds, or `null` when none is owed.
+    pub run_requested_ms: Option<i64>,
 }
 
 /// The whole `GET /api/schedules` answer.
@@ -65,6 +69,23 @@ pub struct AddRequest {
     /// same anchor the CLI chooses when `--start` is absent.
     #[serde(default)]
     pub start_ms: Option<i64>,
+}
+
+/// `PATCH /api/schedules/{id}`: change the parts of one task the operator
+/// edited. Every field is optional; absent means "leave it alone". An empty
+/// body is refused rather than answered with an unchanged report, because a
+/// write with no instruction is a mistake the caller should see.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRequest {
+    #[serde(default)]
+    pub rule: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub start_ms: Option<i64>,
+    #[serde(default)]
+    pub paused: Option<bool>,
 }
 
 /// Why an add/remove could not answer. Kept apart so the HTTP layer can use
@@ -121,6 +142,8 @@ pub fn report(data_dir: &std::path::Path, now_ms: i64) -> Report {
             last_run_ms: task.last_run_ms,
             runs: task.runs,
             next_ms,
+            paused: task.paused,
+            run_requested_ms: task.run_requested_ms,
         });
     }
     // now_ms 只在调用方决定「哪些算到期」时有用；这条路由只报「下一次是什么时候」，
@@ -131,6 +154,23 @@ pub fn report(data_dir: &std::path::Path, now_ms: i64) -> Report {
         path,
         diagnostics,
     }
+}
+
+/// Same shape as `chat::valid_session_id`, and for the same reason: the value
+/// is later joined into a file name. Kept here so the HTTP crate does not need
+/// the CLI crate just to reject a bad target.
+fn valid_session_target(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    let first = bytes[0];
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Add one task, then answer with the same report the GET route produces.
@@ -166,6 +206,16 @@ pub fn add(
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
+        // `target` is a session id, and the turn runner turns it into
+        // `<dataDir>/sessions/<target>.jsonl`. Accepting an arbitrary string
+        // here stores a task that could name a path or fail on every tick;
+        // reject it at the edge with the same shape the chat CLI enforces.
+        if !valid_session_target(target) {
+            return Err(Problem::Invalid(
+                "target must be 1-128 letters, digits, '.', '_' or '-', starting with a letter or digit"
+                    .to_string(),
+            ));
+        }
         task.target = Some(target.to_string());
     }
     let registry = Registry::open(data_dir.join("schedule"));
@@ -174,6 +224,96 @@ pub fn add(
         ErrorKind::Conflict => Problem::Conflict(error.message().to_string()),
         _ => Problem::Read(error.message().to_string()),
     })?;
+    Ok(report(data_dir, now_ms))
+}
+
+/// Change one task in place, then answer with the same report the GET route
+/// produces.
+///
+/// Validation happens before the registry is saved, so a rejected patch never
+/// leaves a half-valid task behind. The id and run history are not editable:
+/// they are the identity and the evidence, not fields of the plan.
+pub fn update(
+    data_dir: &std::path::Path,
+    id: &str,
+    request: &UpdateRequest,
+    now_ms: i64,
+) -> Result<Report, Problem> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(Problem::NotFound);
+    }
+    if request.rule.is_none()
+        && request.prompt.is_none()
+        && request.start_ms.is_none()
+        && request.paused.is_none()
+    {
+        return Err(Problem::Invalid(
+            "a schedule update needs at least one of rule, prompt, startMs or paused".to_string(),
+        ));
+    }
+    let registry = Registry::open(data_dir.join("schedule"));
+    let mut tasks = registry
+        .load()
+        .map_err(|error| Problem::Read(error.message().to_string()))?;
+    let Some(task) = tasks.iter_mut().find(|task| task.id == id) else {
+        return Err(Problem::NotFound);
+    };
+    if let Some(rule) = request.rule.as_deref() {
+        let rule = rule.trim();
+        if rule.is_empty() {
+            return Err(Problem::Invalid("rule must not be empty".to_string()));
+        }
+        parse_rule(rule).map_err(|error| Problem::Invalid(error.message().to_string()))?;
+        task.rule = rule.to_string();
+    }
+    if let Some(prompt) = request.prompt.as_deref() {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return Err(Problem::Invalid("prompt must not be empty".to_string()));
+        }
+        task.prompt = prompt.to_string();
+    }
+    if let Some(start_ms) = request.start_ms {
+        if start_ms < 0 {
+            return Err(Problem::Invalid(
+                "startMs must not be before the Unix epoch".to_string(),
+            ));
+        }
+        task.start_ms = start_ms;
+    }
+    if let Some(paused) = request.paused {
+        task.paused = paused;
+    }
+    registry
+        .save(&tasks)
+        .map_err(|error| Problem::Read(error.message().to_string()))?;
+    Ok(report(data_dir, now_ms))
+}
+
+/// Queue one manual delivery for the next tick.
+///
+/// The tick still owns execution: this route only records the request, so a
+/// browser cannot open a model turn on its own. `runRequestedMs` in the answer
+/// is the evidence that the request is queued, and `Registry::due` delivers it
+/// even when the rule is not due or the task is paused. The request is cleared
+/// by `mark_run` after the turn is recorded.
+pub fn run(data_dir: &std::path::Path, id: &str, now_ms: i64) -> Result<Report, Problem> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(Problem::NotFound);
+    }
+    let registry = Registry::open(data_dir.join("schedule"));
+    let mut tasks = registry
+        .load()
+        .map_err(|error| Problem::Read(error.message().to_string()))?;
+    let Some(task) = tasks.iter_mut().find(|task| task.id == id) else {
+        return Err(Problem::NotFound);
+    };
+    task.run_requested_ms = Some(now_ms.max(0));
+    registry
+        .save(&tasks)
+        .map_err(|error| Problem::Read(error.message().to_string()))?;
     Ok(report(data_dir, now_ms))
 }
 

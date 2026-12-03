@@ -88,6 +88,40 @@ fn transcript(dir: &std::path::Path, name: &str) -> String {
 }
 
 #[test]
+fn a_cancelled_plan_starts_nothing_and_reopens_its_claimed_task() {
+    let (dir, board) = board("cancelled");
+    board
+        .add_task(NewTask::new("board").id("t-board"))
+        .expect("add task");
+
+    let plan = Plan::new(&dir).worker(WorkerSpec::new("alpha", "never runs").task("t-board"));
+    plan.cancel_handle().store(true, Ordering::SeqCst);
+    let runner = RecordingRunner::succeeding();
+    let report = run(&plan, &board, &runner);
+
+    assert!(!report.ok(), "a cancelled team must not report success");
+    assert_eq!(runner.calls(), 0, "the runner must not be entered");
+    assert_eq!(
+        report.tasks,
+        TaskCounts {
+            claimed: 1,
+            completed: 0,
+            failed: 1
+        }
+    );
+    assert_eq!(
+        board.task("t-board").expect("task").status,
+        hearth_team::Status::Pending,
+        "a cancelled worker's task must go back to pending, not stay in progress"
+    );
+    let text = transcript(&dir, "alpha");
+    assert!(
+        text.contains("cancelled before start"),
+        "transcript did not record the cancellation: {text}"
+    );
+}
+
+#[test]
 fn two_workers_with_disjoint_scopes_both_complete_and_the_board_moves_by_transitions() {
     let (dir, board) = board("two-disjoint");
     board

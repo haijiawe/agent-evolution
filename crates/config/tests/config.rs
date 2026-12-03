@@ -983,6 +983,53 @@ fn oauth_is_off_until_a_client_id_is_present() {
 }
 
 #[test]
+fn a_built_in_account_is_a_short_path_safe_name_and_excludes_an_explicit_file() {
+    let dir = TempDir::new("oauth-account");
+    let named = load(&dir.file(
+        "named.json",
+        r#"{"oauth":{"preset":"anthropic","account":"work_1"}}"#,
+    ));
+    named.validate().expect("a safe account name is valid");
+    assert_eq!(named.oauth.account, "work_1");
+
+    let long = "x".repeat(33);
+    for account in ["a/b", "../escape", "with space", "中文", long.as_str()] {
+        let raw = format!(
+            r#"{{"oauth":{{"preset":"anthropic","account":{}}}}}"#,
+            serde_json::to_string(account).unwrap()
+        );
+        let cfg = load(&dir.file("bad.json", &raw));
+        let error = cfg.validate().expect_err("bad account must be refused");
+        assert!(
+            error.to_string().contains("oauth.account"),
+            "{account}: {error}"
+        );
+    }
+
+    let combined = load(&dir.file(
+        "combined.json",
+        r#"{"oauth":{"preset":"anthropic","account":"work","tokenFile":"one.json"}}"#,
+    ));
+    let error = combined
+        .validate()
+        .expect_err("an explicit token file is one account");
+    assert!(error.to_string().contains("tokenFile"), "{error}");
+
+    let custom = load(&dir.file(
+        "custom.json",
+        r#"{"oauth":{"clientId":"c","tokenUrl":"https://example.test/token","account":"work"}}"#,
+    ));
+    let error = custom
+        .validate()
+        .expect_err("a custom oauth registration has no line to name an account in");
+    assert!(error.to_string().contains("built-in"), "{error}");
+
+    assert!(hearth_config::valid_account_name("Work-2"));
+    assert!(!hearth_config::valid_account_name(""));
+    assert!(!hearth_config::valid_account_name("工作"));
+}
+
+#[test]
 fn oauth_refuses_a_partial_client_and_plain_http_off_loopback() {
     let dir = TempDir::new("oauth-partial");
     let no_client = load(&dir.file(
@@ -1032,6 +1079,47 @@ fn verify_after_edit_is_opt_in_and_validates_its_group() {
     ));
     let err = bad.validate().expect_err("unknown verify group");
     assert!(err.message().contains("verify.only"), "{}", err.message());
+}
+
+#[test]
+fn memory_embedding_is_opt_in_and_requires_both_halves() {
+    let dir = TempDir::new("memory-embedding");
+    let absent = load(&dir.file("absent.json", "{}"));
+    assert!(!absent.memory.embedding.is_enabled());
+    assert!(absent.validate().is_ok());
+
+    let enabled = load(&dir.file(
+        "enabled.json",
+        r#"{"memory":{"embedding":{
+            "endpoint":"https://api.example/v1/embeddings",
+            "model":"text-embedding-test",
+            "apiKeyEnv":"MEMORY_KEY",
+            "timeoutSecs":5,
+            "maxEntries":16
+        }}}"#,
+    ));
+    assert!(enabled.memory.embedding.is_enabled());
+    assert_eq!(enabled.memory.embedding.timeout_secs, 5);
+    assert_eq!(enabled.memory.embedding.max_entries, 16);
+    assert!(enabled.validate().is_ok());
+    let json = serde_json::to_value(&enabled).expect("serialises");
+    let embedding = &json["memory"]["embedding"];
+    assert_eq!(embedding["apiKeyEnv"], "MEMORY_KEY");
+    assert_eq!(embedding["timeoutSecs"], 5);
+    assert_eq!(embedding["maxEntries"], 16);
+
+    let half = load(&dir.file(
+        "half.json",
+        r#"{"memory":{"embedding":{"endpoint":"https://api.example/v1/embeddings"}}}"#,
+    ));
+    let error = half
+        .validate()
+        .expect_err("an endpoint without a model is a typo");
+    assert!(
+        error.message().contains("memory.embedding"),
+        "{}",
+        error.message()
+    );
 }
 
 #[test]

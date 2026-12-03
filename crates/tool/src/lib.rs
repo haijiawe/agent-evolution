@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn a_probed_remote_browser_adds_a_fifteenth_tool_without_a_local_one() {
+    fn a_probed_remote_browser_adds_one_more_tool_without_a_local_one() {
         let remote = RemoteShell::new("deploy@host", "/srv/repo").expect("valid remote");
         let options = Options {
             limits: DefaultLimits,
@@ -262,6 +262,15 @@ mod tests {
                 "worktree"
             ]
         );
+    }
+
+    #[test]
+    fn final_answer_is_eval_only_not_a_chat_tool() {
+        let chat = Options::new(DefaultLimits);
+        assert!(!names(&chat).contains(&"final_answer".to_string()));
+        let mut eval = Options::new(DefaultLimits);
+        eval.final_answer = true;
+        assert!(names(&eval).contains(&"final_answer".to_string()));
     }
 
     #[test]

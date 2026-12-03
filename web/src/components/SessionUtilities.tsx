@@ -1,4 +1,4 @@
-// The three Morrow panels promoted into the production session shell.
+// The utility panels promoted into the production session shell.
 //
 // They are deliberately behind one lazy import and one overlay: opening a
 // session must not pay for the search index, the memory editor or the schedule
@@ -11,6 +11,8 @@ import type { HearthApi } from '../api/client';
 import type { Goal } from '../api/goal';
 import type { ScheduleReport } from '../api/schedules';
 import { GoalPanel } from './GoalPanel';
+import { InboxPanel } from './InboxPanel';
+import { MaintenancePanel } from './MaintenancePanel';
 import { MorrowMemory } from '../morrow/MorrowMemory';
 import { MorrowSchedules } from '../morrow/MorrowSchedules';
 import { MorrowSearch } from '../morrow/MorrowSearch';
@@ -20,7 +22,13 @@ import '../morrow/fonts';
 import '../styles/session-utilities.css';
 import '../styles/goal-panel.css';
 
-export type SessionUtilityPanel = 'search' | 'memory' | 'schedules' | 'goal';
+export type SessionUtilityPanel =
+  | 'search'
+  | 'memory'
+  | 'schedules'
+  | 'goal'
+  | 'inbox'
+  | 'maintenance';
 
 export interface SessionUtilitiesProps {
   api: HearthApi;
@@ -42,6 +50,8 @@ function titleOf(panel: SessionUtilityPanel): string {
   if (panel === 'search') return '搜索工作区';
   if (panel === 'memory') return '记忆';
   if (panel === 'goal') return '目标';
+  if (panel === 'inbox') return '输入队列';
+  if (panel === 'maintenance') return '工作树与恢复点';
   return '定时任务';
 }
 
@@ -78,6 +88,8 @@ function scheduleRows(report: ScheduleReport): MorrowSchedule[] {
     nextMs: task.nextMs,
     lastRunMs: task.lastRunMs,
     runs: task.runs,
+    paused: task.paused,
+    runRequestedMs: task.runRequestedMs,
     // Registry diagnostics belong to the file, not to one row; the panel takes
     // them as a separate prop and renders one note above the list.
     diagnostics: [],
@@ -102,10 +114,14 @@ function SchedulesPanel({
   const [report, setReport] = useState<ScheduleReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [rule, setRule] = useState<string>(SCHEDULE_PRESETS[0].rule);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -137,6 +153,16 @@ function SchedulesPanel({
     setBusy(true);
     setActionError(null);
     try {
+      if (editingId !== null) {
+        // Editing changes the plan, not the identity: the id, run history and
+        // target stay as the registry recorded them.
+        const next = await api.updateSchedule(editingId, { rule: expression, prompt: body });
+        setReport(next);
+        setEditingId(null);
+        setPrompt('');
+        setFormOpen(false);
+        return;
+      }
       // Tie the task to the session the operator is looking at. The server
       // keeps `target` optional; this panel is the place that chooses it.
       const next = await api.addSchedule({ rule: expression, prompt: body, target: sessionId });
@@ -147,6 +173,43 @@ function SchedulesPanel({
       setActionError(failureText(failure));
     } finally {
       setBusy(false);
+    }
+  }
+
+  function beginEdit(task: MorrowSchedule): void {
+    setEditingId(task.id);
+    setRule(task.rule);
+    setPrompt(task.prompt);
+    setFormOpen(true);
+    setActionError(null);
+  }
+
+  async function togglePaused(task: MorrowSchedule): Promise<void> {
+    setTogglingId(task.id);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      setReport(await api.updateSchedule(task.id, { paused: task.paused !== true }));
+    } catch (failure: unknown) {
+      setActionError(failureText(failure));
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  async function runNow(task: MorrowSchedule): Promise<void> {
+    setRunningId(task.id);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      setReport(await api.runSchedule(task.id));
+      // The route only queues the request; execution belongs to the tick. Say
+      // that instead of claiming a turn already opened.
+      setActionNotice('已排队：下一次 tick 会运行这条任务。');
+    } catch (failure: unknown) {
+      setActionError(failureText(failure));
+    } finally {
+      setRunningId(null);
     }
   }
 
@@ -214,7 +277,7 @@ function SchedulesPanel({
           </div>
           <div className="hs-sched-form-actions">
             <button type="submit" className="hs-sched-primary" disabled={busy}>
-              {busy ? '创建中…' : '创建'}
+              {busy ? '保存中…' : editingId === null ? '创建' : '保存'}
             </button>
             <button
               type="button"
@@ -222,6 +285,7 @@ function SchedulesPanel({
               disabled={busy}
               onClick={() => {
                 setFormOpen(false);
+                setEditingId(null);
                 setActionError(null);
               }}
             >
@@ -230,12 +294,22 @@ function SchedulesPanel({
           </div>
         </form>
       ) : (
-        <button type="button" className="hs-sched-primary" onClick={() => setFormOpen(true)}>
+        <button
+          type="button"
+          className="hs-sched-primary"
+          onClick={() => {
+            setEditingId(null);
+            setFormOpen(true);
+          }}
+        >
           新建任务
         </button>
       )}
       {actionError === null ? null : (
         <p className="hs-sched-error" role="alert">{actionError}</p>
+      )}
+      {actionNotice === null ? null : (
+        <p className="hs-sched-notice" role="status">{actionNotice}</p>
       )}
     </div>
   );
@@ -246,15 +320,50 @@ function SchedulesPanel({
       diagnostics={report.diagnostics}
       toolbar={toolbar}
       rowActions={(task) => (
-        <button
-          type="button"
-          className="hs-sched-remove"
-          disabled={removingId === task.id}
-          onClick={() => void remove(task.id)}
-          title="删除这条定时任务"
-        >
-          {removingId === task.id ? '删除中…' : '删除'}
-        </button>
+        <div className="hs-sched-row-actions">
+          <button
+            type="button"
+            className="hs-sched-run"
+            disabled={
+              removingId === task.id || togglingId === task.id || runningId === task.id
+            }
+            onClick={() => void runNow(task)}
+            title="排队一次手工运行；真正开回合的是下一次 schedule tick"
+          >
+            {runningId === task.id ? '排队中…' : '立即运行'}
+          </button>
+          <button
+            type="button"
+            className="hs-sched-edit"
+            disabled={removingId === task.id || togglingId === task.id}
+            onClick={() => beginEdit(task)}
+            title="修改这条定时任务的规则或提示"
+          >
+            编辑
+          </button>
+          <button
+            type="button"
+            className={task.paused === true ? 'hs-sched-resume' : 'hs-sched-pause'}
+            disabled={removingId === task.id || togglingId === task.id}
+            onClick={() => void togglePaused(task)}
+            title={
+              task.paused === true
+                ? '恢复后下一次到点会重新开回合'
+                : '暂停后保留规则与历史，但不再到点开回合'
+            }
+          >
+            {togglingId === task.id ? '切换中…' : task.paused === true ? '恢复' : '暂停'}
+          </button>
+          <button
+            type="button"
+            className="hs-sched-remove"
+            disabled={removingId === task.id || togglingId === task.id}
+            onClick={() => void remove(task.id)}
+            title="删除这条定时任务"
+          >
+            {removingId === task.id ? '删除中…' : '删除'}
+          </button>
+        </div>
       )}
       onClose={onClose}
     />
@@ -311,6 +420,12 @@ export function SessionUtilities({
             onChanged={onGoalChanged}
             onClose={onClose}
           />
+        ) : null}
+        {panel === 'inbox' ? (
+          <InboxPanel api={api} sessionId={sessionId} onClose={onClose} />
+        ) : null}
+        {panel === 'maintenance' ? (
+          <MaintenancePanel api={api} sessionId={sessionId} onClose={onClose} />
         ) : null}
       </div>
     </div>

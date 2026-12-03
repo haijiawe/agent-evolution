@@ -721,14 +721,15 @@ fn check_pty() -> Check {
     }
 }
 
-/// Document work is a skill plus an external program (`docs/09-platform-tier.md`),
-/// and the office skill runs `python-docx` / `openpyxl` / `python-pptx`. This check
-/// reports whether that program is here.
+/// Document work is native for DOCX/XLSX write/read and PPTX title-and-bullet
+/// write/text read; the only external program left is LibreOffice for
+/// conversion. This check reports the native formats as ready and probes
+/// `soffice` separately.
 ///
-/// It is a report, not a requirement: an absent library means the office skill has
-/// to refuse, not that the harness is broken, so this check is never `fail`. A
-/// probe that could not answer is `skip` — the one thing this check may not do is
-/// print `ok` for a machine it did not manage to inspect.
+/// It is a report, not a requirement: an absent converter means format
+/// conversion has to refuse, not that the harness is broken, so this check is
+/// never `fail`. A probe that could not answer is `skip` — the one thing this
+/// check may not do is print `ok` for a machine it did not manage to inspect.
 fn check_office() -> Check {
     let availability = crate::office::probe();
     let absent = availability.absent();

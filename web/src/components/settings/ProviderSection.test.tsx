@@ -1,0 +1,333 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ProviderSection, type ProviderWriter } from './ProviderSection';
+import type { ProviderReport } from '../../api/providers';
+import { flush, interact, mount, typeInto, type Mounted } from '../../test/render';
+
+let live: Mounted | null = null;
+
+afterEach(() => {
+  live?.unmount();
+  live = null;
+});
+
+function report(overrides: Partial<ProviderReport> = {}): ProviderReport {
+  return {
+    available: true,
+    provider: 'anthropic',
+    account: '',
+    accountSeparated: true,
+    label: 'Claude subscription',
+    model: 'claude-sonnet-4',
+    api: 'anthropic',
+    endpoint: 'api.anthropic.com',
+    auth: 'oauth',
+    credential: 'token-file',
+    contextWindowTokens: 200000,
+    maxOutputTokens: 8192,
+    fallback: [],
+    lines: [
+      {
+        id: 'anthropic',
+        label: 'Claude subscription',
+        api: 'anthropic',
+        endpoint: 'api.anthropic.com',
+        auth: 'oauth',
+        active: true,
+        accounts: [
+          { id: '', label: '默认', active: true },
+          { id: 'work', label: 'work', active: false },
+        ],
+      },
+      {
+        id: 'glm-coding-plan-key',
+        label: 'GLM Coding Plan (key)',
+        api: 'openai',
+        endpoint: 'open.bigmodel.cn',
+        auth: 'api-key',
+        active: false,
+        accounts: [],
+      },
+    ],
+    note: 'snapshot',
+    ...overrides,
+  };
+}
+
+function writer(overrides: Partial<ProviderWriter> = {}): ProviderWriter {
+  return {
+    selectProvider: vi.fn(async (provider: string, model: string, account: string) => ({
+      provider,
+      account,
+      label: 'line',
+      model,
+      restartRequired: true,
+      message: 'written; restart',
+    })),
+    setProviderKey: vi.fn(
+      async (provider: string, _key: string, model: string, account: string) => ({
+        provider,
+        account,
+        label: 'line',
+        model,
+        restartRequired: true,
+        message: 'key written; restart',
+      }),
+    ),
+    startProviderOAuth: vi.fn(async (provider: string, account: string) => ({
+      id: 'login-1',
+      provider,
+      account,
+      state: 'starting',
+    })),
+    providerOAuthStatus: vi.fn(async () => ({
+      id: 'login-1',
+      provider: 'anthropic',
+      account: '',
+      state: 'waiting',
+      url: 'https://example.test/authorize',
+      code: 'ABCD',
+      message: 'waiting',
+    })),
+    probeProvider: vi.fn(async (provider: string, model: string, account: string) => ({
+      ok: true,
+      provider,
+      account,
+      model,
+      status: 200,
+      latencyMs: 12,
+      message: '线路已响应',
+    })),
+    ...overrides,
+  };
+}
+
+function text(container: HTMLElement): string {
+  return container.textContent ?? '';
+}
+
+describe('ProviderSection', () => {
+  it('names the running line, its credential source and its fallbacks', () => {
+    live = mount(
+      <ProviderSection
+        report={report({
+          fallback: [
+            {
+              name: 'backup',
+              provider: 'openai',
+              model: '',
+              endpoint: 'api.openai.com',
+              auth: 'api-key',
+              credential: 'environment',
+            },
+          ],
+        })}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+      />,
+    );
+    const body = text(live.container);
+    expect(body).toContain('Claude subscription');
+    expect(body).toContain('claude-sonnet-4');
+    expect(body).toContain('api.anthropic.com');
+    expect(body).toContain('令牌文件');
+    expect(body).toContain('200,000');
+    expect(body).toContain('backup');
+    expect(body).toContain('继承主线路');
+    expect(body).toContain('没有提供写入口');
+    expect(body).not.toContain('secret');
+  });
+
+  it('renders the built-in catalogue and switches an inactive line', async () => {
+    const api = writer();
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        onRetry={() => undefined}
+      />,
+    );
+    const body = text(live.container);
+    expect(body).toContain('内置线路');
+    expect(body).toContain('当前');
+    const button = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-switch-glm-coding-plan-key"]',
+    );
+    expect(button).not.toBeNull();
+    interact(() => {
+      button?.click();
+    });
+    await flush();
+    expect(api.selectProvider).toHaveBeenCalledWith(
+      'glm-coding-plan-key',
+      'claude-sonnet-4',
+      '',
+    );
+    expect(text(live.container)).toContain('written; restart');
+  });
+
+  it('writes an API key once, clears the field, and never renders the key', async () => {
+    const api = writer();
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        onRetry={() => undefined}
+      />,
+    );
+    const input = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-key"]',
+    );
+    expect(input).not.toBeNull();
+    if (input === null) return;
+    typeInto(input, 'sk-test-secret');
+    const submit = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-key-submit"]',
+    );
+    expect(submit).not.toBeNull();
+    interact(() => {
+      submit?.click();
+    });
+    await flush();
+    expect(api.setProviderKey).toHaveBeenCalledWith(
+      'glm-coding-plan-key',
+      'sk-test-secret',
+      'claude-sonnet-4',
+      '',
+    );
+    expect(input.value).toBe('');
+    expect(text(live.container)).not.toContain('sk-test-secret');
+    expect(text(live.container)).toContain('key written; restart');
+  });
+
+  it('starts a browser login and renders the URL and user code, never a token', async () => {
+    const api = writer();
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        onRetry={() => undefined}
+      />,
+    );
+    const login = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-oauth-anthropic"]',
+    );
+    expect(login).not.toBeNull();
+    interact(() => {
+      login?.click();
+    });
+    await flush();
+    expect(api.startProviderOAuth).toHaveBeenCalledWith('anthropic', '');
+    expect(text(live.container)).toContain('等待浏览器授权');
+    expect(text(live.container)).toContain('打开授权页');
+    expect(text(live.container)).toContain('ABCD');
+    expect(text(live.container)).not.toContain('accessToken');
+  });
+
+  it('switches a stored named account and writes a key under a typed account', async () => {
+    const api = writer();
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        onRetry={() => undefined}
+      />,
+    );
+    const account = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-account-anthropic-work"]',
+    );
+    expect(account).not.toBeNull();
+    interact(() => {
+      account?.click();
+    });
+    await flush();
+    expect(api.selectProvider).toHaveBeenCalledWith('anthropic', 'claude-sonnet-4', 'work');
+
+    const keyAccount = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-key-account"]',
+    );
+    const key = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-key"]',
+    );
+    expect(keyAccount).not.toBeNull();
+    expect(key).not.toBeNull();
+    if (keyAccount === null || key === null) return;
+    typeInto(keyAccount, 'team-b');
+    typeInto(key, 'sk-account-key');
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-provider-key-submit"]')
+        ?.click();
+    });
+    await flush();
+    expect(api.setProviderKey).toHaveBeenCalledWith(
+      'glm-coding-plan-key',
+      'sk-account-key',
+      'claude-sonnet-4',
+      'team-b',
+    );
+    expect(text(live.container)).not.toContain('sk-account-key');
+  });
+
+  it('probes the current line and reports status and latency without a credential', async () => {
+    const api = writer();
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        onRetry={() => undefined}
+      />,
+    );
+    const probe = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-probe"]',
+    );
+    expect(probe).not.toBeNull();
+    interact(() => {
+      probe?.click();
+    });
+    await flush();
+    expect(api.probeProvider).toHaveBeenCalledWith('', 'claude-sonnet-4', '');
+    const result = live.container.querySelector('[data-testid="settings-provider-probe-result"]');
+    expect(result?.textContent).toContain('线路已响应');
+    expect(result?.textContent).toContain('HTTP 200');
+    expect(result?.textContent).toContain('12 ms');
+    expect(text(live.container)).not.toContain('token');
+  });
+
+  it('says the server has no snapshot instead of drawing an empty line', () => {
+    live = mount(
+      <ProviderSection
+        report={report({ available: false, provider: '', label: '', lines: [] })}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+      />,
+    );
+    expect(text(live.container)).toContain('没有提供线路快照');
+    expect(live.container.querySelector('[data-testid="settings-provider"]')).toBeNull();
+  });
+
+  it('offers a retry when the request failed and there is no report', () => {
+    const retry = vi.fn();
+    live = mount(
+      <ProviderSection report={null} loading={false} error="network down" onRetry={retry} />,
+    );
+    expect(text(live.container)).toContain('network down');
+    const button = live.container.querySelector<HTMLButtonElement>('button');
+    expect(button).not.toBeNull();
+    interact(() => {
+      button?.click();
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+});

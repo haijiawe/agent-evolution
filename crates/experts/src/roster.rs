@@ -22,7 +22,7 @@
 //! reviewer approved that order and a shuffed prompt is a prompt nobody can
 //! diff.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -178,6 +178,52 @@ impl Set {
     /// Total number of definitions in the set.
     pub fn len(&self) -> usize {
         self.experts.len() + self.teams.len()
+    }
+
+    /// The subset a workbench asked for.
+    ///
+    /// An empty `slugs` means "no opinion" and returns `self`, matching the
+    /// workbench rule that an omitted list is not a deny list. A team survives
+    /// only when its coordinator and every member are still present; keeping a
+    /// team whose member was filtered out would hand the model a prompt that
+    /// names an expert it cannot summon.
+    pub fn select_experts(&self, slugs: &[String]) -> Set {
+        if slugs.is_empty() {
+            return self.clone();
+        }
+        let wanted: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
+        let experts: Vec<Expert> = self
+            .experts
+            .iter()
+            .filter(|expert| wanted.contains(expert.slug.as_str()))
+            .cloned()
+            .collect();
+        let available: BTreeSet<&str> = experts.iter().map(|expert| expert.slug.as_str()).collect();
+        let teams: Vec<Team> = self
+            .teams
+            .iter()
+            .filter(|team| {
+                available.contains(team.coordinator.as_str())
+                    && team
+                        .members
+                        .iter()
+                        .all(|member| available.contains(member.expert.as_str()))
+            })
+            .cloned()
+            .collect();
+        Set { experts, teams }
+    }
+
+    /// Names in `slugs` that this roster does not define.
+    ///
+    /// A workbench may name an expert that this machine has not installed; the
+    /// caller reports that as a note rather than silently dropping the request.
+    pub fn missing_experts(&self, slugs: &[String]) -> Vec<String> {
+        slugs
+            .iter()
+            .filter(|slug| self.expert(slug.trim()).is_none())
+            .map(|slug| slug.trim().to_string())
+            .collect()
     }
 }
 
@@ -1017,6 +1063,73 @@ mod tests {
         fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
             RealFs.canonicalize(path)
         }
+    }
+
+    fn expert(slug: &str) -> Expert {
+        Expert {
+            slug: slug.into(),
+            name: slug.into(),
+            description: String::new(),
+            division: None,
+            enabled: true,
+            tools: None,
+            prompt: String::new(),
+            path: PathBuf::from(format!("{slug}.md")),
+        }
+    }
+
+    fn member(slug: &str) -> TeamMember {
+        TeamMember {
+            expert: slug.into(),
+            duty: String::new(),
+            description: String::new(),
+        }
+    }
+
+    #[test]
+    fn selecting_experts_drops_unrequested_ones_and_teams_that_lost_a_member() {
+        let set = Set {
+            experts: vec![expert("alpha"), expert("beta"), expert("gamma")],
+            teams: vec![
+                Team {
+                    slug: "ab".into(),
+                    name: "AB".into(),
+                    description: None,
+                    coordinator: "alpha".into(),
+                    members: vec![member("alpha"), member("beta")],
+                    prompt: String::new(),
+                    path: PathBuf::from("ab.md"),
+                },
+                Team {
+                    slug: "bc".into(),
+                    name: "BC".into(),
+                    description: None,
+                    coordinator: "beta".into(),
+                    members: vec![member("beta"), member("gamma")],
+                    prompt: String::new(),
+                    path: PathBuf::from("bc.md"),
+                },
+            ],
+        };
+
+        let selected = set.select_experts(&["beta".into()]);
+        assert_eq!(
+            selected
+                .experts()
+                .iter()
+                .map(|entry| entry.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["beta"]
+        );
+        assert!(
+            selected.teams().is_empty(),
+            "a team missing a member must not survive the filter"
+        );
+        assert_eq!(set.select_experts(&[]).len(), 5);
+        assert_eq!(
+            set.missing_experts(&["beta".into(), "nope".into()]),
+            ["nope"]
+        );
     }
 
     /// One scratch directory that removes itself.

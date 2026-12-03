@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { HearthApi } from '../api/client';
+import type { InboxReport } from '../api/inbox';
+import { InboxPanel } from './InboxPanel';
+import { interact, mount, waitFor } from '../test/render';
+
+function report(overrides: Partial<InboxReport> = {}): InboxReport {
+  return {
+    nextTurn: [
+      { id: 'turn-1', text: '先把测试跑完', source: 'web', at: 1_700_000_000_000 },
+    ],
+    nextStep: [{ id: 'step-1', text: '停下手上的重构，先看这个报错' }],
+    lastSeq: 42,
+    paused: false,
+    ...overrides,
+  };
+}
+
+function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
+  return {
+    inbox: vi.fn(async () => report()),
+    cancelInbox: vi.fn(async (_id: string, messageId: string) => ({
+      id: messageId,
+      cancelled: true,
+      seq: 43,
+    })),
+    moveInbox: vi.fn(async (_id: string, messageId: string, toIndex: number) => ({
+      id: messageId,
+      toIndex,
+      seq: 44,
+    })),
+    pauseInbox: vi.fn(async (_id: string, paused: boolean) => ({
+      paused,
+      seq: 45,
+    })),
+    ...overrides,
+  } as unknown as HearthApi;
+}
+
+describe('InboxPanel', () => {
+  it('separates next-turn from next-step and keeps both hints visible', async () => {
+    const view = mount(
+      <InboxPanel api={fakeApi()} sessionId="s-1" onClose={() => {}} />,
+    );
+
+    await waitFor(() => view.container.querySelectorAll('.hs-inbox-row').length === 2);
+    const text = view.container.textContent ?? '';
+    expect(text).toContain('下一轮');
+    expect(text).toContain('这一轮结束后');
+    expect(text).toContain('下一步');
+    expect(text).toContain('下一次模型调用前');
+    expect(text).toContain('先把测试跑完');
+    expect(text).toContain('来源 web');
+    expect(text).toContain('停下手上的重构');
+    expect(text).toContain('第 42 行');
+    view.unmount();
+  });
+
+  it('cancels exactly one id and re-reads the log-backed queue', async () => {
+    const inbox = vi
+      .fn<HearthApi['inbox']>()
+      .mockResolvedValueOnce(report())
+      .mockResolvedValue(report({ nextTurn: [], nextStep: [] }));
+    const cancelInbox = vi.fn(async (_id: string, messageId: string) => ({
+      id: messageId,
+      cancelled: true,
+      seq: 43,
+    }));
+    const view = mount(
+      <InboxPanel
+        api={{ inbox, cancelInbox } as unknown as HearthApi}
+        sessionId="s-1"
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => view.container.querySelectorAll('.hs-inbox-row').length === 2);
+    const first = view.container.querySelector<HTMLButtonElement>('.hs-inbox-cancel');
+    if (first === null) throw new Error('missing cancel button');
+    interact(() => first.click());
+
+    await waitFor(() => cancelInbox.mock.calls.length === 1);
+    expect(cancelInbox).toHaveBeenCalledWith('s-1', 'turn-1');
+    await waitFor(() => view.container.textContent?.includes('没有待处理的消息') === true);
+    expect(view.container.querySelectorAll('.hs-inbox-row').length).toBe(0);
+    view.unmount();
+  });
+
+  it('keeps the server sentence when a cancel is refused', async () => {
+    const api = fakeApi({
+      cancelInbox: vi.fn(async () => {
+        throw new Error('no such pending message');
+      }),
+    });
+    const view = mount(<InboxPanel api={api} sessionId="s-1" onClose={() => {}} />);
+
+    await waitFor(() => view.container.querySelectorAll('.hs-inbox-row').length === 2);
+    const first = view.container.querySelector<HTMLButtonElement>('.hs-inbox-cancel');
+    if (first === null) throw new Error('missing cancel button');
+    interact(() => first.click());
+
+    await waitFor(() => view.container.textContent?.includes('no such pending message') === true);
+    expect(view.container.textContent).toContain('撤回');
+    view.unmount();
+  });
+
+  it('moves one row by index and disables impossible directions', async () => {
+    const inbox = vi
+      .fn<HearthApi['inbox']>()
+      .mockResolvedValue(
+        report({
+          nextTurn: [
+            { id: 'turn-1', text: '第一条' },
+            { id: 'turn-2', text: '第二条' },
+          ],
+          nextStep: [{ id: 'step-1', text: '下一步' }],
+        }),
+      );
+    const moveInbox = vi.fn(async (_id: string, messageId: string, toIndex: number) => ({
+      id: messageId,
+      toIndex,
+      seq: 50,
+    }));
+    const view = mount(
+      <InboxPanel
+        api={{ inbox, moveInbox } as unknown as HearthApi}
+        sessionId="s-1"
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => view.container.querySelectorAll('.hs-inbox-row').length === 3);
+    const rows = view.container.querySelectorAll<HTMLLIElement>('.hs-inbox-row');
+    const first = rows[0];
+    if (first === undefined) throw new Error('missing first row');
+    const downOnFirst = first.querySelector<HTMLButtonElement>('[aria-label="下移"]');
+    const upOnFirst = first.querySelector<HTMLButtonElement>('[aria-label="上移"]');
+    if (downOnFirst === null || upOnFirst === null) throw new Error('missing move buttons');
+    expect(upOnFirst.disabled).toBe(true);
+    interact(() => downOnFirst.click());
+
+    await waitFor(() => moveInbox.mock.calls.length === 1);
+    expect(moveInbox).toHaveBeenCalledWith('s-1', 'turn-1', 1);
+    view.unmount();
+  });
+
+  it('pauses delivery without hiding the queued messages', async () => {
+    const inbox = vi
+      .fn<HearthApi['inbox']>()
+      .mockResolvedValueOnce(report())
+      .mockResolvedValue(report({ paused: true }));
+    const pauseInbox = vi.fn(async (_id: string, paused: boolean) => ({
+      paused,
+      seq: 46,
+    }));
+    const view = mount(
+      <InboxPanel
+        api={{ inbox, pauseInbox } as unknown as HearthApi}
+        sessionId="s-1"
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => view.container.textContent?.includes('暂停投递') === true);
+    const toggle = view.container.querySelector<HTMLButtonElement>('[data-testid="inbox-pause"]');
+    if (toggle === null) throw new Error('missing pause button');
+    interact(() => toggle.click());
+
+    await waitFor(() => pauseInbox.mock.calls.length === 1);
+    expect(pauseInbox).toHaveBeenCalledWith('s-1', true);
+    await waitFor(() => view.container.textContent?.includes('队列已暂停') === true);
+    expect(view.container.textContent).toContain('先把测试跑完');
+    expect(view.container.textContent).toContain('恢复投递');
+    view.unmount();
+  });
+});

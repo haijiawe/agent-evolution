@@ -219,7 +219,7 @@ fn web_approve_mode(raw: &str, stderr: &mut dyn Write) -> std::result::Result<We
     }
 }
 
-fn load_config(stderr: &mut dyn Write) -> std::result::Result<Config, i32> {
+fn load_config(stderr: &mut dyn Write) -> std::result::Result<(Config, std::path::PathBuf), i32> {
     let path = hearth_config::default_path()
         .map_err(|e| runtime_error(stderr, &format!("config: {e}")))?;
     let cfg = Config::load(&path).map_err(|e| runtime_error(stderr, &format!("config: {e}")))?;
@@ -233,7 +233,7 @@ fn load_config(stderr: &mut dyn Write) -> std::result::Result<Config, i32> {
         );
     }
     crate::adopt_store_policy(&cfg);
-    Ok(cfg)
+    Ok((cfg, path))
 }
 
 /// An `EventLog` that routes every append through the server, so the HTTP and
@@ -893,8 +893,9 @@ impl WebRunner {
             exec_sandbox: self.exec_sandbox.clone(),
             approver,
             mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
-            memory: Some(Arc::new(crate::memory_tool::MemoryTool::new(
+            memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
                 self.env.data_dir.clone(),
+                self.env.cfg.as_ref(),
             ))),
             limits: DefaultLimits,
             system: self.env.system.clone(),
@@ -1122,7 +1123,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         Err(code) => return code,
     };
 
-    let cfg = match load_config(stderr) {
+    let (cfg, config_path) = match load_config(stderr) {
         Ok(cfg) => cfg,
         Err(code) => return code,
     };
@@ -1321,6 +1322,11 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     let workspace_backend = remote_fs
         .as_ref()
         .map(|remote| crate::remote_workspace::remote_backend(remote.clone()));
+    // The terminal and every session's tool set already share this enforcer.
+    // The maintenance panel uses the same one for git, so a worktree action is
+    // constrained exactly like the model's `worktree` call.
+    let exec_sandbox: Option<Arc<dyn hearth_exec::Sandbox>> =
+        Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)));
     let mut server_options = ServerOptions {
         addr: opts.addr.trim().to_string(),
         data_dir: PathBuf::from(cfg.data_dir.trim()),
@@ -1360,6 +1366,32 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                 data_dir: &data_dir,
             },
         ),
+        // The model line is process state, not session state. The snapshot is
+        // taken here because this is the layer allowed to read `config.json`
+        // and the token file; the server only serialises it.
+        providers: crate::providers::report(&cfg, &model),
+        // The write half of the same panel. It owns `config.json` and the token
+        // file; the server only sees the trait and never learns either path.
+        provider_admin: Some(
+            std::sync::Arc::new(crate::provideradmin::ProviderAdmin::new(
+                config_path,
+                cfg.clone(),
+            )) as hearth_server::providers_route::AdminHandle,
+        ),
+        // The same boundary for worktrees and checkpoints: the CLI owns the
+        // process runner and snapshot bodies; the server only sees the trait.
+        maintenance_admin: Some(std::sync::Arc::new(crate::maintenance::Maintenance::new(
+            data_dir.clone(),
+            exec_sandbox.clone(),
+        )) as hearth_server::maintenance_route::AdminHandle),
+        // Prompting a child and dispatching a team re-enter this same binary.
+        // A process that cannot find itself still serves every read route; the
+        // two writes answer 501 rather than guessing another executable.
+        control_admin: crate::control::Control::new(data_dir.clone())
+            .ok()
+            .map(|control| {
+                std::sync::Arc::new(control) as hearth_server::control_route::AdminHandle
+            }),
         // The packs this process can run, handed over for the same reason as
         // `capabilities`. The catalog carries no prompt body: the prompt belongs
         // to the model, not to a browser that only picks.
@@ -1374,8 +1406,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // rebuilds the tool set (the approver is bound to one session log), so hand
     // the shared pieces over as owned values.
     // The same enforcer the terminal installs, handed to each session's tool set.
-    let exec_sandbox: Option<Arc<dyn hearth_exec::Sandbox>> =
-        Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)));
+    // It was built above because the maintenance panel also uses it.
     let cfg = Arc::new(cfg);
     let server_slot: Arc<Mutex<Option<Arc<hearth_server::Server>>>> = Arc::new(Mutex::new(None));
     {
@@ -1961,8 +1992,9 @@ mod tests {
             server.append_event(session, &event).expect("open turn");
         }
         // Somebody else asks for work to happen after this turn.
-        let queued =
-            hearth_agent::inbox::Msg::new("work from another process").expect("message id");
+        let queued = hearth_agent::inbox::Msg::new("work from another process")
+            .expect("message id")
+            .with_source("cli");
         let empty = hearth_agent::inbox::fold(&[]);
         let enqueue = hearth_agent::inbox::enqueue(
             session,

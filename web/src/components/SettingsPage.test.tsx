@@ -1,4 +1,4 @@
-// 设置页（阶段四）：外观、过程可见性、工作台、能力、沙箱与审批、关于。
+// 设置页（阶段四）：外观、过程可见性、模型与线路、工作台、能力、沙箱与审批、关于。
 //
 // 几条测试是「钉钉子」而不是「记快照」：
 //   * 字号三行必须可以改，改了要调 themeStore().setFontSize、要落盘、要写到
@@ -48,7 +48,11 @@ afterEach(() => {
 
 /** 装上 /healthz 与 /api/capabilities 的假应答。返回调用计数，测试用来验证重试。 */
 function stubServer(
-  options: { health?: () => Promise<Response>; capabilities?: () => Promise<Response> } = {},
+  options: {
+    health?: () => Promise<Response>;
+    capabilities?: () => Promise<Response>;
+    providers?: () => Promise<Response>;
+  } = {},
 ): { calls: string[] } {
   const calls: string[] = [];
   const original = globalThis.fetch;
@@ -64,6 +68,24 @@ function stubServer(
       return options.capabilities === undefined
         ? Promise.resolve(jsonResponse({ skills: [{ name: 'office', detail: '文档读写', active: true }] }))
         : options.capabilities();
+    }
+    if (url.includes('/api/providers')) {
+      return options.providers === undefined
+        ? Promise.resolve(
+            jsonResponse({
+              available: true,
+              provider: 'anthropic',
+              label: 'Claude subscription',
+              model: 'claude-sonnet-4',
+              api: 'anthropic',
+              endpoint: 'api.anthropic.com',
+              auth: 'oauth',
+              credential: 'token-file',
+              lines: [],
+              fallback: [],
+            }),
+          )
+        : options.providers();
     }
     return Promise.resolve(jsonResponse({}));
   }) as typeof fetch;
@@ -319,6 +341,25 @@ describe('SettingsPage section tabs', () => {
     });
     expect(button(container, 'settings-nav-appearance').getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(false);
+  });
+});
+
+describe('SettingsPage model line', () => {
+  it('reads the provider snapshot only after the section is opened', async () => {
+    const server = stubServer();
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    expect(server.calls.some((url) => url.includes('/api/providers'))).toBe(false);
+
+    interact(() => {
+      button(container, 'settings-nav-provider').click();
+    });
+    await waitFor(() => container.querySelector('[data-testid="settings-provider"]') !== null);
+    expect(server.calls.some((url) => url.includes('/api/providers'))).toBe(true);
+    expect(container.textContent).toContain('Claude subscription');
+    expect(container.textContent).toContain('api.anthropic.com');
+    expect(container.textContent).toContain('令牌文件');
   });
 });
 

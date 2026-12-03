@@ -13,8 +13,42 @@
 
 import { decodeFrame, HeaderVersion, IdempotencyKeyHeader, Version } from './protocol';
 import { parseReport, type CapabilityReport } from './capabilities';
+import {
+  parseProviderMutation,
+  parseProviderOAuthStart,
+  parseProviderOAuthStatus,
+  parseProviderProbe,
+  parseProviders,
+  type ProviderMutation,
+  type ProviderOAuthStart,
+  type ProviderOAuthStatus,
+  type ProviderProbe,
+  type ProviderReport,
+} from './providers';
 import { parseBoards, type TeamBoardReport } from './teams';
+import {
+  parseMcp,
+  parseMutation,
+  parseSkills,
+  type McpInstallRequest,
+  type McpReport,
+  type MutationReply,
+  type SkillInstallRequest,
+  type SkillsReport,
+} from './capabilityAdmin';
+import { parseUsage, type SessionUsage } from './usage';
+import { parseModels, type ProviderModelsReport } from './models';
 import { parseGoal, type Goal } from './goal';
+import {
+  parseInbox,
+  parseInboxCancel,
+  parseInboxMove,
+  parseInboxPause,
+  type InboxCancelReply,
+  type InboxMoveReply,
+  type InboxPauseReply,
+  type InboxReport,
+} from './inbox';
 import type {
   ArchiveSessionRequest,
   ArchiveSessionResponse,
@@ -23,9 +57,46 @@ import type {
   RenameSessionResponse,
 } from './protocol';
 import { parseSchedules, type ScheduleReport } from './schedules';
+import {
+  parseCheckpoints,
+  parseRestoreReply,
+  parseWorktrees,
+  type CheckpointReport,
+  type RestoreReply,
+  type WorktreeAction,
+  type WorktreeReport,
+} from './maintenance';
 // Its parser has its own name because `parseReport` is already taken twice
 // above and a third import of that name would silently keep the last one.
-import { parseTree, type SubagentTree } from './subagents';
+import {
+  parseSpawnAccepted,
+  parseTree,
+  type SubagentSpawnAccepted,
+  type SubagentSpawnRequest,
+  type SubagentTree,
+} from './subagents';
+import {
+  parseDelivery,
+  parseGithubCredential,
+  parsePublishAccepted,
+  type DeliveryReport,
+  type GithubCredentialStatus,
+  type PublishAccepted,
+  type PublishRequest,
+} from './delivery';
+import {
+  parseInterruptReply,
+  parsePromptReply,
+  parseTeamDispatch,
+  parseTeamLog,
+  parseTeamRoster,
+  parseTeamStop,
+  type PromptReply,
+  type TeamDispatchReply,
+  type TeamLog,
+  type TeamRoster,
+  type TeamStopReply,
+} from './control';
 // Aliased: `capabilities` and `presents` both export a `parseReport`, and they
 // parse different answers. Two imports of one name would silently keep the last.
 import { parseReport as parsePresentReport, type PresentReport } from './presents';
@@ -354,6 +425,25 @@ export interface HearthApi {
   ): Promise<ApprovalDecisionResponse>;
   /** What this process was configured with; one GET, no session involved. */
   capabilities(): Promise<CapabilityReport>;
+  /** The model line this process started with; a read-only snapshot. */
+  providers(): Promise<ProviderReport>;
+  /** Models this workspace has seen in session logs; not an upstream catalogue. */
+  providerModels(): Promise<ProviderModelsReport>;
+  /** Switch to a line that already has a credential; restart is required. */
+  selectProvider(provider: string, model: string, account: string): Promise<ProviderMutation>;
+  /** Store an API key for one API-key line and switch to it. */
+  setProviderKey(
+    provider: string,
+    key: string,
+    model: string,
+    account: string,
+  ): Promise<ProviderMutation>;
+  /** Start a browser OAuth login; returns a handle to poll. */
+  startProviderOAuth(provider: string, account: string): Promise<ProviderOAuthStart>;
+  /** Read the login's URL, user code and state; never a token. */
+  providerOAuthStatus(id: string): Promise<ProviderOAuthStatus>;
+  /** Make one minimal real request to a line; a failed probe is still a 200. */
+  probeProvider(provider: string, model: string, account: string): Promise<ProviderProbe>;
   /** Team boards `hearth team run` left in the data dir; one GET, no session. */
   teams(): Promise<TeamBoardReport>;
   /** The goal a session pursues, or null when it pursues none. */
@@ -366,6 +456,14 @@ export interface HearthApi {
     reason: 'complete' | 'blocked' | 'cancelled',
     note?: string,
   ): Promise<Goal | null>;
+  /** Both durable input queues, folded from `agent/inbox`. */
+  inbox(id: string): Promise<InboxReport>;
+  /** Remove one still-pending message by id; never clears the queue. */
+  cancelInbox(id: string, messageId: string): Promise<InboxCancelReply>;
+  /** Move one pending message to another index in its own queue. */
+  moveInbox(id: string, messageId: string, toIndex: number): Promise<InboxMoveReply>;
+  /** Pause or resume delivery for both queues. */
+  pauseInbox(id: string, paused: boolean): Promise<InboxPauseReply>;
   /** Files the model handed over with `present`; one GET, no session. */
   presents(): Promise<PresentReport>;
   schedules(): Promise<ScheduleReport>;
@@ -375,6 +473,17 @@ export interface HearthApi {
     target?: string;
     startMs?: number;
   }): Promise<ScheduleReport>;
+  updateSchedule(
+    id: string,
+    input: {
+      rule?: string;
+      prompt?: string;
+      startMs?: number;
+      paused?: boolean;
+    },
+  ): Promise<ScheduleReport>;
+  /** Queue one manual delivery for the next tick; the tick still executes it. */
+  runSchedule(id: string): Promise<ScheduleReport>;
   removeSchedule(id: string): Promise<ScheduleReport>;
   /**
    * 在一个会话的工作区里按子串搜文本行（§4.22）。
@@ -391,6 +500,63 @@ export interface HearthApi {
    */
   searchAll(query: string, limit?: number): Promise<SearchReport>;
   subagents(id: string): Promise<SubagentTree>;
+
+  /**
+   * The last CLI-recorded verify and pull-request reports for one session.
+   * Read-only: this never starts `hearth verify` or `hearth pr`.
+   */
+  delivery(id: string): Promise<DeliveryReport>;
+  publishPr(id: string, request: PublishRequest): Promise<PublishAccepted>;
+  /** Whether a GitHub token is saved in the OS credential store; never the token. */
+  githubCredential(): Promise<GithubCredentialStatus>;
+  /** Save one token; the server writes it to the OS store. */
+  saveGithubCredential(token: string): Promise<GithubCredentialStatus>;
+  /** Delete the saved token. */
+  removeGithubCredential(): Promise<GithubCredentialStatus>;
+  usage(id: string): Promise<SessionUsage>;
+  /** The skills scanner's roster plus disabled copies. */
+  skills(): Promise<SkillsReport>;
+  /** Rename SKILL.md in either direction; never deletes the skill. */
+  setSkillEnabled(name: string, enabled: boolean): Promise<MutationReply>;
+  /** Copy one local directory into the first configured skill root. */
+  installSkill(request: SkillInstallRequest): Promise<MutationReply>;
+  /** Config.json MCP entries, disabled ones included. */
+  mcpServers(): Promise<McpReport>;
+  setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply>;
+  installMcp(request: McpInstallRequest): Promise<MutationReply>;
+  removeMcp(name: string): Promise<MutationReply>;
+  /**
+   * Append one turn to a continuable child. Answers once the CLI process is
+   * started, not when the model finishes; refresh the tree for progress.
+   */
+  promptSubagent(id: string, child: string, text: string): Promise<PromptReply>;
+  /** Create one new child session; answers once its process is started. */
+  spawnSubagent(
+    id: string,
+    request: SubagentSpawnRequest,
+  ): Promise<SubagentSpawnAccepted>;
+  /** Ask a running child to stop at its next cancel poll. */
+  interruptSubagent(id: string, child: string): Promise<PromptReply>;
+  /** Start one roster team on a fresh board; the answer names the board. */
+  dispatchTeam(team: string, maxParallel?: number): Promise<TeamDispatchReply>;
+  /** Re-run a team into an existing board; completed tasks are skipped. */
+  retryTeam(board: string, team: string, maxParallel?: number): Promise<TeamDispatchReply>;
+  /** Read the CLI-owned roster for the dispatch form; never writes it. */
+  teamRoster(): Promise<TeamRoster>;
+  /** Read one dispatch's background log, bounded by the server. */
+  teamLog(board: string): Promise<TeamLog>;
+  /** Stop a team this server started; a finished board is a 409. */
+  stopTeam(board: string): Promise<TeamStopReply>;
+  /** The isolation checkouts under this session's workspace. */
+  worktrees(id: string): Promise<WorktreeReport>;
+  /** Create, remove, merge or reclaim one worktree. */
+  worktreeAction(id: string, action: WorktreeAction, name: string): Promise<WorktreeReport>;
+  /** The pre-edit snapshots under this session's workspace. */
+  checkpoints(id: string): Promise<CheckpointReport>;
+  /** Restore one snapshot; `partial` means at least one path failed. */
+  restoreCheckpoint(id: string, checkpointId: string): Promise<RestoreReply>;
+  /** Discard one snapshot without touching the workspace files. */
+  discardCheckpoint(id: string, checkpointId: string): Promise<CheckpointReport>;
   /** The capability packs this process offers. The prompt bodies are not published. */
   workbenches(): Promise<WorkbenchCatalog>;
   /**
@@ -653,6 +819,55 @@ export class HearthClient implements HearthApi {
     return this.request<unknown>('/api/capabilities').then(parseReport);
   }
 
+  providers(): Promise<ProviderReport> {
+    // Same reason as `capabilities`: the route is newer than the frozen
+    // protocol, and `available:false` is a fact the pane renders, not an error.
+    return this.request<unknown>('/api/providers').then(parseProviders);
+  }
+
+  providerModels(): Promise<ProviderModelsReport> {
+    return this.request<unknown>('/api/providers/models').then(parseModels);
+  }
+
+  selectProvider(provider: string, model: string, account: string): Promise<ProviderMutation> {
+    return this.request<unknown>('/api/providers/select', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model, account }),
+    }).then(parseProviderMutation);
+  }
+
+  setProviderKey(
+    provider: string,
+    key: string,
+    model: string,
+    account: string,
+  ): Promise<ProviderMutation> {
+    return this.request<unknown>('/api/providers/key', {
+      method: 'POST',
+      body: JSON.stringify({ provider, key, model, account }),
+    }).then(parseProviderMutation);
+  }
+
+  startProviderOAuth(provider: string, account: string): Promise<ProviderOAuthStart> {
+    return this.request<unknown>('/api/providers/oauth', {
+      method: 'POST',
+      body: JSON.stringify({ provider, account }),
+    }).then(parseProviderOAuthStart);
+  }
+
+  providerOAuthStatus(id: string): Promise<ProviderOAuthStatus> {
+    return this.request<unknown>(`/api/providers/oauth/${encodeURIComponent(id)}`).then(
+      parseProviderOAuthStatus,
+    );
+  }
+
+  probeProvider(provider: string, model: string, account: string): Promise<ProviderProbe> {
+    return this.request<unknown>('/api/providers/probe', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model, account }),
+    }).then(parseProviderProbe);
+  }
+
   teams(): Promise<TeamBoardReport> {
     // Same reason as `capabilities`: newer than the protocol module, so the
     // answer is parsed defensively. A raise here would read as "the routes are
@@ -692,6 +907,42 @@ export class HearthClient implements HearthApi {
     }).then(parseGoal);
   }
 
+  inbox(id: string): Promise<InboxReport> {
+    // Parsed, not asserted: the route is newer than the frozen protocol module.
+    // A malformed body reads as an empty queue, never as a broken panel.
+    return this.request<unknown>(`/api/sessions/${encodeURIComponent(id)}/inbox`).then(parseInbox);
+  }
+
+  cancelInbox(id: string, messageId: string): Promise<InboxCancelReply> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/inbox/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ id: messageId }),
+      },
+    ).then(parseInboxCancel);
+  }
+
+  moveInbox(id: string, messageId: string, toIndex: number): Promise<InboxMoveReply> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/inbox/move`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ id: messageId, toIndex }),
+      },
+    ).then(parseInboxMove);
+  }
+
+  pauseInbox(id: string, paused: boolean): Promise<InboxPauseReply> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/inbox/pause`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ paused }),
+      },
+    ).then(parseInboxPause);
+  }
+
   presents(): Promise<PresentReport> {
     // Same reason as `teams`: newer than the frozen protocol module, so the
     // answer is parsed defensively. Raising here would read as "the route is
@@ -720,6 +971,29 @@ export class HearthClient implements HearthApi {
   }
 
   /** Remove one task; the answer is the whole registry after the remove. */
+  updateSchedule(
+    id: string,
+    input: {
+      rule?: string;
+      prompt?: string;
+      startMs?: number;
+      paused?: boolean;
+    },
+  ): Promise<ScheduleReport> {
+    return this.request<unknown>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(parseSchedules);
+  }
+
+  /** Queue one manual delivery for the next tick. */
+  runSchedule(id: string): Promise<ScheduleReport> {
+    return this.request<unknown>(
+      `/api/schedules/${encodeURIComponent(id)}/run`,
+      { method: 'POST' },
+    ).then(parseSchedules);
+  }
+
   removeSchedule(id: string): Promise<ScheduleReport> {
     return this.request<unknown>(`/api/schedules/${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -750,6 +1024,266 @@ export class HearthClient implements HearthApi {
     return this.request<unknown>(
       `/api/sessions/${encodeURIComponent(id)}/subagents`,
     ).then(parseTree);
+  }
+
+  delivery(id: string): Promise<DeliveryReport> {
+    // Same reason as `subagents`: the route is newer than the frozen protocol
+    // module, so a 404 or a cache replaced mid-read degrades to "not recorded"
+    // rather than taking the session screen with it.
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/delivery`,
+    ).then(parseDelivery);
+  }
+
+  skills(): Promise<SkillsReport> {
+    return this.request<unknown>('/api/skills').then(parseSkills);
+  }
+
+  setSkillEnabled(name: string, enabled: boolean): Promise<MutationReply> {
+    return this.request<unknown>(
+      `/api/skills/${encodeURIComponent(name)}/${enabled ? 'enable' : 'disable'}`,
+      { method: 'POST' },
+    ).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_skill_reply', '服务端没有确认技能状态已改变', 200);
+      }
+      return reply;
+    });
+  }
+
+  installSkill(request: SkillInstallRequest): Promise<MutationReply> {
+    return this.request<unknown>('/api/skills/install', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_skill_install', '服务端没有确认技能已安装', 201);
+      }
+      return reply;
+    });
+  }
+
+  mcpServers(): Promise<McpReport> {
+    return this.request<unknown>('/api/mcp').then(parseMcp);
+  }
+
+  setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply> {
+    return this.request<unknown>(
+      `/api/mcp/${encodeURIComponent(name)}/${enabled ? 'enable' : 'disable'}`,
+      { method: 'POST' },
+    ).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_mcp_reply', '服务端没有确认 MCP 状态已改变', 200);
+      }
+      return reply;
+    });
+  }
+
+  installMcp(request: McpInstallRequest): Promise<MutationReply> {
+    return this.request<unknown>('/api/mcp/install', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_mcp_install', '服务端没有确认 MCP 条目已写入', 201);
+      }
+      return reply;
+    });
+  }
+
+  removeMcp(name: string): Promise<MutationReply> {
+    return this.request<unknown>(
+      `/api/mcp/${encodeURIComponent(name)}/remove`,
+      { method: 'POST' },
+    ).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_mcp_remove', '服务端没有确认条目已删除', 200);
+      }
+      return reply;
+    });
+  }
+
+  publishPr(id: string, request: PublishRequest): Promise<PublishAccepted> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/pr/publish`,
+      { method: 'POST', body: JSON.stringify(request) },
+    ).then((value) => {
+      const reply = parsePublishAccepted(value);
+      if (reply === null) {
+        throw new ApiError('bad_pr_publish', '服务端没有确认发布进程已启动', 202);
+      }
+      return reply;
+    });
+  }
+
+  githubCredential(): Promise<GithubCredentialStatus> {
+    return this.request<unknown>('/api/github/credential').then(parseGithubCredential);
+  }
+
+  saveGithubCredential(token: string): Promise<GithubCredentialStatus> {
+    return this.request<unknown>('/api/github/credential', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }).then(parseGithubCredential);
+  }
+
+  removeGithubCredential(): Promise<GithubCredentialStatus> {
+    return this.request<unknown>('/api/github/credential', {
+      method: 'DELETE',
+    }).then(parseGithubCredential);
+  }
+
+  usage(id: string): Promise<SessionUsage> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/usage`,
+    ).then((value) => {
+      const usage = parseUsage(value);
+      if (usage === null) {
+        throw new ApiError('bad_usage_report', '用量回执里没有会话标识', 200);
+      }
+      return usage;
+    });
+  }
+
+  spawnSubagent(
+    id: string,
+    request: SubagentSpawnRequest,
+  ): Promise<SubagentSpawnAccepted> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/subagents`,
+      { method: 'POST', body: JSON.stringify(request) },
+    ).then((value) => {
+      const reply = parseSpawnAccepted(value);
+      if (reply === null) {
+        throw new ApiError('bad_spawn_reply', '服务端没有确认子代理进程已启动', 202);
+      }
+      return reply;
+    });
+  }
+
+  promptSubagent(id: string, child: string, text: string): Promise<PromptReply> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(child)}/prompt`,
+      { method: 'POST', body: JSON.stringify({ text }) },
+    ).then((value) => {
+      const reply = parsePromptReply(child, value);
+      if (!reply.accepted) {
+        throw new ApiError('bad_prompt_reply', '服务端没有确认这一轮已被接受', 202);
+      }
+      return reply;
+    });
+  }
+
+  interruptSubagent(id: string, child: string): Promise<PromptReply> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(child)}/interrupt`,
+      { method: 'POST' },
+    ).then((value) => {
+      const reply = parseInterruptReply(child, value);
+      if (!reply.accepted) {
+        throw new ApiError('bad_interrupt_reply', '服务端没有确认取消标记已写入', 200);
+      }
+      return reply;
+    });
+  }
+
+  dispatchTeam(team: string, maxParallel?: number): Promise<TeamDispatchReply> {
+    return this.request<unknown>('/api/teams', {
+      method: 'POST',
+      body: JSON.stringify(
+        maxParallel === undefined ? { team } : { team, maxParallel },
+      ),
+    }).then((value) => {
+      const reply = parseTeamDispatch(value);
+      if (reply === null) {
+        // The server accepted with a body the browser cannot read. Saying so is
+        // better than naming a board that was not in the answer.
+        throw new ApiError('bad_team_dispatch', '派工回执里没有板名', 202);
+      }
+      return reply;
+    });
+  }
+
+  retryTeam(board: string, team: string, maxParallel?: number): Promise<TeamDispatchReply> {
+    return this.request<unknown>(
+      `/api/teams/${encodeURIComponent(board)}/retry`,
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          maxParallel === undefined ? { team } : { team, maxParallel },
+        ),
+      },
+    ).then((value) => {
+      const reply = parseTeamDispatch(value);
+      if (reply === null) {
+        throw new ApiError('bad_team_retry', '重试回执里没有板名', 202);
+      }
+      return reply;
+    });
+  }
+
+  teamRoster(): Promise<TeamRoster> {
+    return this.request<unknown>('/api/teams/roster').then(parseTeamRoster);
+  }
+
+  teamLog(board: string): Promise<TeamLog> {
+    return this.request<unknown>(
+      `/api/teams/${encodeURIComponent(board)}/log`,
+    ).then((value) => parseTeamLog(board, value));
+  }
+
+  stopTeam(board: string): Promise<TeamStopReply> {
+    return this.request<unknown>(
+      `/api/teams/${encodeURIComponent(board)}/stop`,
+      { method: 'POST' },
+    ).then((value) => {
+      const reply = parseTeamStop(board, value);
+      if (!reply.requested) {
+        throw new ApiError('bad_team_stop', '服务端没有确认收到了停止请求', 200);
+      }
+      return reply;
+    });
+  }
+
+  worktrees(id: string): Promise<WorktreeReport> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/worktrees`,
+    ).then(parseWorktrees);
+  }
+
+  worktreeAction(id: string, action: WorktreeAction, name: string): Promise<WorktreeReport> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/worktrees`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, name }),
+      },
+    ).then(parseWorktrees);
+  }
+
+  checkpoints(id: string): Promise<CheckpointReport> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/checkpoints`,
+    ).then(parseCheckpoints);
+  }
+
+  restoreCheckpoint(id: string, checkpointId: string): Promise<RestoreReply> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
+      { method: 'POST', body: '{}' },
+    ).then(parseRestoreReply);
+  }
+
+  discardCheckpoint(id: string, checkpointId: string): Promise<CheckpointReport> {
+    return this.request<unknown>(
+      `/api/sessions/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}`,
+      { method: 'DELETE' },
+    ).then(parseCheckpoints);
   }
 
   workbenches(): Promise<WorkbenchCatalog> {

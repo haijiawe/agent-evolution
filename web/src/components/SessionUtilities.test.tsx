@@ -25,6 +25,8 @@ function report(): ScheduleReport {
         runs: 2,
         createdMs: 1,
         startMs: 1,
+        paused: false,
+        runRequestedMs: null,
       },
     ],
     path: '/data/schedules.json',
@@ -134,6 +136,81 @@ describe('SessionUtilities', () => {
     await waitFor(() => removeSchedule.mock.calls.length === 1);
     expect(removeSchedule).toHaveBeenCalledWith('b2c');
     expect(view.container.textContent).toContain('还没有定时任务');
+    view.unmount();
+  });
+
+  it('edits a task and toggles pause through PATCH', async () => {
+    const updateSchedule = vi.fn(async (_id: string, patch: { paused?: boolean; prompt?: string }) => ({
+      ...report(),
+      tasks: [
+        {
+          ...report().tasks[0],
+          prompt: patch.prompt ?? report().tasks[0]?.prompt ?? '',
+          paused: patch.paused ?? false,
+        },
+      ],
+    }));
+    const api = {
+      schedules: async () => report(),
+      addSchedule: vi.fn(),
+      updateSchedule,
+      runSchedule: vi.fn(async () => ({
+        ...report(),
+        tasks: [{ ...report().tasks[0], runRequestedMs: 99 }],
+      })),
+      removeSchedule: vi.fn(),
+    } as unknown as HearthApi;
+    const view = mount(
+      <SessionUtilities
+        api={api}
+        sessionId="s-1"
+        workspace="/work"
+        panel="schedules"
+        goal={null}
+        onGoalChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => view.container.querySelectorAll('.mo-sched').length === 1);
+    const edit = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '编辑',
+    );
+    if (edit === undefined) throw new Error('missing edit button');
+    interact(() => edit.click());
+
+    const prompt = view.container.querySelector<HTMLInputElement>(
+      'input[placeholder="到点时要 agent 做什么"]',
+    );
+    if (prompt === null) throw new Error('missing prompt input');
+    typeInto(prompt, '整理两遍收件箱');
+    const save = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '保存',
+    );
+    if (save === undefined) throw new Error('missing save button');
+    interact(() => save.click());
+    await waitFor(() => updateSchedule.mock.calls.length === 1);
+    expect(updateSchedule).toHaveBeenCalledWith('a1c', {
+      rule: 'FREQ=DAILY',
+      prompt: '整理两遍收件箱',
+    });
+    expect(view.container.textContent).toContain('整理两遍收件箱');
+
+    const pause = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '暂停',
+    );
+    if (pause === undefined) throw new Error('missing pause button');
+    interact(() => pause.click());
+    await waitFor(() => updateSchedule.mock.calls.length === 2);
+    expect(updateSchedule).toHaveBeenLastCalledWith('a1c', { paused: true });
+
+    const run = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '立即运行',
+    );
+    if (run === undefined) throw new Error('missing run button');
+    interact(() => run.click());
+    await waitFor(() => view.container.textContent?.includes('下一次 tick') === true);
+    expect(view.container.textContent).toContain('已排队');
     view.unmount();
   });
 });

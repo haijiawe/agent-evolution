@@ -173,6 +173,28 @@ pub struct Options {
     /// not depend on; the default is an empty report, which is honest for a
     /// server embedded in a test.
     pub capabilities: crate::capabilities::Report,
+    /// The model line this process started with, for `GET /api/providers`.
+    ///
+    /// The CLI fills this in once at startup because reading `config.json`, the
+    /// subscription catalogue and the token file needs crates this one must not
+    /// depend on. The default is an unavailable snapshot, which is honest for a
+    /// server embedded in a test: it can serve the route without claiming a
+    /// provider it never built.
+    pub providers: crate::providers_route::Report,
+    /// The write half of the provider panel. `None` means this server was
+    /// embedded without a CLI, so the provider write routes answer 501 instead
+    /// of pretending to edit a config or a token file.
+    pub provider_admin: Option<crate::providers_route::AdminHandle>,
+    /// The write half of the workspace maintenance panel: worktrees and
+    /// pre-edit checkpoints. `None` means this server was embedded without a
+    /// CLI, so those routes answer 501 instead of pretending to spawn git or
+    /// touch snapshot bytes.
+    pub maintenance_admin: Option<crate::maintenance_route::AdminHandle>,
+    /// The process-spawning half of the subagent/team control panel. `None`
+    /// means this server was embedded without a CLI, so prompt and team
+    /// dispatch answer 501 instead of pretending to start a model. Interrupt
+    /// stays available because it is a marker file, not a process.
+    pub control_admin: Option<crate::control_route::AdminHandle>,
     /// The capability packs this process can offer, for `GET /api/workbenches`
     /// and for validating a create or a switch. The CLI fills this in once at
     /// startup for the same reason as `capabilities`: reading packs needs a
@@ -216,6 +238,10 @@ impl Default for Options {
             delta_interval: Duration::from_millis(50),
             rate_limit: RateLimit::default(),
             capabilities: crate::capabilities::Report::default(),
+            providers: crate::providers_route::Report::default(),
+            provider_admin: None,
+            maintenance_admin: None,
+            control_admin: None,
             workbenches: Vec::new(),
             default_workbench: String::new(),
             workspace_write: false,

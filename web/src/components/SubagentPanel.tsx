@@ -15,11 +15,21 @@
 //   hiding it would make it look like a child that never existed.
 import { describeState, flatten, type SubagentRow, type SubagentTree } from '../api/subagents';
 import { t as ui } from '../i18n';
+import { useState } from 'react';
 
 
 export interface SubagentPanelProps {
   tree: SubagentTree | null;
   error?: string | null;
+  /**
+   * Append a turn to a continuable child. Omitted means the panel stays
+   * read-only, so a page that only observes a tree cannot start a model.
+   */
+  onPrompt?: (child: string, text: string) => Promise<void>;
+  /** Write the cancel marker. Omitted means no stop button. */
+  onInterrupt?: (child: string) => Promise<void>;
+  /** Create a new one-shot child. Omitted means no create button. */
+  onSpawn?: (prompt: string) => Promise<void>;
 }
 
 function title(row: SubagentRow): string {
@@ -28,7 +38,33 @@ function title(row: SubagentRow): string {
   return parts.join(' · ');
 }
 
-export function SubagentPanel({ tree, error }: SubagentPanelProps) {
+export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: SubagentPanelProps) {
+  const [target, setTarget] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [spawnText, setSpawnText] = useState('');
+  const [spawnOpen, setSpawnOpen] = useState(false);
+
+  const run = (key: string, action: () => Promise<void>, done: string): void => {
+    setBusy(key);
+    setActionError(null);
+    setNotice(null);
+    action()
+      .then(() => {
+        setNotice(done);
+        setTarget(null);
+        setText('');
+      })
+      .catch((cause: unknown) => {
+        setActionError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        setBusy(null);
+      });
+  };
+
   if (error !== undefined && error !== null) {
     return (
       <section className="subagents" aria-label={ui('ui.232d2c850c')}>
@@ -37,12 +73,78 @@ export function SubagentPanel({ tree, error }: SubagentPanelProps) {
       </section>
     );
   }
+  const spawnForm =
+    onSpawn === undefined ? null : (
+      <div className="subagent-spawn">
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            setSpawnOpen(!spawnOpen);
+            setActionError(null);
+          }}
+        >
+          {spawnOpen ? '收起' : '新建子代理'}
+        </button>
+        {spawnOpen ? (
+          <form
+            className="subagent-prompt"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = spawnText.trim();
+              if (trimmed === '' || busy !== null) return;
+              setBusy('spawn');
+              setActionError(null);
+              setNotice(null);
+              onSpawn(trimmed)
+                .then(() => {
+                  setSpawnText('');
+                  setSpawnOpen(false);
+                  setNotice('已创建子代理；它写入自己的日志，完成后出现在列表里');
+                })
+                .catch((cause: unknown) => {
+                  setActionError(cause instanceof Error ? cause.message : String(cause));
+                })
+                .finally(() => setBusy(null));
+            }}
+          >
+            <p className="muted subagent-spawn-note">
+              新建一个纯对话子代理（不装配工具）。它有自己的会话日志，父会话只记录目录行。
+            </p>
+            <textarea
+              className="input subagent-prompt-text"
+              value={spawnText}
+              rows={3}
+              placeholder="这个子代理要做什么"
+              aria-label="新子代理的指令"
+              onChange={(event) => setSpawnText(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="button button-primary"
+              disabled={busy !== null || spawnText.trim() === ''}
+            >
+              {busy === 'spawn' ? '创建中…' : '创建'}
+            </button>
+          </form>
+        ) : null}
+      </div>
+    );
   if (tree === null) return null;
   const rows = flatten(tree.subagents);
-  if (rows.length === 0) return null;
   return (
     <section className="subagents" aria-label={ui('ui.232d2c850c')}>
       <h3 className="subagents-title">{ui('ui.2ab95ca68a')}{String(tree.count)}{ui('ui.640606938e')}</h3>
+      {spawnForm}
+      {notice === null ? null : <p className="subagents-notice" role="status">{notice}</p>}
+      {actionError === null ? null : (
+        <p className="banner banner-error" role="alert">子代理操作失败：{actionError}</p>
+      )}
+      {rows.length === 0 ? (
+        <p className="subagents-empty">
+          {onSpawn === undefined ? '没有子代理。' : '还没有子代理；可以用上面的按钮新建一个。'}
+        </p>
+      ) : (
       <ul className="subagent-list">
         {rows.map((row) => (
           <li
@@ -64,9 +166,78 @@ export function SubagentPanel({ tree, error }: SubagentPanelProps) {
             >
               {describeState(row)}
             </span>
+            {onPrompt !== undefined && row.mode === 'continuable' ? (
+              <button
+                type="button"
+                className="button subagent-action"
+                disabled={busy !== null}
+                onClick={() => {
+                  setTarget(target === row.sessionId ? null : row.sessionId);
+                  setActionError(null);
+                }}
+              >
+                派工
+              </button>
+            ) : null}
+            {onInterrupt !== undefined && row.timing?.active === true ? (
+              <button
+                type="button"
+                className="button subagent-action subagent-stop"
+                disabled={busy !== null}
+                onClick={() => {
+                  run(`stop:${row.sessionId}`, () => onInterrupt(row.sessionId), `已请求停止 ${row.name ?? row.sessionId}`);
+                }}
+              >
+                {busy === `stop:${row.sessionId}` ? '停止中…' : '停止'}
+              </button>
+            ) : null}
+            {target === row.sessionId && onPrompt !== undefined ? (
+              <form
+                className="subagent-prompt"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const trimmed = text.trim();
+                  if (trimmed === '' || busy !== null) return;
+                  run(
+                    `prompt:${row.sessionId}`,
+                    () => onPrompt(row.sessionId, trimmed),
+                    `已派工给 ${row.name ?? row.sessionId}；进度看子代理日志`,
+                  );
+                }}
+              >
+                <textarea
+                  className="input subagent-prompt-text"
+                  value={text}
+                  rows={2}
+                  placeholder="追加一轮的指令"
+                  aria-label={`给 ${row.name ?? row.sessionId} 的指令`}
+                  onChange={(event) => {
+                    setText(event.target.value);
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={busy !== null || text.trim() === ''}
+                >
+                  {busy === `prompt:${row.sessionId}` ? '派工中…' : '发送'}
+                </button>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    setTarget(null);
+                    setText('');
+                  }}
+                >
+                  取消
+                </button>
+              </form>
+            ) : null}
           </li>
         ))}
       </ul>
+      )}
     </section>
   );
 }

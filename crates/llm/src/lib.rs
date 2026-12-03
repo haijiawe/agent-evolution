@@ -20,3 +20,4 @@ pub use cache::*;
 pub use contract::*;
 pub use fallback::*;
 pub use openai::*;
+pub use sse::provider_error;

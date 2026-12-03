@@ -36,6 +36,16 @@ pub struct Task {
     pub last_run_ms: Option<i64>,
     #[serde(default)]
     pub runs: u32,
+    /// True when the operator paused the task. A paused task keeps its rule and
+    /// its history, but `Registry::due` skips it, so no turn opens until it is
+    /// resumed. Defaults to false so every file written before this field
+    /// existed still means "running".
+    #[serde(default)]
+    pub paused: bool,
+    /// Set by "run now": the next tick delivers this task even when its rule is
+    /// not due, then clears the field. `None` means no manual run is queued.
+    #[serde(default)]
+    pub run_requested_ms: Option<i64>,
 }
 
 impl Task {
@@ -53,6 +63,8 @@ impl Task {
             start_ms,
             last_run_ms: None,
             runs: 0,
+            paused: false,
+            run_requested_ms: None,
         }
     }
 

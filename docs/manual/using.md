@@ -1,0 +1,430 @@
+# 使用与能力
+
+> 本页按能力说明 hearth 能做什么：工具、沙箱、目标、技能、子代理、工作台与界面。
+> 返回 [手册总览](../manual.md)｜上一篇 [概述与快速开始](overview.md)｜下一篇 [架构与安全](architecture.md)
+
+## 5. 能力清单
+
+### 5.1 内置工具
+
+本构建在本地无条件注册的固定十八件（`GET /api/capabilities` 返回这份无条件清单）；`--ssh-fs` 把文件工具换成远端实现，成员另算：
+
+| 工具 | 做什么 |
+| --- | --- |
+| `fs_read` | 读工作区里的文件；可对一次工作区外读取请求审批 |
+| `fs_write` | 写工作区里的文件；可对一次工作区外写入请求审批；写盘前自动快照 |
+| `fs_edit` | 按精确匹配替换文件里的一段文字；可对一次工作区外修改请求审批；写盘前自动快照 |
+| `fs_apply_patch` | 用 Codex 风格补丁协调地改多个文件；先试应用，全部通过才写盘；路径必须留在工作区；写盘前自动快照 |
+| `fs_glob` | 按通配符找文件；可对一次工作区外搜索请求审批 |
+| `fs_grep` | 按正则搜索文件内容；可对一次工作区外搜索请求审批 |
+| `read_image` | 把一张图片读进对话；可对一次工作区外读取请求审批 |
+| `read_pdf` | 提取 PDF 的文本层，可用 `pages` 选页、`max_chars` 限预算；加密文件拒绝，扫描件明确说没有文本；不做 OCR、解密或页面渲染 |
+| `read_media` | 读音频/视频的容器、时长、编码与分辨率（WAV/MP3/FLAC/OGG/MP4/MOV/M4A）；`frames` 需操作者 ffmpeg（1–12 张，单帧 ≤8 MiB、合计 ≤16 MiB），`transcript` 需 `HEARTH_ASR_CMD`，缺引擎时明确报不可用，受限模式下这两个动作会 ask；`attach` 把整个文件（≤8 MiB）作为 Audio/Video part 交给支持的线路 |
+| `shell` | 在工作区里跑一条命令；可请求一次审批后的无沙箱执行，输出受截断限制 |
+| `todo_write` | 维护本轮的任务清单 |
+| `progress` | 给操作者写一行长任务进展；只进会话日志，不进下一轮的模型历史 |
+| `environment` | 读 `.hearth/environment.json` 里声明的 setup / maintenance / verify 命令，只读不执行 |
+| `verify` | 真正运行 `.hearth/environment.json` 的 verify.test/lint/build；失败返回 `verify_failed`，声明存在但所选组没有命令返回 `verify_unavailable`，缺清单返回 `ok` 且 `meta.verified=false`，都不把“没声明”说成通过；`--ssh-fs` 下从远端读同一份清单并在远端执行 |
+| `present` | 把一个文件交给操作者（登记路径，不改内容） |
+| `worktree` | 在 git 里建、列、删、合并、回收工作树；`merge` 要求父/子树 clean，`reclaim` 只删已合并且 clean 的树；同时识别 `<dataDir>/worktrees` 下的子代理工作树，合并/回收按子树的真实分支名操作 |
+| `checkpoint` | 在 `.hearth/checkpoints/` 里建/列/恢复/丢弃工作区快照；文件工具写盘前自动调用，恢复是破坏性动作 |
+| `repo_map` | 只读地把工作区的定义与文件排成一张有预算的结构图；启发式，不是编译器索引 |
+
+`checkpoint` 的自动快照最多 64 个文件、单文件 32 MiB、合计 128 MiB，保留最近 64 份；快照外置在
+工作区里，但事件日志仍是唯一真相。`fs_write`/`fs_edit` 对“已批准的工作区外写”不快照，结果
+`meta.checkpointSkipped` 写 `outside_workspace`，因为快照只存工作区相对路径。`repo_map` 扫描
+源码扩展名，跳过 `.git`/`target`/`node_modules` 等目录，按引用计数与 `focus` 排序；`maxFiles`
+是展示上限，不是提前停止扫描的文件数上限，扫描本身受 64 MiB / 20 秒预算约束。
+
+`.hearth/environment.json` 是仓库自己的环境声明，不是可执行配置：
+
+```json
+{
+  "version": 1,
+  "setup": ["npm ci"],
+  "maintenance": ["npm ci"],
+  "verify": {
+    "test": ["npm test"],
+    "lint": ["npm run lint"],
+    "build": ["npm run build"]
+  },
+  "notes": "Node 22; use npm."
+}
+```
+
+`version` 必须是 `1`；未知版本会被拒绝，而不是被静默忽略。`environment` 工具只把这些
+命令读给模型，执行仍走 `shell`，所以沙箱和审批规则照常生效。文件不存在是正常答案，
+模型应当说“没有声明”，而不是猜 `npm test` 或 `pytest`。
+
+操作者要让这些声明真的跑起来时用 `hearth verify`：它按 `test` → `lint` → `build` 的顺序
+逐条启动进程，仍然经过 `shell` 的危险检查与同一个沙箱；非零退出或沙箱拒绝都算失败，所有
+选中命令都会跑完再汇总。`--dry-run` 只列计划，`--json` 给机器读的报告；`--remote-check`
+只跑共享树探测并退出（不要求清单，必须与 `--ssh`/`--ssh-workspace` 同用），适合在
+CI 或挂载变更后先确认两边仍是同一棵活树。它不审批、不升级，因为命令是操作者主动要求
+跑的；清单缺失或某段为空退 `1`，而不是假装通过。
+
+`verify.afterEdit=true` 时，`fs_write`、`fs_edit`、`fs_apply_patch` 成功后会再走一次同一个
+`verify` 工具；`verify.only` 默认 `test`，可选 `all`/`test`/`lint`/`build`。验证输出附在编辑
+结果后面，验证失败不会把已经成功的编辑改写成失败；没有 `.hearth/environment.json` 时只记
+`meta.autoVerify.ran=false`，不制造一条“已通过”。子代理与 team worker 也继承这个行为，但只在
+子代理自己的工具过滤结果里仍然有 `verify` 时；如果 persona/descriptor 没允许 `verify`，它不会
+绕过过滤去跑。这是操作者显式打开的选项，默认关闭。
+
+`hearth pr --session <id>` 把同一份验证结果和会话、git 变更合成一份 PR 草稿：默认只读，
+只读会话日志与 `git status`/`--stat`（可选 `--diff` 摘录）；带 `--verify` 时才启动进程，
+且仍走上面的同一套沙箱。`--publish` 是显式的写入路径：工作树必须干净、`--base` 必须是
+一个分支而不是 `HEAD`，token 来自 `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN` 或
+`HEARTH_CREDENTIALS` 文件；同一个 token 也用于 HTTPS push（通过子进程的 Git
+`http.extraheader`，不进 argv），它在 `HEAD` 处创建 `--branch`（不切换、不 commit、不 force），
+推送后用 GitHub REST 创建 PR。验证失败或工作树脏都会在推送前停下；推送成功但 API 失败时
+分支已在远端，报告会把两件事分开说。`--json` 的 `markdown` 字段就是那份草稿，`publish`
+记录推送与 PR 结果。
+
+另有若干**条件工具**，只有对应能力被配置时才注册——缺一个工具是可发现的，
+一个永远失败的工具不是：
+
+| 工具 | 出现的条件 |
+| --- | --- |
+| `job` | 本机有执行沙箱且不是远端文件模式 |
+| `session_trace` | 这一轮有会话日志 |
+| `ask_user` | 这一轮配置了提问通道 |
+| `goal_end` | 会话在目标模式（目标模式下即使工作台白名单没写它，也会追加回来） |
+| `browser_check` | 本机有 Node 22 与 Edge/Chrome/Chromium |
+| `browser_session` | 同上；持久会话只在本机，进程重启即失 |
+| `lsp` | 配置了 `lsp.servers` 且至少一个服务器的命令可找到 |
+| `pty` | Windows + `full-access`（现有 enforcer 装不进 ConPTY 进程） |
+| `computer` | Windows + `full-access`；主屏抓屏、窗口枚举/聚焦与鼠标键盘输入 |
+| `web_fetch` | 配置了 `net` |
+| `web_search` | 配置了搜索提供方 |
+| 子代理桥（`subagent` / `team`） | 注册了 runner |
+
+`job` 默认仍是进程内的：manifest 与日志留在 `.hearth/jobs/`，harness 重启后只能把它们
+读成 `orphaned`。要在命令之间保住活句柄，显式启动一个工作区宿主：
+
+```text
+hearth job daemon --workspace <dir> --sandbox <mode> [--detach]
+hearth job stop --workspace <dir>
+```
+
+它在 `.hearth/jobs/daemon.json` 写 pid 与每秒心跳，并消费 `.hearth/jobs/requests/`
+下的请求。只要 pid 活着、心跳不超过五秒，同一工作区、同一 sandbox 名的 `job`
+start/kill 就提交给它，后续 harness 能看到 running→killed 的真实状态。它不会自动
+启动，也没有崩溃重启；心跳过期或进程死了，job 又回到“只能读日志”的状态。
+`hearth job stop` 写一个 `stop` 请求并最多等五秒看 pid 退出；超时会说明请求
+可能之后仍被执行，不会谎称已经停下。
+`--detach` 只在 Windows 实现。
+
+`browser_check` 是 Agent 可调用的浏览器验收，不是通用上网入口：默认只接受 loopback
+`http(s)`（`localhost`、`127.0.0.1`、`[::1]`）或工作区内的 `file://` URL，默认模式下
+远程 URL 在启动浏览器前就被拒绝；显式传 `allowRemote:true` 才接受普通 `http(s)` 站点，
+`file://`、`data:` 等其它 scheme 仍然拒绝，重定向后的最终 URL 也必须是 `http(s)` 且
+不带 userinfo。每次调用新建一个无头 Edge/Chrome 的一次性 profile，可以核对
+`selectors` 是否可见、`text` 是否出现在 `document.body.innerText`，按顺序执行
+`wait`/`click`/`type`/`press`，把截图写到工作区内的路径，并返回控制台错误；默认控制台
+有一条 error 就失败，可用 `allowConsole` 放行已知噪声。它在 shell 沙箱之外启动浏览器，
+所以在 `read-only` 与 `workspace-write` 下策略是 `ask`，`full-access` 才直接放行。
+Node helper 嵌入在二进制里（`crates/tool/src/builtin/browser_helper.mjs`），不依赖
+Playwright/Puppeteer；`check.ps1 -Browser` 会在 Hearth 自己的界面门禁之后再跑一次
+`cargo run -p hearth-tool --example browser_check`，证明 Rust 包装、Node helper 与本机
+浏览器真的能一起工作。设 `HEARTH_BROWSER_REMOTE_URL` 时同一条示例会额外打开一个真实
+远程页面（门禁不会设置它，所以离线机器不受影响）。
+
+`browser_session` 是同一份 Node helper 的 `--serve` 模式：一个进程最多一个持久页面，
+动作是 `start`/`navigate`/`snapshot`/`click`/`type`/`press`/`screenshot`/`status`/`close`。
+URL 与截图路径沿用 `browser_check` 的规则；会话只活在当前 harness 进程里，`close` 或
+进程退出会杀掉 helper 和浏览器。它同样只在本地注册（`--ssh-fs` 不注册），默认只接受
+loopback 与工作区 `file://`，`allowRemote:true` 才放开普通 `http(s)`。
+
+`lsp` 只来自操作者显式配置的 `lsp.servers`，从不扫 PATH 自动发现；命令找不到的服务器
+在启动时被过滤并在 `doctor` 里警告。它只做只读动作：`symbols`、`definition`、
+`references`、`hover`、`diagnostics`，位置是 1-based 行与 UTF-16 列；`read-only` 与
+`workspace-write` 下策略是 `ask`，`full-access` 直接放行。`diagnostics` 只实现 pull
+`textDocument/diagnostic`，服务器不支持时返回 `lsp_unsupported`，不会伪装成“没有诊断”。
+语言服务器的 stderr 当前被丢弃，不进日志——这是本实现的已知缺口。
+
+`pty` 是 Windows ConPTY 上的真实终端，不是管道模拟：`start`/`read`/`write`/`resize`/
+`kill`/`status`/`list`，输出按字节偏移写到 `.hearth/pty/<id>.log`（8 MiB 封顶），最多
+4 个会话。它只在 `full-access` 注册，因为 Windows enforcer 需要重写
+`std::process::Command` 才能装 AppContainer，而 ConPTY 需要带 pseudoconsole 属性的
+`CreateProcessW`；与其给一个未受约束却自称受约束的终端，不如让它缺席。Unix 上
+`PtySession::start` 返回 typed unsupported，`doctor` 报 `skip`。
+
+`computer` 与 `pty` 同一道门：Windows + `full-access`，有一层远端文件面时不注册。动作是
+`windows`/`focus`/`screenshot`/`move`/`click`/`scroll`/`type`/`key`；`windows` 列出可见顶层
+窗口的 handle、标题、进程号、矩形与最小化状态（最多 200 条），`focus` 按 handle 尝试切前台，
+Windows 拒绝时返回 `computer_failed` 而不是假装成功。`screenshot` 把主屏写成
+`<workspace>/.hearth/screenshots/screen-<time>-<n>.bmp`（32 位 BMP），返回 `path` 与像素尺寸，
+可用 `read_image` 读回。坐标是主屏物理像素；越界坐标在输入前拒绝。`click` 可选
+`left`/`right`/`middle` 与 `double`，`scroll` 的 `amount` 是滚轮格数（正数向上，±100 内），
+`key` 接受 `ENTER`、`TAB`、`ESC`、方向键、`F1`-`F12`、单字母/数字以及 `CTRL+S` 这类组合。
+GDI 或 `SendInput` 失败会返回 `computer_failed`，不会静默当成成功。多显示器和按窗口截图
+尚未实现。
+
+### 5.2 沙箱与审批
+
+沙箱三档，进程级，工作台不能改它：
+
+| 模式 | 含义 |
+| --- | --- |
+| `read-only` | 只能读；没有终端 |
+| `workspace-write` | 可写工作区 |
+| `full-access` | 不受限（只应在你信任这一轮时用） |
+
+Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID、对工作区读写、
+**没有 capability 所以没有出站 socket**，job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
+进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 用 Landlock，macOS 用 `sandbox-exec`。
+一个无法约束的沙箱会**拒绝启动**，而不是安静地不受约束地启动。
+
+审批三档：`web`（在界面里点）、`never`、`always`。命中危险清单、或策略要求人裁决的动作，
+会先写 `approval/request` 再等人；`never` 下没人可等，于是这类动作直接拒绝。
+
+`shell` 可以带 `escalate:true`，请求一次**沙箱之外**的执行。它不会把 `read-only` 的拒绝变成
+允许：那种模式下仍然 deny。它只把一次本来 allow 的 `shell` 变成一次 `ask`，理由写明这条命令会
+以操作者的权限运行。只有操作者点了允许，这一次调用才拿到内部审批证明；工具没有证明时返回
+`escalation_requires_approval`，不启动进程。界面在这一条审批上会单独标出“无沙箱执行”。批准
+只对那一次调用生效，结果里记 `escalated`、输出以 `[escalated]` 开头；下一条命令重新受沙箱约束，
+要再升级就再问一次。
+
+`shell` 也可以走 SSH：`hearth chat|web|verify --ssh <target> --ssh-workspace /abs/path
+--sandbox full-access` 会把这一轮的命令交给 OpenSSH，在远端 `cd /abs/path && /bin/sh -lc
+"<command>"` 执行，输出、退出码和超时仍回到同一条事件日志与同一份工具结果。端口与私钥可以
+用 `--ssh-port <n>`、`--ssh-identity <path>` 显式给出，否则沿用 `~/.ssh/config`。OpenSSH 以
+`BatchMode=yes`、`StrictHostKeyChecking=yes` 运行，认证与 host key 交给你的 `~/.ssh/config`
+和 known_hosts；缺 key 或未知 host 是错误，不会变成交互提示。远端命令不在 Hearth 的本地沙箱
+里，所以只接受 `full-access`，结果 meta 记 `sandbox:"ssh"`、`remoteTarget`、`remoteWorkspace`。
+`hearth verify` 的每条命令走同一条 SSH 路径，`hearth pr --verify` 也把验证命令送远端；`verify`
+的 JSON 报告在远端模式下带 `remote.target`/`remote.workspace`（以及可选的 `remote.port`），
+`pr` 的 `verify.remote` 同样记录目标。**默认 `--ssh`** 下 `fs_*`、`read_image`、`read_media`、`read_pdf`、`worktree` 仍然只
+操作本地工作区；因此远端目录必须是一棵**双方都可写、实时共享**的树：共享挂载（SMB/NFS/SSHFS/Docker
+bind）或正在运行的双向同步，一次性 clone 不算。启动时（`verify --dry-run` 除外）会在两边 `.hearth/`
+各写一个一次性标记并互相读回；任一方向看不见、或任一侧只读/不可写，就在第一轮前退 `1`，
+只读远端树明确不被支持。`hearth verify --remote-check --ssh … --ssh-workspace …` 可以单独
+做同一项探测并退出，不要求 environment 清单。接法与失败模式见
+[19-adr-remote-workspace.md](../19-adr-remote-workspace.md)。
+
+`hearth chat --ssh-fs` 与 `hearth web --ssh-fs` 是另一种模式：`chat` 把 `fs_read`、`fs_write`、
+`fs_edit`、`fs_glob`、`fs_grep` 五个工具换成远端后端，并补上远端 `read_image`、`read_media`、`environment`、
+`present` 与 `worktree`，直接读写 `--ssh-workspace`，不再要求本地共享树；`web` 还把文件树、打开/保存/还原、
+diff、搜索与浏览器终端接到同一棵远端树，所以面板里看到的文件就是模型 `fs_*` 改的文件。远端
+`read_image` 读 8 MiB 内的图片，下一轮仍从远端按相对路径重读；远端 `read_media` 用同一套容器解析读远端文件
+头尾，`attach` 可把 ≤8 MiB 整文件变成 audio/video part，但远端不跑 ffmpeg/ASR，`frames`/`transcript` 会明确拒绝；`present` 记录
+`host:/workspace/...` 到本地 manifest，不复制字节；`worktree` 用远端 `git` 在
+`.hearth/worktrees/<name>` 建 checkout，模型要用 `shell` `cd` 进去（`fs_*` 的活动根不变）。它要求
+`--ssh`、`--ssh-workspace` 与 `--sandbox full-access`；启动时只检查远端目录可写
+（`check_remote_workspace`），失败退 `1`。远端模式的工具集不注册本地 `fs_*`、`read_image`、`read_media`、`read_pdf`、
+`environment`、`present`；它会在远端具备 Node 22 + Chromium 时注册远端 `browser_check`，
+helper、浏览器和截图都留在远端，否则这个工具缺席并在启动时说明。远端路径脚本会用 `realpath`
+检查 workspace 边界，并逐段创建父目录；具体边界与非目标见
+[20-adr-remote-filesystem.md](../20-adr-remote-filesystem.md)。`present` 把
+`host:/workspace/...` 与 `remote {target, workspace}` 记进本地 manifest，交付面板据此把条目变成
+workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存的乐观并发用远端读返回的
+`expectedSha256` 做比较，不匹配返回 `409`。
+**默认不是 remote sandbox**：远端账户是边界，超时只结束本地 `ssh` 客户端。显式加
+`--ssh-sandbox` 后，远端 `bubblewrap` 把 `shell` 约束为 workspace-write（只有 workspace 可写，
+`HOME`/`/tmp` 私有），远端 `timeout` 是真正的截止点；探测失败时 `shell` 拒绝执行，不会静默退回
+无约束。它不隔离网络，也不约束浏览器终端。
+
+`shell` 的输出不是把字节直接当 UTF-8：纯 ASCII 与合法 UTF-8 原样通过，只有不可能为 UTF-8
+的流才按控制台代码页解码。Windows 上会依次尝试控制台输出页、ANSI 页和 OEM 页，双字节页先于
+单字节页；所以 `chcp 936 & type gbk.txt` 这类 GBK 程序输出会以“世界”而不是 `����` 进入 transcript
+和事件日志。解码器在 `hearth-exec`，与终端的流式解码器分开：终端要跨管道读保留半个字符，`shell`
+拿到的是一条已经结束的流。
+
+`fs_read`/`fs_write`/`fs_edit`/`fs_glob`/`fs_grep`/`read_image`/`read_media`/`read_pdf` 也接受 `escalate:true`，但只在
+路径确实位于 workspace 外时才有意义：`workspace-write` 会把这一次调用变成一次审批，批准后只
+打开命令行给出的那个路径；工作区内的路径带这个 flag 不会弹窗。`read-only` 不会因为升级而获得
+写权限；`full-access` 不再给文件工具留第二道 containment——策略允许后执行器直接给这八种路径
+工具无界证明，与 `shell` 的完全放开一致，也不会弹审批。界面在这一条审批上标“工作区外访问”。
+没有审批证明时，工具返回 `escalation_requires_approval`，不读也不写。`read_image` 获批后读到的
+外路径图片，下一轮仍能按日志里的绝对路径重新读出来；`read_pdf` 对工作区外 PDF 走同一份证明，
+但不产生需要下一轮重读的像素。`read_media` 的元数据读取走同一份证明；抽帧/转写仍只运行操作者
+配置的引擎，不因这次审批获得新的命令执行权；受限模式下这两个动作本身还会先触发一次 ask。
+
+### 5.3 计划模式与斜杠命令
+
+界面输入框里的斜杠命令是**界面自己的命令**，永远不会发给模型：
+
+- `/plan`：切换计划模式。开启时这一回合只有读取、搜索与抓取。
+- `/help`：列出可用命令。
+- 以 `/` 开头但不是命令的一行会被**拒绝**而不是当成消息发出去；确实要以斜杠开头的消息，
+  前面加一个空格。
+
+### 5.4 目标、定时任务、任务清单
+
+- **目标**：`hearth goal start|status|end`，或 `chat --goal`。目标是从日志折出来的状态，
+  有轮数上限（默认 10）；结束时必须给 `--reason`（complete / blocked）。
+- **定时任务**：`hearth schedule add|list|remove|next|run`，规则是 RFC 5545 的子集
+  （`FREQ`、`INTERVAL`、`BYDAY`、`BYHOUR`、`BYMINUTE`、`COUNT`、`UNTIL`）。
+  `run` 只打开**到期**的轮，`--dry-run` 先说会做什么。
+- **任务清单**：`todo_write` 只维护本轮清单，不进会话日志。进展更新不同：`progress`
+  追加一条 `progress/update` 日志行，界面在阅读列画成细行，但**不**回放进模型历史——
+  模型看到的只是工具结果本身。
+
+### 5.5 技能、专家、MCP、插件、市场
+
+| 能力 | 是什么 | 怎么用 |
+| --- | --- | --- |
+| 技能 | `SKILL.md`（frontmatter + 正文），**只在被要时才加载正文** | 随树发布的在 `skills/`；扫描根来自配置 |
+| 专家 / 团队 | Markdown 写的名册，描述一个 persona 或一组 persona | `hearth expert list|show` |
+| MCP | 外部工具服务器，stdio 与 Streamable HTTP 两种传输 | 配置 `mcp.servers` |
+| 插件 | 目录 + `plugin.json`（`name`/`version`/`runtime`/`entry`），讲 stdio JSON-RPC | `hearth plugin new|list|start|stop|call|doctor`；协议见 `crates/plugin/PROTOCOL.md` |
+| 市场 | 带摘要校验的安装、能发现篡改的卸载 | `hearth market ...`；版本要求写**精确版本或 `*`**，区间被故意拒绝 |
+
+技能与插件都是**数据不是代码**：技能不许 import 任何 crate；插件不启动就不跑它的代码。
+
+- **MCP 变更通知**：服务器声明 `resources.subscribe` 或任一 `listChanged` 时，会多一个
+  `mcp__<server>__changes` 工具。`action=poll` 取走本进程排队的通知；`subscribe` /
+  `unsubscribe` 只在 `resources.subscribe` 已声明时发出请求，否则是带 `resources.subscribe`
+  名字的协议错误。通知队列有界（128 条，最旧先丢；单条参数超过 64 KiB 被替换成截断标记），只在本进程
+  内存里。服务器声明任一 `listChanged` 时还会多一个 `mcp__<server>__refresh` 工具：
+  `tools/list_changed`、`resources/list_changed`、`prompts/list_changed` 之后调用它，
+  只重读声明过的那几张列表。新增的工具从**下一次模型请求**起进入工具表，撤下的工具立刻从
+  注册表消失；已有工具的描述和 schema 一起更新。资源/提示词桥工具也按最新列表重建或移除
+  （列表变空时桥工具消失），它们的枚举与描述从下一次请求起生效。没声明 `listChanged` 的
+  面仍固定在启动时；一个都没声明的 server 不会有 refresh 工具——一个只能失败的按钮比少一个按钮更糟。
+  HTTP 传输在服务器声明变更面时，初始化后会开一条常驻 GET SSE 流；读线程把流里的通知放进同一个队列，
+  流结束或读超时后按退避重连。服务器拒绝 GET（405/404/非 SSE）时不再重试，
+  这类服务器仍只收集当次 POST SSE 流里的通知；已经错过的通知不会重放。
+
+- **MCP OAuth**：给 HTTP server 写 `"oauth": {}` 就表示按 RFC 9728/8414 自动发现端点；
+  也可以显式填 `authorizationUrl`/`tokenUrl`/`registrationUrl`/`clientId`/`scopes`。
+  然后运行 `hearth mcp login <server>`（`--no-browser` 只打印 URL；`--manual` 打印
+  URL 后释放回环端口，从 stdin 读完整 redirect URL，必须带匹配的 `state`），
+  `hearth mcp status <server>` 看是否已登录，`hearth mcp logout <server>` 删 token。
+  没有 `clientId` 时走 RFC 7591 动态注册；授权码流用回环回调 + PKCE S256，
+  token 写到 `<dataDir>/mcp-oauth/<server>.json`（Unix `0600`，Windows DPAPI），
+  过期前自动 refresh；刷新读写持有 `<token>.lock`，并发线程/进程只轮转一次 refresh token。`wiring` 只把 access token 作为 `Authorization: Bearer` 注入，
+  token 不写进 `config.json`；发现失败或没有 token 时该 server 会在 notes 里被跳过，
+  不会静默变成匿名请求。OAuth 只支持 `http` transport，stdio 配了会在启动校验时报错。
+
+  ```json
+  {
+    "mcp": {
+      "servers": [
+        {
+          "name": "remote",
+          "url": "https://mcp.example.test/mcp",
+          "oauth": {}
+        }
+      ]
+    }
+  }
+  ```
+
+### 5.6 子代理与团队
+
+- **子代理**：一次委派跑在全新的子日志上，有深度上限与并发上限。
+  `hearth subagent list|tree|resolve|timing|prompt|interrupt`，
+  也可以进程外 worker 模式。设计见 [12-subagent-port.md](../12-subagent-port.md)。
+- **团队**：共享任务板 + 并行 worker，每个 worker 一个信箱；看板通过
+  `GET /api/teams`、`GET /api/teams/{board}` 读。它不依赖某个 provider，也不依赖异步运行时。
+
+### 5.7 上下文压缩
+
+长会话会在 200 事件处压缩：旧区间变成一个有名字的块，块能还原、能按关键词搜到。
+压缩失败会写 `compaction/summary-error`，而不是安静地留一段没人命名的区间。
+
+配置了 `context.contextWindowTokens` 时，轮次开始前还会按保守 token 估算判断一次：
+超过 `compactAtTokens`（默认窗口的 80% 减输出预留）就压缩。token 模式开启后不再用
+512 KiB 字节阈值，避免小窗口模型压得太晚、大窗口模型压得太早。估算与压缩都只在
+轮次边界发生，步内不重建历史。
+
+### 5.8 工作台
+
+一个工作台是一个 Markdown 能力包：一份提示词、一份工具要求、一份界面声明。会话跑在哪个包下
+是**日志里的事实**（`workbench/switch`），重启之后还在。
+
+内置三个：`general`、`coding`、`writing`（源文件在 `workbenches/<slug>/WORKBENCH.md`，
+用 `include_str!` 编进二进制）。自定义包放进配置根（默认 `<dataDir>/workbenches/`）。
+
+解析是**拒绝式**的：`tools` 必填（漏写等于完全不限制）、key 是闭集（`tool:` 这种 typo 会被拒，
+而不是被忽略）、`slug` 必须等于目录名。
+
+工具装配顺序：本构建注册的工具 → 按 `tools` 白名单收窄（`["*"]` 等于全量）→ 按 `deny` 减。
+**deny 赢 allow**，过滤发生在子代理桥注册之前。包点名了本构建没有的工具时，这一轮**直接失败**。
+**包只减工具，从不授权**——沙箱与审批仍是进程级的两个开关。
+
+细节与未交付的部分（停靠 chrome、手稿页、完整设置页）见 [15-workbenches.md](../15-workbenches.md)。
+
+### 5.9 终端
+
+终端是**一次一条命令**的行式通路，不是 shell 复用器：敲一行、跑、输出实时回传，结束就结束。
+`read-only` 会话没有终端。为什么不逐命令审批、它的非目标是什么，见 [14-adr-terminal.md](../14-adr-terminal.md)。
+**Web 终端里的交互式终端（ConPTY + 双向流）没有做**，理由在 [13-handover.md](../13-handover.md)；
+独立的 `pty` 工具只在 Windows + `full-access` 提供（§5.1）。
+
+### 5.10 前缀缓存：声明、读数与测量
+
+前缀缓存不是开关，是一条要守住的不变量：同一会话里相邻两次请求的字节前缀尽量不变，变了要被记账。
+分三步用：
+
+**① 声明。** 内置表认识 `api.openai.com`、`api.deepseek.com` 与 `api.anthropic.com`，其余线路默认 `unknown`——也就是「不知道，因此不许可改历史」。
+给自建网关写一条（`host` 忽略端口；一条声明**整体替换**该 host 的内置行）：
+
+```json
+{"cache":{"providers":[{"host":"127.0.0.1:3425","mode":"automatic","scope":"unknown","allowsHistoryRewrite":false}]}}
+```
+
+`mode` 是 `automatic|explicit|unknown`，`scope` 是 `shared|account|unknown`；`ttlMs` 只在厂商给了明确寿命时才写，别把「通常 5–10 分钟」写成数字。
+`explicit` 只对 Messages 线路有意义：`api.anthropic.com` 已内置 `explicit/account`，请求会在 system、最后一个工具、最后一条消息的最后一个内容块各打一个 `{"type":"ephemeral"}` 断点（最多三个）；`automatic` 与 `unknown` 的请求字节不变。`ephemeral` 是短寿命缓存（默认 5 分钟），隔太久再发会冷，本树目前不发续热请求。
+`allowsHistoryRewrite` 管的是「这条线路改历史之后还能命中吗」，默认 `false`；打开它之前，先用下面第 ③ 步量出来。
+
+**② 读数。** `hearth trace <sessionId>` 里和缓存有关的四行：
+
+```
+tokens input=21453 output=9 cacheRead=13824 cacheWrite=0 uncachedInput=7629 hit=0.64
+cache policy automatic/unknown (127.0.0.1:3425); history rewrite not allowed
+prefix 0 breaks  compaction 0  requests 3
+prune 0 requests trimmed 0 results
+```
+
+- `hit` 只在供应商报了缓存拆分时才算（`cacheRead/(cacheRead+uncachedInput)`）；没报就整段不显示，不拿 `inputTokens` 当分母猜。
+- `cache policy` 优先读日志里记下的三个成员，所以换一台没装同一份 `config.json` 的机器，同一份日志的结论不变。
+- `prefix N breaks` 只回答「哪一步、什么变了」，不修任何东西；第一次断裂通常是工具表变化（`tools +present`）。
+- `prune` 是请求属性：裁了几条、省多少字节、被策略拒了几次；日志里的工具结果一个字节都没动。
+
+界面里对应的是 composer 上方统计条右侧的**只读**徽标（`缓存 自动/未知 · 裁剪 N 条`），悬停给线路、改历史许可与字节数；它不提供任何能改策略的控件。
+
+**②′ 让前缀别断。** 同一会话连跑用 `--continue`（或 `--resume <id>`）；要同时跳过压缩并看前缀报告，加 `--cache-friendly`：
+
+```bash
+hearth chat --continue --cache-friendly "继续上一件事"
+```
+
+`--cache-friendly` 不选会话，只跳过压缩并比较上一条 `request/context` 的 `systemFingerprint` / `toolsFingerprint`：没变打印 `cache: prefix unchanged`，变了打印 `cache: prefix drift` 和第一处动过的指纹。动态内容（`AGENTS.md`、memory）在 system 末尾，工具表在同一会话里保持同一份，这两条是代码已经守住的；`--cache-friendly` 只是把「压缩改写历史」这个最大的本地漂移源关掉，并在发请求前把漂移说出来。
+
+**③ 测量。** 要打开 `allowsHistoryRewrite`、或想知道一条线路的缓存能活多久，先量：
+
+```bash
+hearth cache probe --model <name> --wait 25m,30m,35m --yes
+```
+
+它先发一个本轮唯一的前缀（保证基线是写入），再按绝对偏移重发，用 `cacheRead > 0` 判暖，最后只输出一个括号：`ttl between 25m and 35m` 或 `ttl >= 35m`。
+只给括号不给中点——中点是穿了衣服的猜测。不带 `--yes` 只打印计划并退出 2，避免误花 token。
+一条线路的数字不能搬到另一条线路上用。
+
+## 7. 界面
+
+浏览器界面在 `web/`：React 19 + TypeScript + Vite，**没有 UI 框架、没有 CSS 框架**，
+虚拟化自己写。构建产物 `web/dist` 被编进二进制。
+
+| 面板 | 组件（`web/src/components/`） | 做什么 |
+| --- | --- | --- |
+| 左栏 | `ChatViewHost`、`SessionHeader` | 会话列表、新建、搜索 |
+| 聊天流 | `ChatFlow`、`Transcript`、`ChatAssistantMessage`、`ChatProcessGroup` | 消息、思考要点、产物卡、虚拟滚动 |
+| 统计条 | `ChatStatsBar` | composer 上方的轮/步、模型与工具用时、token 用量与缓存命中；右侧一枚**只读**缓存徽标（策略、裁剪条数、被拒），悬停给线路、改历史许可与字节数 |
+| 工具卡 | `ToolCard` | 一次工具调用的输入、输出、截断提示 |
+| 输入区 | `Composer` | 发消息、计划模式开关、附件、斜杠命令 |
+| 审批 | `ApprovalDialog` | 对一次待批动作裁决 |
+| 改动 | `TurnChanges`、`DiffList` | 按轮的改动；统一文本与左右两列可切换 |
+| 编辑器 | `EditorPane`（Monaco，懒加载）、`FileTree`、`Tabs` | 读写文件、草稿、外部写盘提示 |
+| 搜索 | `SearchPanel` | 整个工作区按子串搜，点命中跳到那一行并高亮 |
+| 工作台 | `Workbench`、`WorkbenchPicker` | 切换能力包、标签页、停靠区 |
+| 终端 | `TerminalPanel` | 一次一条命令 |
+| 目标 / 子代理 / 团队 | `GoalPill`、`SubagentPanel`、`TeamBoards` | 目标状态、子代理树、共享任务板 |
+| 交付物 | `Presents` | `present` 登记过的文件清单 |
+| 设置 | `SettingsPage`、`CapabilityPanel` | 外观与本进程被配置成了什么 |
+| 状态栏 | `StatusBar` | 连接状态、重新同步、统计 |
+
+桌面壳在 `apps/desktop`：Tauri 2，自己的 cargo workspace，启动时拉起本机服务再装窗口。
+它**谁都不许 import**，也**不进 `check.ps1`**（否则 Linux CI 要装 webkit2gtk）。

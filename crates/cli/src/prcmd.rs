@@ -69,6 +69,7 @@ Flags:
   --branch <name>   branch to create at HEAD and push (default: current branch)
   --api <url>       GitHub API base (default: https://api.github.com)
   --as-draft        create the pull request as a draft
+  --token-stdin     read one GitHub token line from stdin (never argv/env)
   --json            print one JSON object instead of the Markdown draft
   -h, --help        print this message
 
@@ -113,6 +114,8 @@ struct Options {
     branch: Option<String>,
     api: String,
     as_draft: bool,
+    /// Read one GitHub token line from stdin instead of environment/files.
+    token_stdin: bool,
     json: bool,
 }
 
@@ -270,6 +273,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut branch: Option<String> = None;
     let mut api = GITHUB_API.to_string();
     let mut as_draft = false;
+    let mut token_stdin = false;
     let mut publish_only = false;
     let mut json = false;
 
@@ -291,7 +295,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         };
 
         match name {
-            "verify" | "diff" | "json" | "publish" | "as-draft" => {
+            "verify" | "diff" | "json" | "publish" | "as-draft" | "token-stdin" => {
                 if inline.is_some() {
                     let _ = writeln!(stderr, "hearth pr: --{name} takes no value\n\n{USAGE}");
                     return Err(EXIT_USAGE);
@@ -301,6 +305,10 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                     "diff" => diff = true,
                     "json" => json = true,
                     "publish" => publish = true,
+                    "token-stdin" => {
+                        token_stdin = true;
+                        publish_only = true;
+                    }
                     "as-draft" => {
                         as_draft = true;
                         publish_only = true;
@@ -441,7 +449,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     if publish_only && !publish {
         let _ = writeln!(
             stderr,
-            "hearth pr: --repo, --remote, --branch, --api and --as-draft require --publish\n\n{USAGE}"
+            "hearth pr: --repo, --remote, --branch, --api, --token-stdin and --as-draft require --publish\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
@@ -498,6 +506,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         branch,
         api,
         as_draft,
+        token_stdin,
         json,
     })
 }
@@ -717,6 +726,8 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     };
     let failed = verify_failed || publish_failed;
 
+    record_report(&options, &report, stderr);
+
     if options.json {
         let write = write_json(stdout, stderr, "pr", &report);
         return if write == EXIT_OK {
@@ -745,6 +756,26 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     }
 }
 
+fn record_report(options: &Options, report: &PrReport, stderr: &mut dyn Write) {
+    let dir = match &options.data_dir {
+        Some(dir) => dir.clone(),
+        None => match crate::default_data_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "hearth pr: report not recorded: {}",
+                    one_line(error.message())
+                );
+                return;
+            }
+        },
+    };
+    if let Err(error) = crate::delivery::record(&dir, &options.session, "pr", report) {
+        let _ = writeln!(stderr, "hearth pr: report not recorded: {error}");
+    }
+}
+
 fn fail(
     options: &Options,
     session: Option<SessionInfo>,
@@ -752,20 +783,21 @@ fn fail(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    let title = session
+        .as_ref()
+        .map(|session| session.title.clone())
+        .unwrap_or_default();
+    let report = PrReport {
+        title,
+        session,
+        git: None,
+        verify: None,
+        publish: None,
+        markdown: String::new(),
+        error: Some(message.clone()),
+    };
+    record_report(options, &report, stderr);
     if options.json {
-        let title = session
-            .as_ref()
-            .map(|session| session.title.clone())
-            .unwrap_or_default();
-        let report = PrReport {
-            title,
-            session,
-            git: None,
-            verify: None,
-            publish: None,
-            markdown: String::new(),
-            error: Some(message),
-        };
         let write = write_json(stdout, stderr, "pr", &report);
         return if write == EXIT_OK {
             EXIT_FAILURE
@@ -881,7 +913,7 @@ fn prepare_context(options: &Options, git: &GitInfo) -> Result<PublishContext, S
     };
 
     let api = normalize_api(&options.api)?;
-    let token = github_token()?;
+    let token = github_token(options.token_stdin)?;
 
     let branch = match &options.branch {
         Some(branch) => branch.clone(),
@@ -1140,7 +1172,31 @@ fn github_error(response: &hearth_net::Response) -> String {
     }
 }
 
-fn github_token() -> Result<String, String> {
+fn stored_github_token() -> Result<String, String> {
+    match crate::github_credential::load() {
+        Ok(Some(token)) => crate::github_credential::validate(&token).map(str::to_string),
+        Ok(None) => Err(
+            "no GitHub token; run `hearth github save --token-stdin`, set GITHUB_PAT, GITHUB_TOKEN or GH_TOKEN, or point HEARTH_CREDENTIALS at a credentials file"
+                .to_string(),
+        ),
+        Err(error) => Err(error),
+    }
+}
+
+fn github_token(from_stdin: bool) -> Result<String, String> {
+    if from_stdin {
+        // One line, then EOF. The token never appears in argv or the environment,
+        // which is the point: a process listing is readable by every same-user
+        // process on this machine.
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)
+            .map_err(|err| format!("read the GitHub token from stdin: {err}"))?;
+        let token = line.trim();
+        if token.is_empty() {
+            return Err("--token-stdin received an empty token".to_string());
+        }
+        return Ok(token.to_string());
+    }
     for name in ["GITHUB_PAT", "GITHUB_TOKEN", "GH_TOKEN"] {
         let Ok(value) = std::env::var(name) else {
             continue;
@@ -1155,10 +1211,10 @@ fn github_token() -> Result<String, String> {
         return Ok(value.to_string());
     }
     let Ok(path) = std::env::var("HEARTH_CREDENTIALS") else {
-        return Err(
-            "no GitHub token; set GITHUB_PAT, GITHUB_TOKEN or GH_TOKEN, or point HEARTH_CREDENTIALS at a credentials file"
-                .to_string(),
-        );
+        // Last resort: the one token saved in the OS credential store. An
+        // explicit environment variable or credentials file still wins, so a
+        // script that sets a token for one run is not silently overridden.
+        return stored_github_token();
     };
     let path = PathBuf::from(path);
     let text = fs::read_to_string(&path)
@@ -1179,7 +1235,7 @@ fn github_token() -> Result<String, String> {
             return Ok(token.to_string());
         }
     }
-    Err(format!("no GitHub token in {}", path.display()))
+    stored_github_token().map_err(|error| format!("no GitHub token in {}; {error}", path.display()))
 }
 
 fn repo_from_remote(remote: &str) -> Option<String> {

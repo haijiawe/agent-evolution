@@ -79,6 +79,7 @@ hearth <command> [flags]
 | `hearth eval [flags]` | — | stdout 上的每任务一行结果，或一个 JSON 对象 | `0`、`1` 或 `2` |
 | `hearth verify [flags]` | — | stdout 上的每条命令一行结果，或一个 JSON 对象；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth pr [flags]` | — | stdout 上一份 Markdown PR 草稿，或一个 JSON 对象；诊断输出到 stderr；`--publish` 还会推送分支并创建 GitHub PR | `0`、`1` 或 `2` |
+| `hearth github <command>` | — | stdout 上的凭据状态，或保存/删除确认；令牌本身永远不打印 | `0`、`1` 或 `2` |
 | `hearth import <old-dir> [flags]` | — | stdout 上的计划或结果，诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth index [flags]` | — | stdout 上的统计、命中或 JSON | `0`、`1` 或 `2` |
 | `hearth goal <command>` | — | stdout 上的目标 id、状态块或 JSON | `0`、`1` 或 `2` |
@@ -91,6 +92,7 @@ hearth <command> [flags]
 | `hearth subagent <command>` | — | 一个会话的子会话、某个会话之下的树、名字解析、耗时、恢复、中断、后端，或者 worker | `0`、`1` 或 `2` |
 | `hearth team <command>` | — | stdout 上的团队列举、worker 报告或工作板描述 | `0`、`1` 或 `2` |
 | `hearth market <command>` | — | stdout 上已安装的 bundle、搜索命中、安装结果或漂移 | `0`、`1` 或 `2` |
+| `hearth office <command>` | — | stdout 上的文档摘要、写入报告或 JSON；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth auth <command>` | — | stdout 上的登录 URL/码、状态行或登出确认；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth mcp <command>` | — | stdout 上的授权 URL、状态块或登出确认；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth help` | `-h`, `--help`、完全不带参数 | stdout 上的用法文本 | `0` |
@@ -139,6 +141,7 @@ usage:
   hearth eval [flags]           run the deterministic agent-loop eval
   hearth verify [flags]         run the repository's declared verify commands
   hearth pr [flags]             render a PR draft from a session log
+  hearth github <command>       save or remove the GitHub token for PR publish
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
@@ -151,6 +154,7 @@ usage:
   hearth subagent <command>     list, walk, resume, stop, or run a child
   hearth team <command>         list teams, or run one over a shared board
   hearth market <command>       install or remove plugin bundles
+  hearth office <command>       read or write Office documents natively
   hearth doctor [flags]         check the environment
   hearth help                   this message
 
@@ -556,7 +560,7 @@ flag：
 | 8 | `mcp` | 只看 MCP 配置——不拉起任何服务器。没有配置服务器时是 `skip`，有条目被丢弃或重复时是 `warn`（原因在 hint 里），`ok` 时列出被接受的名字。 |
 | 9 | `proxy` | HTTP(S) 代理环境变量，如果有。 |
 | 10 | `pty` | PTY 可用性。在 windows/linux/darwin 上是 `skip`，细节是 `shell runs on pipes, not a pty: interactive programs will not render`（shell 工具刻意用管道；M0 的试验证明 ConPTY 能用，但产品里没有接 PTY）；其他任何平台上都是 `warn`。 |
-| 11 | `office` | 这台机器能不能做文档工作，用跑程序的方式探测，而不是去找它：一个 Python 启动器（`python`、`python3`、`py -3`），由那个启动器导入的 `python-docx`、`openpyxl` 与 `python-pptx` 三个库，以及用于格式转换的 `soffice`。四项都有回应时是 `ok`；缺东西时是 `warn`，并带上那句拒绝的话；某个探针定不下来时（超时、启动器起不来、预算里没时间了）是 `skip`。从不是 `fail`：缺一个库意味着 office 技能必须拒绝写文档，而那不是 harness 坏了。 |
+| 11 | `office` | 这台机器能不能做文档工作。DOCX/XLSX 读写与 PPTX 标题/要点写入、文本读取已编进 `hearth office`；只有格式转换会探测 `soffice`。转换器有回应时是 `ok`；缺失时是 `warn`，并带上那句拒绝的话；某个探针定不下来时（超时、启动器起不来、预算里没时间了）是 `skip`。从不是 `fail`：缺转换器意味着转换必须拒绝，而那不是 harness 坏了。 |
 
 每项检查的状态词汇：`ok`、`warn`、`fail`、`skip`。**只有 `fail` 影响退出码**；`warn` 与
 `skip` 不影响。
@@ -581,8 +585,8 @@ SKIP  mcp        no MCP servers configured
 OK    proxy      none set
 SKIP  pty        shell runs on pipes, not a pty: interactive programs will not render
                  -> ConPTY/pty is available on this platform and can be wired when a terminal is needed
-WARN  office     docx=python 3.14 xlsx=python 3.14 pptx=python 3.14 convert=missing
-                 -> unavailable on this machine: format conversion (LibreOffice soffice). install LibreOffice for format conversion; say so instead of writing an empty file.
+WARN  office     docx=native xlsx=native pptx=native convert=missing
+                 -> unavailable on this machine: format conversion (LibreOffice soffice). Install LibreOffice for format conversion; native DOCX/XLSX/PPTX support still works; say so instead of writing an empty file.
 
 11 checks in 22 ms
 ```
@@ -914,6 +918,14 @@ JSON 对象有 `session`、`path`、`summary`，以及——除非 `--summary`�
 工具调用次数，因为真实模型可以用另一条路得到同样的结果。这里仍然不是统计意义上的模型
 benchmark；它是一次冒烟测试，证明真实 provider、真实循环与工具彼此说得上话。
 
+`--gaia <file>` 是本地数据集的 live 模式：从磁盘读取 GAIA 风格的 JSON 数组、HuggingFace
+`{"rows": [{"row": ...}]}` 包装，或 JSONL，把每一行跑过与 `--live` 相同的真实 agent、
+会话存储、工具注册表与文件工具。它从不下载受门禁的 `gaia-benchmark/GAIA` 数据集，也不
+要求 HuggingFace token；数据集文件（及其附件）由操作者本地提供。它会使用配置里的
+provider，可能花 token。web 工具沿用同一份配置：net client 构造成功时出现
+`web_fetch`，只有配置了 `search` 才出现 `web_search`。评分是本地归一化的精确匹配，
+不是官方 leaderboard scorer。
+
 ```text
 hearth eval [flags]
 ```
@@ -924,8 +936,11 @@ hearth eval [flags]
 | `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--live` 时列出 live 任务。 |
 | `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。 |
 | `--live` | bool | `false` | 使用配置里的真实 provider，而不是脚本化 provider。 |
-| `--model <id>` | string | 配置 `model` | `--live` 的模型覆盖。必须与 `--live` 同用。 |
+| `--model <id>` | string | 配置 `model` | `--live` 或 `--gaia` 的模型覆盖。必须与 `--live` 或 `--gaia` 同用。 |
 | `--live-task <n>` | string | 全部 live 任务 | 只跑这个 live 任务：`read_file`、`write_file` 或 `answer`。必须与 `--live` 同用。 |
+| `--gaia <file>` | string | — | 用配置里的 provider 跑本地 GAIA 风格 JSON/JSONL 数据集。 |
+| `--gaia-level <n>` | string | 全部级别 | 只保留 Level `1`、`2`、`3` 或 `all`。必须与 `--gaia` 同用。 |
+| `--gaia-limit <n>` | integer | 不限 | 最多跑这么多条选中的 GAIA 行。必须与 `--gaia` 同用。 |
 | `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
 | `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
 
@@ -936,7 +951,14 @@ hearth eval [flags]
 live 任务有：`read_file`（通过真实工具读夹具并回答里面的词）、`write_file`（通过真实文件
 工具写 `alpha.txt`）、`answer`（普通回答，不要求工具）。
 
-不加 `--json` 时，每个任务打印一行：
+一条 GAIA 行需要 `task_id`、`Question`、`Level` 和 `Final answer`；`file_name` 与
+`file_path` 可选。既接受官方大写字段名，也接受
+`taskId`/`question`/`level`/`finalAnswer`/`fileName`/`filePath`。有附件时先试
+`file_path`，再试 `file_name`，都相对于数据集文件所在目录（裸文件名还会试
+`2023/validation/` 与 `attachments/`）。文件会被复制进任务工作区，本地路径追加到
+prompt。`--gaia` 不能与 `--list`、`--task` 或 `--live-task` 同用。
+
+不加 `--json` 时，每个脚本化或 live 任务打印一行：
 
 ```text
 PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
@@ -944,6 +966,10 @@ PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
 
 每个失败的检查后面跟一条缩进的 `- <failure>`，最后一行是 `<passed>/<total> tasks passed`。
 带 `--keep` 时，每个任务还会打印 `  kept: <path>`；不带时，临时目录会被尽力删除。
+
+GAIA 模式有自己的人读报告：每行打印任务 id、级别、步数、工具调用、工具错误、token 与
+墙钟时间，最后一行是 `<passed>/<total> correct (<accuracy>%)`。失败的行后面跟一条缩进的
+`- <failure>`；带 `--keep` 时还会打印 `  kept: <path>`。
 
 `--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --live` 改为列出 live
 任务。`--list --json` 是一个对象：
@@ -958,11 +984,19 @@ PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
 时还可选 `keptDir`。`error` 是字符串或 `null`；`failures` 是数组（成功时为空）。
 `--task` 与 `--list` 不能同时使用。
 
+`--gaia --json` 是一个对象，含 `dataset`、`model`、`passed`、`total`、`accuracy`、
+`warnings`、`tasks`。每个 GAIA 任务报告含 `taskId`、`level`、`correct`、`prediction`、
+`answer`、`steps`、`toolCalls`、`toolErrors`、`requests`、`inputTokens`、
+`outputTokens`、`elapsedMs`、`modelMs`、`error`、`failures`，带 `--keep` 时还可选
+`keptDir`。`warnings` 是数组（例如 web client 构造失败时）。
+
 - **stdout**：给人读的报告、任务列表，或者一个 JSON 文档。
 - **stderr**：`hearth eval: <message>`，一行，带前缀。
-- **退出 `0`**：选中的每个任务都通过。**`1`**：至少一个任务失败，包括准备阶段失败。
-  **`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、`--model`/`--live-task`
-  未与 `--live` 同用、未知 live 任务，或者 `--list` 与 `--task` 同用）。
+- **退出 `0`**：选中的每个任务或 GAIA 行都通过。**`1`**：至少一个失败，包括准备阶段
+  失败。**`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、`--model`/
+  `--live-task` 未与 `--live` 或 `--gaia` 同用、未知 live 任务、`--gaia` 与 `--list`/
+  `--task`/`--live-task` 同用、`--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用，
+  或者 `--list` 与 `--task` 同用）。
 
 ### 2.11 `hearth verify [flags]`
 
@@ -1118,8 +1152,9 @@ head、base、status 与 diff stat）、**Verification**（未运行、通过、
 
 publish 的预检是 fail closed：
 
-- token 来自 `GITHUB_PAT`、`GITHUB_TOKEN` 或 `GH_TOKEN`，或来自 `HEARTH_CREDENTIALS` 所指文件里的
-  `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN`。token 只放进 `Authorization` 头，绝不打印。对 HTTPS
+- token 来自 `--token-stdin`；否则 `GITHUB_PAT`、`GITHUB_TOKEN` 或 `GH_TOKEN`；否则
+  `HEARTH_CREDENTIALS` 所指文件里的 `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN`；最后才是
+  `hearth github save`（§2.17）保存的那一个。token 只放进 `Authorization` 头，绝不打印。对 HTTPS
   remote，同一个 token 会以作用域化的 Git `http.extraheader` 通过子进程环境提供给 push，所以
   不会出现在 argv 里；SSH 与本地 remote 使用各自的传输。
 - 在第一次写入之前先解析 remote 与仓库；remote URL 不是 `owner/name` 时 `--repo` 必填。
@@ -1217,9 +1252,9 @@ Markdown，并把原因放进 `publish.error`；顶层 `error` 仍留给会话/g
 
 | 子命令 | 行为 | 退出 |
 | --- | --- | --- |
-| `login [--device\|--code] [--no-browser] [--manual-code]` | 跑 RFC 8628 设备授权；只配了 `authorizeUrl` 时跑回环授权码 + PKCE。`--manual-code` 使用提供方的 copy-code 回调，从 stdin 读 `code#state`，不绑定回环端口。等待前先打印 URL（和设备码）；`--no-browser` 不会尝试打开浏览器。`workbuddy` 与 `glm-coding-plan` 预置改用各自的浏览器流程；API-key 线路只保存 `HEARTH_API_KEY`。 | `0` 已登录，`1` 提供方/IO 失败，`2` flag 错误 |
-| `status` | 打印 `not logged in`，或 token 的过期时间/scope 与文件路径。不联网。 | `0`，token 文件读不了时 `1` |
-| `logout` | 删除 token 文件；文件本来不存在也算 `0`。 | `0` 或 `1` |
+| `login [--device\|--code] [--no-browser] [--manual-code] [--account <name>]` | 跑 RFC 8628 设备授权；只配了 `authorizeUrl` 时跑回环授权码 + PKCE。`--manual-code` 使用提供方的 copy-code 回调，从 stdin 读 `code#state`，不绑定回环端口。等待前先打印 URL（和设备码）；`--no-browser` 不会尝试打开浏览器。`workbuddy` 与 `glm-coding-plan` 预置改用各自的浏览器流程；API-key 线路只保存 `HEARTH_API_KEY`。`--account <name>` 选择内置线路里的一个已存账号；空名字是默认账号。 | `0` 已登录，`1` 提供方/IO 失败，`2` flag 错误 |
+| `status [--account <name>]` | 打印 `not logged in`，或 token 的过期时间/scope 与文件路径。不联网。 | `0`，token 文件读不了时 `1` |
+| `logout [--account <name>]` | 删除本线路、本账号的令牌文件；属于另一条线路的旧文件不会被删除。文件本来不存在也算 `0`。 | `0` 或 `1` |
 
 配置：`oauth.preset` 可选 `crates/config/src/subscription.rs` 里的任意内置订阅 id；
 OAuth 线路会填入该订阅登录的公开端点与 client id，目录同时为 `oauth.preset` 和
@@ -1229,8 +1264,17 @@ OAuth 线路会填入该订阅登录的公开端点与 client id，目录同时�
 决定流程。`oauth.scope`、`oauth.audience`、`oauth.clientSecret`、
 `oauth.redirectUri`、`oauth.copilotTokenUrl`、`oauth.tokenStyle`（`form` 或 `json`）可选。`redirectUri` 必须是
 `http://127.0.0.1:<port>/<path>` 或 `http://localhost:<port>/<path>`；端口 `0` 表示
-临时端口。除回环（测试）外，端点必须 HTTPS。`oauth.tokenFile` 默认是
-`<dataDir>/oauth.json`。
+临时端口。除回环（测试）外，端点必须 HTTPS。`oauth.tokenFile` 对内置订阅线路默认是
+`<dataDir>/oauth/<canonical-line>.json`，自定义 OAuth 客户端默认是
+`<dataDir>/oauth.json`。非空值是显式的单文件覆盖。
+`oauth.account` 为内置线路里的账号命名（1–32 位 ASCII 字母、数字、`_` 或 `-`；
+空值是默认账号）。命名账号写到
+`<dataDir>/oauth/<canonical-line>.<account>.json`，没有旧文件回退；默认账号仍用上面的
+路径。`oauth.account` 与 `oauth.tokenFile` 互斥，因为显式文件是一份共享覆盖。
+`hearth auth login|status|logout --account <name>` 只对本次调用选择账号，不改
+`config.json`。多令牌改造之前的 `<dataDir>/oauth.json` 仍会在记录着当前线路同一个
+`preset` 时作为默认账号的回退被读取；它不会被另一条线路或命名账号借用。因此切换线路或
+账号会保留每个凭据文件，而不会替换上一个。
 
 token 文件里含 refresh token。写入是原子的，Unix 上权限 `0600`；Windows 上用当前
 用户的 DPAPI 加密。access token 在**每次 LLM 请求**前解析，而不是每个进程一次，所以过期
@@ -1290,17 +1334,55 @@ Copilot 响应里的 `proxy-ep` 决定 API host（`proxy.` 换成 `api.`），�
 
 ### 2.14 `hearth mcp <command>`
 
-给一个 HTTP MCP server 做 OAuth 2.0。它和 `hearth auth` 分开：token 属于 MCP 端点，
-不属于模型 provider；MCP 客户端只接收最终的 `Authorization` 头。
+同一个名字下有两件事。`list`/`enable`/`disable`/`install`/`remove` 编辑
+`config.json` 里的服务器；`login`/`status`/`logout` 给一个 HTTP server 做
+OAuth 2.0。第一个裸词决定归谁，已有脚本的拼写不变。
 
 ```text
+hearth mcp list [--json]
+hearth mcp enable <name>
+hearth mcp disable <name>
+hearth mcp install --name <name> [--transport stdio|http]
+                            [--command <program>] [--arg <value>]...
+                            [--url <url>] [--env <K=V>]... [--header <K=V>]...
+hearth mcp remove <name>
 hearth mcp login <server> [--no-browser] [--manual]
 hearth mcp status <server>
 hearth mcp logout <server>
 ```
 
-`login` 读 `mcp.servers[].oauth`。空对象表示按 RFC 9728 读 protected-resource
-元数据、再按 RFC 8414 读 authorization-server 元数据；显式
+**名册。** `list` 报告每一条已配置条目，含停用的，带 `enabled`、`complete`
+与校验器的 `problem` 行。`disable` 写入 `"disabled": true`，保留命令、参数、
+环境、URL、头与 OAuth 段；运行时跳过该条目，不启动进程，也不发匿名请求。
+`enable` 清掉标志。`remove` 删除整条；它不卸载软件包，也不删除 token 文件。
+
+`install` 加一条；重名被拒绝。它需要 `--name`，以及 `--command` 或 `--url`
+之一；省略 `--transport` 时自动推断。每次写入跨进程取 `<config.json>.lock`，
+用下一个进程会用的同一个加载器校验整份配置，保留 `config.json.bak`，并原子
+替换文件。校验失败时旧文件留在原处。
+
+```json
+{
+  "mcp": {
+    "servers": [
+      {
+        "name": "remote",
+        "url": "https://mcp.example.test/mcp",
+        "oauth": {}
+      },
+      {
+        "name": "local",
+        "transport": "stdio",
+        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."],
+        "disabled": true
+      }
+    ]
+  }
+}
+```
+
+**OAuth。** `login` 读 `mcp.servers[].oauth`。空对象表示按 RFC 9728 读
+protected-resource 元数据、再按 RFC 8414 读 authorization-server 元数据；显式
 `authorizationUrl`/`tokenUrl` 跳过发现，`registrationUrl`/`clientId` 选择动态注册
 或预注册公开 client。如果没有任何 well-known 文档给出 authorization server，一次未认证
 请求返回 `401` 且带 `WWW-Authenticate: Bearer resource_metadata="..."` 时，该 URL 就是
@@ -1311,20 +1393,6 @@ RFC 7591 注册请求。浏览器流程是授权码 + PKCE S256，回调只监�
 code、少了 state、或 state 与本次登录不符都会被拒绝：没有 state，粘贴回来的响应无法
 证明属于本进程发起的那次授权。
 
-```json
-{
-  "mcp": {
-    "servers": [
-      {
-        "name": "remote",
-        "url": "https://mcp.example.test/mcp",
-        "oauth": {}
-      }
-    ]
-  }
-}
-```
-
 token 默认写到 `<dataDir>/mcp-oauth/<server>.json`（或 `oauth.tokenFile`），
 Windows 用 DPAPI 加密，其它平台 `0600`。过期前自动 refresh；没有 token 或发现失败
 时跳过该 server 并记一条 note，不会发匿名请求。refresh 与登录用 `<token>.lock`
@@ -1332,11 +1400,12 @@ Windows 用 DPAPI 加密，其它平台 `0600`。过期前自动 refresh；没�
 仍持有它。OAuth 只对 `transport: "http"`
 有效；stdio server 配了 `oauth` 是配置校验错误。
 
-- **stdout**：授权 URL，以及登录/状态/登出的一行结果。access token 永不打印。
+- **stdout**：人类可读的名册或变更行，`--json` 后是一个 JSON 对象；OAuth 时是
+  授权 URL，以及登录/状态/登出的一行结果。access token 永不打印。
 - **stderr**：`hearth mcp: <message>`，一行，带前缀。
-- **退出 `0`**：命令完成。**`1`**：server 不存在、没有 oauth 段、发现/注册/换码失败，
-  或 token 读不出来。**`2`**：用法错误（未知子命令、server 名缺失或多余、未知选项，
-  或在 `login` 之外用 `--no-browser`/`--manual`）。
+- **退出 `0`**：命令完成。**`1`**：server 不存在、没有 oauth 段、发现/注册/换码失败、
+  重名、条目不完整，或 token/config 读不出、校验不过。**`2`**：用法错误（未知子命令、
+  server 名缺失或多余、未知选项，或在 `login` 之外用 `--no-browser`/`--manual`）。
 
 ---
 
@@ -1377,6 +1446,103 @@ hearth job stop [--workspace <dir>] [--json]
   `stop` 超时。**`2`**：用法错误（未知 flag、缺值、未知 sandbox 模式，或
   `stop` 带了 `--sandbox`/`--detach`）。
 
+### 2.16 `hearth office <command>`
+
+原生读写 OOXML 包。它不调用 Python、LibreOffice 或 Office 安装，也不把工作转交给
+它们。
+
+```text
+hearth office read <path> [--json]
+hearth office write <path> --spec <file|-> [--json]
+```
+
+今天支持：
+
+- **DOCX**：写段落、标题和表格；读段落和表格。
+- **XLSX**：写多工作表，值可以是字符串、数字、布尔、null 和公式字符串；读
+  inlineStr、sharedStrings、数字、布尔和公式。
+- **PPTX**：按 `p:sldIdLst` 的演示顺序读每页文本（包内没有 presentation 关系时退回
+  按 `slideN.xml` 编号）；写 `slides` spec 里每页的标题与要点，固定 16:9、空白版式、
+  纯文本。写入器不写图片、表格、备注或主题。
+
+这一片不支持的：原地编辑已有包、图片、页眉页脚、批注、数字格式、内置 DOCX
+标题 1–6 与表格样式之外的样式、PPTX 的媒体/表格/备注，以及转成 PDF/ODT。转换请求是一次明确的拒绝，不是空文件；
+`doctor` 会报告那条独立路径所需的 LibreOffice 是否可用。
+
+`read` 接受 `.docx`、`.xlsx` 和 `.pptx`，格式从扩展名推断。成功时打印摘要；加
+`--json` 时打印一个对象，始终有 `path`、`format`、`bytes`，并按非空与否附带
+`paragraphs`（字符串数组）、`tables`（表格数组，每个表格是行数组，每行是单元格字符串
+数组）、`sheets`（`name`、`rows`）和 `slides`（`index`、`text`）。
+
+`write` 必须给 `--spec`。spec 是一个 JSON 对象：
+
+```json
+{"format":"docx","blocks":[
+  {"type":"heading","text":"Quarterly report","level":1},
+  {"type":"paragraph","text":"First line."},
+  {"type":"table","rows":[["region","total"],["north","1250"]]}
+]}
+```
+
+```json
+{"format":"xlsx","sheets":[
+  {"name":"Summary","rows":[["region","total"],["north",1250],
+                            ["formula","=SUM(B2:B2)"]]}
+]}
+```
+
+```json
+{"format":"pptx","slides":[
+  {"title":"Quarterly report","bullets":["Revenue up 12%","Costs flat"]}
+]}
+```
+
+以 `=` 开头的字符串会写成公式，而不是预先算好的值。`null` 留一个空单元格；布尔写成
+布尔。写入器不添加数字格式，所以数字读回来仍是数字，不会变成格式化日期或货币。
+
+写 PPTX 至少需要一页；`slides` 可以省略 `title`，`bullets` 可以是空数组。写入器在空白
+版式上生成 16:9 的文本框（标题 32 pt、要点 20 pt）；它不复制模板、不添加图片或备注，
+也不保留企业主题。spec 里的 `format` 如果存在，必须与路径扩展名一致；不一致返回 `office_format`，不创建
+文件。
+
+`pptx` 的 spec 如果 `slides` 为空，返回 `office_format`，不创建文件。
+
+- **stdout**：人类可读的摘要，或 `--json` 下的一个 JSON 对象。写入报告始终有
+  `path`、`format` 和 `bytes`。
+- **stderr**：格式或 I/O 失败时是 `hearth office: <code>: <message>`；用法错误时是
+  `hearth office: <message>` 加用法文本。
+- **退出 `0`**：文件已读或已写，摘要已输出。**`1`**：`office_format`、
+  `office_malformed` 或 `office_io`；不声称文件已写出。
+  **`2`**：缺路径、缺 `--spec` 或它的值、未知 flag，或多于一个路径。
+
+### 2.17 `hearth github <command>`
+
+PR 发布可以复用的那一个 GitHub 令牌。它存放在操作系统的凭据存储里——本构建里是当前
+Windows 账户下的 Windows Credential Manager，目标名 `hearth:github:token`——不写
+`config.json`，不写这个 crate 自己创建的文件，也永远不进 argv。
+
+```text
+hearth github status [--json]
+hearth github save --token-stdin [--json]
+hearth github remove [--json]
+```
+
+`save` 从 **stdin 读一行**；`--token-stdin` 在那里是必需的，因为 argv 里的令牌对本机
+所有同用户进程可见。令牌必须是 20–4096 个可打印 ASCII 字符，不含空白或控制字符。
+`save` 替换旧值；`remove` 删除它，本来就没有保存时仍然退出 `0`。`status` 报告
+`available`、`saved`、`backend` 和 `note`，永远不打印令牌。
+
+没有凭据存储的构建（目前是非 Windows）用 `available:false` 回答 `status`，并用退出
+`1` 拒绝 `save`；它不会退化成一个没有保护的文件。`pr --publish` 在没有显式令牌时，
+按 §2.12 的顺序走到这里。
+
+- **stdout**：一行状态；`--json` 下是一个带 `available`、`saved`、`backend` 和
+  `note` 的 JSON 对象。令牌永远不在 stdout 上。
+- **stderr**：`hearth github: <message>`，单行，带前缀。
+- **退出 `0`**：状态已读、令牌已保存，或 remove 完成（包括“本来就没有”）。
+  **`1`**：凭据存储不可用或失败、令牌校验失败，或 stdin 为空。**`2`**：未知命令/flag、`save`
+  缺少 `--token-stdin`，或 `--token-stdin` 出现在 `save` 之外。
+
 ---
 
 ## 3. 保留，未实现
@@ -1391,7 +1557,6 @@ hearth job stop [--workspace <dir>] [--json]
 | `hearth session show <id>` | M4 | 一个会话的投影。 |
 | `hearth session export <id>` | M4 | 导出事件日志 / 一份 transcript。 |
 | `hearth config get` / `hearth config set` | M6 | 读和写配置键。 |
-| `hearth mcp list` / `hearth mcp add` | M5 | 管理 MCP 服务器。 |
 | `hearth doctor --fix` | M6 | 对失败的检查施加安全的修复。 |
 
 `hearth session` 不再整体是保留的：`hearth session fork <parentId>` 已实现（§2.6）。
@@ -1875,7 +2040,7 @@ stdout 承载列举或那一个技能。文本列举是一张表：
 
 ```text
 skill                    description                                                      root
-office                   Create, read and edit .docx, .xlsx and .pptx by running python-… D:/app/skills
+office                   Write DOCX/XLSX and title-and-bullet PPTX with the native… D:/app/skills
 ```
 
 描述被压平成一行，并在 64 个字符处用 `…` 截断，所以一个很长的描述不会把根挤出那一行；
@@ -1922,7 +2087,7 @@ stderr 承载扫描器自己的诊断——被跳过的条目与警告——逐�
 ```text
 $ hearth skill list
 skill                    description                                                      root
-office                   Create, read and edit .docx, .xlsx and .pptx by running python-… D:/hearth-target/skill-evidence/populated-home/skills
+office                   Write DOCX/XLSX and title-and-bullet PPTX with the native… D:/hearth-target/skill-evidence/populated-home/skills
 hearth skill: D:/hearth-target/skill-evidence/populated-home/skills/broken: frontmatter is not closed by a second --- line
 
 $ hearth skill show nope

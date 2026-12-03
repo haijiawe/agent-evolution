@@ -28,11 +28,15 @@ pub mod capabilities;
 pub mod chat;
 pub use hearth_runtime::context_tools;
 pub mod contextwire;
+pub mod control;
+pub mod delivery;
 pub mod doctor;
 pub mod evalcmd;
 pub mod exec_sandbox;
 pub mod expertcmd;
 mod flags;
+pub mod github_credential;
+pub mod githubcmd;
 pub mod goalcmd;
 pub mod goalfence;
 pub mod grants;
@@ -40,15 +44,22 @@ pub mod importcmd;
 pub mod indexcmd;
 pub mod instructions;
 pub mod jobcmd;
+pub mod maintenance;
 pub mod marketcmd;
 pub mod mcp_oauth;
+pub mod mcpcmd;
 pub mod memory_prompt;
+pub mod memory_retriever;
 pub mod memory_tool;
 pub mod oauth;
 pub mod office;
+pub mod officecmd;
+pub mod officefmt;
 pub mod plugincmd;
 pub mod pluginscaffold;
 pub mod prcmd;
+pub mod provideradmin;
+pub mod providers;
 pub mod remote;
 pub mod remote_workspace;
 pub mod resident;
@@ -246,6 +257,7 @@ usage:
   hearth eval [flags]           run the deterministic agent-loop eval
   hearth verify [flags]         run the repository's declared verify commands
   hearth pr [flags]             render a PR draft from a session log
+  hearth github <command>       save or remove the GitHub token for PR publish
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
@@ -258,6 +270,7 @@ usage:
   hearth subagent <command>     list, walk, resume, stop, or run a child
   hearth team <command>         list teams, or run one over a shared board
   hearth market <command>       install or remove plugin bundles
+  hearth office <command>       read or write Office documents natively
   hearth doctor [flags]         check the environment
   hearth help                   this message
 
@@ -326,6 +339,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             0
         }
         "doctor" => doctor::run(&args[1..], stdout, stderr),
+        "office" => officecmd::run(&args[1..], stdout, stderr),
         "chat" => chat::run(&args[1..], stdout, stderr),
         "web" => web::run(&args[1..], stdout, stderr),
         "index" => indexcmd::run(&args[1..], stdout, stderr),
@@ -343,10 +357,27 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "trace" => tracecmd::run(&args[1..], stdout, stderr),
         "cache" => cacheprobe::run(&args[1..], stdout, stderr),
         "auth" => oauth::run(&args[1..], stdout, stderr),
-        "mcp" => mcp_oauth::run(&args[1..], stdout, stderr),
+        "mcp" => {
+            // `login`/`status`/`logout` have belonged to the OAuth helper since
+            // before the roster existed; `list`/`enable`/`disable`/`install`
+            // belong to the server roster. One command, two owners, dispatched
+            // by the first bare word so neither spelling moves.
+            let oauth = args
+                .iter()
+                .skip(1)
+                .find(|arg| !arg.starts_with('-'))
+                .map(|arg| matches!(arg.as_str(), "login" | "status" | "logout"))
+                .unwrap_or(false);
+            if oauth {
+                mcp_oauth::run(&args[1..], stdout, stderr)
+            } else {
+                mcpcmd::run(&args[1..], stdout, stderr)
+            }
+        }
         "eval" => evalcmd::run(&args[1..], stdout, stderr),
         "verify" => verifycmd::run(&args[1..], stdout, stderr),
         "pr" => prcmd::run(&args[1..], stdout, stderr),
+        "github" => githubcmd::run(&args[1..], stdout, stderr),
         other => {
             // Bare `hearth "问题"` is shorthand for `hearth chat`. A lone ASCII
             // word stays an unknown command so a typo fails fast instead of
@@ -452,8 +483,26 @@ fn llm_api(api: hearth_config::subscription::WireApi) -> hearth_llm::Api {
 /// `HEARTH_PROVIDER` fallback inside `hearth-llm`. `caFile` is passed here and
 /// nowhere else: the tool HTTP client already honoured it, but the LLM client
 /// used to be built with `Options::default()` and silently ignored a private CA.
+/// Whether the configured OAuth section belongs to the provider this process
+/// will actually call. A config that names `openai` while `oauth.preset` still
+/// says `anthropic` is asking for two different hosts; attaching the Anthropic
+/// token to the OpenAI request would send one provider's bearer to another.
+pub(crate) fn oauth_applies(cfg: &hearth_config::Config) -> bool {
+    if !cfg.oauth.is_configured() {
+        return false;
+    }
+    let provider = cfg.provider.trim();
+    if provider.is_empty() {
+        return true;
+    }
+    let preset = cfg.oauth.resolved().preset_name();
+    hearth_config::subscription::canonical_alias(&provider.to_ascii_lowercase())
+        == hearth_config::subscription::canonical_alias(&preset.to_ascii_lowercase())
+}
+
 pub fn llm_options(cfg: &hearth_config::Config) -> hearth_llm::Options {
-    let preset = if cfg.oauth.is_configured() {
+    let oauth_applies = oauth_applies(cfg);
+    let preset = if oauth_applies {
         cfg.oauth.resolved()
     } else {
         hearth_config::OAuthConfig::default()
@@ -496,7 +545,7 @@ pub fn llm_options(cfg: &hearth_config::Config) -> hearth_llm::Options {
     let mut extra_headers = Vec::new();
     let mut system_prefix = String::new();
     if effective_api == Some(hearth_llm::Api::Anthropic)
-        && cfg.oauth.is_configured()
+        && oauth_applies
         && preset_name != "claude-api"
         && !preset_name.starts_with("minimax-code")
     {
@@ -574,8 +623,12 @@ pub fn llm_options(cfg: &hearth_config::Config) -> hearth_llm::Options {
         extra_headers,
         ca_file: cfg.ca_file.as_deref().map(PathBuf::from),
         cache,
-        api_key_provider: crate::oauth::token_source(cfg),
-        base_url_provider: if dynamic_base {
+        api_key_provider: if oauth_applies {
+            crate::oauth::token_source(cfg)
+        } else {
+            None
+        },
+        base_url_provider: if oauth_applies && dynamic_base {
             crate::oauth::base_url_source(cfg)
         } else {
             None
@@ -909,6 +962,24 @@ mod tests {
             assert_eq!(preset.api, Some(api), "preset dialect for {id}");
             assert_eq!(preset.base_url, base, "preset base for {id}");
         }
+    }
+
+    #[test]
+    fn a_mismatched_provider_does_not_receive_the_oauth_token() {
+        let mut cfg = hearth_config::Config::defaults();
+        cfg.provider = "openai".into();
+        cfg.oauth.preset = "anthropic".into();
+        let mismatched = llm_options(&cfg);
+        assert!(mismatched.api_key_provider.is_none());
+        assert!(mismatched.base_url_provider.is_none());
+        assert!(mismatched.system_prefix.is_empty());
+
+        cfg.provider.clear();
+        let same_line = llm_options(&cfg);
+        assert!(
+            same_line.api_key_provider.is_some(),
+            "an empty provider keeps the configured preset"
+        );
     }
 
     #[test]

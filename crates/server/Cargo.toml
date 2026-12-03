@@ -10,6 +10,7 @@ license.workspace = true
 hearth-core = { path = "../core" }
 hearth-session = { path = "../session" }
 hearth-protocol = { path = "../protocol" }
+hearth-agent = { path = "../agent" }
 hearth-goal = { path = "../goal" }
 hearth-schedule = { path = "../schedule" }
 hearth-subagent = { path = "../subagent" }

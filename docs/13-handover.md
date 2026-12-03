@@ -269,7 +269,7 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 
 这些是决策，不是待办。关掉其中一条会改变这个产物声称什么，所以每条都需要自己的 ADR，而不是一个安静的提交。
 
-- **纯 Rust 的 Office 写出器。** `office` 技能驱动一个外部程序并且明说了；[office-run.md](office-run.md) 记录了产出了什么。
+- **Office 的渲染**（打开、排版、打印）。原生 `hearth office` 已做 DOCX/XLSX 读写与 PPTX 标题/要点读写；渲染和格式转换仍不是它的事，转换依赖 LibreOffice。
 - **[09-platform-tier.md](09-platform-tier.md) §6 里的非目标**：浏览器内终端复用器、ACP agent 协议、Office 的*渲染*、图像生成模型，以及任何 DSH/DS 服务器依赖。这里的"终端复用器"指的是全屏 xterm 那种东西，它仍然没有；有的是一条行式命令通路（上一节最后一条），两者不是同一件东西。这棵树按设计是进程内 Rust。桌面壳曾在这张清单上，后来按需造了出来；它打开的编辑器现在也能保存，因为一次保存走的是 `PUT /api/sessions/{id}/file`——带 `expectedSha256`、落一条 `file/write` 事件并按只读会话、路径逃逸、过期摘要拒写——这是"一个人按键"的动作，不是模型的动作，所以它既不绕过策略也不绕过审批提示，而 `file/write` 事件正是让它可复核的东西。
 - **DSH 实现方式的 `archive-admission`** 被替换成一条真正的 `session/archived` 事件，加上在新工作进来的两道门口做的检查（[agent-gaps.md](agent-gaps.md) 解释了为什么这里没有否决面）。
 

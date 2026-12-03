@@ -274,6 +274,11 @@ fn workspace_failure(problem: crate::workspace_route::Problem) -> ApiFailure {
         // The log is readable but the tree is not; blaming the caller would be
         // wrong, and this is not a session that does not exist.
         Problem::Read => ApiFailure::new(500, code::INTERNAL, "the workspace could not be read"),
+        Problem::BadLog => ApiFailure::new(
+            500,
+            code::LOG_READ_FAILED,
+            "the session log declares an unsupported event version",
+        ),
         Problem::BadPath => ApiFailure::new(
             400,
             code::BAD_REQUEST,
@@ -500,29 +505,58 @@ fn split_addr(addr: &str) -> (String, u16) {
 
 fn load_or_create_token(data_dir: &Path) -> Result<String> {
     let path = data_dir.join(TOKEN_FILE);
+    fs::create_dir_all(data_dir)?;
+    // Two first starts racing here used to generate two tokens and keep only
+    // the later rename. The lock makes the read-generate-write cycle one
+    // critical section across processes; the re-read below is what makes the
+    // loser of the race use the winner's token.
+    let lock_path = path.with_extension("lock");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)?;
+    lock.lock()?;
+
     match fs::read_to_string(&path) {
         Ok(existing) => {
             let token = existing.trim().to_string();
             if !token.is_empty() {
+                restrict_token_permissions(&path);
                 return Ok(token);
             }
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         Err(_) => {}
     }
+
     let token = base64_encode(&random_bytes(32)?, true);
+    let temp = path.with_extension(format!("token.{}.tmp", std::process::id()));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&path)?;
+    let mut file = options.open(&temp)?;
     file.write_all(token.as_bytes())?;
     file.write_all(b"\n")?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, &path)?;
     Ok(token)
 }
+
+#[cfg(unix)]
+fn restrict_token_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_token_permissions(_path: &Path) {}
 
 // ---------------------------------------------------------------------------
 // Session state, re-derived from the log on every request. There is no cache:
@@ -575,6 +609,10 @@ struct SessionState {
     pending: HashMap<String, PendingState>,
     answered: HashSet<String>,
     idem: HashMap<String, u64>,
+    /// The two durable input queues, folded from `agent/inbox` rows. Kept in the
+    /// same projection as the rest of the session so a read-only route and a
+    /// write route see the same queue snapshot under the same lock.
+    inbox: hearth_agent::Inbox,
 }
 
 #[derive(Debug)]

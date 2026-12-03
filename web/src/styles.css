@@ -1218,6 +1218,73 @@ body {
   font-size: 12px;
 }
 
+.teams-dispatch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 10px 0 0;
+}
+
+.teams-dispatch-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.teams-dispatch-team {
+  min-width: 180px;
+}
+
+.teams-dispatch-parallel {
+  width: 78px;
+}
+
+.teams-dispatch-submit {
+  margin-left: 2px;
+}
+
+.teams-notice {
+  margin: 8px 0 0;
+  color: var(--good);
+  font-size: 12px;
+}
+
+.team-board-stop {
+  margin-left: 6px;
+}
+
+.team-board-stop-error {
+  flex-basis: 100%;
+  margin: 6px 0 0;
+}
+
+.team-board-log-toggle {
+  margin-left: 6px;
+}
+
+.team-board-log {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.team-board-log-text {
+  max-height: 260px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2, var(--surface));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .teams-list {
   display: flex;
   flex-direction: column;
@@ -1611,6 +1678,32 @@ body {
 
 .subagent-state-bad {
   color: var(--bad);
+}
+
+.subagent-action {
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.subagent-prompt {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+
+.subagent-prompt-text {
+  flex: 1 1 220px;
+  min-height: 40px;
+  font-size: 12px;
+}
+
+.subagents-notice {
+  margin: 2px 0;
+  color: var(--good);
+  font-size: 11px;
 }
 
 /* --- workbench (three-column IDE) ---------------------------------------

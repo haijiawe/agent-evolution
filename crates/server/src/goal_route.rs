@@ -22,10 +22,10 @@
 //!    continuations, every other surface counts rounds, and `goal/created` is
 //!    round 1. The two differ by one, and that one is a round the loop may
 //!    never run.
-//! 3. **An unreadable line is data.** `fold` skips a goal payload this build
-//!    cannot project (AGENTS.md rule 2); this module skips an envelope it
-//!    cannot parse. One torn byte never hides a good goal, and neither turns
-//!    into a `500`.
+//! 3. **An unreadable line is data, except a future version.** `fold` skips a
+//!    goal payload this build cannot project (AGENTS.md rule 2); this module
+//!    skips an envelope it cannot parse. A line whose `v` says a newer format
+//!    is different: the file is refused, not mined for older rows.
 //!
 //! What it cannot say, it does not guess: a goal that is not active has no
 //! `nextRound` member at all, because a number there would describe a round
@@ -35,7 +35,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
-use hearth_core::Event;
+use hearth_core::{ErrorKind, Event};
 use hearth_goal::{Action, Goal, GoalFold};
 use serde::{Deserialize, Serialize};
 
@@ -155,15 +155,24 @@ pub fn read_folded(path: &Path) -> Result<Option<Goal>, Problem> {
             continue;
         }
         // A torn or foreign line is data we do not understand, not a reason to
-        // refuse the whole log (AGENTS.md rule 2). `seq == 0` is not a record
-        // the store ever wrote; `fold_session` drops it too, and a zero here
-        // would make a hand-edited line look like the first event.
-        if let Ok(event) = Event::parse_line(line) {
-            if event.seq == 0 {
-                continue;
+        // refuse the whole log (AGENTS.md rule 2). A future version is the
+        // exception: the reader cannot know what later rows mean, so the file
+        // is refused rather than folded into a misleading "no goal".
+        // `seq == 0` is not a record the store ever wrote; `fold_session` drops
+        // it too, and a zero here would make a hand-edited line look like the
+        // first event.
+        match Event::parse_line(line) {
+            Ok(event) => {
+                if event.seq == 0 {
+                    continue;
+                }
+                saw_event = true;
+                fold.push(&event);
             }
-            saw_event = true;
-            fold.push(&event);
+            Err(error) if error.kind() == ErrorKind::UnsupportedVersion => {
+                return Err(Problem::Read)
+            }
+            Err(_) => continue,
         }
     }
     if !saw_event {
@@ -383,8 +392,19 @@ mod tests {
     #[test]
     fn a_log_with_no_readable_record_is_not_found() {
         let log = TempLog::new("empty");
-        fs::write(log.path(), "\n{\"v\":9}\nnot json\n").expect("write log");
+        fs::write(log.path(), "\nnot json\n").expect("write log");
         assert_eq!(read(log.path()), Err(Problem::NotFound));
+    }
+
+    #[test]
+    fn a_future_version_record_refuses_the_whole_log() {
+        let log = TempLog::new("future");
+        log.write(&[created(10)]).append_raw("{\"v\":9}\n");
+        assert_eq!(
+            read(log.path()),
+            Err(Problem::Read),
+            "a future version must not be mined for an older goal"
+        );
     }
 
     #[test]

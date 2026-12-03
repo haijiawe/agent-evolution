@@ -1,10 +1,10 @@
 // The board view, tested through its rendered output: the list has to answer
 // "did my team work" before anything is clicked, and the one state the API
 // cannot decide (`ok: null`) must not be rounded to success or failure.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
 import { TeamBoards } from './TeamBoards';
-import { interact, mount, waitFor } from '../test/render';
+import { interact, mount, typeInto, waitFor } from '../test/render';
 
 const BOARD = 'demo-20261120-000000';
 
@@ -267,5 +267,204 @@ describe('TeamBoards', () => {
     interact(() => toggle(view).click());
     expect(text(view.container)).toContain('had not finished');
     view.unmount();
+  });
+
+  it('dispatches a team only when the form is wired, and names the board it got', async () => {
+    const dispatch = vi.fn(async (team: string, maxParallel?: number) => ({
+      team,
+      board: `${team}-20261203-120000`,
+      pid: 7,
+      log: '',
+      maxParallel,
+    }));
+    const view = await renderLoad(() => Promise.resolve({ boards: [] }));
+    expect(view.container.querySelector('.teams-dispatch')).toBeNull();
+    view.rerender(
+      <TeamBoards
+        load={() => Promise.resolve({ boards: [] })}
+        dispatch={dispatch}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.teams-dispatch') !== null);
+    const team = view.container.querySelector<HTMLInputElement>('.teams-dispatch-team');
+    const parallel = view.container.querySelector<HTMLInputElement>('.teams-dispatch-parallel');
+    if (team === null || parallel === null) throw new Error('no dispatch inputs');
+    typeInto(team, 'reviewers');
+    typeInto(parallel, '3');
+    interact(() =>
+      view.container.querySelector<HTMLFormElement>('.teams-dispatch')?.requestSubmit(),
+    );
+    await waitFor(() => dispatch.mock.calls.length > 0);
+    expect(dispatch).toHaveBeenCalledWith('reviewers', 3);
+    await waitFor(() => text(view.container).includes('已派工'));
+    expect(text(view.container)).toContain('reviewers-20261203-120000');
+    view.unmount();
+  });
+
+  it('stops the board it was asked to stop and reports what happened', async () => {
+    const stop = vi.fn(async (board: string) => ({ board, stopped: true, requested: true }));
+    const view = await renderLoad(() => Promise.resolve({ boards: [baseBoard()] }));
+    expect(view.container.querySelector('.team-board-stop')).toBeNull();
+    view.rerender(
+      <TeamBoards load={() => Promise.resolve({ boards: [baseBoard()] })} stop={stop} />,
+    );
+    await waitFor(() => view.container.querySelector('.team-board-stop') !== null);
+    const button = view.container.querySelector<HTMLButtonElement>('.team-board-stop');
+    interact(() => button?.click());
+    await waitFor(() => stop.mock.calls.length > 0);
+    expect(stop).toHaveBeenCalledWith(BOARD);
+    await waitFor(() => text(view.container).includes('已停止'));
+    view.unmount();
+  });
+
+  it('shows a refused stop (a finished board) instead of claiming success', async () => {
+    const stop = vi.fn(async () => {
+      throw new ApiError('conflict', 'the team already finished', 409);
+    });
+    const view = mount(
+      <TeamBoards load={() => Promise.resolve({ boards: [baseBoard()] })} stop={stop} />,
+    );
+    await waitFor(() => view.container.querySelector('.team-board-stop') !== null);
+    interact(() => view.container.querySelector<HTMLButtonElement>('.team-board-stop')?.click());
+    await waitFor(() => text(view.container).includes('停止失败'));
+    expect(text(view.container)).toContain('the team already finished');
+    expect(text(view.container)).not.toContain('已停止');
+    view.unmount();
+  });
+
+  it('shows a requested stop for a board another process owns', async () => {
+    const stop = vi.fn(async (board: string) => ({
+      board,
+      stopped: false,
+      requested: true,
+    }));
+    const view = mount(
+      <TeamBoards load={() => Promise.resolve({ boards: [baseBoard()] })} stop={stop} />,
+    );
+    await waitFor(() => view.container.querySelector('.team-board-stop') !== null);
+    interact(() => view.container.querySelector<HTMLButtonElement>('.team-board-stop')?.click());
+    await waitFor(() => text(view.container).includes('已请求停止'));
+    expect(text(view.container)).not.toContain('已停止：');
+    view.unmount();
+  });
+
+  it('lists blockedBy beside the task and retries only pending work', async () => {
+    const retry = vi.fn(async (board: string, team: string) => ({
+      team,
+      board,
+      pid: 42,
+      log: 'C:/logs/demo.log',
+    }));
+    const view = mount(
+      <TeamBoards
+        load={() =>
+          Promise.resolve({
+            boards: [
+              baseBoard({
+                tasks: [
+                  {
+                    id: 't1',
+                    subject: 'do a thing',
+                    status: 'completed',
+                    owner: 'alpha',
+                    blockedBy: [],
+                  },
+                  {
+                    id: 't2',
+                    subject: 'do another',
+                    status: 'pending',
+                    owner: null,
+                    blockedBy: ['t1'],
+                  },
+                ],
+              }),
+            ],
+          })
+        }
+        retry={retry}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.team-board-retry') !== null);
+    interact(() => toggle(view).click());
+    const blocked = Array.from(view.container.querySelectorAll('.team-task-blocked')).map(
+      (cell) => cell.textContent,
+    );
+    expect(blocked).toEqual(['—', 't1']);
+    interact(() => view.container.querySelector<HTMLButtonElement>('.team-board-retry')?.click());
+    await waitFor(() => retry.mock.calls.length > 0);
+    expect(retry).toHaveBeenCalledWith(BOARD, 'demo');
+    await waitFor(() => text(view.container).includes('已重试'));
+    view.unmount();
+  });
+
+  it('fills the dispatch input from the CLI roster without replacing free text', async () => {
+    const roster = vi.fn(async () => ({
+      roots: ['C:/roster'],
+      teams: [{ slug: 'reviewers', name: 'Reviewers', description: 'read the diff', members: [] }],
+    }));
+    const view = mount(
+      <TeamBoards
+        load={() => Promise.resolve({ boards: [] })}
+        roster={roster}
+        dispatch={vi.fn(async (team: string) => ({
+          team,
+          board: `${team}-20261203-120000`,
+          pid: 1,
+          log: '',
+        }))}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('datalist option') !== null);
+    const option = view.container.querySelector('datalist option');
+    expect(option?.getAttribute('value')).toBe('reviewers');
+    expect(option?.textContent).toContain('Reviewers');
+    expect(
+      view.container.querySelector<HTMLInputElement>('.teams-dispatch-team')?.getAttribute('list'),
+    ).not.toBeNull();
+
+    const unwired = mount(<TeamBoards load={() => Promise.resolve({ boards: [] })} />);
+    await waitFor(() => !text(unwired.container).includes('正在读取团队任务板'));
+    expect(unwired.container.querySelector('datalist')).toBeNull();
+    unwired.unmount();
+    view.unmount();
+  });
+
+  it('reads a board log only when asked and keeps a failure visible', async () => {
+    const log = vi.fn(async (board: string) => ({
+      board,
+      log: 'worker one\nworker two\n',
+      truncated: false,
+    }));
+    const view = await renderLoad(() => Promise.resolve({ boards: [baseBoard()] }));
+    expect(view.container.querySelector('.team-board-log-toggle')).toBeNull();
+    view.rerender(
+      <TeamBoards load={() => Promise.resolve({ boards: [baseBoard()] })} log={log} />,
+    );
+    await waitFor(() => view.container.querySelector('.team-board-log-toggle') !== null);
+    interact(() =>
+      view.container.querySelector<HTMLButtonElement>('.team-board-log-toggle')?.click(),
+    );
+    await waitFor(() => text(view.container).includes('worker one'));
+    expect(log).toHaveBeenCalledWith(BOARD);
+    expect(view.container.querySelector('.team-board-log-text')?.textContent).toContain(
+      'worker two',
+    );
+    view.unmount();
+
+    const failed = mount(
+      <TeamBoards
+        load={() => Promise.resolve({ boards: [baseBoard()] })}
+        log={async () => {
+          throw new ApiError('not_found', 'no such log', 404);
+        }}
+      />,
+    );
+    await waitFor(() => failed.container.querySelector('.team-board-log-toggle') !== null);
+    interact(() =>
+      failed.container.querySelector<HTMLButtonElement>('.team-board-log-toggle')?.click(),
+    );
+    await waitFor(() => text(failed.container).includes('日志读取失败'));
+    expect(text(failed.container)).not.toContain('worker one');
+    failed.unmount();
   });
 });

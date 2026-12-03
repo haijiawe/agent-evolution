@@ -30,6 +30,8 @@ export interface TeamTask {
   status: string;
   /** `null` for an unassigned task, which is what the server sends. */
   owner: string | null;
+  /** Task ids this row waits on, as `blockedBy` stores them. */
+  blockedBy: string[];
 }
 
 /** One `workers/<name>.jsonl` transcript, reduced to its end line. */
@@ -115,7 +117,13 @@ function strings(value: unknown): string[] {
 
 function task(raw: unknown): TeamTask | null {
   if (typeof raw !== 'object' || raw === null) return null;
-  const row = raw as { id?: unknown; subject?: unknown; status?: unknown; owner?: unknown };
+  const row = raw as {
+    id?: unknown;
+    subject?: unknown;
+    status?: unknown;
+    owner?: unknown;
+    blockedBy?: unknown;
+  };
   // `owner: ''` and `owner: null` mean the same thing on a board — nobody holds
   // the task — so an empty string is normalised to `null` rather than rendered
   // as an empty owner cell.
@@ -125,6 +133,7 @@ function task(raw: unknown): TeamTask | null {
     subject: text(row.subject),
     status: text(row.status),
     owner: owner === '' ? null : owner,
+    blockedBy: strings(row.blockedBy),
   };
 }
 

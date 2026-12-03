@@ -141,6 +141,18 @@ impl Registry {
     pub fn due(&self, now_ms: i64) -> Result<Vec<Due>> {
         let mut due = Vec::new();
         for task in self.load()? {
+            // A manual "run now" is a one-off delivery: it wins over pause and
+            // over the rule, and `mark_run` clears it after the turn opens.
+            if let Some(requested_ms) = task.run_requested_ms {
+                due.push(Due {
+                    task,
+                    at_ms: requested_ms,
+                });
+                continue;
+            }
+            if task.paused {
+                continue;
+            }
             // A rule this version cannot read is left alone: it may have been
             // written by a newer version, and the task is still the operator's.
             let Some(at_ms) = task.next_after_ms() else {
@@ -169,6 +181,7 @@ impl Registry {
         };
         task.last_run_ms = Some(at_ms);
         task.runs = task.runs.saturating_add(1);
+        task.run_requested_ms = None;
         self.save(&tasks)
     }
 
@@ -294,6 +307,56 @@ mod tests {
         assert_eq!(due.len(), 2);
         assert_eq!(due[0].at_ms, 1_794_906_000_000, "09:00 comes first");
         assert_eq!(due[1].at_ms, 1_794_938_400_000, "then 18:00");
+    }
+
+    #[test]
+    fn a_paused_task_is_never_due_and_resumes_where_it_stopped() {
+        let root = scratch("paused");
+        let registry = Registry::open(&root);
+        let mut task = task("FREQ=DAILY", 1_794_873_600_000);
+        task.paused = true;
+        let id = task.id.clone();
+        registry.add(task).expect("add");
+
+        assert!(
+            registry.due(i64::MAX).expect("due works").is_empty(),
+            "a paused task must not open a turn"
+        );
+
+        let mut tasks = registry.load().expect("load");
+        tasks[0].paused = false;
+        registry.save(&tasks).expect("save");
+        assert_eq!(
+            registry.due(i64::MAX).expect("due works").len(),
+            1,
+            "resuming restores the next occurrence without losing the id: {id}"
+        );
+    }
+
+    #[test]
+    fn a_manual_run_is_owed_once_and_cleared_after_it_is_recorded() {
+        let root = scratch("run-now");
+        let registry = Registry::open(&root);
+        let mut task = task("FREQ=DAILY", 1_794_873_600_000);
+        task.paused = true;
+        task.run_requested_ms = Some(1_794_999_999_999);
+        let id = task.id.clone();
+        registry.add(task).expect("add");
+
+        let due = registry.due(1_794_999_999_999).expect("due works");
+        assert_eq!(due.len(), 1, "run now wins over pause");
+        assert_eq!(due[0].at_ms, 1_794_999_999_999);
+
+        registry
+            .mark_run(&id, due[0].at_ms)
+            .expect("record the manual run");
+        let after = registry.get(&id).expect("get").expect("present");
+        assert_eq!(after.runs, 1);
+        assert_eq!(after.run_requested_ms, None);
+        assert!(
+            registry.due(i64::MAX).expect("due works").is_empty(),
+            "a paused task with no request stays paused after the manual run"
+        );
     }
 
     #[test]

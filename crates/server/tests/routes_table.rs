@@ -179,9 +179,12 @@ impl Drop for Fixture {
 /// produce a 404 that has nothing to do with whether the route exists.
 fn concrete(path: &str, session: &str) -> String {
     path.replace("{id}", session)
+        .replace("{child}", "agent-1")
         .replace("{board}", "no-such-board")
+        .replace("{name}", "no-such-name")
         .replace("{approvalId}", "no-such-approval")
         .replace("{attachmentId}", "00000000000000000000000000000000")
+        .replace("{checkpointId}", "0123456789abcdef0123456789abcdef")
 }
 
 /// The body a `POST` route needs to get past `prepare_post`.
@@ -198,6 +201,12 @@ fn body_for(method: &str, path: &str) -> Option<Value> {
     }
     if path.contains("/approvals/") {
         return Some(json!({ "decision": "deny" }));
+    }
+    if path.ends_with("/prompt") {
+        return Some(json!({ "text": "hello" }));
+    }
+    if path == "/api/teams" {
+        return Some(json!({ "team": "no-such-team" }));
     }
     if path.ends_with("/cancel") || path.ends_with("/steer") {
         return Some(json!({ "text": "stop" }));

@@ -22,13 +22,22 @@ pub(super) fn clean_static_path(relative: &str) -> String {
 pub(super) fn safe_static_file(root: &Path, relative: &str) -> Option<PathBuf> {
     let mut path = root.to_path_buf();
     for part in relative.split('/') {
-        if part.is_empty() || part == "." || part == ".." || part.contains('\\') {
+        // A colon is how Windows spells a drive-relative path (`C:..`), and
+        // `\` is its separator. Neither is a static asset name on any platform.
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains('\\')
+            || part.contains(':')
+        {
             return None;
         }
         path.push(part);
     }
-    if path.is_file() {
-        Some(path)
+    let root = fs::canonicalize(root).ok()?;
+    let target = fs::canonicalize(&path).ok()?;
+    if target.starts_with(&root) && target.is_file() {
+        Some(target)
     } else {
         None
     }
@@ -126,4 +135,32 @@ pub(super) fn static_response(name: &str, body: Vec<u8>, head_only: bool) -> Res
     };
     Response::new(200, if head_only { Vec::new() } else { body })
         .header("Content-Type", content_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-static-assets-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("scratch");
+        root
+    }
+
+    #[test]
+    fn a_windows_drive_relative_path_is_not_a_static_asset() {
+        let root = scratch("drive-relative");
+        fs::write(root.join("index.html"), "shell").expect("index");
+        assert_eq!(safe_static_file(&root, "C:../secret.txt"), None);
+        assert_eq!(safe_static_file(&root, "C:/Windows/win.ini"), None);
+        assert_eq!(
+            safe_static_file(&root, "index.html"),
+            Some(fs::canonicalize(root.join("index.html")).expect("canonical"))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }

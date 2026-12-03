@@ -52,4 +52,5 @@ documented_dirs:
   - bin
   - web
   - docs
+  - docs/manual
   - audit

@@ -1,0 +1,149 @@
+# 参考与运维
+
+> 本页是查表入口：CLI、HTTP/WS、构建验证、发布、边界与延伸阅读。
+> 返回 [手册总览](../manual.md)｜上一篇 [架构与安全](architecture.md)｜验证证据见 [验证记录与限制](verification.md)
+
+## 6. 对外接口
+
+### 6.1 CLI
+
+| 命令 | 做什么 |
+| --- | --- |
+| `hearth --version` | 打印版本（快速路径，不读配置） |
+| `hearth chat [flags] [prompt]` | 跑一轮并把答案流到 stdout |
+| `hearth web [flags]` | 在 loopback 上开浏览器界面 |
+| `hearth session fork|archive` | 在某个 seq 处分叉；标记会话不再开新工作 |
+| `hearth trace <sessionId>` | 只读汇总一份会话日志：工具、错误、token、序号缺口与时间线（`--json` / `--summary`） |
+| `hearth cache probe` | 量一条线路的前缀缓存寿命：先发一个固定前缀，再按 `--wait 25m,30m,35m` 重发同一个前缀，用 `cacheRead` 判定冷暖，输出 `ttl between X and Y` 括号。**会真实花 token**，不带 `--yes` 只打印计划并退出 2 |
+| `hearth eval [flags]` | 跑脚本化的确定性 agent 循环评测（`--json` / `--list` / `--task` / `--keep`）；`--live [--model <id>] [--live-task <n>]` 改用配置里的真实 provider 冒烟；`--gaia <file> [--gaia-level <n>] [--gaia-limit <n>]` 用本地 GAIA 风格数据集跑真实 provider，评分是归一化精确匹配 |
+| `hearth verify [flags]` | 按 `.hearth/environment.json` 的 `verify.test|lint|build` 逐条跑验证命令，走沙箱；`--dry-run` 只列计划，`--json` 给稳定报告，`--remote-check` 只跑 SSH 共享树探测 |
+| `hearth pr [flags]` | 从会话日志 + git status/stat 生成 PR 草稿；默认只读，`--verify` 跑验证，`--publish` 在干净工作树上推分支并创建 GitHub PR |
+| `hearth import <old-dir>` | 只读导入上一代会话树（`--dry-run` 先出计划） |
+| `hearth index` | 读或重建 SQLite 索引（`--rebuild` / `--stats` / `--search`） |
+| `hearth goal start|status|end` | 记录、查看、结束目标 |
+| `hearth schedule add|list|remove|next|run` | 定时任务 |
+| `hearth plugin new|list|start|stop|call|doctor` | 插件 |
+| `hearth expert list|show` | 专家名册 |
+| `hearth skill list|show` | 模型实际被提供到的技能 |
+| `hearth subagent ...` | 子代理树、计时、续跑、打断 |
+| `hearth team ...` | 列团队或在共享板上跑一个 |
+| `hearth market ...` | 安装 / 卸载插件包 |
+| `hearth doctor` | 环境检查 |
+
+用法文本本身是冻结契约：[contracts/cli.md](../contracts/cli.md)。
+
+### 6.2 HTTP 与 WebSocket
+
+服务只监听 loopback。实测这一构建的路由：
+
+| 分组 | 路由 |
+| --- | --- |
+| 能力与名录 | `GET /api/capabilities`、`GET /api/workbenches`、`GET /api/presents` |
+| 会话 | `GET/POST /api/sessions`、`GET /api/sessions/{id}`、`POST .../messages`、`POST .../cancel`、`POST .../steer`、`POST .../workbench` |
+| 事件 | `GET /api/sessions/{id}/events`、`GET .../stream`（WS） |
+| 终端 | `GET /api/sessions/{id}/terminal`（WS；read-only 会话没有） |
+| 审批 | `POST /api/sessions/{id}/approvals/{approvalId}` |
+| 目标与子代理 | `GET .../goal`、`GET .../subagents` |
+| 文件 | `GET .../files`、`GET .../file`、`PUT .../file`（可带 `expectedSha256`）、`POST .../revert` |
+| 诊断与阅读 | `GET .../diff`（带 `?path=` 时给逐行 diff）、`GET .../search?q=`、`GET .../attachments/{attachmentId}` |
+| 团队 | `GET /api/teams`、`GET /api/teams/{board}` |
+
+路径、状态码与帧在 [contracts/api.md](../contracts/api.md)（译文 [contracts/api.zh.md](../contracts/api.zh.md)）。
+
+`POST .../messages` 的 `attachments` 接受 `file`、`image`、`audio`、`video`、`diff`；后四类携带
+base64 `data`，服务端解码后写进 `<dataDir>/blobs/`，事件只留引用。单附件解码后 ≤8 MiB
+（编码后 ≤11 MiB 字符），整条消息合计 ≤8 MiB，请求体 ≤16 MiB。CLI 在重建这一轮时把
+image/audio/video 还原成 `ContentPart`，`diff` 仍按文本引用处理。Web 的附件选择器接受
+`image/*`、`audio/*`、`video/*` 与 `.diff`/`.patch`。
+
+### 6.3 协议与认证
+
+- 除健康检查外的 API 要 `Authorization: Bearer <token>`。
+- 部分端点（如 `/api/capabilities`）还要求 `X-Hearth-Protocol: 1` 与**同源** `Origin`，
+  否则 400。
+- WS 升级需要子协议或协议头。
+- `hearth_net` 从 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` 读取的代理会自动绕过 loopback；
+  只有显式传入的 `ClientOptions.proxy` 才会把 loopback 请求也交给代理。
+
+## 10. 构建、验证、发布
+
+本机实测（2026-11-23，`cargo clean` 之后从零全量）：
+
+| 门禁 | 结果 |
+| --- | --- |
+| `pwsh .\check.ps1` | `check: ok`，215.4s，exit 0 |
+| `cargo test --workspace --offline`（`check.ps1` 内） | 聚合 **2303 passed / 0 failed / 12 ignored** |
+| `cd web; npx vitest run` | **112 files / 1086 tests passed** |
+| `npx tsc --noEmit` | 干净 |
+| `cargo build --release -p hearth-cli --offline` | 67.7s；`bin/hearth.exe` 与 `target/release/hearth.exe` SHA-256 一致 |
+
+2026-12-02 把工具链抬到 Rust 1.100.1 / Node 26.14.0 后，重新跑了真实 home 下的 e2e：12/12；完整 `cargo test --workspace --offline --no-fail-fast` 的 151 个 test result 全部 `ok`、0 failed；`cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。这是主动抬高 MSRV，不是依赖倒逼，依赖树里旧的 1.89/1.88 下限仍在。Rust 1.100.0 → 1.100.1 的 9 项 bench 各 3 轮（`event_roundtrip` 10 轮）没有可测提升，差异都在噪声内，也没有回退；测法与数据见 [bench.md](../bench.md)。
+
+完整门禁（`check.ps1`）的顺序：
+
+```text
+fmt → clippy -D warnings → check-links → check-doc-counts → check-protocol →
+check-translations → archcheck → cargo test → eval → web-typecheck → web-test →
+web-build → web-budget
+```
+
+CI 把 Rust 部分放在 `test` job、前端四步放在 `web` job；`check.ps1` 在本机按上面的顺序
+串起来，所以一次本地绿与 CI 绿的含义相同，但不是一个 workflow 文件。
+
+**浏览器验收门禁**是单独一条，不进默认 `check`（它要本机有 Chromium）：
+
+```powershell
+cargo build -p hearth-cli --offline
+node tests/browser/check.mjs          # 或 make browser-check（本机无 make，未实测）
+cargo run -q -p hearth-tool --offline --example browser_check
+pwsh -File check.ps1 -Browser         # 全量门禁后再跑上面两条
+```
+
+它启动真实 `hearth web` 二进制，用 Edge/Chrome headless + CDP 断言 cookie、WebSocket
+`101`/`hearth.v1`、三列外壳与窄窗抽屉；还会从输入框发一条消息到本地脚本化 provider，
+并触发一次工作区外 `fs_write` 审批，核对 tool card、审批框和 tool result 回到模型。它把
+1440×900 与 700×900 两张 PNG 落到 `audit/browser-gate/`。`browser_check` 示例再用内置
+工具打开一张临时 `file://` 页面，核对 selector/文本/click/type、截图与控制台，证明 Rust
+包装、Node helper 和本机浏览器在同一条 `Pipe` 路径上工作。找不到浏览器按失败退出，不按
+跳过。细节见 [web-ui.md](../web-ui.md) 与 [../tests/browser/README.md](../../tests/browser/README.md)。
+
+CI（`.github/workflows/`）：
+
+- `ci.yml`：每次推送都跑；Windows 与 Ubuntu 上跑 1.100.1 这个下限，lint 跑当前 stable，web 跑 Node 26.14.0。
+- `bench.yml`：手动触发。
+- `release.yml`：打 tag 时跑，或 dry run；2026-11-20 演练过，产出三个平台的原生产物。
+
+**推送**在这张网络上不能用 `git push`（github.com:443 被重置），`origin/master` 靠 REST API 维护：
+
+```powershell
+node scripts/sync.cjs --dry "提交信息"        # 先说会做什么，什么都不写
+node scripts/sync.cjs "提交信息"              # 提交、推送、对齐
+node scripts/sync.cjs --message-file note.txt # 多段式信息
+node scripts/sync.cjs --no-commit             # 只推送并对齐当前 HEAD
+```
+
+排比一行标题长的信息一律用 `--message-file`：反引号、引号和空行在文件里能活下来。
+
+## 11. 边界与未实现项
+
+这份说明书同样要说清**没做什么**：
+
+- **Web 终端里的交互式终端**没有做。Web 终端只是一次一条命令；要 ConPTY + 双向流，而且一条能跑任意命令的
+  UI 通路必须先过策略与审批。独立的 `pty` 工具见 [使用与能力](using.md#51-内置工具) §5.1，不是默认 shell。
+- **工作台前端**已进阶段一/二：停靠 chrome、手稿页、设置页、计划条与改动页都已接线；仍未做的是中列对话的完整 DSH 重写与词条收编（[15-workbenches.md](../15-workbenches.md) §8）。
+- **Office 原生读写**已落地：`hearth office` 支持 DOCX/XLSX 读写与 PPTX 标题/要点读写；模板、图片、批注、原地编辑仍未做（见 [27](../27-general-agent-roadmap.md) §1.4）。
+- **office 的格式转换**不可用（doctor 报 `convert=missing`），需要 LibreOffice。
+- **pty** 只在 Windows + `full-access` 提供，不是默认 shell；受限模式没有交互式终端。
+- 还缺什么，账本在 [agent-gaps.md](../agent-gaps.md)。
+
+## 12. 延伸阅读
+
+| 你想 | 读 |
+| --- | --- |
+| 从别人手里接过这棵树 | [13-handover.md](../13-handover.md) |
+| 知道一次改动必须守哪些规则 | [../AGENTS.md](../../AGENTS.md) |
+| 知道什么被冻结 | [contracts/README.md](../contracts/README.md) |
+| 理解 agent 执行层 | [agent-comparison.md](../agent-comparison.md)、[agent-gaps.md](../agent-gaps.md) |
+| 看界面移植的取舍 | [16-chat-ui-port.md](../16-chat-ui-port.md) |
+| 看每个目录放什么 | [架构与安全](architecture.md#82-其它目录)、[../crates/README.md](../../crates/README.md) |
+| 看本机实测证据 | [验证记录与限制](verification.md) |

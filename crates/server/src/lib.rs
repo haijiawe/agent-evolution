@@ -18,17 +18,34 @@
 mod activity_route;
 pub mod api;
 pub mod capabilities;
+/// Prompt and team control. Public because `hearth-cli` implements the
+/// process-spawning half and hands it to [`api::Options`].
+pub mod control_route;
+/// The last `hearth verify` and `hearth pr` reports recorded for one session.
+/// Private: a wire shape for one route, not part of this crate's boundary.
+mod delivery_route;
 /// One session's goal, folded from its log for `GET /api/sessions/{id}/goal`.
 /// Private for the same reason as `teams`: a wire shape for one route, not
 /// part of this crate's boundary.
 mod goal_route;
+/// One session's durable input queues, folded from `agent/inbox`. Private: a
+/// wire shape for one route, not part of this crate's public boundary.
+mod inbox_route;
+/// Workspace worktrees and pre-edit checkpoints. Public because `hearth-cli`
+/// implements the process-spawning half and hands it to [`api::Options`].
+pub mod maintenance_route;
 /// The cross-session memory store and the two routes over it. Public because
 /// the model-facing `memory` tool in `hearth-cli` must read and append the same
 /// file; a tool with its own copy would be a second source of truth.
 pub mod memory_route;
+mod model_route;
 /// The files the model handed over with `present`, read from the manifest the
 /// tool appends to. Private for the same reason as `teams` and `goal_route`.
 mod present_route;
+/// The model line this process started with, as a snapshot the CLI builds.
+/// Public because `hearth-cli` fills these types before handing them to
+/// [`api::Options`]; the HTTP layer only serialises them.
+pub mod providers_route;
 pub mod ratelimit;
 /// The HTTP surface as a table, so `capabilities` can print it and a test can
 /// walk it. Public: a client that wants to know what this build serves should
@@ -48,6 +65,7 @@ mod subagent_route;
 /// Reads the boards `hearth team run` leaves in the data dir. Private: it is
 /// a wire shape for one route, not part of this crate's public boundary.
 mod teams;
+mod usage_route;
 /// The workspace a session was started in: list, read, diff, search, save and
 /// revert. Public because `hearth web --ssh-fs` implements
 /// [`workspace_route::WorkspaceBackend`] in the CLI and hands it to
@@ -63,6 +81,11 @@ pub use api::{
     TurnRunner,
 };
 pub use capabilities::{Entry, Report};
+pub use providers_route::{
+    Account as ProviderAccount, Admin, AdminError, AdminErrorKind, AdminHandle, KeyRequest,
+    Line as ProviderLine, Mutation, OAuthRequest, OAuthStart, OAuthStatus,
+    Report as ProviderReport, Route as ProviderRoute, SelectRequest,
+};
 pub use ratelimit::{RateLimit, RateLimiter};
 pub use routes::{Route, ROUTES};
 pub use server::{Server, WS_SUBPROTOCOL};

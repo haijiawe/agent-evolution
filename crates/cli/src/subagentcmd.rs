@@ -27,6 +27,9 @@ commands:
   resolve <root> <name>  the session id that a lead-relative name points at
   timing <child>       how long a child has been settled, and whether it is active
   prompt <child>       append a turn to a continuable child
+  start                create one one-shot child from a prompt (the server
+                       records the catalog row, so this process never writes
+                       the parent log)
   interrupt <child>    request that a running child stop (drops a marker file
                        that a Runner running that child honours)
   providers            the out-of-process backends named in config
@@ -34,8 +37,11 @@ commands:
                        process backend; not normally typed by hand)
 
 flags:
-  --session <id>       the parent session id (list, timing)
-  --text <prompt>      the prompt for `prompt`
+  --session <id>       the parent session id (list, timing, start)
+  --child <id>         the pre-minted child id (start; the server already
+                       recorded it in the parent catalog)
+  --name <agent-N>     the sibling name already recorded for this child (start)
+  --text <prompt>      the prompt for `prompt` or `start`
   --model <name>       override the model for `prompt`
   --as <id|user>       who is asking, for `interrupt` (default: user)
   --data-dir <dir>     data directory (default: the hearth home's configured dataDir)
@@ -47,7 +53,9 @@ Diagnostics go to stderr.
 exit codes: 0 ok, 1 failure, 2 usage
 ";
 
-const VALUE_FLAGS: &[&str] = &["data-dir", "session", "text", "model", "as"];
+const VALUE_FLAGS: &[&str] = &[
+    "data-dir", "session", "text", "model", "as", "child", "name",
+];
 
 #[derive(Debug, Default)]
 struct Options {
@@ -57,6 +65,8 @@ struct Options {
     text: String,
     model: String,
     actor: String,
+    child: String,
+    name: String,
     positionals: Vec<String>,
 }
 
@@ -82,6 +92,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "resolve" => resolve(&opt, &rest, stdout, stderr),
         "timing" => timing(&opt, &rest, stdout, stderr),
         "prompt" => prompt(&opt, &rest, stdout, stderr),
+        "start" => start(&opt, stdout, stderr),
         "providers" => providers(&opt, stdout),
         "interrupt" => interrupt(&opt, &rest, stdout, stderr),
         "worker" => worker(stdout),
@@ -133,6 +144,8 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
             "text" => opt.text = take(&mut i)?,
             "model" => opt.model = take(&mut i)?,
             "as" => opt.actor = take(&mut i)?,
+            "child" => opt.child = take(&mut i)?,
+            "name" => opt.name = take(&mut i)?,
             other => {
                 let _ = writeln!(stderr, "hearth subagent: unknown flag --{other}");
                 return Err(EXIT_USAGE);
@@ -506,6 +519,88 @@ fn prompt(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
         }
     };
     match runner.resume(child, &opt.text, "", "") {
+        Ok(run) => {
+            let _ = writeln!(stdout, "{}", run.text.trim_end());
+            EXIT_OK
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth subagent: {}", err.message());
+            EXIT_FAILURE
+        }
+    }
+}
+
+/// Create one one-shot child whose catalog row the server already wrote.
+///
+/// The child builds no tool registry: this command is the orchestration half of
+/// the browser's "new subagent" button, and a coding executor belongs to a
+/// session runner, not to a detached process. The child can still read a prompt
+/// and answer, and its own log is the transcript the tree route serves.
+fn build_start_runner(
+    opt: &Options,
+    workspace: &str,
+    model: &str,
+) -> std::result::Result<hearth_subagent::Runner, String> {
+    let cfg = load_config().unwrap_or_default();
+    let (provider, _label) =
+        crate::build_provider(&cfg).map_err(|e| format!("no LLM provider: {}", e.message()))?;
+    let data_dir =
+        resolve_data_dir(opt).map_err(|_| "cannot resolve the data directory".to_string())?;
+    let mut sub =
+        hearth_subagent::Options::new(provider, data_dir, workspace.to_string(), model.to_string());
+    sub.system = String::new();
+    sub.parent_session_id = opt.session.trim().to_string();
+    sub.child_id = opt.child.trim().to_string();
+    // The server already appended the catalog row. A parent log here would make
+    // this process try to reserve a second name and append a second row it is
+    // not allowed to write.
+    sub.parent_log = None;
+    hearth_subagent::Runner::new(sub).map_err(|e| e.message().to_string())
+}
+
+fn start(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    if opt.session.trim().is_empty() {
+        let _ = writeln!(stderr, "hearth subagent: start needs --session <parent>");
+        return EXIT_USAGE;
+    }
+    if !hearth_subagent::is_child_id(opt.child.trim()) {
+        let _ = writeln!(stderr, "hearth subagent: start needs a valid --child <id>");
+        return EXIT_USAGE;
+    }
+    if opt.text.trim().is_empty() {
+        let _ = writeln!(stderr, "hearth subagent: start needs --text <prompt>");
+        return EXIT_USAGE;
+    }
+    let cfg = load_config();
+    let model = if !opt.model.is_empty() {
+        opt.model.clone()
+    } else {
+        cfg.as_ref().map(|c| c.model.clone()).unwrap_or_default()
+    };
+    let workspace = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let runner = match build_start_runner(opt, &workspace, &model) {
+        Ok(runner) => runner,
+        Err(message) => {
+            let _ = writeln!(stderr, "hearth subagent: {message}");
+            return EXIT_FAILURE;
+        }
+    };
+    let label = if opt.name.trim().is_empty() {
+        None
+    } else {
+        Some(opt.name.trim())
+    };
+    match runner.run_child(
+        &hearth_subagent::CallContext::default(),
+        &opt.text,
+        "",
+        "",
+        None,
+        hearth_subagent::Mode::OneShot,
+        label,
+    ) {
         Ok(run) => {
             let _ = writeln!(stdout, "{}", run.text.trim_end());
             EXIT_OK

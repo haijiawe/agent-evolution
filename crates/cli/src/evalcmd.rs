@@ -25,25 +25,32 @@ use hearth_core::EventType;
 use hearth_llm::{Delta, Provider, Request, Role, Stream, ToolCallDelta, Usage};
 use hearth_session::{Options as StoreOptions, Store};
 use hearth_tool::{AllowAll, Call as ToolCall, DefaultLimits, Executor, ExecutorOptions, Registry};
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use crate::{one_line, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 
 pub const USAGE: &str = "usage: hearth eval [flags]
 
-Run the deterministic agent-loop eval. A scripted provider drives the real
-agent, session log, and tool executor; no network or model call is made.
+Run the agent-loop eval. The default scripted provider drives the real agent,
+session log, and tool executor; no network or model call is made. Pass --live
+for the named live tasks, or --gaia <file> for a local GAIA-style dataset.
 
 Flags:
   --json            print one JSON object instead of the human report
   --list            list the task names and what each one exercises
   --task <name>     run only this task (also accepts --task=<name>)
   --live            use the configured real provider instead of the scripted one
-  --model <id>      model override for --live
+  --model <id>      model override for --live or --gaia
   --live-task <n>   run only this live task (read_file|write_file|answer)
+  --gaia <file>     run a local GAIA-style JSON/JSONL dataset against the live provider
+  --gaia-level <n>  only level 1, 2, 3 or all; requires --gaia
+  --gaia-limit <n>  run at most n selected GAIA tasks; requires --gaia
   --keep            keep each task's temporary workspace and data dir
   -h, --help        print this message
+
+A transport failure (for example a gateway restart) is printed as INFRA and is
+excluded from the accuracy denominator; it is still a non-zero exit.
 
 exit: 0 every selected task passed, 1 a task failed, 2 usage error
 ";
@@ -58,6 +65,9 @@ struct Options {
     live: bool,
     model: String,
     live_task: Option<String>,
+    gaia: Option<PathBuf>,
+    gaia_level: Option<String>,
+    gaia_limit: Option<usize>,
 }
 
 fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
@@ -68,6 +78,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut live = false;
     let mut model = String::new();
     let mut live_task: Option<String> = None;
+    let mut gaia: Option<PathBuf> = None;
+    let mut gaia_level: Option<String> = None;
+    let mut gaia_limit: Option<usize> = None;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -91,6 +104,68 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                     return Err(EXIT_USAGE);
                 };
                 live_task = Some(value.clone());
+                index += 1;
+            }
+            "--gaia" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(stderr, "hearth eval: --gaia needs a file\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                };
+                if value.trim().is_empty() {
+                    let _ = writeln!(stderr, "hearth eval: --gaia needs a file\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                }
+                if gaia.is_some() {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: only one --gaia may be given\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                }
+                gaia = Some(PathBuf::from(value));
+                index += 1;
+            }
+            "--gaia-level" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --gaia-level needs 1, 2, 3 or all\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                let Some(level) = normalize_gaia_level(value) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --gaia-level must be 1, 2, 3 or all\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                gaia_level = Some(level);
+                index += 1;
+            }
+            "--gaia-limit" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --gaia-limit needs a positive integer\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                let Ok(limit) = value.parse::<usize>() else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --gaia-limit must be a positive integer\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                if limit == 0 {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --gaia-limit must be a positive integer\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                }
+                gaia_limit = Some(limit);
                 index += 1;
             }
             "--task" => {
@@ -154,10 +229,48 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         );
         return Err(EXIT_USAGE);
     }
-    if !live && (!model.trim().is_empty() || live_task.is_some()) {
+    if gaia.is_some() {
+        if list {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --gaia and --list cannot be combined\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+        if task.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --gaia and --task cannot be combined\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+        if live_task.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --gaia and --live-task cannot be combined\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+    } else {
+        if gaia_level.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --gaia-level requires --gaia\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+        if gaia_limit.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --gaia-limit requires --gaia\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+    }
+    if !live && gaia.is_none() && (!model.trim().is_empty() || live_task.is_some()) {
         let _ = writeln!(
             stderr,
-            "hearth eval: --model and --live-task require --live\n\n{USAGE}"
+            "hearth eval: --model and --live-task require --live or --gaia\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
@@ -169,6 +282,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         live,
         model,
         live_task,
+        gaia,
+        gaia_level,
+        gaia_limit,
     })
 }
 
@@ -183,6 +299,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     };
     if options.list {
         return render_task_list(&options, stdout, stderr);
+    }
+    if options.gaia.is_some() {
+        return run_gaia(&options, stdout, stderr);
     }
     if options.live {
         return run_live(&options, stdout, stderr);
@@ -412,6 +531,7 @@ fn run_live(options: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -
             return EXIT_FAILURE;
         }
     };
+    let tools = ToolFactory::plain();
     let mut selected = live_tasks();
     if let Some(name) = options.live_task.as_deref() {
         if !selected.iter().any(|task| task.name == name) {
@@ -435,6 +555,7 @@ fn run_live(options: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -
             task,
             &model,
             Arc::clone(&provider),
+            &tools,
             options.keep,
         ));
     }
@@ -460,9 +581,637 @@ fn run_live(options: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -
     }
 }
 
-fn run_live_task(task: &LiveTask, model: &str, provider: Arc<dyn Provider>, keep: bool) -> Report {
+/// Prompt used for GAIA-style rows. It asks for the answer shape the scorer
+/// compares, not for the tutorial's JSON envelope: the loop is textual and the
+/// report records the last assistant text as-is.
+const GAIA_PROMPT: &str = "You are a general AI assistant solving a benchmark question. \
+Work through the task using the available tools when needed. Do not narrate progress, \
+describe what you are about to do, or send a message unless it is the final answer; use \
+a tool call for every intermediate step. When you are done, call the final_answer tool \
+with only the final answer, with no explanation, label, units, markdown, or trailing \
+punctuation. The answer should be a number, a few words, or a comma-separated list, \
+matching the form the question asks for. If a file is attached, its local path is given \
+in the question; read it with the file tools.";
+
+/// GAIA level 1 routinely needs more than thirty steps: search, open pages,
+/// download a file, inspect it, then verify. Thirty was low enough that four of
+/// the first ten questions ended with a correct partial result but no answer;
+/// sixty keeps a runaway turn bounded without cutting off the work.
+const GAIA_MAX_STEPS: usize = 60;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct GaiaRow {
+    #[serde(rename = "task_id", alias = "taskId")]
+    task_id: String,
+    #[serde(rename = "Question", alias = "question")]
+    question: String,
+    #[serde(
+        rename = "Level",
+        alias = "level",
+        default,
+        deserialize_with = "deserialize_gaia_level"
+    )]
+    level: String,
+    #[serde(rename = "Final answer", alias = "final_answer", alias = "finalAnswer")]
+    final_answer: String,
+    #[serde(default, rename = "file_name", alias = "fileName")]
+    file_name: Option<String>,
+    #[serde(default, rename = "file_path", alias = "filePath")]
+    file_path: Option<String>,
+}
+
+fn deserialize_gaia_level<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::String(text) => Ok(text),
+        Value::Number(number) => Ok(number.to_string()),
+        _ => Err(serde::de::Error::custom(
+            "GAIA Level must be a string or a number",
+        )),
+    }
+}
+
+fn normalize_gaia_level(value: &str) -> Option<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let level = lower.strip_prefix("level").unwrap_or(&lower).trim();
+    let level = level.strip_suffix(".0").unwrap_or(level);
+    match level {
+        "1" | "2" | "3" => Some(level.to_string()),
+        "all" => Some("all".to_string()),
+        _ => None,
+    }
+}
+
+fn load_gaia_rows(path: &Path) -> Result<Vec<GaiaRow>, String> {
+    let text =
+        fs::read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("{} is empty", path.display()));
+    }
+
+    if let Ok(rows) = serde_json::from_str::<Vec<GaiaRow>>(&text) {
+        return validate_gaia_rows(rows, path);
+    }
+    if let Ok(row) = serde_json::from_str::<GaiaRow>(&text) {
+        return validate_gaia_rows(vec![row], path);
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        if let Some(rows) = value.get("rows").and_then(Value::as_array) {
+            let mut parsed = Vec::with_capacity(rows.len());
+            for (index, item) in rows.iter().enumerate() {
+                let payload = item.get("row").unwrap_or(item);
+                let row = serde_json::from_value::<GaiaRow>(payload.clone())
+                    .map_err(|error| format!("{}: rows[{index}]: {error}", path.display()))?;
+                parsed.push(row);
+            }
+            return validate_gaia_rows(parsed, path);
+        }
+    }
+
+    let mut rows = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let row = serde_json::from_str::<GaiaRow>(line)
+            .map_err(|error| format!("{}: line {}: {error}", path.display(), index + 1))?;
+        rows.push(row);
+    }
+    validate_gaia_rows(rows, path)
+}
+
+fn validate_gaia_rows(rows: Vec<GaiaRow>, path: &Path) -> Result<Vec<GaiaRow>, String> {
+    if rows.is_empty() {
+        return Err(format!("{} contains no GAIA rows", path.display()));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        if row.task_id.trim().is_empty() {
+            return Err(format!(
+                "{}: row {index} has an empty task_id",
+                path.display()
+            ));
+        }
+        if row.question.trim().is_empty() {
+            return Err(format!(
+                "{}: row {index} ({}) has an empty Question",
+                path.display(),
+                row.task_id
+            ));
+        }
+        if row.final_answer.trim().is_empty() {
+            return Err(format!(
+                "{}: row {index} ({}) has an empty Final answer",
+                path.display(),
+                row.task_id
+            ));
+        }
+    }
+    Ok(rows)
+}
+
+fn select_gaia_rows(
+    rows: Vec<GaiaRow>,
+    level: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Vec<GaiaRow>, String> {
+    let mut selected = rows;
+    if let Some(level) = level {
+        if level != "all" {
+            selected.retain(|row| normalize_gaia_level(&row.level).as_deref() == Some(level));
+        }
+    }
+    if let Some(limit) = limit {
+        selected.truncate(limit);
+    }
+    if selected.is_empty() {
+        Err("no GAIA rows selected".to_string())
+    } else {
+        Ok(selected)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GaiaTaskReport {
+    task_id: String,
+    level: String,
+    correct: bool,
+    /// The run never reached the model or lost the stream before it could be
+    /// scored. Such a row is reported, but it must not enter the denominator.
+    infra_failed: bool,
+    prediction: String,
+    answer: String,
+    steps: usize,
+    tool_calls: usize,
+    tool_errors: usize,
+    requests: usize,
+    input_tokens: i64,
+    output_tokens: i64,
+    elapsed_ms: u64,
+    model_ms: i64,
+    error: Option<String>,
+    failures: Vec<String>,
+    kept_dir: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GaiaReport<'a> {
+    dataset: String,
+    model: &'a str,
+    passed: usize,
+    total: usize,
+    /// Rows with a real answer attempt. `accuracy` is over this count, never
+    /// over `total`: a gateway outage is not a wrong answer.
+    valid: usize,
+    invalid: usize,
+    accuracy: f64,
+    warnings: Vec<String>,
+    tasks: &'a [GaiaTaskReport],
+}
+
+fn run_gaia(options: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    let dataset = match options.gaia.as_deref() {
+        Some(path) => path,
+        None => return EXIT_USAGE,
+    };
+    let rows = match load_gaia_rows(dataset) {
+        Ok(rows) => rows,
+        Err(message) => {
+            let _ = writeln!(stderr, "hearth eval: gaia: {message}");
+            return EXIT_FAILURE;
+        }
+    };
+    let rows = match select_gaia_rows(rows, options.gaia_level.as_deref(), options.gaia_limit) {
+        Ok(rows) => rows,
+        Err(message) => {
+            let _ = writeln!(stderr, "hearth eval: gaia: {message}");
+            return EXIT_FAILURE;
+        }
+    };
+
+    let path = match hearth_config::default_path() {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let cfg = match hearth_config::Config::load(&path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let model = if options.model.trim().is_empty() {
+        cfg.model.trim().to_string()
+    } else {
+        options.model.trim().to_string()
+    };
+    if model.is_empty() {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: no model configured; pass --model or set config.json model"
+        );
+        return EXIT_USAGE;
+    }
+    let (provider, _label) = match crate::build_provider(&cfg) {
+        Ok(provider) => provider,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: provider: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let tools = ToolFactory::from_config(&cfg);
+    let mut warnings = Vec::new();
+    if let Some(note) = tools.note() {
+        warnings.push(note.to_string());
+    }
+
+    let mut reports = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        reports.push(run_gaia_task(
+            row,
+            index,
+            dataset,
+            &model,
+            Arc::clone(&provider),
+            &tools,
+            options.keep,
+        ));
+    }
+    let passed = reports.iter().filter(|report| report.correct).count();
+    let total = reports.len();
+    let invalid = reports.iter().filter(|report| report.infra_failed).count();
+    let valid = total - invalid;
+    let accuracy = if valid == 0 {
+        0.0
+    } else {
+        passed as f64 / valid as f64
+    };
+
+    if options.json {
+        let doc = GaiaReport {
+            dataset: dataset.to_string_lossy().into_owned(),
+            model: &model,
+            passed,
+            total,
+            valid,
+            invalid,
+            accuracy,
+            warnings,
+            tasks: &reports,
+        };
+        let code = crate::write_json(stdout, stderr, "eval", &doc);
+        if code != EXIT_OK {
+            return code;
+        }
+    } else {
+        for warning in &warnings {
+            let _ = writeln!(stdout, "warning: {warning}");
+        }
+        for report in &reports {
+            let status = if report.infra_failed {
+                "INFRA"
+            } else if report.correct {
+                "PASS"
+            } else {
+                "FAIL"
+            };
+            let _ = writeln!(
+                stdout,
+                "{status} {} level={} steps={} tools={} errors={} tokens={}/{} wall={}ms",
+                report.task_id,
+                report.level,
+                report.steps,
+                report.tool_calls,
+                report.tool_errors,
+                report.input_tokens,
+                report.output_tokens,
+                report.elapsed_ms
+            );
+            for failure in &report.failures {
+                let _ = writeln!(stdout, "  - {failure}");
+            }
+            if let Some(kept) = &report.kept_dir {
+                let _ = writeln!(stdout, "  kept: {kept}");
+            }
+        }
+        let _ = writeln!(
+            stdout,
+            "{passed}/{valid} correct ({:.1}%), {invalid} infrastructure failure(s) excluded",
+            accuracy * 100.0
+        );
+    }
+    if passed == total {
+        EXIT_OK
+    } else {
+        EXIT_FAILURE
+    }
+}
+
+fn run_gaia_task(
+    row: &GaiaRow,
+    index: usize,
+    dataset: &Path,
+    model: &str,
+    provider: Arc<dyn Provider>,
+    tools: &ToolFactory,
+    keep: bool,
+) -> GaiaTaskReport {
     let base = unique_base();
-    let mut report = match run_live_task_inner(task, model, provider, &base) {
+    let mut report = match run_gaia_task_inner(row, index, dataset, model, provider, tools, &base) {
+        Ok(report) => report,
+        Err(message) => failed_gaia_report(row, message),
+    };
+    if keep {
+        report.kept_dir = Some(base.to_string_lossy().into_owned());
+    } else {
+        let _ = fs::remove_dir_all(&base);
+    }
+    report
+}
+
+fn is_infra_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("os error 10061")
+        || lower.contains("os error 10060")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("stream_broken")
+        || lower.contains("bad chunk size")
+        || lower.contains("transport:")
+        || lower.contains("timed out")
+}
+
+fn failed_gaia_report(row: &GaiaRow, message: String) -> GaiaTaskReport {
+    GaiaTaskReport {
+        task_id: row.task_id.clone(),
+        level: row.level.clone(),
+        correct: false,
+        infra_failed: is_infra_error(&message),
+        prediction: String::new(),
+        answer: row.final_answer.clone(),
+        steps: 0,
+        tool_calls: 0,
+        tool_errors: 0,
+        requests: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        elapsed_ms: 0,
+        model_ms: 0,
+        error: Some(message.clone()),
+        failures: vec![message],
+        kept_dir: None,
+    }
+}
+
+fn run_gaia_task_inner(
+    row: &GaiaRow,
+    index: usize,
+    dataset: &Path,
+    model: &str,
+    provider: Arc<dyn Provider>,
+    tools: &ToolFactory,
+    base: &Path,
+) -> Result<GaiaTaskReport, String> {
+    let workspace = base.join("workspace");
+    let data_dir = base.join("data");
+    fs::create_dir_all(&workspace).map_err(|err| format!("create GAIA workspace: {err}"))?;
+    fs::create_dir_all(&data_dir).map_err(|err| format!("create GAIA data dir: {err}"))?;
+
+    let attachment = resolve_gaia_attachment(dataset, row)?;
+    let copied_name = if let Some(source) = attachment {
+        let name = attachment_name(row, &source);
+        let destination = workspace.join(&name);
+        fs::copy(&source, &destination).map_err(|err| {
+            format!(
+                "copy attachment {} to {}: {err}",
+                source.display(),
+                destination.display()
+            )
+        })?;
+        Some(name)
+    } else {
+        None
+    };
+
+    let mut prompt = row.question.clone();
+    if let Some(name) = &copied_name {
+        prompt.push_str(&format!(
+            "\n\nThe attached file is located at: {}",
+            workspace.join(name).display()
+        ));
+    }
+
+    let session_id = format!("s_gaia_{index}");
+    let log_path = data_dir
+        .join("sessions")
+        .join(format!("{session_id}.jsonl"));
+    if let Some(sessions) = log_path.parent() {
+        fs::create_dir_all(sessions).map_err(|err| format!("create GAIA sessions: {err}"))?;
+    }
+    let store = Arc::new(
+        Store::open(
+            &log_path,
+            StoreOptions {
+                no_fsync: true,
+                ..StoreOptions::default()
+            },
+        )
+        .map_err(|err| format!("open GAIA log: {}", err.message()))?,
+    );
+    let mut options = AgentOptions::new(
+        provider,
+        Arc::clone(&store) as Arc<dyn EventLog>,
+        model,
+        session_id.clone(),
+        workspace.to_string_lossy().into_owned(),
+    );
+    options.system = GAIA_PROMPT.to_string();
+    options.tools = Some(tools.build(&workspace, &data_dir));
+    options.max_steps = GAIA_MAX_STEPS;
+    options.dispatch = crate::telemetry::dispatch(&session_id, model, "gaia-eval");
+    let agent =
+        Agent::new(options).map_err(|err| format!("build GAIA agent: {}", err.message()))?;
+
+    let started = Instant::now();
+    let (result, error) = agent.run(&prompt);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let stats = read_log(&store)?;
+
+    let prediction = result
+        .final_answer
+        .clone()
+        .unwrap_or_else(|| result.last_text.clone());
+    let infra_failed = error
+        .as_ref()
+        .map(|err| is_infra_error(err.message()))
+        .unwrap_or(false);
+    let mut failures = Vec::new();
+    if let Some(err) = &error {
+        failures.push(format!("agent error: {}", err.message()));
+    }
+    if result.reason != "completed" {
+        failures.push(format!("reason is {}", result.reason));
+    }
+    let correct = error.is_none()
+        && result.reason == "completed"
+        && answer_matches(&prediction, &row.final_answer);
+    if !correct && error.is_none() && result.reason == "completed" {
+        failures.push(format!(
+            "expected {:?}, got {:?}",
+            row.final_answer, prediction
+        ));
+    }
+
+    Ok(GaiaTaskReport {
+        task_id: row.task_id.clone(),
+        level: row.level.clone(),
+        correct,
+        infra_failed,
+        prediction,
+        answer: row.final_answer.clone(),
+        steps: result.steps,
+        tool_calls: stats.tool_calls,
+        tool_errors: stats.tool_errors,
+        requests: stats.requests,
+        input_tokens: stats.input_tokens,
+        output_tokens: stats.output_tokens,
+        elapsed_ms,
+        model_ms: stats.model_ms,
+        error: error.map(|err| err.message().to_string()),
+        failures,
+        kept_dir: None,
+    })
+}
+
+fn resolve_gaia_attachment(dataset: &Path, row: &GaiaRow) -> Result<Option<PathBuf>, String> {
+    let file_name = row.file_name.as_deref().map(str::trim).unwrap_or("");
+    let file_path = row.file_path.as_deref().map(str::trim).unwrap_or("");
+    if file_name.is_empty() && file_path.is_empty() {
+        return Ok(None);
+    }
+    let dataset_dir = dataset
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut candidates = Vec::new();
+    if !file_path.is_empty() {
+        candidates.push(dataset_dir.join(file_path));
+    }
+    if !file_name.is_empty() {
+        let name = Path::new(file_name)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(file_name);
+        candidates.push(dataset_dir.join(name));
+        candidates.push(dataset_dir.join("2023").join("validation").join(name));
+        candidates.push(dataset_dir.join("attachments").join(name));
+    }
+    if let Some(found) = candidates.into_iter().find(|candidate| candidate.is_file()) {
+        Ok(Some(found))
+    } else {
+        Err(format!(
+            "attachment {:?} not found next to {}",
+            if file_path.is_empty() {
+                file_name
+            } else {
+                file_path
+            },
+            dataset.display()
+        ))
+    }
+}
+
+fn attachment_name(row: &GaiaRow, source: &Path) -> String {
+    let declared = row
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| Path::new(value).file_name())
+        .and_then(|value| value.to_str());
+    let source_name = source.file_name().and_then(|value| value.to_str());
+    declared
+        .or(source_name)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("attachment")
+        .to_string()
+}
+
+fn normalize_answer(text: &str) -> String {
+    let mut value = text
+        .trim()
+        .trim_matches(['`', '*', '"', '\''])
+        .trim()
+        .to_string();
+    let lower = value.to_ascii_lowercase();
+    for prefix in ["final answer:", "answer:"] {
+        if lower.starts_with(prefix) {
+            value = value[prefix.len()..].trim().to_string();
+            break;
+        }
+    }
+    let mut value = value
+        .trim_matches(['`', '*', '"', '\''])
+        .trim()
+        .to_ascii_lowercase();
+    for prefix in ["the answer is ", "answer is "] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            value = rest.trim().to_string();
+            break;
+        }
+    }
+    let mut value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    for prefix in ["the ", "a ", "an "] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            value = rest.to_string();
+            break;
+        }
+    }
+    value
+        .trim_matches(|character: char| matches!(character, '.' | '!' | '?' | '"' | '\'' | '`'))
+        .to_string()
+}
+
+fn answer_as_number(text: &str) -> Option<f64> {
+    let cleaned = text
+        .chars()
+        .filter(|character| !matches!(character, ',' | '$' | '%'))
+        .collect::<String>();
+    cleaned.trim().parse::<f64>().ok()
+}
+
+fn answer_matches(prediction: &str, answer: &str) -> bool {
+    let prediction = normalize_answer(prediction);
+    let answer = normalize_answer(answer);
+    if prediction.is_empty() {
+        return false;
+    }
+    if prediction == answer {
+        return true;
+    }
+    match (answer_as_number(&prediction), answer_as_number(&answer)) {
+        (Some(left), Some(right)) => (left - right).abs() <= 1e-9,
+        _ => false,
+    }
+}
+
+fn run_live_task(
+    task: &LiveTask,
+    model: &str,
+    provider: Arc<dyn Provider>,
+    tools: &ToolFactory,
+    keep: bool,
+) -> Report {
+    let base = unique_base();
+    let mut report = match run_live_task_inner(task, model, provider, tools, &base) {
         Ok(report) => report,
         Err(message) => failed_live_report(task, message),
     };
@@ -497,6 +1246,7 @@ fn run_live_task_inner(
     task: &LiveTask,
     model: &str,
     provider: Arc<dyn Provider>,
+    tools: &ToolFactory,
     base: &Path,
 ) -> Result<Report, String> {
     let workspace = base.join("workspace");
@@ -529,7 +1279,7 @@ fn run_live_task_inner(
     );
     options.system =
         "You are running a small live eval task. Use a tool when the task names one.".to_string();
-    options.tools = Some(make_tools(&workspace, &data_dir));
+    options.tools = Some(tools.build(&workspace, &data_dir));
     options.max_steps = 10;
     options.dispatch = crate::telemetry::dispatch("s_live_eval", model, "live-eval");
     let agent =
@@ -541,6 +1291,10 @@ fn run_live_task_inner(
     let stats = read_log(&store)?;
     let steps = result.steps;
 
+    let final_text = result
+        .final_answer
+        .clone()
+        .unwrap_or_else(|| result.last_text.clone());
     let mut failures = Vec::new();
     if let Some(err) = &error {
         failures.push(format!("agent error: {}", err.message()));
@@ -548,10 +1302,10 @@ fn run_live_task_inner(
     if result.reason != "completed" {
         failures.push(format!("reason is {}", result.reason));
     }
-    if !task.final_contains.is_empty() && !result.text.contains(task.final_contains) {
+    if !task.final_contains.is_empty() && !final_text.contains(task.final_contains) {
         failures.push(format!(
             "final text {:?} lacks {:?}",
-            result.text, task.final_contains
+            final_text, task.final_contains
         ));
     }
     if let Err(message) = (task.check)(&workspace) {
@@ -568,7 +1322,7 @@ fn run_live_task_inner(
         output_tokens: stats.output_tokens,
         elapsed_ms,
         model_ms: stats.model_ms,
-        final_text: result.text,
+        final_text,
         error: error.as_ref().map(|err| err.message().to_string()),
         failures,
         kept_dir: None,
@@ -873,19 +1627,92 @@ impl ToolRunner for Runner {
     }
 }
 
+/// Builds the same tool surface for every task in one eval run. The net client
+/// is created once: doing it per row would repeat TLS setup and, on a bad CA,
+/// repeat the same failure for every row.
+struct ToolFactory {
+    net: Option<Arc<hearth_net::Client>>,
+    search: Option<hearth_tool::SearchConfig>,
+    note: Option<String>,
+}
+
+impl ToolFactory {
+    fn plain() -> Self {
+        Self {
+            net: None,
+            search: None,
+            note: None,
+        }
+    }
+
+    fn from_config(cfg: &hearth_config::Config) -> Self {
+        let mut factory = Self::plain();
+        let client = hearth_net::Client::new(hearth_net::ClientOptions {
+            ca_file: cfg.ca_file.as_deref().map(PathBuf::from),
+            ..hearth_net::ClientOptions::default()
+        });
+        match client {
+            Ok(client) => {
+                factory.net = Some(Arc::new(client));
+                factory.search = search_config_from_config(cfg);
+            }
+            Err(error) => {
+                factory.note = Some(format!("web tools disabled: {error}"));
+            }
+        }
+        factory
+    }
+
+    fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    fn build(&self, workspace: &Path, data_dir: &Path) -> Arc<dyn ToolRunner> {
+        let mut options = hearth_tool::Options::new(DefaultLimits);
+        options.data_dir = data_dir.to_path_buf();
+        // The eval harness is the only surface that reads `meta.finalAnswer`.
+        // Normal chat deliberately does not advertise this tool.
+        options.final_answer = true;
+        options.net = self.net.clone();
+        options.search = self.search.clone();
+        let registry = Registry::new(hearth_tool::all(&options));
+        let executor = Executor::new(
+            Arc::new(registry),
+            ExecutorOptions {
+                policy: Some(Arc::new(AllowAll) as Arc<dyn hearth_tool::Policy>),
+                workspace: workspace.to_string_lossy().into_owned(),
+                ..ExecutorOptions::default()
+            },
+        );
+        Arc::new(Runner { executor })
+    }
+}
+
+fn search_config_from_config(cfg: &hearth_config::Config) -> Option<hearth_tool::SearchConfig> {
+    let provider = cfg.search.provider.trim().to_ascii_lowercase();
+    let configured = cfg.search.endpoint.trim();
+    let kind = match provider.as_str() {
+        "duckduckgo" | "ddg" => Some(hearth_tool::SearchKind::DuckDuckGo),
+        "bing" => Some(hearth_tool::SearchKind::Bing),
+        _ if !configured.is_empty() => Some(hearth_tool::SearchKind::Json),
+        _ => None,
+    }?;
+    let endpoint = if !configured.is_empty() {
+        configured.to_string()
+    } else if kind == hearth_tool::SearchKind::Bing {
+        "https://www.bing.com/search".to_string()
+    } else {
+        "https://html.duckduckgo.com/html/".to_string()
+    };
+    Some(hearth_tool::SearchConfig {
+        kind,
+        endpoint,
+        key: cfg.search.key.clone(),
+    })
+}
+
 fn make_tools(workspace: &Path, data_dir: &Path) -> Arc<dyn ToolRunner> {
-    let mut options = hearth_tool::Options::new(DefaultLimits);
-    options.data_dir = data_dir.to_path_buf();
-    let registry = Registry::new(hearth_tool::all(&options));
-    let executor = Executor::new(
-        Arc::new(registry),
-        ExecutorOptions {
-            policy: Some(Arc::new(AllowAll) as Arc<dyn hearth_tool::Policy>),
-            workspace: workspace.to_string_lossy().into_owned(),
-            ..ExecutorOptions::default()
-        },
-    );
-    Arc::new(Runner { executor })
+    ToolFactory::plain().build(workspace, data_dir)
 }
 
 fn read_log(store: &Store) -> Result<LogStats, String> {
@@ -1009,6 +1836,7 @@ fn run_task_inner(task: &Task, base: &Path) -> Result<Report, String> {
     let (provider_in, provider_out) = provider.total_usage();
 
     let mut failures = Vec::new();
+    let final_text = result.last_text.clone();
     let error_text = error.as_ref().map(|err| err.message().to_string());
     if let Some(message) = &error_text {
         failures.push(format!("agent error: {message}"));
@@ -1016,10 +1844,10 @@ fn run_task_inner(task: &Task, base: &Path) -> Result<Report, String> {
     if result.reason != "completed" {
         failures.push(format!("reason is {}", result.reason));
     }
-    if !result.text.contains(task.final_contains) {
+    if !final_text.contains(task.final_contains) {
         failures.push(format!(
             "final text {:?} lacks {:?}",
-            result.text, task.final_contains
+            final_text, task.final_contains
         ));
     }
     if stats.tool_calls != task.expected_tool_calls {
@@ -1065,7 +1893,7 @@ fn run_task_inner(task: &Task, base: &Path) -> Result<Report, String> {
         output_tokens: stats.output_tokens,
         elapsed_ms,
         model_ms: stats.model_ms,
-        final_text: result.text,
+        final_text,
         error: error_text,
         failures,
         kept_dir: None,
@@ -1200,5 +2028,197 @@ mod tests {
             "{:?}",
             report.failures
         );
+    }
+
+    #[test]
+    fn gaia_flags_need_a_dataset_and_do_not_mix_with_named_tasks() {
+        for args in [
+            vec!["--gaia-level", "1"],
+            vec!["--gaia-limit", "1"],
+            vec!["--gaia", "rows.json", "--list"],
+            vec!["--gaia", "rows.json", "--task", "answer"],
+            vec!["--gaia", "rows.json", "--live-task", "answer"],
+        ] {
+            let (code, _stdout, stderr) = run_cli(&args);
+            assert_eq!(code, 2, "{args:?}: {stderr}");
+            assert!(stderr.contains("hearth eval:"), "{args:?}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn gaia_loader_reads_the_array_the_hf_wrapper_and_jsonl() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("temp dir");
+        let path = base.join("rows.json");
+
+        fs::write(
+            &path,
+            r#"[
+                {"task_id":"a","Question":"one?","Level":1,"Final answer":"1"},
+                {"task_id":"b","Question":"two?","Level":2,"Final answer":"2",
+                 "file_name":"two.txt","file_path":"2023/validation/two.txt"}
+            ]"#,
+        )
+        .expect("write array");
+        let rows = load_gaia_rows(&path).expect("array");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].level, "1");
+        assert_eq!(rows[1].file_name.as_deref(), Some("two.txt"));
+
+        fs::write(
+            &path,
+            r#"{"rows":[
+                {"row":{"task_id":"c","Question":"three?","Level":"Level 3","Final answer":"3"}}
+            ]}"#,
+        )
+        .expect("write wrapper");
+        let rows = load_gaia_rows(&path).expect("wrapper");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].task_id, "c");
+        assert_eq!(normalize_gaia_level(&rows[0].level).as_deref(), Some("3"));
+
+        fs::write(
+            &path,
+            "{\"task_id\":\"d\",\"Question\":\"four?\",\"Level\":\"1\",\"Final answer\":\"4\"}\n\
+             {\"task_id\":\"e\",\"Question\":\"five?\",\"Level\":\"1\",\"Final answer\":\"5\"}\n",
+        )
+        .expect("write jsonl");
+        let rows = load_gaia_rows(&path).expect("jsonl");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].task_id, "e");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gaia_scoring_is_case_punctuation_and_number_tolerant() {
+        assert!(answer_matches(" Paris. ", "paris"));
+        assert!(answer_matches("**42**", "42"));
+        assert!(answer_matches("42.0", "42"));
+        assert!(answer_matches("the answer is Paris", "Paris"));
+        assert!(!answer_matches("41", "42"));
+        assert!(!answer_matches("", "42"));
+    }
+
+    #[test]
+    fn gaia_infra_errors_do_not_look_like_answers() {
+        assert!(is_infra_error(
+            "llm openai: transport: 由于目标计算机积极拒绝，无法连接。 (os error 10061)"
+        ));
+        assert!(is_infra_error(
+            "llm openai: stream_broken: io: bad chunk size"
+        ));
+        assert!(!is_infra_error("expected \"17\", got \"17000\""));
+    }
+
+    #[test]
+    fn gaia_selection_filters_level_then_limits() {
+        let row = |task_id: &str, level: &str| GaiaRow {
+            task_id: task_id.to_string(),
+            question: "question?".to_string(),
+            level: level.to_string(),
+            final_answer: "answer".to_string(),
+            file_name: None,
+            file_path: None,
+        };
+        let rows = vec![row("a", "1"), row("b", "2"), row("c", "1.0"), row("d", "3")];
+        let selected = select_gaia_rows(rows, Some("1"), Some(2)).expect("selected");
+        assert_eq!(
+            selected
+                .iter()
+                .map(|row| row.task_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "c"]
+        );
+        assert!(select_gaia_rows(vec![row("only", "2")], Some("1"), None).is_err());
+    }
+
+    #[test]
+    fn a_gaia_task_runs_through_the_real_loop_and_scores() {
+        let row = GaiaRow {
+            task_id: "loop-1".to_string(),
+            question: "What is 6 times 7?".to_string(),
+            level: "1".to_string(),
+            final_answer: "42".to_string(),
+            file_name: None,
+            file_path: None,
+        };
+        let provider = Arc::new(ScriptedProvider::new(vec![Step::Final {
+            text: "42",
+            usage: usage(9, 3),
+        }]));
+        let dataset = PathBuf::from("unused-rows.json");
+        let report = run_gaia_task(
+            &row,
+            0,
+            &dataset,
+            "test-model",
+            Arc::clone(&provider) as Arc<dyn Provider>,
+            &ToolFactory::plain(),
+            false,
+        );
+        assert!(report.correct, "{:?}", report.failures);
+        assert_eq!(report.prediction, "42");
+        assert_eq!(report.steps, 1);
+        assert_eq!(report.requests, 1);
+        let requests = provider.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 1);
+        let text = requests[0]
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("What is 6 times 7?"), "{text}");
+    }
+
+    #[test]
+    fn the_eval_tool_factory_exposes_final_answer() {
+        let tools = ToolFactory::plain().build(Path::new("."), Path::new("."));
+        assert!(
+            tools.specs().iter().any(|spec| spec.name == "final_answer"),
+            "eval needs the machine-readable answer tool"
+        );
+    }
+
+    #[test]
+    fn a_gaia_task_copies_an_attachment_and_gives_the_agent_its_path() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("temp dir");
+        let dataset = base.join("rows.json");
+        fs::write(&dataset, "[]").expect("dataset placeholder");
+        fs::write(base.join("notes.txt"), "hearth\n").expect("attachment");
+        let row = GaiaRow {
+            task_id: "attachment-1".to_string(),
+            question: "Read the attached file and answer with its word.".to_string(),
+            level: "1".to_string(),
+            final_answer: "hearth".to_string(),
+            file_name: Some("notes.txt".to_string()),
+            file_path: None,
+        };
+        let provider = Arc::new(ScriptedProvider::new(vec![Step::Final {
+            text: "hearth",
+            usage: usage(9, 3),
+        }]));
+        let report = run_gaia_task(
+            &row,
+            0,
+            &dataset,
+            "test-model",
+            Arc::clone(&provider) as Arc<dyn Provider>,
+            &ToolFactory::plain(),
+            false,
+        );
+        assert!(report.correct, "{:?}", report.failures);
+        let requests = provider.requests.lock().expect("requests");
+        let text = requests[0]
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("The attached file is located at:"), "{text}");
+        assert!(text.contains("notes.txt"), "{text}");
+        let _ = fs::remove_dir_all(&base);
     }
 }

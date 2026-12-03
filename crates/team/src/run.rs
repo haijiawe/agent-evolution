@@ -31,7 +31,8 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,7 @@ pub struct Plan {
     workers: Vec<WorkerSpec>,
     max_parallel: usize,
     mailbox: Option<Mailbox>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Plan {
@@ -70,6 +72,7 @@ impl Plan {
             workers: Vec::new(),
             max_parallel: DEFAULT_MAX_PARALLEL,
             mailbox: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -97,6 +100,20 @@ impl Plan {
     pub fn mailbox(mut self, mailbox: Mailbox) -> Self {
         self.mailbox = Some(mailbox);
         self
+    }
+
+    /// A handle another thread can set to stop the team at the next worker
+    /// boundary. A worker already inside its runner is not interrupted: the
+    /// runner owns that process, and killing it from here would be a different
+    /// promise than the one this flag makes. Every worker that has not started
+    /// yet is reported as cancelled and its claimed task is reopened.
+    pub fn cancel_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
+    /// Has cancellation been requested?
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     /// The team root.
@@ -289,6 +306,7 @@ pub fn run(plan: &Plan, board: &Board, runner: &dyn WorkerRunner) -> Report {
     let scopes = board.warned_scopes();
 
     let permits = Permits::new(plan.parallelism());
+    let stop = Arc::clone(&plan.cancelled);
     let mut outcomes: Vec<WorkerOutcome> = refusals;
     std::thread::scope(|scope| {
         let mut jobs = Vec::with_capacity(runnable.len());
@@ -299,18 +317,23 @@ pub fn run(plan: &Plan, board: &Board, runner: &dyn WorkerRunner) -> Report {
             let root = plan.root();
             let workers_dir = workers_dir.as_path();
             let mailbox = plan.mailbox.as_ref();
+            let stop = Arc::clone(&stop);
             let handle = scope.spawn(move || {
                 permits.acquire();
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    dispatch_one(
-                        worker,
-                        claim.as_ref(),
-                        board,
-                        runner,
-                        root,
-                        workers_dir,
-                        mailbox,
-                    )
+                    if stop.load(Ordering::SeqCst) {
+                        cancelled(worker, claim.as_ref(), board, workers_dir)
+                    } else {
+                        dispatch_one(
+                            worker,
+                            claim.as_ref(),
+                            board,
+                            runner,
+                            root,
+                            workers_dir,
+                            mailbox,
+                        )
+                    }
                 }));
                 permits.release();
                 match outcome {
@@ -399,6 +422,46 @@ fn refused(worker: &WorkerSpec, workers_dir: &Path, note: String) -> WorkerOutco
         claimed: false,
         completed: false,
         failed_task: true,
+        problems,
+    }
+}
+
+/// A worker that never started because cancellation was requested.
+///
+/// The claim is reopened: cancelling a team must not leave tasks `in_progress`
+/// with nobody working on them. The transcript records the request so a later
+/// reader can tell "stopped before start" from "runner failed".
+fn cancelled(
+    worker: &WorkerSpec,
+    claim: Option<&Claimed>,
+    board: &Board,
+    workers_dir: &Path,
+) -> WorkerOutcome {
+    let transcript = workers_dir.join(format!("{}.jsonl", worker.name));
+    let mut problems = Vec::new();
+    let note = "cancelled before start".to_string();
+    write_start(&transcript, worker, &mut problems);
+    write_end(&transcript, worker, false, None, &note, "", &mut problems);
+    if let Some(claim) = claim {
+        if let Err(error) = board.reopen(&claim.id, claim.revision) {
+            problems.push(format!(
+                "worker {:?} was cancelled but task {:?} could not be reopened: {}",
+                worker.name,
+                claim.id,
+                error.message()
+            ));
+        }
+    }
+    WorkerOutcome {
+        report: WorkerReport {
+            name: worker.name.clone(),
+            ok: false,
+            exit: None,
+            note,
+        },
+        claimed: claim.is_some(),
+        completed: false,
+        failed_task: claim.is_some(),
         problems,
     }
 }

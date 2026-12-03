@@ -28,6 +28,10 @@ pub const CODE_SKIPPED: &str = "skipped";
 /// Meta key a tool result may carry to end the turn at this point:
 /// `{"conclude": true}`. The loop never invents it.
 pub const CONCLUDE_META: &str = "conclude";
+/// Meta key a concluding tool uses to hand the evaluator an exact value.
+/// `final_answer` sets it together with [`CONCLUDE_META`]; other tools that
+/// merely end a turn (for example `goal_end`) do not.
+pub const FINAL_ANSWER_META: &str = "finalAnswer";
 /// Cap on the system body written to `session/start` / `session/system`.
 ///
 /// This is a log-size bound, not a model-context bound: the request itself

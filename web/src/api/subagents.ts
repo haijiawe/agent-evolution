@@ -43,6 +43,35 @@ export interface SubagentTree {
   subagents: SubagentRow[];
 }
 
+export interface SubagentSpawnRequest {
+  prompt: string;
+  label?: string;
+}
+
+export interface SubagentSpawnAccepted {
+  session: string;
+  child: string;
+  name: string;
+  accepted: boolean;
+  log: string;
+}
+
+export function parseSpawnAccepted(value: unknown): SubagentSpawnAccepted | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const body = value as Record<string, unknown>;
+  if (body.accepted !== true) return null;
+  const text = (raw: unknown): string => (typeof raw === 'string' ? raw : '');
+  const child = text(body.child);
+  if (child === '') return null;
+  return {
+    session: text(body.session),
+    child,
+    name: text(body.name),
+    accepted: true,
+    log: text(body.log),
+  };
+}
+
 const EMPTY_TREE: SubagentTree = { session: '', count: 0, subagents: [] };
 
 function optionalString(value: unknown): string | undefined {

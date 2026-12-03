@@ -38,6 +38,8 @@ pub mod code {
     pub const UNPROCESSABLE: &str = "unprocessable_entity";
     pub const PRECONDITION_FAILED: &str = "precondition_required";
     pub const METHOD_NOT_ALLOWED: &str = "method_not_allowed";
+    /// A route exists in this build but this process was not wired for it.
+    pub const NOT_IMPLEMENTED: &str = "not_implemented";
     /// The one code whose response also carries a header: `Retry-After` is the
     /// only thing a client can act on, and deriving it from a message string
     /// would make the contract prose load-bearing.

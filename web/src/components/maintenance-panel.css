@@ -1,0 +1,247 @@
+/* 工作树与恢复点：会话工具抽屉里的维护面板。
+ *
+ * 它和 Morrow 的深海面板共用外层抽屉，但内容是操作表不是叙事：行要能扫读，
+ * 危险动作要在同一行里显出重量。这里只用现有主题变量，不引入新色。 */
+
+.hs-maint {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--ink);
+}
+
+.hs-maint-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hs-maint-heading {
+  flex: 1;
+  min-width: 0;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.hs-maint-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.hs-maint-tab {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hs-maint-tab.is-on {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+.hs-maint-close {
+  padding: 4px 0 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hs-maint-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 14px 16px 18px;
+  overflow: auto;
+}
+
+.hs-maint-create {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+
+.hs-maint-field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.hs-maint-field input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+
+.hs-maint-primary,
+.hs-maint-action {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hs-maint-primary {
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--line));
+  background: color-mix(in srgb, var(--gold) 18%, var(--surface));
+}
+
+.hs-maint-primary:disabled,
+.hs-maint-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.hs-maint-danger {
+  color: var(--danger, #b5403a);
+}
+
+.hs-maint-hint {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hs-maint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hs-maint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--surface) 48%, transparent);
+}
+
+.hs-maint-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.hs-maint-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.hs-maint-branch {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hs-maint-tag {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--line));
+  border-radius: 999px;
+  color: color-mix(in srgb, var(--gold) 80%, var(--ink));
+  font-size: 10px;
+}
+
+.hs-maint-path {
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hs-maint-actions {
+  display: flex;
+  flex: none;
+  gap: 5px;
+}
+
+.hs-maint-idle {
+  margin: 18px 4px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.hs-maint-note,
+.hs-maint-error,
+.hs-maint-notice {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.hs-maint-note {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink-muted);
+}
+
+.hs-maint-error {
+  background: color-mix(in srgb, var(--danger, #b5403a) 12%, transparent);
+  color: var(--danger, #b5403a);
+}
+
+.hs-maint-notice {
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  color: var(--ink);
+}
+
+@media (max-width: 620px) {
+  .hs-maint-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .hs-maint-actions {
+    justify-content: flex-end;
+  }
+}

@@ -241,10 +241,20 @@ impl Server {
     pub(super) fn authorize(&self, request: &Request) -> ApiResult<()> {
         if let Some(value) = request.header("Authorization") {
             let trimmed = value.trim();
-            if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-                let candidate = trimmed[7..].trim();
-                if constant_time_eq(candidate.as_bytes(), self.shared.token.as_bytes()) {
-                    return Ok(());
+            // `get` is the byte-boundary-safe form: a header with a non-ASCII
+            // character at byte 7 must be a 401, not a string-slice panic. The
+            // server token is generated from ASCII, so a non-ASCII credential
+            // cannot match it.
+            if trimmed.is_ascii() {
+                if let Some(candidate) = trimmed
+                    .get(..7)
+                    .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+                    .and_then(|_| trimmed.get(7..))
+                {
+                    let candidate = candidate.trim();
+                    if constant_time_eq(candidate.as_bytes(), self.shared.token.as_bytes()) {
+                        return Ok(());
+                    }
                 }
             }
         }

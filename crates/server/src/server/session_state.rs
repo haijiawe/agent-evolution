@@ -82,6 +82,7 @@ impl SessionState {
         if event.seq > self.last_seq {
             self.last_seq = event.seq;
         }
+        hearth_agent::inbox::apply(&mut self.inbox, event);
         let payload = event.payload.as_ref();
         match event.typ.as_str() {
             "session/start" => {

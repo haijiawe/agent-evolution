@@ -1,0 +1,437 @@
+//! Build the read-only provider snapshot served by `GET /api/providers`.
+//!
+//! This lives in the CLI because it is the only layer allowed to read
+//! `config.json`, the subscription catalogue and the token file. The HTTP crate
+//! receives the finished [`ProviderReport`] through `Options::providers`; it
+//! never learns how to find a key.
+//!
+//! The report answers four operator questions without exposing a secret:
+//! which line is running, which model it asks for, which endpoint and wire
+//! dialect it speaks, and *where* a credential was found. The catalogue is
+//! included so a reader can see the alternatives without opening the source.
+
+use hearth_config::subscription::{self, SubscriptionLine};
+use hearth_config::Config;
+use hearth_server::{ProviderAccount, ProviderLine, ProviderReport, ProviderRoute};
+
+/// What a credential probe saw. Kept explicit so tests do not read the
+/// operator's real environment or token file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CredentialProbe {
+    pub token_file: bool,
+    /// `HEARTH_API_KEY` is set and non-blank.
+    pub api_key: bool,
+}
+
+impl CredentialProbe {
+    /// Probe the process environment and the token file the OAuth runtime would
+    /// use. The token value is never returned or shown; only its `preset` is
+    /// compared with the line this process will call. A file left by another
+    /// line therefore does not make the panel claim this line is logged in.
+    pub fn detect(cfg: &Config) -> Self {
+        let token_file = if crate::oauth_applies(cfg) {
+            let wanted = cfg.oauth.resolved().preset_name();
+            crate::oauth::stored_preset(cfg)
+                .ok()
+                .flatten()
+                .is_some_and(|preset| {
+                    subscription::canonical_alias(&preset.to_ascii_lowercase())
+                        == subscription::canonical_alias(&wanted.to_ascii_lowercase())
+                })
+        } else {
+            false
+        };
+        let api_key = std::env::var("HEARTH_API_KEY")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        Self {
+            token_file,
+            api_key,
+        }
+    }
+}
+
+/// Build the snapshot for a process that resolved `model` at startup.
+pub fn report(cfg: &Config, model: &str) -> ProviderReport {
+    report_with(cfg, model, CredentialProbe::detect(cfg))
+}
+
+/// Build the snapshot with an explicit probe. Public for tests and for callers
+/// that already know their credential state.
+pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> ProviderReport {
+    let id = active_id(cfg);
+    let line = subscription::find(&id);
+    let label = line
+        .map(|line| line.label.to_string())
+        .unwrap_or_else(|| default_label(&id));
+    let auth = auth_of(line);
+    let credential = credential_for(&auth, probe);
+    let options = crate::llm_options(cfg);
+    let api = api_name(options.api, &id);
+    let endpoint = endpoint_label(&options.base_url);
+
+    let fallback = cfg
+        .fallback
+        .iter()
+        .map(|route| {
+            let provider = canonical(if route.provider.trim().is_empty() {
+                &id
+            } else {
+                route.provider.trim()
+            });
+            let route_line = subscription::find(&provider);
+            let route_endpoint = if !route.base_url.trim().is_empty() {
+                endpoint_label(&route.base_url)
+            } else if route.provider.trim().is_empty() {
+                String::new()
+            } else {
+                route_line
+                    .map(|line| endpoint_label(line.base_url))
+                    .unwrap_or_default()
+            };
+            let (auth, credential) = if route.api_key_env.trim().is_empty() {
+                // A fallback without its own key variable is not separately
+                // verified: it reuses whatever credential the primary line
+                // resolved. Saying `inherited` is the honest fact; copying the
+                // primary label would claim this route found that source itself.
+                ("primary".to_string(), "inherited".to_string())
+            } else {
+                let present = std::env::var(route.api_key_env.trim())
+                    .map(|value| !value.trim().is_empty())
+                    .unwrap_or(false);
+                (
+                    "api-key".to_string(),
+                    if present { "environment" } else { "missing" }.to_string(),
+                )
+            };
+            ProviderRoute {
+                name: route.name.trim().to_string(),
+                provider,
+                model: route.model.trim().to_string(),
+                endpoint: route_endpoint,
+                auth,
+                credential,
+            }
+        })
+        .collect();
+
+    let lines = subscription::LINES
+        .iter()
+        .map(|line| {
+            let accounts = crate::oauth::accounts_for_line(cfg, line.id)
+                .into_iter()
+                .map(|account| ProviderAccount {
+                    active: line.id == id && account.id == cfg.oauth.account.trim(),
+                    id: account.id,
+                    label: account.label,
+                })
+                .collect();
+            ProviderLine {
+                id: line.id.to_string(),
+                label: line.label.to_string(),
+                api: line.api.as_str().to_string(),
+                endpoint: endpoint_label(line.base_url),
+                auth: auth_of(Some(line)),
+                active: line.id == id,
+                accounts,
+            }
+        })
+        .collect();
+
+    let account = if crate::oauth_applies(cfg) {
+        cfg.oauth.account.trim().to_string()
+    } else {
+        String::new()
+    };
+    ProviderReport {
+        available: true,
+        provider: id,
+        account,
+        account_separated: cfg.oauth.token_file.trim().is_empty(),
+        label,
+        model: model.trim().to_string(),
+        api,
+        endpoint,
+        auth,
+        credential,
+        context_window_tokens: cfg.context.context_window_tokens,
+        max_output_tokens: cfg.context.max_output_tokens,
+        fallback,
+        lines,
+        note: "snapshot from process start; edit config.json and restart to change".to_string(),
+    }
+}
+
+/// The canonical line id the process is using.
+///
+/// Order matters: `config.provider` is the operator's explicit dialect, then the
+/// OAuth preset (which is what a token login records), then `HEARTH_PROVIDER`,
+/// then the historical OpenAI-compatible default.
+fn active_id(cfg: &Config) -> String {
+    let explicit = cfg.provider.trim();
+    if !explicit.is_empty() {
+        return canonical(explicit);
+    }
+    let preset = cfg.oauth.preset_name();
+    if !preset.trim().is_empty() {
+        return canonical(&preset);
+    }
+    let env = std::env::var("HEARTH_PROVIDER").unwrap_or_default();
+    if env.trim().is_empty() {
+        "openai".to_string()
+    } else {
+        canonical(env.trim())
+    }
+}
+
+fn canonical(name: &str) -> String {
+    subscription::canonical_alias(&name.trim().to_ascii_lowercase()).to_string()
+}
+
+fn default_label(id: &str) -> String {
+    if id == "openai" {
+        "OpenAI-compatible".to_string()
+    } else {
+        id.to_string()
+    }
+}
+
+fn auth_of(line: Option<&SubscriptionLine>) -> String {
+    match line.map(|line| line.auth) {
+        Some(subscription::AuthKind::ApiKey) => "api-key",
+        Some(subscription::AuthKind::OAuth) => "oauth",
+        Some(subscription::AuthKind::WorkBuddy) => "workbuddy",
+        // An unknown gateway has no catalogue entry; it is OpenAI-compatible
+        // with a key unless the OAuth section says otherwise. The caller uses
+        // the endpoint and credential fields to tell the rest.
+        None => "api-key",
+    }
+    .to_string()
+}
+
+fn credential_for(auth: &str, probe: CredentialProbe) -> String {
+    if probe.token_file {
+        return "token-file".to_string();
+    }
+    if auth == "oauth" || auth == "workbuddy" {
+        // A static environment key cannot stand in for a subscription token:
+        // `llm_options` installs the token provider, not the environment key.
+        return "missing".to_string();
+    }
+    if probe.api_key {
+        "environment".to_string()
+    } else {
+        "missing".to_string()
+    }
+}
+
+fn api_name(api: Option<hearth_llm::Api>, id: &str) -> String {
+    let name = match api {
+        Some(hearth_llm::Api::OpenAi) => "openai",
+        Some(hearth_llm::Api::Anthropic) => "anthropic",
+        Some(hearth_llm::Api::Gemini) => "gemini",
+        Some(hearth_llm::Api::Responses) => "responses",
+        Some(hearth_llm::Api::Codex) => "codex",
+        None => match id {
+            "anthropic" => "anthropic",
+            "openai-codex" => "codex",
+            "gemini" => "gemini",
+            _ => "openai",
+        },
+    };
+    name.to_string()
+}
+
+/// Keep only the authority. A base URL can carry a query, a path or credentials;
+/// none of those belong in a status pane.
+fn endpoint_label(url: &str) -> String {
+    crate::provider_label(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_config::FallbackRouteConfig;
+
+    fn config() -> Config {
+        Config::defaults()
+    }
+
+    #[test]
+    fn a_token_file_from_another_line_is_not_reported_as_this_lines_credential() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-provider-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = Config::defaults();
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.provider = "glm-coding-plan-key".into();
+        cfg.oauth.preset = "glm-coding-plan-key".into();
+        crate::oauth::save_api_key(&cfg, "glm-coding-plan-key", "foreign-key")
+            .expect("seed foreign key");
+
+        cfg.provider = "glm-coding-plan-key-intl".into();
+        cfg.oauth.preset = "glm-coding-plan-key-intl".into();
+        assert!(
+            !CredentialProbe::detect(&cfg).token_file,
+            "a foreign token file must not make this line look logged in"
+        );
+
+        crate::oauth::save_api_key(&cfg, "glm-coding-plan-key-intl", "own-key")
+            .expect("seed own key");
+        assert!(
+            CredentialProbe::detect(&cfg).token_file,
+            "a matching token file is this line's credential"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_catalog_line_is_named_with_its_wire_and_auth_kind() {
+        let mut cfg = config();
+        cfg.provider = "anthropic".into();
+        cfg.model = "claude-sonnet-4".into();
+        let report = report_with(
+            &cfg,
+            "claude-sonnet-4",
+            CredentialProbe {
+                token_file: true,
+                api_key: false,
+            },
+        );
+        assert!(report.available);
+        assert_eq!(report.provider, "anthropic");
+        assert_eq!(report.label, "Claude subscription");
+        assert_eq!(report.api, "anthropic");
+        assert_eq!(report.endpoint, "api.anthropic.com");
+        assert_eq!(report.auth, "oauth");
+        assert_eq!(report.credential, "token-file");
+        assert!(report
+            .lines
+            .iter()
+            .any(|line| line.id == "anthropic" && line.active));
+        assert_eq!(
+            report.lines.len(),
+            subscription::LINES.len(),
+            "the catalogue is the whole catalogue, not a filtered view"
+        );
+    }
+
+    #[test]
+    fn an_api_key_line_can_be_served_by_the_environment_without_exposing_it() {
+        let mut cfg = config();
+        cfg.provider = "relayone".into();
+        let report = report_with(
+            &cfg,
+            "relay-model",
+            CredentialProbe {
+                token_file: false,
+                api_key: true,
+            },
+        );
+        assert_eq!(report.provider, "relayone");
+        assert_eq!(report.auth, "api-key");
+        assert_eq!(report.credential, "environment");
+        let json = serde_json::to_string(&report).expect("encode");
+        assert!(!json.contains("HEARTH_API_KEY"));
+        assert!(!json.contains("relay-model-secret"));
+    }
+
+    #[test]
+    fn an_oauth_line_without_a_token_does_not_claim_the_environment_key_works() {
+        let mut cfg = config();
+        cfg.provider = "anthropic".into();
+        let report = report_with(
+            &cfg,
+            "m",
+            CredentialProbe {
+                token_file: false,
+                api_key: true,
+            },
+        );
+        assert_eq!(report.auth, "oauth");
+        assert_eq!(report.credential, "missing");
+    }
+
+    #[test]
+    fn an_empty_default_token_file_is_not_a_credential() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-provider-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp data dir");
+        std::fs::write(dir.join("oauth.json"), "{}").expect("write stray token file");
+        let mut cfg = config();
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        assert!(
+            !CredentialProbe::detect(&cfg).token_file,
+            "a file the client would never read is not a credential"
+        );
+        cfg.oauth.preset = "anthropic".into();
+        assert!(
+            !CredentialProbe::detect(&cfg).token_file,
+            "an empty token file is not a credential even when OAuth is configured"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_routes_keep_their_order_and_never_copy_a_key() {
+        let mut cfg = config();
+        cfg.provider = "openai".into();
+        cfg.fallback = vec![
+            FallbackRouteConfig {
+                name: "backup".into(),
+                provider: "anthropic".into(),
+                model: "claude-haiku".into(),
+                base_url: "https://backup.example.com/v1".into(),
+                api_key_env: "BACKUP_KEY".into(),
+            },
+            FallbackRouteConfig {
+                name: "same-line".into(),
+                ..FallbackRouteConfig::default()
+            },
+        ];
+        let report = report_with(
+            &cfg,
+            "primary-model",
+            CredentialProbe {
+                token_file: false,
+                api_key: false,
+            },
+        );
+        assert_eq!(report.fallback.len(), 2);
+        assert_eq!(report.fallback[0].name, "backup");
+        assert_eq!(report.fallback[0].provider, "anthropic");
+        assert_eq!(report.fallback[0].endpoint, "backup.example.com");
+        assert_eq!(report.fallback[0].auth, "api-key");
+        assert_eq!(report.fallback[0].credential, "missing");
+        assert_eq!(report.fallback[1].name, "same-line");
+        assert_eq!(report.fallback[1].auth, "primary");
+        assert_eq!(report.fallback[1].credential, "inherited");
+        assert!(!serde_json::to_string(&report)
+            .expect("encode")
+            .contains("BACKUP_KEY"));
+    }
+
+    #[test]
+    fn an_unknown_gateway_is_still_described_honestly() {
+        let mut cfg = config();
+        cfg.provider = "my-gateway".into();
+        let report = report_with(
+            &cfg,
+            "m",
+            CredentialProbe {
+                token_file: false,
+                api_key: true,
+            },
+        );
+        assert_eq!(report.provider, "my-gateway");
+        assert_eq!(report.label, "my-gateway");
+        assert_eq!(report.auth, "api-key");
+        assert_eq!(report.credential, "environment");
+    }
+}

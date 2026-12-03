@@ -1,8 +1,8 @@
-// 设置页：外观、过程可见性、工作台、能力、沙箱与审批、关于。
+// 设置页：外观、过程可见性、模型与线路、工作台、能力、沙箱与审批、关于。
 //
 // 形状是设置工作台：左侧是 tablist，右侧一次只显示一节。这里没有改成路由，
 // 因为设置页还没有深链需求，为它加一套 hash 规则会和 App.tsx 的路由抢所有权。
-// 六节仍全部留在 DOM 里，但未选中的节带 hidden，读屏和 Tab 顺序都不会穿过它们。
+// 七节仍全部留在 DOM 里，但未选中的节带 hidden，读屏和 Tab 顺序都不会穿过它们。
 //
 // 三条设计约束，写在源代码里因为它们会被读者质疑：
 //
@@ -20,6 +20,7 @@ import { HearthClient, captureToken } from '../api/client';
 import { fetchHealth } from '../api/health';
 import type { Health, WorkbenchInfo } from '../api/types';
 import type { CapabilityReport } from '../api/capabilities';
+import type { ProviderReport } from '../api/providers';
 import { preferencesStore } from '../state/preferences';
 import {
   DEFAULT_FONT_SIZES,
@@ -33,7 +34,9 @@ import { CapabilityLists } from './settings/CapabilityLists';
 import { ChoiceCard } from './settings/ChoiceCard';
 import { FontSizeRow } from './settings/FontSizeRow';
 import { PacksList } from './settings/PacksList';
+import { ProviderSection } from './settings/ProviderSection';
 import { SectionShell } from './settings/SectionShell';
+import { CapabilityAdmin } from './settings/CapabilityAdmin';
 import '../styles/settings.css';
 import { setLocale, useLocale, t as ui } from '../i18n';
 
@@ -100,6 +103,7 @@ const PROCESS_CHOICES: readonly ProcessChoice[] = [
 const SECTION_LINKS = [
   { id: 'appearance', label: 'settings.section.appearance', glyph: '◐' },
   { id: 'process', label: 'settings.section.process', glyph: '≡' },
+  { id: 'provider', label: 'settings.section.provider', glyph: '◇' },
   { id: 'workbenches', label: 'settings.section.workbenches', glyph: '▦' },
   { id: 'capabilities', label: 'settings.section.capabilities', glyph: '✦' },
   { id: 'sandbox', label: 'settings.section.sandbox', glyph: '⚿' },
@@ -140,6 +144,12 @@ interface ReportState {
   error: string | null;
 }
 
+interface ProvidersState {
+  report: ProviderReport | null;
+  loading: boolean;
+  error: string | null;
+}
+
 interface HealthState {
   health: Health | null;
   loading: boolean;
@@ -175,6 +185,8 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
 
   const [report, setReport] = useState<ReportState>({ report: null, loading: true, error: null });
   const [reportSeq, setReportSeq] = useState(0);
+  const [providers, setProviders] = useState<ProvidersState>({ report: null, loading: true, error: null });
+  const [providersSeq, setProvidersSeq] = useState(0);
 
   // 版本没有「重试」按钮：它只影响这一节的一行字，读不到就写「读不到」，
   // 所以这里没有序号——加一个永远不会被调的 setState 只是噪音。
@@ -276,6 +288,35 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
   useEffect(() => {
     if (panelRef.current !== null) panelRef.current.scrollTop = 0;
   }, [activeSection]);
+
+  // 线路是进程级快照，但只在第一次打开这一节时读：默认页不必为一个没看的面板
+  // 发请求。每次重新进入都重读，因为设置页关掉再打开可能已经重启过进程。
+  useEffect(() => {
+    if (activeSection !== 'provider') return;
+    let live = true;
+    setProviders((current) => ({ ...current, loading: true, error: null }));
+    clientFor()
+      .providers()
+      .then(
+        (value) => {
+          if (!live) return;
+          setProviders({ report: value, loading: false, error: null });
+        },
+        (error: unknown) => {
+          if (!live) return;
+          setProviders((current) => ({
+            report: current.report,
+            loading: false,
+            error: messageOf(error, ui('settings.provider.error')),
+          }));
+        },
+      );
+    return () => {
+      live = false;
+    };
+    // clientFor 是稳定引用；把它列进依赖只会让 lint 满意，不会让请求更正确。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, providersSeq]);
 
   // Esc 关闭是 dialog 的基本约定；点击遮罩也关闭，两个入口都走同一个 onBack。
   useEffect(() => {
@@ -521,6 +562,24 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
           </SectionShell>
 
           <SectionShell
+            id="provider"
+            title={ui('settings.section.provider')}
+            lead={ui('settings.provider.lead')}
+            active={activeSection === 'provider'}
+          >
+            <ProviderSection
+              report={providers.report}
+              loading={providers.loading}
+              error={providers.error}
+              writer={clientFor()}
+              models={() => clientFor().providerModels()}
+              onRetry={() => {
+                setProvidersSeq((value) => value + 1);
+              }}
+            />
+          </SectionShell>
+
+          <SectionShell
             id="workbenches"
             title={ui('ui.8483cd2b08')}
             lead={ui('ui.28747b7434')}
@@ -582,6 +641,7 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
                 setReportSeq((n) => n + 1);
               }}
             />
+            <CapabilityAdmin client={clientFor()} />
           </SectionShell>
 
           <SectionShell

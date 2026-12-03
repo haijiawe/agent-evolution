@@ -1,0 +1,897 @@
+//! `POST` control routes against a real loopback listener.
+//!
+//! The fixture replaces the CLI with a fake [`Admin`]: the server's job is the
+//! policy (does this child belong to this parent, is it continuable, is the
+//! board name one segment), and the fake proves the request reaches a process
+//! boundary at all. Interrupt is real: it writes the same marker file the
+//! runner polls.
+
+use hearth_server::api::Options;
+use hearth_server::control_route::{
+    Admin, GithubCredentialStatus, McpEntry, McpInstallRequest, McpReport, MutationReply,
+    PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillEntry, SkillInstallRequest,
+    SkillsReport, SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest,
+    TeamRoster, TeamRosterEntry, TeamStopReply,
+};
+use hearth_server::Server;
+use hearth_subagent::{CatalogEntry, Mode};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+struct TempGuard(PathBuf);
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct FakeAdmin {
+    prompts: Mutex<Vec<(String, String, String)>>,
+    dispatches: Mutex<Vec<TeamDispatchRequest>>,
+    stops: Mutex<Vec<String>>,
+    rosters: Mutex<u32>,
+    publishes: Mutex<Vec<(String, PrPublishRequest)>>,
+    spawns: Mutex<Vec<(String, String, String, SubagentSpawnRequest)>>,
+    skill_toggles: Mutex<Vec<(String, bool)>>,
+    mcp_toggles: Mutex<Vec<(String, bool)>>,
+    mcp_installs: Mutex<Vec<McpInstallRequest>>,
+    mcp_removes: Mutex<Vec<String>>,
+    credential: Mutex<Option<String>>,
+    credential_writes: Mutex<Vec<String>>,
+}
+
+impl Admin for FakeAdmin {
+    fn team_roster(&self) -> Result<TeamRoster, Problem> {
+        *self.rosters.lock().expect("rosters") += 1;
+        Ok(TeamRoster {
+            roots: vec!["C:/roster".into()],
+            teams: vec![TeamRosterEntry {
+                slug: "reviewers".into(),
+                name: "Reviewers".into(),
+                description: "read the diff".into(),
+                members: vec!["reviewer".into()],
+            }],
+        })
+    }
+
+    fn spawn_subagent(
+        &self,
+        parent: &str,
+        child: &str,
+        name: &str,
+        request: &SubagentSpawnRequest,
+    ) -> Result<SubagentSpawnReply, Problem> {
+        self.spawns.lock().expect("spawns").push((
+            parent.to_string(),
+            child.to_string(),
+            name.to_string(),
+            request.clone(),
+        ));
+        Ok(SubagentSpawnReply {
+            session: parent.to_string(),
+            child: child.to_string(),
+            name: name.to_string(),
+            accepted: true,
+            log: format!("C:/data/subagents/{child}.log"),
+        })
+    }
+
+    fn prompt_child(&self, parent: &str, child: &str, text: &str) -> Result<PromptReply, Problem> {
+        self.prompts.lock().expect("prompts").push((
+            parent.to_string(),
+            child.to_string(),
+            text.to_string(),
+        ));
+        Ok(PromptReply {
+            child: child.to_string(),
+            accepted: true,
+        })
+    }
+
+    fn skills(&self) -> Result<SkillsReport, Problem> {
+        Ok(SkillsReport {
+            roots: vec!["C:/skills".into()],
+            skills: vec![
+                SkillEntry {
+                    name: "review".into(),
+                    description: "read the diff".into(),
+                    root: "C:/skills".into(),
+                    dir: "C:/skills/review".into(),
+                    path: "C:/skills/review/SKILL.md".into(),
+                    enabled: true,
+                },
+                SkillEntry {
+                    name: "quiet".into(),
+                    description: String::new(),
+                    root: "C:/skills".into(),
+                    dir: "C:/skills/quiet".into(),
+                    path: "C:/skills/quiet/SKILL.md.disabled".into(),
+                    enabled: false,
+                },
+            ],
+        })
+    }
+
+    fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
+        self.skill_toggles
+            .lock()
+            .expect("skill toggles")
+            .push((name.to_string(), enabled));
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled,
+            message: format!("{name}: {}", if enabled { "enabled" } else { "disabled" }),
+        })
+    }
+
+    fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem> {
+        if request.from.trim().is_empty() {
+            return Err(Problem::Invalid(
+                "an install needs a source directory".into(),
+            ));
+        }
+        Ok(MutationReply {
+            name: "installed".into(),
+            enabled: true,
+            message: "copied".into(),
+        })
+    }
+
+    fn mcp(&self) -> Result<McpReport, Problem> {
+        Ok(McpReport {
+            servers: vec![McpEntry {
+                name: "filesystem".into(),
+                transport: "stdio".into(),
+                command: vec!["npx".into(), "-y".into(), "server".into()],
+                url: String::new(),
+                enabled: true,
+                complete: true,
+                problem: String::new(),
+            }],
+        })
+    }
+
+    fn set_mcp_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
+        self.mcp_toggles
+            .lock()
+            .expect("mcp toggles")
+            .push((name.to_string(), enabled));
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled,
+            message: format!("{name}: {}", if enabled { "enabled" } else { "disabled" }),
+        })
+    }
+
+    fn install_mcp(&self, request: &McpInstallRequest) -> Result<MutationReply, Problem> {
+        self.mcp_installs
+            .lock()
+            .expect("mcp installs")
+            .push(request.clone());
+        Ok(MutationReply {
+            name: request.name.clone(),
+            enabled: true,
+            message: "written".into(),
+        })
+    }
+
+    fn remove_mcp(&self, name: &str) -> Result<MutationReply, Problem> {
+        self.mcp_removes
+            .lock()
+            .expect("mcp removes")
+            .push(name.to_string());
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled: false,
+            message: "removed".into(),
+        })
+    }
+
+    fn dispatch_team(&self, request: &TeamDispatchRequest) -> Result<TeamDispatchReply, Problem> {
+        self.dispatches
+            .lock()
+            .expect("dispatches")
+            .push(request.clone());
+        Ok(TeamDispatchReply {
+            team: request.team.clone(),
+            board: format!("{}-20261203-120000", request.team),
+            pid: 4242,
+            log: "C:/data/teams/demo.log".into(),
+        })
+    }
+
+    fn retry_team(
+        &self,
+        board: &str,
+        request: &TeamDispatchRequest,
+    ) -> Result<TeamDispatchReply, Problem> {
+        self.dispatches
+            .lock()
+            .expect("dispatches")
+            .push(request.clone());
+        if board == "missing-20261203-120000" {
+            return Err(Problem::NotFound);
+        }
+        Ok(TeamDispatchReply {
+            team: request.team.clone(),
+            board: board.to_string(),
+            pid: 4243,
+            log: "C:/data/teams/demo.log".into(),
+        })
+    }
+
+    fn stop_team(&self, board: &str) -> Result<TeamStopReply, Problem> {
+        self.stops.lock().expect("stops").push(board.to_string());
+        if board == "gone-20261203-120000" {
+            return Err(Problem::Conflict("the team already finished".into()));
+        }
+        if board == "old-20261203-120000" {
+            return Ok(TeamStopReply {
+                board: board.to_string(),
+                stopped: false,
+                requested: true,
+            });
+        }
+        Ok(TeamStopReply {
+            board: board.to_string(),
+            stopped: true,
+            requested: true,
+        })
+    }
+
+    fn github_credential(&self) -> Result<GithubCredentialStatus, Problem> {
+        let saved = self
+            .credential
+            .lock()
+            .expect("credential")
+            .as_ref()
+            .is_some();
+        Ok(GithubCredentialStatus {
+            available: true,
+            saved,
+            backend: "fake-credential-store".into(),
+            note: if saved {
+                "saved".into()
+            } else {
+                "none saved".into()
+            },
+        })
+    }
+
+    fn set_github_credential(&self, token: &str) -> Result<GithubCredentialStatus, Problem> {
+        if token.trim().is_empty() {
+            return Err(Problem::Invalid("a credential needs a token".into()));
+        }
+        *self.credential.lock().expect("credential") = Some(token.to_string());
+        self.credential_writes
+            .lock()
+            .expect("credential writes")
+            .push(token.to_string());
+        self.github_credential()
+    }
+
+    fn remove_github_credential(&self) -> Result<GithubCredentialStatus, Problem> {
+        *self.credential.lock().expect("credential") = None;
+        self.github_credential()
+    }
+
+    fn publish_pr(
+        &self,
+        session: &str,
+        request: &PrPublishRequest,
+    ) -> Result<PrPublishReply, Problem> {
+        self.publishes
+            .lock()
+            .expect("publishes")
+            .push((session.to_string(), request.clone()));
+        Ok(PrPublishReply {
+            session: session.to_string(),
+            accepted: true,
+            log: format!("C:/data/pull-requests/{session}.log"),
+        })
+    }
+}
+
+struct Fixture {
+    addr: String,
+    token: String,
+    server: Server,
+    data_dir: PathBuf,
+    admin: Arc<FakeAdmin>,
+    _temp: TempGuard,
+}
+
+impl Fixture {
+    fn start(label: &str, wired: bool) -> Self {
+        let data_dir = std::env::temp_dir().join(format!(
+            "hearth-control-route-{}-{}-{}",
+            label,
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let admin = Arc::new(FakeAdmin::default());
+        let options = Options {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: data_dir.clone(),
+            version: "control-route-test".to_string(),
+            poll_interval: Duration::from_millis(2),
+            delta_interval: Duration::from_millis(2),
+            control_admin: if wired {
+                Some(admin.clone() as Arc<dyn Admin>)
+            } else {
+                None
+            },
+            ..Options::default()
+        };
+        let server = Server::new(options).expect("start server");
+        let worker = server.clone();
+        thread::spawn(move || {
+            let _ = worker.listen_and_serve();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let addr = loop {
+            if let Some(addr) = server.addr() {
+                break addr;
+            }
+            assert!(Instant::now() < deadline, "server did not bind");
+            thread::sleep(Duration::from_millis(2));
+        };
+        Self {
+            addr,
+            token: server.token().to_string(),
+            server,
+            data_dir: data_dir.clone(),
+            admin,
+            _temp: TempGuard(data_dir),
+        }
+    }
+
+    fn api(&self, method: &str, path: &str) -> (u16, Vec<u8>) {
+        self.api_body(method, path, None)
+    }
+
+    fn api_body(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
+        let bearer = format!("Bearer {}", self.token);
+        let origin = format!("http://{}", self.addr);
+        let bytes = body.map(|body| serde_json::to_vec(body).expect("encode"));
+        let length = bytes.as_ref().map(Vec::len).unwrap_or(0);
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\nOrigin: {origin}\r\nAuthorization: {bearer}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {length}\r\n\r\n",
+            self.addr
+        );
+        let mut stream = TcpStream::connect(&self.addr).expect("connect");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        stream.write_all(request.as_bytes()).expect("write request");
+        if let Some(bytes) = bytes {
+            stream.write_all(&bytes).expect("write body");
+        }
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read response");
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("header terminator");
+        let head = std::str::from_utf8(&response[..split]).expect("utf8 head");
+        let status = head
+            .split("\r\n")
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .expect("status");
+        (status, response[split + 4..].to_vec())
+    }
+
+    fn api_without_origin(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
+        let bearer = format!("Bearer {}", self.token);
+        let bytes = body.map(|body| serde_json::to_vec(body).expect("encode"));
+        let length = bytes.as_ref().map(Vec::len).unwrap_or(0);
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\nAuthorization: {bearer}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {length}\r\n\r\n",
+            self.addr
+        );
+        let mut stream = TcpStream::connect(&self.addr).expect("connect");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        stream.write_all(request.as_bytes()).expect("write request");
+        if let Some(bytes) = bytes {
+            stream.write_all(&bytes).expect("write body");
+        }
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read response");
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("header terminator");
+        let head = std::str::from_utf8(&response[..split]).expect("utf8 head");
+        let status = head
+            .split("\r\n")
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .expect("status");
+        (status, response[split + 4..].to_vec())
+    }
+
+    fn create_session(&self) -> String {
+        let workspace = self.data_dir.join("workspace");
+        let _ = fs::create_dir_all(&workspace);
+        let body = json!({
+            "workspace": workspace.to_string_lossy(),
+            "model": "control-route-model",
+        });
+        let (status, bytes) = self.api_body("POST", "/api/sessions", Some(&body));
+        assert_eq!(
+            status,
+            201,
+            "create failed: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let value: Value = serde_json::from_slice(&bytes).expect("decode create");
+        value["session"]["id"].as_str().expect("id").to_string()
+    }
+
+    fn catalog(&self, parent: &str, child: &str, mode: Mode) {
+        let entry = CatalogEntry::new(child, mode).with_name(child);
+        self.server
+            .append_event(parent, &entry.event(parent))
+            .expect("append catalog");
+        // A catalog row can outlive its log; the prompt route checks the log is
+        // there before starting a process, so the fixture creates an empty one.
+        let sessions = self.data_dir.join("sessions");
+        fs::create_dir_all(&sessions).expect("sessions dir");
+        fs::write(sessions.join(format!("{child}.jsonl")), "").expect("child log");
+    }
+}
+
+#[test]
+fn a_new_subagent_gets_an_id_a_name_and_a_catalog_row_before_the_process_starts() {
+    let fixture = Fixture::start("spawn", true);
+    let parent = fixture.create_session();
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents"),
+        Some(&json!({"prompt": "  summarise the tree  ", "label": "note"})),
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["accepted"], json!(true));
+    let child = value["child"].as_str().expect("child id").to_string();
+    assert_eq!(value["name"], json!("agent-1"));
+    assert!(value["log"].as_str().unwrap_or("").ends_with(".log"));
+
+    let calls = fixture.admin.spawns.lock().expect("spawns");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, parent);
+    assert_eq!(calls[0].1, child);
+    assert_eq!(calls[0].2, "agent-1");
+    assert_eq!(calls[0].3.prompt, "summarise the tree");
+    assert_eq!(calls[0].3.label, "note");
+    drop(calls);
+
+    // The parent log now carries the row, and the tree route reads it as a child
+    // even though no process in this test ever writes the child log.
+    let (status, bytes) =
+        fixture.api_body("GET", &format!("/api/sessions/{parent}/subagents"), None);
+    assert_eq!(status, 200);
+    let tree: Value = serde_json::from_slice(&bytes).expect("tree");
+    assert_eq!(tree["count"], json!(1), "tree: {tree}");
+    assert_eq!(tree["subagents"][0]["sessionId"], json!(child));
+    assert_eq!(tree["subagents"][0]["name"], json!("agent-1"));
+}
+
+#[test]
+fn a_spawn_without_a_prompt_is_refused_before_any_process_starts() {
+    let fixture = Fixture::start("spawn-empty", true);
+    let parent = fixture.create_session();
+    let (status, _) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents"),
+        Some(&json!({"prompt": "   "})),
+    );
+    assert_eq!(status, 422);
+    assert!(fixture.admin.spawns.lock().expect("spawns").is_empty());
+}
+
+#[test]
+fn a_continuable_child_accepts_one_prompt_and_a_one_shot_child_does_not() {
+    let fixture = Fixture::start("prompt", true);
+    let parent = fixture.create_session();
+    fixture.catalog(&parent, "agent-continuable", Mode::Continuable);
+    fixture.catalog(&parent, "agent-one-shot", Mode::OneShot);
+
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/agent-continuable/prompt"),
+        Some(&json!({"text": "  keep going  "})),
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["child"], "agent-continuable");
+    assert_eq!(value["accepted"], true);
+    let prompts = fixture.admin.prompts.lock().expect("prompts").clone();
+    assert_eq!(
+        prompts,
+        vec![(
+            parent.clone(),
+            "agent-continuable".to_string(),
+            "keep going".to_string()
+        )]
+    );
+
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/agent-one-shot/prompt"),
+        Some(&json!({"text": "again"})),
+    );
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, _) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/nobody/prompt"),
+        Some(&json!({"text": "again"})),
+    );
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn an_interrupt_writes_the_marker_the_runner_polls() {
+    let fixture = Fixture::start("interrupt", true);
+    let parent = fixture.create_session();
+    fixture.catalog(&parent, "agent-running", Mode::Continuable);
+
+    let (status, bytes) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/agent-running/interrupt"),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let marker = fixture
+        .data_dir
+        .join("sessions")
+        .join("agent-running.cancel");
+    assert!(marker.is_file(), "{}", marker.display());
+
+    let (status, _) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/stranger/interrupt"),
+    );
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn a_team_dispatch_and_stop_cross_the_process_boundary() {
+    let fixture = Fixture::start("team", true);
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        "/api/teams",
+        Some(&json!({"team": "reviewers", "maxParallel": 2})),
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["board"], "reviewers-20261203-120000");
+    assert_eq!(value["pid"], 4242);
+    let dispatches = fixture.admin.dispatches.lock().expect("dispatches").clone();
+    assert_eq!(dispatches.len(), 1);
+    assert_eq!(dispatches[0].team, "reviewers");
+    assert_eq!(dispatches[0].max_parallel, Some(2));
+
+    let (status, bytes) =
+        fixture.api_body("POST", "/api/teams/reviewers-20261203-120000/stop", None);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        fixture.admin.stops.lock().expect("stops").clone(),
+        vec!["reviewers-20261203-120000".to_string()]
+    );
+
+    let (status, _) = fixture.api_body("POST", "/api/teams/gone-20261203-120000/stop", None);
+    assert_eq!(status, 409);
+}
+
+#[test]
+fn a_retry_reuses_the_board_and_an_old_run_gets_a_requested_stop() {
+    let fixture = Fixture::start("retry", true);
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        "/api/teams/reviewers-20261203-120000/retry",
+        Some(&json!({"team": "reviewers"})),
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["board"], "reviewers-20261203-120000");
+    assert_eq!(
+        fixture.admin.dispatches.lock().expect("dispatches").len(),
+        1
+    );
+
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        "/api/teams/missing-20261203-120000/retry",
+        Some(&json!({"team": "reviewers"})),
+    );
+    assert_eq!(status, 404, "{}", String::from_utf8_lossy(&bytes));
+
+    let (status, bytes) = fixture.api_body("POST", "/api/teams/old-20261203-120000/stop", None);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["requested"], true);
+    assert_eq!(value["stopped"], false);
+}
+
+#[test]
+fn a_publish_starts_the_pr_writer_and_keeps_the_token_out_of_the_echo() {
+    let fixture = Fixture::start("publish", true);
+    let session = fixture.create_session();
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{session}/pr/publish"),
+        Some(&json!({
+            "repo": "owner/name",
+            "base": "main",
+            "token": "ghp_secret_value",
+            "title": "A change",
+            "draft": true
+        })),
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["accepted"], true);
+    assert_eq!(value["session"], session);
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains("ghp_secret_value"),
+        "the token must never be echoed"
+    );
+    let publishes = fixture.admin.publishes.lock().expect("publishes").clone();
+    assert_eq!(publishes.len(), 1);
+    assert_eq!(publishes[0].0, session);
+    assert_eq!(publishes[0].1.repo, "owner/name");
+    assert_eq!(publishes[0].1.base, "main");
+    assert_eq!(publishes[0].1.token, "ghp_secret_value");
+    assert!(publishes[0].1.draft);
+
+    let (status, _) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{session}/pr/publish"),
+        Some(&json!({"repo": "owner/name", "base": "main"})),
+    );
+    assert_eq!(
+        status, 202,
+        "an omitted token is legal: the CLI resolves the saved credential"
+    );
+    let publishes = fixture.admin.publishes.lock().expect("publishes").clone();
+    assert_eq!(publishes.len(), 2);
+    assert_eq!(publishes[1].1.token, "");
+}
+
+#[test]
+fn the_credential_routes_never_echo_the_token() {
+    let fixture = Fixture::start("credential", true);
+    let token = "ghp_123456789012345678901234567890123456";
+
+    let (status, bytes) = fixture.api_body("GET", "/api/github/credential", None);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let before: Value = serde_json::from_slice(&bytes).expect("status");
+    assert_eq!(before["saved"], false);
+    assert_eq!(before["available"], true);
+
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        "/api/github/credential",
+        Some(&json!({ "token": token })),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    assert!(!String::from_utf8_lossy(&bytes).contains(token));
+    let saved: Value = serde_json::from_slice(&bytes).expect("saved status");
+    assert_eq!(saved["saved"], true);
+
+    let (status, bytes) = fixture.api_body("GET", "/api/github/credential", None);
+    assert_eq!(status, 200);
+    assert!(!String::from_utf8_lossy(&bytes).contains(token));
+
+    let (status, bytes) = fixture.api_body("DELETE", "/api/github/credential", None);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let removed: Value = serde_json::from_slice(&bytes).expect("removed status");
+    assert_eq!(removed["saved"], false);
+
+    let writes = fixture
+        .admin
+        .credential_writes
+        .lock()
+        .expect("credential writes")
+        .clone();
+    assert_eq!(writes, vec![token.to_string()]);
+}
+
+#[test]
+fn a_credential_route_without_a_cli_is_501() {
+    let fixture = Fixture::start("credential-no-cli", false);
+    let (status, _) = fixture.api_body("GET", "/api/github/credential", None);
+    assert_eq!(status, 501);
+}
+
+#[test]
+fn a_bad_team_slug_is_refused_before_the_process_runner() {
+    let fixture = Fixture::start("slug", true);
+    for body in [
+        json!({"team": "../escape"}),
+        json!({"team": ""}),
+        json!({"team": "Reviewers"}),
+        json!({"team": "reviewers", "maxParallel": 0}),
+    ] {
+        let (status, bytes) = fixture.api_body("POST", "/api/teams", Some(&body));
+        assert_eq!(status, 422, "{body}: {}", String::from_utf8_lossy(&bytes));
+    }
+    assert!(fixture
+        .admin
+        .dispatches
+        .lock()
+        .expect("dispatches")
+        .is_empty());
+}
+
+#[test]
+fn every_control_post_checks_origin_before_it_starts_anything() {
+    let fixture = Fixture::start("origin", true);
+    let parent = fixture.create_session();
+    fixture.catalog(&parent, "agent-child", Mode::Continuable);
+
+    let prompt = format!("/api/sessions/{parent}/subagents/agent-child/prompt");
+    let interrupt = format!("/api/sessions/{parent}/subagents/agent-child/interrupt");
+    for (path, body) in [
+        (prompt.as_str(), Some(json!({"text": "hello"}))),
+        (interrupt.as_str(), None),
+        ("/api/teams", Some(json!({"team": "reviewers"}))),
+        (
+            "/api/teams/reviewers-20261203-120000/retry",
+            Some(json!({"team": "reviewers"})),
+        ),
+        ("/api/teams/reviewers-20261203-120000/stop", None),
+    ] {
+        let (status, bytes) = fixture.api_without_origin("POST", path, body.as_ref());
+        assert_eq!(status, 403, "{path}: {}", String::from_utf8_lossy(&bytes));
+    }
+
+    assert!(fixture.admin.prompts.lock().expect("prompts").is_empty());
+    assert!(fixture
+        .admin
+        .dispatches
+        .lock()
+        .expect("dispatches")
+        .is_empty());
+    assert!(fixture.admin.stops.lock().expect("stops").is_empty());
+    assert!(!fixture
+        .data_dir
+        .join("sessions")
+        .join("agent-child.cancel")
+        .exists());
+}
+
+#[test]
+fn the_roster_is_read_through_the_cli_seam() {
+    let fixture = Fixture::start("roster", true);
+    let (status, bytes) = fixture.api("GET", "/api/teams/roster");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["teams"][0]["slug"], "reviewers");
+    assert_eq!(value["teams"][0]["members"][0], "reviewer");
+    assert_eq!(*fixture.admin.rosters.lock().expect("rosters"), 1);
+
+    let unwired = Fixture::start("roster-unwired", false);
+    let (status, bytes) = unwired.api("GET", "/api/teams/roster");
+    assert_eq!(status, 501, "{}", String::from_utf8_lossy(&bytes));
+}
+
+#[test]
+fn a_team_log_is_bounded_and_a_missing_one_is_404() {
+    let fixture = Fixture::start("team-log", true);
+    let dir = fixture.data_dir.join("reports").join("teams");
+    fs::create_dir_all(&dir).expect("report dir");
+    fs::write(
+        dir.join("reviewers-20261203-120000.log"),
+        "worker one\nworker two\n",
+    )
+    .expect("log");
+
+    let (status, bytes) = fixture.api("GET", "/api/teams/reviewers-20261203-120000/log");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let value: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(value["board"], "reviewers-20261203-120000");
+    assert_eq!(value["log"], "worker one\nworker two\n");
+    assert_eq!(value["truncated"], false);
+
+    let (status, _) = fixture.api("GET", "/api/teams/missing-20261203-120000/log");
+    assert_eq!(status, 404);
+    let (status, _) = fixture.api("GET", "/api/teams/../escape/log");
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn skills_are_listed_and_a_disable_is_a_rename_not_a_delete() {
+    let fixture = Fixture::start("skills", true);
+    let (status, body) = fixture.api("GET", "/api/skills");
+    assert_eq!(status, 200);
+    let report: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(report["roots"][0], "C:/skills");
+    assert_eq!(report["skills"][0]["name"], "review");
+    assert_eq!(report["skills"][1]["enabled"], false);
+
+    let (status, body) = fixture.api("POST", "/api/skills/review/disable");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        fixture.admin.skill_toggles.lock().expect("toggles")[0],
+        ("review".into(), false)
+    );
+
+    let (status, _) = fixture.api_body("POST", "/api/skills/install", Some(&json!({})));
+    assert_eq!(
+        status, 422,
+        "an install without a source is refused before the CLI"
+    );
+    let (status, _) = fixture.api("POST", "/api/skills/review/enabled");
+    assert_eq!(status, 405, "an unknown verb under a skill is not a route");
+}
+
+#[test]
+fn mcp_entries_can_be_added_switched_and_removed_through_the_cli_seam() {
+    let fixture = Fixture::start("mcp", true);
+    let (status, body) = fixture.api("GET", "/api/mcp");
+    assert_eq!(status, 200);
+    let report: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(report["servers"][0]["name"], "filesystem");
+    assert_eq!(report["servers"][0]["complete"], true);
+
+    let (status, body) = fixture.api_body(
+        "POST",
+        "/api/mcp/install",
+        Some(&json!({"name": "fetch", "command": ["npx", "-y", "fetch"]})),
+    );
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+    let installs = fixture.admin.mcp_installs.lock().expect("installs");
+    assert_eq!(installs[0].name, "fetch");
+    assert_eq!(installs[0].command, vec!["npx", "-y", "fetch"]);
+
+    let (status, _) = fixture.api("POST", "/api/mcp/filesystem/disable");
+    assert_eq!(status, 200);
+    assert_eq!(
+        fixture.admin.mcp_toggles.lock().expect("toggles")[0],
+        ("filesystem".into(), false)
+    );
+
+    let (status, _) = fixture.api("POST", "/api/mcp/filesystem/remove");
+    assert_eq!(status, 200);
+    assert_eq!(
+        fixture.admin.mcp_removes.lock().expect("removes")[0],
+        "filesystem"
+    );
+}
+
+#[test]
+fn a_server_without_a_cli_answers_501_instead_of_pretending() {
+    let fixture = Fixture::start("unwired", false);
+    let parent = fixture.create_session();
+    fixture.catalog(&parent, "agent-child", Mode::Continuable);
+    let (status, bytes) = fixture.api_body(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/agent-child/prompt"),
+        Some(&json!({"text": "hello"})),
+    );
+    assert_eq!(status, 501, "{}", String::from_utf8_lossy(&bytes));
+    let (status, _) = fixture.api_body("POST", "/api/teams", Some(&json!({"team": "reviewers"})));
+    assert_eq!(status, 501);
+    let (status, _) = fixture.api("GET", "/api/teams/roster");
+    assert_eq!(status, 501);
+    // Interrupt is a marker file, not a process: it still works.
+    let (status, _) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/agent-child/interrupt"),
+    );
+    assert_eq!(status, 200);
+}

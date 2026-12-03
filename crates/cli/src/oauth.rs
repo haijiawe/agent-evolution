@@ -8,11 +8,14 @@
 //! token exchange on top of its device flow, and Anthropic's copy-code flow is
 //! reachable through `--manual-code`.
 //!
-//! Tokens live in `<dataDir>/oauth.json` (or `oauth.tokenFile`). The file holds
-//! the refresh token, so it is written atomically and, on Unix, mode 0600. The
-//! access token is refreshed lazily by [`token_source`], which is called once
-//! per LLM request: a long-lived `hearth web` process does not pin an expired
-//! token.
+//! Tokens live in `<dataDir>/oauth/<canonical-line>.json`, one file per built-in line;
+//! an explicit `oauth.tokenFile` still names a single file. The file holds the
+//! refresh token, so it is written atomically and, on Unix, mode 0600. A legacy
+//! `<dataDir>/oauth.json` is read only when its recorded preset matches the
+//! active line, so an old single-file login keeps working without becoming a
+//! credential another line can borrow. The access token is refreshed lazily by
+//! [`token_source`], which is called once per LLM request: a long-lived
+//! `hearth web` process does not pin an expired token.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -98,11 +101,52 @@ pub struct StoredToken {
     pub backend: String,
 }
 
+/// Resolve the writable token path and the optional legacy fallback.
+///
+/// A built-in line gets its own file under `<dataDir>/oauth/`; a custom OAuth
+/// client keeps the historical `<dataDir>/oauth.json` because it has no stable
+/// line id. An explicit `oauth.tokenFile` is an exact single-file override and
+/// deliberately disables the per-line fallback.
+fn token_paths(cfg: &Config, oauth: &OAuthConfig) -> (PathBuf, Option<PathBuf>) {
+    let data_dir = Path::new(&cfg.data_dir);
+    let explicit = oauth.token_file.trim();
+    if !explicit.is_empty() {
+        let named = PathBuf::from(explicit);
+        let path = if named.is_absolute() {
+            named
+        } else {
+            data_dir.join(named)
+        };
+        return (path, None);
+    }
+    if let Some(line) = hearth_config::subscription::find(&oauth.preset_name()) {
+        let account = oauth.account.trim();
+        let file = if account.is_empty() {
+            format!("{}.json", line.id)
+        } else {
+            format!("{}.{}.json", line.id, account)
+        };
+        let own = data_dir.join("oauth").join(file);
+        let legacy = if account.is_empty() {
+            Some(data_dir.join("oauth.json"))
+        } else {
+            None
+        };
+        return (own, legacy);
+    }
+    (data_dir.join("oauth.json"), None)
+}
+
 /// A resolved OAuth client: config plus where its token lives.
 #[derive(Clone)]
 pub struct Runtime {
     config: OAuthConfig,
+    /// The file this runtime writes. For a built-in line this is
+    /// `<dataDir>/oauth/<canonical-line>.json`; `oauth.tokenFile` overrides it.
     token_file: PathBuf,
+    /// The pre-multi-line `<dataDir>/oauth.json`. It is a read-only fallback
+    /// for the same preset, never a second writable location.
+    legacy_file: Option<PathBuf>,
     ca_file: Option<PathBuf>,
     /// Serializes refresh inside this process. `hearth web` serves one thread per
     /// connection, and a rotating provider rejects two refreshes with the same
@@ -117,19 +161,11 @@ impl Runtime {
             return None;
         }
         let oauth = cfg.oauth.resolved();
-        let token_file = if oauth.token_file.trim().is_empty() {
-            Path::new(&cfg.data_dir).join("oauth.json")
-        } else {
-            let named = PathBuf::from(oauth.token_file.trim());
-            if named.is_absolute() {
-                named
-            } else {
-                Path::new(&cfg.data_dir).join(named)
-            }
-        };
+        let (token_file, legacy_file) = token_paths(cfg, &oauth);
         Some(Self {
             config: oauth,
             token_file,
+            legacy_file,
             ca_file: cfg.ca_file.as_deref().map(PathBuf::from),
             refresh_lock: Arc::new(Mutex::new(())),
         })
@@ -139,12 +175,30 @@ impl Runtime {
         self.config.preset_name()
     }
 
+    /// The account name inside the configured line; empty is the default.
+    pub fn account(&self) -> &str {
+        self.config.account.trim()
+    }
+
     /// The catalog entry this runtime was configured from.
     pub fn line(&self) -> Option<&'static hearth_config::subscription::SubscriptionLine> {
         hearth_config::subscription::find(&self.preset())
     }
 
+    /// The token file an operator should see: the line's own file, or the
+    /// matching legacy file while the line has not been written since the
+    /// migration. A foreign legacy file is never reported as this line's.
     pub fn token_file(&self) -> &Path {
+        if self.token_file.exists() {
+            return &self.token_file;
+        }
+        if let Some(legacy) = &self.legacy_file {
+            if let Ok(Some(token)) = self.read_token_file(legacy) {
+                if self.token_matches_preset(&token) {
+                    return legacy;
+                }
+            }
+        }
         &self.token_file
     }
 
@@ -167,7 +221,22 @@ impl Runtime {
         if token.access_token.is_empty() {
             return Err(format!(
                 "not logged in; run `hearth auth login` (token file {})",
-                self.token_file.display()
+                self.token_file().display()
+            ));
+        }
+        // The file is the last word on which line a credential belongs to.
+        // Config can be edited by another process between a switch's check and
+        // its rename; refusing here means that race cannot send one line's
+        // bearer to another line's host.
+        let token_preset = token.preset.trim();
+        if hearth_config::subscription::canonical_alias(&token_preset.to_ascii_lowercase())
+            != hearth_config::subscription::canonical_alias(&self.preset().to_ascii_lowercase())
+        {
+            return Err(format!(
+                "the token in {} belongs to {:?}, not {:?}; log in or write a key for this line",
+                self.token_file().display(),
+                token_preset,
+                self.preset()
             ));
         }
         if token.expires_at > 0 && token.expires_at <= now + 60 {
@@ -210,15 +279,71 @@ impl Runtime {
     }
 
     fn load_token(&self) -> std::result::Result<StoredToken, String> {
-        match fs::read(&self.token_file) {
-            Ok(bytes) => {
-                let bytes = unprotect(&bytes, &self.token_file)?;
-                serde_json::from_slice(&bytes)
-                    .map_err(|err| format!("read {}: {err}", self.token_file.display()))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(StoredToken::default()),
-            Err(err) => Err(format!("read {}: {err}", self.token_file.display())),
+        if let Some(token) = self.read_token_file(&self.token_file)? {
+            return Ok(token);
         }
+        if let Some(legacy) = &self.legacy_file {
+            if let Some(token) = self.read_token_file(legacy)? {
+                // The old single file may belong to another line. Only its
+                // recorded preset can make it this runtime's credential; a
+                // foreign token is ignored rather than reported as ours.
+                if self.token_matches_preset(&token) {
+                    return Ok(token);
+                }
+            }
+        }
+        Ok(StoredToken::default())
+    }
+
+    fn read_token_file(&self, path: &Path) -> std::result::Result<Option<StoredToken>, String> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let bytes = unprotect(&bytes, path)?;
+                let token = serde_json::from_slice(&bytes)
+                    .map_err(|err| format!("read {}: {err}", path.display()))?;
+                Ok(Some(token))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("read {}: {err}", path.display())),
+        }
+    }
+
+    fn token_matches_preset(&self, token: &StoredToken) -> bool {
+        let token_preset = token.preset.trim().to_ascii_lowercase();
+        let wanted = self.preset();
+        if token_preset.is_empty() {
+            return wanted.is_empty();
+        }
+        hearth_config::subscription::canonical_alias(&token_preset)
+            == hearth_config::subscription::canonical_alias(&wanted.to_ascii_lowercase())
+    }
+
+    /// Remove this line's writable file and the legacy file only when the
+    /// legacy file records the same line. A legacy file belonging to another
+    /// line is someone else's credential and is left alone.
+    fn remove_tokens(&self) -> std::result::Result<usize, String> {
+        let _guard = self.lock_token()?;
+        let mut removed = 0;
+        match fs::remove_file(&self.token_file) {
+            Ok(()) => removed += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("remove {}: {err}", self.token_file.display())),
+        }
+        if let Some(legacy) = &self.legacy_file {
+            match self.read_token_file(legacy) {
+                Ok(Some(token)) if self.token_matches_preset(&token) => {
+                    match fs::remove_file(legacy) {
+                        Ok(()) => removed += 1,
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => return Err(format!("remove {}: {err}", legacy.display())),
+                    }
+                }
+                // A foreign or unreadable legacy file is not this line's to
+                // delete. The operator can still remove it explicitly.
+                Ok(_) | Err(_) => {}
+            }
+        }
+        Ok(removed)
     }
 
     /// Take an OS file lock shared by every process using this token file.
@@ -253,13 +378,37 @@ impl Runtime {
         let text =
             serde_json::to_vec_pretty(token).map_err(|err| format!("encode token: {err}"))?;
         let payload = protect(&text, &self.token_file)?;
-        let temp = self
-            .token_file
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        fs::write(&temp, payload).map_err(|err| format!("write {}: {err}", temp.display()))?;
+        let temp = self.token_file.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The file is private from its first byte, not only after chmod.
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temp)
+            .map_err(|err| format!("create {}: {err}", temp.display()))?;
+        // `create_new` refuses a pre-existing symlink, so the write cannot be
+        // redirected outside the token directory by a planted temp file.
         restrict_permissions(&temp)?;
-        fs::rename(&temp, &self.token_file)
-            .map_err(|err| format!("rename {}: {err}", self.token_file.display()))?;
+        if let Err(err) = file.write_all(&payload).and_then(|()| file.sync_all()) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("write {}: {err}", temp.display()));
+        }
+        drop(file);
+        if let Err(err) = fs::rename(&temp, &self.token_file) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("rename {}: {err}", self.token_file.display()));
+        }
         Ok(())
     }
 
@@ -1119,20 +1268,36 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     let Some(command) = args.first().map(String::as_str) else {
         let _ = stderr.write_all(
             b"hearth auth: want login, status or logout\n\
-              usage: hearth auth login [--device|--code] [--no-browser] [--manual-code]\n\
-              \x20      hearth auth status\n\
-              \x20      hearth auth logout\n\
+              usage: hearth auth login [--device|--code] [--no-browser] [--manual-code] [--account <name>]\n\
+              \x20      hearth auth status [--account <name>]\n\
+              \x20      hearth auth logout [--account <name>]\n\
               For API-key lines set HEARTH_API_KEY before login (run `hearth auth status` to see the line).\n",
         );
         return EXIT_USAGE;
     };
-    let cfg = match load_config() {
+    let mut cfg = match load_config() {
         Ok(cfg) => cfg,
         Err(message) => {
             let _ = writeln!(stderr, "hearth auth: {message}");
             return EXIT_FAILURE;
         }
     };
+    if matches!(command, "login" | "status" | "logout") {
+        match requested_account(&args[1..]) {
+            Ok(Some(account)) => {
+                cfg.oauth.account = account;
+                if let Err(err) = cfg.validate() {
+                    let _ = writeln!(stderr, "hearth auth: {err}");
+                    return EXIT_FAILURE;
+                }
+            }
+            Ok(None) => {}
+            Err(message) => {
+                let _ = writeln!(stderr, "hearth auth: {message}");
+                return EXIT_USAGE;
+            }
+        }
+    }
     let Some(runtime) = Runtime::from_config(&cfg) else {
         let _ = writeln!(
             stderr,
@@ -1146,9 +1311,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "logout" => logout(&runtime, stdout, stderr),
         "-h" | "--help" | "help" => {
             let _ = stdout.write_all(
-                b"usage: hearth auth login [--device|--code] [--no-browser] [--manual-code]\n\
-                  \x20      hearth auth status\n\
-                  \x20      hearth auth logout\n",
+                b"usage: hearth auth login [--device|--code] [--no-browser] [--manual-code] [--account <name>]\n\
+                  \x20      hearth auth status [--account <name>]\n\
+                  \x20      hearth auth logout [--account <name>]\n",
             );
             EXIT_OK
         }
@@ -1157,6 +1322,26 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             EXIT_USAGE
         }
     }
+}
+
+/// Pull `--account <name>` out of a command tail. Empty is the default account;
+/// an empty flag value is a usage error rather than a silent default.
+fn requested_account(args: &[String]) -> std::result::Result<Option<String>, String> {
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--account" {
+            let value = args
+                .get(index + 1)
+                .ok_or_else(|| "--account needs a name".to_string())?;
+            let value = value.trim();
+            if value.is_empty() {
+                return Err("--account needs a non-empty name".to_string());
+            }
+            return Ok(Some(value.to_string()));
+        }
+        index += 1;
+    }
+    Ok(None)
 }
 
 fn load_config() -> std::result::Result<Config, String> {
@@ -1232,9 +1417,172 @@ fn login(
         );
         return EXIT_USAGE;
     }
+    match login_flow(runtime, force_device, force_code, manual_code, open, stdout) {
+        Ok(token) => save_login(runtime, token, stdout, stderr),
+        Err(message) => {
+            let _ = writeln!(stderr, "hearth auth: {message}");
+            EXIT_FAILURE
+        }
+    }
+}
+
+/// Run the interactive half of `hearth auth login` for a web-created runtime.
+/// The caller watches the lines this writes for `open:` and `code:`; the token
+/// is returned but not stored, so a failed config write can be reported before
+/// the old token is replaced.
+pub fn login_oauth(
+    cfg: &Config,
+    stdout: &mut dyn Write,
+) -> std::result::Result<StoredToken, String> {
+    let runtime = Runtime::from_config(cfg)
+        .ok_or_else(|| "oauth is not configured for this line".to_string())?;
+    if runtime
+        .line()
+        .is_some_and(hearth_config::subscription::SubscriptionLine::is_api_key)
+    {
+        return Err("this line takes an API key, not a browser login".to_string());
+    }
+    login_flow(&runtime, false, false, false, false, stdout)
+}
+
+/// Store a token returned by [`login_oauth`]. The target config must already
+/// name the preset whose token file should be written.
+pub fn save_token_for(cfg: &Config, token: &StoredToken) -> std::result::Result<(), String> {
+    let runtime = Runtime::from_config(cfg)
+        .ok_or_else(|| "oauth is not configured for this line".to_string())?;
+    runtime.save_token(token)
+}
+
+/// Store an API key as the active token for one API-key line. The key lives in
+/// the same protected token file as a browser token; it is never written to
+/// `config.json`, returned by a route, or included in an error.
+pub fn save_api_key(cfg: &Config, provider: &str, key: &str) -> std::result::Result<(), String> {
+    let line = hearth_config::subscription::find(provider)
+        .ok_or_else(|| format!("{provider} is not a built-in subscription line"))?;
+    if !line.is_api_key() {
+        return Err(format!("{} is not an API-key line", line.id));
+    }
+    let runtime = Runtime::from_config(cfg)
+        .ok_or_else(|| "oauth is not configured for this line".to_string())?;
+    runtime.save_token(&StoredToken {
+        access_token: key.to_string(),
+        token_type: "Bearer".to_string(),
+        preset: line.id.to_string(),
+        base_url: line.base_url.to_string(),
+        ..StoredToken::default()
+    })
+}
+
+/// The preset recorded in the current token file, if it holds a token. This
+/// never returns the token itself; it exists so a switch can refuse to send a
+/// credential that belongs to a different line.
+pub fn stored_preset(cfg: &Config) -> std::result::Result<Option<String>, String> {
+    let Some(runtime) = Runtime::from_config(cfg) else {
+        return Ok(None);
+    };
+    let token = runtime.load_token()?;
+    if token.access_token.trim().is_empty() {
+        return Ok(None);
+    }
+    let preset = token.preset.trim().to_string();
+    if preset.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(preset))
+}
+
+/// One stored account inside a built-in line. `id` is the suffix in
+/// `<dataDir>/oauth/<line>.<id>.json`; empty is the historical default file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountCredential {
+    pub id: String,
+    pub label: String,
+}
+
+/// List accounts that have a readable, non-empty token for `line_id`.
+///
+/// This is discovery only: it never returns a token. A file whose recorded
+/// preset belongs to another line is skipped, and an explicit `oauth.tokenFile`
+/// disables account separation because all accounts would share that one file.
+pub fn accounts_for_line(cfg: &Config, line_id: &str) -> Vec<AccountCredential> {
+    if !cfg.oauth.token_file.trim().is_empty() {
+        return Vec::new();
+    }
+    let Some(line) = hearth_config::subscription::find(line_id) else {
+        return Vec::new();
+    };
+    let dir = Path::new(&cfg.data_dir).join("oauth");
+    let own_name = format!("{}.json", line.id);
+    let prefix = format!("{}.", line.id);
+    let mut ids = vec![String::new()];
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == own_name {
+                continue;
+            }
+            let Some(rest) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Some(account) = rest.strip_suffix(".json") else {
+                continue;
+            };
+            if hearth_config::valid_account_name(account) {
+                ids.push(account.to_string());
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    let mut out = Vec::new();
+    for id in ids {
+        let mut target = cfg.clone();
+        target.provider = line.id.to_string();
+        target.oauth.preset = line.id.to_string();
+        target.oauth.account = id.clone();
+        target.oauth.token_file.clear();
+        let Some(runtime) = Runtime::from_config(&target) else {
+            continue;
+        };
+        let Ok(token) = runtime.load_token() else {
+            continue;
+        };
+        if token.access_token.trim().is_empty() || !runtime.token_matches_preset(&token) {
+            continue;
+        }
+        let label = if id.is_empty() {
+            let account = token.account_id.trim();
+            if account.is_empty() {
+                "默认".to_string()
+            } else {
+                account.to_string()
+            }
+        } else {
+            id.clone()
+        };
+        out.push(AccountCredential { id, label });
+    }
+    out
+}
+
+fn login_flow(
+    runtime: &Runtime,
+    force_device: bool,
+    force_code: bool,
+    manual_code: bool,
+    open: bool,
+    stdout: &mut dyn Write,
+) -> std::result::Result<StoredToken, String> {
+    let glm_login = runtime.line().is_some_and(|line| {
+        line.id.starts_with("glm-coding-plan")
+            && line.auth == hearth_config::subscription::AuthKind::OAuth
+    });
+    if runtime.preset() == "github-copilot" && (force_code || manual_code) {
+        return Err("github-copilot uses GitHub device authorization; use --device".to_string());
+    }
     let device =
         force_device || (!force_code && !runtime.config.device_authorization_url.trim().is_empty());
-    let result = if runtime.preset() == "openai-codex" && !force_code {
+    if runtime.preset() == "openai-codex" && !force_code {
         login_codex_device(runtime, open, stdout)
     } else if runtime.preset() == "github-copilot" && !force_code {
         login_github_copilot(runtime, open, stdout)
@@ -1246,13 +1594,6 @@ fn login(
         login_device(runtime, open, stdout)
     } else {
         login_code(runtime, open, manual_code, stdout)
-    };
-    match result {
-        Ok(token) => save_login(runtime, token, stdout, stderr),
-        Err(message) => {
-            let _ = writeln!(stderr, "hearth auth: {message}");
-            EXIT_FAILURE
-        }
     }
 }
 
@@ -2067,25 +2408,18 @@ fn status(runtime: &Runtime, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
 }
 
 fn logout(runtime: &Runtime, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
-    match fs::remove_file(runtime.token_file()) {
-        Ok(()) => {
-            let _ = writeln!(
-                stdout,
-                "logged out; removed {}",
-                runtime.token_file().display()
-            );
-            EXIT_OK
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+    let shown = runtime.token_file().to_path_buf();
+    match runtime.remove_tokens() {
+        Ok(0) => {
             let _ = writeln!(stdout, "not logged in");
             EXIT_OK
         }
+        Ok(_) => {
+            let _ = writeln!(stdout, "logged out; removed {}", shown.display());
+            EXIT_OK
+        }
         Err(err) => {
-            let _ = writeln!(
-                stderr,
-                "hearth auth: remove {}: {err}",
-                runtime.token_file().display()
-            );
+            let _ = writeln!(stderr, "hearth auth: {err}");
             EXIT_FAILURE
         }
     }
@@ -3073,7 +3407,7 @@ mod tests {
         let token_file = dir.join("oauth.json");
         fs::write(
             &token_file,
-            r#"{"accessToken":"old-copilot","refreshToken":"gh-token","expiresAt":1}"#,
+            r#"{"accessToken":"old-copilot","refreshToken":"gh-token","preset":"github-copilot","expiresAt":1}"#,
         )
         .expect("seed");
         let (base, server) = serve_script(vec![response(
@@ -3364,6 +3698,389 @@ mod tests {
             .access_token()
             .expect_err("must refuse");
         assert!(err.contains("no refresh token"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_from_another_preset_is_not_sent() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join("oauth.json");
+        fs::write(
+            &token_file,
+            r#"{"accessToken":"one-line-secret","preset":"openai-codex"}"#,
+        )
+        .expect("seed");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.oauth.preset = "anthropic".to_string();
+        cfg.oauth.token_file = token_file.to_string_lossy().into_owned();
+        let err = Runtime::from_config(&cfg)
+            .expect("runtime")
+            .access_token()
+            .expect_err("must refuse a foreign token");
+        assert!(err.contains("belongs to"), "{err}");
+        assert!(!err.contains("one-line-secret"), "{err}");
+
+        fs::write(
+            &token_file,
+            r#"{"accessToken":"right-line","preset":"anthropic"}"#,
+        )
+        .expect("seed");
+        assert_eq!(
+            Runtime::from_config(&cfg)
+                .expect("runtime")
+                .access_token()
+                .expect("matching token"),
+            "right-line"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_a_token_leaves_no_temporary_file_behind() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            ..OAuthConfig::default()
+        };
+        save_token_for(
+            &cfg,
+            &StoredToken {
+                access_token: "atomic".into(),
+                preset: "anthropic".into(),
+                ..StoredToken::default()
+            },
+        )
+        .expect("save token");
+        let saved = dir.join("oauth").join("anthropic.json");
+        assert!(saved.is_file());
+        let leftovers = fs::read_dir(saved.parent().expect("oauth dir"))
+            .expect("read oauth dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "an atomic token write left a temp file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_built_in_line_writes_its_own_token_file() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            ..OAuthConfig::default()
+        };
+        let runtime = Runtime::from_config(&cfg).expect("runtime");
+        assert_eq!(
+            runtime.token_file(),
+            dir.join("oauth").join("anthropic.json")
+        );
+        save_token_for(
+            &cfg,
+            &StoredToken {
+                access_token: "anthropic-token".into(),
+                preset: "anthropic".into(),
+                ..StoredToken::default()
+            },
+        )
+        .expect("save anthropic token");
+        assert!(dir.join("oauth").join("anthropic.json").is_file());
+
+        let mut other = cfg.clone();
+        other.oauth.preset = "openai-codex".to_string();
+        let other_runtime = Runtime::from_config(&other).expect("runtime");
+        assert_ne!(
+            other_runtime.token_file(),
+            dir.join("oauth").join("anthropic.json")
+        );
+        let err = other_runtime
+            .access_token()
+            .expect_err("the other line has no token");
+        assert!(err.contains("not logged in"), "{err}");
+        assert_eq!(
+            Runtime::from_config(&cfg)
+                .expect("runtime")
+                .access_token()
+                .expect("anthropic token survives"),
+            "anthropic-token"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn named_accounts_get_their_own_files_and_are_discovered_without_secrets() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            ..OAuthConfig::default()
+        };
+        save_token_for(
+            &cfg,
+            &StoredToken {
+                access_token: "default-secret".into(),
+                preset: "anthropic".into(),
+                ..StoredToken::default()
+            },
+        )
+        .expect("save default");
+        let mut work = cfg.clone();
+        work.oauth.account = "work".into();
+        save_token_for(
+            &work,
+            &StoredToken {
+                access_token: "work-secret".into(),
+                preset: "anthropic".into(),
+                account_id: "acct-work".into(),
+                ..StoredToken::default()
+            },
+        )
+        .expect("save work");
+
+        assert!(dir.join("oauth").join("anthropic.json").is_file());
+        assert!(dir.join("oauth").join("anthropic.work.json").is_file());
+        let work_runtime = Runtime::from_config(&work).expect("work runtime");
+        assert_eq!(
+            work_runtime.token_file(),
+            dir.join("oauth").join("anthropic.work.json")
+        );
+        assert_eq!(
+            work_runtime.access_token().expect("work token"),
+            "work-secret"
+        );
+        let default_runtime = Runtime::from_config(&cfg).expect("default runtime");
+        assert_eq!(
+            default_runtime.access_token().expect("default token"),
+            "default-secret"
+        );
+
+        let accounts = accounts_for_line(&cfg, "anthropic");
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|account| account.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["", "work"]
+        );
+        assert_eq!(accounts[0].label, "默认");
+        assert_eq!(accounts[1].label, "work");
+        assert!(accounts
+            .iter()
+            .all(|account| !account.label.contains("secret")));
+
+        let mut explicit = cfg.clone();
+        explicit.oauth.token_file = dir.join("one.json").to_string_lossy().into_owned();
+        assert!(
+            accounts_for_line(&explicit, "anthropic").is_empty(),
+            "an explicit single file disables account separation"
+        );
+
+        // A named file is only usable when its recorded preset is this line.
+        let mut foreign = cfg.clone();
+        foreign.oauth.account = "foreign".into();
+        save_token_for(
+            &foreign,
+            &StoredToken {
+                access_token: "foreign-secret".into(),
+                preset: "openai-codex".into(),
+                ..StoredToken::default()
+            },
+        )
+        .expect("save foreign");
+        assert!(Runtime::from_config(&foreign)
+            .expect("foreign runtime")
+            .access_token()
+            .expect_err("foreign token must be refused")
+            .contains("belongs to"));
+        assert_eq!(
+            accounts_for_line(&cfg, "anthropic")
+                .into_iter()
+                .map(|account| account.id)
+                .collect::<Vec<_>>(),
+            vec!["", "work"],
+            "a foreign named file is not listed"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_named_account_never_falls_back_to_the_legacy_default_file() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            dir.join("oauth.json"),
+            r#"{"accessToken":"legacy-secret","preset":"anthropic"}"#,
+        )
+        .expect("seed legacy");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            account: "work".to_string(),
+            ..OAuthConfig::default()
+        };
+        let runtime = Runtime::from_config(&cfg).expect("runtime");
+        assert_eq!(
+            runtime.token_file(),
+            dir.join("oauth").join("anthropic.work.json")
+        );
+        let err = runtime.access_token().expect_err("no fallback for named");
+        assert!(err.contains("not logged in"), "{err}");
+        assert!(!err.contains("legacy-secret"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_single_file_is_read_only_for_its_own_preset() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let legacy = dir.join("oauth.json");
+        fs::write(
+            &legacy,
+            r#"{"accessToken":"legacy-anthropic","preset":"anthropic"}"#,
+        )
+        .expect("seed legacy token");
+
+        let mut anthropic = config("http://127.0.0.1:9/token");
+        anthropic.data_dir = dir.to_string_lossy().into_owned();
+        anthropic.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            ..OAuthConfig::default()
+        };
+        let anthropic_runtime = Runtime::from_config(&anthropic).expect("runtime");
+        assert_eq!(anthropic_runtime.token_file(), legacy);
+        assert_eq!(
+            anthropic_runtime.access_token().expect("legacy token"),
+            "legacy-anthropic"
+        );
+
+        let mut codex = anthropic.clone();
+        codex.oauth.preset = "openai-codex".to_string();
+        let codex_runtime = Runtime::from_config(&codex).expect("runtime");
+        assert!(codex_runtime
+            .access_token()
+            .expect_err("a foreign legacy token is not this line's")
+            .contains("not logged in"));
+        assert_eq!(
+            stored_preset(&codex).expect("read token preset"),
+            None,
+            "the legacy file must not claim the other line"
+        );
+
+        save_token_for(
+            &codex,
+            &StoredToken {
+                access_token: "codex-token".into(),
+                preset: "openai-codex".into(),
+                ..StoredToken::default()
+            },
+        )
+        .expect("save codex token");
+        assert_eq!(
+            Runtime::from_config(&anthropic)
+                .expect("runtime")
+                .access_token()
+                .expect("legacy anthropic still works"),
+            "legacy-anthropic"
+        );
+        assert_eq!(
+            Runtime::from_config(&codex)
+                .expect("runtime")
+                .access_token()
+                .expect("codex token"),
+            "codex-token"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_explicit_token_file_does_not_fall_back_to_the_legacy_file() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let legacy = dir.join("oauth.json");
+        fs::write(
+            &legacy,
+            r#"{"accessToken":"legacy-anthropic","preset":"anthropic"}"#,
+        )
+        .expect("seed legacy token");
+
+        let explicit = dir.join("explicit.json");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            token_file: explicit.to_string_lossy().into_owned(),
+            ..OAuthConfig::default()
+        };
+        let runtime = Runtime::from_config(&cfg).expect("runtime");
+        assert_eq!(runtime.token_file(), explicit);
+        assert!(
+            runtime
+                .access_token()
+                .expect_err("an explicit path must not borrow a legacy token")
+                .contains("not logged in"),
+            "the error must name the missing explicit file"
+        );
+
+        fs::write(
+            &explicit,
+            r#"{"accessToken":"explicit-anthropic","preset":"anthropic"}"#,
+        )
+        .expect("seed explicit token");
+        assert_eq!(
+            Runtime::from_config(&cfg)
+                .expect("runtime")
+                .access_token()
+                .expect("explicit token"),
+            "explicit-anthropic"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logout_removes_only_this_lines_legacy_token() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        fs::create_dir_all(&dir).expect("dir");
+        let legacy = dir.join("oauth.json");
+        fs::write(
+            &legacy,
+            r#"{"accessToken":"other-line","preset":"openai-codex"}"#,
+        )
+        .expect("seed legacy token");
+        let mut cfg = config("http://127.0.0.1:9/token");
+        cfg.data_dir = dir.to_string_lossy().into_owned();
+        cfg.oauth = OAuthConfig {
+            preset: "anthropic".to_string(),
+            ..OAuthConfig::default()
+        };
+        let runtime = Runtime::from_config(&cfg).expect("runtime");
+        assert_eq!(runtime.remove_tokens().expect("remove"), 0);
+        assert!(legacy.is_file(), "a foreign legacy file must survive");
+
+        fs::write(
+            &legacy,
+            r#"{"accessToken":"anthropic","preset":"anthropic"}"#,
+        )
+        .expect("seed own legacy token");
+        let runtime = Runtime::from_config(&cfg).expect("runtime");
+        assert_eq!(runtime.remove_tokens().expect("remove"), 1);
+        assert!(!legacy.exists(), "this line's legacy file is removed");
         let _ = fs::remove_dir_all(&dir);
     }
 

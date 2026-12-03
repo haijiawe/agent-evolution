@@ -1,0 +1,713 @@
+//! The CLI's half of the subagent and team control panel.
+//!
+//! Prompting a child and dispatching a team both mean starting `hearth`
+//! again, in the background. Doing it in this process would hold the HTTP
+//! handler for the length of a model turn and would put a provider inside the
+//! server crate. This module owns the process handles so `POST /api/teams`
+//! can answer before the team does, and so `POST .../stop` has something real
+//! to stop instead of a pid guessed from a directory name.
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+use hearth_server::control_route::{
+    Admin, GithubCredentialStatus, McpInstallRequest, McpReport, MutationReply, PrPublishReply,
+    PrPublishRequest, Problem, PromptReply, SkillInstallRequest, SkillsReport, SubagentSpawnReply,
+    SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
+    TeamStopReply,
+};
+
+/// The binary to re-enter. `current_exe` is the CLI itself when `hearth web`
+/// is what started this server; a library embedder that points at another
+/// binary gets a 500 rather than a silently different program.
+pub struct Control {
+    data_dir: PathBuf,
+    program: PathBuf,
+    teams: Mutex<HashMap<String, Child>>,
+    prompts: Mutex<Vec<Child>>,
+}
+
+fn map_capability_error(message: String) -> Problem {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("already exists") || lower.contains("already has") {
+        Problem::Conflict(message)
+    } else if lower.contains("no such")
+        || lower.contains("no enabled skill")
+        || lower.contains("no disabled skill")
+    {
+        Problem::NotFound
+    } else if lower.contains("needs") || lower.contains("invalid") {
+        Problem::Invalid(message)
+    } else {
+        Problem::Io(message)
+    }
+}
+
+fn credential_status(status: crate::github_credential::Status) -> GithubCredentialStatus {
+    GithubCredentialStatus {
+        available: status.available,
+        saved: status.saved,
+        backend: status.backend,
+        note: status.note,
+    }
+}
+
+impl Control {
+    pub fn new(data_dir: PathBuf) -> std::io::Result<Control> {
+        Ok(Control {
+            data_dir,
+            program: std::env::current_exe()?,
+            teams: Mutex::new(HashMap::new()),
+            prompts: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn log_dir(&self, kind: &str) -> PathBuf {
+        self.data_dir.join("reports").join(kind)
+    }
+
+    /// A log file per background process. The panel does not read it yet; the
+    /// operator can, and a failed dispatch that left no trace would be a lie.
+    fn log_file(&self, kind: &str, name: &str) -> Result<(PathBuf, std::fs::File), Problem> {
+        let dir = self.log_dir(kind);
+        fs::create_dir_all(&dir)
+            .map_err(|error| Problem::Io(format!("{}: {error}", dir.display())))?;
+        let path = dir.join(format!("{name}.log"));
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|error| Problem::Io(format!("{}: {error}", path.display())))?;
+        Ok((path, file))
+    }
+
+    fn spawn(&self, args: &[&str], log: std::fs::File) -> Result<Child, Problem> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log.try_clone().map_err(|error| {
+                Problem::Io(format!("cannot duplicate the log handle: {error}"))
+            })?))
+            .stderr(Stdio::from(log));
+        #[cfg(windows)]
+        {
+            // No console window per background turn: `hearth web` may be a
+            // windowed process, and a flashing terminal is not a feature.
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command.spawn().map_err(|error| {
+            Problem::Io(format!(
+                "{} could not start: {error}",
+                self.program.display()
+            ))
+        })
+    }
+
+    /// Spawn with one secret line on stdin. The token is not in argv, not in
+    /// the environment and not in the log; the child consumes it before any
+    /// network call. The pipe is closed right after the line, so a child that
+    /// asks for more input gets EOF instead of hanging.
+    fn spawn_with_secret(
+        &self,
+        args: &[&str],
+        secret: &str,
+        log: std::fs::File,
+    ) -> Result<Child, Problem> {
+        use std::io::Write as _;
+        let mut command = Command::new(&self.program);
+        command
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(log.try_clone().map_err(|error| {
+                Problem::Io(format!("cannot duplicate the log handle: {error}"))
+            })?))
+            .stderr(Stdio::from(log));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            Problem::Io(format!(
+                "{} could not start: {error}",
+                self.program.display()
+            ))
+        })?;
+        let written = child
+            .stdin
+            .take()
+            .ok_or_else(|| Problem::Io("the publisher has no stdin pipe".to_string()))
+            .and_then(|mut pipe| {
+                pipe.write_all(secret.as_bytes())
+                    .and_then(|_| pipe.write_all(b"\n"))
+                    .map_err(|error| Problem::Io(format!("write the GitHub token: {error}")))
+            });
+        if let Err(error) = written {
+            let _ = child.kill();
+            return Err(error);
+        }
+        Ok(child)
+    }
+}
+
+impl Admin for Control {
+    fn spawn_subagent(
+        &self,
+        parent: &str,
+        child: &str,
+        name: &str,
+        request: &SubagentSpawnRequest,
+    ) -> Result<SubagentSpawnReply, Problem> {
+        if parent.trim().is_empty() || child.trim().is_empty() {
+            return Err(Problem::Invalid(
+                "a new subagent needs a parent and a child id".to_string(),
+            ));
+        }
+        let (path, log) = self.log_file("subagents", child)?;
+        let child_process = self.spawn(
+            &[
+                "subagent",
+                "start",
+                "--session",
+                parent,
+                "--child",
+                child,
+                "--name",
+                name,
+                "--text",
+                &request.prompt,
+                "--data-dir",
+                &self.data_dir.to_string_lossy(),
+            ],
+            log,
+        )?;
+        let log_path = path.to_string_lossy().into_owned();
+        match self.prompts.lock() {
+            Ok(mut prompts) => prompts.push(child_process),
+            Err(_) => {
+                return Err(Problem::Io(
+                    "the subagent process list is poisoned".to_string(),
+                ))
+            }
+        }
+        Ok(SubagentSpawnReply {
+            session: parent.to_string(),
+            child: child.to_string(),
+            name: name.to_string(),
+            accepted: true,
+            log: log_path,
+        })
+    }
+
+    fn prompt_child(&self, _parent: &str, child: &str, text: &str) -> Result<PromptReply, Problem> {
+        let (_path, log) = self.log_file("subagents", child)?;
+        let child_process = self.spawn(
+            &[
+                "subagent",
+                "prompt",
+                child,
+                "--text",
+                text,
+                "--data-dir",
+                &self.data_dir.to_string_lossy(),
+            ],
+            log,
+        )?;
+        // Reap finished prompts without blocking the route: a prompt process
+        // can run for minutes, and `try_wait` on each new request is enough.
+        if let Ok(mut prompts) = self.prompts.lock() {
+            prompts.retain_mut(|process| matches!(process.try_wait(), Ok(None)));
+            prompts.push(child_process);
+        }
+        Ok(PromptReply {
+            child: child.to_string(),
+            accepted: true,
+        })
+    }
+
+    fn team_roster(&self) -> Result<TeamRoster, Problem> {
+        let mut command = Command::new(&self.program);
+        command
+            .args([
+                "team",
+                "list",
+                "--json",
+                "--data-dir",
+                &self.data_dir.to_string_lossy(),
+            ])
+            .stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command
+            .output()
+            .map_err(|error| Problem::Io(format!("team list could not run: {error}")))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let line = detail.lines().next().unwrap_or("team list failed").trim();
+            return Err(Problem::Io(format!("team list failed: {line}")));
+        }
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            roots: Vec<String>,
+            #[serde(default)]
+            teams: Vec<RawTeam>,
+        }
+        #[derive(serde::Deserialize)]
+        struct RawTeam {
+            slug: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            description: String,
+            #[serde(default)]
+            members: Vec<RawMember>,
+        }
+        #[derive(serde::Deserialize)]
+        struct RawMember {
+            expert: String,
+        }
+        let raw: Raw = serde_json::from_slice(&output.stdout)
+            .map_err(|error| Problem::Io(format!("team list returned bad JSON: {error}")))?;
+        Ok(TeamRoster {
+            roots: raw.roots,
+            teams: raw
+                .teams
+                .into_iter()
+                .map(|team| TeamRosterEntry {
+                    slug: team.slug,
+                    name: team.name,
+                    description: team.description,
+                    members: team
+                        .members
+                        .into_iter()
+                        .map(|member| member.expert)
+                        .collect(),
+                })
+                .collect(),
+        })
+    }
+
+    fn dispatch_team(&self, request: &TeamDispatchRequest) -> Result<TeamDispatchReply, Problem> {
+        let team = request.team.trim();
+        if team.is_empty() {
+            return Err(Problem::Invalid("a dispatch needs a team".into()));
+        }
+        // A board name is `team-YYYYMMDD-HHMMSS`, because `hearth team view`
+        // and the server's board list read the stamp from that suffix. Two
+        // dispatches inside one second wait for the clock instead of inventing
+        // a suffix the reader would not understand.
+        let mut board = String::new();
+        for _ in 0..40 {
+            let stamp = crate::epoch_stamp(now_secs());
+            let candidate = format!("{team}-{stamp}");
+            let known = self
+                .teams
+                .lock()
+                .map(|teams| teams.contains_key(&candidate))
+                .unwrap_or(false);
+            if !known && !self.data_dir.join("teams").join(&candidate).exists() {
+                board = candidate;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if board.is_empty() {
+            return Err(Problem::Conflict(
+                "could not find a free board name within one second".into(),
+            ));
+        }
+        let (log_path, log) = self.log_file("teams", &board)?;
+        self.launch_team(team, &board, request.max_parallel, false, &log_path, log)
+    }
+
+    fn retry_team(
+        &self,
+        board: &str,
+        request: &TeamDispatchRequest,
+    ) -> Result<TeamDispatchReply, Problem> {
+        let team = request.team.trim();
+        if team.is_empty() {
+            return Err(Problem::Invalid("a retry needs a team".into()));
+        }
+        if !self.data_dir.join("teams").join(board).is_dir() {
+            return Err(Problem::NotFound);
+        }
+        let (log_path, log) = self.log_file("teams", board)?;
+        self.launch_team(team, board, request.max_parallel, true, &log_path, log)
+    }
+
+    fn stop_team(&self, board: &str) -> Result<TeamStopReply, Problem> {
+        self.stop_team_inner(board)
+    }
+
+    fn skills(&self) -> Result<SkillsReport, Problem> {
+        crate::skillcmd::catalog().map_err(Problem::Io)
+    }
+
+    fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
+        crate::skillcmd::set_enabled(name, enabled).map_err(map_capability_error)
+    }
+
+    fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem> {
+        if request.from.trim().is_empty() {
+            return Err(Problem::Invalid(
+                "install needs a source directory".to_string(),
+            ));
+        }
+        crate::skillcmd::install_dir(&request.from, &request.rename, request.force)
+            .map_err(map_capability_error)
+    }
+
+    fn mcp(&self) -> Result<McpReport, Problem> {
+        crate::mcpcmd::catalog().map_err(Problem::Io)
+    }
+
+    fn set_mcp_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let command = if enabled { "enable" } else { "disable" };
+        let args = vec![command.to_string(), name.to_string()];
+        let code = crate::mcpcmd::run(&args, &mut out, &mut err);
+        if code != 0 {
+            return Err(map_capability_error(
+                String::from_utf8_lossy(&err).trim().to_string(),
+            ));
+        }
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled,
+            message: String::from_utf8_lossy(&out).trim().to_string(),
+        })
+    }
+
+    fn install_mcp(&self, request: &McpInstallRequest) -> Result<MutationReply, Problem> {
+        if request.name.trim().is_empty() {
+            return Err(Problem::Invalid("an MCP server needs a name".to_string()));
+        }
+        let mut args = vec![
+            "install".to_string(),
+            "--name".to_string(),
+            request.name.clone(),
+        ];
+        if !request.transport.trim().is_empty() {
+            args.extend(["--transport".to_string(), request.transport.clone()]);
+        }
+        for (index, part) in request.command.iter().enumerate() {
+            if index == 0 {
+                args.extend(["--command".to_string(), part.clone()]);
+            } else {
+                args.extend(["--arg".to_string(), part.clone()]);
+            }
+        }
+        if !request.url.trim().is_empty() {
+            args.extend(["--url".to_string(), request.url.clone()]);
+        }
+        for pair in &request.env {
+            args.extend(["--env".to_string(), pair.clone()]);
+        }
+        for (key, value) in &request.headers {
+            args.extend(["--header".to_string(), format!("{key}={value}")]);
+        }
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = crate::mcpcmd::run(&args, &mut out, &mut err);
+        if code != 0 {
+            return Err(map_capability_error(
+                String::from_utf8_lossy(&err).trim().to_string(),
+            ));
+        }
+        crate::mcpcmd::catalog().map_err(Problem::Io)?;
+        Ok(MutationReply {
+            name: request.name.clone(),
+            enabled: true,
+            message: String::from_utf8_lossy(&out).trim().to_string(),
+        })
+    }
+
+    fn remove_mcp(&self, name: &str) -> Result<MutationReply, Problem> {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let args = vec!["remove".to_string(), name.to_string()];
+        let code = crate::mcpcmd::run(&args, &mut out, &mut err);
+        if code != 0 {
+            return Err(map_capability_error(
+                String::from_utf8_lossy(&err).trim().to_string(),
+            ));
+        }
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled: false,
+            message: String::from_utf8_lossy(&out).trim().to_string(),
+        })
+    }
+
+    fn publish_pr(
+        &self,
+        session: &str,
+        request: &PrPublishRequest,
+    ) -> Result<PrPublishReply, Problem> {
+        let repo = request.repo.trim();
+        let base = request.base.trim();
+        if repo.is_empty() || base.is_empty() {
+            return Err(Problem::Invalid(
+                "a publish needs a repo (owner/name) and a base branch".into(),
+            ));
+        }
+        if !repo.contains('/') || repo.starts_with('-') || repo.contains(char::is_whitespace) {
+            return Err(Problem::Invalid(
+                "repo must be owner/name, not a flag or a URL".into(),
+            ));
+        }
+        if base.starts_with('-') || base.contains(char::is_whitespace) {
+            return Err(Problem::Invalid(
+                "base must name a branch, not a flag".into(),
+            ));
+        }
+        let token = if request.token.trim().is_empty() {
+            match crate::github_credential::load().map_err(Problem::Io)? {
+                Some(token) => token,
+                None => {
+                    return Err(Problem::Conflict(
+                        "no GitHub token is saved; save one with `hearth github save --token-stdin` or send token"
+                            .into(),
+                    ))
+                }
+            }
+        } else {
+            crate::github_credential::validate(&request.token)
+                .map_err(Problem::Invalid)?
+                .to_string()
+        };
+        // The log name is the session, not a random handle: a second publish for
+        // one session appends to the same file, so the operator sees both.
+        let (log_path, log) = self.log_file("pull-requests", session)?;
+        let mut args = vec![
+            "pr".to_string(),
+            "--session".to_string(),
+            session.to_string(),
+            "--publish".to_string(),
+            "--token-stdin".to_string(),
+            "--repo".to_string(),
+            repo.to_string(),
+            "--base".to_string(),
+            base.to_string(),
+            "--json".to_string(),
+        ];
+        if !request.title.trim().is_empty() {
+            args.push("--title".to_string());
+            args.push(request.title.trim().to_string());
+        }
+        if request.draft {
+            args.push("--as-draft".to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let child = self.spawn_with_secret(&refs, &token, log)?;
+        if let Ok(mut prompts) = self.prompts.lock() {
+            // Reuse the prompt-handle list: these are the same shape of short
+            // background process and are reaped on the next control call.
+            prompts.push(child);
+        }
+        Ok(PrPublishReply {
+            session: session.to_string(),
+            accepted: true,
+            log: log_path.display().to_string(),
+        })
+    }
+
+    fn github_credential(&self) -> Result<GithubCredentialStatus, Problem> {
+        crate::github_credential::status()
+            .map(credential_status)
+            .map_err(Problem::Io)
+    }
+
+    fn set_github_credential(&self, token: &str) -> Result<GithubCredentialStatus, Problem> {
+        let token = crate::github_credential::validate(token).map_err(Problem::Invalid)?;
+        crate::github_credential::save(token)
+            .map(credential_status)
+            .map_err(Problem::Io)
+    }
+
+    fn remove_github_credential(&self) -> Result<GithubCredentialStatus, Problem> {
+        crate::github_credential::remove().map_err(Problem::Io)?;
+        crate::github_credential::status()
+            .map(credential_status)
+            .map_err(Problem::Io)
+    }
+}
+
+impl Control {
+    fn launch_team(
+        &self,
+        team: &str,
+        board: &str,
+        max_parallel: Option<usize>,
+        resume: bool,
+        log_path: &std::path::Path,
+        log: std::fs::File,
+    ) -> Result<TeamDispatchReply, Problem> {
+        // The runner polls this file and stops at the next worker boundary.
+        // It is written by `stop_team` below, and a stale file from a reused
+        // board name would cancel the new dispatch, so remove it first.
+        let cancel_file = self
+            .data_dir
+            .join("reports")
+            .join("teams")
+            .join(format!("{board}.cancel"));
+        let _ = std::fs::remove_file(&cancel_file);
+        let mut args = vec![
+            "team".to_string(),
+            "run".to_string(),
+            team.to_string(),
+            "--board".to_string(),
+            board.to_string(),
+            "--data-dir".to_string(),
+            self.data_dir.to_string_lossy().into_owned(),
+            "--cancel-file".to_string(),
+            cancel_file.to_string_lossy().into_owned(),
+            "--json".to_string(),
+        ];
+        if resume {
+            args.push("--resume".to_string());
+        }
+        if let Some(parallel) = max_parallel {
+            args.push("--max-parallel".to_string());
+            args.push(parallel.to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let child = self.spawn(&refs, log)?;
+        let pid = child.id();
+        if let Ok(mut teams) = self.teams.lock() {
+            teams.insert(board.to_string(), child);
+        }
+        Ok(TeamDispatchReply {
+            team: team.to_string(),
+            board: board.to_string(),
+            pid,
+            log: log_path.display().to_string(),
+        })
+    }
+}
+
+impl Control {
+    fn stop_team_inner(&self, board: &str) -> Result<TeamStopReply, Problem> {
+        let child = self
+            .teams
+            .lock()
+            .map_err(|_| Problem::Io("the team handle table is poisoned".into()))?
+            .remove(board);
+        let Some(mut child) = child else {
+            // Another process (or an earlier server) owns the run. A pid
+            // guessed from a directory name could kill a stranger, but the
+            // runner polls a cancellation file, so writing it is safe and
+            // honest: `requested:true`, `stopped:false`.
+            if !self.data_dir.join("teams").join(board).is_dir() {
+                return Err(Problem::NotFound);
+            }
+            let marker = self
+                .data_dir
+                .join("reports")
+                .join("teams")
+                .join(format!("{board}.cancel"));
+            if let Some(parent) = marker.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&marker, b"stop\n").map_err(|error| {
+                Problem::Io(format!("could not request team cancellation: {error}"))
+            })?;
+            return Ok(TeamStopReply {
+                board: board.to_string(),
+                stopped: false,
+                requested: true,
+            });
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => Err(Problem::Conflict("the team already finished".into())),
+            Ok(None) => {
+                // Ask the runner first: it stops at the next worker boundary and
+                // leaves a transcript saying so. A worker already inside its
+                // model call is not interrupted; if it does not finish within
+                // the grace window, the process tree is killed as before.
+                let marker = self
+                    .data_dir
+                    .join("reports")
+                    .join("teams")
+                    .join(format!("{board}.cancel"));
+                if let Some(parent) = marker.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&marker, b"stop\n");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            let _ = std::fs::remove_file(&marker);
+                            return Ok(TeamStopReply {
+                                board: board.to_string(),
+                                stopped: true,
+                                requested: true,
+                            });
+                        }
+                        Ok(None) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            let _ = std::fs::remove_file(&marker);
+                            return Err(Problem::Io(format!(
+                                "could not inspect the team: {error}"
+                            )));
+                        }
+                    }
+                }
+                child
+                    .kill()
+                    .map_err(|error| Problem::Io(format!("could not stop the team: {error}")))?;
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&marker);
+                Ok(TeamStopReply {
+                    board: board.to_string(),
+                    stopped: true,
+                    requested: true,
+                })
+            }
+            Err(error) => Err(Problem::Io(format!("could not inspect the team: {error}"))),
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_log_file_is_created_below_the_data_dir() {
+        let root = std::env::temp_dir().join(format!("hearth-control-{}", std::process::id()));
+        let control = Control {
+            data_dir: root.clone(),
+            program: PathBuf::from("hearth"),
+            teams: Mutex::new(HashMap::new()),
+            prompts: Mutex::new(Vec::new()),
+        };
+        let (path, _file) = control.log_file("teams", "demo").expect("log file");
+        assert!(path.ends_with(Path::new("reports").join("teams").join("demo.log")));
+        assert!(path.is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

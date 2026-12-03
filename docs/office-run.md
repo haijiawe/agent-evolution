@@ -1,4 +1,8 @@
-# Office 技能，端到端跑一遍
+# Office 技能，端到端跑一遍（Python 版，已退役）
+
+> **历史记录（2026-12-02 注）。** 本文记录的是 Python 版 Office 技能在 2026-11-20 的
+> 验证；该执行路径已被原生 `hearth office` 取代，见
+> [27 号文档](27-general-agent-roadmap.md) §1.4。文中命令与探针结论只代表当时。
 
 日期：2026-11-20。主机：Windows，MSVC 构建，`python` = 3.14.5
 （`C:\Users\Administrator\AppData\Local\Python\pythoncore-3.14-64\python.exe`）。
@@ -16,7 +20,7 @@ WARN  office     docx=python 3.14 xlsx=python 3.14 pptx=python 3.14 convert=miss
                  -> unavailable on this machine: format conversion (LibreOffice soffice). Install LibreOffice for format conversion; say so instead of writing an empty file.
 ```
 
-那一行是 `WARN` 而不是 `OK`，后面跟着一句 `->` 说明。三种格式的原生写出都可用；格式转换不可用，因为这台机器上没有 LibreOffice。对这台机器来说，这就是正确的结论。
+那一行是 `WARN` 而不是 `OK`，后面跟着一句 `->` 说明。当时三种格式的 Python 写出都可用；格式转换不可用，因为这台机器上没有 LibreOffice。对这台机器来说，这就是正确的结论。
 
 ## 2. 严格照着发出去的技能走
 

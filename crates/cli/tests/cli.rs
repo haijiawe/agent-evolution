@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hearth_cli::{reorder_flags, run, USAGE};
 
-const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
+const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth github <command>       save or remove the GitHub token for PR publish\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth office <command>       read or write Office documents natively\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -541,6 +541,79 @@ fn write_session(dir: &TempDir, id: &str, workspace: &Path) -> PathBuf {
     path
 }
 
+/// A child log that `hearth subagent prompt` can resume: session start,
+/// continuable descriptor, and one finished turn, with no terminal end.
+fn write_child_session(dir: &TempDir, id: &str, workspace: &Path) -> PathBuf {
+    let sessions = dir.path.join("sessions");
+    fs::create_dir_all(&sessions).expect("sessions dir");
+    let rows = vec![
+        (
+            "session/start",
+            0,
+            0,
+            serde_json::json!({
+                "workspace": workspace.to_string_lossy(),
+                "model": "fake",
+                "delegationDepth": 1
+            }),
+        ),
+        (
+            "subagent/descriptor",
+            0,
+            0,
+            serde_json::json!({
+                "version": 3,
+                "mode": "continuable",
+                "provider": "openai",
+                "label": "test child"
+            }),
+        ),
+        ("turn/start", 1, 0, serde_json::json!({"number": 1})),
+        (
+            "user/message",
+            1,
+            0,
+            serde_json::json!({"text": "first turn"}),
+        ),
+        (
+            "assistant/message",
+            1,
+            1,
+            serde_json::json!({"text": "first answer"}),
+        ),
+        (
+            "turn/end",
+            1,
+            1,
+            serde_json::json!({"reason": "completed", "steps": 1}),
+        ),
+    ];
+    let mut text = String::new();
+    for (index, (typ, turn, step, payload)) in rows.into_iter().enumerate() {
+        let seq = index as u64 + 1;
+        let mut event = serde_json::json!({
+            "v": 1,
+            "seq": seq,
+            "id": format!("e{seq}"),
+            "ts": seq,
+            "session": id,
+            "type": typ,
+            "payload": payload,
+        });
+        if turn > 0 {
+            event["turn"] = serde_json::json!(turn);
+        }
+        if step > 0 {
+            event["step"] = serde_json::json!(step);
+        }
+        text.push_str(&event.to_string());
+        text.push('\n');
+    }
+    let path = sessions.join(format!("{id}.jsonl"));
+    fs::write(&path, text).expect("child session log");
+    path
+}
+
 #[test]
 fn usage_is_byte_equal_to_the_frozen_contract() {
     assert_eq!(USAGE, EXPECTED_USAGE);
@@ -866,6 +939,24 @@ fn pr_renders_a_read_only_draft_from_a_session_and_a_git_diff() {
     assert!(markdown.contains("## Verification"));
     assert!(markdown.contains("Verification was not run"));
     assert!(!markdown.contains("PASS"));
+
+    // The browser panel is a cache of this same report, written by the command
+    // rather than by a second renderer. Its wrapper must carry the version and
+    // the report, not a differently-shaped copy.
+    let recorded = fs::read_to_string(
+        data.path
+            .join("reports")
+            .join("sessions")
+            .join("pr-session")
+            .join("pr.json"),
+    )
+    .expect("pr report cache");
+    let cached: serde_json::Value = serde_json::from_str(&recorded).expect("pr cache JSON");
+    assert_eq!(cached["version"], 1);
+    assert!(cached["recordedAt"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(cached["report"]["session"]["id"], "pr-session");
+    assert_eq!(cached["report"]["git"]["clean"], false);
+    assert_eq!(cached["report"]["markdown"], value["markdown"]);
 }
 
 #[test]
@@ -1007,6 +1098,22 @@ fn pr_of_a_missing_session_is_a_failure_not_an_empty_draft() {
         .as_str()
         .expect("error")
         .contains("no such session log"));
+
+    let recorded = fs::read_to_string(
+        data.path
+            .join("reports")
+            .join("sessions")
+            .join("nope")
+            .join("pr.json"),
+    )
+    .expect("failed pr report cache");
+    let cached: serde_json::Value = serde_json::from_str(&recorded).expect("failed cache JSON");
+    assert_eq!(cached["version"], 1);
+    assert!(cached["report"]["error"]
+        .as_str()
+        .expect("cached error")
+        .contains("no such session log"));
+    assert!(cached["report"]["git"].is_null());
 }
 
 #[test]
@@ -1409,6 +1516,129 @@ fn mcp_help_prints_its_usage_and_missing_command_is_usage_error() {
     assert_eq!(code, 2);
     assert!(stdout.is_empty(), "{stdout}");
     assert!(stderr.contains("hearth mcp login <server>"), "{stderr}");
+}
+
+#[test]
+fn github_help_and_usage_errors() {
+    let (code, stdout, stderr) = run_cli(&["github", "--help"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("hearth github <command>"), "{stdout}");
+    assert!(stdout.contains("save --token-stdin"), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["github"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("hearth github <command>"), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["github", "save"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("save requires --token-stdin"),
+        "a token in argv must not be accepted: {stderr}"
+    );
+
+    let (code, _stdout, stderr) = run_cli(&["github", "status", "--token-stdin"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("only valid with `save`"), "{stderr}");
+}
+
+#[test]
+fn office_help_and_usage_errors() {
+    let (code, stdout, stderr) = run_cli(&["office", "--help"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("read <path>"), "{stdout}");
+    assert!(stdout.contains("write <path> --spec"), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["office"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("hearth office <command>"), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["office", "read"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("needs a .docx"), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["office", "write", "out.docx", "--spec", "--json"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("--spec needs a file path"), "{stderr}");
+}
+
+#[test]
+fn office_writes_and_reads_a_docx_without_python() {
+    let dir = TempDir::new("office-docx");
+    let path = dir.path.join("report.docx");
+    dir.write(
+        "spec.json",
+        r#"{"format":"docx","blocks":[
+            {"type":"heading","text":"Report","level":1},
+            {"type":"paragraph","text":"hello"},
+            {"type":"table","rows":[["north","1250"]]}
+        ]}"#,
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        "office",
+        "write",
+        path.to_str().expect("utf-8 path"),
+        "--spec",
+        dir.path.join("spec.json").to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("write JSON");
+    assert_eq!(report["format"], "docx");
+    assert!(path.exists());
+
+    let (code, stdout, stderr) = run_cli(&[
+        "office",
+        "read",
+        path.to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let summary: serde_json::Value = serde_json::from_str(&stdout).expect("read JSON");
+    assert_eq!(summary["format"], "docx");
+    assert_eq!(summary["paragraphs"][1], "hello");
+    assert_eq!(summary["tables"][0][0][0], "north");
+    assert_eq!(summary["tables"][0][0][1], "1250");
+}
+
+#[test]
+fn office_writes_and_reads_pptx() {
+    let dir = TempDir::new("office-pptx");
+    dir.write(
+        "spec.json",
+        r#"{"format":"pptx","slides":[{"title":"One","bullets":["a"]}]}"#,
+    );
+    let path = dir.path.join("deck.pptx");
+    let (code, stdout, stderr) = run_cli(&[
+        "office",
+        "write",
+        path.to_str().expect("utf-8 path"),
+        "--spec",
+        dir.path.join("spec.json").to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("write JSON");
+    assert_eq!(report["format"], "pptx");
+    assert!(path.exists());
+
+    let (code, stdout, stderr) = run_cli(&[
+        "office",
+        "read",
+        path.to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let summary: serde_json::Value = serde_json::from_str(&stdout).expect("read JSON");
+    assert_eq!(summary["format"], "pptx");
+    assert_eq!(summary["slides"][0]["text"][0], "One");
+    assert_eq!(summary["slides"][0]["text"][1], "a");
 }
 
 #[test]
@@ -1957,4 +2187,202 @@ fn web_turns_apply_the_declared_cache_policy() {
         text.contains("\"cacheMode\":\"automatic\"") && text.contains("\"cacheScope\":\"shared\""),
         "{text}"
     );
+}
+
+#[test]
+fn web_subagent_prompt_starts_a_real_child_turn() {
+    let home = TempDir::new("prompt-e2e-home");
+    let ws = TempDir::new("prompt-e2e-ws");
+    let fake = FakeLlm::start();
+    home.write(
+        "config.json",
+        &format!(
+            "{{\"model\":\"fake\",\"sandbox\":\"full-access\",\"baseUrl\":{:?},\"apiKey\":\"test-key\"}}",
+            fake.base_url()
+        ),
+    );
+
+    let parent = "parent-20261203";
+    let child = "20261203-abc123";
+    let parent_log = write_session(&home, parent, &ws.path);
+    let mut parent_text = fs::read_to_string(&parent_log).expect("parent log");
+    parent_text.push_str(
+        &serde_json::json!({
+            "v": 1,
+            "seq": 8,
+            "id": "e8",
+            "ts": 8,
+            "session": parent,
+            "type": "subagent/catalog",
+            "payload": {
+                "version": 3,
+                "childId": child,
+                "mode": "continuable",
+                "name": "kid"
+            }
+        })
+        .to_string(),
+    );
+    parent_text.push('\n');
+    fs::write(&parent_log, parent_text).expect("parent catalog");
+    let child_log = write_child_session(&home, child, &ws.path);
+
+    let port = free_loopback_port();
+    let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
+    let child_process = Command::new(env!("CARGO_BIN_EXE_hearth"))
+        .args([
+            "web",
+            "--addr",
+            &format!("127.0.0.1:{port}"),
+            "--no-browser",
+            "--model",
+            "fake",
+            "--workspace",
+            &workspace,
+            "--approve",
+            "never",
+        ])
+        .env("HEARTH_HOME", &home.path)
+        .env("HEARTH_BASE_URL", fake.base_url())
+        .env("HEARTH_API_KEY", "test-key")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn hearth web");
+    let _child = WebChild(child_process);
+
+    let token_path = home.path.join("token");
+    let mut token = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if token.is_empty() {
+            token = fs::read_to_string(&token_path)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+        }
+        if !token.is_empty() {
+            let (status, _) = web_request(port, "GET", "/api/capabilities", &token, "", "");
+            if status == 200 {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hearth web did not become ready on 127.0.0.1:{port}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = web_request(
+        port,
+        "POST",
+        &format!("/api/sessions/{parent}/subagents/{child}/prompt"),
+        &token,
+        "",
+        "{\"text\":\"second turn\"}",
+    );
+    assert_eq!(status, 202, "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).expect("prompt reply");
+    assert_eq!(reply["child"], child);
+    assert_eq!(reply["accepted"], true);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = fs::read_to_string(&child_log).unwrap_or_default();
+        if text.contains("\"text\":\"second turn\"")
+            && text.matches("\"type\":\"turn/start\"").count() >= 2
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the prompt process did not append a second turn to {child_log:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let text = fs::read_to_string(&child_log).expect("read child log");
+    assert!(text.contains("\"text\":\"second turn\""));
+    assert!(text.contains("\"type\":\"assistant/message\""));
+    assert!(text.contains("\"text\":\"ok\""), "{text}");
+    assert_eq!(fake.count(), 1, "one provider request for the resumed turn");
+}
+
+#[test]
+fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
+    let home = TempDir::new("probe-home");
+    let ws = TempDir::new("probe-ws");
+    let fake = FakeLlm::start();
+    home.write(
+        "config.json",
+        &format!(
+            "{{\"provider\":\"openai\",\"model\":\"fake\",\"sandbox\":\"full-access\",\"baseUrl\":{:?},\"apiKey\":\"test-key\"}}",
+            fake.base_url()
+        ),
+    );
+
+    let port = free_loopback_port();
+    let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
+    let child = Command::new(env!("CARGO_BIN_EXE_hearth"))
+        .args([
+            "web",
+            "--addr",
+            &format!("127.0.0.1:{port}"),
+            "--no-browser",
+            "--model",
+            "fake",
+            "--workspace",
+            &workspace,
+            "--approve",
+            "never",
+        ])
+        .env("HEARTH_HOME", &home.path)
+        .env("HEARTH_BASE_URL", fake.base_url())
+        .env("HEARTH_API_KEY", "test-key")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn hearth web");
+    let _child = WebChild(child);
+
+    let token_path = home.path.join("token");
+    let mut token = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if token.is_empty() {
+            token = fs::read_to_string(&token_path)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+        }
+        if !token.is_empty() {
+            let (status, _) = web_request(port, "GET", "/api/capabilities", &token, "", "");
+            if status == 200 {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hearth web did not become ready on 127.0.0.1:{port}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = web_request(
+        port,
+        "POST",
+        "/api/providers/probe",
+        &token,
+        "",
+        "{\"model\":\"fake\"}",
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: serde_json::Value = serde_json::from_str(&body).expect("probe json");
+    assert_eq!(value["ok"], true, "{body}");
+    assert_eq!(value["provider"], "openai");
+    assert_eq!(value["model"], "fake");
+    assert_eq!(value["status"], 200);
+    assert!(value["latencyMs"].as_u64().is_some(), "{body}");
+    assert!(!body.contains("test-key"), "{body}");
+    assert_eq!(fake.count(), 1, "one minimal request for the probe");
 }

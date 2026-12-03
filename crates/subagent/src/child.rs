@@ -137,8 +137,26 @@ pub(crate) fn open_child_log(
     })?;
 
     let mut last = None;
-    for _ in 0..4 {
-        let id = new_child_id((opt.now)())?;
+    for attempt in 0..4 {
+        // A control surface that already appended the catalog row must mint the
+        // id before the child exists, so it passes one in. We still refuse a
+        // collision rather than retrying under a different id: the catalog row
+        // already names this one, and a second id would be an invisible child.
+        let id = if opt.child_id.trim().is_empty() {
+            new_child_id((opt.now)())?
+        } else {
+            if attempt > 0 {
+                break;
+            }
+            let id = opt.child_id.trim().to_string();
+            if !is_child_id(&id) {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("subagent: not a child id: {id:?}"),
+                ));
+            }
+            id
+        };
         let path = child_log_path(&opt.data_dir, &id);
         if path.exists() {
             last = Some(hearth_core::Error::new(

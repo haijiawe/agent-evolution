@@ -85,6 +85,11 @@ pub struct Task {
     /// rather than dropped, because unknown data is still data.
     status: String,
     owner: Option<String>,
+    /// The task ids this row waits on, as `blockedBy` spells them. The graph is
+    /// reported as stored; cycles and dangling ids are the board's diagnostics,
+    /// not something this reader repairs.
+    #[serde(rename = "blockedBy")]
+    blocked_by: Vec<String>,
 }
 
 /// One `workers/<name>.jsonl` transcript.
@@ -309,11 +314,33 @@ fn read_tasks(dir: &Path, diagnostics: &mut Vec<String>) -> Vec<Task> {
                 None
             }
         };
+        let blocked_by = match row.get("blockedBy") {
+            Some(Value::Array(items)) => {
+                let mut ids = Vec::with_capacity(items.len());
+                for item in items {
+                    match item.as_str() {
+                        Some(value) => ids.push(value.to_string()),
+                        None => diagnostics
+                            .push(format!("task {id} has a non-string dependency, skipped")),
+                    }
+                }
+                ids
+            }
+            Some(Value::Null) | None => Vec::new(),
+            Some(other) => {
+                diagnostics.push(format!(
+                    "task {id} has a non-array blockedBy: {}",
+                    short(&other.to_string())
+                ));
+                Vec::new()
+            }
+        };
         tasks.push(Task {
             id: id.to_string(),
             subject,
             status,
             owner,
+            blocked_by,
         });
     }
     tasks

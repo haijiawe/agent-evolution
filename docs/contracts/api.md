@@ -101,7 +101,7 @@ Version: **1**. Negotiated with the `X-Hearth-Protocol` header (§3).
 - Requests whose peer address is not a loopback address are rejected with
   `403 forbidden` regardless of token. There is no "bind to the network" mode in
   protocol 1.
-- State-changing requests (`POST`) must carry an `Origin` header of
+- State-changing requests (`POST` and `DELETE`) must carry an `Origin` header of
   `http://127.0.0.1:{port}` or `http://localhost:{port}`; a missing or mismatched
   `Origin` → `403 forbidden`. This blocks cross-site request forgery from a
   browser tab.
@@ -188,6 +188,43 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 39 | `POST` | `/api/sessions/{id}/goal/end` | End the active goal with an operator reason | `200` |
 | 40 | `POST` | `/api/schedules` | Add one scheduled task after parsing its rule | `201` |
 | 41 | `DELETE` | `/api/schedules/{id}` | Remove one scheduled task | `200` |
+| 42 | `POST` | `/api/providers/select` | Switch to a built-in line that already has a credential | `200` |
+| 43 | `POST` | `/api/providers/key` | Store an API key for one line and switch to it | `200` |
+| 44 | `POST` | `/api/providers/oauth` | Start a browser login and return a poll handle | `202` |
+| 45 | `GET` | `/api/providers/oauth/{id}` | Read the login URL, user code and state | `200` |
+| 46 | `GET` | `/api/providers` | The model line this process started with; a read-only snapshot | `200` |
+| 47 | `GET` | `/api/sessions/{id}/worktrees` | The worktrees of the session's workspace and the harness root | `200` |
+| 48 | `POST` | `/api/sessions/{id}/worktrees` | Create, remove, merge or reclaim one worktree | `200` |
+| 49 | `GET` | `/api/sessions/{id}/checkpoints` | File-level restore points under the workspace | `200` |
+| 50 | `POST` | `/api/sessions/{id}/checkpoints/{checkpointId}/restore` | Put the captured files back | `200` |
+| 51 | `DELETE` | `/api/sessions/{id}/checkpoints/{checkpointId}` | Discard one restore point | `200` |
+| 52 | `PATCH` | `/api/schedules/{id}` | Change one scheduled task's rule, prompt, start or paused state | `200` |
+| 53 | `POST` | `/api/schedules/{id}/run` | Queue one manual delivery for the next tick | `200` |
+| 54 | `POST` | `/api/sessions/{id}/inbox/move` | Move one pending message inside its own queue | `200` |
+| 55 | `POST` | `/api/sessions/{id}/inbox/pause` | Pause or resume delivery for both queues | `200` |
+| 56 | `GET` | `/api/sessions/{id}/delivery` | The last verify and pull-request reports the CLI recorded | `200` |
+| 57 | `POST` | `/api/teams` | Dispatch one roster team on a fresh board | `202` |
+| 58 | `POST` | `/api/teams/{board}/stop` | Stop a team this server started | `200` |
+| 59 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | Append one turn to a continuable child | `202` |
+| 60 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | Write the cancel marker a child polls | `200` |
+| 61 | `GET` | `/api/teams/roster` | The CLI-owned team roster, for the dispatch picker | `200` |
+| 62 | `GET` | `/api/teams/{board}/log` | The background log of one team dispatch, bounded | `200` |
+| 63 | `POST` | `/api/providers/probe` | Send one minimal real request to a line and report status and latency | `200` |
+| 64 | `POST` | `/api/teams/{board}/retry` | Run the same roster team into an existing board | `202` |
+| 65 | `GET` | `/api/sessions/{id}/usage` | Token totals and context size from what the upstream reported | `200` |
+| 66 | `POST` | `/api/sessions/{id}/pr/publish` | Start the PR writer, with the token on stdin | `202` |
+| 67 | `POST` | `/api/sessions/{id}/subagents` | Start one conversational child and record its catalog row | `202` |
+| 68 | `GET` | `/api/providers/models` | Models this workspace has actually used, counted from session heads | `200` |
+| 69 | `GET` | `/api/skills` | Enabled and disabled skills under the configured roots | `200` |
+| 70 | `POST` | `/api/skills/install` | Copy one local skill directory into the first root | `201` |
+| 71 | `POST` | `/api/skills/{name}/enable` `/disable` | Rename `SKILL.md` in either direction | `200` |
+| 72 | `GET` | `/api/mcp` | Configured MCP servers, disabled ones included | `200` |
+| 73 | `POST` | `/api/mcp/install` | Add one MCP server entry to `config.json` | `201` |
+| 74 | `POST` | `/api/mcp/{name}/enable` `/disable` | Set one entry's `disabled` flag | `200` |
+| 75 | `POST` | `/api/mcp/{name}/remove` | Delete one MCP server entry | `200` |
+| 76 | `GET` | `/api/github/credential` | Whether a GitHub token is saved; never the token | `200` |
+| 77 | `POST` | `/api/github/credential` | Save one GitHub token in the OS credential store | `200` |
+| 78 | `DELETE` | `/api/github/credential` | Delete the saved GitHub token | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -1474,7 +1511,9 @@ answer an empty list that looks correct.
       "startMs": 1794700000000,
       "lastRunMs": null,
       "runs": 0,
-      "nextMs": 1794787200000
+      "nextMs": 1794787200000,
+      "paused": false,
+      "runRequestedMs": null
     }
   ],
   "path": "…/schedule/tasks.json",
@@ -1490,11 +1529,14 @@ answer an empty list that looks correct.
   so the row is not silently mistaken for "not due yet".
 - `diagnostics` also carries the lines this build could not parse, so a broken
   entry is visible rather than silently absent.
+- `paused` is the operator's pause bit; a paused task is skipped by the tick
+  until it is resumed. `runRequestedMs` is a queued manual run, or `null` when
+  none is owed.
 - The read creates nothing: a missing registry is `{"tasks":[], …}` with `200`,
   not a file opened for append.
-- There is no route that **runs** a task: a GET that starts a turn is a
-  scheduler nobody asked for. Firing still belongs to `hearth schedule run` or
-  an external timer.
+- There is no route that **starts a turn**: a GET that opens one is a scheduler
+  nobody asked for. `POST …/run` only queues a request, and firing still belongs
+  to `hearth schedule run` or an external timer.
 
 ### 4.32 `GET /api/memory`
 
@@ -1739,7 +1781,696 @@ the write.
 Remove one task by id and answer `200` with the report after the removal. An
 unknown or blank id is `404 not_found`: a stale tab must not be told its
 removal worked. A registry that cannot be read or written is `500 internal`.
-`405 method_not_allowed` carries `Allow: DELETE`.
+`405 method_not_allowed` carries `Allow: DELETE, PATCH`.
+
+### 4.42 `GET /api/sessions/{id}/inbox`
+
+The two durable input queues of one session, folded from its `agent/inbox`
+rows by the same fold the turn loop uses. A queued message is already in the
+log; this route never starts a turn and never writes a row.
+
+```json
+{"nextTurn": [{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "text": "run the tests again", "source": "web", "at": 1764716000000}], "nextStep": [], "lastSeq": 17, "paused": false}
+```
+
+- `nextTurn` is delivered as the prompt of a fresh turn after the current one;
+  `nextStep` is delivered before the next model call. Both arrays are always
+  present. An empty array is the fact "nothing is pending", not a `404`.
+- A message is **pending** only until a turn claims it. Once claimed it is gone
+  from this projection; the transcript still has the resulting `user/message`.
+- `id` is opaque and is the only member `POST …/inbox/cancel` and
+  `POST …/inbox/move` accept. `text` is the queued prompt as written.
+- `source` says where the prompt came from (`web`, `subagent`, `cli`, ...).
+  `at` is when it entered the queue, milliseconds since the Unix epoch, copied
+  from the row's `agent/inbox` envelope. Both are **omitted** for a row written
+  before the field existed: the server does not guess "user" or invent 1970.
+  A move keeps both values, so reordering does not rewrite arrival history.
+- `lastSeq` is the session's last log sequence this snapshot was folded through.
+  It orders snapshots; it is not a timestamp.
+- `paused` is `true` when both queues are paused. A paused queue still lists
+  every pending message; the turn loop just does not claim them.
+- A missing log is `404 not_found`; a log whose bytes or version cannot be read
+  is `500 log_read_failed`, never an empty queue.
+
+### 4.43 `POST /api/sessions/{id}/inbox/cancel`
+
+Remove one still-pending message by id. The request body:
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20"}
+```
+
+A successful cancel appends exactly one `agent/inbox` splice that removes that
+row, then answers `200`:
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "cancelled": true, "seq": 18}
+```
+
+- `seq` is the appended row's sequence number, so a client can wait for it on
+  the stream before re-reading the queue.
+- An unknown or already-claimed id is `404 not_found`, and nothing is appended.
+  The route never turns a bad id into a queue-wide clear: deleting messages the
+  caller did not name is worse than refusing.
+- A blank or missing `id` is `422 unprocessable_entity`. A non-`POST` is `405`
+  with `Allow: POST`.
+- The fold and the append run under the session write lock, so two concurrent
+  cancels cannot both address the same pre-splice index.
+
+### 4.44 `GET /api/providers`
+
+The model line this process **started with**, plus the credential source and the
+built-in catalogue. It is a process fact, not a session fact, and it is a
+snapshot: a later edit to `config.json` is not reflected until the process is
+restarted.
+
+```json
+{
+  "available": true,
+  "provider": "anthropic",
+  "account": "work",
+  "accountSeparated": true,
+  "label": "Claude subscription",
+  "model": "claude-sonnet-4",
+  "api": "anthropic",
+  "endpoint": "api.anthropic.com",
+  "auth": "oauth",
+  "credential": "token-file",
+  "contextWindowTokens": 200000,
+  "maxOutputTokens": 8192,
+  "fallback": [
+    {
+      "name": "backup",
+      "provider": "openai",
+      "model": "gpt-backup",
+      "endpoint": "api.openai.com",
+      "auth": "api-key",
+      "credential": "environment"
+    }
+  ],
+  "lines": [
+    {
+      "id": "anthropic",
+      "label": "Claude subscription",
+      "api": "anthropic",
+      "endpoint": "api.anthropic.com",
+      "auth": "oauth",
+      "active": true,
+      "accounts": [
+        {"id": "", "label": "默认", "active": false},
+        {"id": "work", "label": "work", "active": true}
+      ]
+    }
+  ],
+  "note": "snapshot from process start; edit config.json and restart to change"
+}
+```
+
+- `available:false` means this server was embedded without a provider snapshot.
+  The route still answers `200`: "I cannot describe my line" is a fact, not a
+  missing endpoint. In that case `provider`, `account`, `label`, `model`, `api`,
+  `endpoint`, `auth` and `credential` are empty, `accountSeparated` is `false`,
+  and both arrays are empty.
+- `account` is the active account inside the active line; empty is the historical
+  default account. `accountSeparated:false` means `oauth.tokenFile` is an explicit
+  single-file override, so accounts share one file and the write routes refuse a
+  non-empty account.
+- Each `lines[]` entry lists `accounts[]` that have a readable, non-empty token.
+  `id` is the file suffix (empty for the default), `label` is display-only, and
+  `active` marks the account this process started with. Discovery never returns a
+  token, and a file whose recorded `preset` names another line is not listed.
+- `credential` names **where** a credential was found: `token-file`,
+  `environment`, `missing`, or `inherited` for a fallback route that reuses the
+  primary. `token-file` is reported only when the stored token's `preset` names
+  the active line; an empty, unreadable or foreign file is `missing`. It never
+  contains a key, a token, a token path or an environment variable name.
+- `endpoint` is the authority only. Empty means the environment or a
+  short-lived token decides the host (GitHub Copilot, WorkBuddy).
+- `lines` is the built-in subscription catalogue in catalogue order; `active`
+  marks the line this process started with. A provider that is not in the
+  catalogue still appears in `provider`/`label`; a client must not assume every
+  configured id has a catalogue row.
+- `fallback` is ordered. `auth:"primary"` means the route reuses the primary
+  credential; `auth:"api-key"` means it names its own environment variable, and
+  `credential` says whether that variable was present. The variable name is not
+  published by this route.
+- `contextWindowTokens` and `maxOutputTokens` echo `config.context`; zero means
+  unknown / provider default.
+- A non-`GET` is `405` with `Allow: GET`. The answer is assembled by the CLI from
+  `config.json`, the subscription catalogue and the token file; the HTTP crate
+  never reads any of them.
+
+### 4.45 `POST /api/providers/select`
+
+Switches `config.json` to a built-in line that **already has a credential**. The
+credential check is part of the route: a line whose token file records another
+preset is refused rather than handed the old bearer.
+
+Request:
+
+```json
+{"provider": "glm-coding-plan", "account": "work", "model": "glm-5"}
+```
+
+`account` may be absent or empty for the default account; a non-empty value must
+be 1–32 ASCII letters, digits, `_` or `-`. `model` may be absent or empty; an
+empty value keeps the configured model. A successful `200` is:
+
+```json
+{
+  "provider": "glm-coding-plan",
+  "account": "work",
+  "label": "GLM Coding Plan",
+  "model": "glm-5",
+  "restartRequired": true,
+  "message": "written; restart hearth web to use this line"
+}
+```
+
+- `provider` must be a built-in catalogue id. An unknown id is
+  `400 bad_request`; a custom gateway is not switchable through this route.
+- No credential for that line/account, or a token whose `preset` names a different
+  line, is `409 conflict`. The message tells the operator to log in or write a key;
+  neither a token nor a key is included.
+- The route patches only `provider`, `account`, `model` when non-empty, `baseUrl`
+  (cleared to let the line's endpoint win) and `oauth.preset` (plus removing OAuth
+  fields that belonged to the old preset). Unknown JSON members are preserved.
+  The temporary file is validated by the same loader the next process uses, and a
+  backup is written before the replace.
+- An explicit `oauth.tokenFile` cannot be combined with a non-empty account; the
+  route answers `400 bad_request` before touching a credential file.
+- The check is repeated when a request reads the token: `Runtime::access_token`
+  compares the token's `preset` with the configured line and refuses a mismatch.
+  A concurrent config/token replacement therefore fails closed instead of
+  sending the old bearer to the new host.
+- `restartRequired` is always `true`: the running client was built at startup.
+- A non-`POST` is `405` with `Allow: POST`; a missing body is `422`.
+
+### 4.46 `POST /api/providers/key`
+
+Stores an API key for one API-key line and switches to it. The key is
+request-only.
+
+```json
+{"provider": "glm-coding-plan-key", "account": "work", "key": "…", "model": "glm-5"}
+```
+
+- `account` may be absent or empty for the default account. The shape rules and
+  the mutual exclusion with `oauth.tokenFile` are the same as §4.45.
+- A successful `200` has the same shape as §4.45, including the account. The
+  response never contains the key, a prefix of it, or the token path.
+- `provider` must be an API-key line; an OAuth line is `409 conflict`. An empty
+  key, a key longer than 16 KiB, or a key containing control characters is
+  `400 bad_request`.
+- The key is written to the protected token file with the line's `preset`, then
+  `config.json` is patched. If the config write fails after the token write, the
+  error says the key was stored but the config was not updated.
+- Each built-in line and account has its own protected token file. Writing a key
+  updates only that line/account; switching back reuses the stored key or token
+  without a new login. An explicit `oauth.tokenFile` is a single-file override and
+  does not get this per-account separation.
+- A non-`POST` is `405` with `Allow: POST`.
+
+### 4.47 `POST /api/providers/oauth`
+
+Starts a browser login on a background thread and returns a handle to poll. The
+request is `{"provider": "anthropic", "account": "work"}`; `account` may be absent
+or empty for the default account. A successful start is `202`:
+
+```json
+{"id": "12345-1", "provider": "anthropic", "account": "work", "state": "starting"}
+```
+
+- Only a browser-login line is accepted. An API-key line is `409 conflict`.
+- A second login for the same provider and account while one is `starting` or
+  `waiting` is also `409 conflict`; different accounts may log in concurrently.
+- The thread prints the authorization URL and, for device flows, a user code;
+  the status route exposes those. The token itself is saved only after the
+  provider authorizes, and `config.json` is written only after the token save.
+- If the operator switches line or account before completion, the late token is
+  refused instead of silently repointing the config.
+- If the process exits while a login is waiting, the handle is gone; start a new
+  login. Nothing about the pending login is written to the session log.
+
+### 4.48 `GET /api/providers/oauth/{id}`
+
+Returns the polled state; never a token.
+
+```json
+{
+  "id": "12345-1",
+  "provider": "anthropic",
+  "account": "work",
+  "state": "waiting",
+  "url": "https://claude.ai/oauth/authorize?...",
+  "code": "",
+  "message": "waiting for browser authorization"
+}
+```
+
+- `state` is `starting`, `waiting`, `done` or `failed`.
+- `url` and `code` are empty until the provider's flow has printed them. They
+  are instructions for the operator, not credentials.
+- A successful login ends in `done` with a message saying a restart is required.
+  A failed login ends in `failed`; the message is the provider-facing reason,
+  with no token.
+- An unknown or expired id is `404 not_found`. A non-`GET` is `405` with
+  `Allow: GET`.
+
+### Provider write availability
+
+The write routes exist in every build. A server embedded without the CLI's
+provider owner answers `501 not_implemented` with
+`error.code: "not_implemented"`; it never pretends to have written a file. When
+the owner is present, every write requires the same loopback `Origin`,
+`Authorization`, `X-Hearth-Protocol` and `Content-Type: application/json` checks
+as the other POST routes.
+
+### 4.49 `GET` / `POST` `/api/sessions/{id}/worktrees`
+
+`GET` lists the git worktrees rooted at the session's workspace plus the
+harness-owned root `<dataDir>/worktrees`:
+
+```json
+{
+  "worktrees": [
+    {"name": "turn-1", "path": "C:/work/.hearth/worktrees/turn-1", "branch": "turn-1", "managed": false}
+  ],
+  "root": "C:/work/.hearth/worktrees",
+  "diagnostics": []
+}
+```
+
+`POST` takes `{"action": "create|remove|merge|reclaim", "name": "turn-2"}`.
+The workspace is always read from the session log's `session/start`; the body
+cannot name another directory. `name` is one argv element, not shell text.
+
+- A read-only server answers `403 forbidden` for `POST` but still lists.
+- An unknown or missing action, or a missing name, is `422 unprocessable`.
+- A server embedded without the CLI's maintenance owner answers `501
+  not_implemented`; it does not return an empty list that would read as "none".
+- A non-`GET`/`POST` is `405` with `Allow: GET, POST`.
+- The route never creates `.hearth/worktrees` just to answer a read. A missing
+  root is an empty list.
+
+### 4.50 `GET /api/sessions/{id}/checkpoints`
+
+Lists the file-level snapshots under `<workspace>/.hearth/checkpoints`, newest
+first:
+
+```json
+{
+  "checkpoints": [
+    {"id": "0123456789abcdef0123456789abcdef", "createdAt": 1794873600000, "reason": "edit", "source": "fs_edit", "files": 1, "bytes": 12}
+  ],
+  "path": "C:/work/.hearth/checkpoints",
+  "diagnostics": []
+}
+```
+
+A missing checkpoint directory is an empty list. A directory that exists but
+cannot be read is a diagnostic, because "no snapshots" and "snapshots I cannot
+see" are different facts.
+
+### 4.51 `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`
+
+Restores every captured file and removes files that did not exist when the
+checkpoint was taken. The response is the tool's report, not a claim that the
+whole restore worked:
+
+```json
+{
+  "restored": ["src/main.rs"],
+  "removed": [],
+  "partial": false,
+  "failed": null,
+  "checkpoints": {"checkpoints": [], "path": "C:/work/.hearth/checkpoints", "diagnostics": []}
+}
+```
+
+`partial: true` means at least one path failed; `failed` names it. The route
+obeys the same permission, loopback `Origin`, protocol and JSON `Content-Type`
+checks as the other write routes.
+
+### 4.52 `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`
+
+Discards the snapshot and returns the remaining list in the same shape as
+`GET /checkpoints`. The id is a path segment, never a filesystem path; an
+unknown id is `404 not_found`. A non-`DELETE` is `405` with `Allow: DELETE`.
+
+### 4.53 `PATCH /api/schedules/{id}`
+
+Change one stored task and answer `200` with the same full report §4.31
+produces after the write.
+
+```json
+{"rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "check the logs", "startMs": 1794700000000, "paused": true}
+```
+
+- Every member is optional; absent means "leave it alone". An empty object is
+  `422 unprocessable_entity` rather than an unchanged report.
+- `rule` is parsed before anything is saved; a rule the engine cannot fire, a
+  blank `rule`/`prompt`, or a negative `startMs` is `422` and the stored task is
+  left exactly as it was.
+- `paused` is stored with the task. The tick skips a paused task, but its rule,
+  history and next occurrence stay readable.
+- The id, `createdMs`, `lastRunMs` and `runs` are not editable: they are
+  identity and evidence, not fields of the plan.
+- An unknown or blank id is `404 not_found`. A non-`PATCH` is `405` with
+  `Allow: DELETE, PATCH` on `/api/schedules/{id}`.
+
+### 4.54 `POST /api/schedules/{id}/run`
+
+Queue one manual delivery and answer `200` with the full report. The route does
+**not** open a turn: it writes `runRequestedMs` on the task, and the next
+`hearth schedule run` tick delivers it even when the rule is not due or the task
+is paused. `mark_run` clears the request and increments `runs`; the schedule
+itself is not otherwise rewritten. An unknown id is `404 not_found`.
+
+### 4.55 `POST /api/sessions/{id}/inbox/move`
+
+Move one still-pending message to another position **inside its own queue**. The
+request body:
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "toIndex": 0}
+```
+
+A successful move appends exactly one `agent/inbox` splice, replacing the span
+between the old and new index with the same messages in the new order, then
+answers `200`:
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "toIndex": 0, "seq": 19}
+```
+
+- `toIndex` is zero-based and relative to the queue the id already belongs to.
+  The route never moves a message between `nextTurn` and `nextStep`: that would
+  change **when** the model sees it, which is a different promise than ordering.
+- An unknown or already-claimed id is `404 not_found`. `toIndex` at or past the
+  queue length, or equal to the current index, is `422 unprocessable_entity`.
+  A refused move appends no row.
+- A blank or missing `id` is `422 unprocessable_entity`. A non-`POST` is `405`
+  with `Allow: POST`.
+- The fold, the destination check and the append run under the session write
+  lock, so a concurrent claim cannot make the splice address the wrong index.
+
+### 4.56 `POST /api/sessions/{id}/inbox/pause`
+
+Pause or resume delivery for **both** queues. The request body:
+
+```json
+{"paused": true}
+```
+
+A successful change appends exactly one `agent/inbox` control row and answers
+`200`:
+
+```json
+{"paused": true, "seq": 19}
+```
+
+- The pause is a log row, not an in-memory flag: another process reading the
+  same session sees it, and a restart cannot lose it. An older reader that does
+  not know the row skips it instead of inventing a message.
+- A paused queue keeps every pending message in `GET …/inbox`, including
+  `paused: true`. It stops the **next claim**, which covers both `kick` and the
+  in-turn `nextStep` injection. It never cancels a turn already running.
+- When the queue is already in the requested state the route appends nothing
+  and answers `{"paused": <requested>, "seq": 0}`. The log never assigns `0`,
+  so `seq: 0` means "no row was written".
+- A blank body is `422 unprocessable_entity`; a missing or non-boolean `paused`
+  is `400 bad_request`. An unknown session is `404 not_found`. A refused request
+  appends no row. A non-`POST` is `405` with `Allow: POST`.
+- The fold, the state check and the append run under the session write lock, so
+  two clients toggling at once cannot write two contradictory rows for one
+  observed state.
+
+### 4.57 `GET /api/sessions/{id}/delivery`
+
+The last verification and pull-request reports the CLI recorded for this
+session. `hearth verify --session <id>` writes
+`<dataDir>/reports/sessions/<id>/verify.json`; `hearth pr --session <id>` writes
+`pr.json` beside it. Both files are wrappers: `{"version":1,"recordedAt":<ms>,
+"report":{…}}`.
+
+The route reads those two files and starts nothing. `200` answers
+`{"session":…}` plus `"verify"` and/or `"pullRequest"` when a file exists. A
+session that never ran either command omits both fields; it is not an error. A
+missing session log is `404`. A wrapper at a version this build does not know,
+or a file that is not JSON, is `500 log_read_failed` with the version in the
+message — never an empty panel.
+
+### 4.58 `POST /api/teams`
+
+Dispatch one roster team on a fresh board. Body:
+`{"team":"<slug>","maxParallel":2}`; `maxParallel` is optional and must be at
+least 1. `202` answers `{"team","board","pid","log"}` after the CLI process has
+started, not when the team finishes. The board then appears under
+`<dataDir>/teams/<board>` and in `GET /api/teams`.
+
+The slug is one path segment of lowercase letters, digits, `-` and `_`; an
+empty, uppercase, dotted or separated slug is `422`. A server built without a
+process runner answers `501 not_implemented`. It never creates the board before
+the process does: a name in the answer is a promise that the process was
+started, not that a worker succeeded.
+
+### 4.59 `POST /api/teams/{board}/stop`
+
+Stop a team this server process started. `200` answers
+`{"board":…,"stopped":true}`. `404` means the board name is not one segment.
+`409` means the board already finished, or this process did not start it —
+guessing a pid from a directory name could kill a stranger. `501` means the
+server has no process runner. The route kills the CLI process; the worker
+transcripts and `board.json` stay on disk as the record of what ran.
+
+### 4.60 `POST /api/sessions/{id}/subagents/{child}/prompt`
+
+Append one turn to an existing **continuable** child. Body: `{"text":"…"}`, at
+most 16 KiB after trimming and not empty. `202` answers
+`{"child":…,"accepted":true}` once `hearth subagent prompt` has been started;
+the model's answer belongs to the child log and is read through
+`GET …/subagents`. The parent/child relation comes from the parent's own
+`subagent/catalog` rows, never from the caller.
+
+`404` means the session or the child is unknown to this parent. `409` means the
+child is `one-shot`. `422` means the text is missing, empty or too long. `501`
+means the server has no process runner. A second prompt is another process; the
+route does not hold the HTTP request open, and its outcome appears in the child
+log rather than in this response.
+
+### 4.61 `POST /api/sessions/{id}/subagents/{child}/interrupt`
+
+Write `<dataDir>/sessions/<child>.cancel`, the marker the runner polls at its
+next cancel check. `200` answers `{"child":…,"requested":true}`. The relation is
+checked against the parent's catalog first; an unrelated id is `404`. The marker
+is transport, not policy: an operator may interrupt any descendant, and the
+route never kills the server or the parent. A write failure is `500`.
+
+### 4.62 `GET /api/teams/roster`
+
+The roster the CLI reads: `{"roots":[…],"teams":[{"slug","name","description","members"}]}`.
+`roots` are display-only scan directories; the browser never resolves them or
+writes through them. The route starts no process and creates no directory. A
+server with no CLI answers `501 not_implemented`; a roster scan that fails is
+`500 internal` rather than an empty list, because "I could not read the
+roster" and "the roster is empty" are different facts. An empty `teams` list is
+a valid answer.
+
+### 4.63 `GET /api/teams/{board}/log`
+
+The stdout/stderr of one `hearth team run`, read from
+`<dataDir>/reports/teams/<board>.log`. `200` answers
+`{"board":…,"log":"…","truncated":false}`; at most 1 MiB is returned, and a
+larger file sets `truncated:true` while still answering `200`. `404` means the
+board name is not one path segment or no log exists for it. The log is the
+process's own record, not the board's task table: a log can exist while the
+board never appeared, and the UI must show that rather than infer success.
+
+### 4.64 `POST /api/providers/probe`
+
+Requests one minimal model call on a line and answers with what happened. The
+body is optional: `{"provider":…,"account":…,"model":…}`, each field defaulting
+to the current line, its current account and the configured model. A named
+provider must be the current line or one of the built-in subscription lines;
+an unknown one is `400 bad_request`. The probe clears fallback routes for this
+one request, so a healthy backup cannot hide a broken primary.
+
+The status is the *endpoint's* result, not the route's: a 401, a timeout or a
+DNS failure is still `200` with `ok:false`, `status` equal to the upstream HTTP
+status (zero when no response arrived), and a short fixed `message`. `200`
+with `ok:true` means a real response came back; it does not mean the answer was
+useful. The reply is `{"ok","provider","account","model","status","latencyMs",
+"message"}` and never includes a token, a key, an endpoint credential or the
+upstream response body. A server with no CLI admin answers `501
+not_implemented`.
+
+### 4.65 `POST /api/teams/{board}/retry`
+
+Run the same roster team into an **existing** board. Body:
+`{"team":"<slug>","maxParallel":2}`; `maxParallel` is optional. `202` answers
+`{"team","board","pid","log"}` after the CLI process starts. The board is not
+recreated: workers whose task row is already `completed` are skipped, and
+`pending` or `failed` rows are claimed again. A message written into the
+worker's inbox is the caller's job, not this route's.
+
+`404` means the board name is not one segment or the board has no
+`board.json`. `422` means the slug or `maxParallel` is invalid. `501` means the
+server has no process runner. A second retry while one is running is not
+serialised by this route; the CLI's claim is what prevents two workers from
+owning the same row.
+
+### 4.66 `GET /api/sessions/{id}/usage`
+
+Folds the token counters the upstream actually reported.
+`200` answers `{"session","model","turns","reportedMessages","inputTokens",
+"outputTokens","cacheReadTokens","cacheWriteTokens","contextTokens",
+"compactions"}`. `turns` counts `turn/start` rows; `reportedMessages` counts
+assistant messages that carried a `usage` object at all. The four token totals
+are summed only from those objects. `contextTokens` is the input plus output of
+the **last** reported message, not a sum. `compactions` counts
+`compaction/end` rows.
+
+There is no price field. The server does not know a contract's rates and will
+not invent a dollar figure. When `reportedMessages` is zero every token field is
+zero because nothing was reported, and the UI must say "unknown", not "$0".
+`404` means the session log does not exist; an unreadable log is `500`.
+
+### 4.67 `POST /api/sessions/{id}/pr/publish`
+
+Start `hearth pr --publish` for one session. Body:
+`{"repo":"owner/name","base":"main","token":"…","title":"…","draft":false}`.
+`repo`, `base` and a non-empty `token` are required; `title` and `draft` are
+optional. `202` answers `{"session","accepted":true,"log"}` once the writer
+process has started, not when GitHub answers. The log is
+`<dataDir>/reports/pull-requests/<session>.log`.
+
+The token travels on the child's **stdin**, never in argv, an environment
+variable, the log or the reply. The route does not echo it, and a failure after
+spawn belongs to the log. `404` means the session is unknown, `422` means a
+required field is empty, `501` means the server has no process runner.
+
+### 4.68 `POST /api/sessions/{id}/subagents`
+
+Start one conversational child and record it in the parent's catalog. Body:
+`{"prompt":"…","label":"…"}`; `prompt` is required, `label` is optional. `202`
+answers `{"session","child","name","accepted":true,"log"}`. The **server**
+chooses the child id and the next `agent-N` name, writes the
+`subagent/catalog` row into the parent log, and only then starts
+`hearth subagent start`. The child is one-shot and has **no tools**: this route
+is a conversation branch, not a second agent with the parent's authority.
+
+`404` means the parent session is unknown, `422` means the prompt is empty,
+`501` means the server has no process runner. A catalog row can exist before the
+child's own log does; the tree shows the row with empty timing rather than
+pretending the child finished.
+
+### 4.69 `GET /api/providers/models`
+
+The models this **workspace** has actually used, not a vendor catalog.
+`200` answers `{"configured","models":[{"model","sessions"}],"scanned",
+"unreadable","truncated","note"}`. The route reads up to 500 session logs, only
+their first 20 lines, and counts `session/start.payload.model` occurrences by
+distinct session. `configured` is the model in the current config, which may
+never have run.
+
+`scanned` is how many logs were opened, `unreadable` how many were skipped, and
+`truncated` says the 500-log budget was hit. `models` is sorted by session count
+descending. A machine with no sessions answers an empty list with a note — that
+is a fact, not an error. The route makes no network call and never claims to
+list what a provider offers.
+
+### 4.70 `GET /api/skills`
+
+The skills the CLI scanner and the disabled-file scan can see.
+`200` answers `{"roots":[…],"skills":[{"name","description","root","dir",
+"path","enabled"}]}`. An enabled skill's `path` is `SKILL.md`; a disabled one's
+is `SKILL.md.disabled`, and `description` is empty because the body is not read
+until the skill is enabled. `roots` are display-only. A server with no CLI
+answers `501 not_implemented`; a scanner failure is `500`, not an empty roster.
+
+### 4.71 `POST /api/skills/install`
+
+Copy one local directory into the **first** configured skill root. Body:
+`{"from":"D:\\skills\\mine","rename":"mine","force":false}`; `from` is required,
+`rename` defaults to the source directory name, and an existing target is
+refused unless `force:true`. `201` answers `{"name","enabled":true,"message"}`.
+
+The copy is accepted only if `hearth_skill::scan` then sees the skill; otherwise
+the new directory is removed and the route fails. The name may not contain a
+path separator. `422` means the source is missing, has no `SKILL.md`, or the
+name is invalid; `409` means the target exists; `501` means no CLI.
+
+### 4.72 `POST /api/skills/{name}/enable` and `POST /api/skills/{name}/disable`
+
+Rename `SKILL.md` to `SKILL.md.disabled` (disable) or back (enable). `200`
+answers `{"name","enabled","message"}`. Nothing is deleted, and an existing
+destination file is never overwritten: that case is `409`. `404` means no
+enabled skill (disable) or no disabled copy (enable) has that name. The change
+is visible to **new** sessions; a running session keeps the tool list it
+started with.
+
+### 4.73 `GET /api/mcp`
+
+The configured MCP servers, disabled ones included. `200` answers
+`{"servers":[{"name","transport","command","url","enabled","complete",
+"problem"}]}`. `complete` and `problem` come from the config validator; a
+disabled entry is still validated as data and is not reported as a startup
+problem. A server with no CLI answers `501`; an unreadable config is `500`.
+
+### 4.74 `POST /api/mcp/install`
+
+Add one server entry to `config.json`. Body:
+`{"name":"fetch","transport":"stdio","command":["npx","-y","fetch"],
+"url":"","env":["K=V"],"headers":{"X-Key":"…"}}`. `name` and either a command
+or a URL are required. `201` answers `{"name","enabled":true,"message"}`.
+
+The write is serialised by `config.json.lock`, validates the whole config before
+replacing it, and keeps a `.json.bak`. A duplicate name is `409`; an incomplete
+entry is `422`. A failure leaves the old file in place.
+
+### 4.75 `POST /api/mcp/{name}/enable` and `POST /api/mcp/{name}/disable`
+
+Set `disabled` on one entry. `200` answers `{"name","enabled","message"}`.
+Nothing else in the entry changes, and no process is started or killed: a
+running session keeps the servers it connected to at start. `404` means no such
+entry; `501` means no CLI. The write path is the same lock-and-validate as
+install.
+
+### 4.76 `POST /api/mcp/{name}/remove`
+
+Delete one server entry from `config.json`. `200` answers
+`{"name","enabled":false,"message"}`. This edits configuration, not the
+provider's data; it does not uninstall a package or delete a token file.
+`404` means no such entry; `501` means no CLI. A failed validation leaves the
+old file in place.
+
+### 4.77 `GET /api/github/credential`
+
+Whether one GitHub token is saved, without returning it. `200` answers
+`{"available":true,"saved":true,"backend":"windows-credential-manager","note":"…"}`.
+`available:false` means this build has no system credential store (non-Windows
+today) and `note` says so; it is not an empty token. `saved:false` means the
+store exists and holds no `hearth:github:token` entry. A server with no CLI
+answers `501`; a read failure is `500`, not `saved:false`.
+
+### 4.78 `POST /api/github/credential`
+
+Save or replace the token. Body: `{"token":"ghp_…"}`. A token is 20–4096
+printable ASCII characters with no whitespace or control characters; anything
+else is `422` and leaves the old token untouched. `200` answers the same status
+shape as §4.77 with `saved:true`.
+
+The token is written to the operating system's credential store (Windows
+Credential Manager under the current Windows account in this build), never to
+`config.json`, argv or a log. The response never contains it. `501` means no CLI.
+
+### 4.79 `DELETE /api/github/credential`
+
+Delete the saved token. The request carries `Origin` like any state-changing
+request (§2). `200` answers the status after deletion; deleting when nothing was
+saved is also `200` with `saved:false`. `501` means no CLI; a store failure is
+`500`.
 
 ## 5. Error envelope
 
@@ -1778,6 +2509,7 @@ Codes and their HTTP statuses:
 | `precondition_required` | 428 | Missing `Idempotency-Key`. |
 | `rate_limited` | 429 | Too many requests; `Retry-After` in seconds. |
 | `internal` | 500 | Unexpected failure. Never leaks internals. |
+| `not_implemented` | 501 | The route exists but this process was not wired for it (for example provider writes in an embedded server). |
 | `log_read_failed` | 500 | The log could not be read (a corrupted or unreadable session file); `details` names what failed. |
 | `unavailable` | 503 | Starting up or shutting down. |
 

@@ -27,6 +27,10 @@ import { sessionStatus, type SessionStatusInput } from '../state/sessionStatus';
 import { workspaceName } from './nav/format';
 import { StatusBar } from './StatusBar';
 import { SubagentPanel } from './SubagentPanel';
+import { TeamBoards } from './TeamBoards';
+import { UsagePanel } from './UsagePanel';
+import { DeliveryPanel } from './DeliveryPanel';
+import type { DeliveryReport } from '../api/delivery';
 import { Transcript } from './Transcript';
 import { ChatViewHost } from './ChatViewHost';
 
@@ -244,6 +248,7 @@ export function SessionView({
   // frame would re-walk every child log for numbers that cannot have changed.
   const [subagents, setSubagents] = useState<SubagentTree | null>(null);
   const [subagentError, setSubagentError] = useState<string | null>(null);
+  const [subagentAttempt, setSubagentAttempt] = useState(0);
   useEffect(() => {
     if (settled === null) return;
     let live = true;
@@ -263,7 +268,34 @@ export function SessionView({
     return () => {
       live = false;
     };
+  }, [api, sessionId, settled, subagentAttempt]);
+
+  // The delivery report is a cache written by `hearth verify --session` and
+  // `hearth pr`; it changes when a person runs one of those commands, never
+  // during a turn. Read it on the same settle trigger as the subagent tree and
+  // let a page reload be the only retry.
+  const [delivery, setDelivery] = useState<DeliveryReport | null>(null);
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
+  useEffect(() => {
+    if (settled === null) return;
+    let live = true;
+    api.delivery(sessionId).then(
+      (value) => {
+        if (!live) return;
+        setDelivery(value);
+        setDeliveryError(null);
+      },
+      (error: unknown) => {
+        if (!live) return;
+        setDelivery(null);
+        setDeliveryError(error instanceof Error ? error.message : '交付报告读取失败');
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [api, sessionId, settled]);
+
   useEffect(() => {
     if (settled === null) return;
     let live = true;
@@ -420,6 +452,16 @@ export function SessionView({
   // identity while its contents change; keying the memo on the version is what
   // makes a live `todo_write` reach the task bar without a reload.
   const plan = useMemo(() => latestPlan(state.rows), [state.rows, state.version]);
+  // The credential box reads its status once per mount; a fresh object on every
+  // streaming frame would turn that into one GET per frame.
+  const credentialApi = useMemo(
+    () => ({
+      load: () => api.githubCredential(),
+      save: (token: string) => api.saveGithubCredential(token),
+      remove: () => api.removeGithubCredential(),
+    }),
+    [api],
+  );
   const stateWord = state.connecting
     ? ui("status.connecting")
     : state.needsResync
@@ -557,7 +599,47 @@ export function SessionView({
 
       <CapabilityPanel names={state.toolNames} report={report} reportError={reportError} />
 
-      <SubagentPanel tree={subagents} error={subagentError} />
+      <SubagentPanel
+        tree={subagents}
+        error={subagentError}
+        onPrompt={async (child, text) => {
+          await api.promptSubagent(sessionId, child, text);
+          setSubagentAttempt((previous) => previous + 1);
+        }}
+        onInterrupt={async (child) => {
+          await api.interruptSubagent(sessionId, child);
+          setSubagentAttempt((previous) => previous + 1);
+        }}
+        onSpawn={async (prompt) => {
+          await api.spawnSubagent(sessionId, { prompt });
+          setSubagentAttempt((previous) => previous + 1);
+        }}
+      />
+
+      <DeliveryPanel
+        report={delivery}
+        error={deliveryError}
+        sessionId={sessionId}
+        publish={(id, request) => api.publishPr(id, request)}
+        credential={credentialApi}
+      />
+
+      <details className="session-usage">
+        <summary className="session-usage-summary">成本与上下文</summary>
+        <UsagePanel session={sessionId} load={(id) => api.usage(id)} />
+      </details>
+
+      <details className="session-teams">
+        <summary className="session-teams-summary">团队工作板</summary>
+        <TeamBoards
+          load={() => api.teams()}
+          roster={() => api.teamRoster()}
+          dispatch={(team, maxParallel) => api.dispatchTeam(team, maxParallel)}
+          log={(board) => api.teamLog(board)}
+          stop={(board) => api.stopTeam(board)}
+          retry={(board, team) => api.retryTeam(board, team)}
+        />
+      </details>
 
       {state.pendingApproval !== null && (
         <ApprovalDialog pending={state.pendingApproval} onDecide={decide} />
@@ -649,6 +731,8 @@ export function SessionView({
         }
         onOpenSchedules={() => setUtility('schedules')}
         onOpenGoal={() => setUtility('goal')}
+        onOpenInbox={() => setUtility('inbox')}
+        onOpenMaintenance={() => setUtility('maintenance')}
         onBack={onBack}
       />
       <TaskBar

@@ -85,6 +85,7 @@ a bug, not contract. `hearth` does not use exit code `1` for "unknown command".
 | `hearth eval [flags]` | — | one line per task, or one JSON object, on stdout | `0`, `1` or `2` |
 | `hearth verify [flags]` | — | one line per command, or one JSON object, on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `hearth pr [flags]` | — | a Markdown PR draft or one JSON object on stdout; diagnostics on stderr; `--publish` also pushes a branch and creates the GitHub pull request | `0`, `1` or `2` |
+| `hearth github <command>` | — | credential status, or a saved/removed confirmation on stdout; the token itself is never printed | `0`, `1` or `2` |
 | `hearth import <old-dir> [flags]` | — | plan or result on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `hearth index [flags]` | — | stats, hits or JSON on stdout | `0`, `1` or `2` |
 | `hearth goal <command>` | — | the goal id, a status block, or JSON on stdout | `0`, `1` or `2` |
@@ -97,6 +98,7 @@ a bug, not contract. `hearth` does not use exit code `1` for "unknown command".
 | `hearth subagent <command>` | — | children of a session, the tree below one, name resolution, timing, resume, interrupt, backends, or the worker | `0`, `1` or `2` |
 | `hearth team <command>` | — | team listings, a worker report, or a board description on stdout | `0`, `1` or `2` |
 | `hearth market <command>` | — | installed bundles, search hits, an install result or drift on stdout | `0`, `1` or `2` |
+| `hearth office <command>` | — | a document summary, a write report, or JSON on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `hearth auth <command>` | — | a login URL/code, a status line, or a logout confirmation on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `hearth mcp <command>` | — | an authorization URL, a status block, or a logout confirmation on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `hearth help` | `-h`, `--help`, no arguments at all | usage text on stdout | `0` |
@@ -149,6 +151,7 @@ usage:
   hearth eval [flags]           run the deterministic agent-loop eval
   hearth verify [flags]         run the repository's declared verify commands
   hearth pr [flags]             render a PR draft from a session log
+  hearth github <command>       save or remove the GitHub token for PR publish
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
   hearth goal <command>         record, inspect or close a goal
@@ -161,6 +164,7 @@ usage:
   hearth subagent <command>     list, walk, resume, stop, or run a child
   hearth team <command>         list teams, or run one over a shared board
   hearth market <command>       install or remove plugin bundles
+  hearth office <command>       read or write Office documents natively
   hearth doctor [flags]         check the environment
   hearth help                   this message
 
@@ -650,7 +654,7 @@ Checks, in this order (all eleven always run; order and names are contract):
 | 8 | `mcp` | The MCP configuration only — no server is spawned. `skip` with no server configured, `warn` when entries were dropped or duplicated (the reasons are in the hint), `ok` listing the accepted names. |
 | 9 | `proxy` | HTTP(S) proxy environment variables, if any. |
 | 10 | `pty` | PTY availability. `skip` on windows/linux/darwin with the detail `shell runs on pipes, not a pty: interactive programs will not render` (the shell tool deliberately uses pipes; the M0 spike proved ConPTY works but no PTY is wired into the product); `warn` on any other platform. |
-| 11 | `office` | Whether this machine can do document work, probed by running the program rather than by looking for it: a Python launcher (`python`, `python3`, `py -3`), the libraries `python-docx`, `openpyxl` and `python-pptx` imported by that launcher, and `soffice` for format conversion. `ok` when all four answered; `warn` with the refusal sentence when something is missing; `skip` when a probe could not be decided (a timeout, a launcher that would not start, a box with no time left in the budget). Never `fail`: an absent library means the office skill must refuse to write a document, which is not a broken harness. |
+| 11 | `office` | Whether this machine can do document work. DOCX/XLSX write and read and PPTX title-and-bullet write/text read are compiled into `hearth office`; `soffice` is probed for format conversion. `ok` when the converter answered; `warn` with the refusal sentence when it is missing; `skip` when the probe could not be decided (a timeout, a launcher that would not start, no time left in the budget). Never `fail`: an absent converter means conversion must refuse, which is not a broken harness. |
 
 Per-check status vocabulary: `ok`, `warn`, `fail`, `skip`. **Only `fail` affects
 the exit code**; `warn` and `skip` do not.
@@ -675,8 +679,8 @@ SKIP  mcp        no MCP servers configured
 OK    proxy      none set
 SKIP  pty        shell runs on pipes, not a pty: interactive programs will not render
                  -> ConPTY/pty is available on this platform and can be wired when a terminal is needed
-WARN  office     docx=python 3.14 xlsx=python 3.14 pptx=python 3.14 convert=missing
-                 -> unavailable on this machine: format conversion (LibreOffice soffice). install LibreOffice for format conversion; say so instead of writing an empty file.
+WARN  office     docx=native xlsx=native pptx=native convert=missing
+                 -> unavailable on this machine: format conversion (LibreOffice soffice). Install LibreOffice for format conversion; native DOCX/XLSX/PPTX support still works; say so instead of writing an empty file.
 
 11 checks in 22 ms
 ```
@@ -1061,6 +1065,16 @@ because a live model is allowed to reach the same outcome another way. Nothing
 here is a statistically meaningful model benchmark; it is a smoke test that the
 real provider, the real loop, and the tools agree.
 
+`--gaia <file>` is a live, local-dataset mode: it reads a GAIA-style JSON array,
+a HuggingFace `{"rows": [{"row": ...}]}` wrapper, or JSONL from disk and runs
+each row through the same real agent, session store, tool registry, and file
+tools as `--live`. It never downloads the gated `gaia-benchmark/GAIA` dataset or
+asks for a HuggingFace token; the operator supplies the file (and any
+attachments) locally. It does use the configured provider and may spend tokens. Web tools
+follow the same config: `web_fetch` appears when the net client builds, and
+`web_search` only when `search` is configured. Scoring is a local normalized
+exact match, not the official leaderboard scorer.
+
 ```text
 hearth eval [flags]
 ```
@@ -1071,8 +1085,11 @@ hearth eval [flags]
 | `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--live`, list the live tasks. |
 | `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. |
 | `--live` | bool | `false` | Use the configured real provider instead of the scripted one. |
-| `--model <id>` | string | config `model` | Model override for `--live`. Requires `--live`. |
+| `--model <id>` | string | config `model` | Model override for `--live` or `--gaia`. Requires `--live` or `--gaia`. |
 | `--live-task <n>` | string | all live tasks | Run only this live task: `read_file`, `write_file`, or `answer`. Requires `--live`. |
+| `--gaia <file>` | string | — | Run a local GAIA-style JSON/JSONL dataset against the configured provider. |
+| `--gaia-level <n>` | string | all levels | Keep only Level `1`, `2`, `3`, or `all`. Requires `--gaia`. |
+| `--gaia-limit <n>` | integer | no limit | Run at most this many selected GAIA rows. Requires `--gaia`. |
 | `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 
@@ -1085,7 +1102,16 @@ The live tasks are `read_file` (read a fixture through a real tool and answer
 with its word), `write_file` (write `alpha.txt` through a real file tool), and
 `answer` (a plain answer, no tool required).
 
-Without `--json`, each task prints one line:
+A GAIA row needs `task_id`, `Question`, `Level`, and `Final answer`; `file_name`
+and `file_path` are optional. Both the official capitalized field names and
+`taskId`/`question`/`level`/`finalAnswer`/`fileName`/`filePath` are accepted.
+When an attachment is named, `file_path` is tried first and `file_name` after
+it, relative to the dataset file's directory (also trying `2023/validation/`
+and `attachments/` for a bare file name). The file is copied into the task
+workspace and its local path is appended to the prompt. `--gaia` cannot be
+combined with `--list`, `--task`, or `--live-task`.
+
+Without `--json`, each scripted or live task prints one line:
 
 ```text
 PASS read_one_file steps=2 tools=1 errors=0 tokens=23/10 model=0ms wall=5ms
@@ -1095,6 +1121,11 @@ followed by an indented `- <failure>` for every failed check, and a final
 `<passed>/<total> tasks passed`. With `--keep`, a task also prints
 `  kept: <path>`; without it, the temporary directory is removed on a best-effort
 basis.
+
+GAIA mode has its own human report: one line per row with the task id, level,
+steps, tool calls, tool errors, tokens, and wall time, then
+`<passed>/<total> correct (<accuracy>%)`. A failed row also prints an indented
+`- <failure>`; with `--keep`, it prints `  kept: <path>`.
 
 `--list` prints one line per task (`name`, padded, then description).
 `--list --live` lists the live tasks instead. `--list --json` is a single object:
@@ -1110,12 +1141,21 @@ Each task report has `task`, `passed`, `steps`, `toolCalls`, `toolErrors`,
 string or `null`; `failures` is an array (empty on success). `--task` and
 `--list` cannot be combined.
 
+`--gaia --json` is one object with `dataset`, `model`, `passed`, `total`,
+`accuracy`, `warnings`, and `tasks`. Each GAIA task report has `taskId`, `level`,
+`correct`, `prediction`, `answer`, `steps`, `toolCalls`, `toolErrors`,
+`requests`, `inputTokens`, `outputTokens`, `elapsedMs`, `modelMs`, `error`,
+`failures`, and optionally `keptDir`. `warnings` is an array (for example when
+the web client could not be built).
+
 - **stdout**: the human report, the task list, or one JSON document.
 - **stderr**: `hearth eval: <message>`, one line, prefixed.
-- **Exit `0`**: every selected task passed. **`1`**: at least one task failed,
-  including a setup failure. **`2`**: usage error (unknown flag, missing or empty
-  `--task` value, unknown task name, `--model`/`--live-task` without `--live`,
-  unknown live task, or `--list` together with `--task`).
+- **Exit `0`**: every selected task or GAIA row passed. **`1`**: at least one
+  failed, including a setup failure. **`2`**: usage error (unknown flag, missing
+  or empty `--task` value, unknown task name, `--model`/`--live-task` without
+  `--live` or `--gaia`, unknown live task, `--gaia` with `--list`/`--task`/
+  `--live-task`, `--gaia-level` or `--gaia-limit` without `--gaia`, or `--list`
+  together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 
@@ -1303,9 +1343,10 @@ JSON carries the shell-capped output.
 
 Publish preflight is fail closed:
 
-- The token comes from `GITHUB_PAT`, `GITHUB_TOKEN` or `GH_TOKEN`, or from
-  `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN` in the file named by
-  `HEARTH_CREDENTIALS`. The token is sent only in the `Authorization` header and
+- The token comes from `--token-stdin`, else `GITHUB_PAT`, `GITHUB_TOKEN` or
+  `GH_TOKEN`, else `GITHUB_PAT`/`GITHUB_TOKEN`/`GH_TOKEN` in the file named by
+  `HEARTH_CREDENTIALS`, else the one token saved by `hearth github save`
+  (§2.17). The token is sent only in the `Authorization` header and
   is never printed. For an HTTPS remote, the same token is supplied to the push
   as a scoped Git `http.extraheader` through the child environment, so it never
   appears in argv; SSH and local remotes use their own transport.
@@ -1417,9 +1458,9 @@ supply the public client registration; otherwise the operator supplies it in
 
 | Subcommand | Behaviour | Exit |
 | --- | --- | --- |
-| `login [--device\|--code] [--no-browser] [--manual-code]` | Runs RFC 8628 device authorization, or the loopback authorization-code + PKCE flow when only `authorizeUrl` is set. `--manual-code` uses the provider's copy-code redirect and reads `code#state` from stdin instead of binding a loopback port. Prints the URL (and user code) before waiting; `--no-browser` never tries to open one. The `workbuddy` and `glm-coding-plan` presets use browser flows of their own; API-key lines store `HEARTH_API_KEY`. | `0` logged in, `1` provider/IO failure, `2` bad flags |
-| `status` | Prints `not logged in`, or the token's expiry/scope and file path. No network. | `0`, or `1` for an unreadable token file |
-| `logout` | Removes the token file; an absent file is still `0`. | `0` or `1` |
+| `login [--device\|--code] [--no-browser] [--manual-code] [--account <name>]` | Runs RFC 8628 device authorization, or the loopback authorization-code + PKCE flow when only `authorizeUrl` is set. `--manual-code` uses the provider's copy-code redirect and reads `code#state` from stdin instead of binding a loopback port. Prints the URL (and user code) before waiting; `--no-browser` never tries to open one. The `workbuddy` and `glm-coding-plan` presets use browser flows of their own; API-key lines store `HEARTH_API_KEY`. `--account <name>` selects one stored account inside a built-in line; an empty name is the default account. | `0` logged in, `1` provider/IO failure, `2` bad flags |
+| `status [--account <name>]` | Prints `not logged in`, or the token's expiry/scope and file path. No network. | `0`, or `1` for an unreadable token file |
+| `logout [--account <name>]` | Removes this line and account's token file(s); a legacy file that belongs to another line is untouched. An absent file is still `0`. | `0` or `1` |
 
 Configuration: `oauth.preset` selects any built-in subscription id from
 `crates/config/src/subscription.rs` and fills that subscription's public endpoints
@@ -1432,7 +1473,20 @@ line does not require a client registration. Without a preset, `oauth.clientId` 
 `oauth.tokenStyle` (`form` or `json`) are optional. `redirectUri` must be
 `http://127.0.0.1:<port>/<path>` or `http://localhost:<port>/<path>`; port `0`
 binds an ephemeral port. Endpoints must be HTTPS except loopback (tests).
-`oauth.tokenFile` defaults to `<dataDir>/oauth.json`.
+`oauth.tokenFile` defaults to `<dataDir>/oauth/<canonical-line>.json` for a built-in
+subscription line, and to `<dataDir>/oauth.json` for a custom OAuth client. A
+non-empty value is an explicit single-file override.
+`oauth.account` names an account inside a built-in line (1–32 ASCII letters,
+digits, `_` or `-`; empty is the default account). A named account writes
+`<dataDir>/oauth/<canonical-line>.<account>.json` and has no legacy fallback;
+the default account keeps the path above. `oauth.account` and `oauth.tokenFile`
+are mutually exclusive, because an explicit file is one shared override.
+`hearth auth login|status|logout --account <name>` selects the account for that
+invocation without editing `config.json`. The pre-multi-line `<dataDir>/oauth.json`
+is still read as a fallback for the default account when it records the same
+preset as the active line; it is never used for another line or a named account.
+Switching lines or accounts therefore keeps each credential file instead of
+replacing the previous one.
 
 The token file holds the refresh token. It is written atomically and, on Unix,
 mode `0600`; on Windows it is encrypted with the current user's DPAPI key. The
@@ -1507,17 +1561,58 @@ and disables the token-provided one.
 
 ### 2.14 `hearth mcp <command>`
 
-OAuth 2.0 for one HTTP MCP server. This is separate from `hearth auth`:
-the token belongs to an MCP endpoint, not to a model provider, and the MCP
-client only ever receives the resulting `Authorization` header.
+Two jobs share one name. `list`/`enable`/`disable`/`install`/`remove` edit the
+servers in `config.json`; `login`/`status`/`logout` manage OAuth 2.0 for one
+HTTP server. The first bare word picks the owner, so an existing script keeps
+its spelling.
 
 ```text
+hearth mcp list [--json]
+hearth mcp enable <name>
+hearth mcp disable <name>
+hearth mcp install --name <name> [--transport stdio|http]
+                            [--command <program>] [--arg <value>]...
+                            [--url <url>] [--env <K=V>]... [--header <K=V>]...
+hearth mcp remove <name>
 hearth mcp login <server> [--no-browser] [--manual]
 hearth mcp status <server>
 hearth mcp logout <server>
 ```
 
-`login` reads `mcp.servers[].oauth`. An empty object asks for RFC 9728
+**The roster.** `list` reports every configured entry, including disabled ones,
+with `enabled`, `complete` and the validator's `problem` line. `disable` writes
+`"disabled": true` and keeps the command, arguments, environment, URL, headers
+and OAuth section; the runtime skips the entry, so no process is started and no
+anonymous request is sent. `enable` clears the flag. `remove` deletes the whole
+entry; it does not uninstall a package or delete a token file.
+
+`install` adds one entry; a duplicate name is refused. It requires `--name` and
+either `--command` or `--url`; `--transport` is inferred when omitted. Every
+write takes `<config.json>.lock` across processes, validates the whole config
+with the same loader the next process will use, keeps `config.json.bak`, and
+replaces the file atomically. A failed validation leaves the old file in place.
+
+```json
+{
+  "mcp": {
+    "servers": [
+      {
+        "name": "remote",
+        "url": "https://mcp.example.test/mcp",
+        "oauth": {}
+      },
+      {
+        "name": "local",
+        "transport": "stdio",
+        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."],
+        "disabled": true
+      }
+    ]
+  }
+}
+```
+
+**OAuth.** `login` reads `mcp.servers[].oauth`. An empty object asks for RFC 9728
 protected-resource metadata and RFC 8414 authorization-server metadata; explicit
 `authorizationUrl`/`tokenUrl` skip discovery, and `registrationUrl`/`clientId`
 choose dynamic registration or a pre-registered public client. If no well-known
@@ -1533,20 +1628,6 @@ port, and reads one line from stdin: the full redirect URL with `code` and
 login is refused, because without it a pasted response cannot be tied to the
 request this process started.
 
-```json
-{
-  "mcp": {
-    "servers": [
-      {
-        "name": "remote",
-        "url": "https://mcp.example.test/mcp",
-        "oauth": {}
-      }
-    ]
-  }
-}
-```
-
 The token is written to `<dataDir>/mcp-oauth/<server>.json` by default (or
 `oauth.tokenFile`), encrypted with DPAPI on Windows and mode `0600` elsewhere.
 It is refreshed before expiry; a missing token or failed discovery skips that
@@ -1557,13 +1638,15 @@ still hold it. OAuth is
 valid only for `transport: "http"`; a stdio server with an `oauth` section is a
 config validation error.
 
-- **stdout**: the authorization URL and a login/status/logout line. The access
-  token is never printed.
+- **stdout**: the human list or mutation line, or one JSON object after
+  `--json`; for OAuth, the authorization URL and a login/status/logout line. The
+  access token is never printed.
 - **stderr**: `hearth mcp: <message>`, one line, prefixed.
 - **Exit `0`**: the command completed. **`1`**: no such server, no OAuth section,
-  discovery/registration/exchange failed, or the token cannot be read.
-  **`2`**: usage error (unknown subcommand, missing/extra server name, unknown
-  option, or `--no-browser`/`--manual` outside `login`).
+  discovery/registration/exchange failed, a duplicate name, an incomplete entry,
+  or the token/config cannot be read or validated. **`2`**: usage error (unknown
+  subcommand, missing/extra server name, unknown option, or
+  `--no-browser`/`--manual` outside `login`).
 
 ---
 
@@ -1611,6 +1694,121 @@ claims a daemon stopped.
   out. **`2`**: usage error (unknown flag, missing value, unknown sandbox mode,
   or a `stop` with `--sandbox`/`--detach`).
 
+### 2.16 `hearth office <command>`
+
+Reads and writes OOXML packages natively. It does not invoke Python,
+LibreOffice, or an Office installation, and it does not shell out to one.
+
+```text
+hearth office read <path> [--json]
+hearth office write <path> --spec <file|-> [--json]
+```
+
+Supported today:
+
+- **DOCX**: write paragraphs, headings and tables; read paragraphs and tables.
+- **XLSX**: write multiple sheets with strings, numbers, booleans, nulls and
+  formula strings; read inline strings, shared strings, numbers, booleans and
+  formulas.
+- **PPTX**: read the text of each slide in `p:sldIdLst` order (falling back to
+  `slideN.xml` numbering when the package has no presentation relationships);
+  write one title-and-bullets text slide per `slides` entry on a 16:9 blank
+  layout. The writer does not write images, tables, notes, themes, or speaker
+  notes.
+
+Not supported in this slice: editing an existing package in place, images,
+headers/footers, comments, number formats, styles beyond the built-in DOCX
+heading 1–6 and table styles, PPTX media/tables/notes, and conversion to
+PDF/ODT. A conversion request is a refusal, not an empty file; `doctor` says
+whether LibreOffice is available for that separate path.
+
+`read` accepts `.docx`, `.xlsx` and `.pptx`. The format is inferred from the
+extension. A successful read prints a summary; with `--json` it prints one
+object with `path`, `format` and `bytes` always present, plus the non-empty
+subset of `paragraphs` (strings), `tables` (an array of tables, each an array
+of rows, each an array of cell strings), `sheets` (`name`, `rows`) and `slides`
+(`index`, `text`).
+
+`write` requires `--spec`. The spec is one JSON object:
+
+```json
+{"format":"docx","blocks":[
+  {"type":"heading","text":"Quarterly report","level":1},
+  {"type":"paragraph","text":"First line."},
+  {"type":"table","rows":[["region","total"],["north","1250"]]}
+]}
+```
+
+```json
+{"format":"xlsx","sheets":[
+  {"name":"Summary","rows":[["region","total"],["north",1250],
+                            ["formula","=SUM(B2:B2)"]]}
+]}
+```
+
+```json
+{"format":"pptx","slides":[
+  {"title":"Quarterly report","bullets":["Revenue up 12%","Costs flat"]}
+]}
+```
+
+A string beginning with `=` becomes a formula, not a precomputed value.
+`null` leaves an empty cell; booleans are written as booleans. The writer does
+not add a number format, so a number is read back as a number, not as a
+formatted date or currency.
+
+A PPTX write needs at least one slide; `slides` may omit `title` and may have
+an empty `bullets` array. The writer emits 16:9 slides on a blank layout with
+text boxes (title 32 pt, bullets 20 pt); it does not copy a template, add
+images or notes, or preserve a house style. The spec's `format`, when present, must match the path extension; a mismatch is
+`office_format` and no file is created.
+
+A `pptx` spec with an empty `slides` array is `office_format` and no file is
+created.
+
+- **stdout**: the human summary, or one JSON object after `--json`. A write
+  report always has `path`, `format` and `bytes`.
+- **stderr**: `hearth office: <code>: <message>` for a format or I/O failure;
+  `hearth office: <message>` plus the usage text for a usage error.
+- **Exit `0`**: the file was read or written and the summary was emitted.
+  **`1`**: `office_format`, `office_malformed` or `office_io`; the file is not
+  claimed as written. **`2`**: missing path,
+  missing `--spec`/its value, unknown flag, or more than one path.
+
+### 2.17 `hearth github <command>`
+
+The one GitHub token that PR publishing can reuse. It lives in the operating
+system's credential store — Windows Credential Manager under the current Windows
+account in this build, target `hearth:github:token` — not in `config.json`, not
+in a file this crate writes, and never in argv.
+
+```text
+hearth github status [--json]
+hearth github save --token-stdin [--json]
+hearth github remove [--json]
+```
+
+`save` reads **one line from stdin**; `--token-stdin` is mandatory there, because
+a token in argv is visible to every same-user process. The token must be 20–4096
+printable ASCII characters with no whitespace or control characters. `save`
+replaces the previous value; `remove` deletes it and deleting nothing is still
+exit `0`. `status` reports `available`, `saved`, `backend` and a `note`, and
+never prints the token.
+
+A build without a credential store (non-Windows today) answers `status` with
+`available:false` and refuses `save` with exit `1`; it does not fall back to an
+unprotected file. A `pr --publish` with no explicit token consults this store
+after the environment variables and the credentials file (§2.12).
+
+- **stdout**: one status line, or one JSON object with `available`, `saved`,
+  `backend` and `note` after `--json`. The token is never on stdout.
+- **stderr**: `hearth github: <message>`, one line, prefixed.
+- **Exit `0`**: the status was read, the token was saved, or remove completed
+  (including "nothing was saved"). **`1`**: the credential store is unavailable
+  or failed, the token failed validation, or stdin was empty. **`2`**: unknown
+  command/flag, `save` without `--token-stdin`, or `--token-stdin` outside
+  `save`.
+
 ---
 
 ## 3. Reserved, not implemented
@@ -1626,7 +1824,6 @@ Do not write tooling against them yet.
 | `hearth session show <id>` | M4 | Projection of one session. |
 | `hearth session export <id>` | M4 | Dump the event log / a transcript. |
 | `hearth config get` / `hearth config set` | M6 | Read and write config keys. |
-| `hearth mcp list` / `hearth mcp add` | M5 | Manage MCP servers. |
 | `hearth doctor --fix` | M6 | Apply safe repairs for failing checks. |
 
 `hearth session` is no longer wholly reserved: `hearth session fork <parentId>` is
@@ -2157,7 +2354,7 @@ stdout carries the listing or the one skill. The text listing is a table:
 
 ```text
 skill                    description                                                      root
-office                   Create, read and edit .docx, .xlsx and .pptx by running python-… D:/app/skills
+office                   Write DOCX/XLSX and title-and-bullet PPTX with the native… D:/app/skills
 ```
 
 The description is flattened to one line and cut at 64 characters with `…`, so a
@@ -2207,7 +2404,7 @@ file's text after the frontmatter.
 ```text
 $ hearth skill list
 skill                    description                                                      root
-office                   Create, read and edit .docx, .xlsx and .pptx by running python-… D:/hearth-target/skill-evidence/populated-home/skills
+office                   Write DOCX/XLSX and title-and-bullet PPTX with the native… D:/hearth-target/skill-evidence/populated-home/skills
 hearth skill: D:/hearth-target/skill-evidence/populated-home/skills/broken: frontmatter is not closed by a second --- line
 
 $ hearth skill show nope

@@ -23,6 +23,10 @@ export interface ScheduleTask {
   createdMs: number;
   startMs: number;
   runs: number;
+  /** A paused task keeps its row and history but is skipped by the tick. */
+  paused: boolean;
+  /** A queued manual run, or `null` when none is owed. */
+  runRequestedMs: number | null;
 }
 
 /** The whole answer, including the registry path an operator may need. */
@@ -66,6 +70,8 @@ function oneTask(value: unknown): ScheduleTask | null {
     createdMs: num(row.createdMs) ?? 0,
     startMs: num(row.startMs) ?? 0,
     runs: num(row.runs) ?? 0,
+    paused: row.paused === true,
+    runRequestedMs: num(row.runRequestedMs),
   };
 }
 

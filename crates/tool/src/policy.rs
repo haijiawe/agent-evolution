@@ -340,6 +340,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // A progress line writes one log row and touches nothing on
                 // disk; a confined mode has no reason to ask.
                 Rule::new("progress", "", ACTION_ALLOW),
+                // A final answer writes nothing; it only ends the turn and
+                // gives the evaluator a machine-readable value.
+                Rule::new("final_answer", "", ACTION_ALLOW),
                 // The network tools run inside the harness, not inside the
                 // sandbox, so a confined mode cannot contain them by itself:
                 // the approval prompt is the only gate there is.
@@ -391,6 +394,7 @@ pub fn default_rules(mode: &str) -> Rules {
                 // Ending a goal cannot touch anything outside the log.
                 Rule::new("goal_end", "", ACTION_ALLOW),
                 Rule::new("progress", "", ACTION_ALLOW),
+                Rule::new("final_answer", "", ACTION_ALLOW),
                 Rule::new("fs_write", PATH_ANY, ACTION_ALLOW),
                 Rule::new("fs_edit", PATH_ANY, ACTION_ALLOW),
                 // A patch names several paths, so it has no single `path`
@@ -1156,6 +1160,8 @@ mod tests {
         assert_eq!(read_only.decide(&call("ask_user")).0, Decision::Allow);
         // A progress line writes one log row and touches nothing on disk.
         assert_eq!(read_only.decide(&call("progress")).0, Decision::Allow);
+        // A final answer only ends the turn and writes no file.
+        assert_eq!(read_only.decide(&call("final_answer")).0, Decision::Allow);
 
         let workspace = default_rules("workspace-write");
         assert_eq!(workspace.decide(&call("present")).0, Decision::Allow);
@@ -1175,6 +1181,7 @@ mod tests {
         assert_eq!(workspace.decide(&call("read_image")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("ask_user")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("progress")).0, Decision::Allow);
+        assert_eq!(workspace.decide(&call("final_answer")).0, Decision::Allow);
 
         let full = default_rules("full-access");
         for tool in [

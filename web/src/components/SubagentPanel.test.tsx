@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SubagentPanel } from './SubagentPanel';
 import type { SubagentRow, SubagentTree } from '../api/subagents';
-import { mount } from '../test/render';
+import { interact, mount, typeInto, waitFor } from '../test/render';
 
 function row(overrides: Partial<SubagentRow> = {}): SubagentRow {
   return {
@@ -22,7 +22,9 @@ function tree(rows: SubagentRow[], count = rows.length): SubagentTree {
 describe('SubagentPanel', () => {
   it('stays out of the way when the session never delegated', () => {
     const { container, unmount } = mount(<SubagentPanel tree={tree([])} />);
-    expect(container.textContent).toBe('');
+    // The tree is empty, but the panel carries the create form; it must say so
+    // plainly rather than rendering a zero-row table.
+    expect(container.textContent).toContain('没有子代理');
     unmount();
   });
 
@@ -107,5 +109,86 @@ describe('SubagentPanel', () => {
     expect(text).toContain('无法读取子代理树');
     expect(text).toContain('hearth subagent tree');
     unmount();
+  });
+
+  it('prompts only a continuable child, with the trimmed text', async () => {
+    const onPrompt = vi.fn(async () => undefined);
+    const view = mount(
+      <SubagentPanel
+        tree={tree([
+          row({ sessionId: 'live', name: 'agent-live', mode: 'continuable' }),
+          row({ sessionId: 'once', name: 'agent-once', mode: 'one-shot' }),
+        ])}
+        onPrompt={onPrompt}
+      />,
+    );
+    const buttons = [...view.container.querySelectorAll<HTMLButtonElement>('button')];
+    const prompt = buttons.filter((button) => button.textContent === '派工');
+    // One button, on the continuable row: the one-shot row must not offer it.
+    expect(prompt).toHaveLength(1);
+    interact(() => prompt[0]?.click());
+    const textarea = view.container.querySelector<HTMLTextAreaElement>('.subagent-prompt-text');
+    expect(textarea).not.toBeNull();
+    if (textarea === null) throw new Error('no prompt box');
+    typeInto(textarea, '  next turn  ');
+    const form = view.container.querySelector<HTMLFormElement>('.subagent-prompt');
+    interact(() => form?.requestSubmit());
+    await waitFor(() => onPrompt.mock.calls.length > 0);
+    expect(onPrompt).toHaveBeenCalledWith('live', 'next turn');
+    view.unmount();
+  });
+
+  it('offers stop only on a live child and wires it to the child id', async () => {
+    const onInterrupt = vi.fn(async () => undefined);
+    const view = mount(
+      <SubagentPanel
+        tree={tree([
+          row({
+            sessionId: 'live',
+            name: 'agent-live',
+            timing: { settledMs: 0, active: true, turns: 1 },
+          }),
+          row({
+            sessionId: 'done',
+            name: 'agent-done',
+            timing: { settledMs: 1200, active: false, turns: 1 },
+          }),
+        ])}
+        onInterrupt={onInterrupt}
+      />,
+    );
+    const stops = [...view.container.querySelectorAll<HTMLButtonElement>('button')].filter(
+      (button) => button.textContent === '停止',
+    );
+    expect(stops).toHaveLength(1);
+    interact(() => stops[0]?.click());
+    await waitFor(() => onInterrupt.mock.calls.length > 0);
+    expect(onInterrupt).toHaveBeenCalledWith('live');
+    view.unmount();
+  });
+
+  it('shows a failed prompt rather than swallowing it', async () => {
+    const onPrompt = vi.fn(async () => {
+      throw new Error('this child is one-shot');
+    });
+    const view = mount(
+      <SubagentPanel
+        tree={tree([row({ sessionId: 'live', name: 'agent-live', mode: 'continuable' })])}
+        onPrompt={onPrompt}
+      />,
+    );
+    const prompt = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '派工',
+    );
+    interact(() => prompt?.click());
+    const textarea = view.container.querySelector<HTMLTextAreaElement>('.subagent-prompt-text');
+    if (textarea === null) throw new Error('no prompt box');
+    typeInto(textarea, 'go');
+    interact(() =>
+      view.container.querySelector<HTMLFormElement>('.subagent-prompt')?.requestSubmit(),
+    );
+    await waitFor(() => (view.container.textContent ?? '').includes('子代理操作失败'));
+    expect(view.container.textContent).toContain('this child is one-shot');
+    view.unmount();
   });
 });

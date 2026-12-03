@@ -347,7 +347,8 @@ fn list(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
                     "runs": task.runs,
                     "lastRun": task.last_run_ms.map(iso),
                     "next": next,
-                    "due": task.due_at(now).is_some(),
+                    "paused": task.paused,
+                    "due": !task.paused && task.due_at(now).is_some(),
                 })
             })
             .collect();
@@ -382,7 +383,13 @@ fn list(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
             .next_after_ms()
             .map(iso)
             .unwrap_or_else(|| "never".to_string());
-        let marker = if task.due_at(now).is_some() { "*" } else { " " };
+        let marker = if task.paused {
+            "p"
+        } else if task.due_at(now).is_some() {
+            "*"
+        } else {
+            " "
+        };
         let _ = writeln!(
             stdout,
             "{marker}{:<23} {:<20} {:>5}  {}",

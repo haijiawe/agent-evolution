@@ -86,7 +86,7 @@ the Rust signatures live in the crates' README.md files.
     WebSocket。
 - 对端地址不是回环地址的请求，无论令牌如何都以 `403 forbidden` 拒绝。协议 1 里没有
   “绑定到网络”这种模式。
-- 改变状态的请求（`POST`）必须携带值为 `http://127.0.0.1:{port}` 或
+- 改变状态的请求（`POST` 与 `DELETE`）必须携带值为 `http://127.0.0.1:{port}` 或
   `http://localhost:{port}` 的 `Origin` 头；`Origin` 缺失或不匹配 → `403 forbidden`。
   这挡住了浏览器标签页发起的跨站请求伪造。
 - WebSocket 升级套用同样的令牌与 `Origin` 检查；被拒绝的升级返回的是升级之前的 HTTP 状态，
@@ -168,6 +168,43 @@ the Rust signatures live in the crates' README.md files.
 | 39 | `POST` | `/api/sessions/{id}/goal/end` | 用操作者给的 reason 结束当前目标 | `200` |
 | 40 | `POST` | `/api/schedules` | 先解析规则，再新增一条定时任务 | `201` |
 | 41 | `DELETE` | `/api/schedules/{id}` | 删掉一条定时任务 | `200` |
+| 42 | `POST` | `/api/providers/select` | 切换到一条已有凭据的内置线路 | `200` |
+| 43 | `POST` | `/api/providers/key` | 为一条线路写入 API key 并切过去 | `200` |
+| 44 | `POST` | `/api/providers/oauth` | 启动浏览器登录，返回轮询句柄 | `202` |
+| 45 | `GET` | `/api/providers/oauth/{id}` | 读取登录地址、用户码与状态 | `200` |
+| 46 | `GET` | `/api/providers` | 本进程启动时使用的模型线路；只读快照 | `200` |
+| 47 | `GET` | `/api/sessions/{id}/worktrees` | 会话工作区与 harness 根下的工作树 | `200` |
+| 48 | `POST` | `/api/sessions/{id}/worktrees` | 创建、删除、合并或回收一个工作树 | `200` |
+| 49 | `GET` | `/api/sessions/{id}/checkpoints` | 工作区下的文件级恢复点 | `200` |
+| 50 | `POST` | `/api/sessions/{id}/checkpoints/{checkpointId}/restore` | 把捕获的文件放回去 | `200` |
+| 51 | `DELETE` | `/api/sessions/{id}/checkpoints/{checkpointId}` | 丢弃一个恢复点 | `200` |
+| 52 | `PATCH` | `/api/schedules/{id}` | 修改一条定时任务的规则、提示词、起始时刻或暂停状态 | `200` |
+| 53 | `POST` | `/api/schedules/{id}/run` | 为下一条 tick 排队一次手工运行 | `200` |
+| 54 | `POST` | `/api/sessions/{id}/inbox/move` | 在同一条队列里移动一条待处理消息 | `200` |
+| 55 | `POST` | `/api/sessions/{id}/inbox/pause` | 暂停或恢复两条队列的投递 | `200` |
+| 56 | `GET` | `/api/sessions/{id}/delivery` | CLI 最近为这个会话记录的 verify 与 PR 报告 | `200` |
+| 57 | `POST` | `/api/teams` | 用名册里的一支队伍开一块新板并派工 | `202` |
+| 58 | `POST` | `/api/teams/{board}/stop` | 停止这个服务进程启动的团队 | `200` |
+| 59 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | 给可续的子代理追加一轮 | `202` |
+| 60 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | 写子代理轮询的取消标记 | `200` |
+| 61 | `GET` | `/api/teams/roster` | CLI 名册里的团队，供派工下拉选择 | `200` |
+| 62 | `GET` | `/api/teams/{board}/log` | 一次团队派工的后台日志，有读取上限 | `200` |
+| 63 | `POST` | `/api/providers/probe` | 向一条线路发一次最小的真实请求，报告状态与延迟 | `200` |
+| 64 | `POST` | `/api/teams/{board}/retry` | 把同一支名册队伍重跑进已有板 | `202` |
+| 65 | `GET` | `/api/sessions/{id}/usage` | 从上游真正回报的用量里折出 token 总量与上下文大小 | `200` |
+| 66 | `POST` | `/api/sessions/{id}/pr/publish` | 启动 PR 写入进程，令牌走 stdin | `202` |
+| 67 | `POST` | `/api/sessions/{id}/subagents` | 启动一个纯对话子代理并记下目录行 | `202` |
+| 68 | `GET` | `/api/providers/models` | 这个工作区真正用过的模型，从会话日志头部计数 | `200` |
+| 69 | `GET` | `/api/skills` | 已配置根下启用与停用的技能 | `200` |
+| 70 | `POST` | `/api/skills/install` | 把一个本地技能目录复制进第一个根 | `201` |
+| 71 | `POST` | `/api/skills/{name}/enable` `/disable` | 双向改名 `SKILL.md` | `200` |
+| 72 | `GET` | `/api/mcp` | 已配置的 MCP 服务器，含停用条目 | `200` |
+| 73 | `POST` | `/api/mcp/install` | 往 `config.json` 加一条 MCP 服务器 | `201` |
+| 74 | `POST` | `/api/mcp/{name}/enable` `/disable` | 改一条的 `disabled` 标志 | `200` |
+| 75 | `POST` | `/api/mcp/{name}/remove` | 删除一条 MCP 服务器 | `200` |
+| 76 | `GET` | `/api/github/credential` | 是否已保存 GitHub 令牌；永远不回传令牌本身 | `200` |
+| 77 | `POST` | `/api/github/credential` | 把一个 GitHub 令牌写进系统凭据存储 | `200` |
+| 78 | `DELETE` | `/api/github/credential` | 删除已保存的 GitHub 令牌 | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -1259,7 +1296,9 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
       "startMs": 1794700000000,
       "lastRunMs": null,
       "runs": 0,
-      "nextMs": 1794787200000
+      "nextMs": 1794787200000,
+      "paused": false,
+      "runRequestedMs": null
     }
   ],
   "path": "…/schedule/tasks.json",
@@ -1273,8 +1312,10 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
   `diagnostics` 会带一句点名这条任务的话，免得这一行被误读成“还没到时间”。
 - `diagnostics` 也装着这个构建解析不了的行，所以一条坏记录是看得见的，而不是悄悄缺席。
 - 读不创建任何东西：注册表不存在时是 `{"tasks":[], …}` 配 `200`，不是打开一个文件准备追加。
-- 没有**触发**任务的路由：一个会开启回合的 GET 是没人要求的调度器。触发仍归
-  `hearth schedule run` 或外部定时器。
+- `paused` 是操作者的暂停位；暂停的任务会被 tick 跳过，直到恢复。`runRequestedMs`
+  是已排队的手工运行，没有排队时为 `null`。
+- 没有**开启回合**的路由：一个会开启回合的 GET 是没人要求的调度器。`POST …/run`
+  只排队，触发仍归 `hearth schedule run` 或外部定时器。
 
 ### 4.32 `GET /api/memory`
 
@@ -1480,7 +1521,592 @@ active，也不带 `nextRound`。
 
 按 id 删掉一条任务，返回 `200` 和删除后的报告。未知或空白的 id 是
 `404 not_found`：一个过期的标签页不能被告诉它的删除成功了。注册表读写失败是
-`500 internal`。`405 method_not_allowed` 的 `Allow` 是 `DELETE`。
+`500 internal`。`405 method_not_allowed` 的 `Allow` 是 `DELETE, PATCH`。
+
+### 4.42 `GET /api/sessions/{id}/inbox`
+
+一个会话的两条持久输入队列，由它的 `agent/inbox` 行折叠而成，用的就是轮次循环
+自己那份折叠。排队的消息已经在日志里；这条路由不启动轮次，也不写任何行。
+
+```json
+{"nextTurn": [{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "text": "run the tests again", "source": "web", "at": 1764716000000}], "nextStep": [], "lastSeq": 17, "paused": false}
+```
+
+- `nextTurn` 在当前轮结束后作为新提示开一轮；`nextStep` 在下一次模型调用前注入。
+  两个数组总是存在。空数组是「没有待处理」这个事实，不是 `404`。
+- 一条消息只在被轮次领取之前是**待处理**的。领取之后它就不再出现在这个投影里；
+  记录里仍有它产生的 `user/message`。
+- `id` 是不透明字符串，也是 `POST …/inbox/cancel` 与 `POST …/inbox/move`
+  唯一接受的成员。`text` 是排进队列时写下的提示原文。
+- `source` 说明提示从哪来（`web`、`subagent`、`cli` 等）；`at` 是它进入队列的
+  时间，毫秒 Unix 时间戳，取自那一行 `agent/inbox` 的信封。字段出现之前写下的
+  旧行**两者都省略**：服务端不猜“user”，也不编一个 1970 的时间。移动消息会
+  保留这两个值，重排不改写入队历史。
+- `lastSeq` 是这份快照折叠到的会话日志最大序号。它用来排序快照，不是时间戳。
+- `paused` 为 `true` 表示两条队列都暂停了。暂停时队列仍然列出全部待处理消息，
+  只是回合循环不再领取它们。
+- 日志不存在是 `404 not_found`；日志字节或版本读不懂是 `500 log_read_failed`，
+  绝不是空队列。
+
+### 4.43 `POST /api/sessions/{id}/inbox/cancel`
+
+按 id 撤掉一条还没被领取的消息。请求正文：
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20"}
+```
+
+成功时恰好追加一行 `agent/inbox` splice 删掉那一行，然后返回 `200`：
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "cancelled": true, "seq": 18}
+```
+
+- `seq` 是追加行的序号，客户端可以先等流上的这一行，再重读队列。
+- 未知或已被领取的 id 是 `404 not_found`，且一行都不追加。这条路由不会把错误的
+  id 变成整队清空：删掉调用方没有点名的消息，比拒绝更糟。
+- `id` 缺失或为空白是 `422 unprocessable_entity`。非 `POST` 是 `405`，`Allow`
+  为 `POST`。
+- 折叠与追加在同一把会话写锁下，所以两个并发撤回不会都按同一份 splice 前索引
+  去删。
+
+### 4.44 `GET /api/providers`
+
+本进程**启动时**使用的模型线路，加上凭据来源与内置线路目录。它是进程事实，不是
+会话事实，而且是一份快照：之后改 `config.json` 不会反映在这里，直到进程重启。
+
+```json
+{
+  "available": true,
+  "provider": "anthropic",
+  "account": "work",
+  "accountSeparated": true,
+  "label": "Claude subscription",
+  "model": "claude-sonnet-4",
+  "api": "anthropic",
+  "endpoint": "api.anthropic.com",
+  "auth": "oauth",
+  "credential": "token-file",
+  "contextWindowTokens": 200000,
+  "maxOutputTokens": 8192,
+  "fallback": [
+    {
+      "name": "backup",
+      "provider": "openai",
+      "model": "gpt-backup",
+      "endpoint": "api.openai.com",
+      "auth": "api-key",
+      "credential": "environment"
+    }
+  ],
+  "lines": [
+    {
+      "id": "anthropic",
+      "label": "Claude subscription",
+      "api": "anthropic",
+      "endpoint": "api.anthropic.com",
+      "auth": "oauth",
+      "active": true,
+      "accounts": [
+        {"id": "", "label": "默认", "active": false},
+        {"id": "work", "label": "work", "active": true}
+      ]
+    }
+  ],
+  "note": "snapshot from process start; edit config.json and restart to change"
+}
+```
+
+- `available:false` 表示这个服务器是内嵌启动的，没有 provider 快照。路由仍然回答
+  `200`：「我说不出自己的线路」是一个事实，不是一个不存在的路由。此时 `provider`、
+  `account`、`label`、`model`、`api`、`endpoint`、`auth`、`credential` 都是空字符串，
+  `accountSeparated` 是 `false`，两个数组都是空数组。
+- `account` 是当前线路内的当前账号；空字符串是历史默认账号。`accountSeparated:false`
+  表示 `oauth.tokenFile` 是显式单文件覆盖，账号共享同一个文件，写路由会拒绝非空账号。
+- 每个 `lines[]` 的 `accounts[]` 只列出有可读、非空令牌的账号。`id` 是文件后缀
+  （默认账号为空），`label` 只用于显示，`active` 标记本进程启动时使用的账号。发现过程
+  绝不返回令牌；记录的 `preset` 属于另一条线路的文件不会被列出。
+- `credential` 只说明**在哪里**找到了凭据：`token-file`、`environment`、`missing`，
+  或 `inherited`（备用线路复用主线路）。只有令牌里的 `preset` 与当前线路一致时才
+  报 `token-file`；空文件、读不出的文件或别的线路留下的令牌都报 `missing`。它绝不
+  包含 key、token、令牌路径或环境变量名。
+- `endpoint` 只保留 authority。空字符串表示主机由环境或短期令牌决定（GitHub Copilot、
+  WorkBuddy）。
+- `lines` 是内置订阅线路目录，按目录顺序排列；`active` 标出本进程启动时使用的那条。
+  不在目录里的 provider 仍会出现在 `provider`/`label` 中；客户端不得假定每个配置 id
+  都有一行目录。
+- `fallback` 有序。`auth:"primary"` 表示这条复用主线路凭据；`auth:"api-key"` 表示它
+  指名了自己的环境变量，`credential` 说明那个变量当时在不在。变量名不由这条路由发布。
+- `contextWindowTokens` 与 `maxOutputTokens` 原样来自 `config.context`；零表示未知 /
+  用 provider 默认值。
+- 非 `GET` 是 `405`，`Allow` 为 `GET`。答案由 CLI 从 `config.json`、订阅目录和令牌
+  文件组装；HTTP crate 不读其中任何一个。
+
+### 4.45 `POST /api/providers/select`
+
+把 `config.json` 切到一条**已经有凭据**的内置线路。凭据检查是路由的一部分：令牌文件
+记着另一条 preset 的线路会被拒绝，而不是把旧 bearer 交给新线路。
+
+请求：
+
+```json
+{"provider": "glm-coding-plan", "account": "work", "model": "glm-5"}
+```
+
+`account` 可以缺省或为空，表示默认账号；非空值必须是 1–32 位 ASCII 字母、数字、`_`
+或 `-`。`model` 可以缺省或为空；为空表示保留当前配置的模型。成功时 `200`：
+
+```json
+{
+  "provider": "glm-coding-plan",
+  "account": "work",
+  "label": "GLM Coding Plan",
+  "model": "glm-5",
+  "restartRequired": true,
+  "message": "written; restart hearth web to use this line"
+}
+```
+
+- `provider` 必须是内置目录里的 id。未知 id 是 `400 bad_request`；自定义 gateway 不能
+  通过这条路由切换。
+- 这条线路/账号没有凭据，或令牌的 `preset` 指向另一条线路，是 `409 conflict`。消息会
+  提示去登录或写 key；消息里没有 token，也没有 key。
+- 路由只改 `provider`、`account`、非空时的 `model`、`baseUrl`（清空，让线路自己的端点
+  生效）和 `oauth.preset`（并删掉属于旧 preset 的 OAuth 字段）。未知 JSON 成员会保留。
+  临时文件用下一个进程同一个 loader 校验，替换前写一份备份。
+- 显式 `oauth.tokenFile` 不能与非空账号组合；路由在碰凭据文件之前回答
+  `400 bad_request`。
+- 请求读取令牌时会再核对一次：`Runtime::access_token` 比较令牌的 `preset` 与当前配置
+  的线路，不一致就拒绝。并发的配置/令牌替换因此会失败关闭，而不是把旧 bearer 发到
+  新 host。
+- `restartRequired` 永远是 `true`：正在跑的客户端是启动时建好的。
+- 非 `POST` 是 `405`，`Allow` 为 `POST`；没有正文是 `422`。
+
+### 4.46 `POST /api/providers/key`
+
+为一条 API-key 线路保存 key 并切过去。key 只存在于请求里。
+
+```json
+{"provider": "glm-coding-plan-key", "account": "work", "key": "…", "model": "glm-5"}
+```
+
+- `account` 可以缺省或为空，表示默认账号。形状规则以及与 `oauth.tokenFile` 的互斥
+  与 §4.45 相同。
+- 成功时 `200`，形状与 §4.45 相同，包含账号。响应绝不含 key、key 的前缀或令牌路径。
+- `provider` 必须是 API-key 线路；OAuth 线路是 `409 conflict`。空 key、超过 16 KiB 的
+  key，或含控制字符的 key 是 `400 bad_request`。
+- key 带着线路的 `preset` 写进受保护的令牌文件，然后才 patch `config.json`。如果
+  token 已写而 config 写失败，错误会说明 key 已保存但 config 没更新。
+- 每条内置线路的每个账号有自己的受保护令牌文件。写 key 只更新目标线路/账号；切回会
+  复用它已保存的 key 或 token，不需要重新登录。显式 `oauth.tokenFile` 是单文件覆盖，
+  不享有按账号分离。
+- 非 `POST` 是 `405`，`Allow` 为 `POST`。
+
+### 4.47 `POST /api/providers/oauth`
+
+在后台线程启动浏览器登录，返回可轮询的句柄。请求是
+`{"provider": "anthropic", "account": "work"}`；`account` 可以缺省或为空，表示默认
+账号。成功启动是 `202`：
+
+```json
+{"id": "12345-1", "provider": "anthropic", "account": "work", "state": "starting"}
+```
+
+- 只接受浏览器登录线路。API-key 线路是 `409 conflict`。
+- 同一线路、同一账号已有一个 `starting` 或 `waiting` 的登录时，再启动也是
+  `409 conflict`；不同账号可以并行登录。
+- 线程会打印授权地址；device 流还会打印用户码，状态路由把它们暴露出来。只有 provider
+  授权完成后才保存 token，只有 token 保存成功后才写 `config.json`。
+- 如果操作者在完成前切了线路或账号，迟到的 token 会被拒绝，而不是悄悄改回配置。
+- 进程在等待授权时退出，句柄就消失了；重新启动一次登录。待完成的登录不会写进会话日志。
+
+### 4.48 `GET /api/providers/oauth/{id}`
+
+返回轮询状态；绝不含 token。
+
+```json
+{
+  "id": "12345-1",
+  "provider": "anthropic",
+  "account": "work",
+  "state": "waiting",
+  "url": "https://claude.ai/oauth/authorize?...",
+  "code": "",
+  "message": "waiting for browser authorization"
+}
+```
+
+- `state` 是 `starting`、`waiting`、`done` 或 `failed`。
+- `url` 与 `code` 在 provider 流程打印之前为空。它们是给操作者的指引，不是凭据。
+- 登录成功以 `done` 结束，消息会说明需要重启。失败以 `failed` 结束；消息是面向
+  provider 的原因，不含 token。
+- 未知或过期的 id 是 `404 not_found`。非 `GET` 是 `405`，`Allow` 为 `GET`。
+
+### provider 写入口的可用性
+
+写路由在每个构建里都存在。内嵌启动、没有 CLI provider 所有者的服务器回答
+`501 not_implemented`，`error.code: "not_implemented"`；它绝不假装写过文件。所有者
+存在时，每次写都要经过与其他 POST 路由相同的回环 `Origin`、`Authorization`、
+`X-Hearth-Protocol` 与 `Content-Type: application/json` 检查。
+
+### 4.49 `GET` / `POST` `/api/sessions/{id}/worktrees`
+
+`GET` 列出以会话工作区为根的 git 工作树，外加 harness 自己的根
+`<dataDir>/worktrees`：
+
+```json
+{
+  "worktrees": [
+    {"name": "turn-1", "path": "C:/work/.hearth/worktrees/turn-1", "branch": "turn-1", "managed": false}
+  ],
+  "root": "C:/work/.hearth/worktrees",
+  "diagnostics": []
+}
+```
+
+`POST` 接受 `{"action": "create|remove|merge|reclaim", "name": "turn-2"}`。工作区
+永远从会话日志的 `session/start` 读取，请求体不能指定另一个目录。`name` 是一个
+argv 元素，不是 shell 文本。
+
+- 只读服务器对 `POST` 回答 `403 forbidden`，但仍可列出。
+- 未知或缺失的 action、缺失的 name 是 `422 unprocessable`。
+- 内嵌启动、没有 CLI 维护所有者的服务器回答 `501 not_implemented`；它不会返回
+  一个会被读成「没有工作树」的空列表。
+- 非 `GET`/`POST` 是 `405`，`Allow` 为 `GET, POST`。
+- 读路由不会为了回答而创建 `.hearth/worktrees`；根不存在就是空列表。
+
+### 4.50 `GET /api/sessions/{id}/checkpoints`
+
+列出 `<workspace>/.hearth/checkpoints` 下的文件级快照，最新的在前：
+
+```json
+{
+  "checkpoints": [
+    {"id": "0123456789abcdef0123456789abcdef", "createdAt": 1794873600000, "reason": "edit", "source": "fs_edit", "files": 1, "bytes": 12}
+  ],
+  "path": "C:/work/.hearth/checkpoints",
+  "diagnostics": []
+}
+```
+
+恢复点目录不存在是空列表。目录存在但读不了是诊断，因为「没有快照」和「有快照但我
+看不见」是不同的事实。
+
+### 4.51 `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`
+
+恢复每个被捕获的文件，并删除捕获时还不存在的文件。响应是工具的报告，不是「整个恢复
+都成功了」的声明：
+
+```json
+{
+  "restored": ["src/main.rs"],
+  "removed": [],
+  "partial": false,
+  "failed": null,
+  "checkpoints": {"checkpoints": [], "path": "C:/work/.hearth/checkpoints", "diagnostics": []}
+}
+```
+
+`partial: true` 表示至少一个路径失败；`failed` 指出是哪个。这个路由与其他写路由一样，
+要经过权限、回环 `Origin`、协议与 JSON `Content-Type` 检查。
+
+### 4.52 `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`
+
+丢弃快照，并用与 `GET /checkpoints` 相同的形状返回剩余列表。id 是路径段，不是文件
+系统路径；未知 id 是 `404 not_found`。非 `DELETE` 是 `405`，`Allow` 为 `DELETE`。
+
+### 4.53 `PATCH /api/schedules/{id}`
+
+修改一条已存任务，返回 `200` 和写入后 §4.31 会给出的完整报告。
+
+```json
+{"rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "check the logs", "startMs": 1794700000000, "paused": true}
+```
+
+- 每个成员都是可选的；缺席表示“别动它”。空对象是 `422 unprocessable_entity`，
+  不会拿一份没变的报告冒充成功。
+- `rule` 在保存之前先解析；引擎跑不了的规则、空白的 `rule`/`prompt`、负的
+  `startMs` 都是 `422`，已存任务保持原样。
+- `paused` 随任务落盘。tick 会跳过暂停任务，但规则、历史和下一次触发时刻仍可读。
+- id、`createdMs`、`lastRunMs` 与 `runs` 不可编辑：它们是身份与证据，不是计划字段。
+- 未知或空白的 id 是 `404 not_found`。非 `PATCH` 是 `405`，`/api/schedules/{id}`
+  的 `Allow` 为 `DELETE, PATCH`。
+
+### 4.54 `POST /api/schedules/{id}/run`
+
+排队一次手工投递，返回 `200` 和完整报告。这条路由**不**开启回合：它把
+`runRequestedMs` 写到任务上，下一次 `hearth schedule run` tick 会投递，即使规则
+还没到点或任务已暂停。`mark_run` 会清掉请求并累加 `runs`；计划本身不被改写。
+未知 id 是 `404 not_found`。
+
+### 4.55 `POST /api/sessions/{id}/inbox/move`
+
+把一条还没被领取的消息移到**它自己那条队列**里的另一个位置。请求正文：
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "toIndex": 0}
+```
+
+成功时恰好追加一行 `agent/inbox` splice，把旧位置到新位置之间的整段替换成重排后
+的同一批消息，然后返回 `200`：
+
+```json
+{"id": "c0a8012f9b4e4d2f8a6c5e1d3b7f9a20", "toIndex": 0, "seq": 19}
+```
+
+- `toIndex` 从 0 开始，相对 id 已经所在的那条队列。这条路由不会把消息在
+  `nextTurn` 与 `nextStep` 之间搬动：那会改变模型**何时**看到它，和排序是两回事。
+- 未知或已被领取的 id 是 `404 not_found`。`toIndex` 越界或等于当前索引是
+  `422 unprocessable_entity`。被拒绝的移动一行都不追加。
+- `id` 缺失或为空白是 `422 unprocessable_entity`。非 `POST` 是 `405`，`Allow`
+  为 `POST`。
+- 折叠、目标索引检查与追加在同一把会话写锁下，所以并发领取不会让 splice 指向
+  错误的位置。
+
+### 4.56 `POST /api/sessions/{id}/inbox/pause`
+
+暂停或恢复**两条**队列的投递。请求正文：
+
+```json
+{"paused": true}
+```
+
+成功改变状态时恰好追加一行 `agent/inbox` 控制行，然后返回 `200`：
+
+```json
+{"paused": true, "seq": 19}
+```
+
+- 暂停是日志里的一行，不是内存开关：另一个进程读同一个会话也能看到，重启也不会
+  丢。不认识这一行的旧读者会跳过它，而不是凭空造出一条消息。
+- 暂停期间 `GET …/inbox` 仍然列出全部待处理消息，并带 `paused: true`。暂停只阻止
+  **下一次领取**，同时覆盖 `kick` 与回合内的 `nextStep` 注入。它不会取消已经运行
+  的回合。
+- 如果队列已经处在请求的状态，路由不追加任何行，返回
+  `{"paused": <请求值>, "seq": 0}`。日志不会分配 `0`，所以 `seq: 0` 表示"没有写行"。
+- 空正文是 `422 unprocessable_entity`；`paused` 缺失或不是布尔值是
+  `400 bad_request`。未知会话是 `404 not_found`。被拒绝的请求一行都不追加。
+  非 `POST` 是 `405`，`Allow` 为 `POST`。
+- 折叠、状态检查与追加在同一把会话写锁下，两个客户端同时切换也不会针对同一个
+  观察到的状态写出两行互相矛盾的控制行。
+
+### 4.57 `GET /api/sessions/{id}/delivery`
+
+CLI 最近为这个会话记录的验证报告与 PR 报告。`hearth verify --session <id>` 写
+`<dataDir>/reports/sessions/<id>/verify.json`；`hearth pr --session <id>` 在同一目录写
+`pr.json`。两个文件都是包装层：`{"version":1,"recordedAt":<ms>,"report":{…}}`。
+
+这条路由只读这两个文件，不启动任何命令。`200` 回答 `{"session":…}`，并在文件存在时带上
+`"verify"` 和/或 `"pullRequest"`。两条命令都没跑过的会话两个字段都不出现，这不是错误。
+会话日志不存在是 `404`。包装层版本不认识，或文件不是 JSON，是 `500 log_read_failed`，
+消息里带上版本号——绝不能把它显示成一个空面板。
+
+### 4.58 `POST /api/teams`
+
+用名册里的一支队伍开一块新板派工。请求体：
+`{"team":"<slug>","maxParallel":2}`；`maxParallel` 可省略，给定时至少为 1。CLI 进程启动后
+`202` 回答 `{"team","board","pid","log"}`，不等团队跑完。板随后出现在
+`<dataDir>/teams/<board>` 与 `GET /api/teams` 里。
+
+slug 是单个路径段，只含小写字母、数字、`-` 与 `_`；空、含大写、含点或含分隔符都是
+`422`。没有进程运行器的服务回答 `501 not_implemented`。服务不会先建板再启动进程：回执里
+的板名承诺的是进程已启动，不是某个 worker 已成功。
+
+### 4.59 `POST /api/teams/{board}/stop`
+
+停止这个服务进程启动的团队。`200` 回答 `{"board":…,"stopped":true}`。`404` 表示板名不是
+单个路径段。`409` 表示板已经结束，或者不是这个进程启动的——从目录名猜 pid 可能杀掉一个
+无关进程。`501` 表示服务没有进程运行器。这条路由终止 CLI 进程；worker 记录与
+`board.json` 留在磁盘上，作为这次运行的记录。
+
+### 4.60 `POST /api/sessions/{id}/subagents/{child}/prompt`
+
+给一个已存在的、**可续**的子代理追加一轮。请求体：`{"text":"…"}`，去除首尾空白后不得为
+空，最多 16 KiB。`hearth subagent prompt` 启动后 `202` 回答
+`{"child":…,"accepted":true}`；模型的回答属于子代理日志，通过 `GET …/subagents` 读取。
+父子关系只来自父会话自己的 `subagent/catalog` 行，不来自调用方。
+
+`404` 表示会话不存在，或这个子代理不是该父会话的孩子。`409` 表示子代理是 `one-shot`。
+`422` 表示文本缺失、为空或过长。`501` 表示服务没有进程运行器。第二次派工是另一个进程；
+这条路由不会把 HTTP 请求一直挂着，结果出现在子代理日志里，而不在这个响应里。
+
+### 4.61 `POST /api/sessions/{id}/subagents/{child}/interrupt`
+
+写 `<dataDir>/sessions/<child>.cancel`，即运行器在下一次取消检查时轮询的标记。`200` 回答
+`{"child":…,"requested":true}`。先按父会话的目录行检查关系；无关 id 是 `404`。标记只是
+传输，不是策略：操作者可以中断任意后代，这条路由不会杀服务或父会话。写失败是 `500`。
+
+### 4.62 `GET /api/teams/roster`
+
+CLI 读取的名册：`{"roots":[…],"teams":[{"slug","name","description","members"}]}`。
+`roots` 只用于显示，是名册扫描目录；浏览器不会解析它们，也不会经由它们写入。这条路由
+不启动进程，也不创建目录。没有 CLI 的服务回答 `501 not_implemented`；扫描失败是
+`500 internal`，而不是空列表，因为「读不到名册」和「名册是空的」是两件不同的事。
+`teams` 为空是合法答案。
+
+### 4.63 `GET /api/teams/{board}/log`
+
+读取一次 `hearth team run` 的 stdout/stderr，路径是
+`<dataDir>/reports/teams/<board>.log`。`200` 回答
+`{"board":…,"log":"…","truncated":false}`；最多返回 1 MiB，超过时仍回答 `200` 并置
+`truncated:true`。`404` 表示板名不是一个路径段，或这个板没有日志。日志是进程自己的记录，
+不是板上的任务表：日志可能已经存在而板从未出现，界面必须如实显示，不能据此推断成功。
+
+### 4.64 `POST /api/providers/probe`
+
+在一条线路上发一次最小的模型请求，并回答发生了什么。正文可选：
+`{"provider":…,"account":…,"model":…}`，每个字段分别默认当前线路、该线路的当前账号
+和配置里的模型。指定 provider 时，它必须是当前线路或某个内置订阅线路；不认识的值是
+`400 bad_request`。这条探测只清空本次请求的 fallback，避免健康的备用线路掩盖主线路
+故障。
+
+状态码是**端点**的结果，不是路由的结果：401、超时或 DNS 失败仍然是 `200`，正文是
+`ok:false`，`status` 等于上游 HTTP 状态（没有拿到响应时为 0），`message` 是一句固定的
+短说明。`200` 且 `ok:true` 只表示确实收到了响应，不表示回答有用。回答形状是
+`{"ok","provider","account","model","status","latencyMs","message"}`，永远不含 token、
+key、端点凭据或上游响应正文。没有 CLI admin 的服务回答 `501 not_implemented`。
+
+### 4.65 `POST /api/teams/{board}/retry`
+
+把同一支名册队伍重跑进**已有**的板。请求体：
+`{"team":"<slug>","maxParallel":2}`，`maxParallel` 可省。CLI 进程启动后
+`202` 回 `{"team","board","pid","log"}`。板不重建：任务行已是 `completed` 的
+worker 被跳过，`pending` 或 `failed` 的行重新认领。往 worker 收件箱里写消息是
+调用方的事，不是这条路由的事。
+
+`404` 表示板名不是一段或该板没有 `board.json`。`422` 表示 slug 或
+`maxParallel` 非法。`501` 表示服务端没有进程运行器。重跑进行中再发一次不会被
+这条路由串行化；挡住两个 worker 抢同一行的是 CLI 的认领。
+
+### 4.66 `GET /api/sessions/{id}/usage`
+
+折出上游真正回报过的 token 计数。`200` 回
+`{"session","model","turns","reportedMessages","inputTokens","outputTokens",
+"cacheReadTokens","cacheWriteTokens","contextTokens","compactions"}`。
+`turns` 数 `turn/start` 行；`reportedMessages` 数真正带 `usage` 对象的 assistant
+消息。四个 token 总量只从这些对象求和。`contextTokens` 是**最后一条**已回报
+消息的输入加输出，不是求和。`compactions` 数 `compaction/end` 行。
+
+没有价格字段。服务端不知道合同费率，也不会编一个美元数。`reportedMessages`
+为零时所有 token 字段都是零，因为没有任何回报；界面必须说“不可知”，不能说
+“$0”。`404` 表示会话日志不存在；读坏是 `500`。
+
+### 4.67 `POST /api/sessions/{id}/pr/publish`
+
+为一个会话启动 `hearth pr --publish`。请求体：
+`{"repo":"owner/name","base":"main","token":"…","title":"…","draft":false}`。
+`repo`、`base` 和非空 `token` 必填；`title`、`draft` 可省。写入进程启动后
+`202` 回 `{"session","accepted":true,"log"}`，不是 GitHub 答复之后。日志在
+`<dataDir>/reports/pull-requests/<session>.log`。
+
+令牌只走子进程的 **stdin**，不进 argv、环境变量、日志或回执。路由不回显它；
+spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必填字段为空，
+`501` 表示服务端没有进程运行器。
+
+### 4.68 `POST /api/sessions/{id}/subagents`
+
+启动一个对话子代理并写进父会话目录。请求体：`{"prompt":"…","label":"…"}`；
+`prompt` 必填，`label` 可省。`202` 回
+`{"session","child","name","accepted":true,"log"}`。**服务端**选 child id 与
+下一个 `agent-N` 名字，先把 `subagent/catalog` 行追加进父日志，然后才启动
+`hearth subagent start`。子代理是 one-shot 且**没有工具**：这条路由是一个对话
+分支，不是带着父权限的第二个代理。
+
+`404` 表示父会话未知，`422` 表示 prompt 为空，`501` 表示服务端没有进程运行器。
+目录行可以先于 child 自己的日志存在；树会显示该行但 timing 为空，不会假装
+子代理已经完成。
+
+### 4.69 `GET /api/providers/models`
+
+这个**工作区**真正用过的模型，不是厂商目录。`200` 回
+`{"configured","models":[{"model","sessions"}],"scanned","unreadable",
+"truncated","note"}`。路由最多读 500 份会话日志、每份只读前 20 行，按
+`session/start.payload.model` 的出现次数按不同会话计数。`configured` 是当前
+配置里的模型，可能一次都没跑过。
+
+`scanned` 是打开了几份，`unreadable` 是跳过几份，`truncated` 表示触到 500 份
+预算。`models` 按会话数降序。没有任何会话的机器回空列表加一条说明——这是事实，
+不是错误。路由不联网，也从不声称列的是供应商可用模型。
+
+### 4.70 `GET /api/skills`
+
+CLI 扫描器与停用文件扫描能看到的技能。`200` 回
+`{"roots":[…],"skills":[{"name","description","root","dir","path","enabled"}]}`。
+启用技能的 `path` 是 `SKILL.md`；停用的是 `SKILL.md.disabled`，`description`
+为空，因为在重新启用前不读正文。`roots` 只用于展示。没有 CLI 的服务端回
+`501 not_implemented`；扫描失败是 `500`，不是空名册。
+
+### 4.71 `POST /api/skills/install`
+
+把一个本地目录复制进**第一个**已配置技能根。请求体：
+`{"from":"D:\\skills\\mine","rename":"mine","force":false}`；`from` 必填，
+`rename` 默认取源目录名，目标已存在时除非 `force:true` 否则拒绝。`201` 回
+`{"name","enabled":true,"message"}`。
+
+复制后必须被 `hearth_skill::scan` 看见才算成功；否则删掉新目录并失败。名字不许
+含路径分隔符。`422` 表示源不存在、没有 `SKILL.md` 或名字非法；`409` 表示目标
+已存在；`501` 表示没有 CLI。
+
+### 4.72 `POST /api/skills/{name}/enable` 与 `POST /api/skills/{name}/disable`
+
+把 `SKILL.md` 改名为 `SKILL.md.disabled`（停用）或改回（启用）。`200` 回
+`{"name","enabled","message"}`。不删除任何文件，也从不覆盖已存在的目标文件：
+那种情况是 `409`。`404` 表示没有该名字的启用技能（停用）或停用副本（启用）。
+变化对**新**会话可见；运行中的会话保留它启动时的工具列表。
+
+### 4.73 `GET /api/mcp`
+
+已配置的 MCP 服务器，含停用条目。`200` 回
+`{"servers":[{"name","transport","command","url","enabled","complete",
+"problem"}]}`。`complete` 与 `problem` 来自配置校验器；停用条目仍作为数据被
+校验，但不会报成启动问题。没有 CLI 的服务端回 `501`；配置读不了是 `500`。
+
+### 4.74 `POST /api/mcp/install`
+
+往 `config.json` 加一条服务器。请求体：
+`{"name":"fetch","transport":"stdio","command":["npx","-y","fetch"],
+"url":"","env":["K=V"],"headers":{"X-Key":"…"}}`。`name` 与命令或 URL 二者
+之一必填。`201` 回 `{"name","enabled":true,"message"}`。
+
+写入由 `config.json.lock` 串行化，替换前校验整份配置，并保留 `.json.bak`。
+重名是 `409`；条目不完整是 `422`。失败时旧文件留在原处。
+
+### 4.75 `POST /api/mcp/{name}/enable` 与 `POST /api/mcp/{name}/disable`
+
+改一条的 `disabled`。`200` 回 `{"name","enabled","message"}`。条目其他内容
+不变，不启动也不杀死任何进程：运行中的会话保留启动时连上的服务器。`404` 表示
+没有该条目；`501` 表示没有 CLI。写入路径与安装同一套加锁加校验。
+
+### 4.76 `POST /api/mcp/{name}/remove`
+
+从 `config.json` 删除一条服务器。`200` 回
+`{"name","enabled":false,"message"}`。这改的是配置，不是供应商的数据；不卸载
+软件包，也不删除令牌文件。`404` 表示没有该条目；`501` 表示没有 CLI。校验失败
+时旧文件留在原处。
+
+### 4.77 `GET /api/github/credential`
+
+报告是否已保存一个 GitHub 令牌，但绝不回传它。`200` 回答
+`{"available":true,"saved":true,"backend":"windows-credential-manager","note":"…"}`。
+`available:false` 表示这个构建没有系统凭据存储（目前是非 Windows 平台），`note`
+会说明；这不是“空令牌”。`saved:false` 表示存储存在，但没有
+`hearth:github:token` 这一条。没有 CLI 的服务器回答 `501`；读取失败是 `500`，不是
+`saved:false`。
+
+### 4.78 `POST /api/github/credential`
+
+保存或替换令牌。请求体：`{"token":"ghp_…"}`。令牌必须是 20–4096 个可打印 ASCII
+字符，不含空白或控制字符；否则 `422`，旧令牌保持不动。`200` 回答与 §4.77 相同的
+状态形状，其中 `saved:true`。
+
+令牌写进操作系统的凭据存储（本构建里是当前 Windows 账户下的 Windows Credential
+Manager），永远不写 `config.json`、argv 或日志。响应里永远没有它。`501` 表示没有 CLI。
+
+### 4.79 `DELETE /api/github/credential`
+
+删除已保存的令牌。和其它改变状态的请求一样，请求必须携带 `Origin`（§2）。`200`
+回答删除后的状态；本来就没有保存时也是 `200` 且 `saved:false`。`501` 表示没有
+CLI；存储失败是 `500`。
 
 ## 5. 错误信封
 
@@ -1519,6 +2145,7 @@ active，也不带 `nextRound`。
 | `precondition_required` | 428 | 缺少 `Idempotency-Key`。 |
 | `rate_limited` | 429 | 请求太多；`Retry-After` 以秒计。 |
 | `internal` | 500 | 意外失败。永不泄漏内部信息。 |
+| `not_implemented` | 501 | 路由存在，但这个进程没有接上（例如内嵌服务器里的 provider 写路由）。 |
 | `log_read_failed` | 500 | 日志读不了（损坏或不可读的会话文件）；`details` 指出哪里失败了。 |
 | `unavailable` | 503 | 正在启动或正在关闭。 |
 

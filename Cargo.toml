@@ -59,6 +59,9 @@ windows-sys = { version = "0.52", features = [
     # OAuth token files are encrypted with the current Windows user's DPAPI key
     # (crates/cli/src/oauth.rs); CryptProtectData lives here.
     "Win32_Security_Cryptography",
+    # The GitHub token lives in the OS credential manager, not in a file
+    # (crates/cli/src/github_credential.rs); CredWriteW/CredReadW live here.
+    "Win32_Security_Credentials",
 ] }
 
 [profile.release]

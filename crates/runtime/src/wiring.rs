@@ -1289,6 +1289,33 @@ fn skill_description(names: &[String], by_name: &BTreeMap<String, Skill>) -> Str
     out
 }
 
+/// Keep only the skills a workbench named, and return the names it asked for
+/// that this machine does not have.
+///
+/// An empty `requested` list is "no opinion", not "none": a pack that does not
+/// mention skills keeps the whole scanned set. The order of the returned missing
+/// names follows the pack so diagnostics read like the file the operator wrote.
+fn restrict_skills(set: &mut SkillSet, requested: &[String]) -> Vec<String> {
+    use std::collections::BTreeSet;
+
+    let wanted: BTreeSet<&str> = requested
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let missing: Vec<String> = wanted
+        .iter()
+        .filter(|name| !set.skills.iter().any(|skill| skill.name == **name))
+        .map(|name| (*name).to_string())
+        .collect();
+    set.skills
+        .retain(|skill| wanted.contains(skill.name.as_str()));
+    missing
+}
+
 fn skill_tool(set: SkillSet, limits: Limits) -> SkillTool {
     let mut by_name = BTreeMap::new();
     let mut names = Vec::new();
@@ -2100,6 +2127,19 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             }
         }
     }
+    if let Some(pack) = options.workbench {
+        if !pack.experts.is_empty() {
+            if let Some(set) = expert_set.take() {
+                for name in set.missing_experts(&pack.experts) {
+                    notes.push(format!(
+                        "workbench {:?}: expert {:?} is not installed",
+                        pack.slug, name
+                    ));
+                }
+                expert_set = Some(set.select_experts(&pack.experts));
+            }
+        }
+    }
     if let Some(set) = &expert_set {
         if !bridges::expert_slugs(set).is_empty() {
             registry.register_arc(Arc::new(bridges::ExpertTool::new(
@@ -2149,11 +2189,22 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     if !roots.is_empty() {
         match scan(&roots) {
             Ok(set) => {
+                let mut set = set;
                 for warning in &set.warnings {
                     notes.push(format!("skill: {warning}"));
                 }
                 for skipped in &set.skipped {
                     notes.push(format!("skill skipped: {skipped}"));
+                }
+                if let Some(pack) = options.workbench {
+                    if !pack.skills.is_empty() {
+                        for name in restrict_skills(&mut set, &pack.skills) {
+                            notes.push(format!(
+                                "workbench {:?}: skill {:?} is not installed",
+                                pack.slug, name
+                            ));
+                        }
+                    }
                 }
                 if !set.skills.is_empty() {
                     registry.register(skill_tool(set, options.limits));
@@ -3242,6 +3293,35 @@ mod tests {
     }
 
     #[test]
+    fn a_workbench_skill_list_filters_the_scanned_set_and_names_missing_skills() {
+        let mut set = SkillSet {
+            skills: vec![skill("alpha", "", ""), skill("beta", "", "")],
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let missing = restrict_skills(&mut set, &["beta".to_string(), "gamma".to_string()]);
+        assert_eq!(
+            set.skills
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["beta"]
+        );
+        assert_eq!(missing, ["gamma"]);
+    }
+
+    #[test]
+    fn an_empty_workbench_skill_list_is_not_a_deny_list() {
+        let mut set = SkillSet {
+            skills: vec![skill("alpha", "", ""), skill("beta", "", "")],
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        };
+        assert!(restrict_skills(&mut set, &[]).is_empty());
+        assert_eq!(set.skills.len(), 2);
+    }
+
+    #[test]
     fn missing_skill_name_is_bad_args_and_unknown_name_is_not_found() {
         let tool = skill_tool(
             SkillSet {
@@ -3870,6 +3950,56 @@ mod tests {
             "allow",
             "a roster read is gated by {reason}"
         );
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn a_workbench_expert_list_filters_the_roster_tool() {
+        let root = roster_root("experts-workbench");
+        let data_dir = root.parent().expect("root has a parent").to_path_buf();
+        let mut cfg = Config::defaults();
+        cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
+        cfg.team.max_parallel = 0;
+
+        let pack = hearth_workbench::Workbench {
+            slug: "coding".into(),
+            name: "Coding".into(),
+            description: String::new(),
+            emoji: String::new(),
+            dock: hearth_workbench::Dock::None,
+            tabs: Vec::new(),
+            tools: vec!["*".into()],
+            deny: Vec::new(),
+            skills: Vec::new(),
+            experts: vec!["api-reviewer".into()],
+            model: None,
+            prompt: String::new(),
+            path: "test".into(),
+            builtin: true,
+        };
+        let mut opts = build_options(&cfg, &data_dir, ".");
+        opts.workbench = Some(&pack);
+        let wired = build(opts).expect("build");
+
+        let tool = wired
+            .registry
+            .lookup(bridges::EXPERT_TOOL_NAME)
+            .expect("a filtered roster still registers the expert tool");
+        let description = tool.spec().description;
+        assert!(description.contains("api-reviewer"), "{description}");
+        assert!(
+            !description.contains("rust-concurrency-review"),
+            "an expert the pack did not ask for leaked into the tool: {description}"
+        );
+
+        let out = tool.call(Call::new(
+            "c1",
+            bridges::EXPERT_TOOL_NAME,
+            json!({"name":"rust-concurrency-review"}),
+            ".",
+        ));
+        assert_eq!(out.code, hearth_tool::CODE_NOT_FOUND, "{}", out.output);
 
         let _ = std::fs::remove_dir_all(&data_dir);
     }

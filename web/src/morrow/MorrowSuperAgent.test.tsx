@@ -61,10 +61,10 @@ describe('MorrowSuperAgent', () => {
           board: 'demo-20260101-000000', team: 'demo', parallel: null,
           createdAt: null, diagnostics: [], workers: [],
           tasks: [
-            { id: '1', subject: '先做这个', status: 'pending', owner: null },
-            { id: '2', subject: '正在做', status: 'in_progress', owner: 'agent-1' },
-            { id: '3', subject: '已交付', status: 'completed', owner: 'agent-2' },
-            { id: '4', subject: '未来状态', status: 'blocked', owner: null },
+            { id: '1', subject: '先做这个', status: 'pending', owner: null, blockedBy: [] },
+            { id: '2', subject: '正在做', status: 'in_progress', owner: 'agent-1', blockedBy: [] },
+            { id: '3', subject: '已交付', status: 'completed', owner: 'agent-2', blockedBy: [] },
+            { id: '4', subject: '未来状态', status: 'blocked', owner: null, blockedBy: [] },
           ],
         }],
       })),
@@ -105,7 +105,7 @@ describe('MorrowSuperAgent', () => {
       })),
       teams: vi.fn(async () => ({
         boards: [{ board: 'b', team: 'b', parallel: null, createdAt: null, diagnostics: [], workers: [],
-          tasks: [{ id: '1', subject: '任务', status: 'pending', owner: null }] }],
+          tasks: [{ id: '1', subject: '任务', status: 'pending', owner: null, blockedBy: [] }] }],
       })),
     });
     const view = mount(<MorrowSuperAgent sessionId="s1" source={source} onClose={() => undefined} />);

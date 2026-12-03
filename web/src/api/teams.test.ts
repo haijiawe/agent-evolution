@@ -35,7 +35,7 @@ function worker(ok: unknown): TeamWorker {
 }
 
 function task(status: string): TeamTask {
-  return { id: 't', subject: 's', status, owner: null };
+  return { id: 't', subject: 's', status, owner: null, blockedBy: [] };
 }
 
 describe('parseBoards', () => {

@@ -166,6 +166,14 @@ pub struct MCPServerConfig {
     /// OAuth for this HTTP server. `Some({})` asks for metadata discovery.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth: Option<MCPOAuthConfig>,
+    /// Kept in the file but not dialled. This is the "off" half of the
+    /// settings-page switch; deleting the entry would lose its command.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero_i32(v: &i32) -> bool {
@@ -578,6 +586,9 @@ pub struct Config {
     pub sandbox_access: SandboxAccessConfig,
     /// Web search endpoint. Absent means `web_search` is not registered at all.
     pub search: SearchConfig,
+    /// Cross-session memory recall. Empty embedding endpoint keeps the
+    /// historical lexical ranking; setting it opts into an embedding round trip.
+    pub memory: MemoryConfig,
     /// Plugins this session may start.
     pub plugins: PluginsConfig,
     /// Expert roster roots.
@@ -673,6 +684,63 @@ pub struct SearchConfig {
     pub key: String,
 }
 
+/// Cross-session memory recall.
+///
+/// The notebook itself is a host concern (`hearth-server` owns the file); this
+/// section only decides how an explicit `memory` recall with a `query` ranks
+/// entries. The default is the lexical scorer, which is offline and
+/// deterministic. An embedding endpoint is opt-in because it leaves the
+/// machine and can fail; on failure the tool falls back to lexical ranking
+/// rather than refusing to recall.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MemoryConfig {
+    pub embedding: EmbeddingConfig,
+}
+
+/// One OpenAI-compatible embeddings endpoint.
+///
+/// `endpoint` and `model` must both be non-empty to enable it; an absent or
+/// empty section keeps the lexical path. `apiKeyEnv` names the environment
+/// variable holding the bearer token, never the token itself, so a config file
+/// can be shared. An empty `apiKeyEnv` means no `Authorization` header, which
+/// is what a local endpoint wants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EmbeddingConfig {
+    /// Full URL of the embeddings endpoint.
+    pub endpoint: String,
+    /// Model id sent in the request body.
+    pub model: String,
+    /// Environment variable holding the bearer token.
+    pub api_key_env: String,
+    /// Whole-exchange timeout. Zero is treated as the default by the client.
+    pub timeout_secs: u64,
+    /// How many of the newest entries one recall embeds. Zero means the
+    /// built-in default; the value is capped by the retriever.
+    pub max_entries: usize,
+}
+
+impl Default for EmbeddingConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: String::new(),
+            model: String::new(),
+            api_key_env: String::new(),
+            timeout_secs: 20,
+            max_entries: 64,
+        }
+    }
+}
+
+impl EmbeddingConfig {
+    /// Both endpoint and model are required; one without the other is a typo,
+    /// not a request to use part of the feature.
+    pub fn is_enabled(&self) -> bool {
+        !self.endpoint.trim().is_empty() && !self.model.trim().is_empty()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config::defaults()
@@ -697,6 +765,11 @@ pub struct OAuthConfig {
     /// `hearth auth login` store `HEARTH_API_KEY`. Empty means a custom
     /// registration.
     pub preset: String,
+    /// Account name inside a built-in line. Empty is the historical default
+    /// account; a non-empty value writes `<dataDir>/oauth/<line>.<account>.json`.
+    /// Only an ASCII slug so a name cannot become a path.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// WorkBuddy deployment: `cn` (default) or `intl`. Only read by the
     /// WorkBuddy preset.
     pub region: String,
@@ -731,8 +804,25 @@ pub struct OAuthConfig {
     /// Loopback redirect URI; `http://127.0.0.1:0/callback` asks the harness to
     /// bind an ephemeral port. Ignored by the device flow.
     pub redirect_uri: String,
-    /// Where the token file lives. Empty means `<dataDir>/oauth.json`.
+    /// Where the token file lives. Empty means
+    /// `<dataDir>/oauth/<canonical-line>.json` for a built-in subscription line,
+    /// and `<dataDir>/oauth.json` for a custom OAuth client. A non-empty value
+    /// is an exact single-file override.
     pub token_file: String,
+}
+
+/// A safe account name inside one built-in line.
+///
+/// The value becomes a filename component (`<line>.<account>.json`), so only
+/// ASCII letters, digits, `_` and `-` are accepted. Empty means the default
+/// account and is handled by callers before this check.
+pub fn valid_account_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 impl OAuthConfig {
@@ -974,6 +1064,7 @@ impl Config {
             subagent: SubagentConfig::default(),
             sandbox_access: SandboxAccessConfig::default(),
             search: SearchConfig::default(),
+            memory: MemoryConfig::default(),
             plugins: PluginsConfig::default(),
             experts: ExpertsConfig::default(),
             workbench: WorkbenchConfig {
@@ -1110,6 +1201,9 @@ impl Config {
             }
             self.search = search;
         }
+        if let Some(memory) = raw.memory {
+            self.memory = memory;
+        }
         if let Some(plugins) = raw.plugins {
             if let Some(enabled) = plugins.enabled {
                 self.plugins.enabled = enabled;
@@ -1214,6 +1308,13 @@ impl Config {
                     format!("config: invalid verify.only {other:?} (want all|test|lint|build)"),
                 ))
             }
+        }
+        let embedding = &self.memory.embedding;
+        if embedding.endpoint.trim().is_empty() != embedding.model.trim().is_empty() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: memory.embedding needs both endpoint and model, or neither",
+            ));
         }
         let provider = self.provider.trim().to_ascii_lowercase();
         let legacy_provider = matches!(
@@ -1591,6 +1692,7 @@ impl Config {
             .enumerate()
             .filter(|(index, _)| !bad.contains(index))
             .map(|(_, server)| server.clone())
+            .filter(|server| !server.disabled)
             .collect()
     }
 
@@ -1687,6 +1789,9 @@ impl Config {
         let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         let mut problems = Vec::new();
         for (index, server) in self.mcp.servers.iter().enumerate() {
+            if server.disabled {
+                continue;
+            }
             let mut at = format!("mcp.servers[{index}]");
             let name = server.name.trim();
             if name.is_empty() {
@@ -1820,6 +1925,35 @@ impl Config {
 fn validate_oauth(oauth: &OAuthConfig) -> Result<()> {
     let preset = oauth.preset_name();
     let line = subscription::find(&preset);
+    if !oauth.account.trim().is_empty() {
+        if oauth.account != oauth.account.trim() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: oauth.account cannot have leading or trailing spaces",
+            ));
+        }
+        if !valid_account_name(&oauth.account) {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                format!(
+                    "config: oauth.account {:?} must be 1..=32 ASCII letters, digits, '_' or '-'",
+                    oauth.account
+                ),
+            ));
+        }
+        if !oauth.token_file.trim().is_empty() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: oauth.account cannot be combined with oauth.tokenFile",
+            ));
+        }
+        if line.is_none() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: oauth.account requires a built-in oauth.preset",
+            ));
+        }
+    }
     if line.is_none() && !preset.is_empty() {
         return Err(Error::new(
             ErrorKind::Invalid,
@@ -2050,6 +2184,7 @@ struct RawConfig {
     subagent: Option<RawSubagentConfig>,
     sandbox_access: Option<RawSandboxAccessConfig>,
     search: Option<SearchConfig>,
+    memory: Option<MemoryConfig>,
     plugins: Option<RawPluginsConfig>,
     experts: Option<RawExpertsConfig>,
     workbench: Option<RawWorkbenchConfig>,

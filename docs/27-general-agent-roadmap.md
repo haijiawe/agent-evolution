@@ -1,0 +1,370 @@
+# 27 通用 Agent 完善路线
+
+**状态：提案（2026-12-02）；Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工。**
+**基线：`1bed7a6f56f704e5d49725a8d5bcbcedc2d31b83`。**
+
+这份文档回答一个问题：`hearth` 已经是一个能写代码的本地 Agent 宿主，离“通用
+Agent 工作台”还差什么，按什么顺序补，怎样才算补完。
+
+它不重复 [26 号文档](26-agent-console-admin.md) 的七类管理面缺口，也不重复
+[agent 缺口](agent-gaps.md) 的 DSH 对标账。26 号管“控制台按钮对应的写路径”，
+agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、文档、数据、浏览器、
+长任务这些通用场景，产品还缺哪条闭环”。
+
+## 0. 先定义“完善”
+
+“通用”不等于“功能名词齐全”。本计划用五类任务做验收，能独立做完并交付才算数：
+
+| 编号 | 任务类型 | 完成的样子 |
+| --- | --- | --- |
+| G1 | 研究型 | 从多个来源检索、阅读、去重、引用，产出带出处的研究报告 |
+| G2 | 文档型 | 读写 `.docx`/`.xlsx`/`.pptx`/PDF，产出能被 Office 打开的文件 |
+| G3 | 操作型 | 用浏览器/桌面/终端完成多步操作，失败能停、能恢复、能解释 |
+| G4 | 数据型 | 读 CSV/JSON/SQLite，做计算、图表和结论，数字可复算 |
+| G5 | 长任务型 | 跨轮、跨进程推进，可中断、可恢复、可验收，不丢事件 |
+
+每条任务还必须满足四个横向条件：
+
+1. **可中断**：用户能停下，停下后日志能说明停在哪一步。
+2. **可恢复**：进程崩溃或重启后，不会重复执行有副作用的工具，也不会假装完成。
+3. **可审计**：用了哪个模型、哪条线路、哪些工具、花了多少 token，都能从日志或
+   trace 里读出来。
+4. **可验收**：产物能被打开、被引用、被复算，而不是只在聊天里说“已完成”。
+
+反例：能聊天但拿不出文件，不算完成；能跑 demo 但崩溃后状态丢失，不算完成；
+能调浏览器但没有权限边界，不算完成。
+
+## 1. 现状判断
+
+### 1.1 已经强的部分
+
+| 层 | 现状 | 证据 |
+| --- | --- | --- |
+| Agent 循环 | 常驻 `Agent`、持久 inbox、hooks、取消原因、目标与定时任务 | `crates/agent`、`crates/goal`、`crates/schedule` |
+| 工具面 | 18 个无条件工具，另有 browser、computer、pty、lsp、job、subagent、team 等条件工具 | `crates/tool/src/builtin/`、`GET /api/capabilities` |
+| 扩展 | 技能、专家、MCP（含 resources/prompts/OAuth）、插件、市场安装 | `crates/skill`、`crates/mcp`、`crates/plugin`、`crates/market` |
+| 记忆 | 词法检索与可选 embedding 召回、记忆工具、分层 `AGENTS.md` | `crates/cli/src/memory_*`、`crates/agent` |
+| 多代理 | 子代理目录/续跑/中断/工时投影、团队任务板与 worker | `crates/subagent`、`crates/team` |
+| 工作区 | checkpoint、worktree、verify、PR 草稿/发布、远端 SSH 与远端文件面 | `crates/tool/src/builtin/`、`crates/cli/src/prcmd.rs` |
+| 界面 | 会话、转录、审批、工作台、文件、终端、浏览器、交付验收、目标/定时 | `web/src`、`docs/25-agent-console.md` |
+| 运维 | 单二进制、事件日志、SQLite 可重建索引、trace/eval、doctor | `crates/session`、`crates/store`、`crates/cli/src/doctor.rs` |
+
+### 1.2 仍然不完整的部分
+
+| 能力 | 现在到哪 | 缺口 |
+| --- | --- | --- |
+| 持久执行 | `hearth web` 每会话一个常驻宿主；CLI 单命令仍是一次性进程 | 没有 lease/epoch、崩溃后 in-flight turn 恢复、工具幂等与接管协议 |
+| Provider/模型 | CLI 可登录、可切换、可 fallback；设置页可读快照、切换已有凭据线路/账号、写 API key、启动浏览器 OAuth、发一次最小真实探测；每条内置线路的每个账号有独立令牌文件 | 逐线路模型目录、成本/上下文视图仍未做 |
+| Office | 原生 `hearth office` 已能读写 DOCX/XLSX、写 PPTX 标题/要点并读回文本；`doctor` 报 native | 缺模板/样式/图片/页眉/批注、原地编辑、批量转换与内置工具契约 |
+| 数据 | 可写脚本 + shell；没有第一等数据工具 | 缺 CSV/JSON/SQLite 的稳定读取、查询、图表与可复算产物 |
+| 研究 | `web_search`/`web_fetch` + 浏览器可用 | 缺多源检索、正文抽取、去重、引用和报告编排 |
+| 通信/日程 | 主要靠 MCP 自行配置 | 没有邮件、日历、联系人的预置连接器与权限模型 |
+| 记忆 | 能读、能召回、能写 | 缺自动提取、合并去重、作用域、TTL、遗忘与用户可见的编辑面 |
+| 多代理控制 | 后端 runner/team 已有；会话队列可查看/撤回/排序/暂停；worktree/checkpoint 有服务端路由与面板；会话页可对 `continuable` 子代理追加一轮、写取消标记，可派工/停止本进程启动的团队，团队停止会先写 runner 取消文件 | 不能从界面新建子代理、重试或恢复子代理；重启后旧板仍只读 |
+| 扩展管理 | CLI 有安装/启停；设置页只读 | 缺浏览器安装、来源校验、权限声明、卸载与市场 UI |
+| PR/CI | CLI 能 verify、生成/发布 PR；`verify`/`pr` 的结果写到 `<dataDir>/reports/sessions/<id>/`，会话页有只读面板 | 浏览器没有 PR 状态、CI 结果、review 队列；发布仍由 CLI 执行 |
+| 浏览器/桌面 | Chromium、Windows full-access 可用 | Firefox/Safari 未实现；桌面仅主屏、仅 Windows |
+| 多模态 | 能读图、PDF 文本、媒体元数据/抽帧/ASR 接线 | 没有 OCR、内置 ASR、图像生成、视频理解的一等工具 |
+| 评测/观测 | `hearth eval`、trace、可选 OTel 文件 | 评测偏编码；缺通用任务基准、成本面板、回归门禁 |
+| 安装/更新 | `doctor`、单二进制 | 缺首次运行向导、自动更新、跨平台安装包 |
+
+### 1.3 改造前的 Office 技能是什么（2026-12-02 之前）
+
+`skills/office/SKILL.md` 当时不是运行时库，也不是内置解析器。它是一份按需加载的提示词：
+告诉模型先跑 `hearth doctor` 看 `python-docx`/`openpyxl`/`python-pptx` 是否可用，再写
+一个 `.py` 脚本、用 shell 跑它、最后读回输出并报告计数。它解决的是“宿主没有 Office
+工具时，模型怎么不手写 OOXML”的问题。
+
+代价是三个外部依赖：Python 解释器、三个 Python 库、以及（转换时）LibreOffice。它没有
+类型化错误，也不能保证不同机器的库版本一致。原生 Rust 要替换的是这条执行路径，不是
+把这份文档改写成 Rust；等原生工具覆盖常用格式后，技能只剩“怎么用工具”的说明。
+
+**`SKILL.md` 本身不能生成文件。** 它只能告诉模型“下一步运行什么”。改造前它运行的是
+Python 脚本；把 Python 删掉，这份 md 就没有可执行的落点。所以“只写 md”只够做说明书，
+不够做能力。正确的分工是：md 保留为操作说明，底层执行器换成 Rust 的 `hearth office`
+命令；md 负责调用，Rust 负责生成、读取和报错。
+
+### 1.4 原生 Office 切片（2026-12-02，已落地）
+
+`hearth office` 已经接进 CLI，底层是 `crates/cli/src/officefmt.rs`：用 `zip` 读写
+OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Office。
+
+- **DOCX**：写段落、标题和表格；读段落和表格。
+- **XLSX**：写多工作表，值为字符串、数字、布尔、null 或公式字符串；读回
+  inlineStr、sharedStrings、数字、布尔和公式。
+- **PPTX**：读每页文本；写 `slides` spec 的标题与要点，16:9 空白版式、纯文本框。
+  不写图片、表格、备注或主题；空 `slides` 返回 `office_format`，不生成文件。
+- **`skills/office/SKILL.md`**：已从 Python 脚本改成调用 `hearth office`，并把
+  “PPTX 标题/要点可写”“转换仍走 LibreOffice”写清楚。
+- **测试**：DOCX 段落/表格往返、XLSX 值/公式/布尔往返、XLSX sharedStrings
+  与真实表名、PPTX 文本读取与 presentation 顺序、PPTX 标题/要点往返、PPTX 空
+  幻灯片拒绝、spec 格式与扩展名不一致拒绝八条单测，加三条 CLI 集成测试；只覆盖
+  这一片，不代表整个 Wave 2 完成。
+- **真实包验证**：本机生成的 PPTX 已用 `python-pptx 1.0.2` 作为结构 oracle 打开，
+  两页标题和要点均能读出；它只用于验证，不是运行时依赖。
+
+还没做：原地编辑、模板、图片、页眉页脚、批注、数字格式、合并/拆分、PDF/ODT 转换、
+把同一库再包成内置 `office` 工具。跨平台按已拍板范围后置。
+
+结论：**内核成熟，通用产品面仍是半成品。** 这不是“再补几个工具”的问题，而是
+持久执行、Provider 管理、通用工具契约和验收体系四件事没有收口。
+
+## 2. 设计原则
+
+1. **事件日志仍是唯一真相。** 新状态要么写事件，要么能从事件重建；不允许只活在
+   前端内存或某个进程里。
+2. **不引入异步运行时。** 长任务用显式 supervisor/lease/后台进程，不用隐藏的
+   `tokio` 任务；这与现有“每连接一个线程”的模型一致。
+3. **按钮必须对应真实路由。** 没有服务端写路径就不画按钮；没有持久状态就不假装
+   它会被记住。
+4. **秘密不进日志、不进前端存储。** API key、OAuth token 只进 OS keychain/DPAPI
+   或受限文件；浏览器可以把 key 经 loopback 提交给本地 CLI，但不得把 key/token
+   写进 localStorage、URL 或日志，也不得从服务端读回。页面只拿“已配置/未配置”、
+   可切换的线路名，以及 OAuth 的授权 URL 与用户码。
+5. **原生优先，但不为“原生”而原生。** Office 已拍板走原生 Rust：统一 `office`
+   工具契约，容器层与常用 OOXML 自己实现，不再把 Python 当运行时依赖。数据/ASR
+   仍可先适配外部引擎；只有当“单二进制离线可用”成为硬需求时，才把适配器换成原生。
+   加依赖必须回答“标准库为什么不够”，并优先复用已在锁文件里的 crate。
+6. **每波都有失败测试。** 不只测成功路径；要测崩溃、超时、权限拒绝、重复执行、
+   部分成功和回滚。
+
+## 3. 波次与验收
+
+### Wave 0：基线与通用评测（3–5 天）
+
+先把“什么叫做完”变成可运行的判据。
+
+- 在 `tests/golden/` 下建 general 任务卡：G1–G5 各一条最小任务，带输入、期望产物、允许的
+  工具与预算。
+- 扩 `hearth eval`：`--general --list`、`--general --task <n>`，默认离线，
+  `--live` 才联网花 token。
+- `hearth doctor` 增加“通用能力”段：Office 库、浏览器、搜索、OCR/ASR、数据工具
+  各自可用不可用；`SKIP` 必须说明缺什么。
+- 把当前基线跑一遍，记录通过/失败，不把“没验”写成“通过”。
+
+**验收**：`hearth eval --general --list` 能列出任务；离线跑完给出 0/1 退出码；
+文档记录本机真实结果。
+
+### Wave 1：可靠运行与 Provider 管理（2 周）
+
+这是“通用”的前提：任务要能跨进程活着，模型要能安全切换。
+
+1. **持久执行**
+   - 在 `crates/cli/src/resident.rs` 增加会话 lease/epoch：同一会话同一时刻只有
+     一个宿主能推进；旧宿主被接管后不能再写。
+   - 在 `crates/agent` 记录 `turn/start` 的 attempt 与 `turn/end` 的
+     `interrupted` 原因；重启后从日志判断“继续、重试还是交给用户”。
+   - 工具调用加幂等键，至少覆盖 `fs_write`、`shell`、`present`、`job start`；
+     重复执行要能被识别，不能靠“大概不会发生”。
+   - `hearth web` 退出/崩溃后，下一次启动能列出“上次未收尾的回合”，让用户选择
+     继续或标记失败。
+2. **Provider/模型**
+   - 已落地 `GET /api/providers`：线路名、provider、模型、协议、端点、上下
+     文窗口、凭据来源与备用线路；绝不返回密钥。设置页有“模型与线路”一节。
+   - 已落地 `POST /api/providers/select`、`POST /api/providers/key`、
+     `POST /api/providers/oauth` 与 `GET /api/providers/oauth/{id}`：切换已有
+     凭据的线路、写 API key、在浏览器内启动 OAuth 登录。`Admin` trait 在
+     `hearth-server`，读写 `config.json` 与令牌文件的实现只在 `hearth-cli`。
+   - 切换前核对 token 的 `preset`，请求时 `Runtime::access_token` 再核对一次；
+     不匹配就拒绝发送，不把上一条线路的 bearer 发给下一条。配置写入保留未知
+     成员、清理旧 preset 字段、备份并原子替换；成功响应明确要求重启。
+   - 令牌按内置线路与账号分文件：默认 `<dataDir>/oauth/<canonical-line>.json`，命名账号
+     `<dataDir>/oauth/<canonical-line>.<account>.json`；切换/写 key/登录只改目标
+     线路或账号的文件，切回旧线路或账号不需要重新登录。账号名 1–32 位 ASCII 字母、
+     数字、`_` 或 `-`，与显式 `oauth.tokenFile` 互斥。旧 `<dataDir>/oauth.json` 只在
+     记录同一 `preset` 时作为默认账号的只读回退。
+   - 已落地 `POST /api/providers/probe`：对当前或内置线路发一次最小真实请求，
+     返回 `ok`、上游状态与延迟；失败仍是 `200`，只给固定说明，不回显凭据或正文。
+     设置页有“探测”按钮；它不替代逐线路模型目录。
+   - 逐线路模型目录、成本/上下文视图仍是后续项；没有数据的项显示“未测量”，不猜。
+3. **队列可见**
+   - 已落地只读 `GET /api/sessions/{id}/inbox`：next-turn/next-step、消息 id、
+     文本与 `lastSeq`；会话工具里的「队列」面板每 4 秒重读一次。
+   - 已落地 `POST /api/sessions/{id}/inbox/cancel`：按 id 撤掉一条还没被领取
+     的消息，追加一行 `agent/inbox` splice；未知或已领取的 id 回 404，不是整队清空。
+   - 已落地 `POST /api/sessions/{id}/inbox/move`：在同一条队列里用一行 splice
+     重排，未知/越界/原地移动不落行；跨 `next-turn` 与 `next-step` 的搬动被拒绝。
+   - 已落地 `POST /api/sessions/{id}/inbox/pause`：暂停/恢复是 `agent/inbox` 的
+     一行控制行 `{"paused": bool}`，`GET …/inbox` 回 `paused`；暂停期间队列照常
+     列出，但 `kick` 与回合内 `next-step` 注入都领取不到，已运行的回合不被取消。
+     已经是目标状态时返回 `seq: 0` 且不落行。
+   - 已落地来源与时间：`agent/inbox` 的新行带 `source`，折叠把信封 `ts` 记为
+     `at`，`GET …/inbox` 与面板都显示；旧行省略这两项，不猜“user”也不补 1970。
+     移动原样保留两个字段。
+   - 尚未落地：跨队列搬迁。那会改变模型何时看到消息，和排序、暂停都是两回事。
+
+**验收**：在一个回合中途 kill 宿主，重启后会话能显示“未收尾”并安全恢复；不会
+重复写同一个文件；Provider 写入后重启 `hearth web`，日志记录新线路名但不记录密钥；
+token 的 `preset` 与线路不一致时请求被拒绝，而不是把旧 bearer 发到新 host。
+
+### Wave 2：通用生产力工具（4 周）
+
+把“能写代码”扩成“能交付通用工作产物”。
+
+1. **Office 执行器（原生 Rust，CLI 先行）**（DOCX/XLSX 读写与 PPTX 标题/要点读写已落地，见 §1.4）
+   - 先新增 `hearth office` CLI，底层是 Rust OOXML 库：`read`、`write`、`edit`、
+     `convert`，支持 `.docx`/`.xlsx`/`.pptx`/PDF 导出；参数是文档结构，不是一段
+     Python 代码。
+   - `skills/office/SKILL.md` 继续作为操作说明，但改成调用 `hearth office`；等 CLI
+     稳定后，再把同一库包成内置 `office` 工具（可选），不先维护两套接口。
+   - 容器层用 Rust 实现 ZIP/OOXML 读写，落在 `zip` crate 的 `deflate-flate2`
+     feature 上；XML 直接生成与解析，没有引入 `quick-xml`、Office 引擎或 GUI 依赖。
+   - 第一段覆盖最常用的可验收子集：DOCX 的段落/标题/表格，XLSX 的
+     工作表/值/公式，PPTX 的标题/要点文本；数字格式、模板和版式定制仍属后续。
+     读取要能读回自己写出的文件，并给出结构计数。
+   - 第二段补编辑现有文件、模板、图片、合并/拆分、批注与页眉页脚；不支持的 OOXML
+     特性要明确报 `office_unsupported`，不能静默丢内容。
+   - 转换仍可调用 LibreOffice（PDF/ODT/旧格式）；它是外部渲染器，不是生成器。
+     缺失时拒绝并说明，不写 0 字节文件。
+   - 原生 CLI 与 `skills/office` 的过渡已经结束：技能只作为操作说明，执行走
+     `hearth office`；Python 执行路径与旧脚本示例已移除，历史验证只留在
+     `docs/office-run.md`，并明确标成已被取代。
+2. **数据工具**
+   - 新增 `data` 工具：`read`（CSV/JSON/JSONL/SQLite）、`query`（只读 SQL）、
+     `chart`（SVG/PNG）、`summarize`（列类型、缺失、异常值）。
+   - 查询在只读副本或只读连接上跑；默认限制行数、字节数和时间；结果带
+     `rows`/`truncated`/`source`。
+   - 图表输出到工作区，`present` 登记；数字与查询语句一起进日志，保证可复算。
+3. **研究工具**
+   - 新增 `research` 编排：先列查询计划，再 `web_search`/`web_fetch`，正文抽取、
+     去重、按来源分组，最后产出带引用的 Markdown。
+   - 引用必须带 URL、抓取时间、标题；打不开的来源标记为失败，不编造。
+   - 默认只读网页，不自动登录；需要登录的站点交给 `browser_session` 并明确提示
+     用户接管。
+4. **通信/日程**
+   - 先做 MCP 预置连接器：邮件、日历、联系人；权限按读写分开，发信/改日程必须
+     审批。
+   - 不在第一版内置 OAuth 客户端；复用 Provider/MCP 的 token 存储与回调。
+5. **多模态**
+   - OCR：接本地或外部命令，输出文本 + 坐标 + 置信度；缺引擎时明确不可用。
+   - ASR：把 `HEARTH_ASR_CMD` 升级为一等 `transcribe` 工具；长音频分段、带时间戳。
+   - 图像生成/编辑：先做可选 provider 适配器，不把生成模型塞进核心二进制。
+
+**验收**：G1–G4 各一条 golden 任务产出可打开的文件；研究报告的每个事实句有来源；
+数据任务的数字能用同一查询复算；Office 缺库时任务失败而不是交空文件。
+
+### Wave 3：记忆与个人化（2 周）
+
+现有记忆是“能召回”，还不是“会管理”。
+
+- 回合结束后自动提取候选记忆：事实、偏好、项目约束、未完成事项；带来源会话与
+  置信度。
+- 合并去重：同一事实多次出现只保留一条，冲突时保留最新并标注冲突。
+- 作用域：`user` / `project` / `session`；TTL 与“忘记”操作；删除必须真的从检索
+  索引和存储里消失。
+- 记忆面板：列表、搜索、编辑、删除、查看来源；显示“为什么召回”。
+- 项目知识索引：把仓库文档、历史会话、技能说明纳入检索，回答带出处；不把整库
+  塞进 system prompt。
+
+**验收**：跨会话能召回上次的偏好；删除后下一次检索不再出现；任何记忆都能点回
+来源；密钥/令牌不会被写入记忆。
+
+### Wave 4：多代理与工作流（2 周）
+
+后端已经能跑，缺的是控制面。
+
+- Team：创建任务板、派工、启动/停止的写路由与名册/日志已落地；停止先写 runner
+  取消文件，未开始的 worker 退回 `pending`。依赖、重试与运行中队列仍未做。
+- 子代理：面板已支持对已有 `continuable` 追加一轮与中断；派发新子代理、工时视图
+  仍未做，权限与深度限制仍由 `hearth subagent` 决定。
+- Worktree：新增列出/创建/合并/回收路由；合并前要求父/子树 clean；冲突如实返回。
+- Checkpoint：新增列出/恢复/丢弃路由；恢复前 dry-run，显示将改哪些文件；恢复是
+  破坏性动作，必须二次确认并写日志。
+- 定时任务：增加“立即运行一次”与“暂停/恢复”，但仍由 `schedule run` 执行，
+  不在 Web 进程里偷偷开轮。
+
+**验收**：三个 worker 并行，一个失败不影响其他；停止后没有孤儿进程；worktree
+回收后不留下分支；checkpoint 恢复只改清单里的文件。
+
+### Wave 5：扩展、PR/CI 与运维（2–3 周）
+
+- Skills/MCP：浏览器安装/启停/卸载，显示来源、版本、校验和、权限；安装前预览
+  它会看到的文件和会注入的提示词。
+- 市场：复用 `crates/market` 的摘要校验；安装失败要能回滚，卸载要能发现篡改。
+- PR/CI/review：只读面板先接 `hearth pr` 的草稿、verify 结果、CI 状态；写操作
+  （发布 PR、重跑 CI）必须显式确认。
+- 成本/观测：按会话/线路/工具聚合 token 与费用；trace 面板能跳到原始事件。
+- 首次运行向导：选 provider、测模型、选工作区、跑一条 smoke task；失败时给出
+  可执行的修复建议。
+- 安装/更新：先做 Windows 安装包与版本检查；自动更新要签名与回滚，不急着做。
+
+**验收**：从空配置到完成一条 G1 任务不超过十分钟；每个设置项都有“为什么需要”
+和“失败怎么办”；安装的 skill 能卸载干净。
+
+### Wave 6：硬化与发布（持续）
+
+- 平台回归：本轮不新增 Linux/macOS 桌面承诺；只保证现有 Windows 真机与
+  Linux/macOS 编译门禁不回归。跨平台真机验收移到下一轮。
+- 安全：提示注入回归集、密钥扫描、工具权限最小化、审批绕过测试。
+- 性能：长会话、10k 事件、并发 worker、浏览器截图的基准；不拿“测试全绿”代替。
+- 发布：`check.ps1`、文档计数、链接、译文、协议形状、浏览器门禁全部进 CI。
+
+## 4. 优先级与时间
+
+| 优先级 | 波次 | 理由 |
+| --- | --- | --- |
+| P0 | Wave 0 + Wave 1 | 不能恢复、不能安全换模型，通用任务越多越危险 |
+| P1 | Wave 2 | 研究、文档、数据是通用 Agent 的日常价值 |
+| P1 | Wave 3 | 没有记忆，每次会话都从零开始 |
+| P2 | Wave 4 | 多代理是效率放大器，但依赖可靠的运行时 |
+| P2 | Wave 5 | 扩展与 PR/CI 是产品化，不是内核 |
+| 持续 | Wave 6 | 安全、性能、发布不能等“功能做完” |
+
+以一名熟悉仓库的工程师 + 本 Agent 并行估算：**11–13 周到“日常可用”**；
+如果只能业余推进，按 4–6 个月排。时间不是承诺，波次验收才是。
+
+## 5. 第一个 Sprint（10 个工作日）
+
+| 天 | 做什么 | 产出 |
+| --- | --- | --- |
+| 1–2 | 写 G1–G5 任务卡与基线矩阵；扩 `hearth eval --general` 的只读列表 | `tests/golden/` 下的任务卡、基线记录 |
+| 3–5 | 持久执行 spike：lease/epoch、`turn/end interrupted`、重启恢复测试 | 设计笔记 + 失败测试 |
+| 6–7 | Provider 读写已落地：`GET /api/providers`、`select`、`key`、`oauth` 与轮询；切换前核对 token `preset` | 路由、契约、服务端测试 |
+| 8–9 | 设置页“模型与线路”已落地：切换已有线路、写 key、启动 OAuth 登录；错误句子原样显示 | 前端组件与测试 |
+| 10 | 已跑 Clippy/服务端/前端/文档门禁，验收记录在 26 号文档 | 一页报告，不提交未跑过的门禁 |
+
+第一 Sprint 不碰 Office/数据/研究；先把“能恢复、能换线路、能看见队列”做扎实。
+
+## 6. 已拍板与还需要拍板
+
+**已经拍板：**
+
+1. **Office 执行器走原生 Rust。** 不再把 Python 当运行时依赖；先做 DOCX/XLSX/PPTX
+   的常用可验收子集，再做模板、编辑与转换。原生不等于更快：Office 的瓶颈是
+   ZIP/XML 与磁盘，Python 解释器只是几十毫秒；换 Rust 的收益是单二进制、离线、
+   类型化错误和统一权限，不是十倍性能。
+2. **跨平台本轮不做。** 只保留 Windows 真机与 Linux/macOS 编译门禁，不新增
+   “已在 Linux/macOS 桌面验证”的声明。等代码稳定后再排真机矩阵。
+3. **Provider 凭据按线路与账号分文件。** 默认 `<dataDir>/oauth/<canonical-line>.json`，
+   命名账号 `<dataDir>/oauth/<canonical-line>.<account>.json`；显式 `oauth.tokenFile`
+   仍是单文件覆盖，旧 `<dataDir>/oauth.json` 只做同 `preset` 的只读回退；切换线路或
+   账号不替换其他凭据。账号名由用户自定义，不再引入独立的账号注册表。
+
+**还需要拍板：**
+
+1. **Team 控制面**：先做 API + 只读面板，还是直接做完整派工 UI？建议先 API，
+   因为 worker 生命周期比按钮难。
+2. **第一批代码顺序**：按本文默认先做 Wave 1（持久执行 + Provider），还是先把
+   Wave 2 的原生 Office 切片提前？建议先 Wave 1，因为 Office 也需要“崩溃后不丢
+   文件、不重复写”的底座。
+
+## 7. 明确不做
+
+- 不做云端多租户 SaaS、社交 Agent、通用聊天产品。
+- 不做完整 Office 排版/渲染引擎；只保证产出能被 Office 打开、能读回、能验收。
+- 不内置本地大模型推理引擎；本地模型通过 provider 适配器接入。
+- 不做浏览器内核；Chromium 之外先如实标未支持。
+- 不自动执行金融、医疗、法律等高风险决定；这些场景只做信息整理与人工确认。
+- 不为“功能齐全”引入无上限依赖；每个新 crate/依赖都要回答“标准库为什么不够”。
+
+## 8. 完成定义
+
+当且仅当下面全部成立，才把状态从“提案”改成“已实现”：
+
+1. G1–G5 五条 golden 任务在离线/受控环境稳定通过，失败时有明确错误码。
+2. 崩溃恢复测试通过：中途杀进程，重启后不重复副作用、不丢事件、能继续或明确
+   标记失败。
+3. Provider 切换与密钥边界有测试：日志、前端存储、错误信息里都不出现密钥。
+4. Office/数据/研究产物能被独立打开、引用、复算；缺依赖时任务失败而不是交空文件。
+5. 多代理停止后无孤儿进程；worktree/checkpoint 恢复只改清单内文件。
+6. 文档、契约、路由表、测试计数与真实代码一致；没有“点了会撒谎”的按钮。

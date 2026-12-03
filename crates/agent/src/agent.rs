@@ -31,8 +31,8 @@ use crate::inbox::{Inbox, Msg, Target};
 use crate::payload::{
     assistant_attempt, clip_system, error_event, llm_call, normalize_stop, request_context,
     request_header, step_end, step_start, stop_with_calls, turn_end, turn_reason, turn_start,
-    usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, MAX_SYSTEM_BYTES,
-    STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
+    usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, FINAL_ANSWER_META,
+    MAX_SYSTEM_BYTES, STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
 };
 use crate::repeat::Decision;
 use crate::tool::{EventLog, ToolResult, ToolRunner};
@@ -267,7 +267,16 @@ fn wall_clock_ms() -> i64 {
 pub struct RunResult {
     pub turn: u32,
     pub steps: usize,
+    /// Every assistant text in the turn, in order. Kept for callers that render
+    /// a partial reply; it is not a final answer.
     pub text: String,
+    /// The last assistant message that carried text in this turn. An evaluator
+    /// that compares a final answer must use this, never the accumulated `text`.
+    pub last_text: String,
+    /// The exact value a concluding `final_answer` tool handed back in
+    /// `meta.finalAnswer`. `None` means no tool supplied one; `last_text` is
+    /// then the best fallback, but it may contain narration.
+    pub final_answer: Option<String>,
     /// One of `TURN_COMPLETED`, `TURN_CANCELLED`, `TURN_ERROR`.
     pub reason: &'static str,
 }
@@ -363,6 +372,11 @@ const BATCH_TOOL: &str = "batch";
 /// tools exist must say so in words too: a model that only discovers the wall
 /// by hitting it spends steps on refusals instead of on the plan.
 const PLAN_BRIEF: &str = "Plan mode is on for this turn. You may only observe: read files, search, and fetch. Nothing you say is written to the workspace, and the tools that would write are not being offered to you. Work out what should change, where, and in what order, then say so as a plan the human can read. Do not claim to have changed anything; the human will leave plan mode and ask you to execute.";
+
+/// The last few requests of a turn get one instruction that is not a new task:
+/// land the work. It is transient, like `PLAN_BRIEF`, because the step limit is
+/// a property of this turn, not of the session.
+const BUDGET_BRIEF: &str = "The turn is near its step limit. Stop starting new searches or new lines of work. If a final_answer tool is available, call it now with the best supported answer; otherwise stop and answer in plain text. If the answer is not established, say in one line what is missing. Do not narrate this decision.";
 
 /// What changes while a turn runs, threaded through the step functions.
 ///
@@ -611,17 +625,49 @@ impl Agent {
 
     /// Queue a message for a later turn or step.
     pub fn enqueue(&self, text: &str, target: Target) -> Result<Msg> {
+        self.enqueue_from(text, target, None)
+    }
+
+    /// Queue a message and record where it came from.
+    ///
+    /// `source` is shown beside the message in the queue panel. It is optional
+    /// because an older writer did not record one; a reader shows "not
+    /// recorded" rather than guessing.
+    pub fn enqueue_from(&self, text: &str, target: Target, source: Option<&str>) -> Result<Msg> {
         self.ensure_session()?;
         let pending = self.pending()?;
-        let msg = Msg::new(text)?;
+        let mut msg = Msg::new(text)?;
+        if let Some(source) = source.filter(|value| !value.trim().is_empty()) {
+            msg = msg.with_source(source);
+        }
         let ev = crate::inbox::enqueue(&self.opt.session_id, target, &pending, &msg);
         self.opt.log.append(&ev)?;
         Ok(msg)
     }
 
+    /// Pause or resume delivery for both queues.
+    ///
+    /// A pause is a log row, not an in-memory switch: a second process sees it,
+    /// and a crash between the click and the next claim cannot lose it. It stops
+    /// the next claim; it does not cancel a turn that is already running.
+    pub fn set_paused(&self, paused: bool) -> Result<()> {
+        self.ensure_session()?;
+        let pending = self.pending()?;
+        if pending.paused == paused {
+            return Ok(());
+        }
+        self.opt
+            .log
+            .append(&crate::inbox::set_paused(&self.opt.session_id, paused))?;
+        Ok(())
+    }
+
     /// Take the head of a queue out of the log.
     fn claim(&self, target: Target) -> Result<Option<Msg>> {
         let pending = self.pending()?;
+        if pending.paused {
+            return Ok(None);
+        }
         let Some(head) = pending.queue(target).first().cloned() else {
             return Ok(None);
         };
@@ -831,7 +877,20 @@ impl Agent {
             repeats: crate::repeat::annotate(&mut history),
             plan: self.plan_mode(),
         };
+        let first_new_message = history.len();
         let steps = self.steps(turn, &mut history, &mut flags, pruned);
+        let final_answer = steps.final_answer.clone();
+        // `steps.text` is the accumulated transcript of every assistant message,
+        // which is the right shape for a partial reply but the wrong shape for a
+        // final answer. The evaluator needs only the last assistant text this turn.
+        let last_text = history[first_new_message..]
+            .iter()
+            .rev()
+            .find(|message| {
+                message.role == hearth_llm::Role::Assistant && !message.content.trim().is_empty()
+            })
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
         let reason = turn_reason(steps.stop);
         // Serial listeners run at the boundary between the last step and the
         // turn's own close: this is the one place a listener may need to finish
@@ -862,6 +921,8 @@ impl Agent {
                 turn,
                 steps: steps.count,
                 text: steps.text,
+                last_text,
+                final_answer,
                 reason,
             },
             error,
@@ -1256,6 +1317,7 @@ impl Agent {
                     count: index,
                     stop: STOP_CANCELLED,
                     text,
+                    final_answer: None,
                     error: Some(cancelled_error()),
                 };
             }
@@ -1286,6 +1348,7 @@ impl Agent {
                                     count: index,
                                     stop: STOP_ERROR,
                                     text,
+                                    final_answer: None,
                                     error: Some(e),
                                 };
                             }
@@ -1298,6 +1361,7 @@ impl Agent {
                                 count: index,
                                 stop: STOP_ERROR,
                                 text,
+                                final_answer: None,
                                 error: Some(e),
                             }
                         }
@@ -1330,6 +1394,7 @@ impl Agent {
                     count,
                     stop: STOP_CANCELLED,
                     text,
+                    final_answer: None,
                     error: Some(cancelled_error()),
                 };
             }
@@ -1338,6 +1403,7 @@ impl Agent {
                     count,
                     stop: STOP_ERROR,
                     text,
+                    final_answer: None,
                     error: Some(e),
                 };
             }
@@ -1349,6 +1415,7 @@ impl Agent {
                         count,
                         stop: STOP_ERROR,
                         text,
+                        final_answer: None,
                         error: Some(refusal_error(MSG, "no_tool_calls")),
                     };
                 }
@@ -1361,11 +1428,12 @@ impl Agent {
                             count,
                             stop: STOP_ERROR,
                             text,
+                            final_answer: None,
                             error: Some(refusal_error(MSG, "tool_unavailable")),
                         };
                     }
                 };
-                let concluded = match self.run_tools(
+                let stop = match self.run_tools(
                     turn,
                     count as u32,
                     &out.calls,
@@ -1373,7 +1441,7 @@ impl Agent {
                     history,
                     flags,
                 ) {
-                    Ok(concluded) => concluded,
+                    Ok(stop) => stop,
                     Err(e) => {
                         let stop = if is_cancelled(&e) {
                             STOP_CANCELLED
@@ -1384,11 +1452,12 @@ impl Agent {
                             count,
                             stop,
                             text,
+                            final_answer: None,
                             error: Some(e),
                         };
                     }
                 };
-                if concluded {
+                if stop.concluded {
                     // The tool said the turn is over. Asking the provider again
                     // would be the loop second-guessing the only party that knows
                     // why the work stopped; the leftover calls are already
@@ -1397,6 +1466,7 @@ impl Agent {
                         count,
                         stop: STOP_END_TURN,
                         text,
+                        final_answer: stop.final_answer,
                         error: None,
                     };
                 }
@@ -1407,6 +1477,7 @@ impl Agent {
                     count,
                     stop: STOP_MAX_TOKENS,
                     text,
+                    final_answer: None,
                     error: None,
                 };
             }
@@ -1414,6 +1485,7 @@ impl Agent {
                 count,
                 stop: STOP_END_TURN,
                 text,
+                final_answer: None,
                 error: None,
             };
         }
@@ -1423,6 +1495,7 @@ impl Agent {
             count: self.opt.max_steps,
             stop: STOP_ERROR,
             text,
+            final_answer: None,
             error: Some(refusal_error(msg, "max_steps")),
         }
     }
@@ -1471,6 +1544,17 @@ impl Agent {
             // to be folded by every reader, and the mode is a property of how the
             // turn runs, not of what the session is.
             messages.push(Message::system(PLAN_BRIEF));
+        } else {
+            let remaining = self.opt.max_steps.saturating_sub(index as usize + 1);
+            // `== 5` never fires when the turn's whole budget is five steps.
+            // Pick the one step that is five-from-the-end, capped to the first
+            // step for smaller budgets, so every turn gets exactly one notice.
+            let brief_at = self.opt.max_steps.saturating_sub(1).min(5);
+            if remaining == brief_at {
+                messages.push(Message::system(format!(
+                    "{BUDGET_BRIEF} You have {remaining} steps left."
+                )));
+            }
         }
         if !self.opt.hooks.is_empty() {
             match self.opt.hooks.run_pre_step(turn, index, messages) {
@@ -2018,8 +2102,9 @@ impl Agent {
     /// A tool may set them; a decorator may not, or a plugin could append
     /// `context/compressed` or `subagent/catalog` records and end a turn without
     /// the tool that owns those facts ever having run.
-    const CONTROL_META_KEYS: [&'static str; 4] = [
+    const CONTROL_META_KEYS: [&'static str; 5] = [
         CONCLUDE_META,
+        FINAL_ANSWER_META,
         CONTEXT_BLOCK_META,
         SUBAGENT_CATALOG_META,
         PROGRESS_META,
@@ -2079,7 +2164,7 @@ impl Agent {
         tools: &dyn ToolRunner,
         history: &mut Vec<Message>,
         flags: &mut TurnFlags,
-    ) -> Result<bool> {
+    ) -> Result<ToolStop> {
         // Calls the runner declares independent run together; every other call
         // is a barrier that runs alone. The split is by *consecutive* runs, so a
         // serial call between two reads keeps them from overlapping something
@@ -2095,6 +2180,7 @@ impl Agent {
         // Which call ended the turn, if any. Kept as an index so the leftover
         // records can name the call that did it instead of a bare "skipped".
         let mut concluded_by: Option<usize> = None;
+        let mut final_answer: Option<String> = None;
         let mut cancelled = false;
         let mut next = 0;
         // The repeat guard is decided once per call, in call order, before
@@ -2231,6 +2317,15 @@ impl Agent {
             });
             if let Some(index) = stop_at {
                 concluded_by = Some(index);
+                final_answer = match &outcomes[index] {
+                    Some(Ok(result)) => result
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get(FINAL_ANSWER_META))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    _ => None,
+                };
                 break;
             }
             next = end;
@@ -2381,7 +2476,10 @@ impl Agent {
             // turn, which is what callers and the turn footer expect.
             return Err(cancelled_error());
         }
-        Ok(concluded_by.is_some())
+        Ok(ToolStop {
+            concluded: concluded_by.is_some(),
+            final_answer,
+        })
     }
 
     /// Run one contiguous group of calls the runner declared parallel-safe.
@@ -2550,6 +2648,7 @@ struct StepsOut {
     count: usize,
     stop: &'static str,
     text: String,
+    final_answer: Option<String>,
     error: Option<Error>,
 }
 
@@ -2558,6 +2657,13 @@ struct StepOut {
     stop: &'static str,
     calls: Vec<ToolCall>,
     error: Option<Error>,
+}
+
+/// What `run_tools` learned at the end of a step: whether a tool concluded the
+/// turn, and the exact answer if the tool was `final_answer`.
+struct ToolStop {
+    concluded: bool,
+    final_answer: Option<String>,
 }
 
 struct StreamOut {

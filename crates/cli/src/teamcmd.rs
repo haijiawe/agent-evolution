@@ -33,7 +33,12 @@ flags:
   --root <dir>         roster root; may be repeated (default: the configured
                        expert roots, then <dataDir>/experts)
   --max-parallel <n>   override the configured bound for this dispatch
+  --board <name>       write into <dataDir>/teams/<name> instead of a stamped
+                       directory; the name must be new
   --model <name>       model for the workers (default: whatever the provider reads)
+  --cancel-file <path> stop before starting further workers once this file exists;
+                       a running worker is allowed to finish
+  --resume             run into an existing --board, skipping completed tasks
   -h, --help           this message
 
 stdout: the listing or the report. Diagnostics go to stderr.
@@ -41,7 +46,14 @@ stdout: the listing or the report. Diagnostics go to stderr.
 exit codes: 0 ok, 1 failure, 2 usage
 ";
 
-const VALUE_FLAGS: &[&str] = &["data-dir", "root", "max-parallel", "model"];
+const VALUE_FLAGS: &[&str] = &[
+    "data-dir",
+    "root",
+    "max-parallel",
+    "model",
+    "board",
+    "cancel-file",
+];
 
 #[derive(Debug, Default)]
 struct Options {
@@ -49,7 +61,10 @@ struct Options {
     data_dir: String,
     roots: Vec<String>,
     max_parallel: usize,
+    board: String,
     model: String,
+    cancel_file: String,
+    resume: bool,
 }
 
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
@@ -122,9 +137,12 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
         };
         match name.as_str() {
             "json" if inline.is_none() => opt.json = true,
+            "resume" if inline.is_none() => opt.resume = true,
             "data-dir" => opt.data_dir = take(&mut i)?,
             "root" => opt.roots.push(take(&mut i)?),
             "model" => opt.model = take(&mut i)?,
+            "board" => opt.board = take(&mut i)?,
+            "cancel-file" => opt.cancel_file = take(&mut i)?,
             "max-parallel" => {
                 let raw = take(&mut i)?;
                 match raw.parse::<usize>() {
@@ -431,9 +449,39 @@ fn run_team(
 
     // A board per run, named after the team and the moment: two runs of the same
     // team are two dispatches, and sharing one board would let the second claim
-    // the first's completed tasks.
+    // the first's completed tasks. `--board` names it instead, because the web
+    // panel starts the process and must be able to point at the directory before
+    // the first line is written.
     let stamp = crate::epoch_stamp(now_secs());
-    let board_root = crate::bridges::team_root(&data_dir(opt)).join(format!("{slug}-{stamp}"));
+    let board_name = if opt.board.trim().is_empty() {
+        if opt.resume {
+            let _ = writeln!(stderr, "hearth team: --resume needs an existing --board");
+            return EXIT_USAGE;
+        }
+        format!("{slug}-{stamp}")
+    } else {
+        let name = opt.board.trim();
+        if !hearth_team::valid_name(name) {
+            let _ = writeln!(
+                stderr,
+                "hearth team: --board {name:?} is not a usable directory name"
+            );
+            return EXIT_USAGE;
+        }
+        let exists = crate::bridges::team_root(&data_dir(opt))
+            .join(name)
+            .exists();
+        if exists && !opt.resume {
+            let _ = writeln!(stderr, "hearth team: board {name:?} already exists");
+            return EXIT_FAILURE;
+        }
+        if !exists && opt.resume {
+            let _ = writeln!(stderr, "hearth team: board {name:?} does not exist");
+            return EXIT_FAILURE;
+        }
+        name.to_string()
+    };
+    let board_root = crate::bridges::team_root(&data_dir(opt)).join(board_name);
     let board = match hearth_team::Board::open(&board_root) {
         Ok(board) => board,
         Err(err) => {
@@ -459,6 +507,14 @@ fn run_team(
     // The id is the worker name because that is how the dispatcher binds a claim
     // to a worker: one name, one task, no lookup table.
     for (index, (name, _)) in prompts.iter().enumerate() {
+        if opt.resume {
+            // A resumed board already has its rows. Re-adding would fail, and a
+            // completed row must stay completed: this dispatch exists to retry
+            // the tasks that are still pending.
+            if board.task(name).is_some() {
+                continue;
+            }
+        }
         let mut task = hearth_team::NewTask::new(team.members[index].duty.clone());
         task.description = format!("{} on team {}", team.members[index].expert, team.slug);
         let task = match board.add_task(task.id(name)) {
@@ -470,9 +526,41 @@ fn run_team(
         };
         let _ = task;
     }
+    let completed: std::collections::BTreeSet<String> = if opt.resume {
+        board
+            .tasks()
+            .into_iter()
+            .filter(|task| task.status == hearth_team::Status::Completed)
+            .map(|task| task.id)
+            .collect()
+    } else {
+        std::collections::BTreeSet::new()
+    };
     let mut plan = hearth_team::Plan::new(&board_root).max_parallel(parallel);
     for (name, prompt) in &prompts {
+        if completed.contains(name) {
+            continue;
+        }
         plan = plan.worker(hearth_team::WorkerSpec::new(name, prompt).task(name));
+    }
+
+    // The cancel file is the cross-process half of the handle: a supervisor
+    // starts this dispatch with `--cancel-file`, then writes the file to stop
+    // workers that have not started yet. A worker already inside its runner is
+    // left to finish, because the runner owns that process.
+    if !opt.cancel_file.trim().is_empty() {
+        let stop = plan.cancel_handle();
+        let path = PathBuf::from(opt.cancel_file.trim());
+        std::thread::spawn(move || {
+            use std::sync::atomic::Ordering;
+            while !stop.load(Ordering::SeqCst) {
+                if path.exists() {
+                    stop.store(true, Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
     }
 
     let report = hearth_team::run::run(&plan, &board, &workers);
@@ -485,6 +573,7 @@ fn run_team(
                 "team": slug,
                 "board": board_root.to_string_lossy(),
                 "parallel": parallel,
+                "cancelFile": opt.cancel_file,
                 "report": report,
             }),
         );
@@ -623,6 +712,47 @@ mod tests {
         for command in ["list", "run"] {
             assert!(USAGE.contains(command), "usage must name {command}");
         }
+        assert!(USAGE.contains("--board"));
+    }
+
+    #[test]
+    fn a_board_flag_is_kept_for_the_dispatch() {
+        let mut err = Vec::new();
+        let opt = parse(
+            &args(&[
+                "run",
+                "reviewers",
+                "--board",
+                "reviewers-20261203-120000",
+                "--max-parallel",
+                "2",
+                "--cancel-file",
+                "reports/teams/reviewers.cancel",
+            ]),
+            &mut err,
+        )
+        .expect("parse");
+        assert_eq!(opt.board, "reviewers-20261203-120000");
+        assert_eq!(opt.max_parallel, 2);
+        assert_eq!(opt.cancel_file, "reports/teams/reviewers.cancel");
+    }
+
+    #[test]
+    fn a_resume_flag_is_kept_for_the_retry() {
+        let mut err = Vec::new();
+        let opt = parse(
+            &args(&[
+                "run",
+                "reviewers",
+                "--board",
+                "reviewers-20261203-120000",
+                "--resume",
+            ]),
+            &mut err,
+        )
+        .expect("parse");
+        assert!(opt.resume);
+        assert_eq!(opt.board, "reviewers-20261203-120000");
     }
 
     #[test]

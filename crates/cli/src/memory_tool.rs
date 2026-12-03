@@ -6,12 +6,15 @@
 //! read is a tool error rather than an empty list.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use hearth_config::Config;
 use hearth_llm::ToolSpec;
 use hearth_protocol::memory_scope;
-use hearth_tool::{Call, Result, Tool};
-use serde_json::Value;
+use hearth_tool::{Call, Meta, Result, Tool};
+use serde_json::{json, Value};
+
+use crate::memory_retriever::{LexicalRetriever, Retriever};
 
 pub const NAME: &str = "memory";
 
@@ -30,11 +33,40 @@ const SCHEMA: &str = r#"{
 
 pub struct MemoryTool {
     data_dir: PathBuf,
+    retriever: Arc<dyn Retriever>,
+    /// Why the configured retriever was replaced by the lexical one. Kept as a
+    /// note on the recall result rather than printed once at startup: the web
+    /// host may build several turns, and a note that disappears into stderr is
+    /// not evidence an operator can find later.
+    retriever_note: Option<String>,
 }
 
 impl MemoryTool {
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { data_dir }
+        Self::with_retriever(data_dir, Arc::new(LexicalRetriever))
+    }
+
+    /// Build the tool from the operator's configuration.
+    pub fn from_config(data_dir: PathBuf, cfg: &Config) -> Self {
+        let (retriever, note) = crate::memory_retriever::from_config(cfg);
+        Self::with_parts(data_dir, retriever, note)
+    }
+
+    /// The seam tests use; production reaches it through [`MemoryTool::from_config`].
+    pub fn with_retriever(data_dir: PathBuf, retriever: Arc<dyn Retriever>) -> Self {
+        Self::with_parts(data_dir, retriever, None)
+    }
+
+    fn with_parts(
+        data_dir: PathBuf,
+        retriever: Arc<dyn Retriever>,
+        retriever_note: Option<String>,
+    ) -> Self {
+        Self {
+            data_dir,
+            retriever,
+            retriever_note,
+        }
     }
 
     fn workspace<'a>(&self, call: &'a Call, args: &'a Value) -> &'a str {
@@ -42,6 +74,43 @@ impl MemoryTool {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .unwrap_or(&call.workspace)
+    }
+
+    fn recall(&self, args: &Value, scope: &str, workspace: &str) -> Result {
+        let mut list = match hearth_server::memory_route::report(&self.data_dir, scope, workspace) {
+            Ok(list) => list,
+            Err(problem) => return problem_result(problem),
+        };
+        let mut meta = Meta::new();
+        if let Some(query) = args.get("query").and_then(Value::as_str) {
+            if !query.trim().is_empty() {
+                match self.retriever.rank(&mut list.entries, query) {
+                    Ok(()) => {
+                        meta.insert("retrieval".into(), json!(self.retriever.label()));
+                    }
+                    Err(error) => {
+                        // A broken embedding endpoint is a reason to give the
+                        // lexical answer, not a reason to make the notebook
+                        // unreadable. The fallback is recorded so the operator
+                        // can see the feature did not participate.
+                        rank(&mut list.entries, query);
+                        meta.insert("retrieval".into(), json!("lexical-fallback"));
+                        meta.insert("retrievalError".into(), json!(short(&error)));
+                    }
+                }
+            }
+        }
+        if let Some(note) = &self.retriever_note {
+            meta.insert("retrievalNote".into(), json!(short(note)));
+        }
+        match serde_json::to_string(&list) {
+            Ok(text) => {
+                let mut result = Result::ok(text);
+                result.meta = meta;
+                result
+            }
+            Err(error) => Result::error("memory_encode", format!("memory list: {error}")),
+        }
     }
 }
 
@@ -74,17 +143,9 @@ impl Tool for MemoryTool {
             .and_then(Value::as_str)
             .unwrap_or(memory_scope::PROJECT);
         let workspace = self.workspace(&call, args);
-        let outcome: std::result::Result<String, hearth_server::memory_route::Problem> =
+        let outcome: std::result::Result<(String, Meta), hearth_server::memory_route::Problem> =
             match action {
-                "recall" => hearth_server::memory_route::report(&self.data_dir, scope, workspace)
-                    .and_then(|mut list| {
-                        if let Some(query) = args.get("query").and_then(Value::as_str) {
-                            rank(&mut list.entries, query);
-                        }
-                        serde_json::to_string(&list).map_err(|error| {
-                            hearth_server::memory_route::Problem::Encode(error.to_string())
-                        })
-                    }),
+                "recall" => return self.recall(args, scope, workspace),
                 "remember" => {
                     let text = args.get("text").and_then(Value::as_str).unwrap_or("");
                     hearth_server::memory_route::remember(
@@ -95,18 +156,22 @@ impl Tool for MemoryTool {
                         now_ms(),
                     )
                     .and_then(|entry| {
-                        serde_json::to_string(&entry).map_err(|error| {
-                            hearth_server::memory_route::Problem::Encode(error.to_string())
-                        })
+                        serde_json::to_string(&entry)
+                            .map(|text| (text, Meta::new()))
+                            .map_err(|error| {
+                                hearth_server::memory_route::Problem::Encode(error.to_string())
+                            })
                     })
                 }
                 "forget" => {
                     let id = args.get("id").and_then(Value::as_str).unwrap_or("");
                     hearth_server::memory_route::forget(&self.data_dir, id, now_ms()).and_then(
                         |row| {
-                            serde_json::to_string(&row).map_err(|error| {
-                                hearth_server::memory_route::Problem::Encode(error.to_string())
-                            })
+                            serde_json::to_string(&row)
+                                .map(|text| (text, Meta::new()))
+                                .map_err(|error| {
+                                    hearth_server::memory_route::Problem::Encode(error.to_string())
+                                })
                         },
                     )
                 }
@@ -118,24 +183,36 @@ impl Tool for MemoryTool {
                 }
             };
         match outcome {
-            Ok(text) => Result::ok(text),
-            Err(problem) => {
-                let (code, message) = match problem {
-                    hearth_server::memory_route::Problem::Invalid(message) => ("bad_args", message),
-                    hearth_server::memory_route::Problem::Unknown(id) => {
-                        ("not_found", format!("no live memory with id {id:?}"))
-                    }
-                    hearth_server::memory_route::Problem::Corrupt(message) => {
-                        ("memory_corrupt", message)
-                    }
-                    hearth_server::memory_route::Problem::Io(message) => ("memory_io", message),
-                    hearth_server::memory_route::Problem::Encode(message) => {
-                        ("memory_encode", message)
-                    }
-                };
-                Result::error(code, message)
+            Ok((text, meta)) => {
+                let mut result = Result::ok(text);
+                result.meta = meta;
+                result
             }
+            Err(problem) => problem_result(problem),
         }
+    }
+}
+
+fn problem_result(problem: hearth_server::memory_route::Problem) -> Result {
+    let (code, message) = match problem {
+        hearth_server::memory_route::Problem::Invalid(message) => ("bad_args", message),
+        hearth_server::memory_route::Problem::Unknown(id) => {
+            ("not_found", format!("no live memory with id {id:?}"))
+        }
+        hearth_server::memory_route::Problem::Corrupt(message) => ("memory_corrupt", message),
+        hearth_server::memory_route::Problem::Io(message) => ("memory_io", message),
+        hearth_server::memory_route::Problem::Encode(message) => ("memory_encode", message),
+    };
+    Result::error(code, message)
+}
+
+fn short(text: &str) -> String {
+    if text.chars().count() <= 400 {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(400).collect();
+        out.push('…');
+        out
     }
 }
 
@@ -143,83 +220,9 @@ fn now_ms() -> i64 {
     hearth_core::now_millis()
 }
 
-/// Rank live memories by lexical relevance, keeping newest as the tie-breaker.
-///
-/// This is deliberately a small, deterministic scorer rather than a hidden
-/// embedding call: memory is a local file, recall must work offline, and a
-/// score the user can reason about is worth more than an opaque one. Latin
-/// words and CJK bigrams cover the two languages this notebook is written in.
-pub(crate) fn rank(entries: &mut [hearth_protocol::MemoryEntry], query: &str) {
-    let q = query.trim();
-    if q.is_empty() {
-        return;
-    }
-    let terms = terms(q);
-    if terms.is_empty() {
-        return;
-    }
-    entries.sort_by(|a, b| {
-        score(&b.text, &terms)
-            .cmp(&score(&a.text, &terms))
-            .then_with(|| b.seq.cmp(&a.seq))
-    });
-}
-
-fn score(text: &str, terms: &[String]) -> usize {
-    let hay = text.to_lowercase();
-    terms
-        .iter()
-        .filter(|term| !term.is_empty() && hay.contains(term.as_str()))
-        .map(|term| term.chars().count().max(1))
-        .sum()
-}
-
-fn terms(query: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut cjk = Vec::new();
-    let flush = |word: &mut String, out: &mut Vec<String>| {
-        if !word.is_empty() {
-            out.push(std::mem::take(word).to_lowercase());
-        }
-    };
-    for ch in query.chars() {
-        if ch.is_alphanumeric() && !is_cjk(ch) {
-            flush(&mut word, &mut out);
-            word.push(ch);
-        } else if is_cjk(ch) {
-            flush(&mut word, &mut out);
-            cjk.push(ch);
-        } else {
-            flush(&mut word, &mut out);
-            if cjk.len() > 1 {
-                for pair in cjk.windows(2) {
-                    out.push(pair.iter().collect());
-                }
-            }
-            cjk.clear();
-        }
-    }
-    flush(&mut word, &mut out);
-    if cjk.len() > 1 {
-        for pair in cjk.windows(2) {
-            out.push(pair.iter().collect());
-        }
-    } else if cjk.len() == 1 {
-        out.push(cjk[0].to_string());
-    }
-    out.retain(|term| term.chars().count() >= 2 || term.is_ascii());
-    out.sort();
-    out.dedup();
-    out
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
-    )
-}
+/// The lexical scorer lives in `memory_retriever`; this re-export keeps the
+/// system-prompt composer and the existing tests on one implementation.
+pub use crate::memory_retriever::rank;
 
 #[cfg(test)]
 mod tests {
@@ -358,6 +361,114 @@ mod tests {
         ));
         assert!(result.is_error);
         assert_eq!(result.code, "memory_corrupt");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct ReverseRetriever;
+
+    impl Retriever for ReverseRetriever {
+        fn rank(
+            &self,
+            entries: &mut [hearth_protocol::MemoryEntry],
+            _query: &str,
+        ) -> std::result::Result<(), String> {
+            entries.reverse();
+            Ok(())
+        }
+
+        fn label(&self) -> &'static str {
+            "reverse"
+        }
+    }
+
+    struct BrokenRetriever;
+
+    impl Retriever for BrokenRetriever {
+        fn rank(
+            &self,
+            _entries: &mut [hearth_protocol::MemoryEntry],
+            _query: &str,
+        ) -> std::result::Result<(), String> {
+            Err("embedding endpoint offline".to_string())
+        }
+
+        fn label(&self) -> &'static str {
+            "embedding"
+        }
+    }
+
+    #[test]
+    fn recall_uses_the_configured_retriever_and_records_it() {
+        let dir = scratch("retriever");
+        let workspace = dir.join("project");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let tool = MemoryTool::with_retriever(dir.clone(), Arc::new(ReverseRetriever));
+        for (call, text) in [("c1", "first fact"), ("c2", "second fact")] {
+            let result = tool.call(Call::new(
+                call,
+                NAME,
+                json!({"action": "remember", "scope": "project", "text": text}),
+                workspace.to_string_lossy().to_string(),
+            ));
+            assert!(!result.is_error, "{}", result.output);
+        }
+
+        let recalled = tool.call(Call::new(
+            "c3",
+            NAME,
+            json!({"action": "recall", "scope": "project", "query": "fact"}),
+            workspace.to_string_lossy().to_string(),
+        ));
+        assert!(!recalled.is_error, "{}", recalled.output);
+        assert_eq!(recalled.meta.get("retrieval"), Some(&json!("reverse")));
+        let list: hearth_protocol::MemoryList =
+            serde_json::from_str(&recalled.output).expect("memory list");
+        assert_eq!(list.entries[0].text, "second fact");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_retriever_falls_back_to_lexical_and_says_why() {
+        let dir = scratch("retriever-fallback");
+        let workspace = dir.join("project");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let tool = MemoryTool::with_retriever(dir.clone(), Arc::new(BrokenRetriever));
+        for (call, text) in [
+            ("c1", "deploy on Fridays is forbidden"),
+            ("c2", "the build uses MSVC"),
+        ] {
+            let result = tool.call(Call::new(
+                call,
+                NAME,
+                json!({"action": "remember", "scope": "project", "text": text}),
+                workspace.to_string_lossy().to_string(),
+            ));
+            assert!(!result.is_error, "{}", result.output);
+        }
+
+        let recalled = tool.call(Call::new(
+            "c3",
+            NAME,
+            json!({"action": "recall", "scope": "project", "query": "which compiler for the build?"}),
+            workspace.to_string_lossy().to_string(),
+        ));
+        assert!(!recalled.is_error, "{}", recalled.output);
+        assert_eq!(
+            recalled.meta.get("retrieval"),
+            Some(&json!("lexical-fallback"))
+        );
+        assert!(
+            recalled
+                .meta
+                .get("retrievalError")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.contains("offline")),
+            "{:?}",
+            recalled.meta
+        );
+        let list: hearth_protocol::MemoryList =
+            serde_json::from_str(&recalled.output).expect("memory list");
+        assert_eq!(list.entries[0].text, "the build uses MSVC");
         let _ = fs::remove_dir_all(&dir);
     }
 }
