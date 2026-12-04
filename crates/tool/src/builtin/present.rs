@@ -1002,6 +1002,7 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::RemoteShell;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A unique directory under the system temp dir, removed when the test ends.
@@ -1381,6 +1382,25 @@ mod tests {
         assert!(!bare.spec().description.contains("Idempotency:"));
 
         let keyed = PresentTool::new(Limits::default(), data.clone())
+            .with_receipts(data.join("receipts"), "test-session");
+        assert!(keyed.spec().schema["properties"]["idempotencyKey"].is_object());
+        assert!(keyed.spec().description.contains("Idempotency:"));
+    }
+
+    #[test]
+    fn the_remote_present_key_is_advertised_only_with_receipts() {
+        let tree = TempTree::new("receipt-remote-spec");
+        let data = tree.dir("data");
+        let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
+        let bare = RemotePresentTool::new(
+            Limits::default(),
+            data.clone(),
+            RemoteFs::new(shell.clone()),
+        );
+        assert!(bare.spec().schema["properties"]["idempotencyKey"].is_null());
+        assert!(!bare.spec().description.contains("Idempotency:"));
+
+        let keyed = RemotePresentTool::new(Limits::default(), data.clone(), RemoteFs::new(shell))
             .with_receipts(data.join("receipts"), "test-session");
         assert!(keyed.spec().schema["properties"]["idempotencyKey"].is_object());
         assert!(keyed.spec().description.contains("Idempotency:"));

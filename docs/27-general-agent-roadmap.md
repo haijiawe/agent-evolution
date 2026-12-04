@@ -260,7 +260,8 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      下一次模型请求会在线上补一条 `interrupted ... side effect may or may not
      have happened` 的工具结果，并把没有对应调用的孤立结果从请求里去掉；日志
      不改写，仍保留开放调用。`fs_write` 在目标字节已经相同时直接返回
-     `unchanged`，不写盘、不建第二个 checkpoint，所以同一内容的崩溃重试是幂等的。
+     `unchanged`，不写盘、不建第二个 checkpoint，所以同一内容的崩溃重试是幂等的；
+     远端 `fs_write` 也先读目标，字节相同就返回 `unchanged` 而不再发写脚本。
      测试覆盖孤立调用、孤立结果、请求校验，以及相同字节不产生 checkpoint。
    - **已落地 `shell` 的 side-effect receipt**：带 `idempotencyKey` 的调用在进程
      启动前写 `started`，结束后改写为带结果的 `done`；同一个 key、同一身份重放
@@ -285,7 +286,7 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      workspace + 解析后的文件定身份，远端按主机 + 远端 workspace + 相对路径定
      身份；receipt 落在 `<dataDir>/receipts/present/`。重放不重新检查文件是否
      还在或大小是否变化。
-   - 仍未完成：`fs_edit` 与远端 `fs_write` 还没有 `fs_write` 同款的 no-op 重试
+   - 仍未完成：`fs_edit` 还没有 `fs_write` 同款的 no-op 重试
      语义。receipt 的保留期与上限清理尚未决定。
    - **已落地启动列出未收尾回合**：上面那次启动扫描就是“上次未收尾的回合”清单，
      每条打印 session、turn、steps 与 workspace；被关闭的会话留在侧栏且可点“重试

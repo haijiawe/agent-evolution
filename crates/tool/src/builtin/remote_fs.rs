@@ -1413,6 +1413,18 @@ impl Tool for RemoteFsWrite {
             .map(|raw| String::from_utf8_lossy(raw).into_owned())
             .unwrap_or_default();
         let bytes = args.content.as_bytes();
+        // The remote half of fs_write's replay contract: a retry that finds the
+        // target already holding the requested bytes has nothing left to do.
+        if before.as_deref() == Some(bytes) {
+            return Result::ok(format!(
+                "{} already has the requested content ({} bytes); nothing was written",
+                rel,
+                bytes.len()
+            ))
+            .with_meta("bytes", json!(bytes.len()))
+            .with_meta("path", json!(rel))
+            .with_meta("unchanged", json!(true));
+        }
         if let Err(error) = self.fs.write(&rel, bytes) {
             return fail("fs_write", &rel, error);
         }
@@ -1867,6 +1879,31 @@ mod tests {
             }
             other => panic!("expected an image part, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_remote_write_that_matches_the_target_bytes_is_a_noop() {
+        let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
+        // kind, then read. A third script would mean the write ran; the queue
+        // has only two bodies, so that would panic rather than pass quietly.
+        let runner = Arc::new(ScriptedRunner::new(vec![
+            b"file\n".to_vec(),
+            b"hello".to_vec(),
+        ]));
+        let tool = RemoteFsWrite::new(RemoteFs::new(shell).with_runner(runner));
+        let result = tool.call(Call::new(
+            "c1",
+            "fs_write",
+            json!({"path": "notes/todo.md", "content": "hello"}),
+            ".",
+        ));
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(result.meta.get("unchanged"), Some(&json!(true)));
+        assert!(
+            result.output.contains("nothing was written"),
+            "{}",
+            result.output
+        );
     }
 
     #[test]
