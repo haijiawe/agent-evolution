@@ -215,12 +215,55 @@ struct LiveRunReport<'a> {
     mode: &'static str,
     agent_ran: bool,
     model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_at: Option<String>,
     repeat: usize,
     passed: usize,
     total: usize,
     tasks: &'a [LiveTaskReport],
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<BaselineReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate: Option<GateReport>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GateReport {
+    failed: bool,
+    regressions: Vec<GateRegression>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GateRegression {
+    id: String,
+    baseline_passed: usize,
+    baseline_total: usize,
+    current_passed: usize,
+    current_total: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryView {
+    mode: &'static str,
+    dir: String,
+    total: usize,
+    skipped: usize,
+    runs: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryEntry {
+    file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_at: Option<String>,
+    model: String,
+    repeat: usize,
+    passed: usize,
+    total: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -335,6 +378,8 @@ pub struct LiveOptions<'a> {
     pub model_override: &'a str,
     pub repeat: usize,
     pub baseline: Option<&'a Path>,
+    pub history: Option<&'a Path>,
+    pub gate: bool,
 }
 
 pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
@@ -346,6 +391,8 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         model_override,
         repeat,
         baseline,
+        history,
+        gate,
     } = options;
     let cards = match cards() {
         Ok(cards) => cards,
@@ -421,16 +468,29 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         },
         None => None,
     };
+    let gate_report = if gate {
+        Some(gate_report(baseline.as_ref()))
+    } else {
+        None
+    };
     let doc = LiveRunReport {
         mode: "general-live",
         agent_ran: true,
         model: &model,
+        recorded_at: Some(hearth_market::store::now_rfc3339()),
         repeat,
         passed,
         total,
         tasks: &reports,
         baseline,
+        gate: gate_report,
     };
+    if let Some(dir) = history {
+        if let Err(message) = write_history(dir, &doc) {
+            let _ = writeln!(stderr, "hearth eval: history: {message}");
+            return EXIT_FAILURE;
+        }
+    }
     if let Some(record) = &doc.baseline {
         if record.recorded {
             if let Err(message) = write_baseline(&record.path, &doc) {
@@ -445,17 +505,10 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
             return code;
         }
     } else {
-        render_live_human(
-            stdout,
-            &reports,
-            repeat,
-            passed,
-            total,
-            &model,
-            doc.baseline.as_ref(),
-        );
+        render_live_human(stdout, &doc);
     }
-    if passed == total {
+    let gate_failed = doc.gate.as_ref().is_some_and(|gate| gate.failed);
+    if passed == total && !gate_failed {
         EXIT_OK
     } else {
         EXIT_FAILURE
@@ -490,6 +543,162 @@ fn current_card_counts(reports: &[LiveTaskReport]) -> Vec<CardCount> {
         .into_iter()
         .filter_map(|id| counts.remove(&id))
         .collect()
+}
+
+fn is_regression(card: &BaselineCard) -> bool {
+    let saved_rate = card.passed as u64 * card.current_total as u64;
+    let current_rate = card.current_passed as u64 * card.total as u64;
+    current_rate < saved_rate
+}
+
+fn gate_report(baseline: Option<&BaselineReport>) -> GateReport {
+    let regressions = baseline
+        .map(|baseline| {
+            baseline
+                .tasks
+                .iter()
+                .filter(|card| is_regression(card))
+                .map(|card| GateRegression {
+                    id: card.id.clone(),
+                    baseline_passed: card.passed,
+                    baseline_total: card.total,
+                    current_passed: card.current_passed,
+                    current_total: card.current_total,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    GateReport {
+        failed: !regressions.is_empty(),
+        regressions,
+    }
+}
+
+fn write_history(dir: &Path, doc: &LiveRunReport<'_>) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    let stamp = doc
+        .recorded_at
+        .as_deref()
+        .unwrap_or("unknown")
+        .replace(':', "-");
+    let model = sanitize_component(doc.model);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(
+        "{stamp}-{}-{sequence:03}-{model}.json",
+        std::process::id()
+    ));
+    let body = serde_json::to_string_pretty(doc)
+        .map_err(|err| format!("encode {}: {err}", path.display()))?;
+    fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
+    Ok(path)
+}
+
+fn sanitize_component(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn trend(json: bool, dir: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: history: read {}: {err}",
+                dir.display()
+            );
+            return EXIT_FAILURE;
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+
+    let mut runs = Vec::new();
+    let mut skipped = 0usize;
+    for path in &files {
+        let parsed = fs::read_to_string(path)
+            .ok()
+            .and_then(|body| serde_json::from_str::<Value>(&body).ok());
+        let Some(value) = parsed else {
+            skipped += 1;
+            continue;
+        };
+        let total = value["total"].as_u64().unwrap_or(0) as usize;
+        if total == 0 {
+            skipped += 1;
+            continue;
+        }
+        runs.push(HistoryEntry {
+            file: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            recorded_at: value["recordedAt"].as_str().map(str::to_string),
+            model: value["model"].as_str().unwrap_or("?").to_string(),
+            repeat: value["repeat"].as_u64().unwrap_or(1) as usize,
+            passed: value["passed"].as_u64().unwrap_or(0) as usize,
+            total,
+        });
+    }
+    let total = runs.len();
+    if skipped > 0 {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: history: skipped {skipped} unreadable file(s)"
+        );
+    }
+    let shown = if total > 10 {
+        runs.split_off(total - 10)
+    } else {
+        runs
+    };
+    if json {
+        let view = HistoryView {
+            mode: "general-history",
+            dir: dir.to_string_lossy().into_owned(),
+            total,
+            skipped,
+            runs: shown,
+        };
+        let code = crate::write_json(stdout, stderr, "eval", &view);
+        if code != EXIT_OK {
+            return code;
+        }
+    } else {
+        let _ = writeln!(stdout, "history: {} ({total} runs)", dir.display());
+        for entry in &shown {
+            let stamp = entry.recorded_at.as_deref().unwrap_or(&entry.file);
+            let _ = writeln!(
+                stdout,
+                "  {stamp}  {}  repeat={}  {}/{}",
+                entry.model, entry.repeat, entry.passed, entry.total
+            );
+        }
+        if total > shown.len() {
+            let _ = writeln!(stdout, "  ... {} earlier run(s)", total - shown.len());
+        }
+    }
+    if total == 0 && !files.is_empty() {
+        EXIT_FAILURE
+    } else {
+        EXIT_OK
+    }
 }
 
 fn baseline_report(
@@ -917,15 +1126,12 @@ impl ToolRunner for CardTools {
     }
 }
 
-fn render_live_human(
-    stdout: &mut dyn Write,
-    reports: &[LiveTaskReport],
-    repeat: usize,
-    passed: usize,
-    total: usize,
-    model: &str,
-    baseline: Option<&BaselineReport>,
-) {
+fn render_live_human(stdout: &mut dyn Write, doc: &LiveRunReport<'_>) {
+    let reports = doc.tasks;
+    let repeat = doc.repeat;
+    let passed = doc.passed;
+    let total = doc.total;
+    let model = doc.model;
     for report in reports {
         let attempt = if repeat > 1 {
             format!("#{}/{} ", report.attempt, repeat)
@@ -969,7 +1175,7 @@ fn render_live_human(
     } else {
         let _ = writeln!(stdout, "{passed}/{total} live tasks passed; model={model}");
     }
-    if let Some(baseline) = baseline {
+    if let Some(baseline) = doc.baseline.as_ref() {
         if baseline.recorded {
             let _ = writeln!(stdout, "baseline recorded: {}", baseline.path);
         } else {
@@ -992,6 +1198,24 @@ fn render_live_human(
                     card.id, card.passed, card.total, card.current_passed, card.current_total, mark
                 );
             }
+        }
+    }
+    if let Some(gate) = doc.gate.as_ref() {
+        if gate.failed {
+            let _ = writeln!(stdout, "gate: FAIL");
+            for regression in &gate.regressions {
+                let _ = writeln!(
+                    stdout,
+                    "  - {} {}/{} is below baseline {}/{}",
+                    regression.id,
+                    regression.current_passed,
+                    regression.current_total,
+                    regression.baseline_passed,
+                    regression.baseline_total
+                );
+            }
+        } else {
+            let _ = writeln!(stdout, "gate: pass");
         }
     }
 }
@@ -1443,11 +1667,13 @@ mod tests {
             mode: "general-live",
             agent_ran: true,
             model: "m",
+            recorded_at: None,
             repeat: 2,
             passed: 2,
             total: 2,
             tasks: &reports,
             baseline: Some(record),
+            gate: None,
         };
         write_baseline(path.to_str().expect("utf-8 path"), &doc).expect("write");
 
@@ -1488,9 +1714,88 @@ mod tests {
             }],
         };
         let mut out = Vec::new();
-        render_live_human(&mut out, &reports, 3, 2, 3, "m", Some(&baseline));
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "m",
+            recorded_at: None,
+            repeat: 3,
+            passed: 2,
+            total: 3,
+            tasks: &reports,
+            baseline: Some(baseline),
+            gate: None,
+        };
+        render_live_human(&mut out, &doc);
         let text = String::from_utf8(out).expect("utf-8");
         assert!(text.contains("G1 1/1 -> 2/3 (down)"), "{text}");
+    }
+
+    #[test]
+    fn the_gate_fails_only_when_a_card_rate_drops() {
+        let dropped = BaselineReport {
+            path: "base.json".to_string(),
+            recorded: false,
+            model: "m".to_string(),
+            repeat: 1,
+            tasks: vec![BaselineCard {
+                id: "G1".to_string(),
+                passed: 1,
+                total: 1,
+                current_passed: 2,
+                current_total: 3,
+            }],
+        };
+        let gate = gate_report(Some(&dropped));
+        assert!(gate.failed);
+        assert_eq!(gate.regressions.len(), 1);
+        assert_eq!(gate.regressions[0].id, "G1");
+
+        let equal = BaselineReport {
+            path: "base.json".to_string(),
+            recorded: false,
+            model: "m".to_string(),
+            repeat: 1,
+            tasks: vec![BaselineCard {
+                id: "G1".to_string(),
+                passed: 1,
+                total: 1,
+                current_passed: 3,
+                current_total: 3,
+            }],
+        };
+        assert!(!gate_report(Some(&equal)).failed);
+    }
+
+    #[test]
+    fn history_archives_a_run_and_trend_reads_it_back() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("base");
+        let reports = vec![fake_live_report("G1", 1, true)];
+        let first = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "m",
+            recorded_at: Some("2026-12-04T12:00:00Z".to_string()),
+            repeat: 1,
+            passed: 1,
+            total: 1,
+            tasks: &reports,
+            baseline: None,
+            gate: None,
+        };
+        let path = write_history(&base, &first).expect("history");
+        assert!(path.exists());
+        let body = fs::read_to_string(&path).expect("read history");
+        assert!(body.contains("\"model\": \"m\""), "{body}");
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(trend(false, &base, &mut out, &mut err), EXIT_OK);
+        let text = String::from_utf8(out).expect("utf-8");
+        assert!(text.contains("1 runs"), "{text}");
+        assert!(text.contains("1/1"), "{text}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

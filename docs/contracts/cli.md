@@ -1124,6 +1124,28 @@ Baseline comparison is informational: it does not change the exit code or gate a
 release. Use one baseline path per model, since a mismatch is a usage error
 rather than a silent comparison across models.
 
+`--history <dir>` archives every general-live run as one pretty JSON file,
+including a failing run. The file is a `general-live` report, so it contains the
+per-attempt tasks, token counts, baseline comparison, and gate result when
+present. Files are named by UTC timestamp, process id, a per-process sequence,
+and the sanitized model name; the timestamp is also inside the report as
+`recordedAt`. `--history` does not archive offline fixture runs, because those
+are card checks rather than model evidence.
+
+`--trend` is the read-only view of a history directory. It needs `--general` and
+`--history` but no provider; it prints the newest ten runs, oldest first, with
+model, repeat count, and `passed/total`. `--trend --json` returns the same data
+as one object. A history file that does not parse is counted as skipped and
+reported on stderr; a directory with files but no readable runs exits `1`.
+
+`--gate` turns the baseline comparison into a regression gate. It requires
+`--general --live --baseline <file>`. If any selected card's pass rate is lower
+than the saved baseline, the command prints the regression and exits `1`; equal
+or better rates pass. Without `--gate`, baseline comparison changes neither the
+exit code nor the report's success. When the baseline file does not exist, a
+passing run records it and the gate passes trivially; later runs compare against
+it.
+
 ```text
 hearth eval [flags]
 ```
@@ -1142,6 +1164,9 @@ hearth eval [flags]
 | `--gaia-limit <n>` | integer | no limit | Run at most this many selected GAIA rows. Requires `--gaia`. |
 | `--repeat <n>` | integer | `1` | Run each general card this many times (`1..=10`). Requires `--general --live`. |
 | `--baseline <file>` | string | — | Record a passing general-live run, or compare against a saved one for the same model. Requires `--general --live` and cannot be combined with `--list`. |
+| `--history <dir>` | string | — | Archive every general-live run as JSON in this directory. Requires `--general --live`, or `--general --trend`. Cannot be combined with `--list`. |
+| `--trend` | bool | `false` | Print the newest ten runs from `--history`; runs nothing and loads no provider. Requires `--general --history`. Cannot be combined with run flags. |
+| `--gate` | bool | `false` | Exit `1` when any card's pass rate is below `--baseline`. Requires `--general --live --baseline`; cannot be combined with `--list`. |
 | `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 
@@ -1215,6 +1240,22 @@ per card: G1 3/3, G2 3/3, G3 3/3, G4 3/3, G5 3/3, G6 3/3, G7 3/3, G8 3/3
 is the total across turns. A failed card prints its failures and, with
 `--keep`, the surviving workspace.
 
+`--trend` prints the newest ten archived runs without calling a model:
+
+```text
+history: .hearth/eval-history (2 runs)
+  2026-12-04T09:00:00Z  auto/deepseek-v4.1-flash  repeat=1  8/8
+  2026-12-04T10:30:00Z  auto/deepseek-v4.1-flash  repeat=3  23/24
+```
+
+With `--gate`, a regression is printed after the baseline lines and changes the
+exit code to `1`:
+
+```text
+gate: FAIL
+  - G6 2/3 is below baseline 1/1
+```
+
 `--list` prints one line per task (`name`, padded, then description).
 `--list --live` lists the live tasks instead. `--list --json` is a single object:
 
@@ -1238,18 +1279,26 @@ optionally `keptDir`. `--general --list --json` is one object with `mode`
 and `toolCalls`.
 
 `--general --live --json` is one object with `mode` (`general-live`), `agentRan`
-(`true`), `model`, `repeat`, `passed`, `total`, `tasks`, and an optional
-`baseline`. Each task report has `id`, `title`, `attempt`, `passed`, `checks`,
-`steps`, `toolCalls`, `toolErrors`, `inputTokens`, `outputTokens`, `elapsedMs`,
-`finalText`, `error`, `failures`, and optionally `keptDir`. `attempt` is the
-1-based repetition index; without `--repeat` it is `1`. `finalText` is the last
+(`true`), `model`, `recordedAt`, `repeat`, `passed`, `total`, `tasks`, and
+optional `baseline` and `gate`. Each task report has `id`, `title`, `attempt`,
+`passed`, `checks`, `steps`, `toolCalls`, `toolErrors`, `inputTokens`,
+`outputTokens`, `elapsedMs`, `finalText`, `error`, `failures`, and optionally
+`keptDir`. `attempt` is the 1-based repetition index; without `--repeat` it is
+`1`. `recordedAt` is the UTC timestamp of the report. `finalText` is the last
 turn's final answer. `error` is a setup/runtime error string or `null`;
 `failures` is an array and is empty on success. With `--baseline`, `baseline`
 has `path`, `recorded` (true when this run wrote the file), `model`, `repeat`,
 and `tasks`; each baseline task has `id`, `passed`, `total`, `currentPassed`,
 and `currentTotal`, where `passed`/`total` are the saved run and
-`currentPassed`/`currentTotal` are this run. `--general --live --list` keeps
-the list shape above and does not load a provider.
+`currentPassed`/`currentTotal` are this run. With `--gate`, `gate` has `failed`
+and `regressions`; each regression has `id`, `baselinePassed`,
+`baselineTotal`, `currentPassed`, and `currentTotal`. `--general --live
+--list` keeps the list shape above and does not load a provider.
+
+`--trend --json` is one object with `mode` (`general-history`), `dir`, `total`,
+`skipped`, and `runs`; each run has `file`, optional `recordedAt`, `model`,
+`repeat`, `passed`, and `total`. `total` counts readable runs; `skipped` counts
+files that were not readable or had no tasks.
 
 `--gaia --json` is one object with `dataset`, `model`, `passed`, `total`,
 `accuracy`, `warnings`, and `tasks`. Each GAIA task report has `taskId`, `level`,
@@ -1261,15 +1310,18 @@ the web client could not be built).
 - **stdout**: the human report, the task list, or one JSON document.
 - **stderr**: `hearth eval: <message>`, one line, prefixed.
 - **Exit `0`**: every selected task or GAIA row passed. **`1`**: at least one
-  failed, including a setup failure after a model is configured. **`2`**: usage
-  error (unknown flag, missing or empty `--task` value, unknown task name,
+  failed, including a setup failure after a model is configured, a `--gate`
+  regression, or a history directory with files but no readable runs. **`2`**:
+  usage error (unknown flag, missing or empty `--task` value, unknown task name,
   `--model`/`--live-task` without `--live` or `--gaia`, unknown live task,
   `--live` or `--general --live` with no model configured, `--gaia` with
   `--list`/`--task`/`--live-task`, `--gaia-level` or `--gaia-limit` without
   `--gaia`, `--general` with `--gaia`/`--live-task`, `--general --list` with
   `--task`, `--repeat` or `--baseline` without `--general --live`, `--repeat`
   outside `1..=10`, `--baseline` with `--list`, a baseline recorded for a
-  different model, or `--list` together with `--task`).
+  different model, `--history` without a live run or `--trend`, `--trend`
+  without `--general --history` or with run flags, `--gate` without
+  `--general --live --baseline`, or `--list` together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 

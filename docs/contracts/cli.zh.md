@@ -964,6 +964,21 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 `0/0`。baseline 比较只供阅读：它不改变退出码，也不充当发布门禁。每个模型用一个
 baseline 路径；模型不一致是用法错误，而不是跨模型静默比较。
 
+`--history <dir>` 把每次 general-live 运行存成一份 pretty JSON，失败的运行也存。文件就是
+一份 `general-live` 报告，含每次尝试的任务、token 数、baseline 比较，以及有 gate 时的
+gate 结果。文件名用 UTC 时间、进程 id、进程内序号和净化后的模型名；时间也写在报告的
+`recordedAt` 里。`--history` 不归档离线 fixture 运行，因为那是卡检查，不是模型证据。
+
+`--trend` 是历史目录的只读视图。它需要 `--general` 与 `--history`，不加载 provider；
+它按从旧到新打印最新十次运行，含模型、repeat 次数和 `passed/total`。`--trend --json`
+用同一个对象返回这些数据。解析失败的历史文件会被计为 skipped 并写 stderr；目录里有文件
+但没有任何可读运行时，退出 `1`。
+
+`--gate` 把 baseline 比较变成回归门禁。它需要 `--general --live --baseline <file>`。
+只要某张选中卡的通过率低于已保存 baseline，命令就打印回归并以 `1` 退出；持平或更好则
+通过。不带 `--gate` 时，baseline 比较既不改变退出码，也不改变报告里的成功状态。baseline
+文件不存在时，一次通过的运行会记录它，gate 这次直接通过；之后的运行再和它比较。
+
 ```text
 hearth eval [flags]
 ```
@@ -982,6 +997,9 @@ hearth eval [flags]
 | `--gaia-limit <n>` | integer | 不限 | 最多跑这么多条选中的 GAIA 行。必须与 `--gaia` 同用。 |
 | `--repeat <n>` | integer | `1` | 每张通用卡跑这么多次（`1..=10`）。必须与 `--general --live` 同用。 |
 | `--baseline <file>` | string | — | 记录一次通过的 general-live 运行，或与同模型的已保存运行比较。必须与 `--general --live` 同用，不能与 `--list` 同用。 |
+| `--history <dir>` | string | — | 把每次 general-live 运行归档成 JSON。必须与 `--general --live` 或 `--general --trend` 同用，不能与 `--list` 同用。 |
+| `--trend` | bool | `false` | 打印 `--history` 里最新十次运行；不运行任务，也不加载 provider。必须与 `--general --history` 同用，不能与运行旗标同用。 |
+| `--gate` | bool | `false` | 任一张卡的通过率低于 `--baseline` 时退出 `1`。必须与 `--general --live --baseline` 同用，不能与 `--list` 同用。 |
 | `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
 | `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
 
@@ -1046,6 +1064,21 @@ per card: G1 3/3, G2 3/3, G3 3/3, G4 3/3, G5 3/3, G6 3/3, G7 3/3, G8 3/3
 `tools` 是工具调用次数，不是模型步数；多轮卡是各轮之和。失败的卡打印失败项，带
 `--keep` 时还会打印保留下来的工作区。
 
+`--trend` 不调用模型，打印最新十次归档运行：
+
+```text
+history: .hearth/eval-history (2 runs)
+  2026-12-04T09:00:00Z  auto/deepseek-v4.1-flash  repeat=1  8/8
+  2026-12-04T10:30:00Z  auto/deepseek-v4.1-flash  repeat=3  23/24
+```
+
+带 `--gate` 时，回归会打在 baseline 行后面，并把退出码改成 `1`：
+
+```text
+gate: FAIL
+  - G6 2/3 is below baseline 1/1
+```
+
 `--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --live` 改为列出 live
 任务。`--list --json` 是一个对象：
 
@@ -1067,16 +1100,22 @@ per card: G1 3/3, G2 3/3, G3 3/3, G4 3/3, G5 3/3, G6 3/3, G7 3/3, G8 3/3
 `allowedTools`、`requires`、`steps`、`toolCalls`。
 
 `--general --live --json` 是一个对象，含 `mode`（`general-live`）、`agentRan`（`true`）、
-`model`、`repeat`、`passed`、`total`、`tasks`，以及可选的 `baseline`。每个任务报告含
-`id`、`title`、`attempt`、`passed`、`checks`、`steps`、`toolCalls`、`toolErrors`、
-`inputTokens`、`outputTokens`、`elapsedMs`、`finalText`、`error`、`failures`，带
-`--keep` 时还可选 `keptDir`。`attempt` 是从 1 开始的重复序号；不带 `--repeat` 时是
-`1`。`finalText` 是最后一轮的最终答复；`error` 是准备/运行错误字符串或 `null`；
-`failures` 是数组，成功时为空。带 `--baseline` 时，`baseline` 含 `path`、`recorded`
-（这次运行写了文件时为 true）、`model`、`repeat` 与 `tasks`；每个 baseline 任务含
-`id`、`passed`、`total`、`currentPassed`、`currentTotal`，其中 `passed`/`total` 是
-保存的那次，`currentPassed`/`currentTotal` 是本次。`--general --live --list` 保持上面
-的列表形状，不加载 provider。
+`model`、`recordedAt`、`repeat`、`passed`、`total`、`tasks`，以及可选的 `baseline` 与
+`gate`。每个任务报告含 `id`、`title`、`attempt`、`passed`、`checks`、`steps`、
+`toolCalls`、`toolErrors`、`inputTokens`、`outputTokens`、`elapsedMs`、`finalText`、
+`error`、`failures`，带 `--keep` 时还可选 `keptDir`。`attempt` 是从 1 开始的重复序号；
+不带 `--repeat` 时是 `1`。`recordedAt` 是报告的 UTC 时间。`finalText` 是最后一轮的最终
+答复；`error` 是准备/运行错误字符串或 `null`；`failures` 是数组，成功时为空。带
+`--baseline` 时，`baseline` 含 `path`、`recorded`（这次运行写了文件时为 true）、`model`、
+`repeat` 与 `tasks`；每个 baseline 任务含 `id`、`passed`、`total`、`currentPassed`、
+`currentTotal`，其中 `passed`/`total` 是保存的那次，`currentPassed`/`currentTotal`
+是本次。带 `--gate` 时，`gate` 含 `failed` 与 `regressions`；每条回归含 `id`、
+`baselinePassed`、`baselineTotal`、`currentPassed`、`currentTotal`。
+`--general --live --list` 保持上面的列表形状，不加载 provider。
+
+`--trend --json` 是一个对象，含 `mode`（`general-history`）、`dir`、`total`、`skipped`
+与 `runs`；每次运行含 `file`、可选的 `recordedAt`、`model`、`repeat`、`passed`、
+`total`。`total` 数的是可读运行；`skipped` 数的是读不了或没有任务的文件。
 
 `--gaia --json` 是一个对象，含 `dataset`、`model`、`passed`、`total`、`accuracy`、
 `warnings`、`tasks`。每个 GAIA 任务报告含 `taskId`、`level`、`correct`、`prediction`、
@@ -1086,14 +1125,17 @@ per card: G1 3/3, G2 3/3, G3 3/3, G4 3/3, G5 3/3, G6 3/3, G7 3/3, G8 3/3
 
 - **stdout**：给人读的报告、任务列表，或者一个 JSON 文档。
 - **stderr**：`hearth eval: <message>`，一行，带前缀。
-- **退出 `0`**：选中的每个任务或 GAIA 行都通过。**`1`**：至少一个失败，或配置了模型后
-  的准备阶段失败。**`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、
-  `--model`/`--live-task` 未与 `--live` 或 `--gaia` 同用、未知 live 任务、`--live` 或
-  `--general --live` 没有配置模型、`--gaia` 与 `--list`/`--task`/`--live-task` 同用、
-  `--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用、`--general` 与
-  `--gaia`/`--live-task` 同用、`--general --list` 与 `--task` 同用、`--repeat` 或
-  `--baseline` 未与 `--general --live` 同用、`--repeat` 超出 `1..=10`、`--baseline`
-  与 `--list` 同用、baseline 是为另一个模型记录的，或者 `--list` 与 `--task` 同用）。
+- **退出 `0`**：选中的每个任务或 GAIA 行都通过。**`1`**：至少一个失败、配置了模型后的
+  准备阶段失败、`--gate` 发现回归，或者历史目录里有文件但没有任何可读运行。**`2`**：
+  用法错误（未知旗标、`--task` 缺值或为空、未知任务名、`--model`/`--live-task` 未与
+  `--live` 或 `--gaia` 同用、未知 live 任务、`--live` 或 `--general --live` 没有配置
+  模型、`--gaia` 与 `--list`/`--task`/`--live-task` 同用、`--gaia-level` 或
+  `--gaia-limit` 未与 `--gaia` 同用、`--general` 与 `--gaia`/`--live-task` 同用、
+  `--general --list` 与 `--task` 同用、`--repeat` 或 `--baseline` 未与
+  `--general --live` 同用、`--repeat` 超出 `1..=10`、`--baseline` 与 `--list` 同用、
+  baseline 是为另一个模型记录的、`--history` 未与 live 或 `--trend` 同用、`--trend`
+  未与 `--general --history` 同用或与运行旗标同用、`--gate` 未与
+  `--general --live --baseline` 同用，或者 `--list` 与 `--task` 同用）。
 
 ### 2.11 `hearth verify [flags]`
 

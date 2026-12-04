@@ -51,6 +51,9 @@ Flags:
   --gaia-limit <n>  run at most n selected GAIA tasks; requires --gaia
   --repeat <n>      run each general card n times (1-10); requires --general --live
   --baseline <file> record/compare a passing general-live run; requires --general --live
+  --history <dir>   archive each general-live run as JSON
+  --trend           read recent runs from --history; requires --general --history
+  --gate            fail when a card is below --baseline; requires --general --live
   --keep            keep each task's temporary workspace and data dir
   -h, --help        print this message
 
@@ -76,6 +79,9 @@ struct Options {
     gaia_limit: Option<usize>,
     repeat: usize,
     baseline: Option<PathBuf>,
+    history: Option<PathBuf>,
+    trend: bool,
+    gate: bool,
 }
 
 fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
@@ -93,6 +99,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut repeat = 1usize;
     let mut repeat_given = false;
     let mut baseline: Option<PathBuf> = None;
+    let mut history: Option<PathBuf> = None;
+    let mut trend = false;
+    let mut gate = false;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -219,6 +228,26 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 baseline = Some(PathBuf::from(value));
                 index += 1;
             }
+            "--history" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --history needs a directory\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                if value.trim().is_empty() {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --history needs a directory\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                }
+                history = Some(PathBuf::from(value));
+                index += 1;
+            }
+            "--trend" => trend = true,
+            "--gate" => gate = true,
             "--task" => {
                 let Some(value) = args.get(index) else {
                     let _ = writeln!(stderr, "hearth eval: --task needs a value\n\n{USAGE}");
@@ -362,6 +391,65 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         );
         return Err(EXIT_USAGE);
     }
+    if trend {
+        if !general || history.is_none() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --trend requires --general and --history <dir>\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+        if live
+            || list
+            || task.is_some()
+            || baseline.is_some()
+            || repeat_given
+            || gate
+            || gaia.is_some()
+            || live_task.is_some()
+        {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --trend is read-only and cannot be combined with run flags\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+    }
+    if history.is_some() && !(general && (live || trend)) {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --history requires --general and --live (or --trend)\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if history.is_some() && list {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --history cannot be combined with --list\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if gate && !(general && live) {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --gate requires --general and --live\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if gate && baseline.is_none() {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --gate requires --baseline <file>\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if gate && list {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --gate cannot be combined with --list\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
     Ok(Options {
         json,
         list,
@@ -376,6 +464,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         gaia_limit,
         repeat,
         baseline,
+        history,
+        trend,
+        gate,
     })
 }
 
@@ -388,6 +479,13 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         Ok(options) => options,
         Err(code) => return code,
     };
+    if options.trend {
+        let Some(dir) = options.history.as_deref() else {
+            let _ = writeln!(stderr, "hearth eval: --trend requires --history <dir>");
+            return EXIT_USAGE;
+        };
+        return crate::generaleval::trend(options.json, dir, stdout, stderr);
+    }
     if options.general {
         if options.live {
             return crate::generaleval::run_live(
@@ -399,6 +497,8 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
                     model_override: &options.model,
                     repeat: options.repeat,
                     baseline: options.baseline.as_deref(),
+                    history: options.history.as_deref(),
+                    gate: options.gate,
                 },
                 stdout,
                 stderr,

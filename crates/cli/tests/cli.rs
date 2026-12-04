@@ -915,6 +915,49 @@ fn eval_repeat_and_baseline_are_gated_on_general_live() {
         stderr.contains("--baseline cannot be combined with --list"),
         "{stderr}"
     );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--gate"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--gate requires --general and --live"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--general", "--live", "--gate"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--gate requires --baseline <file>"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--general", "--history", "history"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--history requires --general and --live"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--trend"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--trend requires --general and --history"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn eval_trend_reads_an_empty_history_without_a_model() {
+    let history = TempDir::new("eval-history");
+    let (code, stdout, stderr) = run_cli(&[
+        "eval",
+        "--general",
+        "--trend",
+        "--history",
+        history.path.to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("0 runs"), "{stdout}");
+    assert!(!stderr.contains("no model configured"), "{stderr}");
 }
 
 #[test]

@@ -49,16 +49,20 @@ G1 研究、G2 文档、G3 操作、G4 数据、G5 长任务、G6 表格、G7 �
 live 会花 token、会调用真实工具。它证明的是“这个模型在这台机器上这一轮做完了”，
 不是模型排名。
 
-单轮全过不能说明稳定。要测稳定性，用 `--repeat`：
+单轮全过不能说明稳定。要测稳定性、留历史并做回归门禁：
 
 ```text
-hearth eval --general --live --repeat 3 --baseline tests/golden/general/baseline.json
+hearth eval --general --live --repeat 3 --baseline tests/golden/general/baseline.json --history .hearth/eval-history --gate
 ```
 
 - `--repeat 3` 把八张卡各跑三次，共 24 次尝试；每次尝试单独打印 `#n/3`，一次失败就让
   命令失败。
 - `--baseline` 第一次运行在全部尝试通过后写入 baseline；以后同一模型再跑，会打印每张卡
-  的 `旧 passed/total -> 新 passed/total`。baseline 只供比较，不改变退出码。
+  的 `旧 passed/total -> 新 passed/total`。
+- `--history` 把这次运行（包括失败）归档到目录；`hearth eval --general --history
+  .hearth/eval-history --trend` 只读打印最新十次，不调用模型。
+- `--gate` 把比较变成门禁：任一张卡的通过率低于 baseline 就退 `1`；不加 `--gate` 时
+  baseline 仍只供阅读。
 
 2026-12-04 的 G1–G5 单轮基线是 `5/5 live tasks passed`，模型
 `auto/deepseek-v4.1-flash`；步数/工具调用依次是 3/3、7/6、9/8、3/3、7/9。G3 那一轮用了

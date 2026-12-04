@@ -2,9 +2,10 @@
 
 **状态：Wave 0 已落地（2026-12-04）：离线 G1–G8 fixture 卡、`hearth eval --general`
 离线自检、`--general --live` 真实模型运行、`--repeat`/`--baseline` 稳定性与基线比较、
-`hearth doctor` 的通用能力段都已落地。8 卡单轮是 8/8，`--repeat 3` 是 23/24（G6 抖动），
-所以卡与 runner 算落地，稳定性还不算通过。Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX
-读写与 PPTX 标题/要点读写，其余未开工。**
+`--history`/`--trend` 归档与趋势、`--gate` 回归门禁、`hearth doctor` 的通用能力段都已
+落地。8 卡单轮是 8/8，`--repeat 3` 是 23/24（G6 抖动），所以卡与 runner 算落地，稳定性
+还不算通过。Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余
+未开工。**
 **基线：`b4a8f1c`（Wave 0 之前的仓库基线）。**
 
 这份文档回答一个问题：`hearth` 已经是一个能写代码的本地 Agent 宿主，离“通用
@@ -153,6 +154,9 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
 - `--repeat <n>` 把每张卡跑 n 次（`1..=10`），每次尝试单独报告；任一尝试失败就让命令
   失败。`--baseline <file>` 在文件不存在时只接受全通过的运行并写入 JSON 报告；文件存在
   时要求同模型，并逐卡打印 `旧 passed/total -> 新 passed/total`，只供比较，不改变退出码。
+- `--history <dir>` 把每次 general-live 运行（包括失败）归档成一份 JSON；`--trend` 只读
+  打印最新十次运行，不调用模型。`--gate` 把 baseline 比较变成回归门禁：任一张卡的通过率
+  低于 baseline 就退 `1`，没有 `--gate` 时比较仍只供阅读。
 - `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
   `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
   缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。
