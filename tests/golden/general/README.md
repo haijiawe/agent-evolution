@@ -64,6 +64,8 @@ hearth eval --general --live --repeat 3 --baseline tests/golden/general/baseline
 - `--gate` 把比较变成门禁：任一张卡的通过率低于 baseline 就退 `1`；baseline 必须先
   用一次通过的 `--baseline` 运行录好，gate 不会拿第一次运行自己当基线。不加 `--gate`
   时 baseline 仍只供阅读。
+- 本机可以用 `pwsh -File check.ps1 -EvalGate`，或 `make eval-gate`，把这一步接到完整
+  门禁的末尾；两者都是 opt-in，不在默认的 `check` 里，因为会花 token。
 
 2026-12-04 的 G1–G5 单轮基线是 `5/5 live tasks passed`，模型
 `auto/deepseek-v4.1-flash`；步数/工具调用依次是 3/3、7/6、9/8、3/3、7/9。G3 那一轮用了

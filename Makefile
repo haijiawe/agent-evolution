@@ -2,7 +2,10 @@
 # Every recipe assumes only .cargo/config.toml: no exported CC, no PATH edits,
 # no environment variables beyond what cargo reads itself.
 
-.PHONY: web web-check build test fmt lint links doc-counts protocol translations arch eval browser-check check bench bench-run bench-record bench-check release
+.PHONY: web web-check build test fmt lint links doc-counts protocol translations arch eval eval-gate browser-check check bench bench-run bench-record bench-check release
+
+EVAL_BASELINE ?= .hearth/general-baseline.json
+EVAL_HISTORY ?= .hearth/eval-history
 
 # npm uses POSIX ';' here; the managed shell runs this recipe through bash/Git-Bash.
 web:
@@ -40,6 +43,12 @@ arch:
 
 eval:
 	cargo run -q -p hearth-cli --offline -- eval
+
+# Live regression gate: deliberately outside `check` because it needs a
+# configured model and spends tokens. Record the baseline once without `--gate`
+# before using this target.
+eval-gate:
+	cargo run -q -p hearth-cli --offline -- eval --general --live --baseline "$(EVAL_BASELINE)" --history "$(EVAL_HISTORY)" --gate
 
 # A real-browser gate, deliberately outside `check`: it needs a Chromium
 # installation and a display-less browser launcher, which CI images do not all

@@ -8,13 +8,20 @@
 # Usage:  pwsh -File check.ps1
 #         pwsh -File check.ps1 -SkipLint      (during a rename refactor)
 #         pwsh -File check.ps1 -Browser       (also run the real-browser gate)
+#         pwsh -File check.ps1 -EvalGate      (also run the live eval regression gate)
 #
 # -Browser is opt-in because it needs Edge/Chrome. A missing browser is a
 # failure, not a skip; see tests/browser/README.md.
+#
+# -EvalGate is opt-in because it needs a configured model and spends tokens.
+# It deliberately is not part of `make check`; use it before a risky commit.
 
 param(
     [switch]$SkipLint,
-    [switch]$Browser
+    [switch]$Browser,
+    [switch]$EvalGate,
+    [string]$EvalBaseline = '.hearth/general-baseline.json',
+    [string]$EvalHistory = '.hearth/eval-history'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,6 +91,17 @@ Step 'web-typecheck' { Push-Location web; try { npm run typecheck } finally { Po
 Step 'web-test' { Push-Location web; try { npm test } finally { Pop-Location } }
 Step 'web-build' { Push-Location web; try { npm run build } finally { Pop-Location } }
 Step 'web-budget' { Push-Location web; try { npm run budget } finally { Pop-Location } }
+if ($EvalGate) {
+    Step 'eval-gate' {
+        if (-not (Test-Path -LiteralPath $EvalBaseline)) {
+            Write-Host "   baseline not found: $EvalBaseline" -ForegroundColor Red
+            Write-Host "   record one first: hearth eval --general --live --baseline $EvalBaseline" -ForegroundColor Red
+            $global:LASTEXITCODE = 1
+            return
+        }
+        cargo run -q -p hearth-cli --offline -- eval --general --live --baseline $EvalBaseline --history $EvalHistory --gate
+    }
+}
 if ($Browser) {
     $edge = Find-Browser 'Microsoft\Edge' 'msedge.exe'
     $chrome = Find-Browser 'Google\Chrome' 'chrome.exe'
