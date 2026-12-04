@@ -195,6 +195,20 @@ describe('HearthClient', () => {
     expect(init.body).toBe(JSON.stringify({ text: 'hello' }));
   });
 
+  it('retries the last turn with a fresh key and no substituted prompt', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ seq: 6, accepted: true, deduplicated: false }),
+    );
+    const client = new HearthClient({ token: 'tok', fetchImpl });
+    await client.retryLastTurn('s 1');
+    const [url, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(String(url)).toContain('/api/sessions/s%201/retry');
+    expect(init?.method).toBe('POST');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers[IdempotencyKeyHeader]?.length).toBeGreaterThan(8);
+    expect(init?.body).toBeUndefined();
+  });
+
   it('posts a decision with and without a note', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ approvalId: 'a1', decision: 'allow', seq: 9 }));
     const client = new HearthClient({ token: 'tok', fetchImpl });

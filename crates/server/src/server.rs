@@ -576,6 +576,28 @@ struct PendingState {
     timeout_ms: i64,
 }
 
+/// What `POST /retry` needs from the newest turn: the prompt it carried, the
+/// attempt it was, and whether it finished in a way worth repeating.
+///
+/// Only the newest turn is kept. A retry is defined against the last turn, not
+/// an arbitrary one, so older turns are not state this server has to carry.
+#[derive(Debug, Clone, Default)]
+struct RetryTurn {
+    number: u32,
+    attempt: u32,
+    /// Empty while the turn is open, and for a row that recorded no reason.
+    end_reason: String,
+    /// The first user message of the turn. Steering rows also have this type
+    /// and must not replace the question the turn was opened with.
+    text: String,
+    /// Attachment references copied from that row. Bodies live in the blob
+    /// store and are deliberately not duplicated here.
+    attachments: Vec<Value>,
+    /// `user/message.plan`: a retry of a read-only turn must stay read-only.
+    plan: bool,
+    open: bool,
+}
+
 #[derive(Debug, Clone)]
 struct SessionState {
     id: String,
@@ -602,6 +624,9 @@ struct SessionState {
     workspace: String,
     turns: u32,
     max_turn: u32,
+    /// The newest turn, as far as `POST /retry` is concerned. `None` means the
+    /// log has no turn yet; a retry then has nothing to repeat.
+    last_turn: Option<RetryTurn>,
     turn_open: bool,
     running: u32,
     /// `step/start` rows counted inside the open turn. A runner error has to

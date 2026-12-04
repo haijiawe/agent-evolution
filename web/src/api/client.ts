@@ -410,6 +410,12 @@ export interface HearthApi {
     attachments?: readonly OutgoingAttachment[],
     plan?: boolean,
   ): Promise<PostMessageResponse>;
+  /**
+   * Retry the last turn after it ended in `error` or `cancelled` (§4.6.1).
+   * The prompt comes from the log, not from this request; the new turn records
+   * its own attempt and the turn it repeats. A completed turn is refused.
+   */
+  retryLastTurn?(id: string): Promise<PostMessageResponse>;
   /** Ask the running turn to stop (§4.9); the turn's ending arrives on the stream. */
   cancel(id: string): Promise<CancelResponse>;
   /** Inject text into the running turn (§4.10); 409 when nothing is running. */
@@ -724,6 +730,15 @@ export class HearthClient implements HearthApi {
       method: 'POST',
       headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
       body: JSON.stringify(body),
+    });
+  }
+
+  retryLastTurn(id: string): Promise<PostMessageResponse> {
+    // No request body: the server reads the question, attachments and plan flag
+    // from the log, so a caller cannot substitute a different prompt on retry.
+    return this.request<PostMessageResponse>(`/api/sessions/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
     });
   }
 

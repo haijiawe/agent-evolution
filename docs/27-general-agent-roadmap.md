@@ -241,10 +241,14 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      `hearth chat --retry-last` 只在最后一轮以 `error` 或 `cancelled` 结束时重跑
      同一问题，新轮次保留自己的编号并递增 `attempt`，失败的轮次永不改写。投影
      把两个字段暴露为 `Turn.attempt` / `Turn.retry_of`，缺失按第一次尝试读。
-     仍未完成：`turn/end.interrupted` 的独立词表，以及 web 界面上让用户选择
-     “继续/重试/标记失败”的入口。
-   - 仍未完成：web/API 的重试入口；当前 CLI 已能写重试身份，HTTP 入口仍只开
-     第一次尝试。
+     仍未完成：`turn/end.interrupted` 的独立词表，以及让用户选择“继续/标记失败”的
+     显式状态机。
+   - **已落地 web/API 重试入口**：`POST /api/sessions/{id}/retry` 从最后一轮的
+     `user/message` 读回问题、附件引用和 `plan:true`，不接受新的提示词；新轮次写
+     `attempt` / `retryOf`，失败轮次不改写。最后一轮的 runner 还活着时 `409`；
+     宿主已死留下的开放轮次先以 `cancelledBy="api:retry"` 收尾再重试；已完成轮次
+     `409`，避免重复副作用。会话页在最后一轮为 `error` / `cancelled` 且空闲时显示
+     “重试上一轮”，只显示一个动作，点击一次只发一个带新幂等键的请求。
    - **已落地工具边界第一层**：崩溃留下的 `tool/call` 没有 `tool/result` 时，
      下一次模型请求会在线上补一条 `interrupted ... side effect may or may not
      have happened` 的工具结果，并把没有对应调用的孤立结果从请求里去掉；日志

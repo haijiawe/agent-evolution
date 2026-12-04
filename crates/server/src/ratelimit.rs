@@ -1,9 +1,10 @@
 //! The fixed-window limiter behind `rate_limited` / 429.
 //!
-//! Layer L3. `POST /api/sessions/{id}/messages` is the only request that makes
-//! the server spend model tokens, so it is the only one that is limited: a
-//! script in a `while true` loop can otherwise queue an unbounded number of
-//! turns behind one session, and every one of them is a bill.
+//! Layer L3. `POST /api/sessions/{id}/messages` and its retry sibling
+//! `POST /api/sessions/{id}/retry` are the requests that make the server spend
+//! model tokens, so they are the ones limited: a script in a `while true` loop
+//! can otherwise queue an unbounded number of turns behind one session, and
+//! every one of them is a bill.
 //!
 //! Three decisions worth naming:
 //!
@@ -16,7 +17,7 @@
 //!   shape traffic, and a fixed window costs one `Instant` and one `u32`.
 //! * **Only accepted attempts are counted.** A request rejected for another
 //!   reason (wrong state, missing runner) did no work and must not spend the
-//!   caller's budget; that check therefore lives in `accept_message`, after the
+//!   caller's budget; that check therefore lives in `turn_factory`, after the
 //!   state checks and before the first append.
 
 use std::collections::HashMap;

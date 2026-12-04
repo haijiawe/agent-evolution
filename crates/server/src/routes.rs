@@ -236,6 +236,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/sessions/{id}/retry",
+        purpose: "把最后一条失败或取消的回合作为新尝试重跑（需要 Idempotency-Key）",
+    },
+    Route {
+        method: "POST",
         path: "/api/sessions/{id}/cancel",
         purpose: "取消正在跑的那一轮",
     },

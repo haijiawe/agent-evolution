@@ -521,6 +521,8 @@ export interface PostMessageRequest {
 /**
  * PostMessageResponse is 202 (accepted) or 200 (a replay of the same
  * Idempotency-Key). Deduplicated is what tells the client which one it got.
+ * `POST .../retry` returns this same shape; its `seq` is the new retry's
+ * `user/message`, not the failed turn's row.
  */
 export interface PostMessageResponse {
   /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */

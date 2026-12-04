@@ -290,6 +290,9 @@ fn substitute_any(value: Value, vars: &HashMap<String, Value>) -> Value {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     Complete,
+    /// Complete, but name the turn explicitly. A retry opens a second turn,
+    /// and a runner that keeps writing turn 1 would leave turn 2 open forever.
+    CompleteTurn(u32),
     Hold,
     Approval,
     Fail,
@@ -357,6 +360,22 @@ impl TurnRunner for FakeRunner {
                     session_id,
                     EventType::TURN_END,
                     1,
+                    json!({ "reason": "completed", "steps": 1 }),
+                );
+            }
+            Script::CompleteTurn(turn) => {
+                self.append(
+                    &server,
+                    session_id,
+                    EventType::ASSISTANT_MESSAGE,
+                    turn,
+                    json!({ "text": "conformance reply" }),
+                );
+                self.append(
+                    &server,
+                    session_id,
+                    EventType::TURN_END,
+                    turn,
                     json!({ "reason": "completed", "steps": 1 }),
                 );
             }
@@ -576,6 +595,22 @@ impl World {
         let overrides = vec![("Idempotency-Key".to_string(), key.to_string())];
         let path = format!("/api/sessions/{session}/messages");
         let (response, _) = self.request("POST", &path, &overrides, Some(&body));
+        response
+    }
+
+    fn post_message_plan(&self, session: &str, key: &str, text: &str) -> HttpResponse {
+        let body = serde_json::to_vec(&json!({ "text": text, "plan": true }))
+            .expect("encode plan message");
+        let overrides = vec![("Idempotency-Key".to_string(), key.to_string())];
+        let path = format!("/api/sessions/{session}/messages");
+        let (response, _) = self.request("POST", &path, &overrides, Some(&body));
+        response
+    }
+
+    fn retry_turn(&self, session: &str, key: &str) -> HttpResponse {
+        let overrides = vec![("Idempotency-Key".to_string(), key.to_string())];
+        let path = format!("/api/sessions/{session}/retry");
+        let (response, _) = self.request("POST", &path, &overrides, None);
         response
     }
 
@@ -957,6 +992,186 @@ fn a_runner_error_closes_the_turn() {
     assert_eq!(
         end["payload"]["steps"], 1,
         "the step the runner opened must be counted"
+    );
+}
+
+#[test]
+fn retry_repeats_the_last_failed_turn_as_a_new_attempt() {
+    let world = World::new("retry-attempt");
+    let workspace = world.base.join("ws").join("retry-attempt");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let session = world.create_session(&workspace.to_string_lossy());
+    world.hold_for(&session, Script::Fail);
+
+    let failed = world.post_message_plan(&session, "retry-first", "retry me");
+    assert_eq!(
+        failed.status,
+        202,
+        "post failed: {}",
+        String::from_utf8_lossy(&failed.body)
+    );
+    world.wait_detail(&session, |detail| detail["status"] == "idle");
+
+    world.hold_for(&session, Script::CompleteTurn(2));
+    let retried = world.retry_turn(&session, "retry-second");
+    assert_eq!(
+        retried.status,
+        202,
+        "retry failed: {}",
+        String::from_utf8_lossy(&retried.body)
+    );
+    world.wait_detail(&session, |detail| {
+        detail["status"] == "idle" && detail["turns"] == 2
+    });
+
+    let path = world
+        .data_dir
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let text = fs::read_to_string(path).expect("session log");
+    let events: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("log line is JSON"))
+        .collect();
+
+    let starts: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "turn/start")
+        .collect();
+    assert_eq!(starts.len(), 2, "the retry must be a second turn");
+    assert_eq!(starts[0]["turn"], 1);
+    assert_eq!(starts[1]["turn"], 2);
+    assert_eq!(
+        starts[1]["payload"]["attempt"], 2,
+        "the retry names the attempt it is"
+    );
+    assert_eq!(
+        starts[1]["payload"]["retryOf"], 1,
+        "the retry names the turn it repeats"
+    );
+
+    let prompts: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "user/message" && event["payload"]["text"] == "retry me")
+        .collect();
+    assert_eq!(prompts.len(), 2, "the retry repeats the logged prompt");
+    assert_eq!(
+        prompts[1]["payload"]["idempotencyKey"], "retry-second",
+        "the retry carries its own idempotency key"
+    );
+    for prompt in &prompts {
+        assert_eq!(
+            prompt["payload"]["plan"], true,
+            "a retry of a plan turn must stay read-only"
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "turn/end")
+            .count(),
+        2,
+        "the failed turn and the retry each have their own ending"
+    );
+
+    let replay = world.retry_turn(&session, "retry-second");
+    assert_eq!(
+        replay.status, 200,
+        "the same key must replay, not retry again"
+    );
+    let replay_body: Value = serde_json::from_slice(&replay.body).expect("decode replay");
+    assert_eq!(replay_body["deduplicated"], true);
+}
+
+#[test]
+fn retry_closes_a_crashed_open_turn_before_opening_the_new_attempt() {
+    let world = World::new("retry-open");
+    let workspace = world.base.join("ws").join("retry-open");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let session = world.create_session(&workspace.to_string_lossy());
+    world.append_event(&session, EventType::TURN_START, 1, json!({ "number": 1 }));
+    world.append_event(
+        &session,
+        EventType::USER_MESSAGE,
+        1,
+        json!({ "text": "finish me", "idempotencyKey": "open-first" }),
+    );
+    world.hold_for(&session, Script::CompleteTurn(2));
+
+    let retried = world.retry_turn(&session, "open-retry");
+    assert_eq!(
+        retried.status,
+        202,
+        "retry failed: {}",
+        String::from_utf8_lossy(&retried.body)
+    );
+    world.wait_detail(&session, |detail| {
+        detail["status"] == "idle" && detail["turns"] == 2
+    });
+
+    let path = world
+        .data_dir
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let text = fs::read_to_string(path).expect("session log");
+    let events: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("log line is JSON"))
+        .collect();
+
+    let closed = events
+        .iter()
+        .find(|event| event["type"] == "turn/end" && event["turn"] == 1)
+        .expect("the crashed turn is closed");
+    assert_eq!(closed["payload"]["reason"], "cancelled");
+    assert_eq!(closed["payload"]["cancelledBy"], "api:retry");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event["type"] == "user/message" && event["payload"]["text"] == "finish me"
+            })
+            .count(),
+        2,
+        "the retry repeats the crashed turn's own prompt"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .find(|event| event["type"] == "turn/start" && event["turn"] == 2)
+            .expect("the retry opens turn 2")["payload"]["attempt"],
+        2
+    );
+}
+
+#[test]
+fn retry_refuses_a_completed_turn() {
+    let world = World::new("retry-completed");
+    let workspace = world.base.join("ws").join("retry-completed");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let session = world.create_session(&workspace.to_string_lossy());
+    world.hold_for(&session, Script::Complete);
+
+    let posted = world.post_message(&session, "completed-first", "do not repeat this");
+    assert_eq!(posted.status, 202);
+    world.wait_detail(&session, |detail| detail["status"] == "idle");
+
+    let retried = world.retry_turn(&session, "completed-retry");
+    assert_eq!(
+        retried.status,
+        409,
+        "a completed turn must not be repeated: {}",
+        String::from_utf8_lossy(&retried.body)
+    );
+    let body: Value = serde_json::from_slice(&retried.body).expect("decode conflict");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("did not fail"),
+        "the refusal must say why: {}",
+        body["error"]["message"]
     );
 }
 

@@ -159,11 +159,11 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
 | `session/renamed` | 操作者给会话改了名 | `title`（§4.0.18） |
 | `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序）、可选 `attempt`（从 1 开始；缺失表示第一次尝试）、可选 `retryOf`（本次重试的较早轮次号） |
-| `turn/end` | 轮次结束时 | `reason`（`completed` \| `cancelled` \| `error`）、`steps`，可选的 `cancelledBy`（自由形式；循环写一个原因词，恢复路径写 `cli:recovery`） |
+| `turn/end` | 轮次结束时 | `reason`（`completed` \| `cancelled` \| `error`）、`steps`，可选的 `cancelledBy`（自由形式；循环写一个原因词，恢复路径写 `cli:recovery`，HTTP 重试路径写 `api:retry`） |
 | `step/start` | 轮次内一次模型调用开始时 | `index`（轮次内从 0 开始）、`model` |
 | `step/end` | 一次模型调用结束时 | `index`、`reason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`） |
 | `llm/call` | 一个请求即将发出时 | `model`、`messages`（数量）、`tools`（名字），可选的 `temperature`、`maxTokens` |
-| `user/message` | 用户输入被接受时（在轮次开始时，或在支持转向的界面上于轮次中途——该界面在收下输入时写这一行，而循环只会在下一个步边界把文本放到模型面前，绝不会写第二行） | `text`、`attachments`（数组） |
+| `user/message` | 用户输入被接受时（在轮次开始时，或在支持转向的界面上于轮次中途——该界面在收下输入时写这一行，而循环只会在下一个步边界把文本放到模型面前，绝不会写第二行） | `text`、`attachments`（数组），可选的 `steering`（轮次中途的行为 `true`）、可选的 `idempotencyKey`（接受这条提示词的 HTTP 键）、可选的 `plan`（`true`；重试读到它并保持只读） |
 | `assistant/message` | 某一步的模型输出 | `text`、`stopReason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`），可选的 `partial`、可选的 `reasoning`（§4.0.15）、`usage`（`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`，可选的 `uncachedInputTokens`——§4.0.15）、`durationMs`、可选的 `firstTokenMs`（§4.0.20） |
 | `tool/call` | 工具即将运行时 | `callId`、`tool`、`args`（对象） |
 | `tool/result` | 工具结束时 | `callId`、`tool`、`ok`（布尔）、`output`，可选的 `code`（当 `ok` 为 false 时）、`truncated`、`meta`（自由形式的工具事实：`exitCode`、`bytes`、`durationMs`、……；`read_image` 把 `imagePath`/`mediaType`/`bytes` 放在这里——§4.0.2） |
@@ -252,6 +252,8 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 损坏：那是一个从未结束的轮次的诚实记录，读者自己的投影看到的是一个 `running` 轮次。
 下一个恢复这条日志的进程通过**追加**一条 `reason="cancelled"`、`cancelledBy="cli:recovery"`
 的 `turn/end` 来关闭它（§5 禁止那种本来很诱人的重写），然后以接下来的轮次号继续。
+`POST /api/sessions/{id}/retry` 对一个 runner 已经不在的轮次做同样的事，在开新尝试之前
+写 `cancelledBy="api:retry"`；runner 还活着时它用 `409` 拒绝，而不是关闭一个活轮次。
 缺口里不发明任何东西：一个没人答复的 `step/start` 保持没人答复，因为「这一步被放弃了」
 本来就是「一个开着的步」的含义。没有 `tool/result` 的 `tool/call` 也一样。之后的一次
 **模型请求**可以为它带一条只存在于请求里的工具消息，说明副作用未知，因为提供方拒绝

@@ -139,6 +139,7 @@ impl Server {
             workspace: String::new(),
             turns: 0,
             max_turn: 0,
+            last_turn: None,
             turn_open: false,
             running: 0,
             turn_steps: 0,
@@ -714,6 +715,7 @@ impl Server {
                 "messages" if request.method == "POST" => {
                     self.handle_post_message(request, segments[1])
                 }
+                "retry" if request.method == "POST" => self.handle_retry_turn(request, segments[1]),
                 "cancel" if request.method == "POST" => self.handle_cancel(request, segments[1]),
                 "steer" if request.method == "POST" => self.handle_steer(request, segments[1]),
                 "workbench" if request.method == "POST" => {
@@ -759,6 +761,7 @@ impl Server {
                 "events" => Err(method_not_allowed("GET")),
                 "fork" => Err(method_not_allowed("POST")),
                 "messages" => Err(method_not_allowed("POST")),
+                "retry" => Err(method_not_allowed("POST")),
                 "cancel" => Err(method_not_allowed("POST")),
                 "steer" => Err(method_not_allowed("POST")),
                 "workbench" => Err(method_not_allowed("POST")),

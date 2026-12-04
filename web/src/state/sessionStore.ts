@@ -608,6 +608,28 @@ export class SessionStore {
   }
 
   /**
+   * Retry the last failed turn (§4.6.1). The prompt and attachments are read
+   * from the log by the server; this method sends only the idempotency key.
+   * The new turn arrives on the stream like any other turn.
+   */
+  async retryLastTurn(): Promise<boolean> {
+    const api = this.options.api;
+    if (typeof api.retryLastTurn !== 'function') {
+      this.setActionError(ui('当前客户端没有重试入口'));
+      return false;
+    }
+    try {
+      // Call through the object: HearthClient's method needs its `this` to
+      // reach `request`. Extracting it into a local would lose the receiver.
+      await api.retryLastTurn(this.options.sessionId);
+      return true;
+    } catch (error) {
+      this.setActionError(errorMessage(error));
+      return false;
+    }
+  }
+
+  /**
    * Ask the running turn to stop (§4.9). Nothing is written here: the loop
    * appends `turn/end`, and the stream turns the status back to idle.
    */

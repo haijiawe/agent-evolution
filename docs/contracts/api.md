@@ -228,6 +228,7 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 79 | `GET` | `/api/doctor` | The same read-only environment checks as `hearth doctor` | `200` |
 | 80 | `GET` | `/api/index` | The totals of the derived session index, or `available:false` | `200` |
 | 81 | `POST` | `/api/index/rebuild` | Drop and re-derive the index from the session logs | `200` |
+| 82 | `POST` | `/api/sessions/{id}/retry` | Re-run the last failed turn as a new attempt | `202` |
 
 ### 4.1 `GET /healthz`
 
@@ -430,7 +431,9 @@ but not modify: the agent is offered only the reading tools (`fs_read`, `fs_glob
 with code `plan_read_only` instead of being executed. The flag belongs to the
 message, not to the session: the next message decides again, and a client that
 omits the field gets exactly the behaviour it had before the field existed.
-Nothing about it is written to the log — a refusal is an ordinary `tool/result`.
+When it is `true`, the `user/message` row records `plan:true` so a retry stays
+read-only; an ordinary message records no member, and a log written before this
+field existed reads as writable. A refusal is still an ordinary `tool/result`.
 
 An attachment's body is **not** part of the turn's event. `data` (standard base64,
 max 8 MiB decoded each — at most 11 MiB of encoded characters — and 8 MiB decoded
@@ -462,6 +465,32 @@ the original `seq`. Errors: `409 conflict` if the session has ended or is
 `awaiting_approval`; `422 unprocessable_entity` if the input is well-formed but
 cannot be used (e.g. attachment too large); `400 bad_request` for malformed
 bodies; `428 precondition_required` when `Idempotency-Key` is missing.
+
+### 4.6.1 `POST /api/sessions/{id}/retry`
+
+Re-runs the last turn after it ended in `error` or `cancelled`, as a **new**
+turn. The request has no body and requires `Idempotency-Key: {uuid}`.
+
+The server reads the question, attachment references and `plan:true` flag from
+the last turn's first non-steering `user/message` row. It deliberately accepts
+no prompt: a retry must repeat what actually ran, not what a caller now claims
+ran. The failed turn is never rewritten.
+
+The new `turn/start` keeps its own number and records `attempt` and `retryOf`
+(§4.0 of `events-v1.md`): `attempt` is one more than the retried turn when that
+turn named an attempt, otherwise `2`; `retryOf` is the retried turn's number.
+The new `user/message` reuses the recorded prompt and attachment references and
+carries the caller's new idempotency key.
+
+An open last turn with a live runner is `409 conflict` and nothing is appended.
+An open turn whose runner is gone — the host died — is first closed with
+`turn/end {"reason":"cancelled","steps":n,"cancelledBy":"api:retry"}`, then
+retried. A completed turn is `409 conflict`: repeating it would duplicate its
+side effects. A replay of the same key returns `200` with
+`"deduplicated":true`; the first acceptance is `202` and the same
+`{"seq","accepted","deduplicated"}` shape as §4.6. Other errors are the same as
+§4.6: `428` without the key, `409` for an ended session, `429` for the rate
+limit and `503` when this process has no runner.
 
 ### 4.7 `POST /api/sessions/{id}/approvals/{approvalId}`
 

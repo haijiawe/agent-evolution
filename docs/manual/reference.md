@@ -39,7 +39,7 @@
 | 分组 | 路由 |
 | --- | --- |
 | 能力与名录 | `GET /api/capabilities`、`GET /api/workbenches`、`GET /api/presents` |
-| 会话 | `GET/POST /api/sessions`、`GET /api/sessions/{id}`、`POST .../messages`、`POST .../cancel`、`POST .../steer`、`POST .../workbench` |
+| 会话 | `GET/POST /api/sessions`、`GET /api/sessions/{id}`、`POST .../messages`、`POST .../retry`、`POST .../cancel`、`POST .../steer`、`POST .../workbench` |
 | 事件 | `GET /api/sessions/{id}/events`、`GET .../stream`（WS） |
 | 终端 | `GET /api/sessions/{id}/terminal`（WS；read-only 会话没有） |
 | 审批 | `POST /api/sessions/{id}/approvals/{approvalId}` |

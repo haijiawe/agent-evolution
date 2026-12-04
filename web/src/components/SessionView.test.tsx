@@ -388,6 +388,125 @@ describe('SessionView turn controls', () => {
     view.unmount();
   });
 
+  it('failed turn: offers one retry action and calls the retry endpoint once', async () => {
+    const events = [
+      {
+        v: 1,
+        seq: 1,
+        id: 'e1',
+        ts: 1_700_000_000_000,
+        session: 'sess-1',
+        type: 'session/start',
+      },
+      {
+        v: 1,
+        seq: 2,
+        id: 'e2',
+        ts: 1_700_000_000_001,
+        session: 'sess-1',
+        type: 'turn/start',
+        turn: 1,
+        payload: { number: 1 },
+      },
+      {
+        v: 1,
+        seq: 3,
+        id: 'e3',
+        ts: 1_700_000_000_002,
+        session: 'sess-1',
+        type: 'turn/end',
+        turn: 1,
+        payload: { reason: 'error', steps: 1 },
+      },
+    ] as EventsPage['events'];
+    const api = fakeApi({
+      events: vi.fn(async () => ({
+        sessionId: 'sess-1',
+        from: 0,
+        to: events.length,
+        lastSeq: events.length,
+        events,
+        nextAfter: events.length,
+      })),
+      retryLastTurn: vi.fn(async () => ({ seq: 4, accepted: true, deduplicated: false })),
+    });
+    const view = mountView(api);
+
+    const retry = () =>
+      Array.from(view.container.querySelectorAll('button')).find(
+        (button) => button.textContent === '重试上一轮',
+      );
+    await waitFor(() => retry() !== undefined);
+    const button = retry();
+    interact(() => {
+      // Two clicks in one tick: React has not committed `disabled` yet, so the
+      // ref guard is what keeps this to one request with one idempotency key.
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await waitFor(() => {
+      expect(api.retryLastTurn).toHaveBeenCalledTimes(1);
+      return true;
+    });
+
+    expect(api.retryLastTurn).toHaveBeenCalledWith('sess-1');
+    expect(api.postMessage).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('completed turn: does not offer a retry action', async () => {
+    const events = [
+      {
+        v: 1,
+        seq: 1,
+        id: 'e1',
+        ts: 1_700_000_000_000,
+        session: 'sess-1',
+        type: 'session/start',
+      },
+      {
+        v: 1,
+        seq: 2,
+        id: 'e2',
+        ts: 1_700_000_000_001,
+        session: 'sess-1',
+        type: 'turn/start',
+        turn: 1,
+        payload: { number: 1 },
+      },
+      {
+        v: 1,
+        seq: 3,
+        id: 'e3',
+        ts: 1_700_000_000_002,
+        session: 'sess-1',
+        type: 'turn/end',
+        turn: 1,
+        payload: { reason: 'completed', steps: 1 },
+      },
+    ] as EventsPage['events'];
+    const api = fakeApi({
+      events: vi.fn(async () => ({
+        sessionId: 'sess-1',
+        from: 0,
+        to: events.length,
+        lastSeq: events.length,
+        events,
+        nextAfter: events.length,
+      })),
+      retryLastTurn: vi.fn(async () => ({ seq: 4, accepted: true, deduplicated: false })),
+    });
+    const view = mountView(api);
+
+    await waitFor(() => textareaOf(view.container).placeholder.includes('给代理发消息'));
+    expect(
+      Array.from(view.container.querySelectorAll('button')).some(
+        (button) => button.textContent === '重试上一轮',
+      ),
+    ).toBe(false);
+    view.unmount();
+  });
+
   it('running: Enter steers the running turn with this session id and clears the draft', async () => {
     const api = fakeApi({
       events: vi.fn(async () => eventsPage(['session/start', 'turn/start'])),

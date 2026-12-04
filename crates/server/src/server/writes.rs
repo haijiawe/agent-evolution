@@ -2,6 +2,20 @@
 
 use super::*;
 
+type RunnerFactory = Arc<dyn Fn(&str) -> Arc<dyn TurnRunner> + Send + Sync>;
+
+/// Turn an attachment list into the JSON array a `user/message` row records.
+///
+/// The projection writes exactly these references; `serde_json::to_value`
+/// cannot fail for this struct, but a failed conversion must not invent an
+/// attachment. An empty vector is the honest fallback.
+fn attachment_values(attachments: Vec<AttachmentRef>) -> Vec<Value> {
+    match serde_json::to_value(attachments) {
+        Ok(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
 impl Server {
     /// Mint a session without going through loopback HTTP. Useful for the CLI
     /// when it is already in the server process.
@@ -356,6 +370,33 @@ impl Server {
             }
             _ => {}
         }
+        let factory = self.turn_factory(id)?;
+
+        // Bodies are stored before the turn is recorded: a log line naming a body
+        // that was never written would be a promise the data directory cannot keep.
+        // Nothing has been appended yet, so a failure here leaves no torn turn.
+        let attachments = self.prepare_attachments(body)?;
+        self.begin_turn(
+            id,
+            &state,
+            &body.text,
+            attachment_values(attachments),
+            key,
+            body.plan,
+            0,
+            0,
+            &factory,
+        )
+    }
+
+    /// Preflight shared by every request that opens a turn: there must be a
+    /// runner, and this session must still have budget left.
+    ///
+    /// Both are checked before anything is appended, so a refused request leaves
+    /// the log untouched. Retrying checks them before closing a crashed turn as
+    /// well: a `429` after that close would have mutated the log for a request
+    /// that did no work.
+    fn turn_factory(&self, id: &str) -> ApiResult<RunnerFactory> {
         let Some(factory) = self.shared.options.new_runner.as_ref() else {
             return Err(ApiFailure::new(
                 503,
@@ -385,22 +426,41 @@ impl Server {
                 "retryAfterSeconds": secs.max(1),
             })));
         }
+        Ok(Arc::clone(factory))
+    }
 
-        // Bodies are stored before the turn is recorded: a log line naming a body
-        // that was never written would be a promise the data directory cannot keep.
-        // Nothing has been appended yet, so a failure here leaves no torn turn.
-        let attachments = self.prepare_attachments(body)?;
-
+    /// Append one turn and hand it to the runner. The caller holds the session
+    /// lock and has already done the shared preflight.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_turn(
+        &self,
+        id: &str,
+        state: &SessionState,
+        text: &str,
+        attachments: Vec<Value>,
+        key: &str,
+        plan: bool,
+        attempt: u32,
+        retry_of: u32,
+        factory: &RunnerFactory,
+    ) -> ApiResult<PostMessageResponse> {
         let turn = state.max_turn.max(state.turns) + 1;
-        let mut turn_start = Event::new(id, EventType::TURN_START, Some(json!({ "number": turn })));
+        let (turn_type, turn_payload) = hearth_agent::turn_start_attempt(turn, attempt, retry_of);
+        let mut turn_start = Event::new(id, turn_type, Some(turn_payload));
         turn_start.turn = turn;
         let _ = self.append_locked(id, &turn_start);
-        let mut payload = json!({ "text": body.text, "idempotencyKey": key });
+        let mut payload = json!({ "text": text, "idempotencyKey": key });
         if !attachments.is_empty() {
             // Metadata only: the body is in the blob store, and a log line
             // every reader pays for is the one thing an append-only log cannot
             // take back.
-            payload["attachments"] = serde_json::to_value(&attachments).unwrap_or(Value::Null);
+            payload["attachments"] = Value::Array(attachments);
+        }
+        if plan {
+            // A retry reads this row to keep a read-only turn read-only. The
+            // flag was never visible to an old reader, and omitting it keeps
+            // every ordinary message byte-identical.
+            payload["plan"] = json!(true);
         }
         let mut prompt = Event::new(id, EventType::USER_MESSAGE, Some(payload));
         prompt.turn = turn;
@@ -433,8 +493,7 @@ impl Server {
             shared.deltas.remove(&sid);
         }
         let worker = self.clone();
-        let text = body.text.clone();
-        let plan = body.plan;
+        let text = text.to_string();
         thread::spawn(move || {
             let context = TurnContext {
                 cancel: cancel.clone(),
@@ -461,6 +520,138 @@ impl Server {
             accepted: true,
             deduplicated: false,
         })
+    }
+
+    /// `POST /api/sessions/{id}/retry`: open a new attempt of the last turn
+    /// after it ended in `error` or `cancelled`.
+    ///
+    /// The prompt and attachment references come from the log, not from the
+    /// request: a retry must repeat what actually ran, and a caller cannot be
+    /// allowed to silently substitute a different question. The failed turn is
+    /// never rewritten; the retry gets its own number and records which attempt
+    /// it is and which turn it repeats.
+    pub(super) fn handle_retry_turn(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !request.body.iter().all(|byte| byte.is_ascii_whitespace()) {
+            return Err(ApiFailure::bad("retry takes no request body"));
+        }
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let result = self.accept_retry(id, &key)?;
+        let status = if result.deduplicated { 200 } else { 202 };
+        Ok(Response::json(status, &result))
+    }
+
+    fn accept_retry(&self, id: &str, key: &str) -> ApiResult<PostMessageResponse> {
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(key) {
+            return Ok(PostMessageResponse {
+                seq: *seq,
+                accepted: true,
+                deduplicated: true,
+            });
+        }
+        match state.status() {
+            status::ENDED | status::ABORTED => {
+                return Err(
+                    ApiFailure::new(409, code::CONFLICT, "the session has ended")
+                        .with_details(json!({ "status": state.status() })),
+                );
+            }
+            status::AWAITING_APPROVAL => {
+                return Err(ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "the session is waiting for an approval",
+                )
+                .with_details(json!({ "status": state.status() })));
+            }
+            _ => {}
+        }
+        let Some(last) = state.last_turn.clone() else {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "this session has no turn to retry",
+            ));
+        };
+        if last.number == 0 || last.text.trim().is_empty() {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the last turn has no user message to repeat",
+            )
+            .with_details(json!({ "turn": last.number })));
+        }
+        if last.open && lock_state(&self.shared.state).runners.contains_key(id) {
+            return Err(
+                ApiFailure::new(409, code::CONFLICT, "the last turn is still running")
+                    .with_details(json!({ "turn": last.number })),
+            );
+        }
+        if !last.open && !matches!(last.end_reason.as_str(), "error" | "cancelled") {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the last turn did not fail; retrying it would repeat completed work",
+            )
+            .with_details(json!({ "turn": last.number, "reason": last.end_reason })));
+        }
+
+        let factory = self.turn_factory(id)?;
+        if last.open {
+            // A crashed host left the turn without an ending row. Close it the
+            // way `--resume` does, but name this API as the closer, so a reader
+            // can tell an operator retry from a startup recovery.
+            let mut end = Event::new(
+                id,
+                EventType::TURN_END,
+                Some(json!({
+                    "reason": "cancelled",
+                    "steps": state.turn_steps,
+                    "cancelledBy": "api:retry"
+                })),
+            );
+            end.turn = last.number;
+            self.append_locked(id, &end).map_err(|error| {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    format!("could not close the interrupted turn: {error}"),
+                )
+            })?;
+        }
+        let attempt = if last.attempt > 1 {
+            last.attempt.saturating_add(1)
+        } else {
+            2
+        };
+        self.begin_turn(
+            id,
+            &state,
+            &last.text,
+            last.attachments,
+            key,
+            last.plan,
+            attempt,
+            last.number,
+            &factory,
+        )
     }
 
     /// A runner that returns an error may have failed before the agent could

@@ -149,6 +149,17 @@ impl SessionState {
                 }
             }
             "turn/start" => {
+                let turn = if event.turn != 0 {
+                    event.turn
+                } else {
+                    payload_number(payload, &["number"]).max(0) as u32
+                };
+                self.last_turn = Some(RetryTurn {
+                    number: turn,
+                    attempt: payload_number(payload, &["attempt"]).max(0) as u32,
+                    open: true,
+                    ..RetryTurn::default()
+                });
                 self.turn_open = true;
                 self.running = event.turn;
                 self.turn_steps = 0;
@@ -166,6 +177,12 @@ impl SessionState {
                 }
             }
             "turn/end" => {
+                if let Some(last) = self.last_turn.as_mut() {
+                    if event.turn == last.number || last.number == 0 {
+                        last.open = false;
+                        last.end_reason = payload_str(payload, &["reason"]);
+                    }
+                }
                 if event.turn == self.running || self.running == 0 {
                     self.turn_open = false;
                     self.running = 0;
@@ -179,6 +196,27 @@ impl SessionState {
                 }
             }
             "user/message" => {
+                // The turn's own prompt is its first user row. A steering row
+                // carries the same type and must not replace it: retrying a
+                // turn repeats what opened it, not the last correction.
+                let steering = payload
+                    .and_then(|value| value.get("steering"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(last) = self.last_turn.as_mut() {
+                    if event.turn == last.number && !steering && last.text.is_empty() {
+                        last.text = payload_str(payload, &["text"]);
+                        last.attachments = payload
+                            .and_then(|value| value.get("attachments"))
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        last.plan = payload
+                            .and_then(|value| value.get("plan"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    }
+                }
                 // 第一条用户消息命名这个会话；后来的消息不改标题，否则左栏
                 // 会在每次 steer 之后换名字，读者刚认出的那条会话就丢了。
                 if self.title.is_none() {

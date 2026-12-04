@@ -208,6 +208,7 @@ the Rust signatures live in the crates' README.md files.
 | 79 | `GET` | `/api/doctor` | 与 `hearth doctor` 相同的只读环境检查 | `200` |
 | 80 | `GET` | `/api/index` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
 | 81 | `POST` | `/api/index/rebuild` | 从会话日志丢弃并重建索引 | `200` |
+| 82 | `POST` | `/api/sessions/{id}/retry` | 把最后一条失败的回合作为新尝试重跑 | `202` |
 
 ### 4.1 `GET /healthz`
 
@@ -382,7 +383,8 @@ runner 已经消失却仍在运行的轮次。已经发出的 `202` 响应不会
 （`fs_read`、`fs_glob`、`fs_grep`、`read_image`、`read_pdf`、`web_fetch`、`web_search`），其余
 调用一律以 `plan_read_only` 拒绝，而不是被执行。这个标记属于消息而不属于会话：
 下一条消息自己重新决定，省略它的客户端得到的是这个字段出现之前一模一样的行为。
-它不会写进日志——拒绝就是一条普通的 `tool/result`。
+为 `true` 时 `user/message` 行会记下 `plan:true`，使重试仍保持只读；普通消息不写这个
+成员，而在这个字段出现之前写下的日志按可写读取。拒绝仍然是一条普通的 `tool/result`。
 
 附件的正文**不**是这一轮事件的一部分。`data`（标准 base64，每个解码后最大 8 MiB——
 编码后最多 11 MiB 字符——全部加起来解码后最大 8 MiB；整个请求体上限 16 MiB）被解码并写到
@@ -409,6 +411,28 @@ runner 已经消失却仍在运行的轮次。已经发出的 `202` 响应不会
 会话已结束或处于 `awaiting_approval` 时是 `409 conflict`；输入格式良好但无法使用（例如
 附件太大）时是 `422 unprocessable_entity`；请求体格式错误是 `400 bad_request`；缺少
 `Idempotency-Key` 时是 `428 precondition_required`。
+
+### 4.6.1 `POST /api/sessions/{id}/retry`
+
+把最后一轮在 `error` 或 `cancelled` 之后作为**新**回合重跑。请求没有正文，要求
+`Idempotency-Key: {uuid}`。
+
+服务端从最后一轮的第一条非 steer 的 `user/message` 行读取问题、附件引用和
+`plan:true` 标记。它刻意不接受提示词：重试必须重复真正跑过的东西，而不是调用方
+现在声称跑过的东西。失败回合本身永不改写。
+
+新的 `turn/start` 保留自己的编号，并记录 `attempt` 与 `retryOf`
+（`events-v1.md` §4.0）：被重试回合命名过 attempt 时 `attempt` 为它加一，否则为
+`2`；`retryOf` 是被重试回合的编号。新的 `user/message` 复用已记录的问题与附件引用，
+并带上调用方这次的新幂等键。
+
+最后一轮仍开放且 runner 还活着时是 `409 conflict`，不追加任何行。最后一轮仍开放、
+但 runner 已经不在——宿主死了——先以
+`turn/end {"reason":"cancelled","steps":n,"cancelledBy":"api:retry"}` 收尾，再重试。
+已完成的回合是 `409 conflict`：重复它会重复它的副作用。同一个 key 重放返回 `200`
+与 `"deduplicated":true`；首次接受为 `202`，形状与 §4.6 相同的
+`{"seq","accepted","deduplicated"}`。其余错误与 §4.6 相同：没有 key 是 `428`，会话
+已结束是 `409`，触发限流是 `429`，本进程没有 runner 是 `503`。
 
 ### 4.7 `POST /api/sessions/{id}/approvals/{approvalId}`
 

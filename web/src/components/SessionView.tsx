@@ -3,7 +3,7 @@
 // The store owns all state; this component subscribes with
 // useSyncExternalStore and re-renders once per published frame (the store
 // batches to requestAnimationFrame, see state/sessionStore.ts).
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { HearthApi, OutgoingAttachment } from '../api/client';
 import type { CapabilityReport } from '../api/capabilities';
@@ -13,6 +13,7 @@ import type { ApprovalDecision } from '../api/types';
 import type { SubagentRow, SubagentTree } from '../api/subagents';
 import { SessionStore } from '../state/sessionStore';
 import type { Row } from '../state/rows';
+import { lastFailedTurn } from '../state/retryTurn';
 import type { WorkbenchesStore } from '../state/workbenches';
 import type { SessionUtilityPanel } from './SessionUtilities';
 import { ApprovalDialog } from './ApprovalDialog';
@@ -352,6 +353,22 @@ export function SessionView({
   );
   const steer = useCallback((text: string) => store.steerTurn(text), [store]);
   const stop = useCallback(() => store.cancelTurn(), [store]);
+  // A ref, not only state: two clicks in the same tick both run before React
+  // commits `disabled`, and each POST would carry a fresh idempotency key.
+  const retryingRef = useRef(false);
+  const [retrying, setRetrying] = useState(false);
+  const retryTarget = useMemo(() => lastFailedTurn(state.rows), [state.rows]);
+  const retryLastTurn = useCallback(async () => {
+    if (retryingRef.current) return;
+    retryingRef.current = true;
+    setRetrying(true);
+    try {
+      await store.retryLastTurn();
+    } finally {
+      retryingRef.current = false;
+      setRetrying(false);
+    }
+  }, [store]);
   const runCommand = useCallback(
     (command: Parameters<typeof store.runCommand>[0]) => store.runCommand(command),
     [store],
@@ -656,6 +673,27 @@ export function SessionView({
 
       {state.pendingApproval !== null && (
         <ApprovalDialog pending={state.pendingApproval} onDecide={decide} />
+      )}
+
+      {/* The newest turn failed, or the operator stopped it: offer exactly one
+          action, and only when no turn is open. The server still decides; this
+          banner is the visible half of the same rule. */}
+      {retryTarget !== null && state.status === 'idle' && (
+        <div className="banner banner-warn retry-turn" role="status">
+          <p className="banner-detail">
+            {ui('第 {turn} 轮没有完成，可以重跑这一轮。', { turn: String(retryTarget.turn) })}
+          </p>
+          <div className="banner-actions">
+            <button
+              type="button"
+              className="link-button"
+              disabled={retrying}
+              onClick={() => void retryLastTurn()}
+            >
+              {retrying ? ui('重试中…') : ui('重试上一轮')}
+            </button>
+          </div>
+        </div>
       )}
 
       {/* 统计条在 composer 上方（DSH 的 dock 位置）；它只报日志里记下的事。 */}

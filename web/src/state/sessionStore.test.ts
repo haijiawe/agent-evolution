@@ -350,6 +350,35 @@ describe('SessionStore.steerTurn', () => {
   });
 });
 
+describe('SessionStore.retryLastTurn', () => {
+  it('calls the endpoint through the api object so a class method keeps its receiver', async () => {
+    const api = fakeApi();
+    let receiver: unknown = null;
+    api.retryLastTurn = async function (this: HearthApi, id: string) {
+      receiver = this;
+      expect(id).toBe('sess-1');
+      return { seq: 7, accepted: true, deduplicated: false };
+    };
+    const store = storeFor(api);
+
+    await expect(store.retryLastTurn()).resolves.toBe(true);
+    expect(receiver).toBe(api);
+    expect(store.getSnapshot().actionError).toBeNull();
+  });
+
+  it('reports a conflict and keeps it visible as actionError', async () => {
+    const api = fakeApi({
+      retryLastTurn: vi.fn(async () => {
+        throw new ApiError('conflict', 'the last turn did not fail', 409);
+      }),
+    });
+    const store = storeFor(api);
+
+    await expect(store.retryLastTurn()).resolves.toBe(false);
+    expect(store.getSnapshot().actionError).toBe('conflict: the last turn did not fail');
+  });
+});
+
 describe('SessionStore.cancelTurn', () => {
   it('posts to /cancel for this session and resolves true', async () => {
     const api = fakeApi();
