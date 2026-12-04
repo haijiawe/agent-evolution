@@ -18,6 +18,7 @@ import type { JSX } from 'react';
 import { captureToken, HearthClient } from '../api/client';
 import type { Activity, ActivityCall, Plan, PlanItem } from '../api/client';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 import './morrow-todos.css';
 
 /** 面板只用的两个读取调用；MorrowShell 继续按 model + onClose 调用，签名不变。 */
@@ -48,9 +49,9 @@ function failureText(failure: unknown, fallback: string): string {
 
 /** 计划状态的人话和颜色档。未知词原样保留，不猜成「待办」。 */
 export function todoStatusText(status: string): string {
-  if (status === 'completed') return '已完成';
-  if (status === 'in_progress') return '进行中';
-  if (status === 'pending') return '待办';
+  if (status === 'completed') return ui('morrow.todos.status.completed');
+  if (status === 'in_progress') return ui('morrow.todos.status.inProgress');
+  if (status === 'pending') return ui('morrow.todos.status.pending');
   return status;
 }
 
@@ -66,15 +67,18 @@ export function planSummary(plan: Plan): string {
   const total = plan.todos.length;
   const done = plan.todos.filter((item) => item.status === 'completed').length;
   const active = plan.todos.filter((item) => item.status === 'in_progress').length;
-  const base = '第 ' + String(done) + ' / ' + String(total) + ' 步已完成';
-  return active === 0 ? base : base + ' · ' + String(active) + ' 进行中';
+  const base =
+    active === 0
+      ? ui('morrow.todos.summary', { v1: done, v2: total })
+      : ui('morrow.todos.summaryActive', { v1: done, v2: total, v3: active });
+  return base;
 }
 
 /** 活动状态的人话。running 说的是「日志里没有结果」，不是「还在跑」。 */
 export function activityStateText(state: string): string {
-  if (state === 'ok') return '成功';
-  if (state === 'error') return '失败';
-  if (state === 'running') return '运行中';
+  if (state === 'ok') return ui('morrow.todos.activity.ok');
+  if (state === 'error') return ui('morrow.todos.activity.error');
+  if (state === 'running') return ui('morrow.todos.activity.running');
   return state;
 }
 
@@ -102,11 +106,11 @@ export function MorrowTodos({ model, onClose, source }: MorrowTodosProps): JSX.E
     void Promise.allSettled([plan, activity]).then(([planResult, activityResult]) => {
       if (!live) return;
       if (planResult.status === 'rejected') {
-        setOutcome({ kind: 'failed', message: failureText(planResult.reason, '读取计划失败。') });
+        setOutcome({ kind: 'failed', message: failureText(planResult.reason, ui('morrow.todos.readPlanFailed')) });
         return;
       }
       if (activityResult.status === 'rejected') {
-        setOutcome({ kind: 'failed', message: failureText(activityResult.reason, '读取工具活动失败。') });
+        setOutcome({ kind: 'failed', message: failureText(activityResult.reason, ui('morrow.todos.readActivityFailed')) });
         return;
       }
       const value: Plan = planResult.value;
@@ -131,31 +135,26 @@ export function MorrowTodos({ model, onClose, source }: MorrowTodosProps): JSX.E
     if (sessionId === null) {
       return (
         <div className="mo-canvas-empty">
-          <p className="mo-canvas-empty-title">没有选中的会话</p>
-          <p className="mo-canvas-empty-hint">
-            计划属于一个会话：服务端从那个会话的日志里折出它，没有会话就没有日志可读。
-          </p>
+          <p className="mo-canvas-empty-title">{ui('morrow.todos.emptyNoSession.title')}</p>
+          <p className="mo-canvas-empty-hint">{ui('morrow.todos.emptyNoSession.hint')}</p>
         </div>
       );
     }
     if (outcome.kind === 'loading') {
       return (
         <p className="mo-todos-loading" role="status">
-          正在读取计划与工具活动…
+          {ui('morrow.todos.loading')}
         </p>
       );
     }
     if (outcome.kind === 'failed') {
       return (
         <div className="mo-todos-error" role="status">
-          <p className="mo-todos-error-title">读不到这个会话的计划</p>
+          <p className="mo-todos-error-title">{ui('morrow.todos.errorTitle')}</p>
           <p className="mo-todos-error-body">{outcome.message}</p>
-          <p className="mo-todos-note">
-            这不代表这个会话没有计划 —— 只是这一次没读到。日志读坏了（500 log_read_failed）
-            与日志不存在（404 not_found）说的是两件事。
-          </p>
+          <p className="mo-todos-note">{ui('morrow.todos.errorNote')}</p>
           <button type="button" className="mo-todos-action" onClick={retry}>
-            再读一次
+            {ui('morrow.todos.retry')}
           </button>
         </div>
       );
@@ -163,23 +162,22 @@ export function MorrowTodos({ model, onClose, source }: MorrowTodosProps): JSX.E
     if (outcome.kind === 'none') {
       return (
         <div className="mo-todos-none">
-          <p className="mo-todos-none-title">这个会话还没有写过计划</p>
-          <p className="mo-todos-none-hint">
-            没有读到计划不是错误：日志里还没有一次带可读列表的 todo_write。
-            这一句说的是「没有」，不是「没读到」。
-          </p>
+          <p className="mo-todos-none-title">{ui('morrow.todos.noneTitle')}</p>
+          <p className="mo-todos-none-hint">{ui('morrow.todos.noneHint')}</p>
         </div>
       );
     }
     const { plan, calls } = outcome;
     const items: readonly PlanItem[] = plan.todos;
-    const summary = items.length === 0 ? '计划已清空' : planSummary(plan);
+    const summary = items.length === 0 ? ui('morrow.todos.cleared') : planSummary(plan);
     return (
       <div className="mo-todos-body">
         <p className="mo-todos-summary" role="status">
           {summary}
         </p>
-        <span className="mo-todos-meta mo-mono">计划来自日志第 {String(plan.updatedAtSeq)} 行</span>
+        <span className="mo-todos-meta mo-mono">
+          {ui('morrow.todos.meta', { v1: plan.updatedAtSeq })}
+        </span>
         <ul className="mo-todos-list">
           {items.map((item, index) => (
             <li key={index} className={'mo-todos-item ' + todoStatusClass(item.status)}>
@@ -192,9 +190,9 @@ export function MorrowTodos({ model, onClose, source }: MorrowTodosProps): JSX.E
             </li>
           ))}
         </ul>
-        <h3 className="mo-todos-section">工具活动</h3>
+        <h3 className="mo-todos-section">{ui('morrow.todos.activityTitle')}</h3>
         {calls.length === 0 ? (
-          <p className="mo-todos-activity-empty">日志里还没有工具调用。</p>
+          <p className="mo-todos-activity-empty">{ui('morrow.todos.activityEmpty')}</p>
         ) : (
           <ul className="mo-todos-activity">
             {calls.map((call) => (
@@ -205,7 +203,7 @@ export function MorrowTodos({ model, onClose, source }: MorrowTodosProps): JSX.E
                 <span className="mo-todos-state">{activityStateText(call.state)}</span>
                 <span className="mo-todos-seq mo-mono">seq {String(call.seq)}</span>
                 {call.state === 'running' ? (
-                  <span className="mo-todos-running-note">日志里没有这次调用的结果</span>
+                  <span className="mo-todos-running-note">{ui('morrow.todos.runningNote')}</span>
                 ) : null}
               </li>
             ))}
@@ -216,12 +214,17 @@ export function MorrowTodos({ model, onClose, source }: MorrowTodosProps): JSX.E
   };
 
   return (
-    <section className="mo-canvas-track" aria-label="计划">
+    <section className="mo-canvas-track" aria-label={ui('morrow.todos.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">计划</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.todos.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">{body()}</div>

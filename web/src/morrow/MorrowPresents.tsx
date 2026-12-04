@@ -9,6 +9,7 @@
 //      按钮——预览里没有文件读取能力，做了就是点了没反应。
 import type { JSX } from 'react';
 import type { MorrowPresent } from './types';
+import { t as ui } from '../i18n';
 
 export interface MorrowPresentsProps {
   presents: readonly MorrowPresent[];
@@ -23,7 +24,7 @@ function formatBytes(bytes: number): string {
 }
 
 function formatWhen(ts: number): string {
-  if (ts <= 0) return '无时间戳';
+  if (ts <= 0) return ui('morrow.presents.noTimestamp');
   const date = new Date(ts);
   const pad = (n: number): string => String(n).padStart(2, '0');
   return String(date.getFullYear()) + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
@@ -37,19 +38,24 @@ function baseName(path: string): string {
 
 export function MorrowPresents({ presents, onClose }: MorrowPresentsProps): JSX.Element {
   return (
-    <section className="mo-canvas-track" aria-label="交付清单">
+    <section className="mo-canvas-track" aria-label={ui('morrow.presents.aria')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">交付清单</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.presents.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.presents.collapse')}
+        >
+          {ui('morrow.presents.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
         {presents.length === 0 ? (
           <div className="mo-canvas-empty">
-            <p className="mo-canvas-empty-title">还没有交付</p>
-            <p className="mo-canvas-empty-hint">模型还没有用 present 交过文件。</p>
+            <p className="mo-canvas-empty-title">{ui('morrow.presents.emptyTitle')}</p>
+            <p className="mo-canvas-empty-hint">{ui('morrow.presents.emptyHint')}</p>
           </div>
         ) : (
           <ul className="mo-present-list">

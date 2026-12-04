@@ -25,6 +25,7 @@ import type { JSX } from 'react';
 import { captureToken, HearthClient } from '../api/client';
 import type { GitChange, GitFileDiff, GitRevert } from '../api/client';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 import './morrow-git.css';
 
 /**
@@ -39,7 +40,7 @@ const MAX_DIFF_LINES = 6000;
 interface StatusWord {
   letter: string;
   tone: string;
-  label: string;
+  key: string;
 }
 
 /**
@@ -49,13 +50,13 @@ interface StatusWord {
  * 「翻译成人话」，不重新定义一个状态。
  */
 const STATUS_WORDS: Readonly<Record<string, StatusWord>> = {
-  modified: { letter: 'M', tone: 'mod', label: '修改' },
-  added: { letter: 'A', tone: 'new', label: '新增' },
-  deleted: { letter: 'D', tone: 'del', label: '删除' },
-  renamed: { letter: 'R', tone: 'move', label: '重命名' },
-  untracked: { letter: '?', tone: 'untracked', label: '未跟踪' },
-  conflicted: { letter: '!', tone: 'conflict', label: '冲突' },
-  unchanged: { letter: '=', tone: 'clean', label: '未变化' },
+  modified: { letter: 'M', tone: 'mod', key: 'morrow.git.status.modified' },
+  added: { letter: 'A', tone: 'new', key: 'morrow.git.status.added' },
+  deleted: { letter: 'D', tone: 'del', key: 'morrow.git.status.deleted' },
+  renamed: { letter: 'R', tone: 'move', key: 'morrow.git.status.renamed' },
+  untracked: { letter: '?', tone: 'untracked', key: 'morrow.git.status.untracked' },
+  conflicted: { letter: '!', tone: 'conflict', key: 'morrow.git.status.conflicted' },
+  unchanged: { letter: '=', tone: 'clean', key: 'morrow.git.status.unchanged' },
 };
 
 /**
@@ -67,7 +68,7 @@ const STATUS_WORDS: Readonly<Record<string, StatusWord>> = {
 function statusWord(status: string): StatusWord {
   const known = STATUS_WORDS[status];
   if (known !== undefined) return known;
-  return { letter: '·', tone: 'mod', label: status === '' ? '未知' : status };
+  return { letter: '·', tone: 'mod', key: status === '' ? 'morrow.git.status.unknown' : status };
 }
 
 /** 差异里一行的种类。着色只看这一层。 */
@@ -144,7 +145,7 @@ function defaultListChanges(sessionId: string): Promise<GitChange[]> {
     .diff(sessionId)
     .then((answer) => {
       if (Array.isArray(answer)) return answer;
-      throw new Error('服务端没有按列表回答 /diff。');
+      throw new Error(ui('morrow.git.badListShape'));
     });
 }
 
@@ -152,7 +153,7 @@ function defaultReadDiff(sessionId: string, path: string): Promise<GitFileDiff> 
   return http()
     .diff(sessionId, path)
     .then((answer) => {
-      if (Array.isArray(answer)) throw new Error('服务端没有按单个文件回答 /diff。');
+      if (Array.isArray(answer)) throw new Error(ui('morrow.git.badFileShape'));
       return answer;
     });
 }
@@ -175,7 +176,7 @@ function DiffLines({ text }: { text: string }): JSX.Element {
   }, [text]);
   return (
     <>
-      <div className="mo-git-diff" aria-label="文件差异">
+      <div className="mo-git-diff" aria-label={ui('morrow.git.diffAria')}>
         {lines.slice(0, MAX_DIFF_LINES).map((line, index) => (
           <div key={index} className={'mo-git-line is-' + lineKind(line)}>
             {/* 空行也要占一行的高度：跳过它会让差异的上下对不齐。 */}
@@ -185,7 +186,7 @@ function DiffLines({ text }: { text: string }): JSX.Element {
       </div>
       {lines.length > MAX_DIFF_LINES ? (
         <p className="mo-git-note">
-          界面仅渲染前 {MAX_DIFF_LINES} 行（这份差异共 {lines.length} 行）。
+          {ui('morrow.git.renderedCap', { v1: MAX_DIFF_LINES, v2: lines.length })}
         </p>
       ) : null}
     </>
@@ -251,7 +252,7 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
         if (!live) return;
         // 失败时**不画空列表**：那会把「没读到」读成「工作区是干净的」。
         setChanges(null);
-        setListError(failureText(failure, '读取改动列表失败。'));
+        setListError(failureText(failure, ui('morrow.git.listFailed')));
       },
     );
     return () => {
@@ -277,7 +278,7 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
       (failure: unknown) => {
         if (!live) return;
         setDiff(null);
-        setDiffError(failureText(failure, '读取差异失败。'));
+        setDiffError(failureText(failure, ui('morrow.git.diffFailed')));
       },
     );
     return () => {
@@ -304,13 +305,13 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
     setNotice(null);
     call(sessionId, path).then(
       (done) => {
-        setNotice('已把 ' + done.path + ' 恢复到已提交的版本（' + String(done.bytes) + ' 字节）。');
+        setNotice(ui('morrow.git.revertNotice', { v1: done.path, v2: done.bytes }));
         // 列表与这一格都要重读：恢复之后两者都不再是刚才的样子。
         setListReload((n) => n + 1);
         setDiffReload((n) => n + 1);
       },
       (failure: unknown) => {
-        setRevertError(failureText(failure, '恢复失败。'));
+        setRevertError(failureText(failure, ui('morrow.git.revertFailed')));
       },
     );
   };
@@ -319,38 +320,31 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
     if (sessionId === null) {
       return (
         <div className="mo-canvas-empty">
-          <p className="mo-canvas-empty-title">没有选中的会话</p>
-          <p className="mo-canvas-empty-hint">
-            改动属于一个会话：服务端从那个会话的日志里读它工作的目录，再从那里问 git。
-          </p>
+          <p className="mo-canvas-empty-title">{ui('morrow.git.emptyNoSession.title')}</p>
+          <p className="mo-canvas-empty-hint">{ui('morrow.git.emptyNoSession.hint')}</p>
         </div>
       );
     }
     if (listError !== null) {
       return (
         <div className="mo-git-error" role="status">
-          <p className="mo-git-error-title">读不到改动列表</p>
+          <p className="mo-git-error-title">{ui('morrow.git.listError.title')}</p>
           <p className="mo-git-error-body">{listError}</p>
-          <p className="mo-git-note">
-            这不代表工作区没有改动 —— 只是这次没读到。
-          </p>
+          <p className="mo-git-note">{ui('morrow.git.listError.note')}</p>
           <button type="button" className="mo-git-action" onClick={() => setListReload((n) => n + 1)}>
-            重试
+            {ui('morrow.git.retry')}
           </button>
         </div>
       );
     }
     if (changes === null) {
-      return <p className="mo-git-loading">正在读取改动…</p>;
+      return <p className="mo-git-loading">{ui('morrow.git.loadingList')}</p>;
     }
     if (changes.length === 0) {
       return (
         <div className="mo-canvas-empty">
-          <p className="mo-canvas-empty-title">工作区没有改动</p>
-          <p className="mo-canvas-empty-hint">
-            这份列表来自 git：要么没有未提交的改动，要么这个工作区根本不是 git 仓库 ——
-            服务端对两种情况的回答都是空列表。
-          </p>
+          <p className="mo-canvas-empty-title">{ui('morrow.git.empty.title')}</p>
+          <p className="mo-canvas-empty-hint">{ui('morrow.git.empty.hint')}</p>
         </div>
       );
     }
@@ -373,14 +367,14 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
                     setNotice(null);
                   }}
                 >
-                  <span className={'mo-git-chip is-' + word.tone} title={word.label} aria-hidden="true">
+                  <span className={'mo-git-chip is-' + word.tone} title={ui(word.key)} aria-hidden="true">
                     {word.letter}
                   </span>
                   <span className="mo-git-label">
                     <span className="mo-git-path mo-mono mo-truncate" title={row.path}>
                       {row.path}
                     </span>
-                    <span className="mo-git-state">{word.label}</span>
+                    <span className="mo-git-state">{ui(word.key)}</span>
                   </span>
                   <span className="mo-git-stat mo-mono">
                     <span className="mo-git-plus">+{row.additions}</span>
@@ -391,9 +385,9 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
             );
           })}
         </ul>
-        <section className="mo-git-detail" aria-label="文件差异">
+        <section className="mo-git-detail" aria-label={ui('morrow.git.diffAria')}>
           {selected === null ? (
-            <p className="mo-git-hint">选择一个文件查看差异。</p>
+            <p className="mo-git-hint">{ui('morrow.git.selectFile')}</p>
           ) : (
             <>
               <div className="mo-git-diff-head">
@@ -408,35 +402,33 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
                     onClick={() => setConfirming(true)}
                     disabled={active === null}
                   >
-                    恢复
+                    {ui('morrow.git.revert')}
                   </button>
                 )}
               </div>
               {active !== null && active.status === 'untracked' ? (
-                <p className="mo-git-note">
-                  这个文件还没被 git 跟踪，没有可恢复的已提交版本 —— 删掉它就是删除，不是恢复，服务端会拒绝。
-                </p>
+                <p className="mo-git-note">{ui('morrow.git.untrackedNote')}</p>
               ) : null}
               {confirming ? (
-                <div className="mo-git-confirm" role="alertdialog" aria-label="恢复确认">
+                <div className="mo-git-confirm" role="alertdialog" aria-label={ui('morrow.git.confirm.aria')}>
                   <span className="mo-git-confirm-text">
-                    把「{selected}」恢复到已提交的版本？工作区里的改动会丢掉。
+                    {ui('morrow.git.confirm.text', { v1: selected })}
                   </span>
                   <button type="button" className="mo-git-mini" onClick={() => setConfirming(false)}>
-                    取消
+                    {ui('morrow.git.confirm.cancel')}
                   </button>
                   <button
                     type="button"
                     className="mo-git-mini is-danger"
                     onClick={() => requestRevert(selected)}
                   >
-                    确定恢复
+                    {ui('morrow.git.confirm.confirm')}
                   </button>
                 </div>
               ) : null}
               {revertError !== null ? (
                 <div className="mo-git-error" role="status">
-                  <p className="mo-git-error-title">恢复失败</p>
+                  <p className="mo-git-error-title">{ui('morrow.git.revertError.title')}</p>
                   <p className="mo-git-error-body">{revertError}</p>
                 </div>
               ) : null}
@@ -447,31 +439,27 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
               ) : null}
               {diffError !== null ? (
                 <div className="mo-git-error" role="status">
-                  <p className="mo-git-error-title">读不到这个文件的差异</p>
+                  <p className="mo-git-error-title">{ui('morrow.git.diffError.title')}</p>
                   <p className="mo-git-error-body">{diffError}</p>
                   <button
                     type="button"
                     className="mo-git-action"
                     onClick={() => setDiffReload((n) => n + 1)}
                   >
-                    重试
+                    {ui('morrow.git.retry')}
                   </button>
                 </div>
               ) : diff === null ? (
-                <p className="mo-git-loading">正在读取差异…</p>
+                <p className="mo-git-loading">{ui('morrow.git.loadingDiff')}</p>
               ) : diff.text.trim() === '' ? (
-                <p className="mo-git-hint">这个文件没有可显示的文本差异。</p>
+                <p className="mo-git-hint">{ui('morrow.git.noTextDiff')}</p>
               ) : (
                 <div className="mo-git-diff-wrap">
                   {isBinaryText(diff.text) ? (
-                    <p className="mo-git-note">
-                      二进制文件：服务端只给了一行说明，不渲染字节 —— 一张 PNG 的差异是噪声。
-                    </p>
+                    <p className="mo-git-note">{ui('morrow.git.binaryNote')}</p>
                   ) : null}
                   {diff.truncated ? (
-                    <p className="mo-git-note">
-                      服务端把这份差异截到了 1 MiB，下面的内容不完整。
-                    </p>
+                    <p className="mo-git-note">{ui('morrow.git.truncatedNote')}</p>
                   ) : null}
                   <DiffLines text={diff.text} />
                 </div>
@@ -485,28 +473,29 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
 
   const historyView = (): JSX.Element => (
     <div className="mo-canvas-empty">
-      <p className="mo-canvas-empty-title">后端没有提供提交历史</p>
-      <p className="mo-canvas-empty-hint">
-        {'Hearth 只开了一条读改动的路由（GET /api/sessions/{id}/diff），没有任何返回 git log 的接口。'}
-      </p>
-      <p className="mo-canvas-empty-hint">
-        这一格因此只说明这件事，不画一条假时间线：一条编出来的提交记录比一片空白更难被识破。
-      </p>
-      <p className="mo-git-note">要看历史：在这个工作区的终端里跑 git log。</p>
+      <p className="mo-canvas-empty-title">{ui('morrow.git.history.title')}</p>
+      <p className="mo-canvas-empty-hint">{ui('morrow.git.history.hint')}</p>
+      <p className="mo-canvas-empty-hint">{ui('morrow.git.history.why')}</p>
+      <p className="mo-git-note">{ui('morrow.git.history.note')}</p>
     </div>
   );
 
   return (
-    <section className="mo-canvas-track" aria-label="改动">
+    <section className="mo-canvas-track" aria-label={ui('morrow.git.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">改动</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.git.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       {/* 两个 tab 的措辞与顺序照搬参考实现：改动在前，历史在后。 */}
-      <div className="mo-git-tabs" role="tablist" aria-label="改动视图">
+      <div className="mo-git-tabs" role="tablist" aria-label={ui('morrow.git.tabsAria')}>
         <button
           type="button"
           role="tab"
@@ -514,7 +503,7 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
           className={'mo-git-tab' + (tab === 'changes' ? ' is-active' : '')}
           onClick={() => setTab('changes')}
         >
-          改动
+          {ui('morrow.git.tabs.changes')}
           {changes !== null && changes.length > 0 ? (
             <span className="mo-git-count mo-mono">{changes.length}</span>
           ) : null}
@@ -526,7 +515,7 @@ export function MorrowGit({ model, onClose, listChanges, readDiff, revert }: Mor
           className={'mo-git-tab' + (tab === 'history' ? ' is-active' : '')}
           onClick={() => setTab('history')}
         >
-          历史
+          {ui('morrow.git.tabs.history')}
         </button>
       </div>
       <div className="mo-canvas-body mo-git-body">

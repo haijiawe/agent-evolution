@@ -13,6 +13,7 @@ import type { JSX } from 'react';
 import { captureToken, HearthClient } from '../api/client';
 import type { TeamBoardReport, TeamTask } from '../api/teams';
 import { flatten, type SubagentRow, type SubagentTree } from '../api/subagents';
+import { t as ui } from '../i18n';
 import './morrow-superagent.css';
 
 /** 面板只碰两个 GET，收窄接口而不是收整个 HearthApi，测试只需伪造这两个。 */
@@ -42,13 +43,14 @@ function reason(failure: unknown): string {
 
 /** TaskView 的三种状态在 wire 上是 pending / in_progress / completed。 */
 const STATUS_LABEL: Record<string, string> = {
-  pending: '就绪',
-  in_progress: '运行中',
-  completed: '已完成',
+  pending: 'morrow.sa.status.pending',
+  in_progress: 'morrow.sa.status.inProgress',
+  completed: 'morrow.sa.status.completed',
 };
 
 function statusLabel(status: string): string {
-  return STATUS_LABEL[status] ?? status;
+  const key = STATUS_LABEL[status];
+  return key === undefined ? status : ui(key);
 }
 
 /** 状态前缀色用类名标出，而不是靠图标：看板是只读的，颜色只负责区分。 */
@@ -88,9 +90,13 @@ function TaskRow({ task }: { task: TeamTask }): JSX.Element {
       </button>
       {open ? (
         <div id={detailsId} className="mo-sa-detail">
-          <p className="mo-sa-detail-line">任务 {task.id || '（无 id）'}</p>
-          <p className="mo-sa-detail-line">状态 {statusLabel(task.status)}</p>
-          <p className="mo-sa-detail-line">负责人 {task.owner ?? '未分配'}</p>
+          <p className="mo-sa-detail-line">
+            {ui('morrow.sa.taskId', { v1: task.id || ui('morrow.sa.noId') })}
+          </p>
+          <p className="mo-sa-detail-line">{ui('morrow.sa.statusLine', { v1: statusLabel(task.status) })}</p>
+          <p className="mo-sa-detail-line">
+            {ui('morrow.sa.owner', { v1: task.owner ?? ui('morrow.sa.unassigned') })}
+          </p>
         </div>
       ) : null}
     </li>
@@ -104,10 +110,10 @@ function MemberRow({ row }: { row: SubagentRow }): JSX.Element {
   const state = row.diagnostic !== undefined
     ? row.diagnostic.kind
     : row.timing === undefined
-      ? '未知'
+      ? ui('morrow.sa.state.unknown')
       : row.timing.active
-        ? '运行中'
-        : '已结束';
+        ? ui('morrow.sa.state.running')
+        : ui('morrow.sa.state.finished');
   return (
     <li className="mo-sa-member">
       <button
@@ -123,8 +129,8 @@ function MemberRow({ row }: { row: SubagentRow }): JSX.Element {
       </button>
       {open ? (
         <div id={detailsId} className="mo-sa-detail">
-          <p className="mo-sa-detail-line">会话 {row.sessionId}</p>
-          <p className="mo-sa-detail-line">路径 {row.path}</p>
+          <p className="mo-sa-detail-line">{ui('morrow.sa.session', { v1: row.sessionId })}</p>
+          <p className="mo-sa-detail-line">{ui('morrow.sa.path', { v1: row.path })}</p>
           {row.diagnostic === undefined ? null : (
             <p className="mo-sa-detail-line">{row.diagnostic.kind}：{row.diagnostic.detail}</p>
           )}
@@ -195,51 +201,58 @@ export function MorrowSuperAgent({ sessionId, source, onClose }: MorrowSuperAgen
   const hasData = members.length > 0 || allTasks.length > 0;
 
   return (
-    <section className="mo-canvas-track" aria-label="协作">
+    <section className="mo-canvas-track" aria-label={ui('morrow.sa.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">协作</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.sa.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
         <p className="mo-sa-note">
-          这个面板只读；运行中的任务由 CLI 的 <code>hearth team</code> 管理。
+          {ui('morrow.sa.notePrefix')}
+          <code>hearth team</code>
+          {ui('morrow.sa.noteSuffix')}
         </p>
 
         {loading ? (
-          <p className="mo-sa-loading">正在读取子代理与看板…</p>
+          <p className="mo-sa-loading">{ui('morrow.sa.loading')}</p>
         ) : (
           <>
             {treeError === null ? null : (
               <div className="mo-sa-error" role="status">
-                <p className="mo-sa-error-title">子代理读不到</p>
+                <p className="mo-sa-error-title">{ui('morrow.sa.treeError')}</p>
                 <p className="mo-sa-error-body">{treeError}</p>
               </div>
             )}
             {boardsError === null ? null : (
               <div className="mo-sa-error" role="status">
-                <p className="mo-sa-error-title">看板读不到</p>
+                <p className="mo-sa-error-title">{ui('morrow.sa.boardError')}</p>
                 <p className="mo-sa-error-body">{boardsError}</p>
               </div>
             )}
 
-            {noData ? (
-              <p className="mo-sa-empty">
-                没有成员，也没有看板任务。
-              </p>
-            ) : null}
+            {noData ? <p className="mo-sa-empty">{ui('morrow.sa.empty')}</p> : null}
 
             {hasData ? (
               <>
                 <p className="mo-sa-summary">
-                  成员 {members.length} · 任务 {allTasks.length} · 已完成 {doneTasks}
+                  {ui('morrow.sa.summary', {
+                    v1: members.length,
+                    v2: allTasks.length,
+                    v3: doneTasks,
+                  })}
                 </p>
 
                 {members.length === 0 ? null : (
                   <div className="mo-sa-group">
-                    <h3 className="mo-sa-group-title">成员</h3>
+                    <h3 className="mo-sa-group-title">{ui('morrow.sa.members')}</h3>
                     <ul className="mo-sa-list">
                       {members.map((row) => (
                         <MemberRow key={row.sessionId} row={row} />
@@ -250,7 +263,7 @@ export function MorrowSuperAgent({ sessionId, source, onClose }: MorrowSuperAgen
 
                 {allTasks.length === 0 ? null : (
                   <div className="mo-sa-group">
-                    <h3 className="mo-sa-group-title">任务</h3>
+                    <h3 className="mo-sa-group-title">{ui('morrow.sa.tasks')}</h3>
                     <ul className="mo-sa-list">
                       {allTasks.map((task, index) => (
                         <TaskRow key={task.id + ':' + String(index)} task={task} />

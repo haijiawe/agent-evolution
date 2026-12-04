@@ -3,6 +3,7 @@ import type { JSX } from 'react';
 import { captureToken, HearthClient, type SearchReport, type SearchHit } from '../api/client';
 import type { MorrowShellModel } from './types';
 import { SearchIcon } from './icons';
+import { t as ui } from '../i18n';
 import './morrow-find.css';
 
 /**
@@ -166,12 +167,17 @@ export function MorrowFind({ source, onClose }: MorrowFindProps): JSX.Element {
   );
 
   return (
-    <section className="mo-canvas-track" aria-label="查找">
+    <section className="mo-canvas-track" aria-label={ui('morrow.find.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">查找</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.find.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
@@ -182,8 +188,8 @@ export function MorrowFind({ source, onClose }: MorrowFindProps): JSX.Element {
             type="search"
             className="mo-find-input"
             value={query}
-            placeholder="搜索所有会话里的消息…"
-            aria-label="搜索所有会话"
+            placeholder={ui('morrow.find.placeholder')}
+            aria-label={ui('morrow.find.searchAria')}
             spellCheck={false}
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}
@@ -192,35 +198,33 @@ export function MorrowFind({ source, onClose }: MorrowFindProps): JSX.Element {
 
         {outcome.kind === 'idle' ? (
           <div className="mo-find-idle">
-            <p className="mo-find-idle-title">跨会话查找</p>
-            <p className="mo-find-idle-hint">
-              输入关键词，在所有会话的消息里按子串查找。空查询不会发出去——服务端拒绝它，界面也不假装搜过一次。
-            </p>
+            <p className="mo-find-idle-title">{ui('morrow.find.idleTitle')}</p>
+            <p className="mo-find-idle-hint">{ui('morrow.find.idleHint')}</p>
           </div>
         ) : outcome.kind === 'loading' ? (
           <p className="mo-find-loading" role="status">
-            正在搜索「{outcome.query}」…
+            {ui('morrow.find.loading', { v1: outcome.query })}
           </p>
         ) : outcome.kind === 'failed' ? (
           <div className="mo-find-error" role="status">
-            <p className="mo-find-error-title">搜索失败</p>
+            <p className="mo-find-error-title">{ui('morrow.find.errorTitle')}</p>
             <p className="mo-find-error-body">{outcome.message}</p>
-            <p className="mo-find-note">
-              这不代表没有匹配的会话——只是这一次没读到。下面没有扫描结果，别把它当成「没有」。
-            </p>
+            <p className="mo-find-note">{ui('morrow.find.errorNote')}</p>
             <button type="button" className="mo-find-retry" onClick={retry}>
-              再搜一次
+              {ui('morrow.find.retry')}
             </button>
           </div>
         ) : (
           <>
             {outcome.report.hits.length === 0 ? (
               <div className="mo-find-empty">
-                <p className="mo-find-empty-title">没有找到「{needle}」</p>
+                <p className="mo-find-empty-title">
+                  {ui('morrow.find.emptyTitle', { v1: needle })}
+                </p>
                 <p className="mo-find-empty-hint">
                   {outcome.report.sessions === 0
-                    ? '一个会话都没读到：先看看数据目录里有没有会话日志。'
-                    : '已经扫过这些会话，确实没有含这几个字的消息。换一个更短的关键词再试。'}
+                    ? ui('morrow.find.emptyNoSessions')
+                    : ui('morrow.find.emptyNoMatch')}
                 </p>
               </div>
             ) : (
@@ -252,16 +256,22 @@ export function MorrowFind({ source, onClose }: MorrowFindProps): JSX.Element {
             )}
             {/* 统计行常驻，零命中时也画：它回答「没找到」是扫过后的事实还是没扫到。 */}
             <p className="mo-find-stats">
-              扫描 {outcome.report.sessions} 个会话，命中 {outcome.report.hits.length} 条
+              {ui('morrow.find.stats', {
+                v1: outcome.report.sessions,
+                v2: outcome.report.hits.length,
+              })}
               {outcome.report.truncated ? (
-                <span className="mo-find-truncated"> · 已截断：到了上限就没再往下扫，后面可能还有</span>
+                <span className="mo-find-truncated">{ui('morrow.find.truncated')}</span>
               ) : null}
             </p>
             {/* diagnostics 单独一块。读不了的会话不是命中，更不是「没有命中」：
                 一个 32 MiB 的文件被跳过时，不写这句就是在骗读者说那条会话不存在。 */}
             {(outcome.report.diagnostics ?? []).length > 0 ? (
-              <section className="mo-find-diagnostics" aria-label="这些会话这次没读到">
-                <p className="mo-find-diagnostics-title">这些会话这次没读到</p>
+              <section
+                className="mo-find-diagnostics"
+                aria-label={ui('morrow.find.diagnosticsAria')}
+              >
+                <p className="mo-find-diagnostics-title">{ui('morrow.find.diagnosticsTitle')}</p>
                 <ul className="mo-find-diagnostics-list">
                   {(outcome.report.diagnostics ?? []).map((line, index) => (
                     <li key={index}>{line}</li>

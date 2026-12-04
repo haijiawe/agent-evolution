@@ -122,6 +122,23 @@
   list-style: none;
 }
 
+/* 会话清单默认只露最近四条，其余由「显示全部」展开：一屏半行截断比折叠更糟。 */
+.morrow-root .mo-proj-more {
+  display: inline-flex;
+  margin: 6px 0 0;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--gold);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.morrow-root .mo-proj-more:hover {
+  text-decoration: underline;
+}
+
 /* 一条会话：标题独占一行，轮数与时间在下面一行右对齐。
  * 三样挤一行的话，标题在 360px 里只剩十来个字。 */
 .morrow-root .mo-proj-session {

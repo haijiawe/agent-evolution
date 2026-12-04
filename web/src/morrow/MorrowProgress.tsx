@@ -17,6 +17,7 @@ import {
 } from '../api/client';
 import type { Goal } from '../api/goal';
 import type { SubagentTree } from '../api/subagents';
+import { t as ui } from '../i18n';
 import './morrow-progress.css';
 
 /** 面板只碰四个 GET；测试用这个窄接口，不必伪造整张 HearthApi。 */
@@ -120,7 +121,7 @@ function StatCard({
         <div id={detailsId} className="mo-progress-stat-detail">
           <p className="mo-progress-detail-label">{detailLabel}</p>
           {rows.length === 0 ? (
-            <p className="mo-progress-detail-empty">没有可展开的明细。</p>
+            <p className="mo-progress-detail-empty">{ui('morrow.progress.detailEmpty')}</p>
           ) : (
             <ul className="mo-progress-detail-list">
               {rows.map((row, index) => (
@@ -153,10 +154,10 @@ function Errors({ entries }: { entries: Array<{ route: string; message: string }
 
 /** 目标那一句：没有目标时是陈述，不是错误。 */
 function objective(snapshot: Snapshot): string {
-  if (snapshot.goal.kind === 'loading') return '正在读取当前目标…';
-  if (snapshot.goal.kind === 'failed') return '当前目标读不到。';
+  if (snapshot.goal.kind === 'loading') return ui('morrow.progress.objectiveLoading');
+  if (snapshot.goal.kind === 'failed') return ui('morrow.progress.objectiveFailed');
   const goal = snapshot.goal.value;
-  if (goal === null || goal.text.trim() === '') return '这一轮没有设定目标。';
+  if (goal === null || goal.text.trim() === '') return ui('morrow.progress.objectiveNone');
   return goal.text;
 }
 
@@ -180,10 +181,10 @@ export function MorrowProgress({ sessionId, source, onClose }: MorrowProgressPro
     const patch = (part: Partial<Snapshot>): void => {
       if (live) setSnapshot((prev) => ({ ...prev, ...part }));
     };
-    load(api.todos(sessionId), '读取计划失败。', (v) => patch({ todos: v }), () => live);
-    load(api.activity(sessionId, 100), '读取工具活动失败。', (v) => patch({ activity: v }), () => live);
-    load(api.subagents(sessionId), '读取子代理失败。', (v) => patch({ subagents: v }), () => live);
-    load(api.getGoal(sessionId), '读取目标失败。', (v) => patch({ goal: v }), () => live);
+    load(api.todos(sessionId), ui('morrow.progress.readTodosFailed'), (v) => patch({ todos: v }), () => live);
+    load(api.activity(sessionId, 100), ui('morrow.progress.readActivityFailed'), (v) => patch({ activity: v }), () => live);
+    load(api.subagents(sessionId), ui('morrow.progress.readSubagentsFailed'), (v) => patch({ subagents: v }), () => live);
+    load(api.getGoal(sessionId), ui('morrow.progress.readGoalFailed'), (v) => patch({ goal: v }), () => live);
     return () => {
       live = false;
     };
@@ -198,10 +199,10 @@ export function MorrowProgress({ sessionId, source, onClose }: MorrowProgressPro
   const running = runningCalls(calls);
   const members = tree?.count ?? 0;
   const errors = [
-    snapshot.todos.kind === 'failed' ? { route: '计划', message: snapshot.todos.message } : null,
-    snapshot.activity.kind === 'failed' ? { route: '工具活动', message: snapshot.activity.message } : null,
-    snapshot.subagents.kind === 'failed' ? { route: '子代理', message: snapshot.subagents.message } : null,
-    snapshot.goal.kind === 'failed' ? { route: '当前目标', message: snapshot.goal.message } : null,
+    snapshot.todos.kind === 'failed' ? { route: ui('morrow.progress.route.todos'), message: snapshot.todos.message } : null,
+    snapshot.activity.kind === 'failed' ? { route: ui('morrow.progress.route.activity'), message: snapshot.activity.message } : null,
+    snapshot.subagents.kind === 'failed' ? { route: ui('morrow.progress.route.subagents'), message: snapshot.subagents.message } : null,
+    snapshot.goal.kind === 'failed' ? { route: ui('morrow.progress.route.goal'), message: snapshot.goal.message } : null,
   ].filter((entry): entry is { route: string; message: string } => entry !== null);
 
   const loading = settledCount(snapshot) === 0;
@@ -211,9 +212,9 @@ export function MorrowProgress({ sessionId, source, onClose }: MorrowProgressPro
     || (snapshot.goal.kind === 'ready' && snapshot.goal.value !== null);
 
   return (
-    <section className="mo-canvas-track" aria-label="进展">
+    <section className="mo-canvas-track" aria-label={ui('morrow.progress.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">进展</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.progress.title')}</span>
         <button
           type="button"
           className="mo-progress-pill"
@@ -221,28 +222,37 @@ export function MorrowProgress({ sessionId, source, onClose }: MorrowProgressPro
           aria-controls="mo-progress-float"
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded ? '收起胶囊' : '展开进展' + (running.length > 0 ? ' · ' + String(running.length) + ' 运行中' : '')}
+          {expanded
+            ? ui('morrow.progress.collapsePill')
+            : running.length > 0
+              ? ui('morrow.progress.expandPillRunning', { v1: running.length })
+              : ui('morrow.progress.expandPill')}
         </button>
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body mo-progress-body">
         <div className="mo-progress-float" id="mo-progress-float" hidden={!expanded}>
           <p className="mo-progress-objective">{objective(snapshot)}</p>
 
-          {loading ? <p className="mo-progress-loading">正在读取这一会话的进展…</p> : null}
-          <Errors entries={errors} />
-          {noData ? (
-            <p className="mo-progress-empty">这一轮没有计划、工具调用、子代理，也没有设定目标。</p>
+          {loading ? (
+            <p className="mo-progress-loading">{ui('morrow.progress.loading')}</p>
           ) : null}
+          <Errors entries={errors} />
+          {noData ? <p className="mo-progress-empty">{ui('morrow.progress.empty')}</p> : null}
 
           {hasData ? (
             <div className="mo-progress-stats">
               <StatCard
-                label="计划"
-                summary={'计划 ' + String(total) + ' 项（' + String(completed) + ' 完成）'}
-                detailLabel="逐项状态"
+                label={ui('morrow.progress.planLabel')}
+                summary={ui('morrow.progress.planSummary', { v1: total, v2: completed })}
+                detailLabel={ui('morrow.progress.planDetail')}
                 rows={
                   todos?.todos.map((item, index) =>
                     String(index + 1) + '. ' + item.text + ' — ' + item.status,
@@ -250,22 +260,34 @@ export function MorrowProgress({ sessionId, source, onClose }: MorrowProgressPro
                 }
               />
               <StatCard
-                label="工具"
+                label={ui('morrow.progress.toolsLabel')}
                 summary={
-                  '工具 ' + String(calls.length) + ' 次'
-                  + (running.length > 0 ? '（running ' + String(running.length) + '）' : '')
+                  running.length > 0
+                    ? ui('morrow.progress.toolsSummaryRunning', {
+                        v1: calls.length,
+                        v2: running.length,
+                      })
+                    : ui('morrow.progress.toolsSummary', { v1: calls.length })
                 }
-                detailLabel={running.length > 0 ? '运行中的调用（running）' : '逐次调用'}
+                detailLabel={
+                  running.length > 0
+                    ? ui('morrow.progress.toolsDetailRunning')
+                    : ui('morrow.progress.toolsDetail')
+                }
                 rows={
                   running.length > 0
-                    ? ['running：' + running.map((call) => call.tool + '#' + call.callId).join('、')]
+                    ? [
+                        ui('morrow.progress.runningRow', {
+                          v1: running.map((call) => call.tool + '#' + call.callId).join(', '),
+                        }),
+                      ]
                     : calls.map((call) => call.tool + ' — ' + call.state)
                 }
               />
               <StatCard
-                label="子代理"
-                summary={'子代理 ' + String(members) + ' 个'}
-                detailLabel="子代理树"
+                label={ui('morrow.progress.subagentsLabel')}
+                summary={ui('morrow.progress.subagentsSummary', { v1: members })}
+                detailLabel={ui('morrow.progress.subagentsDetail')}
                 rows={
                   tree === null
                     ? []
@@ -279,7 +301,7 @@ export function MorrowProgress({ sessionId, source, onClose }: MorrowProgressPro
           ) : null}
         </div>
         {!expanded ? (
-          <p className="mo-progress-collapsed">胶囊已收起；展开后仍显示同一份进展。</p>
+          <p className="mo-progress-collapsed">{ui('morrow.progress.collapsed')}</p>
         ) : null}
       </div>
     </section>

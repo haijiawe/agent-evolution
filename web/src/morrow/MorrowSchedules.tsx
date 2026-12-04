@@ -33,7 +33,7 @@ export interface MorrowSchedulesProps {
 }
 
 function formatWhen(ms: number | null): string {
-  if (ms === null) return ui('不再触发');
+  if (ms === null) return ui('morrow.schedules.noNext');
   if (ms <= 0) return '—';
   const date = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
@@ -58,12 +58,17 @@ export function MorrowSchedules({
   onClose,
 }: MorrowSchedulesProps): JSX.Element {
   return (
-    <section className="mo-canvas-track" aria-label={ui('定时任务')}>
+    <section className="mo-canvas-track" aria-label={ui('morrow.schedules.aria')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">{ui('定时任务')}</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.schedules.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('收起')}>
-          {ui('收起')}
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.schedules.collapse')}
+        >
+          {ui('morrow.schedules.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
@@ -79,11 +84,11 @@ export function MorrowSchedules({
         {toolbar}
         {schedules.length === 0 ? (
           <div className="mo-canvas-empty">
-            <p className="mo-canvas-empty-title">{ui('还没有定时任务')}</p>
+            <p className="mo-canvas-empty-title">{ui('morrow.schedules.emptyTitle')}</p>
             <p className="mo-canvas-empty-hint">
               {toolbar === undefined
-                ? ui('用 hearth schedule add 排一条；这里显示的是它写下的注册表。')
-                : ui('用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。')}
+                ? ui('morrow.schedules.emptyHintReadonly')
+                : ui('morrow.schedules.emptyHintForm')}
             </p>
           </div>
         ) : (
@@ -95,14 +100,18 @@ export function MorrowSchedules({
                   {task.rule}
                 </span>
                 <span className="mo-sched-next mo-mono">
-                  {ui('下一次 {v1}', { v1: formatWhen(task.nextMs) })}
+                  {ui('morrow.schedules.next', { v1: formatWhen(task.nextMs) })}
                 </span>
-                <span className="mo-sched-runs mo-mono">{ui('已跑 {v1} 次', { v1: String(task.runs) })}</span>
+                <span className="mo-sched-runs mo-mono">
+                  {ui('morrow.schedules.runs', { v1: String(task.runs) })}
+                </span>
                 {rowActions === undefined ? null : (
                   <span className="mo-sched-actions">{rowActions(task)}</span>
                 )}
                 {task.diagnostics.length === 0 ? null : (
-                  <span className="mo-sched-note">{task.diagnostics.join('；')}</span>
+                  <span className="mo-sched-note">
+                    {task.diagnostics.join(ui('morrow.schedules.diagJoin'))}
+                  </span>
                 )}
               </li>
             ))}

@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { captureToken, HearthClient } from '../api/client';
 import { parseReport, type CapabilityEntry } from '../api/capabilities';
+import { t as ui } from '../i18n';
 import './morrow-skills.css';
 
 /** 过滤：全部 / 已启用 / 已禁用。三档的措辞与参考实现一致。 */
@@ -28,15 +29,15 @@ type SkillFilter = 'all' | 'enabled' | 'disabled';
 /** 排序：按名称 / 按时间（这里退化成扫描顺序倒序，见文件头的规矩 5）。 */
 type SkillSort = 'name' | 'updated';
 
-const FILTER_OPTIONS: ReadonlyArray<{ value: SkillFilter; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'enabled', label: '已启用' },
-  { value: 'disabled', label: '已禁用' },
+const FILTER_OPTIONS: ReadonlyArray<{ value: SkillFilter; key: string }> = [
+  { value: 'all', key: 'morrow.skills.filter.all' },
+  { value: 'enabled', key: 'morrow.skills.filter.enabled' },
+  { value: 'disabled', key: 'morrow.skills.filter.disabled' },
 ];
 
-const SORT_OPTIONS: ReadonlyArray<{ value: SkillSort; label: string }> = [
-  { value: 'name', label: '按名称' },
-  { value: 'updated', label: '按更新时间' },
+const SORT_OPTIONS: ReadonlyArray<{ value: SkillSort; key: string }> = [
+  { value: 'name', key: 'morrow.skills.sort.name' },
+  { value: 'updated', key: 'morrow.skills.sort.updated' },
 ];
 
 /**
@@ -135,38 +136,39 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
   }, [filter, query, skills, sort]);
 
   return (
-    <section className="mo-canvas-track" aria-label="技能">
+    <section className="mo-canvas-track" aria-label={ui('morrow.skills.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">技能</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.skills.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
         {error !== null ? (
           <div className="mo-skill-error" role="status">
-            <p className="mo-skill-error-title">读不到技能清单</p>
+            <p className="mo-skill-error-title">{ui('morrow.skills.errorTitle')}</p>
             <p className="mo-skill-error-body">{error}</p>
-            <p className="mo-skill-note">
-              这不代表没有技能 —— 只是这次没读到。刷新页面会重新读一次。
-            </p>
+            <p className="mo-skill-note">{ui('morrow.skills.errorNote')}</p>
           </div>
         ) : entries === null ? (
-          <p className="mo-skill-loading">正在读取技能清单…</p>
+          <p className="mo-skill-loading">{ui('morrow.skills.loading')}</p>
         ) : (
           <>
             {rootFailures.length === 0 ? null : (
               <div className="mo-skill-root-error" role="status">
-                <p className="mo-skill-error-title">技能根目录读不出来</p>
+                <p className="mo-skill-error-title">{ui('morrow.skills.rootErrorTitle')}</p>
                 {rootFailures.map((failure) => (
                   <p key={failure.name} className="mo-skill-error-body">
                     {failure.detail}
                   </p>
                 ))}
-                <p className="mo-skill-note">
-                  服务端没能完成扫描，所以下面就算一条技能都没有，也不代表你真的没装过。
-                </p>
+                <p className="mo-skill-note">{ui('morrow.skills.rootErrorNote')}</p>
               </div>
             )}
 
@@ -174,9 +176,7 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
               // 扫描失败时一条技能都没有，但那不是「没有技能」：上面那块锈色的
               // 读失败已经说过了，这里再补一句空态会把两件事说成相反的意思。
               rootFailures.length > 0 ? null : (
-                <p className="mo-skill-empty">
-                  这个进程的配置里没有任何技能根目录扫出了技能。
-                </p>
+                <p className="mo-skill-empty">{ui('morrow.skills.empty')}</p>
               )
             ) : (
               <>
@@ -186,11 +186,11 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                     type="search"
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
-                    placeholder="搜索技能名称或说明…"
-                    aria-label="搜索技能"
+                    placeholder={ui('morrow.skills.searchPlaceholder')}
+                    aria-label={ui('morrow.skills.searchAria')}
                     spellCheck={false}
                   />
-                  <div className="mo-skill-filters" role="group" aria-label="按启用状态筛选技能">
+                  <div className="mo-skill-filters" role="group" aria-label={ui('morrow.skills.filterAria')}>
                     {FILTER_OPTIONS.map((option) => (
                       <button
                         key={option.value}
@@ -199,21 +199,21 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                         aria-pressed={option.value === filter}
                         onClick={() => setFilter(option.value)}
                       >
-                        {option.label}
+                        {ui(option.key)}
                       </button>
                     ))}
                   </div>
                   <label className="mo-skill-sort">
-                    <span className="mo-skill-sort-label">排序</span>
+                    <span className="mo-skill-sort-label">{ui('morrow.skills.sortLabel')}</span>
                     <select
                       className="mo-skill-sort-select"
                       value={sort}
                       onChange={(event) => setSort(event.target.value as SkillSort)}
-                      aria-label="技能排序方式"
+                      aria-label={ui('morrow.skills.sortAria')}
                     >
                       {SORT_OPTIONS.map((option) => (
                         <option key={option.value} value={option.value}>
-                          {option.label}
+                          {ui(option.key)}
                         </option>
                       ))}
                     </select>
@@ -221,13 +221,15 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                 </div>
 
                 <p className="mo-skill-summary mo-mono">
-                  共 {counts.total} 个 · 已启用 {counts.enabled} · 已禁用 {counts.disabled}
+                  {ui('morrow.skills.summary', {
+                    v1: counts.total,
+                    v2: counts.enabled,
+                    v3: counts.disabled,
+                  })}
                 </p>
 
                 {sort === 'updated' ? (
-                  <p className="mo-skill-note">
-                    这份快照不带时间戳，所以「按更新时间」用扫描顺序的倒序代替：最后扫到的排在前面。
-                  </p>
+                  <p className="mo-skill-note">{ui('morrow.skills.sortNote')}</p>
                 ) : null}
 
                 {visible.length === 0 ? (
@@ -235,8 +237,8 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                   // 「是筛没了还是本来就没有」。
                   <p className="mo-skill-empty">
                     {skills.length === 0
-                      ? '一条技能都没有。'
-                      : '没有匹配的技能。试试清空搜索，或把筛选切回「全部」。'}
+                      ? ui('morrow.skills.emptyNone')
+                      : ui('morrow.skills.emptyFiltered')}
                   </p>
                 ) : (
                   <ul className="mo-skill-list">
@@ -264,7 +266,7 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                             </span>
                             <span className="mo-skill-name mo-truncate">{entry.name}</span>
                             <span className="mo-skill-state mo-mono">
-                              {entry.active ? '已启用' : '未启用'}
+                              {ui(entry.active ? 'morrow.skills.stateEnabled' : 'morrow.skills.stateDisabled')}
                             </span>
                             <span className="mo-skill-detail mo-truncate" title={entry.detail}>
                               {entry.detail}
@@ -272,26 +274,20 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                           </button>
                           {open ? (
                             <div className="mo-skill-more">
-                              <p className="mo-skill-more-label">说明</p>
+                              <p className="mo-skill-more-label">{ui('morrow.skills.detailLabel')}</p>
                               {entry.detail === '' ? (
-                                <p className="mo-skill-more-text">这个技能没有写描述。</p>
+                                <p className="mo-skill-more-text">{ui('morrow.skills.detailMissing')}</p>
                               ) : pathLike ? (
-                                <p className="mo-skill-more-text">
-                                  这个技能没有写描述，服务端把它的目录路径放在了说明的位置上。
-                                </p>
+                                <p className="mo-skill-more-text">{ui('morrow.skills.detailPath')}</p>
                               ) : (
                                 <p className="mo-skill-more-text">{entry.detail}</p>
                               )}
-                              <p className="mo-skill-more-label">路径</p>
+                              <p className="mo-skill-more-label">{ui('morrow.skills.pathLabel')}</p>
                               <p className="mo-skill-path mo-mono">
-                                {pathLike
-                                  ? entry.detail
-                                  : '这份快照里没有它的路径：服务端只在这个技能没写描述时才把目录路径塞进说明。'}
+                                {pathLike ? entry.detail : ui('morrow.skills.pathMissing')}
                               </p>
-                              <p className="mo-skill-more-label">文件清单</p>
-                              <p className="mo-skill-more-text">
-                                这份快照不带文件清单，能看到的只有名字、说明和是否可用。
-                              </p>
+                              <p className="mo-skill-more-label">{ui('morrow.skills.filesLabel')}</p>
+                              <p className="mo-skill-more-text">{ui('morrow.skills.filesMissing')}</p>
                             </div>
                           ) : null}
                         </li>
@@ -301,10 +297,7 @@ export function MorrowSkills({ source, onClose }: MorrowSkillsProps): JSX.Elemen
                 )}
               </>
             )}
-            <p className="mo-skill-note">
-              这个面板只读：Hearth 没有安装、删除、启用开关这三件事，所以这里一个都不画。
-              要加减技能，改配置里的技能根目录然后重启。
-            </p>
+            <p className="mo-skill-note">{ui('morrow.skills.note')}</p>
           </>
         )}
       </div>

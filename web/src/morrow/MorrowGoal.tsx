@@ -23,6 +23,7 @@ import type { JSX } from 'react';
 import { captureToken, HearthClient } from '../api/client';
 import { currentRound, type Goal, type GoalStatus } from '../api/goal';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 import './morrow-goal.css';
 
 /**
@@ -47,16 +48,16 @@ function defaultSource(): GoalApi {
 
 /** 状态词的人话。`unknown` 是我们的词，不是服务端的（见 api/goal.ts）。 */
 export const GOAL_STATUS_LABEL: Readonly<Record<GoalStatus, string>> = {
-  active: '进行中',
-  complete: '已完成',
-  blocked: '已阻塞',
-  cancelled: '已取消',
-  exhausted: '预算已用完',
-  unknown: '未知状态',
+  active: 'morrow.goal.status.active',
+  complete: 'morrow.goal.status.complete',
+  blocked: 'morrow.goal.status.blocked',
+  cancelled: 'morrow.goal.status.cancelled',
+  exhausted: 'morrow.goal.status.exhausted',
+  unknown: 'morrow.goal.status.unknown',
 };
 
 export function goalStatusText(status: GoalStatus): string {
-  return GOAL_STATUS_LABEL[status];
+  return ui(GOAL_STATUS_LABEL[status]);
 }
 
 /**
@@ -69,17 +70,17 @@ export function goalStatusText(status: GoalStatus): string {
 export function goalStatusNote(status: GoalStatus): string {
   switch (status) {
     case 'complete':
-      return '日志里写下了 goal/ended，这一轮循环不会再开新的。';
+      return ui('morrow.goal.note.complete');
     case 'blocked':
-      return '卡在需要人决定的地方；处理完才能继续，它不是完成。';
+      return ui('morrow.goal.note.blocked');
     case 'cancelled':
-      return '目标被结束（记为已取消），已经生成的内容都还在；它不算完成。';
+      return ui('morrow.goal.note.cancelled');
     case 'exhausted':
-      return '轮次预算用完了才停的，不是把目标做完了。';
+      return ui('morrow.goal.note.exhausted');
     case 'active':
       return '';
     default:
-      return '这个状态的词这一版不认识，原样保留而不翻译 —— 猜一个词比空着更糟。';
+      return ui('morrow.goal.note.unknown');
   }
 }
 
@@ -92,7 +93,7 @@ export function goalStatusNote(status: GoalStatus): string {
 export function goalRoundText(round: number, maxRounds: number): string {
   const budget = Math.max(1, maxRounds);
   const current = Math.max(1, Math.min(round, budget));
-  return '第 ' + String(current) + '/' + String(budget) + ' 轮';
+  return ui('morrow.goal.round', { v1: current, v2: budget });
 }
 
 /**
@@ -105,9 +106,7 @@ export function goalRoundText(round: number, maxRounds: number): string {
 export function goalBudgetText(goal: Pick<Goal, 'rounds' | 'maxRounds'>): string {
   const budget = Math.max(1, goal.maxRounds);
   const spent = Math.max(1, Math.min(goal.rounds + 1, budget));
-  return (
-    '预算 ' + String(budget) + ' 轮 · 已用 ' + String(spent) + ' 轮 · 还剩 ' + String(budget - spent) + ' 轮'
-  );
+  return ui('morrow.goal.budget', { v1: budget, v2: spent, v3: budget - spent });
 }
 
 /**
@@ -117,11 +116,11 @@ export function goalBudgetText(goal: Pick<Goal, 'rounds' | 'maxRounds'>): string
  * goal/ended）。最后一种最容易写错：status 仍然写着 active，而诚实的答案是「没有下一轮」。
  */
 export function goalNextRoundText(goal: Goal): string {
-  if (goal.nextRound !== undefined) return '第 ' + String(goal.nextRound) + ' 轮会接着跑';
+  if (goal.nextRound !== undefined) return ui('morrow.goal.next.round', { v1: goal.nextRound });
   if (goal.status === 'active') {
-    return '这一轮跑完不会再有下一轮：轮次预算已经花完，而日志里还没有 goal/ended。';
+    return ui('morrow.goal.next.exhausted');
   }
-  return '没有下一轮。';
+  return ui('morrow.goal.next.none');
 }
 
 // ── 进度点（搬自参考实现的 GoalProgress） ──
@@ -196,7 +195,7 @@ export function MorrowGoal({ model, onClose, source }: MorrowGoalProps): JSX.Ele
       (failure: unknown) => {
         if (!live) return;
         // 失败时不画空态：那会把「没读到」读成「没有目标」。
-        setOutcome({ kind: 'failed', message: failureText(failure, '读取目标失败。') });
+        setOutcome({ kind: 'failed', message: failureText(failure, ui('morrow.goal.readFailed')) });
       },
     );
     return () => {
@@ -212,31 +211,26 @@ export function MorrowGoal({ model, onClose, source }: MorrowGoalProps): JSX.Ele
     if (sessionId === null) {
       return (
         <div className="mo-canvas-empty">
-          <p className="mo-canvas-empty-title">没有选中的会话</p>
-          <p className="mo-canvas-empty-hint">
-            目标属于一个会话：服务端从那个会话的日志里折出它，没有会话就没有日志可读。
-          </p>
+          <p className="mo-canvas-empty-title">{ui('morrow.goal.emptyNoSession.title')}</p>
+          <p className="mo-canvas-empty-hint">{ui('morrow.goal.emptyNoSession.hint')}</p>
         </div>
       );
     }
     if (outcome.kind === 'loading') {
       return (
         <p className="mo-goal-loading" role="status">
-          正在读取目标…
+          {ui('morrow.goal.loading')}
         </p>
       );
     }
     if (outcome.kind === 'failed') {
       return (
         <div className="mo-goal-error" role="status">
-          <p className="mo-goal-error-title">读不到这个会话的目标</p>
+          <p className="mo-goal-error-title">{ui('morrow.goal.errorTitle')}</p>
           <p className="mo-goal-error-body">{outcome.message}</p>
-          <p className="mo-goal-note">
-            这不代表这个会话没有目标 —— 只是这一次没读到。日志读坏了（500 log_read_failed）
-            与日志不存在（404 not_found）说的也是两件事。
-          </p>
+          <p className="mo-goal-note">{ui('morrow.goal.errorNote')}</p>
           <button type="button" className="mo-goal-action" onClick={retry}>
-            再读一次
+            {ui('morrow.goal.retry')}
           </button>
         </div>
       );
@@ -244,14 +238,9 @@ export function MorrowGoal({ model, onClose, source }: MorrowGoalProps): JSX.Ele
     if (outcome.kind === 'none') {
       return (
         <div className="mo-goal-none">
-          <p className="mo-goal-none-title">这个会话从没设过目标</p>
-          <p className="mo-goal-none-hint">
-            服务端对这个问题的回答是 goal: null —— 那是一句陈述，不是读失败，也不是空列表。
-            会话日志里一条 goal/created 都没有。
-          </p>
-          <p className="mo-goal-note">
-            目标由操作者建立；没有目标时循环只跑你发的那一轮，不会自动续接。
-          </p>
+          <p className="mo-goal-none-title">{ui('morrow.goal.noneTitle')}</p>
+          <p className="mo-goal-none-hint">{ui('morrow.goal.noneHint')}</p>
+          <p className="mo-goal-note">{ui('morrow.goal.noneNote')}</p>
         </div>
       );
     }
@@ -264,7 +253,7 @@ export function MorrowGoal({ model, onClose, source }: MorrowGoalProps): JSX.Ele
       <>
         <header className="mo-goal-head">
           <span className="mo-goal-objective">
-            {goal.text === '' ? '（目标没有正文）' : goal.text}
+            {goal.text === '' ? ui('morrow.goal.emptyObjective') : goal.text}
           </span>
           <span className={'mo-goal-status is-' + goal.status} aria-live="polite">
             {goalStatusText(goal.status)}
@@ -277,19 +266,19 @@ export function MorrowGoal({ model, onClose, source }: MorrowGoalProps): JSX.Ele
         {note === '' ? null : <p className="mo-goal-status-note">{note}</p>}
         <dl className="mo-goal-detail">
           <div className="mo-goal-row">
-            <dt className="mo-goal-label mo-mono">状态</dt>
+            <dt className="mo-goal-label mo-mono">{ui('morrow.goal.label.status')}</dt>
             <dd className="mo-goal-value">{goal.status}</dd>
           </div>
           <div className={'mo-goal-row' + (hasNext ? '' : ' is-muted')}>
-            <dt className="mo-goal-label mo-mono">下一轮</dt>
+            <dt className="mo-goal-label mo-mono">{ui('morrow.goal.label.next')}</dt>
             <dd className="mo-goal-value">{goalNextRoundText(goal)}</dd>
           </div>
           <div className="mo-goal-row">
-            <dt className="mo-goal-label mo-mono">预算</dt>
+            <dt className="mo-goal-label mo-mono">{ui('morrow.goal.label.budget')}</dt>
             <dd className="mo-goal-value mo-mono">{goalBudgetText(goal)}</dd>
           </div>
           <div className="mo-goal-row">
-            <dt className="mo-goal-label mo-mono">目标 id</dt>
+            <dt className="mo-goal-label mo-mono">{ui('morrow.goal.label.id')}</dt>
             <dd className="mo-goal-value mo-mono mo-truncate" title={goal.id}>
               {goal.id}
             </dd>
@@ -297,20 +286,23 @@ export function MorrowGoal({ model, onClose, source }: MorrowGoalProps): JSX.Ele
         </dl>
         {/* 建立时间那一行参考实现有（formatGoalTime），Hearth 的 GoalView 没有时间戳：
             goal 事件写在日志里，但这条 wire 值不带 ts。所以这里只说去哪儿看，不编时间。 */}
-        <p className="mo-goal-meta mo-mono">
-          这条目标折自会话日志里的 goal/* 行；建立与结束的时刻要在日志里看，这条路由不带时间戳。
-        </p>
+        <p className="mo-goal-meta mo-mono">{ui('morrow.goal.meta')}</p>
       </>
     );
   };
 
   return (
-    <section className="mo-canvas-track" aria-label="目标">
+    <section className="mo-canvas-track" aria-label={ui('morrow.goal.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">目标</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.goal.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body mo-goal-body">{body()}</div>

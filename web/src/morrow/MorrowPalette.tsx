@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { NavSession } from './types';
+import { t as ui } from '../i18n';
 
 export interface MorrowPaletteProps {
   open: boolean;
@@ -27,9 +28,9 @@ interface Row {
   run: () => void;
 }
 
-const COMMANDS: ReadonlyArray<{ text: string; description: string }> = [
-  { text: '/plan', description: '切换计划模式：这一回合只读，不改文件' },
-  { text: '/help', description: '列出输入区认识的所有命令' },
+const COMMANDS: ReadonlyArray<{ text: string; descriptionKey: string }> = [
+  { text: '/plan', descriptionKey: 'morrow.palette.planDesc' },
+  { text: '/help', descriptionKey: 'morrow.palette.helpDesc' },
 ];
 
 export function MorrowPalette({
@@ -58,9 +59,9 @@ export function MorrowPalette({
     const needle = query.trim().toLowerCase();
     const commands: Row[] = COMMANDS.map((command) => ({
       id: command.text,
-      group: '命令',
+      group: ui('morrow.palette.group.commands'),
       label: command.text,
-      description: command.description,
+      description: ui(command.descriptionKey),
       run: () => {
         onInsertCommand(command.text);
         onClose();
@@ -68,9 +69,10 @@ export function MorrowPalette({
     }));
     const sessionRows: Row[] = sessions.map((session) => ({
       id: session.id,
-      group: '会话',
+      group: ui('morrow.palette.group.sessions'),
       label: session.title,
-      description: session.id === activeSessionId ? '当前会话' : '',
+      description:
+        session.id === activeSessionId ? ui('morrow.palette.currentSession') : '',
       run: () => {
         onOpenSession(session.id);
         onClose();
@@ -94,7 +96,7 @@ export function MorrowPalette({
         className="mo-palette"
         role="dialog"
         aria-modal="true"
-        aria-label="命令面板"
+        aria-label={ui('morrow.palette.aria')}
         onClick={(event) => {
           event.stopPropagation();
         }}
@@ -104,8 +106,8 @@ export function MorrowPalette({
           className="mo-palette-input"
           type="text"
           value={query}
-          placeholder="搜索命令或会话…"
-          aria-label="搜索命令或会话"
+          placeholder={ui('morrow.palette.searchPlaceholder')}
+          aria-label={ui('morrow.palette.searchAria')}
           onChange={(event) => {
             setQuery(event.target.value);
             setActiveIndex(0);
@@ -132,9 +134,9 @@ export function MorrowPalette({
             }
           }}
         />
-        <div className="mo-palette-list" role="listbox" aria-label="结果">
+        <div className="mo-palette-list" role="listbox" aria-label={ui('morrow.palette.resultsAria')}>
           {rows.length === 0 ? (
-            <p className="mo-palette-empty">没有匹配的条目</p>
+            <p className="mo-palette-empty">{ui('morrow.palette.empty')}</p>
           ) : (
             rows.map((row, index) => {
               const header = row.group === lastGroup ? null : (

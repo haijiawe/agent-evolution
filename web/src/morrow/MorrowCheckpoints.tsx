@@ -25,6 +25,7 @@ import type { Event, TurnEndPayload, TurnStartPayload } from '../api/events';
 import { turnChangesFrom, type TurnChangeFile } from '../state/turnChanges';
 import type { CreateSessionResponse } from '../api/types';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 import './morrow-checkpoints.css';
 
 /** 时间：与参考实现同一个格式（月/日 时:分，24 小时制）。 */
@@ -55,10 +56,15 @@ const MAX_PAGES = 40;
 
 /** turn/end 的 reason 在本版认识的那几个词；不认识的原样显示，不折叠成「结束」。 */
 const TURN_REASON_LABEL: Readonly<Record<string, string>> = {
-  completed: '跑完',
-  cancelled: '被取消',
-  error: '出错',
+  completed: 'morrow.checkpoints.reason.completed',
+  cancelled: 'morrow.checkpoints.reason.cancelled',
+  error: 'morrow.checkpoints.reason.error',
 };
+
+function turnReasonText(reason: string): string {
+  const key = TURN_REASON_LABEL[reason];
+  return key === undefined ? reason : ui(key);
+}
 
 /** 一个可以开新分支的轮次。 */
 export interface BranchPoint {
@@ -141,7 +147,7 @@ export function branchPointTime(point: BranchPoint): string {
 
 /** 「第 N 轮」。与对话流的段头同一个说法。 */
 export function turnLabel(turn: number): string {
-  return '第 ' + String(turn) + ' 轮';
+  return ui('morrow.checkpoints.turn', { v1: turn });
 }
 
 /**
@@ -264,7 +270,7 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
       },
       (failure: unknown) => {
         if (!live) return;
-        setOutcome({ kind: 'failed', message: failureText(failure, '读取会话事件失败。') });
+        setOutcome({ kind: 'failed', message: failureText(failure, ui('morrow.checkpoints.readFailed')) });
       },
     );
     return () => {
@@ -303,7 +309,7 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
       },
       (failure: unknown) => {
         setForking(false);
-        setForkError(failureText(failure, '开新分支失败。'));
+        setForkError(failureText(failure, ui('morrow.checkpoints.forkFailed')));
       },
     );
   };
@@ -312,29 +318,27 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
     if (sessionId === null) {
       return (
         <div className="mo-canvas-empty">
-          <p className="mo-canvas-empty-title">没有选中的会话</p>
-          <p className="mo-canvas-empty-hint">
-            分支点是会话日志里的轮次：没有会话就没有日志，也就没有可切的地方。
-          </p>
+          <p className="mo-canvas-empty-title">{ui('morrow.checkpoints.emptyNoSession.title')}</p>
+          <p className="mo-canvas-empty-hint">{ui('morrow.checkpoints.emptyNoSession.hint')}</p>
         </div>
       );
     }
     if (outcome.kind === 'loading') {
       return (
         <p className="mo-ckpt-loading" role="status">
-          正在读取轮次…
+          {ui('morrow.checkpoints.loading')}
         </p>
       );
     }
     if (outcome.kind === 'failed') {
       return (
         <div className="mo-ckpt-error" role="status">
-          <p className="mo-ckpt-error-title">读不到这个会话的轮次</p>
+          <p className="mo-ckpt-error-title">{ui('morrow.checkpoints.errorTitle')}</p>
           {/* 后端原文照抄：日志读坏了与日志不存在说的是两件事，概括掉就分辨不出来了。 */}
           <p className="mo-ckpt-error-body">{outcome.message}</p>
-          <p className="mo-ckpt-note">这不代表这个会话没有轮次 —— 只是这一次没读到。</p>
+          <p className="mo-ckpt-note">{ui('morrow.checkpoints.errorNote')}</p>
           <button type="button" className="mo-ckpt-action" onClick={retry}>
-            再读一次
+            {ui('morrow.checkpoints.retry')}
           </button>
         </div>
       );
@@ -342,11 +346,8 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
     if (outcome.kind === 'none') {
       return (
         <div className="mo-ckpt-none">
-          <p className="mo-ckpt-none-title">这个会话还没有完整的轮次</p>
-          <p className="mo-ckpt-none-hint">
-            一个分支点是某一轮的结束：日志里写下 turn/end 之后，那一轮才算完整、才切得动。
-            只有半轮时这里什么都不列 —— 切点落在轮次中间，服务端会拒绝。
-          </p>
+          <p className="mo-ckpt-none-title">{ui('morrow.checkpoints.noneTitle')}</p>
+          <p className="mo-ckpt-none-hint">{ui('morrow.checkpoints.noneHint')}</p>
         </div>
       );
     }
@@ -356,11 +357,10 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
           // 没读完就说没读完：把「只看到前面这些」画成「只有这些轮次」是在替日志撒谎，
           // 而读者会据此以为后面的轮次不存在、没法开分支。
           <p className="mo-ckpt-truncated" role="status">
-            这个日志比这里读到的长：只翻了前 {MAX_PAGES * EVENT_PAGE} 条事件，更靠后的轮次
-            没有出现在下面 —— 不是不存在，是这一次没读到。
+            {ui('morrow.checkpoints.truncated', { v1: MAX_PAGES * EVENT_PAGE })}
           </p>
         ) : null}
-        <ul className="mo-ckpt-list" aria-label="可分支的轮次">
+        <ul className="mo-ckpt-list" aria-label={ui('morrow.checkpoints.listAria')}>
           {outcome.points.map((point, index) => {
             const isActive = point.seq === selected;
             const time = branchPointTime(point);
@@ -381,19 +381,27 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
                   <span className="mo-ckpt-time mo-mono">{time}</span>
                   <span className="mo-ckpt-summary">
                     {point.files.length === 0
-                      ? '这一轮没有记录到文件改动'
-                      : String(point.files.length) +
-                        ' 个文件 · +' +
-                        String(point.added) +
-                        ' −' +
-                        String(point.removed)}
+                      ? ui('morrow.checkpoints.noFiles')
+                      : ui(
+                          point.files.length === 1
+                            ? 'morrow.checkpoints.files.one'
+                            : 'morrow.checkpoints.files.many',
+                          {
+                            v1: point.files.length,
+                            v2: point.added,
+                            v3: point.removed,
+                          },
+                        )}
                   </span>
-                  <span className="mo-ckpt-seq mo-mono" title={'切点 seq ' + String(point.seq)}>
+                  <span
+                    className="mo-ckpt-seq mo-mono"
+                    title={ui('morrow.checkpoints.seqTitle', { v1: point.seq })}
+                  >
                     #{point.seq}
                   </span>
                   {/* 只有最后一个切点是「最新」：它在日志末尾，之后的轮次不存在。 */}
                   {index === outcome.points.length - 1 ? (
-                    <span className="mo-ckpt-latest">最新</span>
+                    <span className="mo-ckpt-latest">{ui('morrow.checkpoints.latest')}</span>
                   ) : null}
                 </button>
               </li>
@@ -401,28 +409,27 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
           })}
         </ul>
 
-        <section className="mo-ckpt-detail" aria-label="分支预览">
+        <section className="mo-ckpt-detail" aria-label={ui('morrow.checkpoints.detailAria')}>
           {active === null ? (
-            <p className="mo-ckpt-hint">选一个轮次，看从那里开新分支会分支出什么。</p>
+            <p className="mo-ckpt-hint">{ui('morrow.checkpoints.detailHint')}</p>
           ) : (
             <>
               <header className="mo-ckpt-detail-head">
                 <span className="mo-ckpt-detail-title">
-                  从{turnLabel(active.turn)}之后开新分支
+                  {ui('morrow.checkpoints.detailTitle', { v1: turnLabel(active.turn) })}
                 </span>
                 <span className="mo-ckpt-detail-seq mo-mono">atSeq {active.seq}</span>
               </header>
               <p className="mo-ckpt-detail-summary">
-                新会话会把这个日志复制到第 {active.seq} 条事件为止（含{turnLabel(active.turn)}
-                的全部内容）；旧会话一行不动，也不会被删。
+                {ui('morrow.checkpoints.copySummary', {
+                  v1: active.seq,
+                  v2: turnLabel(active.turn),
+                })}
               </p>
               {active.files.length === 0 ? (
-                <p className="mo-ckpt-note">
-                  日志里没有记下这一轮改过哪些文件的哪几行 —— 可能是通过脚本改的，也可能
-                  是这个日志来自更早的版本。
-                </p>
+                <p className="mo-ckpt-note">{ui('morrow.checkpoints.noFileDetail')}</p>
               ) : (
-                <ul className="mo-ckpt-files" aria-label="这一轮改过的文件">
+                <ul className="mo-ckpt-files" aria-label={ui('morrow.checkpoints.filesAria')}>
                   {active.files.map((file) => (
                     <li key={file.path} className="mo-ckpt-file">
                       <span className="mo-ckpt-path mo-mono mo-truncate" title={file.path}>
@@ -436,13 +443,10 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
                 </ul>
               )}
               {/* 这一条是这块面板最重要的一句：新会话复制的是日志，不是文件。 */}
-              <p className="mo-ckpt-note">
-                新会话拿到的是日志里的那一份对话；磁盘上的文件不会被改动，所以它看到的是
-                文件此刻的样子 —— Hearth 不保存某一轮结束时的文件内容。
-              </p>
+              <p className="mo-ckpt-note">{ui('morrow.checkpoints.fileNote')}</p>
               {active.reason === '' ? null : (
                 <p className="mo-ckpt-note">
-                  这一轮结束的原因：{TURN_REASON_LABEL[active.reason] ?? active.reason}
+                  {ui('morrow.checkpoints.reasonNote', { v1: turnReasonText(active.reason) })}
                 </p>
               )}
               <div className="mo-ckpt-actions">
@@ -456,14 +460,20 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
                   }}
                   disabled={forking}
                 >
-                  从这里开新分支
+                  {ui('morrow.checkpoints.branchAction')}
                 </button>
               </div>
               {confirming ? (
-                <div className="mo-ckpt-confirm" role="alertdialog" aria-label="开新分支确认">
+                <div
+                  className="mo-ckpt-confirm"
+                  role="alertdialog"
+                  aria-label={ui('morrow.checkpoints.confirmAria')}
+                >
                   <p className="mo-ckpt-confirm-text">
-                    从{turnLabel(active.turn)}之后开一个新分支？旧会话不会被修改，新会话是
-                    这个日志到第 {active.seq} 条为止的副本。
+                    {ui('morrow.checkpoints.confirmText', {
+                      v1: turnLabel(active.turn),
+                      v2: active.seq,
+                    })}
                   </p>
                   <div className="mo-ckpt-actions">
                     <button
@@ -471,32 +481,32 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
                       className="mo-ckpt-action"
                       onClick={() => setConfirming(false)}
                     >
-                      取消
+                      {ui('morrow.checkpoints.cancel')}
                     </button>
                     <button
                       type="button"
                       className="mo-ckpt-action is-primary"
                       onClick={() => createBranch(active.seq)}
                     >
-                      确认开新分支
+                      {ui('morrow.checkpoints.confirm')}
                     </button>
                   </div>
                 </div>
               ) : null}
               {forking ? (
                 <p className="mo-ckpt-loading" role="status">
-                  正在建新会话…
+                  {ui('morrow.checkpoints.forking')}
                 </p>
               ) : null}
               {forkError !== null ? (
                 <div className="mo-ckpt-error" role="status">
-                  <p className="mo-ckpt-error-title">开新分支失败</p>
+                  <p className="mo-ckpt-error-title">{ui('morrow.checkpoints.forkErrorTitle')}</p>
                   <p className="mo-ckpt-error-body">{forkError}</p>
                 </div>
               ) : null}
               {created !== null ? (
                 <p className="mo-ckpt-notice" role="status">
-                  已创建 {created}，去左栏打开它。
+                  {ui('morrow.checkpoints.created', { v1: created })}
                 </p>
               ) : null}
             </>
@@ -507,12 +517,17 @@ export function MorrowCheckpoints({ model, onClose, source }: MorrowCheckpointsP
   };
 
   return (
-    <section className="mo-canvas-track" aria-label="检查点">
+    <section className="mo-canvas-track" aria-label={ui('morrow.checkpoints.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">检查点</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.checkpoints.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.canvas.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body mo-ckpt-body">{body()}</div>

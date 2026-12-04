@@ -136,6 +136,36 @@ describe('MorrowProjects', () => {
     view.unmount();
   });
 
+  it('folds a long session list to four rows and expands on request', async () => {
+    const many = Array.from({ length: 6 }, (_, index) =>
+      session({
+        id: `s${index + 1}`,
+        title: `会话 ${index + 1}`,
+        workspace: 'D:/work/alpha',
+        updatedAt: 1_700_000_900_000 - index * 1000,
+      }),
+    );
+    const view = mount(
+      <MorrowProjects
+        model={modelWith(null)}
+        onClose={() => undefined}
+        source={sourceOf(many)}
+        listFiles={() => Promise.resolve(EMPTY_LISTING)}
+      />,
+    );
+    await waitFor(() => view.container.querySelectorAll('.mo-proj-session').length > 0);
+
+    expect(view.container.querySelectorAll('.mo-proj-session')).toHaveLength(4);
+    const more = view.container.querySelector<HTMLButtonElement>('.mo-proj-more');
+    if (more === null) throw new Error('missing expand button');
+    expect(more.textContent ?? '').toContain('显示全部 6 条会话');
+
+    interact(() => more.click());
+    expect(view.container.querySelectorAll('.mo-proj-session')).toHaveLength(6);
+    expect(view.container.querySelector('.mo-proj-more')?.textContent ?? '').toContain('只看最近几条');
+    view.unmount();
+  });
+
   it('says a sentence when the file listing fails instead of drawing a fake tree', async () => {
     const view = mount(
       <MorrowProjects

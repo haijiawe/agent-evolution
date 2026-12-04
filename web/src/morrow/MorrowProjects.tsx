@@ -24,10 +24,11 @@ import { listDir, type DirListing } from '../api/workbench';
 import { MorrowFileTree } from './MorrowFileTree';
 import { relativeTime, workspaceLabel } from './hearthAdapter';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 import './morrow-projects.css';
 
-/** 没有 workspace 的会话归到这一组，用一句人话，而不是一个空串。 */
-const UNKNOWN_WORKSPACE = '未知工作区';
+/** 没有 workspace 的会话归到这一组，显示时换成一句人话。 */
+const UNKNOWN_WORKSPACE = '';
 
 /** 一个项目 = 一个工作区 + 落在它里面的会话（按最近更新倒序）。 */
 interface ProjectGroup {
@@ -109,6 +110,22 @@ function when(ms: number): string {
   return ms <= 0 ? '—' : relativeTime(ms);
 }
 
+function projectLabel(group: ProjectGroup): string {
+  return group.workspace === '' ? ui('morrow.projects.unknownWorkspace') : group.label;
+}
+
+function sessionCount(count: number): string {
+  return ui(count === 1 ? 'morrow.projects.sessions.one' : 'morrow.projects.sessions.many', {
+    v1: String(count),
+  });
+}
+
+function turnCount(count: number): string {
+  return ui(count === 1 ? 'morrow.projects.turns.one' : 'morrow.projects.turns.many', {
+    v1: String(count),
+  });
+}
+
 /** 缺省数据源：与会话界面同一个规矩 —— 用页面的 token 现建一个客户端。 */
 let sharedClient: HearthClient | null = null;
 function defaultSource(): Promise<SessionList> {
@@ -158,7 +175,7 @@ export function MorrowProjects({
         // 读失败时**不画一份空的项目清单**：空清单说的是「这里没有项目」，
         // 而这里的事实是「没读到」。两件事压成同一张画面就是撒谎。
         setPage(null);
-        setError(failure instanceof Error ? failure.message : '读取会话清单失败。');
+        setError(failure instanceof Error ? failure.message : ui('morrow.projects.readFailed'));
       },
     );
     return () => {
@@ -186,42 +203,45 @@ export function MorrowProjects({
   // 上一个工作区迟到的响应不会画到这一个项目上（代次检查在组件内部）。
   const newestSessionId = selected?.sessions[0]?.id ?? null;
   const files = listFiles ?? defaultListFiles;
+  /** 会话清单默认只露最近四条：五十条会把「文件」推到面板外，截在半行上更糟。 */
+  const [showAllSessions, setShowAllSessions] = useState(false);
+  useEffect(() => {
+    setShowAllSessions(false);
+  }, [selected?.key]);
+  const visibleSessions =
+    selected === null ? [] : showAllSessions ? selected.sessions : selected.sessions.slice(0, 4);
 
   return (
-    <section className="mo-canvas-track" aria-label="项目">
+    <section className="mo-canvas-track" aria-label={ui('morrow.projects.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">项目</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.projects.title')}</span>
         <span className="mo-spacer" />
         {page === null ? null : (
-          <span className="mo-proj-count mo-mono" title="项目数">
+          <span className="mo-proj-count mo-mono" title={ui('morrow.projects.count')}>
             {groups.length}
           </span>
         )}
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('morrow.canvas.collapseTitle')}>
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
         {error !== null ? (
           <div className="mo-proj-error" role="status">
-            <p className="mo-proj-error-title">读不到会话清单</p>
+            <p className="mo-proj-error-title">{ui('morrow.projects.errorTitle')}</p>
             <p className="mo-proj-error-body">{error}</p>
-            <p className="mo-proj-note">
-              这不代表这里没有项目 —— 只是这次没读到。刷新页面会重新读一次。
-            </p>
+            <p className="mo-proj-note">{ui('morrow.projects.errorNote')}</p>
           </div>
         ) : page === null ? (
-          <p className="mo-proj-note">正在读取会话清单…</p>
+          <p className="mo-proj-note">{ui('morrow.projects.loading')}</p>
         ) : groups.length === 0 ? (
           <div className="mo-canvas-empty">
-            <p className="mo-canvas-empty-title">还没有项目</p>
-            <p className="mo-canvas-empty-hint">
-              项目是从会话的工作区推出来的：有会话，才有项目。
-            </p>
+            <p className="mo-canvas-empty-title">{ui('morrow.projects.emptyTitle')}</p>
+            <p className="mo-canvas-empty-hint">{ui('morrow.projects.emptyHint')}</p>
           </div>
         ) : (
           <div className="mo-proj-split">
-            <ul className="mo-proj-list" aria-label="项目清单">
+            <ul className="mo-proj-list" aria-label={ui('morrow.projects.listAria')}>
               {groups.map((group) => (
                 <li key={group.key === '' ? '::unknown' : group.key}>
                   <button
@@ -230,11 +250,11 @@ export function MorrowProjects({
                       'mo-proj-item' + (selected !== null && selected.key === group.key ? ' is-active' : '')
                     }
                     aria-pressed={selected !== null && selected.key === group.key}
-                    title={group.workspace === '' ? UNKNOWN_WORKSPACE : group.workspace}
+                    title={group.workspace === '' ? ui('morrow.projects.unknownWorkspace') : group.workspace}
                     onClick={() => setSelectedKey(group.key)}
                   >
-                    <span className="mo-proj-name mo-truncate">{group.label}</span>
-                    <span className="mo-proj-item-meta mo-mono">{group.sessions.length} 个会话</span>
+                    <span className="mo-proj-name mo-truncate">{projectLabel(group)}</span>
+                    <span className="mo-proj-item-meta mo-mono">{sessionCount(group.sessions.length)}</span>
                   </button>
                 </li>
               ))}
@@ -242,19 +262,19 @@ export function MorrowProjects({
             {selected === null ? null : (
               <div className="mo-proj-detail">
                 <h3 className="mo-proj-title mo-truncate" title={selected.workspace}>
-                  {selected.label}
+                  {projectLabel(selected)}
                 </h3>
                 <p className="mo-proj-path mo-mono" title={selected.workspace}>
-                  {selected.workspace === '' ? '这些会话没有记录工作区' : selected.workspace}
+                  {selected.workspace === '' ? ui('morrow.projects.noWorkspace') : selected.workspace}
                 </p>
                 <p className="mo-proj-meta mo-mono">
-                  {selected.sessions.length} 个会话 · 合计 {selected.turns} 轮 · 最近{' '}
-                  {when(selected.updatedAt)}
+                  {sessionCount(selected.sessions.length)} · {turnCount(selected.turns)} ·{' '}
+                  {ui('morrow.projects.updated', { v1: when(selected.updatedAt) })}
                 </p>
 
-                <h4 className="mo-proj-sub">会话</h4>
+                <h4 className="mo-proj-sub">{ui('morrow.projects.sessionsTitle')}</h4>
                 <ul className="mo-proj-sessions">
-                  {selected.sessions.map((session) => (
+                  {visibleSessions.map((session) => (
                     <li
                       key={session.id}
                       className={'mo-proj-session' + (session.archived === true ? ' is-archived' : '')}
@@ -263,21 +283,36 @@ export function MorrowProjects({
                         {sessionTitle(session)}
                       </span>
                       <span className="mo-proj-session-turns mo-mono">
-                        {typeof session.turns === 'number' ? session.turns : 0} 轮
+                        {turnCount(typeof session.turns === 'number' ? session.turns : 0)}
                       </span>
                       <span className="mo-proj-session-when mo-mono">{when(stamp(session))}</span>
                     </li>
                   ))}
                 </ul>
 
-                <h4 className="mo-proj-sub">文件</h4>
+                {selected.sessions.length <= 4 ? null : (
+                  <button
+                    type="button"
+                    className="mo-proj-more"
+                    aria-expanded={showAllSessions}
+                    onClick={() => setShowAllSessions((value) => !value)}
+                  >
+                    {showAllSessions
+                      ? ui('morrow.projects.sessionsShowFewer')
+                      : ui('morrow.projects.sessionsShowAll', {
+                          v1: String(selected.sessions.length),
+                        })}
+                  </button>
+                )}
+
+                <h4 className="mo-proj-sub">{ui('morrow.projects.filesTitle')}</h4>
                 {newestSessionId === null ? null : (
                   <MorrowFileTree sessionId={newestSessionId} listFiles={files} />
                 )}
 
                 <p className="mo-proj-note">
-                  项目是从会话的工作区推出来的，不是存下来的：这个面板只读，没有新建、改名或删除。
-                  {page?.nextCursor === undefined ? '' : '会话清单还有下一页，这里只读第一页。'}
+                  {ui('morrow.projects.note')}
+                  {page?.nextCursor === undefined ? '' : ' ' + ui('morrow.projects.noteNext')}
                 </p>
               </div>
             )}

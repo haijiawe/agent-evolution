@@ -221,18 +221,23 @@ export function MorrowSearch({ model, source, onClose }: MorrowSearchProps): JSX
 
   const scope =
     sessionId === null
-      ? ui('没有当前会话，所以没有工作区可搜。')
+      ? ui('morrow.search.noSessionScope')
       : model.workspace === ''
-        ? ui('这个会话没有记录工作区路径。')
+        ? ui('morrow.search.noWorkspace')
         : model.workspace;
 
   return (
-    <section className="mo-canvas-track" aria-label={ui('搜索')}>
+    <section className="mo-canvas-track" aria-label={ui('morrow.search.aria')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">{ui('搜索')}</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.search.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('收起')}>
-          {ui('收起')}
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.search.collapse')}
+        >
+          {ui('morrow.search.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
@@ -243,8 +248,8 @@ export function MorrowSearch({ model, source, onClose }: MorrowSearchProps): JSX
             type="search"
             className="mo-srch-input"
             value={query}
-            placeholder={ui('搜索工作区里的文件…')}
-            aria-label={ui('搜索工作区')}
+            placeholder={ui('morrow.search.placeholder')}
+            aria-label={ui('morrow.search.inputAria')}
             spellCheck={false}
             autoComplete="off"
             disabled={sessionId === null}
@@ -260,38 +265,40 @@ export function MorrowSearch({ model, source, onClose }: MorrowSearchProps): JSX
         {outcome.kind === 'idle' ? (
           <div className="mo-srch-idle">
             <p className="mo-srch-idle-title">
-              {sessionId === null ? ui('没有可以搜索的会话') : ui('搜索这个工作区')}
+              {sessionId === null
+                ? ui('morrow.search.idleNoSessionTitle')
+                : ui('morrow.search.idleTitle')}
             </p>
             <p className="mo-srch-idle-hint">
               {sessionId === null
-                ? ui('搜索按会话走：工作区路径记在会话日志的 session/start 里，而这个预览还没有打开任何会话。')
-                : ui('输入关键词，按子串匹配文本行。空查询不会发出去 —— 服务端拒绝空查询，界面也不假装搜过一次。')}
+                ? ui('morrow.search.idleNoSessionHint')
+                : ui('morrow.search.idleHint')}
             </p>
           </div>
         ) : outcome.kind === 'loading' ? (
           <p className="mo-srch-loading" role="status">
-            {ui('正在搜索「{v1}」…', { v1: outcome.query })}
+            {ui('morrow.search.loading', { v1: outcome.query })}
           </p>
         ) : outcome.kind === 'failed' ? (
           <div className="mo-srch-error" role="status">
-            <p className="mo-srch-error-title">{ui('搜索失败')}</p>
+            <p className="mo-srch-error-title">{ui('morrow.search.errorTitle')}</p>
             <p className="mo-srch-error-body">{outcome.message}</p>
-            <p className="mo-srch-note">
-              {ui('这不代表没有匹配的文本 —— 只是这一次没搜成。下面这一行不是扫描结果。')}
-            </p>
+            <p className="mo-srch-note">{ui('morrow.search.errorNotProof')}</p>
             <button type="button" className="mo-srch-retry" onClick={retry}>
-              {ui('再搜一次')}
+              {ui('morrow.search.retry')}
             </button>
           </div>
         ) : (
           <>
             {outcome.report.hits.length === 0 ? (
               <div className="mo-srch-empty">
-                <p className="mo-srch-empty-title">{ui('没有找到「{v1}」', { v1: needle })}</p>
+                <p className="mo-srch-empty-title">
+                  {ui('morrow.search.emptyTitle', { v1: needle })}
+                </p>
                 <p className="mo-srch-empty-hint">
                   {outcome.report.files === 0
-                    ? ui('一个文件都没读到：这个工作区可能是空的，或者路径已经不在盘上了。')
-                    : ui('这个工作区里确实没有含这几个字的行。换一个更短的关键词再试。')}
+                    ? ui('morrow.search.emptyNoFiles')
+                    : ui('morrow.search.emptyNoLines')}
                 </p>
               </div>
             ) : (
@@ -314,7 +321,10 @@ export function MorrowSearch({ model, source, onClose }: MorrowSearchProps): JSX
                         key={group.path + ':' + String(hit.line) + ':' + String(hit.column)}
                         className="mo-srch-hit"
                       >
-                        <span className="mo-srch-lineno mo-mono" aria-label={ui('第 {v1} 行', { v1: String(hit.line) })}>
+                        <span
+                          className="mo-srch-lineno mo-mono"
+                          aria-label={ui('morrow.search.lineAria', { v1: String(hit.line) })}
+                        >
                           {hit.line}
                         </span>
                         <span className="mo-srch-text">
@@ -329,9 +339,15 @@ export function MorrowSearch({ model, source, onClose }: MorrowSearchProps): JSX
             {/* 统计行：这是「没找到」与「还没扫到」唯一的分界线，所以它永远画，
                 零命中时也画。 */}
             <p className="mo-srch-stats">
-              {ui('扫描 {v1} 个文件，命中 {v2} 条', { v1: String(outcome.report.files), v2: String(outcome.report.hits.length) })}
+              {ui('morrow.search.stats', {
+                v1: String(outcome.report.files),
+                v2: String(outcome.report.hits.length),
+              })}
               {outcome.report.truncated ? (
-                <span className="mo-srch-truncated"> · {ui('已截断：到了上限就没再往下扫，后面可能还有')}</span>
+                <span className="mo-srch-truncated">
+                  {' · '}
+                  {ui('morrow.search.truncated')}
+                </span>
               ) : null}
             </p>
           </>

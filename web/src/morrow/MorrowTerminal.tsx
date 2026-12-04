@@ -18,6 +18,7 @@ import type { JSX } from 'react';
 import { TerminalPanel } from '../components/ide/TerminalPanel';
 import type { TerminalConnect } from '../components/ide/TerminalPanel';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 import './morrow-terminal.css';
 
 export interface MorrowTerminalProps {
@@ -33,12 +34,17 @@ export interface MorrowTerminalProps {
 export function MorrowTerminal({ model, onClose, connect }: MorrowTerminalProps): JSX.Element {
   const sessionId = model.activeSessionId;
   return (
-    <section className="mo-canvas-track" aria-label="终端">
+    <section className="mo-canvas-track" aria-label={ui('morrow.terminal.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">终端</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.terminal.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起终端">
-          收起
+        <button
+          type="button"
+          className="mo-canvas-close"
+          onClick={onClose}
+          title={ui('morrow.terminal.collapseTitle')}
+        >
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body mo-term-body">
@@ -46,11 +52,8 @@ export function MorrowTerminal({ model, onClose, connect }: MorrowTerminalProps)
           // 没有会话就画一句话，不画一个永远空着的框：那会让人以为终端坏了。
           // 「还没有会话」和「终端连不上」是两件事，这里说前者。
           <div className="mo-canvas-empty">
-            <p className="mo-canvas-empty-title">没有打开中的会话</p>
-            <p className="mo-canvas-empty-hint">
-              终端挂在会话上：一条命令跑在那条会话的进程里，socket 也只对它开。
-              在左栏点开一条会话，这个面板就会接上它的命令行。
-            </p>
+            <p className="mo-canvas-empty-title">{ui('morrow.terminal.emptyTitle')}</p>
+            <p className="mo-canvas-empty-hint">{ui('morrow.terminal.emptyHint')}</p>
           </div>
         ) : (
           // key 绑在会话 id 上：换一条会话就该是一个新的 store，而不是把上一条的

@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, JSX } from 'react';
 import { Fragment } from 'react';
 import type { DirListing, FileEntry } from '../api/workbench';
+import { t as ui } from '../i18n';
 import './morrow-filetree.css';
 
 /** 最多展开到第几层。根目录是第 0 层，所以这个数字就是「能看见的最大缩进」。 */
@@ -117,7 +118,7 @@ export function MorrowFileTree({ sessionId, listFiles }: MorrowFileTreeProps): J
       (failure: unknown) => {
         if (generation.current !== mine) return;
         // 根目录读不到时说一句话，绝不画一棵假树（这条规矩沿用自 MorrowProjects）。
-        setRootError(errText(failure, '列不出这个工作区的文件。'));
+        setRootError(errText(failure, ui('morrow.filetree.listFailed')));
         setRootLoading(false);
       },
     );
@@ -143,7 +144,9 @@ export function MorrowFileTree({ sessionId, listFiles }: MorrowFileTreeProps): J
           if (generation.current !== mine) return;
           setNotes((previous) =>
             new Map(previous).set(path, {
-              text: '读不到这个目录：' + errText(failure, '服务端没有回答原因。'),
+              text: ui('morrow.filetree.dirFailed', {
+                v1: errText(failure, ui('morrow.filetree.reasonMissing')),
+              }),
               error: true,
             }),
           );
@@ -174,7 +177,7 @@ export function MorrowFileTree({ sessionId, listFiles }: MorrowFileTreeProps): J
     if (busy.has(path)) {
       return (
         <p key={path + '/busy'} className="mft-note" style={indent(depth)}>
-          正在读取…
+          {ui('morrow.filetree.reading')}
         </p>
       );
     }
@@ -193,7 +196,7 @@ export function MorrowFileTree({ sessionId, listFiles }: MorrowFileTreeProps): J
     if (children.length === 0) {
       return [
         <p key={parent + '/empty'} className="mft-note" style={indent(depth)}>
-          这个目录是空的。
+          {ui('morrow.filetree.emptyDir')}
         </p>,
       ];
     }
@@ -219,14 +222,18 @@ export function MorrowFileTree({ sessionId, listFiles }: MorrowFileTreeProps): J
             {/* 目录名带一个斜杠：这是面板里一直以来的写法，也让人一眼看出它不是文件 */}
             <span className="mo-proj-file-name mo-truncate">{node.name}/</span>
             <span className="mo-proj-file-size mo-mono">
-              {levels.has(node.path) ? String(levels.get(node.path)?.length ?? 0) + ' 项' : '目录'}
+              {levels.has(node.path)
+                ? ui('morrow.filetree.itemCount', {
+                    v1: levels.get(node.path)?.length ?? 0,
+                  })
+                : ui('morrow.filetree.directory')}
             </span>
           </button>
           {open.has(node.path) ? (
             <>
               {node.depth >= MAX_DEPTH ? (
                 <p className="mft-note" style={indent(node.depth + 1)}>
-                  层级太深，不再展开。
+                  {ui('morrow.filetree.maxDepth')}
                 </p>
               ) : null}
               {renderNote(node.path, node.depth + 1)}
@@ -255,13 +262,13 @@ export function MorrowFileTree({ sessionId, listFiles }: MorrowFileTreeProps): J
   };
 
   return (
-    <div className="mft-tree" aria-label="工作区文件">
+    <div className="mft-tree" aria-label={ui('morrow.filetree.aria')}>
       {rootError !== null ? (
         <p className="mft-root-note" role="status">
-          读不到这个工作区的文件清单（{rootError}）；会话与项目信息不受影响。
+          {ui('morrow.filetree.rootFailed', { v1: rootError })}
         </p>
       ) : rootLoading ? (
-        <p className="mft-root-note">正在列这个工作区的根目录…</p>
+        <p className="mft-root-note">{ui('morrow.filetree.rootLoading')}</p>
       ) : (
         renderLevel('', 0)
       )}
