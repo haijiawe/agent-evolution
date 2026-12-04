@@ -148,6 +148,77 @@ describe('MorrowMemory', () => {
     view.unmount();
   });
 
+  it('rewrites by appending the new text and then forgetting the old row', async () => {
+    const api = memoryApi([entry('mem-a', '旧的写法')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+
+    const box = view.container.querySelector<HTMLTextAreaElement>('.mo-mem-edit-input');
+    if (box === null) throw new Error('missing edit box');
+    expect(box.value).toBe('旧的写法');
+    typeInto(box, '新的写法');
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    await waitFor(() => (api.forget as ReturnType<typeof vi.fn>).mock.calls.length === 1);
+    // 只追加，不覆盖：先写新条目，再忘旧条目，旧行本身永远不被改写。
+    expect(api.remember).toHaveBeenCalledWith('global', '新的写法', '');
+    expect(api.forget).toHaveBeenCalledWith('mem-a');
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    view.unmount();
+  });
+
+  it('does not write when a rewrite leaves the text unchanged', async () => {
+    const api = memoryApi([entry('mem-a', '原样')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    expect(api.remember).not.toHaveBeenCalled();
+    expect(api.forget).not.toHaveBeenCalled();
+    await waitFor(() => view.container.querySelector('.mo-mem-edit-input') === null);
+    view.unmount();
+  });
+
+  it('says the old row may remain when the forget half of a rewrite fails', async () => {
+    const api: MemoryApi = {
+      memory: vi.fn(async () => ({ entries: [entry('mem-a', '旧的写法')], path: 'D:/data/memory/memory.jsonl' })),
+      remember: vi.fn(async () => entry('new', '新的写法')),
+      forget: vi.fn(async () => {
+        throw new Error('the memory lock is gone');
+      }),
+    };
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+    const box = view.container.querySelector<HTMLTextAreaElement>('.mo-mem-edit-input');
+    if (box === null) throw new Error('missing edit box');
+    typeInto(box, '新的写法');
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    await waitFor(() => view.container.querySelector('.mo-mem-action-error') !== null);
+    // 第二步失败时不能只说「保存失败」：新条目可能已经在盘上了，旧条目也还在。
+    expect(view.container.textContent ?? '').toContain('旧条目没有忘记');
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    view.unmount();
+  });
+
   it('does not pretend a project scope with no workspace is an empty store', async () => {
     const api = memoryApi([]);
     const view = mount(<MorrowMemory source={api} scope="project" onClose={() => undefined} />);

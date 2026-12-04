@@ -2,7 +2,7 @@
 //
 // 记忆面板：读写 `/api/memory` —— 跨会话、只追加的那份「值得记住的事」。
 // 结构取自 Morrow 的 features/memory.tsx（MemoryCenter）：作用域切换 + 列表 +
-// 新增框 + 每行的忘记。Hearth 没有向量检索、没有演化建议、没有重要度排序，
+// 新增框 + 每行的改写与忘记。Hearth 没有向量检索、没有演化建议、没有重要度排序，
 // 所以这里一件也不画：一个假按钮比少一个按钮贵得多。
 //
 // 五条规矩，前四条来自 crates/server/src/memory_route.rs 的模块注释：
@@ -101,6 +101,9 @@ export function MorrowMemory({
   const [saving, setSaving] = useState(false);
   /** 正在等确认的那一行。记忆没有撤销，所以删除永远先问。 */
   const [pendingId, setPendingId] = useState<string | null>(null);
+  /** 正在改写的那一行，以及它的草稿。改写不是原地覆盖，见 saveEdit。 */
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
   /** 重读的计数器：写完不加一条对应关系，直接让服务端把折叠后的结果再说一遍。 */
   const [nonce, setNonce] = useState(0);
 
@@ -138,6 +141,7 @@ export function MorrowMemory({
       setScope(next);
       setReport(null);
       setPendingId(null);
+      setEditingId(null);
       setActionError(null);
     },
     [scope],
@@ -177,6 +181,46 @@ export function MorrowMemory({
       }
     },
     [source],
+  );
+
+  const beginEdit = useCallback((entry: MemoryEntry) => {
+    setPendingId(null);
+    setEditingId(entry.id);
+    setEditDraft(entry.text);
+    setActionError(null);
+  }, []);
+
+  const saveEdit = useCallback(
+    async (entry: MemoryEntry) => {
+      const text = editDraft.trim();
+      if (text === '' || saving) return;
+      // 原文没变就不写：remember 会按同文本去重，接着 forget 会把这一条删掉。
+      if (text === entry.text.trim()) {
+        setEditingId(null);
+        return;
+      }
+      const api = source ?? defaultSource();
+      setSaving(true);
+      setActionError(null);
+      let appended = false;
+      try {
+        // 记忆是只追加的：先写新条目，再忘记旧条目。两步之间失败最多留下重复，
+        // 不会把旧内容先删掉。
+        await api.remember(scope, text, scope === 'project' ? workspace : '');
+        appended = true;
+        await api.forget(entry.id);
+        setEditingId(null);
+        setNonce((n) => n + 1);
+      } catch (failure: unknown) {
+        // 如果是第二步失败，列表里现在可能同时有新旧两条。重读，让读者看见真实的
+        // 折叠结果，而不是听界面猜。
+        setActionError(appended ? ui('morrow.memory.editPartial') : reason(failure));
+        if (appended) setNonce((n) => n + 1);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [editDraft, saving, scope, source, workspace],
   );
 
   const entries = report === null ? [] : report.entries;
@@ -257,16 +301,61 @@ export function MorrowMemory({
               <ul className="mo-mem-list">
                 {entries.map((entry: MemoryEntry) => (
                   <li key={entry.id} className="mo-mem-row">
-                    <p className="mo-mem-text">{entry.text}</p>
-                    <button
-                      type="button"
-                      className="mo-mem-forget"
-                      onClick={() => setPendingId(entry.id)}
-                      disabled={pendingId !== null}
-                      aria-label={ui('morrow.memory.forgetAria', { v1: entry.text })}
-                    >
-                      {ui('morrow.memory.forget')}
-                    </button>
+                    {editingId === entry.id ? (
+                      <div className="mo-mem-editor">
+                        <textarea
+                          className="mo-mem-input mo-mem-edit-input"
+                          value={editDraft}
+                          aria-label={ui('morrow.memory.editAria', { v1: entry.text })}
+                          onChange={(event) => setEditDraft(event.target.value)}
+                          rows={3}
+                        />
+                        <div className="mo-mem-editor-actions">
+                          <button
+                            type="button"
+                            className="mo-mem-save"
+                            disabled={saving || editDraft.trim() === ''}
+                            onClick={() => {
+                              void saveEdit(entry);
+                            }}
+                          >
+                            {ui('morrow.memory.save')}
+                          </button>
+                          <button
+                            type="button"
+                            className="mo-mem-cancel"
+                            onClick={() => setEditingId(null)}
+                          >
+                            {ui('morrow.memory.editCancel')}
+                          </button>
+                        </div>
+                        <p className="mo-mem-hint">{ui('morrow.memory.editHint')}</p>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="mo-mem-text">{entry.text}</p>
+                        <div className="mo-mem-row-actions">
+                          <button
+                            type="button"
+                            className="mo-mem-edit"
+                            onClick={() => beginEdit(entry)}
+                            disabled={pendingId !== null || editingId !== null || saving}
+                            aria-label={ui('morrow.memory.editAria', { v1: entry.text })}
+                          >
+                            {ui('morrow.memory.edit')}
+                          </button>
+                          <button
+                            type="button"
+                            className="mo-mem-forget"
+                            onClick={() => setPendingId(entry.id)}
+                            disabled={pendingId !== null || editingId !== null || saving}
+                            aria-label={ui('morrow.memory.forgetAria', { v1: entry.text })}
+                          >
+                            {ui('morrow.memory.forget')}
+                          </button>
+                        </div>
+                      </>
+                    )}
                     <span className="mo-mem-meta mo-mono">
                       #{entry.seq} · {formatWhen(entry.ts)}
                       {entry.workspace === '' ? '' : ' · ' + entry.workspace}

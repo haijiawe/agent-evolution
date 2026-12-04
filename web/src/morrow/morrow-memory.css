@@ -1,6 +1,6 @@
 /* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
  *
- * 分片：记忆面板 —— 作用域切换、条目列表、新增框、忘记、三态。
+ * 分片：记忆面板 —— 作用域切换、条目列表、新增框、改写、忘记、三态。
  * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close）由
  * morrow-canvas.css 提供，这里只画这一层自己的东西。
  *
@@ -113,6 +113,54 @@
   font-size: var(--fs-2xs);
   border: 1px solid var(--line);
   border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-edit {
+  align-self: start;
+  padding: 1px 6px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-edit:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.morrow-root .mo-mem-row-actions {
+  display: flex;
+  align-self: start;
+  gap: 4px;
+}
+
+.morrow-root .mo-mem-editor {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 6px;
+}
+
+.morrow-root .mo-mem-edit-input {
+  min-height: 56px;
+}
+
+.morrow-root .mo-mem-editor-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.morrow-root .mo-mem-save {
+  padding: 3px 12px;
+  color: var(--text-on-gold);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  background: var(--gold);
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-save:disabled {
+  opacity: 0.45;
 }
 
 .morrow-root .mo-mem-forget:hover {
