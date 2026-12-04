@@ -475,6 +475,23 @@ outlived the old process is not adoptable, resumable or killable by the new one.
 The manifest is recovery metadata, not a daemon: there is no cross-process
 registry and no live handle.
 
+`job` action `start` also accepts `idempotencyKey` when the turn has a session
+log and a data directory. It is optional and only `start` accepts it. The key
+is scoped by session, workspace, command, timeout and sandbox name, and the
+receipt lives under `<dataDir>/receipts/job/`. The first start claims the key
+before any process or daemon request is made and records the returned result
+afterwards, including the job id. A retry with the same key and identity returns
+that result with `meta.idempotentReplay=true` and starts nothing; a retry that
+finds only `started` returns `idempotency_ambiguous` and starts nothing, because
+a job may already exist — check `action=list` before using a new key. A key
+reused for a different command, timeout or sandbox is `idempotency_conflict`,
+and an unreadable receipt is also ambiguous. If the start returned but its
+receipt could not be written, the output is kept with
+`code=idempotency_receipt_failed` and the claim stays `started`. A keyed start
+without a receipt store is `idempotency_unavailable`, never silently unkeyed.
+Replays return the original job id; they do not verify that the job is still
+running. Status still comes from `action=status` and the manifest.
+
 `browser_session` is one persistent page per tool instance, driven by the same
 Node helper's `--serve` mode. `start` fails with `browser_session_exists` when a
 session is already live; `close`, Drop, or process exit kills both the helper

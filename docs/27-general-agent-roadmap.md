@@ -270,10 +270,16 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      会被 `idempotency_unavailable` 拒绝。崩溃留下的 `started` 永远报告为
      ambiguous，本地 receipt 不假装能证明未记录的效果。契约见
      `docs/contracts/cli.md` 的 `shell` 段。
-   - 仍未完成：`present` 与 `job start` 的显式幂等键；尤其是重复启动同一个后台
-     命令可能是用户本意，不能仅凭参数相同就判定为同一次操作。`fs_edit` 与远端
-     `fs_write` 也还没有 `fs_write` 同款的 no-op 重试语义。receipt 的保留期与
-     上限清理尚未决定。
+   - **已落地 `job start` 的 side-effect receipt**：带 `idempotencyKey` 的
+     start 在发出进程或 daemon 请求之前认领 key，返回后记录结果（含 job id）；
+     同 key 同身份的重放返回原结果并标 `meta.idempotentReplay=true`，不会再拉起
+     第二个后台进程。只找到 `started` 时返回 `idempotency_ambiguous`，要求先
+     `action=list`；命令、超时或沙箱不同则 `idempotency_conflict`。key 按会话、
+     workspace、命令、超时与沙箱名定身份，receipt 落在
+     `<dataDir>/receipts/job/`。重放不验证 job 是否仍在运行，状态仍以
+     `action=status` 与 manifest 为准。
+   - 仍未完成：`present` 的显式幂等键；`fs_edit` 与远端 `fs_write` 还没有
+     `fs_write` 同款的 no-op 重试语义。receipt 的保留期与上限清理尚未决定。
    - **已落地启动列出未收尾回合**：上面那次启动扫描就是“上次未收尾的回合”清单，
      每条打印 session、turn、steps 与 workspace；被关闭的会话留在侧栏且可点“重试
      上一轮”，等于选择继续。仍缺的是一个显式的“标记失败/放弃”写路径，以及把

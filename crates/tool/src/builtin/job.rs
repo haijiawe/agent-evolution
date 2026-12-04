@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use crate::builtin::danger::dangerous;
 use crate::builtin::shell::{shell_invocation, SHELL_CODE_BLOCKED};
 use crate::contract::{decode_args, Call, Meta, Result as ToolResult, CODE_IO_ERROR, ERR_BAD_ARGS};
+use crate::receipt::{self, Claim, Lookup, Receipts};
 use crate::truncate::{effective_limits, Limits};
 use crate::Tool;
 
@@ -43,6 +44,7 @@ static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 pub struct JobTool {
     limits: Limits,
     manager: Arc<JobManager>,
+    receipts: Option<Receipts>,
 }
 
 struct JobManager {
@@ -274,6 +276,10 @@ struct JobArgs {
     from: u64,
     #[serde(default)]
     max_bytes: u64,
+    /// Optional stable token for a `start`. Present only when a receipt store
+    /// is configured; other actions reject it rather than ignore it.
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: String,
 }
 
 impl JobManager {
@@ -1046,29 +1052,71 @@ impl JobTool {
                 limits
             },
             manager: Arc::new(JobManager::new(sandbox)),
+            receipts: None,
         }
+    }
+
+    /// Record keyed `start` calls under `<root>/<session-hash>/<workspace-hash>/`.
+    ///
+    /// The session keeps one conversation's keys from replaying another's. A
+    /// turn with no session log gets no receipt store: a key that cannot be
+    /// scoped must not silently become a workspace-wide one.
+    pub fn with_receipts(mut self, root: PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
+    }
+
+    fn finish_start(&self, claim: Claim, mut result: ToolResult) -> ToolResult {
+        if let Err(err) = claim.finish(&result) {
+            result.output = format!(
+                "{}\n\n[idempotency] the start returned, but its receipt could not be recorded: {err}. Do not retry this key: a job may have started and the receipt cannot prove it. Check action=list, then use a new key only if you intend another job.",
+                result.output
+            );
+            result.is_error = true;
+            result.code = receipt::CODE_FAILED.to_string();
+            result
+                .meta
+                .insert("idempotencyReceiptFailed".into(), json!(true));
+        } else {
+            result.meta.insert("idempotentReplay".into(), json!(false));
+        }
+        result
     }
 }
 
 impl Tool for JobTool {
     fn spec(&self) -> hearth_llm::ToolSpec {
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for a start whose crash-retry must not launch a second process, pass a stable \"idempotencyKey\". The first start records its result under that key; a later start with the same key, command and scope returns the recorded result instead of starting again. If a previous start claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — check action=list and the manifests before using a new key. Do not reuse a key for a different command. Only start accepts this argument."
+        } else {
+            ""
+        };
+        let mut schema = json!({
+            "type":"object",
+            "properties":{
+                "action":{"type":"string","enum":["start","list","status","output","kill"],"description":"What to do."},
+                "id":{"type":"string","description":"From start; required by status, output, kill."},
+                "command":{"type":"string","description":"Command line for start."},
+                "description":{"type":"string","description":"Short label for start."},
+                "timeout_ms":{"type":"integer","description":"Deadline for start, ms; 0 means none."},
+                "from":{"type":"integer","description":"Byte offset for output. Default 0."},
+                "max_bytes":{"type":"integer","description":"Output cap. Default 65536, max 524288."}
+            },
+            "required":["action"],
+            "additionalProperties":false
+        });
+        if self.receipts.is_some() {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.insert(
+                    "idempotencyKey".into(),
+                    json!({"type":"string","description":"Stable token for a crash-retried start. Reusing it returns the recorded start, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+                );
+            }
+        }
         hearth_llm::ToolSpec {
             name: "job".into(),
-            description: "Start and observe a background command.\n\nUse this for a long build, test suite, server or watcher that must keep running while the turn continues; use shell when you need the result before the next step.\n\nActions: start (command, optional description, timeout_ms), list, status (id), output (id, optional from byte offset and max_bytes), kill (id).\n\nA start writes a manifest and log under .hearth/jobs. Without a daemon, a harness restart recovers the manifest as orphaned (never running or exited) and the log stays readable. With `hearth job daemon` live for this workspace and sandbox, starts and kills go to it, so a later harness sees the daemon's real running/killed state. A kill is observed on the runner's next poll; do not call a job gone until status says killed or exited. Output is a byte-addressed log capped at 8 MiB; page it with from=next.".into(),
-            schema: json!({
-                "type":"object",
-                "properties":{
-                    "action":{"type":"string","enum":["start","list","status","output","kill"],"description":"What to do."},
-                    "id":{"type":"string","description":"From start; required by status, output, kill."},
-                    "command":{"type":"string","description":"Command line for start."},
-                    "description":{"type":"string","description":"Short label for start."},
-                    "timeout_ms":{"type":"integer","description":"Deadline for start, ms; 0 means none."},
-                    "from":{"type":"integer","description":"Byte offset for output. Default 0."},
-                    "max_bytes":{"type":"integer","description":"Output cap. Default 65536, max 524288."}
-                },
-                "required":["action"],
-                "additionalProperties":false
-            }),
+            description: format!("Start and observe a background command.\n\nUse this for a long build, test suite, server or watcher that must keep running while the turn continues; use shell when you need the result before the next step.\n\nActions: start (command, optional description, timeout_ms), list, status (id), output (id, optional from byte offset and max_bytes), kill (id).\n\nA start writes a manifest and log under .hearth/jobs. Without a daemon, a harness restart recovers the manifest as orphaned (never running or exited) and the log stays readable. With `hearth job daemon` live for this workspace and sandbox, starts and kills go to it, so a later harness sees the daemon's real running/killed state. A kill is observed on the runner's next poll; do not call a job gone until status says killed or exited. Output is a byte-addressed log capped at 8 MiB; page it with from=next.{idempotency_line}"),
+            schema,
         }
     }
 
@@ -1082,7 +1130,76 @@ impl Tool for JobTool {
         } else {
             PathBuf::from(&call.workspace)
         };
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if !idempotency_key.is_empty() {
+            if args.action != "start" {
+                return ToolResult::error(
+                    ERR_BAD_ARGS,
+                    "job: idempotencyKey is accepted only by action=start",
+                );
+            }
+            if self.receipts.is_none() {
+                return ToolResult::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "job: idempotencyKey is not available in this turn: no receipt store is configured. Run without a key, or use a turn that has a data directory and session log.",
+                );
+            }
+            if !receipt::valid_key(&idempotency_key) {
+                return ToolResult::error(
+                    ERR_BAD_ARGS,
+                    "job: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+                );
+            }
+        }
         match args.action.as_str() {
+            "start" if !idempotency_key.is_empty() => {
+                let scope = format!("job:{}:{}", self.manager.sandbox_name(), args.timeout_ms);
+                let workspace_text = workspace.to_string_lossy().into_owned();
+                let receipts = self
+                    .receipts
+                    .as_ref()
+                    .expect("the key was rejected before this when receipts are absent");
+                match receipts.begin(
+                    &workspace_text,
+                    &idempotency_key,
+                    &scope,
+                    args.command.trim(),
+                ) {
+                    Ok(Lookup::Fresh(claim)) => {
+                        let result = self.manager.start(
+                            &args.command,
+                            &args.description,
+                            args.timeout_ms,
+                            &workspace,
+                        );
+                        self.finish_start(claim, result)
+                    }
+                    Ok(Lookup::Finished(mut result)) => {
+                        result.meta.insert("idempotentReplay".into(), json!(true));
+                        result
+                    }
+                    Ok(Lookup::Ambiguous) => ToolResult::error(
+                        receipt::CODE_AMBIGUOUS,
+                        "job: this idempotencyKey was claimed but no result was recorded; a job may have started. Check action=list and the .hearth/jobs manifests before doing anything else. Nothing started now. Use a new key only if you intend to start another job.",
+                    ),
+                    Ok(Lookup::Conflict) => ToolResult::error(
+                        receipt::CODE_CONFLICT,
+                        "job: this idempotencyKey was already used for a different command or execution scope. Nothing started. Use a different key for this job.",
+                    ),
+                    Ok(Lookup::Unreadable(reason)) => ToolResult::error(
+                        receipt::CODE_AMBIGUOUS,
+                        format!(
+                            "job: the idempotency receipt cannot be trusted ({reason}); a job may have started. Nothing started now. Check action=list before using a new key."
+                        ),
+                    ),
+                    Err(err) => ToolResult::error(
+                        receipt::CODE_FAILED,
+                        format!(
+                            "job: could not claim idempotencyKey before starting: {err}; nothing was started"
+                        ),
+                    ),
+                }
+            }
             "start" => self.manager.start(
                 &args.command,
                 &args.description,
@@ -1766,5 +1883,149 @@ mod tests {
         assert!(!output.is_error, "{}", output.output);
         assert!(output.output.contains("old output"), "{}", output.output);
         assert!(output.output.contains("orphaned"), "{}", output.output);
+    }
+
+    #[test]
+    fn a_keyed_start_replays_its_job_instead_of_starting_another() {
+        let dir = scratch("receipt-replay");
+        let tool = JobTool::new(Limits::default(), None)
+            .with_receipts(dir.join("receipts"), "test-session");
+        let args = json!({
+            "action":"start",
+            "command":"echo one",
+            "idempotencyKey":"start-once"
+        });
+        let first = tool.call(call(&dir, args.clone()));
+        assert!(!first.is_error, "{}", first.output);
+        let first_id = first
+            .meta
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(first.meta.get("idempotentReplay"), Some(&json!(false)));
+
+        let replay = tool.call(call(&dir, args));
+        assert!(!replay.is_error, "{}", replay.output);
+        assert_eq!(
+            replay.meta.get("id").and_then(Value::as_str),
+            Some(first_id.as_str())
+        );
+        assert_eq!(replay.meta.get("idempotentReplay"), Some(&json!(true)));
+
+        let manifests = fs::read_dir(dir.join(".hearth").join("jobs"))
+            .expect("jobs dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .count();
+        assert_eq!(manifests, 1, "a replay must not write a second manifest");
+    }
+
+    #[test]
+    fn a_started_job_receipt_refuses_to_start_again() {
+        let dir = scratch("receipt-started");
+        let receipts = Receipts::for_session(dir.join("receipts"), "test-session");
+        let claim = receipts
+            .begin(
+                &dir.to_string_lossy(),
+                "start-once",
+                "job:none:0",
+                "echo one",
+            )
+            .expect("claim");
+        assert!(matches!(claim, Lookup::Fresh(_)));
+        // Dropping the claim leaves `started` on disk, as a crash would.
+
+        let tool = JobTool::new(Limits::default(), None)
+            .with_receipts(dir.join("receipts"), "test-session");
+        let refused = tool.call(call(
+            &dir,
+            json!({
+                "action":"start",
+                "command":"echo one",
+                "idempotencyKey":"start-once"
+            }),
+        ));
+        assert!(refused.is_error, "{}", refused.output);
+        assert_eq!(refused.code, receipt::CODE_AMBIGUOUS);
+        assert!(
+            !dir.join(".hearth").join("jobs").exists(),
+            "nothing may start under an ambiguous key"
+        );
+    }
+
+    #[test]
+    fn a_key_reused_for_another_job_is_a_conflict() {
+        let dir = scratch("receipt-conflict");
+        let tool = JobTool::new(Limits::default(), None)
+            .with_receipts(dir.join("receipts"), "test-session");
+        let first = tool.call(call(
+            &dir,
+            json!({
+                "action":"start",
+                "command":"echo one",
+                "idempotencyKey":"same-key"
+            }),
+        ));
+        assert!(!first.is_error, "{}", first.output);
+        let second = tool.call(call(
+            &dir,
+            json!({
+                "action":"start",
+                "command":"echo two",
+                "idempotencyKey":"same-key"
+            }),
+        ));
+        assert!(second.is_error, "{}", second.output);
+        assert_eq!(second.code, receipt::CODE_CONFLICT);
+        let manifests = fs::read_dir(dir.join(".hearth").join("jobs"))
+            .expect("jobs dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .count();
+        assert_eq!(manifests, 1, "the conflict must not start a second job");
+    }
+
+    #[test]
+    fn a_job_key_without_a_receipt_store_is_refused() {
+        let dir = scratch("receipt-missing");
+        let tool = JobTool::new(Limits::default(), None);
+        let refused = tool.call(call(
+            &dir,
+            json!({
+                "action":"start",
+                "command":"echo one",
+                "idempotencyKey":"start-once"
+            }),
+        ));
+        assert!(refused.is_error, "{}", refused.output);
+        assert_eq!(refused.code, receipt::CODE_UNAVAILABLE);
+        assert!(!dir.join(".hearth").join("jobs").exists());
+    }
+
+    #[test]
+    fn the_job_key_is_advertised_only_with_receipts() {
+        let dir = scratch("receipt-spec");
+        let bare = JobTool::new(Limits::default(), None);
+        assert!(bare.spec().schema["properties"]["idempotencyKey"].is_null());
+        assert!(!bare.spec().description.contains("Idempotency:"));
+
+        let keyed = JobTool::new(Limits::default(), None)
+            .with_receipts(dir.join("receipts"), "test-session");
+        assert!(keyed.spec().schema["properties"]["idempotencyKey"].is_object());
+        assert!(keyed.spec().description.contains("Idempotency:"));
+    }
+
+    #[test]
+    fn a_job_key_on_another_action_is_refused() {
+        let dir = scratch("receipt-action");
+        let tool = JobTool::new(Limits::default(), None)
+            .with_receipts(dir.join("receipts"), "test-session");
+        let refused = tool.call(call(
+            &dir,
+            json!({"action":"list","idempotencyKey":"start-once"}),
+        ));
+        assert!(refused.is_error, "{}", refused.output);
+        assert_eq!(refused.code, ERR_BAD_ARGS);
     }
 }

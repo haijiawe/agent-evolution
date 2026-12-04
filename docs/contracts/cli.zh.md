@@ -407,6 +407,18 @@ M5 桥接与已配置的平台能力所贡献的东西。stderr 上的 `tools={n
 新进程接管、resume 或 kill。manifest 是恢复元数据，不是 daemon：没有跨进程 registry，也没有
 live handle。
 
+`job` 的 `start` 在轮次同时有会话日志和数据目录时也接受 `idempotencyKey`。它是可选的，
+而且只有 `start` 接受。key 的身份包含会话、workspace、命令、超时与沙箱名，receipt 落在
+`<dataDir>/receipts/job/`。第一次 start 在发出任何进程或 daemon 请求之前认领 key，结束后
+记录返回结果，包括 job id。同 key、同身份的重试返回该结果并标
+`meta.idempotentReplay=true`，不会再启动任何东西；只找到 `started` 的重试返回
+`idempotency_ambiguous`，也不会启动，因为 job 可能已经存在——先查 `action=list`，再决定
+是否用新 key。把同一个 key 用在不同的命令、超时或沙箱上是 `idempotency_conflict`，读不出来
+的 receipt 同样按 ambiguous 处理。如果 start 已经返回但 receipt 写不下去，输出会保留，设置
+`code=idempotency_receipt_failed`，并留下 `started` 认领。没有 receipt store 的轮次带 key
+会以 `idempotency_unavailable` 被拒绝，绝不静默地当成无 key。重放返回原来的 job id，但不会
+验证 job 是否仍在运行；状态仍以 `action=status` 与 manifest 为准。
+
 `browser_session` 是每个工具实例一个持久页面，由同一份 Node helper 的 `--serve` 模式驱动。
 已有会话时 `start` 返回 `browser_session_exists`；`close`、Drop 或进程退出都会杀掉 helper
 与浏览器。它接受与 `browser_check` 相同的 loopback 与工作区 `file://` URL，只有
