@@ -1004,10 +1004,12 @@ two chats) cannot advance one session at the same time.
 checks the log for a turn with no `turn/end`. If the lease is free — meaning the
 previous host died or exited — it appends one `turn/end` with `reason` `cancelled`
 and `cancelledBy` `cli:recovery`, then prints
-`hearth web: recovered session <id>: closed the turn a dead process left open`
-before the URL. If a live host still owns the lease, recovery leaves the turn
-alone. A second start cannot close the same turn twice; the projection shows it
-as closed after the first append.
+`hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`
+before the URL. If a live host still owns the lease, start-up fails with the
+lease sentence from the previous paragraph and no second UI is opened; an idle
+session with no open turn is probed the same way, so a second web process cannot
+start just because it found a gap between turns. A second start cannot close the
+same turn twice; the projection shows it as closed after the first append.
 
 **Saving from the editor.** The UI can open a file from the session's workspace
 and save it back (§4.18 and §4.20 of [`api.md`](api.md)). A save appends one

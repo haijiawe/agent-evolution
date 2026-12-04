@@ -281,33 +281,28 @@ impl EventLog for ServerLog {
 /// append looks like a second turn inside it.
 ///
 /// The lease is what makes this safe. A live host holds the OS lock, so this
-/// returns `Ok(false)` and leaves the log alone; a dead host's lock is gone,
-/// so the recovery can append. The appended row follows the existing contract
-/// (`reason="cancelled"`, `cancelledBy="cli:recovery"`), not a new vocabulary.
+/// returns `Err(Conflict)` and the caller refuses to start a second UI; a dead
+/// host's lock is gone, so the recovery can append. The appended row follows
+/// the existing contract (`reason="cancelled"`, `cancelledBy="cli:recovery"`),
+/// not a new vocabulary.
 fn recover_open_turn(
     server: &hearth_server::Server,
     data_dir: &Path,
     session_id: &str,
-) -> Result<bool> {
+) -> Result<Option<(u32, usize)>> {
     let snapshot = {
         let path = server.path(session_id);
         let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
         Projection::from_store(&store)?
     };
     let Some(turn) = snapshot.turns.last() else {
-        return Ok(false);
+        return Ok(None);
     };
     if turn.end_seq != 0 {
-        return Ok(false);
+        return Ok(None);
     }
 
-    let lease = match SessionLease::acquire(data_dir, session_id) {
-        Ok(lease) => lease,
-        // A different live host still owns this session. Recovery is that
-        // host's job, not ours; do not touch the open turn.
-        Err(error) if error.kind() == hearth_core::ErrorKind::Conflict => return Ok(false),
-        Err(error) => return Err(error),
-    };
+    let lease = SessionLease::acquire(data_dir, session_id)?;
     let mut end = Event::new(
         session_id,
         EventType::TURN_END,
@@ -318,9 +313,24 @@ fn recover_open_turn(
         })),
     );
     end.turn = turn.number;
-    let result = server.append_event(session_id, &end).map(|_| true);
+    let result = server
+        .append_event(session_id, &end)
+        .map(|_| Some((turn.number, turn.steps)));
     drop(lease);
     result
+}
+
+/// Refuse to start a second web UI over a session another live host owns, even
+/// when it was idle between turns and had no open turn for recovery to find.
+///
+/// This is a probe, not the lifetime claim: `WebRunner::host_for` still takes
+/// the lease before building the agent on every turn. The probe makes the
+/// common case fail at startup with the lease sentence instead of accepting a
+/// URL and failing the first message.
+fn ensure_session_available(data_dir: &Path, session_id: &str) -> Result<()> {
+    let lease = SessionLease::acquire(data_dir, session_id)?;
+    drop(lease);
+    Ok(())
 }
 
 /// Answers one approval by polling the session log for the decision the HTTP
@@ -1590,13 +1600,18 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     };
     let session_id = session.session.id;
     match recover_open_turn(&server, &data_dir, &session_id) {
-        Ok(true) => {
+        Ok(Some((turn, steps))) => {
             let _ = writeln!(
                 stderr,
-                "hearth web: recovered session {session_id}: closed the turn a dead process left open"
+                "hearth web: recovered session {session_id}: closed turn {turn} ({steps} step(s)) a dead process left open"
             );
         }
-        Ok(false) => {}
+        Ok(None) => {
+            if let Err(e) = ensure_session_available(&data_dir, &session_id) {
+                let _ = server.shutdown();
+                return runtime_error(stderr, &format!("session unavailable: {}", e.message()));
+            }
+        }
         Err(e) => {
             let _ = server.shutdown();
             return runtime_error(stderr, &format!("recover session: {}", e.message()));
@@ -2342,12 +2357,15 @@ mod tests {
             server.append_event(session, &event).expect("open turn");
         }
 
-        assert!(
+        assert_eq!(
             recover_open_turn(&server, &dir, session).expect("recovery runs"),
+            Some((1, 0)),
             "an open turn must be closed"
         );
         assert!(
-            !recover_open_turn(&server, &dir, session).expect("second recovery runs"),
+            recover_open_turn(&server, &dir, session)
+                .expect("second recovery runs")
+                .is_none(),
             "a closed turn must not be closed twice"
         );
 
@@ -2366,7 +2384,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_leaves_a_live_hosts_turn_alone() {
+    fn recovery_refuses_a_live_hosts_turn() {
         let dir = std::env::temp_dir().join(format!(
             "hearth-web-recover-live-{}-{}",
             std::process::id(),
@@ -2400,9 +2418,12 @@ mod tests {
             server.append_event(session, &event).expect("open turn");
         }
         let live = SessionLease::acquire(&dir, session).expect("live host lease");
+        let conflict =
+            recover_open_turn(&server, &dir, session).expect_err("live host must refuse");
+        assert_eq!(conflict.kind(), hearth_core::ErrorKind::Conflict);
         assert!(
-            !recover_open_turn(&server, &dir, session).expect("recovery answers"),
-            "a live host's turn must stay open"
+            ensure_session_available(&dir, session).is_err(),
+            "starting a second web UI over a live host must fail"
         );
         let events =
             parse_log(&std::fs::read_to_string(server.path(session)).expect("log")).expect("parse");
@@ -2413,6 +2434,10 @@ mod tests {
             "nothing may close a live turn"
         );
         drop(live);
+        assert!(
+            ensure_session_available(&dir, session).is_ok(),
+            "the session is available after the live host releases it"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
