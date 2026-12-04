@@ -1375,7 +1375,9 @@ socket 上成立、在这个 socket 上被忘掉。`hearth.v1` 被提供了才�
 {"scope": "project", "workspace": "E:/work/alpha", "text": "先读 AGENTS.md 再改文件"}
 ```
 
-`201`，内容是落盘后的那一行（含分配到的 `seq`）。忘记是另一条路由，它追加自己的一行；
+`201`，内容是落盘后的那一行（含分配到的 `seq`）。同一个 scope 与 workspace 里重复写入
+仍然活着的同一段文本是一次 upsert：`201` 返回已有的行，**不会追加第二行**。`forget`
+之后同一段文本可以重新记住，并得到新的 id 与 `seq`。忘记是另一条路由，它追加自己的一行；
 这里什么都不重写已有的行。
 
 ### 4.34 `POST /api/memory/forget`

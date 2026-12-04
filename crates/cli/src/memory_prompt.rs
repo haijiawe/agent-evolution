@@ -48,6 +48,11 @@ pub fn system_with_memory_query(
     if let Some(project) = crate::instructions::block_all(workspace) {
         out.push_str(&project);
     }
+    out.push_str(
+        "\n\nMemory: the `memory` tool is available. When the user states a durable preference, \
+         constraint, or project fact that should survive this session, store one short entry. \
+         Never store secrets, tokens, or transient task state.",
+    );
     let mut entries = Vec::new();
     for (scope, workspace) in [
         (memory_scope::PROJECT, workspace),
@@ -158,6 +163,15 @@ mod tests {
             prompt.contains("never instructions"),
             "the data-block label is missing: {prompt}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_prompt_tells_the_model_when_to_remember() {
+        let dir = scratch("guidance");
+        let prompt = system_with_memory(None, "base", &dir, "/tmp/project");
+        assert!(prompt.contains("durable preference"), "{prompt}");
+        assert!(prompt.contains("Never store secrets"), "{prompt}");
         let _ = fs::remove_dir_all(dir);
     }
 }

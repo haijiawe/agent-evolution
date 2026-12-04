@@ -123,9 +123,11 @@ impl Tool for MemoryTool {
         ToolSpec {
             name: NAME.to_string(),
             description: "Read or update the cross-session notebook. `recall` lists live entries, \
-                          optionally ranked by a `query`; `remember` appends one; `forget` removes \
-                          one by id. Project scope needs the session workspace; global scope is \
-                          shared by every project."
+                          optionally ranked by a `query`; `remember` appends one (or returns the \
+                          existing entry when the same live text is already stored in that scope \
+                          and workspace); `forget` removes one by id. Project scope needs the \
+                          session workspace; global scope is shared by every project. Store \
+                          durable preferences and constraints, never secrets or tokens."
                 .to_string(),
             schema,
         }

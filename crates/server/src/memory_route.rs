@@ -138,7 +138,7 @@ pub fn report(data_dir: &Path, scope: &str, workspace: &str) -> Result<MemoryLis
     })
 }
 
-/// 追加一条 entry，返回它落盘时的样子（含分配到的 seq）。
+/// 追加一条 entry；同一 scope/workspace 里已有相同正文的活条目时返回它，不追加第二行。
 ///
 /// 校验在写之前：空白正文、project 却没说 workspace，都是 422 且**一行都不写**。
 /// 一个「先写再校验」的实现，会让被拒绝的请求在日志里留下证据，之后没法解释。
@@ -169,7 +169,26 @@ pub fn remember(
     };
     let file = path(data_dir);
     let _lock = lock_for_write(data_dir)?;
-    let (_, last_seq) = read_rows(&file)?;
+    let (rows, last_seq) = read_rows(&file)?;
+    // A repeated `remember` for the same live scope/workspace/text is a no-op:
+    // it returns the existing entry instead of appending a second identical
+    // line. This keeps the notebook and the prompt budget from filling with
+    // copies of one fact, while a fact that was forgotten can be added again.
+    if let Some(existing) = fold(rows).into_iter().find(|row| {
+        row.scope == scope
+            && row.workspace == workspace
+            && row.text.as_deref().map(str::trim) == Some(text.trim())
+    }) {
+        return Ok(MemoryEntry {
+            v: VERSION,
+            seq: existing.seq,
+            id: existing.id,
+            ts: existing.ts,
+            scope: existing.scope,
+            workspace: existing.workspace,
+            text: existing.text.unwrap_or_default(),
+        });
+    }
     let row = Row {
         v: VERSION,
         seq: last_seq + 1,
@@ -417,6 +436,104 @@ mod tests {
 
         let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
         assert_eq!(listed.entries.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remembering_the_same_text_twice_returns_the_first_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-memory-duplicate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let first = remember(&dir, memory_scope::GLOBAL, "", "the build uses MSVC", 1)
+            .expect("first remember");
+        let second = remember(&dir, memory_scope::GLOBAL, "", "  the build uses MSVC  ", 2)
+            .expect("second remember");
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.seq, first.seq);
+        assert_eq!(second.ts, first.ts);
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        let (rows, _) = read_rows(&path(&dir)).expect("rows");
+        assert_eq!(rows.len(), 1, "the duplicate must not append a second row");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_text_in_a_different_scope_is_a_different_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-memory-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let global = remember(&dir, memory_scope::GLOBAL, "", "prefers tabs", 1).expect("global");
+        let project = remember(
+            &dir,
+            memory_scope::PROJECT,
+            "/tmp/project",
+            "prefers tabs",
+            2,
+        )
+        .expect("project");
+        assert_ne!(global.id, project.id);
+        assert_eq!(
+            report(&dir, memory_scope::GLOBAL, "")
+                .expect("global list")
+                .entries
+                .len(),
+            1
+        );
+        assert_eq!(
+            report(&dir, memory_scope::PROJECT, "/tmp/project")
+                .expect("project list")
+                .entries
+                .len(),
+            1
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_forgotten_fact_can_be_remembered_again() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-memory-readd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let first = remember(
+            &dir,
+            memory_scope::GLOBAL,
+            "",
+            "deploy on Fridays is forbidden",
+            1,
+        )
+        .expect("remember");
+        forget(&dir, &first.id, 2).expect("forget");
+        let second = remember(
+            &dir,
+            memory_scope::GLOBAL,
+            "",
+            "deploy on Fridays is forbidden",
+            3,
+        )
+        .expect("remember again");
+        assert_ne!(second.id, first.id);
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].id, second.id);
         let _ = fs::remove_dir_all(&dir);
     }
 }

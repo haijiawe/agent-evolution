@@ -1606,8 +1606,11 @@ evidence in the log.
 {"scope": "project", "workspace": "E:/work/alpha", "text": "先读 AGENTS.md 再改文件"}
 ```
 
-`201` with the stored row (including its assigned `seq`). Forgetting is a separate route
-that appends a row of its own; nothing here rewrites an existing line.
+`201` with the stored row (including its assigned `seq`). Repeating a live text in the
+same scope and workspace is an upsert: the `201` body is the existing row and **no second
+line is appended**. After a `forget`, the same text can be remembered again and gets a new
+id and `seq`. Forgetting is a separate route that appends a row of its own; nothing here
+rewrites an existing line.
 
 ### 4.34 `POST /api/memory/forget`
 

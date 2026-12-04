@@ -38,6 +38,31 @@ fn the_two_spellings_of_one_windows_workspace_are_one_project() {
 }
 
 #[test]
+fn repeating_a_live_text_is_an_upsert_without_a_second_line() {
+    let fixture = Fixture::start("hearth-memory-route", "dedup", "memory-route-test");
+    let (status, body) = fixture.remember("global", "", "the build uses MSVC");
+    assert_eq!(status, 201, "{body}");
+    let first: Value = serde_json::from_str(&body).expect("json");
+    let first_id = first["id"].as_str().expect("id").to_string();
+    let first_seq = first["seq"].as_u64().expect("seq");
+
+    let (status, body) = fixture.remember("global", "", "  the build uses MSVC  ");
+    assert_eq!(status, 201, "{body}");
+    let second: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(second["id"], first_id, "{body}");
+    assert_eq!(second["seq"], first_seq, "{body}");
+    assert_eq!(
+        fixture.store_lines(),
+        1,
+        "a duplicate remember must not append a second line"
+    );
+
+    let (status, body) = fixture.list("scope=global");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(entries(&body).len(), 1, "{body}");
+}
+
+#[test]
 fn a_stored_entry_comes_back_and_the_answer_names_the_file() {
     let fixture = Fixture::start("hearth-memory-route", "round-trip", "memory-route-test");
     let (status, body) = fixture.remember("global", "", "先读 AGENTS.md 再改文件");
