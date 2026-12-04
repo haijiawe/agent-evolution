@@ -930,6 +930,22 @@ fn eval_repeat_and_baseline_are_gated_on_general_live() {
         "{stderr}"
     );
 
+    let missing = TempDir::new("eval-missing-baseline");
+    let (code, stdout, stderr) = run_cli(&[
+        "eval",
+        "--general",
+        "--live",
+        "--gate",
+        "--baseline",
+        missing
+            .path
+            .join("missing.json")
+            .to_str()
+            .expect("utf8 path"),
+    ]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(stderr.contains("existing baseline"), "{stderr}");
+
     let (code, stdout, stderr) = run_cli(&["eval", "--general", "--history", "history"]);
     assert_eq!(code, 2, "{stdout}\n{stderr}");
     assert!(

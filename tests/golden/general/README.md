@@ -61,8 +61,9 @@ hearth eval --general --live --repeat 3 --baseline tests/golden/general/baseline
   的 `旧 passed/total -> 新 passed/total`。
 - `--history` 把这次运行（包括失败）归档到目录；`hearth eval --general --history
   .hearth/eval-history --trend` 只读打印最新十次，不调用模型。
-- `--gate` 把比较变成门禁：任一张卡的通过率低于 baseline 就退 `1`；不加 `--gate` 时
-  baseline 仍只供阅读。
+- `--gate` 把比较变成门禁：任一张卡的通过率低于 baseline 就退 `1`；baseline 必须先
+  用一次通过的 `--baseline` 运行录好，gate 不会拿第一次运行自己当基线。不加 `--gate`
+  时 baseline 仍只供阅读。
 
 2026-12-04 的 G1–G5 单轮基线是 `5/5 live tasks passed`，模型
 `auto/deepseek-v4.1-flash`；步数/工具调用依次是 3/3、7/6、9/8、3/3、7/9。G3 那一轮用了

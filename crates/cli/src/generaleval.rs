@@ -394,6 +394,19 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         history,
         gate,
     } = options;
+    if gate {
+        let Some(path) = baseline else {
+            let _ = writeln!(stderr, "hearth eval: --gate requires --baseline <file>");
+            return EXIT_USAGE;
+        };
+        if !path.exists() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --gate requires an existing baseline; record one first with --baseline"
+            );
+            return EXIT_USAGE;
+        }
+    }
     let cards = match cards() {
         Ok(cards) => cards,
         Err(message) => {

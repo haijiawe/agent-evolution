@@ -1139,12 +1139,11 @@ as one object. A history file that does not parse is counted as skipped and
 reported on stderr; a directory with files but no readable runs exits `1`.
 
 `--gate` turns the baseline comparison into a regression gate. It requires
-`--general --live --baseline <file>`. If any selected card's pass rate is lower
-than the saved baseline, the command prints the regression and exits `1`; equal
-or better rates pass. Without `--gate`, baseline comparison changes neither the
-exit code nor the report's success. When the baseline file does not exist, a
-passing run records it and the gate passes trivially; later runs compare against
-it.
+`--general --live --baseline <file>`, and that baseline must already exist:
+bootstrap one with a passing `--baseline` run before using `--gate`. If any
+selected card's pass rate is lower than the saved baseline, the command prints
+the regression and exits `1`; equal or better rates pass. Without `--gate`,
+baseline comparison changes neither the exit code nor the report's success.
 
 ```text
 hearth eval [flags]
@@ -1166,7 +1165,7 @@ hearth eval [flags]
 | `--baseline <file>` | string | — | Record a passing general-live run, or compare against a saved one for the same model. Requires `--general --live` and cannot be combined with `--list`. |
 | `--history <dir>` | string | — | Archive every general-live run as JSON in this directory. Requires `--general --live`, or `--general --trend`. Cannot be combined with `--list`. |
 | `--trend` | bool | `false` | Print the newest ten runs from `--history`; runs nothing and loads no provider. Requires `--general --history`. Cannot be combined with run flags. |
-| `--gate` | bool | `false` | Exit `1` when any card's pass rate is below `--baseline`. Requires `--general --live --baseline`; cannot be combined with `--list`. |
+| `--gate` | bool | `false` | Exit `1` when any card's pass rate is below `--baseline`. Requires `--general --live --baseline` and an already recorded baseline; cannot be combined with `--list`. |
 | `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 
@@ -1321,7 +1320,8 @@ the web client could not be built).
   outside `1..=10`, `--baseline` with `--list`, a baseline recorded for a
   different model, `--history` without a live run or `--trend`, `--trend`
   without `--general --history` or with run flags, `--gate` without
-  `--general --live --baseline`, or `--list` together with `--task`).
+  `--general --live --baseline` or with a baseline file that does not exist, or
+  `--list` together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 

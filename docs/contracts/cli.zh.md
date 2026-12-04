@@ -974,10 +974,10 @@ gate 结果。文件名用 UTC 时间、进程 id、进程内序号和净化后�
 用同一个对象返回这些数据。解析失败的历史文件会被计为 skipped 并写 stderr；目录里有文件
 但没有任何可读运行时，退出 `1`。
 
-`--gate` 把 baseline 比较变成回归门禁。它需要 `--general --live --baseline <file>`。
+`--gate` 把 baseline 比较变成回归门禁。它需要 `--general --live --baseline <file>`，且
+baseline 必须已经存在：先跑一次通过、不带 `--gate` 的 `--baseline` 运行把它录下来。
 只要某张选中卡的通过率低于已保存 baseline，命令就打印回归并以 `1` 退出；持平或更好则
-通过。不带 `--gate` 时，baseline 比较既不改变退出码，也不改变报告里的成功状态。baseline
-文件不存在时，一次通过的运行会记录它，gate 这次直接通过；之后的运行再和它比较。
+通过。不带 `--gate` 时，baseline 比较既不改变退出码，也不改变报告里的成功状态。
 
 ```text
 hearth eval [flags]
@@ -999,7 +999,7 @@ hearth eval [flags]
 | `--baseline <file>` | string | — | 记录一次通过的 general-live 运行，或与同模型的已保存运行比较。必须与 `--general --live` 同用，不能与 `--list` 同用。 |
 | `--history <dir>` | string | — | 把每次 general-live 运行归档成 JSON。必须与 `--general --live` 或 `--general --trend` 同用，不能与 `--list` 同用。 |
 | `--trend` | bool | `false` | 打印 `--history` 里最新十次运行；不运行任务，也不加载 provider。必须与 `--general --history` 同用，不能与运行旗标同用。 |
-| `--gate` | bool | `false` | 任一张卡的通过率低于 `--baseline` 时退出 `1`。必须与 `--general --live --baseline` 同用，不能与 `--list` 同用。 |
+| `--gate` | bool | `false` | 任一张卡的通过率低于 `--baseline` 时退出 `1`。必须与 `--general --live --baseline` 同用，且 baseline 必须已经录制；不能与 `--list` 同用。 |
 | `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
 | `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
 
@@ -1135,7 +1135,8 @@ gate: FAIL
   `--general --live` 同用、`--repeat` 超出 `1..=10`、`--baseline` 与 `--list` 同用、
   baseline 是为另一个模型记录的、`--history` 未与 live 或 `--trend` 同用、`--trend`
   未与 `--general --history` 同用或与运行旗标同用、`--gate` 未与
-  `--general --live --baseline` 同用，或者 `--list` 与 `--task` 同用）。
+  `--general --live --baseline` 同用或 baseline 文件不存在，或者 `--list` 与 `--task`
+  同用）。
 
 ### 2.11 `hearth verify [flags]`
 
