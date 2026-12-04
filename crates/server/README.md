@@ -2,7 +2,7 @@
 dir: crates/server
 layer: L3
 role: HTTP/1.1 and WebSocket over the session log
-public: [Server, Report, Entry]
+public: [Server, OpenTurn, Report, Entry]
 may_import: [hearth-core, hearth-session, hearth-protocol, hearth-agent, hearth-goal, hearth-subagent, hearth-schedule]
 must_not:
   - import a crate from a higher layer
@@ -19,6 +19,8 @@ gate: cargo run -q -p archcheck --offline
 调用方需要的一切都从 crate 根重新导出：
 
 - **`Server`** —— HTTP/WebSocket 服务（定义在 [`server`]）。
+- **`OpenTurn`** —— 一份日志里“最新一轮有 `turn/start`、没有 `turn/end`”的事实；
+  它不声称宿主还活着，调用方要写之前仍须取得该会话租约。
 - 来自 [`api`]（那条冻结的边界）：`Options`、`StaticSource`、`EventWriter`、`TurnRunner`、`TurnContext`、`CancelToken`、`DeltaSink`、`SteeringSource`。
 
 ### `Server`
@@ -66,6 +68,10 @@ impl Server {
     ) -> hearth_core::Result<u64>;
     pub fn last_seq(&self, session_id: &str) -> u64;
     pub fn path(&self, session_id: &str) -> std::path::PathBuf;
+
+    /// Every session whose newest turn is still open, newest session first.
+    /// A fact about the logs, not a claim about which host owns them.
+    pub fn open_turns(&self) -> hearth_core::Result<Vec<OpenTurn>>;
 }
 
 impl EventWriter for Server { /* append, last_seq, path */ }

@@ -871,7 +871,46 @@ impl EventWriter for Server {
     }
 }
 
+/// A newest turn that has a `turn/start` but no `turn/end` in its log.
+///
+/// This is a fact about the log, not a claim that the turn is still running:
+/// the host may be alive, crashed, or gone. `hearth web` pairs it with a lease
+/// probe before it writes anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTurn {
+    pub session_id: String,
+    pub turn: u32,
+    pub steps: u32,
+    pub workspace: String,
+}
+
 impl Server {
+    /// Every session whose newest turn is still open, newest session first.
+    ///
+    /// A caller that wants to close one must still take the session lease:
+    /// this list says what the logs show, not who owns the process.
+    pub fn open_turns(&self) -> Result<Vec<OpenTurn>> {
+        let states = self.list_sessions().map_err(|error| {
+            Error::new(
+                ErrorKind::Io,
+                format!("server: the session logs could not be read: {error}"),
+            )
+        })?;
+        Ok(states
+            .into_iter()
+            .filter(|state| state.turn_open)
+            .map(|state| OpenTurn {
+                turn: state
+                    .last_turn
+                    .map(|turn| turn.number)
+                    .unwrap_or(state.max_turn),
+                steps: state.turn_steps,
+                workspace: state.workspace,
+                session_id: state.id,
+            })
+            .collect())
+    }
+
     /// The session that makes `POST /sessions` answer `409` for this workspace,
     /// if one exists.
     ///

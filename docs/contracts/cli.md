@@ -1002,19 +1002,31 @@ never appended to the JSONL log, and deleting it does not change history.
 `--resume`, `--continue` and every round of a goal, so a chat and a web host (or
 two chats) cannot advance one session at the same time.
 
-**Recovering after a crash.** A crash leaves its session `running`, so the next
-`hearth web` cannot create a session for the same workspace: `POST /sessions`
-answers `409` and names no id to recover. `hearth web` therefore finds the active
-session by workspace, checks it for a turn with no `turn/end`, and — if the lease
-is free, meaning the previous host died or exited — appends one `turn/end` with
-`reason` `interrupted`, prints
-`hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`,
-then retries the create once. The new session is the one the browser opens; the
-recovered session is idle in the sidebar. If a live host still owns the lease,
-start-up fails with the lease sentence from the previous paragraph and no second
-UI is opened; an active session with no open turn is not silently ignored, it is
-a start-up error. A second start cannot close the same turn twice; the
-projection shows it as closed after the first append.
+**Recovering after a crash.** A crash leaves its session `running`. Before it
+creates the session the browser opens, `hearth web` folds every log and closes
+every newest turn that has no `turn/end` — not only the one for its workspace.
+Recovering just the 409 conflict left every other crashed session reading
+`running` in the sidebar forever. For each candidate it takes that session's
+lease, **re-reads the log under the lease** (a turn that finished between the
+first look and the lock must not get a second ending), and appends
+`turn/end {"reason":"interrupted","steps":n}`. It prints one line per session,
+including the workspace, then a count:
+
+```
+hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open (workspace <dir>)
+hearth web: recovered <k> unfinished turn(s); each session can retry it from the browser
+```
+
+A live host still owns the lease, so that session answers `Conflict` and is
+skipped — start-up neither writes to it nor fails because of it. The workspace
+being opened is the exception: if its conflicting session is live, or is active
+with no open turn, start-up still fails instead of opening a second UI over it.
+After the sweep, session creation runs normally. If a `409` still appears
+because a host claimed a session in between, `hearth web` finds the active
+session by workspace, recovers it the same way once, and retries the create.
+The new session is the one the browser opens; recovered sessions are idle in the
+sidebar and their page offers "retry the last turn". A second start cannot close
+the same turn twice; the projection shows it closed after the first append.
 
 **Saving from the editor.** The UI can open a file from the session's workspace
 and save it back (§4.18 and §4.20 of [`api.md`](api.md)). A save appends one

@@ -272,6 +272,25 @@ impl EventLog for ServerLog {
     }
 }
 
+/// The newest turn of one session, but only while it still has no ending row.
+///
+/// Folding is not a claim about ownership, so every caller must call this
+/// again after it takes the lease. A turn can finish between the first look and
+/// the lock, and appending a second `turn/end` would make the log lie.
+fn newest_open_turn(
+    server: &hearth_server::Server,
+    session_id: &str,
+) -> Result<Option<(u32, usize)>> {
+    let path = server.path(session_id);
+    let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
+    let snapshot = Projection::from_store(&store)?;
+    Ok(snapshot
+        .turns
+        .last()
+        .filter(|turn| turn.end_seq == 0)
+        .map(|turn| (turn.number, turn.steps)))
+}
+
 /// Close a turn a dead process left open, but only when no live host owns it.
 ///
 /// `hearth chat --resume` already does this for its own log. `hearth web`
@@ -281,8 +300,9 @@ impl EventLog for ServerLog {
 /// append looks like a second turn inside it.
 ///
 /// The lease is what makes this safe. A live host holds the OS lock, so this
-/// returns `Err(Conflict)` and the caller refuses to start a second UI; a dead
-/// host's lock is gone, so the recovery can append. The appended row says
+/// returns `Err(Conflict)`; the workspace-conflict path reports that as a
+/// start-up failure, while the all-session sweep skips it. A dead host's lock
+/// is gone, so the recovery can append. The appended row says
 /// `reason="interrupted"`: nobody cancelled this turn, the host died. It is a
 /// different word from `cancelled`, because a reader that offers "retry the last
 /// failed turn" needs to know a person is not the one who stopped it.
@@ -291,33 +311,58 @@ fn recover_open_turn(
     data_dir: &Path,
     session_id: &str,
 ) -> Result<Option<(u32, usize)>> {
-    let snapshot = {
-        let path = server.path(session_id);
-        let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
-        Projection::from_store(&store)?
-    };
-    let Some(turn) = snapshot.turns.last() else {
+    let Some((expected, _)) = newest_open_turn(server, session_id)? else {
         return Ok(None);
     };
-    if turn.end_seq != 0 {
+
+    let lease = SessionLease::acquire(data_dir, session_id)?;
+    let Some((turn, steps)) = newest_open_turn(server, session_id)? else {
+        drop(lease);
+        return Ok(None);
+    };
+    if turn != expected {
+        drop(lease);
         return Ok(None);
     }
 
-    let lease = SessionLease::acquire(data_dir, session_id)?;
     let mut end = Event::new(
         session_id,
         EventType::TURN_END,
         Some(json!({
             "reason": hearth_agent::TURN_INTERRUPTED,
-            "steps": turn.steps,
+            "steps": steps,
         })),
     );
-    end.turn = turn.number;
+    end.turn = turn;
     let result = server
         .append_event(session_id, &end)
-        .map(|_| Some((turn.number, turn.steps)));
+        .map(|_| Some((turn, steps)));
     drop(lease);
     result
+}
+
+/// Close every turn a dead host left open, in one pass, at `hearth web` start.
+///
+/// The 409 retry only sees the session that blocks the workspace the user is
+/// opening. Every other crashed session would keep reading `running` in the
+/// sidebar forever. The lease is still the gate: a live host answers
+/// `Conflict`, that session is skipped, and the next start tries again.
+fn recover_dead_turns(
+    server: &hearth_server::Server,
+    data_dir: &Path,
+) -> Result<Vec<hearth_server::OpenTurn>> {
+    let mut recovered = Vec::new();
+    for open in server.open_turns()? {
+        match recover_open_turn(server, data_dir, &open.session_id) {
+            Ok(Some(_)) => recovered.push(open),
+            // A live host owns it, or it closed while we were looking. Either
+            // way this process must not write to it.
+            Ok(None) => {}
+            Err(error) if error.kind() == hearth_core::ErrorKind::Conflict => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(recovered)
 }
 
 /// Refuse to start a second web UI over a session another live host owns, even
@@ -1612,6 +1657,36 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // process — is what says which pack the session began in.
         workbench: Some(workbench.clone()),
     };
+
+    // Sweep before creating: a crashed session for this workspace would answer
+    // `409`, and every other crashed session would read `running` forever in
+    // the sidebar. The lease still decides; a live host is skipped.
+    match recover_dead_turns(&server, &data_dir) {
+        Ok(recovered) => {
+            for open in &recovered {
+                let _ = writeln!(
+                    stderr,
+                    "hearth web: recovered session {}: closed turn {} ({} step(s)) a dead process left open (workspace {})",
+                    open.session_id, open.turn, open.steps, open.workspace
+                );
+            }
+            if !recovered.is_empty() {
+                let _ = writeln!(
+                    stderr,
+                    "hearth web: recovered {} unfinished turn(s); each session can retry it from the browser",
+                    recovered.len()
+                );
+            }
+        }
+        Err(e) => {
+            let _ = server.shutdown();
+            return runtime_error(
+                stderr,
+                &format!("recover unfinished turns: {}", e.message()),
+            );
+        }
+    }
+
     let mut retried = false;
     let session: CreateSessionResponse = loop {
         match server.create_session(&request) {
@@ -2431,6 +2506,94 @@ mod tests {
             payload.get("cancelledBy").is_none(),
             "nobody cancelled a turn the host abandoned"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Startup used to repair only the session that blocked `POST /sessions`.
+    /// Every other crashed session stayed `running` in the sidebar forever.
+    #[test]
+    fn startup_sweep_closes_every_dead_open_turn_but_not_a_live_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-web-sweep-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let server = hearth_server::Server::new(ServerOptions {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: dir.clone(),
+            version: "test".to_string(),
+            token: "test-token".to_string(),
+            ..ServerOptions::default()
+        })
+        .expect("server");
+
+        let open_turn = |session: &str| {
+            server
+                .append_event(
+                    session,
+                    &Event::new(
+                        session,
+                        EventType::SESSION_START,
+                        Some(json!({ "workspace": "/w" })),
+                    ),
+                )
+                .expect("session/start");
+            for (typ, payload) in [
+                (EventType::TURN_START, json!({ "number": 1 })),
+                (
+                    EventType::USER_MESSAGE,
+                    json!({ "text": "before the crash" }),
+                ),
+            ] {
+                let mut event = Event::new(session, typ, Some(payload));
+                event.turn = 1;
+                server.append_event(session, &event).expect("open turn");
+            }
+        };
+        for session in ["sweep_a", "sweep_b", "sweep_live"] {
+            open_turn(session);
+        }
+        let live = SessionLease::acquire(&dir, "sweep_live").expect("live host lease");
+
+        let mut recovered = recover_dead_turns(&server, &dir).expect("sweep runs");
+        recovered.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        assert_eq!(
+            recovered
+                .iter()
+                .map(|open| open.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["sweep_a", "sweep_b"],
+            "only the two dead sessions may be closed"
+        );
+        assert!(recovered
+            .iter()
+            .all(|open| open.turn == 1 && open.steps == 0));
+
+        let ends = |session: &str| {
+            parse_log(&std::fs::read_to_string(server.path(session)).expect("log"))
+                .expect("parse")
+                .into_iter()
+                .filter(|event| event.typ == EventType::TURN_END.as_str())
+                .count()
+        };
+        assert_eq!(ends("sweep_a"), 1);
+        assert_eq!(ends("sweep_b"), 1);
+        assert_eq!(ends("sweep_live"), 0, "a live host's turn must stay open");
+
+        drop(live);
+        assert_eq!(
+            recover_dead_turns(&server, &dir)
+                .expect("second sweep runs")
+                .len(),
+            1,
+            "the released session is recovered on the next start"
+        );
+        assert_eq!(ends("sweep_live"), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
