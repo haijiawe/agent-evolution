@@ -448,7 +448,9 @@ impl Server {
                 })),
                 plan,
             };
-            let _ = runner.run_turn(&context, &sid, &text);
+            if let Err(error) = runner.run_turn(&context, &sid, &text) {
+                worker.close_failed_turn(&sid, error.message());
+            }
             let mut shared = lock_state(&worker.shared.state);
             shared.runners.remove(&sid);
             shared.cancel.remove(&sid);
@@ -459,6 +461,42 @@ impl Server {
             accepted: true,
             deduplicated: false,
         })
+    }
+
+    /// A runner that returns an error may have failed before the agent could
+    /// close its turn. `POST /messages` has already written `turn/start` and
+    /// `user/message`, so leaving the log alone would keep the session
+    /// `running` forever and reject every later message. Close it once, with
+    /// the contract's `reason="error"` and the step count the fold observed.
+    ///
+    /// Called only from the worker after `run_turn` returned `Err`; if the
+    /// agent already closed the turn (or a cancel did), the fold says it is
+    /// closed and this writes nothing.
+    fn close_failed_turn(&self, id: &str, message: &str) {
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = match self.fold_session(id) {
+            Ok(state) => state,
+            Err(_) => return,
+        };
+        if !state.turn_open || state.running == 0 {
+            return;
+        }
+        let turn = state.running;
+        let mut error = Event::new(
+            id,
+            EventType::ERROR,
+            Some(json!({ "message": message, "retryable": false })),
+        );
+        error.turn = turn;
+        let _ = self.append_locked(id, &error);
+        let mut end = Event::new(
+            id,
+            EventType::TURN_END,
+            Some(json!({ "reason": "error", "steps": state.turn_steps })),
+        );
+        end.turn = turn;
+        let _ = self.append_locked(id, &end);
     }
 
     pub(super) fn handle_cancel(&self, request: &Request, id: &str) -> ApiResult<Response> {

@@ -366,6 +366,11 @@ the Rust signatures live in the crates' README.md files.
 `Idempotency-Key` 重试*不会*被去重：失败那次尝试的提示词没有落地，所以重试会开启下一轮
 并运行。
 
+如果消息已经被接受之后 runner 自己返回错误，这一轮已经开始了。服务器会追加一条
+`error`（带 runner 的错误消息），再追加 `turn/end`，`"reason":"error"`，`steps` 是
+这个未收尾轮次里已经出现的 `step/start` 条数。会话回到 `idle`；它永远不会报告一个
+runner 已经消失却仍在运行的轮次。已经发出的 `202` 响应不会被改写。
+
 ```json
 {"text":"Run the package tests.","attachments":[{"kind":"file","path":"notes/todo.md"}]}
 ```

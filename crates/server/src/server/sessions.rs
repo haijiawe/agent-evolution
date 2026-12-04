@@ -141,6 +141,7 @@ impl Server {
             max_turn: 0,
             turn_open: false,
             running: 0,
+            turn_steps: 0,
             ended: false,
             end_reason: String::new(),
             pending: HashMap::new(),

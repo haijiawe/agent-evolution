@@ -604,6 +604,10 @@ struct SessionState {
     max_turn: u32,
     turn_open: bool,
     running: u32,
+    /// `step/start` rows counted inside the open turn. A runner error has to
+    /// close the turn with a step count; the folded log already knows it, and
+    /// guessing zero would make the recovery row lie.
+    turn_steps: u32,
     ended: bool,
     end_reason: String,
     pending: HashMap<String, PendingState>,

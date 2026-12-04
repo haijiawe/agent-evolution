@@ -410,6 +410,13 @@ therefore stays `idle` instead of reporting a running turn with no prompt, and a
 retry with the same `Idempotency-Key` is *not* deduplicated: no prompt from the
 failed attempt landed, so the retry opens the next turn and runs.
 
+If the runner itself returns an error after the message was accepted, the turn
+has already started. The server appends an `error` row with the runner's
+message, then `turn/end` with `"reason":"error"` and the number of `step/start`
+rows the open turn had. The session returns to `idle`; it never reports a
+running turn whose runner is gone. The `202` response already sent is not
+revised.
+
 ```json
 {"text":"Run the package tests.","attachments":[{"kind":"file","path":"notes/todo.md"}]}
 ```

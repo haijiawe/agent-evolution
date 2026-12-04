@@ -223,6 +223,11 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      `turn/end {reason:"cancelled", cancelledBy:"cli:recovery"}`，并在打印 URL
      前报告；活着的宿主持有租约时不动它。重复启动不会关闭两次。测试覆盖死宿主
      恢复与活宿主不被打扰。
+   - **已落地 runner 失败收尾**：HTTP 已经写下 `turn/start` 和 `user/message`
+     后，如果 `run_turn` 返回错误，worker 补一条 `error` 和
+     `turn/end {reason:"error", steps:<本轮回合内 step/start 数>}`，会话回到
+     `idle`，不会永远卡在 `running`。测试用一个先写 `step/start` 再返回错误的
+     runner 验证了原因、步骤计数和错误行。
    - 仍未完成：`turn/start.attempt`、`turn/end.interrupted` 的独立词表，以及让
      用户在“继续/重试/标记失败”之间选择。当前恢复沿用既有契约
      `cancelled` + `cancelledBy="cli:recovery"`，不是新的 `interrupted` 原因。

@@ -151,16 +151,25 @@ impl SessionState {
             "turn/start" => {
                 self.turn_open = true;
                 self.running = event.turn;
+                self.turn_steps = 0;
                 self.turns += 1;
                 self.max_turn = self.max_turn.max(event.turn);
                 self.max_turn = self
                     .max_turn
                     .max(payload_number(payload, &["number"]).max(0) as u32);
             }
+            "step/start" => {
+                // Only the open turn counts: a late step row from an older turn
+                // must not inflate the count the recovery writes.
+                if event.turn != 0 && event.turn == self.running {
+                    self.turn_steps = self.turn_steps.saturating_add(1);
+                }
+            }
             "turn/end" => {
                 if event.turn == self.running || self.running == 0 {
                     self.turn_open = false;
                     self.running = 0;
+                    self.turn_steps = 0;
                 }
                 // An ended turn's approval has no listener left. Dropping it
                 // keeps the session from reading awaiting_approval forever.

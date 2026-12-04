@@ -292,6 +292,7 @@ enum Script {
     Complete,
     Hold,
     Approval,
+    Fail,
 }
 
 #[derive(Clone)]
@@ -382,6 +383,22 @@ impl TurnRunner for FakeRunner {
                 if let Some(control) = control {
                     self.hold(&control.release, &context.cancel);
                 }
+            }
+            Script::Fail => {
+                // A real runner fails after it has opened a step. Recording the
+                // step makes the recovery's step count observable instead of a
+                // guessed zero.
+                self.append(
+                    &server,
+                    session_id,
+                    EventType::STEP_START,
+                    1,
+                    json!({ "index": 0, "model": "fake" }),
+                );
+                return Err(hearth_core::Error::new(
+                    hearth_core::ErrorKind::Io,
+                    "fake runner exploded",
+                ));
             }
         }
         Ok(())
@@ -841,6 +858,50 @@ impl Drop for World {
 // Tests. Well-formedness is checked independently so a malformed case file is
 // reported as a schema failure, not as an obscure assertion later.
 // ---------------------------------------------------------------------------
+
+#[test]
+fn a_runner_error_closes_the_turn() {
+    let world = World::new("runner-error");
+    let workspace = world.base.join("ws").join("runner-error");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let session = world.create_session(&workspace.to_string_lossy());
+    world.hold_for(&session, Script::Fail);
+
+    let response = world.post_message(&session, "runner-error-key", "fail this turn");
+    assert_eq!(
+        response.status,
+        202,
+        "post failed: {}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let detail = world.wait_detail(&session, |detail| detail["status"] == "idle");
+    assert_eq!(detail["status"], "idle");
+
+    let path = world
+        .data_dir
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let text = fs::read_to_string(path).expect("session log");
+    let events: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("log line is JSON"))
+        .collect();
+    let error = events
+        .iter()
+        .find(|event| event["type"] == "error")
+        .expect("error row");
+    assert_eq!(error["payload"]["message"], "fake runner exploded");
+    assert_eq!(error["payload"]["retryable"], false);
+    let end = events
+        .iter()
+        .find(|event| event["type"] == "turn/end")
+        .expect("turn/end row");
+    assert_eq!(end["payload"]["reason"], "error");
+    assert_eq!(
+        end["payload"]["steps"], 1,
+        "the step the runner opened must be counted"
+    );
+}
 
 #[test]
 fn healthz_waits_for_a_request_that_arrives_after_accept() {
