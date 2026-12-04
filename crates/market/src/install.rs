@@ -26,7 +26,11 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+#[cfg(any(windows, test))]
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 use hearth_core::Result;
 
@@ -122,7 +126,7 @@ pub fn install(store: &Store, bundle: &Bundle, tarball: &Path) -> Result<Install
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    if let Err(err) = fs::rename(&staging, &target) {
+    if let Err(err) = move_into_place(&staging, &target) {
         let _ = fs::remove_dir_all(&staging);
         return Err(invalid_with(
             ERR_UNSAFE_PATH,
@@ -199,6 +203,46 @@ fn fresh_staging(store: &Store, name: &str) -> Result<PathBuf> {
     }
     fs::create_dir_all(&candidate)?;
     Ok(candidate)
+}
+
+/// Move a fully extracted staging directory into `target`.
+///
+/// On Windows a directory cannot be renamed while any file inside it is open.
+/// A freshly unpacked tree is exactly the shape an antivirus scanner or the
+/// search indexer opens for a moment; `ERROR_ACCESS_DENIED` from that race is
+/// transient and the install is still correct. Retry with backoff; a real ACL
+/// problem still fails, after about two and a half seconds, with the same error.
+fn move_into_place(staging: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        retry_permission_denied(|| fs::rename(staging, target))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(staging, target)
+    }
+}
+
+/// Retry `op` while the OS reports a transient `PermissionDenied`.
+///
+/// Eight attempts with a 20ms doubling delay: 20+40+80+160+320+640+1280ms.
+/// The last error is returned unchanged, so a genuine permissions problem is
+/// not hidden behind a different error kind.
+#[cfg(any(windows, test))]
+fn retry_permission_denied<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ATTEMPTS: usize = 8;
+    let mut delay = Duration::from_millis(20);
+    for attempt in 0..ATTEMPTS {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && attempt + 1 < ATTEMPTS => {
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!("the last attempt returns its error")
 }
 
 /// Delete exactly what one install recorded, after proving nothing changed.
@@ -819,5 +863,39 @@ mod tests {
             "{err}"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_transient_permission_denied_is_retried() {
+        let mut attempts = 0;
+        let moved = retry_permission_denied(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "a scanner still holds a file",
+                ))
+            } else {
+                Ok("moved")
+            }
+        })
+        .expect("the third attempt");
+        assert_eq!(moved, "moved");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn a_permanent_error_is_not_retried() {
+        let mut attempts = 0;
+        let err = retry_permission_denied::<()>(|| {
+            attempts += 1;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the staging tree is gone",
+            ))
+        })
+        .expect_err("not found is not transient");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
     }
 }

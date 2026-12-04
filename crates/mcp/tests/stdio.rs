@@ -344,7 +344,10 @@ fn per_call_timeout_is_not_sticky() {
 
 #[test]
 fn server_exit_mid_call_is_server_gone_not_panic_or_hang() {
-    let (mut client, _logger, rx) = connect("plain", 2_000);
+    // The assertion is about the error kind, not latency. Two seconds was tight
+    // enough that a loaded Windows runner occasionally saw the deadline before
+    // the child's pipe closed; ten seconds still bounds a real hang.
+    let (mut client, _logger, rx) = connect("plain", 10_000);
     client.initialize().expect("initialize");
     let error = client.call("die", json!({})).expect_err("server exits");
     wait_for(&rx, "tool:die");
