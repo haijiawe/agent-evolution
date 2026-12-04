@@ -1448,6 +1448,50 @@ async function assertPresentPreview(cdp, timeoutMs) {
 }
 
 async function assertDeliveryAndTeams(cdp, timeoutMs) {
+  // The footer used to be four siblings with four paddings: the tools strip sat
+  // outside the card, subagents had 14px of its own, and the three disclosures
+  // were native rows. They are one card now; pin containment and the shared row
+  // geometry here because jsdom cannot measure either.
+  const footer = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.session-details');
+    if (!card) return { ok: false, why: 'no .session-details card' };
+    const parts = {
+      tools: '.capabilities',
+      subagents: '.subagents',
+      delivery: '.delivery',
+      usage: '.session-usage',
+      teams: '.session-teams',
+    };
+    const missing = Object.entries(parts)
+      .filter(([, selector]) => card.querySelector(selector) === null)
+      .map(([name]) => name);
+    const rows = [
+      card.querySelector('.capability-summary'),
+      card.querySelector('.subagents-head'),
+      card.querySelector('.delivery-summary'),
+      card.querySelector('.session-usage-summary'),
+      card.querySelector('.session-teams-summary'),
+    ].filter((el) => el !== null);
+    const rects = rows.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: Math.round(r.left), height: Math.round(r.height) };
+    });
+    return {
+      ok: missing.length === 0 && rows.length === 5,
+      why: missing.length === 0 ? '' : 'missing inside card: ' + missing.join(', '),
+      missing,
+      rows: rects,
+    };
+  })()`);
+  if (!footer.ok) {
+    fail(`browser-check: session footer is not one card: ${JSON.stringify(footer)}`);
+  }
+  const left = footer.rows[0].left;
+  const uneven = footer.rows.filter((row) => Math.abs(row.left - left) > 1 || Math.abs(row.height - 34) > 1);
+  if (uneven.length > 0) {
+    fail(`browser-check: footer rows do not share a left edge and 34px height: ${JSON.stringify(footer.rows)}`);
+  }
+
   const delivery = '[data-testid="delivery-panel"]';
   await waitSelector(cdp, delivery, timeoutMs, 'delivery panel');
   const summary = await cdp.evaluate(

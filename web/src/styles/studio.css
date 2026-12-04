@@ -566,13 +566,10 @@
   max-width: var(--chat-content-width);
 }
 
-/* 对话下方的辅助块（子代理、交付、成本、团队）也站在同一条阅读列上。
-   它们以前被窄中栏夹着，看起来自然是齐的；中栏放宽后如果不收宽，会从
-   侧栏边缘一直铺到窗口右边，和居中的正文错位。 */
-.screen-session > .subagents,
-.screen-session > .delivery,
-.screen-session > .session-usage,
-.screen-session > .session-teams {
+/* 对话下方的辅助块（子代理、交付、成本、团队）站在同一条阅读列上。
+   它们以前是四个各自带 padding 的兄弟，左缘各差十几像素；现在收进一张
+   .session-details 卡片，宽度与正文一致，边框和折叠三角只有一份。 */
+.screen-session > .session-details {
   width: 100%;
   max-width: var(--chat-content-width);
   margin-inline: auto;
@@ -636,11 +633,20 @@
 .chat-stats {
   max-width: var(--chat-content-width);
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .chat-stats {
-  padding: 0 12px 3px;
+  width: 100%;
+  padding: 2px 12px 3px;
+}
+
+/* On a phone the metadata line wraps; right-aligned fragments read as a
+   ragged column under the card. Start at the same left edge as the card. */
+@media (max-width: 700px) {
+  .chat-stats {
+    justify-content: flex-start;
+  }
 }
 
 /* 审批与错误仍然要显眼，但只留一条左边的色条，不再整块铺底色。 */

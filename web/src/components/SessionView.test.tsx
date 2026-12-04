@@ -477,6 +477,18 @@ describe('SessionView turn controls', () => {
   });
 });
 
+describe('SessionView footer', () => {
+  it('keeps tools, subagents, delivery, usage and teams in one details card', async () => {
+    const view = mountView(fakeApi());
+    await waitFor(() => view.container.querySelector('.session-details') !== null);
+    const card = view.container.querySelector('.session-details');
+    expect(card).not.toBeNull();
+    for (const part of ['.capabilities', '.subagents', '.delivery', '.session-usage', '.session-teams']) {
+      expect(card?.querySelector(part), part).not.toBeNull();
+    }
+  });
+});
+
 describe('SessionView promoted panels', () => {
   it('opens the search drawer from the header and closes it on the scrim', async () => {
     const api = fakeApi();

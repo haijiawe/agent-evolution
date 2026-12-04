@@ -1,0 +1,482 @@
+/*
+ * The session footer: subagents, delivery, usage and team boards.
+ *
+ * These four are facts about the conversation, not conversation. They form one
+ * card so the left edge, row height and disclosure affordance are identical;
+ * before this file they were siblings with four different paddings, and the
+ * delivery/usage rules lived in a lazy Morrow stylesheet that never loaded on
+ * the production session screen.
+ */
+
+.session-details {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 8px auto 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  overflow: clip;
+}
+
+.session-details > * {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.session-details > * + * {
+  border-top: 1px solid var(--border);
+}
+
+/* ---- shared disclosure rows -------------------------------------------- */
+
+.session-details summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.session-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.session-details summary::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+  border-left: 4px solid currentColor;
+  transition: transform 120ms ease;
+}
+
+.session-details details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.session-details .delivery-summary,
+.session-details .session-usage-summary,
+.session-details .session-teams-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.session-details .delivery-summary:hover,
+.session-details .session-usage-summary:hover,
+.session-details .session-teams-summary:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.session-details details[open] > summary {
+  color: var(--text);
+}
+
+/* ---- tools: the same row, not an orphaned strip above the card ---------- */
+
+.session-details .capabilities {
+  flex: none;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+}
+
+.session-details .capability-disclosure > summary.capability-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.session-details .capability-disclosure > summary.capability-summary:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.session-details .capability-disclosure[open] > summary.capability-summary {
+  color: var(--text);
+}
+
+.session-details .capability-disclosure[open] {
+  padding-bottom: 8px;
+}
+
+.session-details .capability-disclosure > *:not(summary) {
+  margin-right: 12px;
+  margin-left: 12px;
+}
+
+.session-details .capabilities-head {
+  font-size: 12px;
+}
+
+/* ---- subagents: the first row is always open, with its action on the right */
+
+.session-details .subagents {
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+}
+
+.session-details .subagents-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 12px 4px 24px;
+}
+
+.session-details .subagents-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.session-details .subagents-new {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.session-details .subagents-spawn-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 12px 10px;
+}
+
+.session-details .subagent-prompt-text {
+  flex: 1 1 100%;
+}
+
+.session-details .subagents-form-actions {
+  display: flex;
+  flex: 0 0 100%;
+  justify-content: flex-end;
+}
+
+.session-details .subagent-spawn-note {
+  flex-basis: 100%;
+  margin: 0 0 2px;
+  font-size: 11px;
+}
+
+.session-details .subagent-list {
+  max-height: 22vh;
+  overflow-y: auto;
+  padding: 0 12px 8px;
+}
+
+.session-details .subagent-row {
+  padding: 4px 0;
+}
+
+.session-details .subagents-empty,
+.session-details .subagents-notice {
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 11px;
+}
+
+.session-details .banner {
+  margin: 0 12px 8px;
+}
+
+/* ---- delivery ----------------------------------------------------------- */
+
+.delivery-badge {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.delivery-note,
+.delivery-empty {
+  margin: 4px 12px 10px;
+  font-size: 12px;
+}
+
+.delivery-block {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.delivery-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.delivery-block-title {
+  margin: 0;
+  font-size: 13px;
+}
+
+.delivery-when {
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.delivery-meta {
+  margin: 4px 0 8px;
+  font-size: 12px;
+}
+
+.delivery-pr-title {
+  margin: 4px 0 6px;
+  font-weight: 600;
+}
+
+.delivery-publish {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.delivery-credential {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.delivery-credential .delivery-note {
+  margin: 4px 0 8px;
+}
+
+.delivery-credential-status {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.delivery-credential-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.delivery-credential-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  font-size: 12px;
+}
+
+.delivery-publish-form {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.delivery-publish-form .delivery-note {
+  margin: 4px 0 10px;
+}
+
+.delivery-publish-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.delivery-publish-row label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  font-size: 12px;
+}
+
+.delivery-draft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.delivery-draft input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.delivery-publish-submit {
+  display: inline-flex;
+  min-width: 96px;
+  margin-top: 8px;
+}
+
+.delivery-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.delivery-table th,
+.delivery-table td {
+  padding: 5px 6px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.delivery-command {
+  max-width: 360px;
+  overflow-wrap: anywhere;
+}
+
+.delivery-pass {
+  color: var(--good);
+}
+
+.delivery-fail {
+  color: var(--bad);
+}
+
+.delivery-planned {
+  color: var(--text-muted);
+}
+
+.delivery-output {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.delivery-pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg-sunken);
+  white-space: pre-wrap;
+}
+
+@container work-surface (max-width: 360px) {
+  .delivery-publish-row {
+    flex-direction: column;
+  }
+
+  .delivery-publish-row label {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .delivery-credential-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .delivery-credential-form label {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .delivery-credential-form .button,
+  .delivery-publish-submit {
+    width: 100%;
+  }
+
+  .delivery-when {
+    margin-left: 0;
+  }
+}
+
+/* ---- usage -------------------------------------------------------------- */
+
+.session-details .usage-panel {
+  padding: 4px 12px 12px;
+}
+
+.usage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.usage-refresh {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.usage-note {
+  margin: 2px 0 10px;
+  font-size: 11px;
+}
+
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.usage-grid dt {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.usage-grid dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+.usage-reported {
+  margin: 10px 0 0;
+  font-size: 11px;
+}
+
+.usage-unreported {
+  margin: 10px 0 0;
+}
+
+/* ---- team boards -------------------------------------------------------- */
+
+.session-details .session-teams .teams {
+  margin-top: 0;
+  padding: 4px 12px 12px;
+  border-top: 0;
+}
+

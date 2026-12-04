@@ -53,6 +53,7 @@ import { ChatStatsBar } from './ChatStatsBar';
 import { t as chatT, setImageLoader } from './chatSeats';
 import { createSessionImageLoader } from '../state/imageLoader';
 import { useWideLayout } from './ide/layout';
+import '../styles/session-footer.css';
 import { subscribeOpenInWorkbench } from '../state/openInWorkbench';
 import type { TerminalStore } from '../state/terminal';
 import { latestPlan } from '../state/plan';
@@ -596,49 +597,51 @@ export function SessionView({
         </>
       )}
 
-      <CapabilityPanel names={state.toolNames} report={report} reportError={reportError} />
+      <div className="session-details">
+        <CapabilityPanel names={state.toolNames} report={report} reportError={reportError} />
 
-      <SubagentPanel
-        tree={subagents}
-        error={subagentError}
-        onPrompt={async (child, text) => {
-          await api.promptSubagent(sessionId, child, text);
-          setSubagentAttempt((previous) => previous + 1);
-        }}
-        onInterrupt={async (child) => {
-          await api.interruptSubagent(sessionId, child);
-          setSubagentAttempt((previous) => previous + 1);
-        }}
-        onSpawn={async (prompt) => {
-          await api.spawnSubagent(sessionId, { prompt });
-          setSubagentAttempt((previous) => previous + 1);
-        }}
-      />
-
-      <DeliveryPanel
-        report={delivery}
-        error={deliveryError}
-        sessionId={sessionId}
-        publish={(id, request) => api.publishPr(id, request)}
-        credential={credentialApi}
-      />
-
-      <details className="session-usage">
-        <summary className="session-usage-summary">{ui('成本与上下文')}</summary>
-        <UsagePanel session={sessionId} load={(id) => api.usage(id)} />
-      </details>
-
-      <details className="session-teams">
-        <summary className="session-teams-summary">{ui('团队工作板')}</summary>
-        <TeamBoards
-          load={() => api.teams()}
-          roster={() => api.teamRoster()}
-          dispatch={(team, maxParallel) => api.dispatchTeam(team, maxParallel)}
-          log={(board) => api.teamLog(board)}
-          stop={(board) => api.stopTeam(board)}
-          retry={(board, team) => api.retryTeam(board, team)}
+        <SubagentPanel
+          tree={subagents}
+          error={subagentError}
+          onPrompt={async (child, text) => {
+            await api.promptSubagent(sessionId, child, text);
+            setSubagentAttempt((previous) => previous + 1);
+          }}
+          onInterrupt={async (child) => {
+            await api.interruptSubagent(sessionId, child);
+            setSubagentAttempt((previous) => previous + 1);
+          }}
+          onSpawn={async (prompt) => {
+            await api.spawnSubagent(sessionId, { prompt });
+            setSubagentAttempt((previous) => previous + 1);
+          }}
         />
-      </details>
+
+        <DeliveryPanel
+          report={delivery}
+          error={deliveryError}
+          sessionId={sessionId}
+          publish={(id, request) => api.publishPr(id, request)}
+          credential={credentialApi}
+        />
+
+        <details className="session-usage">
+          <summary className="session-usage-summary">{ui('成本与上下文')}</summary>
+          <UsagePanel session={sessionId} load={(id) => api.usage(id)} />
+        </details>
+
+        <details className="session-teams">
+          <summary className="session-teams-summary">{ui('团队工作板')}</summary>
+          <TeamBoards
+            load={() => api.teams()}
+            roster={() => api.teamRoster()}
+            dispatch={(team, maxParallel) => api.dispatchTeam(team, maxParallel)}
+            log={(board) => api.teamLog(board)}
+            stop={(board) => api.stopTeam(board)}
+            retry={(board, team) => api.retryTeam(board, team)}
+          />
+        </details>
+      </div>
 
       {state.pendingApproval !== null && (
         <ApprovalDialog pending={state.pendingApproval} onDecide={decide} />

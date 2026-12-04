@@ -73,68 +73,72 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
       </section>
     );
   }
-  const spawnForm =
+  const spawnButton =
     onSpawn === undefined ? null : (
-      <div className="subagent-spawn">
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            setSpawnOpen(!spawnOpen);
-            setActionError(null);
-          }}
-        >
-          {spawnOpen ? ui('收起') : ui('新建子代理')}
-        </button>
-        {spawnOpen ? (
-          <form
-            className="subagent-prompt"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const trimmed = spawnText.trim();
-              if (trimmed === '' || busy !== null) return;
-              setBusy('spawn');
-              setActionError(null);
-              setNotice(null);
-              onSpawn(trimmed)
-                .then(() => {
-                  setSpawnText('');
-                  setSpawnOpen(false);
-                  setNotice(ui('已创建子代理；它写入自己的日志，完成后出现在列表里'));
-                })
-                .catch((cause: unknown) => {
-                  setActionError(cause instanceof Error ? cause.message : String(cause));
-                })
-                .finally(() => setBusy(null));
-            }}
+      <button
+        type="button"
+        className="button subagents-new"
+        onClick={() => {
+          setSpawnOpen(!spawnOpen);
+          setActionError(null);
+        }}
+      >
+        {spawnOpen ? ui('收起') : ui('新建子代理')}
+      </button>
+    );
+  const spawnForm =
+    onSpawn === undefined || !spawnOpen ? null : (
+      <form
+        className="subagent-prompt subagents-spawn-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const trimmed = spawnText.trim();
+          if (trimmed === '' || busy !== null) return;
+          setBusy('spawn');
+          setActionError(null);
+          setNotice(null);
+          onSpawn(trimmed)
+            .then(() => {
+              setSpawnText('');
+              setSpawnOpen(false);
+              setNotice(ui('已创建子代理；它写入自己的日志，完成后出现在列表里'));
+            })
+            .catch((cause: unknown) => {
+              setActionError(cause instanceof Error ? cause.message : String(cause));
+            })
+            .finally(() => setBusy(null));
+        }}
+      >
+        <p className="muted subagent-spawn-note">
+          {ui('新建一个纯对话子代理（不装配工具）。它有自己的会话日志，父会话只记录目录行。')}
+        </p>
+        <textarea
+          className="input subagent-prompt-text"
+          value={spawnText}
+          rows={3}
+          placeholder={ui('这个子代理要做什么')}
+          aria-label={ui('新子代理的指令')}
+          onChange={(event) => setSpawnText(event.target.value)}
+        />
+        <div className="subagents-form-actions">
+          <button
+            type="submit"
+            className="button button-primary"
+            disabled={busy !== null || spawnText.trim() === ''}
           >
-            <p className="muted subagent-spawn-note">
-              {ui('新建一个纯对话子代理（不装配工具）。它有自己的会话日志，父会话只记录目录行。')}
-            </p>
-            <textarea
-              className="input subagent-prompt-text"
-              value={spawnText}
-              rows={3}
-              placeholder={ui('这个子代理要做什么')}
-              aria-label={ui('新子代理的指令')}
-              onChange={(event) => setSpawnText(event.target.value)}
-            />
-            <button
-              type="submit"
-              className="button button-primary"
-              disabled={busy !== null || spawnText.trim() === ''}
-            >
-              {busy === 'spawn' ? ui('创建中…') : ui('创建')}
-            </button>
-          </form>
-        ) : null}
-      </div>
+            {busy === 'spawn' ? ui('创建中…') : ui('创建')}
+          </button>
+        </div>
+      </form>
     );
   if (tree === null) return null;
   const rows = flatten(tree.subagents);
   return (
     <section className="subagents" aria-label={ui('ui.232d2c850c')}>
-      <h3 className="subagents-title">{ui('ui.2ab95ca68a')}{String(tree.count)}{ui('ui.640606938e')}</h3>
+      <div className="subagents-head">
+        <h3 className="subagents-title">{ui('ui.2ab95ca68a')}{String(tree.count)}{ui('ui.640606938e')}</h3>
+        {spawnButton}
+      </div>
       {spawnForm}
       {notice === null ? null : <p className="subagents-notice" role="status">{notice}</p>}
       {actionError === null ? null : (
