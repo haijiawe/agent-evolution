@@ -1,4 +1,4 @@
-//! The doctor: eleven read-only environment checks, in a fixed order.
+//! The doctor: eighteen read-only environment checks, in a fixed order.
 //!
 //! A check that cannot be performed is `skip`, never `ok` — the harness must
 //! not claim to have verified something it did not. Only a `fail` changes the
@@ -222,6 +222,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         config_err: config_err.as_ref(),
         workspace,
     };
+    let office = crate::office::probe();
     let checks = vec![
         check_config(&options),
         check_data_dir(&options),
@@ -234,7 +235,13 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         check_lsp(&options),
         check_proxy(),
         check_pty(),
-        check_office(),
+        check_office(&office),
+        check_general_office(&office),
+        check_general_browser(),
+        check_general_search(&options),
+        check_general_asr(),
+        check_general_ocr(),
+        check_general_data(),
     ];
 
     let report = Report {
@@ -733,15 +740,14 @@ fn check_pty() -> Check {
 
 /// Document work is native for DOCX/XLSX write/read and PPTX title-and-bullet
 /// write/text read; the only external program left is LibreOffice for
-/// conversion. This check reports the native formats as ready and probes
-/// `soffice` separately.
+/// conversion. This check reports the native formats as ready and the probed
+/// conversion capability as its own answer.
 ///
 /// It is a report, not a requirement: an absent converter means format
 /// conversion has to refuse, not that the harness is broken, so this check is
 /// never `fail`. A probe that could not answer is `skip` — the one thing this
 /// check may not do is print `ok` for a machine it did not manage to inspect.
-fn check_office() -> Check {
-    let availability = crate::office::probe();
+fn check_office(availability: &crate::office::Availability) -> Check {
     let absent = availability.absent();
     if !absent.is_empty() {
         let hint = availability
@@ -764,6 +770,146 @@ fn check_office() -> Check {
         .with_hint("the probe timed out or could not start; document work may still be possible");
     }
     Check::new("office", Status::Ok, availability.summary())
+}
+
+/// Whether the native document path is complete enough for G2.
+///
+/// This is deliberately separate from `office`: that row is about every format
+/// and the converter, while this one answers "can the general document task run
+/// without an external program?". A missing converter does not block it.
+fn check_general_office(availability: &crate::office::Availability) -> Check {
+    let native = availability.docx.is_ready()
+        && availability.xlsx.is_ready()
+        && availability.pptx.is_ready();
+    let convert = if availability.convert.is_ready() {
+        "convert=ready"
+    } else {
+        "convert=missing"
+    };
+    if native {
+        Check::new(
+            "general.office",
+            Status::Ok,
+            format!("native docx/xlsx/pptx; {convert}"),
+        )
+    } else {
+        Check::new(
+            "general.office",
+            Status::Skip,
+            format!(
+                "native document support incomplete: {}",
+                availability.summary()
+            ),
+        )
+    }
+}
+
+/// Whether a Chromium-family browser the browser tools can drive is installed.
+fn check_general_browser() -> Check {
+    if hearth_tool::builtin::BrowserCheck::available() {
+        Check::new(
+            "general.browser",
+            Status::Ok,
+            "headless Edge/Chrome is available",
+        )
+    } else {
+        Check::new(
+            "general.browser",
+            Status::Skip,
+            "no Edge/Chrome found; browser_check and browser_session are not registered",
+        )
+    }
+}
+
+/// Whether `web_search` has a provider. An endpoint is not contacted here.
+fn check_general_search(options: &DoctorOptions<'_>) -> Check {
+    let Some(config) = options.config else {
+        return Check::new(
+            "general.search",
+            Status::Skip,
+            "no config: search is not configured",
+        );
+    };
+    let Some(search) = crate::evalcmd::search_config_from_config(config) else {
+        return Check::new(
+            "general.search",
+            Status::Skip,
+            "no search.provider or search.endpoint; web_search is not registered",
+        );
+    };
+    let kind = match search.kind {
+        hearth_tool::SearchKind::Json => "json",
+        hearth_tool::SearchKind::DuckDuckGo => "duckduckgo",
+        hearth_tool::SearchKind::Bing => "bing",
+    };
+    Check::new(
+        "general.search",
+        Status::Ok,
+        format!(
+            "{kind} at {}; key={}",
+            search.endpoint,
+            if search.key.trim().is_empty() {
+                "not-set"
+            } else {
+                "set"
+            }
+        ),
+    )
+}
+
+/// Whether `read_media` can transcribe: it needs an operator command.
+fn check_general_asr() -> Check {
+    match std::env::var("HEARTH_ASR_CMD") {
+        Ok(value) if !value.trim().is_empty() => Check::new(
+            "general.asr",
+            Status::Ok,
+            "HEARTH_ASR_CMD is set; read_media transcript can run",
+        ),
+        _ => Check::new(
+            "general.asr",
+            Status::Skip,
+            "no HEARTH_ASR_CMD; read_media transcript is unavailable",
+        ),
+    }
+}
+
+/// Whether an OCR program is reachable. There is no first-class OCR tool yet,
+/// so even a found program is only reachable through the shell.
+fn check_general_ocr() -> Check {
+    match find_on_path("tesseract") {
+        Some(path) => Check::new(
+            "general.ocr",
+            Status::Ok,
+            format!(
+                "{} (via shell; no first-class OCR tool)",
+                path.display()
+            ),
+        ),
+        None => Check::new(
+            "general.ocr",
+            Status::Skip,
+            "no tesseract on PATH; read_pdf extracts only the text layer, read_image attaches pixels",
+        ),
+    }
+}
+
+/// CSV/JSON are readable through the file tools; SQLite needs the CLI.
+fn check_general_data() -> Check {
+    match find_on_path("sqlite3") {
+        Some(path) => Check::new(
+            "general.data",
+            Status::Ok,
+            format!(
+                "CSV/JSON via fs_read + shell; sqlite3 at {} (no typed data tool)",
+                path.display()
+            ),
+        ),
+        None => Check::new(
+            "general.data",
+            Status::Skip,
+            "CSV/JSON via fs_read + shell; SQLite unavailable: no sqlite3 on PATH and no built-in SQLite tool",
+        ),
+    }
 }
 
 fn find_on_path(program: &str) -> Option<PathBuf> {

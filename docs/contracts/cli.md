@@ -640,7 +640,7 @@ Flags:
 | `-json` / `--json` | bool | `false` | Emit the JSON report instead of the text report. Both spellings are accepted (`flag` package). |
 | `-prune-profiles` / `--prune-profiles` | bool | `false` | Windows only: delete every `hearth.sandbox.*` package profile this tool created, then print a one-line summary (or a JSON object with `--json`). Runs *instead of* the checks, because it changes the machine and the checks must stay read-only. Exit `1` if any profile could not be deleted. |
 
-Checks, in this order (all eleven always run; order and names are contract):
+Checks, in this order (all eighteen always run; order and names are contract):
 
 | # | Name | Verifies |
 | --- | --- | --- |
@@ -652,9 +652,16 @@ Checks, in this order (all eleven always run; order and names are contract):
 | 6 | `disk` | Free space on the data directory's volume: `fail` below 512 MiB, `warn` below 2 GiB. |
 | 7 | `model` | One `HEAD` request against the provider base URL, 2 s timeout. Never `fail`: `warn` on 401/403 (pointing at `HEARTH_API_KEY`), `warn` on transport trouble, `skip` when no model is configured. |
 | 8 | `mcp` | The MCP configuration only — no server is spawned. `skip` with no server configured, `warn` when entries were dropped or duplicated (the reasons are in the hint), `ok` listing the accepted names. |
-| 9 | `proxy` | HTTP(S) proxy environment variables, if any. |
-| 10 | `pty` | PTY availability. `skip` on windows/linux/darwin with the detail `shell runs on pipes, not a pty: interactive programs will not render` (the shell tool deliberately uses pipes; the M0 spike proved ConPTY works but no PTY is wired into the product); `warn` on any other platform. |
-| 11 | `office` | Whether this machine can do document work. DOCX/XLSX write and read and PPTX title-and-bullet write/text read are compiled into `hearth office`; `soffice` is probed for format conversion. `ok` when the converter answered; `warn` with the refusal sentence when it is missing; `skip` when the probe could not be decided (a timeout, a launcher that would not start, no time left in the budget). Never `fail`: an absent converter means conversion must refuse, which is not a broken harness. |
+| 9 | `lsp` | The LSP configuration only — no server is spawned. `skip` with no server configured, `warn` when entries were dropped, `ok` listing the accepted names. |
+| 10 | `proxy` | HTTP(S) proxy environment variables, if any. |
+| 11 | `pty` | PTY availability. `skip` on windows/linux/darwin with the detail `shell runs on pipes, not a pty: interactive programs will not render` (the shell tool deliberately uses pipes; the M0 spike proved ConPTY works but no PTY is wired into the product); `warn` on any other platform. |
+| 12 | `office` | Whether this machine can do document work. DOCX/XLSX write and read and PPTX title-and-bullet write/text read are compiled into `hearth office`; `soffice` is probed for format conversion. `ok` when the converter answered; `warn` with the refusal sentence when it is missing; `skip` when the probe could not be decided (a timeout, a launcher that would not start, no time left in the budget). Never `fail`: an absent converter means conversion must refuse, which is not a broken harness. |
+| 13 | `general.office` | Whether the native document path is complete without an external program: `ok` when DOCX/XLSX/PPTX are all ready, `skip` with the missing summary otherwise. Conversion is reported by `office`, not here. |
+| 14 | `general.browser` | Whether `browser_check`/`browser_session` can find a Chromium-family browser: `ok` with `headless Edge/Chrome is available`, `skip` when none is found. |
+| 15 | `general.search` | Whether `web_search` has a provider (`search.provider` or `search.endpoint`): `ok` with the kind and endpoint, `skip` when neither is configured. The key is reported only as `set`/`not-set`; the endpoint is not contacted. |
+| 16 | `general.asr` | Whether `HEARTH_ASR_CMD` is set and non-empty: `ok` when it is, `skip` otherwise (`read_media` transcript is unavailable). |
+| 17 | `general.ocr` | Whether `tesseract` is on `PATH`: `ok` with its path (reachable through the shell; there is no first-class OCR tool), `skip` otherwise. |
+| 18 | `general.data` | Whether `sqlite3` is on `PATH`: `ok` with its path, `skip` otherwise. CSV/JSON are readable through `fs_read` plus the shell in either case; this row reports the SQLite gap, it is not a harness failure. |
 
 Per-check status vocabulary: `ok`, `warn`, `fail`, `skip`. **Only `fail` affects
 the exit code**; `warn` and `skip` do not.
@@ -676,13 +683,20 @@ WARN  sandbox    windows-job-object: windows job object: process tree (KILL_ON_J
 OK    disk       38.5 GiB free of 149.1 GiB on the volume holding C:\Users\Administrator\.hearth
 SKIP  model      no model configured
 SKIP  mcp        no MCP servers configured
+SKIP  lsp        no LSP servers configured
 OK    proxy      none set
 SKIP  pty        shell runs on pipes, not a pty: interactive programs will not render
                  -> ConPTY/pty is available on this platform and can be wired when a terminal is needed
 WARN  office     docx=native xlsx=native pptx=native convert=missing
                  -> unavailable on this machine: format conversion (LibreOffice soffice). Install LibreOffice for format conversion; native DOCX/XLSX/PPTX support still works; say so instead of writing an empty file.
+OK    general.office   native docx/xlsx/pptx; convert=missing
+OK    general.browser  headless Edge/Chrome is available
+SKIP  general.search   no search.provider or search.endpoint; web_search is not registered
+SKIP  general.asr      no HEARTH_ASR_CMD; read_media transcript is unavailable
+SKIP  general.ocr      no tesseract on PATH; read_pdf extracts only the text layer, read_image attaches pixels
+SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqlite3 on PATH and no built-in SQLite tool
 
-11 checks in 22 ms
+18 checks in 359 ms
 ```
 
 Structure, line by line:
@@ -703,7 +717,7 @@ Structure, line by line:
    name column empty, the detail column holding `-> {hint}`. The hint is
    indented to the detail column of the table.
 7. A blank line.
-8. `{n} checks in {d} ms` — `n` is the number of checks run (11 today), `d` is the
+8. `{n} checks in {d} ms` — `n` is the number of checks run (18 today), `d` is the
    elapsed milliseconds. Both are integers. The timing varies per run and is not
    contract.
 
@@ -740,7 +754,7 @@ A single JSON object, 2-space indented (Go `json.Encoder` with
 }
 ```
 
-(Excerpt: a real run has eleven entries in `checks`.)
+(Excerpt: a real run has eighteen entries in `checks`.)
 
 Schema:
 
@@ -753,7 +767,7 @@ Schema:
 | `configPath` | string | always | Config file path used (existing or default). |
 | `workspace` | string | always | Workspace directory that was checked. |
 | `durationMs` | integer | always | Elapsed milliseconds; not stable. |
-| `checks` | array of object | always | Eleven entries, in the order of the table above. |
+| `checks` | array of object | always | Eighteen entries, in the order of the table above. |
 | `checks[].name` | string | always | Check name, e.g. `data dir`. |
 | `checks[].status` | string enum | always | `ok` \| `warn` \| `fail` \| `skip`. |
 | `checks[].detail` | string | always | One-line explanation; may be empty. |
@@ -1075,6 +1089,14 @@ follow the same config: `web_fetch` appears when the net client builds, and
 `web_search` only when `search` is configured. Scoring is a local normalized
 exact match, not the official leaderboard scorer.
 
+`--general` is an offline mode over the G1–G5 general-task cards in
+`tests/golden/general/`. It writes each card's `seeds` and `fixture` into a
+temporary workspace and runs the card's checks against them. **No model is
+called**, so the report always says `agent=not-run`; a `PASS` proves the card,
+its fixture, and its checker agree, not that an agent can do the task. Checks
+marked `liveOnly` are skipped and counted. `--general --live` is not implemented
+in this build and is a usage error; there is no live general runner to select.
+
 ```text
 hearth eval [flags]
 ```
@@ -1082,8 +1104,9 @@ hearth eval [flags]
 | Flag | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
-| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--live`, list the live tasks. |
-| `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. |
+| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--general`, list the G1–G5 cards. With `--live`, list the live tasks. |
+| `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. With `--general`, a card id such as `G2` (case-insensitive). |
+| `--general` | bool | `false` | Run the offline G1–G5 general-task fixture checks. Cannot be combined with `--gaia`, `--live-task`, or `--live` (the live general runner is not implemented). |
 | `--live` | bool | `false` | Use the configured real provider instead of the scripted one. |
 | `--model <id>` | string | config `model` | Model override for `--live` or `--gaia`. Requires `--live` or `--gaia`. |
 | `--live-task <n>` | string | all live tasks | Run only this live task: `read_file`, `write_file`, or `answer`. Requires `--live`. |
@@ -1127,6 +1150,19 @@ steps, tool calls, tool errors, tokens, and wall time, then
 `<passed>/<total> correct (<accuracy>%)`. A failed row also prints an indented
 `- <failure>`; with `--keep`, it prints `  kept: <path>`.
 
+General mode prints one line per card and a summary that cannot be read as a
+model result:
+
+```text
+PASS fixture G1 Two-source research note checks=4 skipped=0 wall=2ms
+PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
+...
+5/5 fixtures passed; agent=not-run; live-only checks skipped=1
+```
+
+A failed check prints an indented `- <failure>`; with `--keep`, the card's
+temporary directory is printed as `  kept: <path>` and survives the run.
+
 `--list` prints one line per task (`name`, padded, then description).
 `--list --live` lists the live tasks instead. `--list --json` is a single object:
 
@@ -1141,6 +1177,14 @@ Each task report has `task`, `passed`, `steps`, `toolCalls`, `toolErrors`,
 string or `null`; `failures` is an array (empty on success). `--task` and
 `--list` cannot be combined.
 
+`--general --json` is one object with `mode` (`general-offline`), `agentRan`
+(always `false`), `passed`, `total`, and `tasks`. Each general task report has
+`id`, `title`, `passed`, `checks`, `skipped`, `elapsedMs`, `failures`, and
+optionally `keptDir`. `--general --list --json` is one object with `mode`
+(`general`), `agentRan` (`false`), and `tasks`; each list entry has `id`,
+`title`, `kind`, `summary`, `promptTurns`, `allowedTools`, `requires`, `steps`,
+and `toolCalls`.
+
 `--gaia --json` is one object with `dataset`, `model`, `passed`, `total`,
 `accuracy`, `warnings`, and `tasks`. Each GAIA task report has `taskId`, `level`,
 `correct`, `prediction`, `answer`, `steps`, `toolCalls`, `toolErrors`,
@@ -1154,8 +1198,9 @@ the web client could not be built).
   failed, including a setup failure. **`2`**: usage error (unknown flag, missing
   or empty `--task` value, unknown task name, `--model`/`--live-task` without
   `--live` or `--gaia`, unknown live task, `--gaia` with `--list`/`--task`/
-  `--live-task`, `--gaia-level` or `--gaia-limit` without `--gaia`, or `--list`
-  together with `--task`).
+  `--live-task`, `--gaia-level` or `--gaia-limit` without `--gaia`, `--general`
+  with `--gaia`/`--live-task`/`--live`, `--general --list` with `--task`, or
+  `--list` together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 

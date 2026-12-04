@@ -1,7 +1,9 @@
 # 27 通用 Agent 完善路线
 
-**状态：提案（2026-12-02）；Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工。**
-**基线：`1bed7a6f56f704e5d49725a8d5bcbcedc2d31b83`。**
+**状态：Wave 0 已落地（2026-12-04）：离线 G1–G5 fixture 卡、`hearth eval --general` 与
+`hearth doctor` 的通用能力段；live 通用 runner 尚未实现。Wave 2 的 Office 原生 CLI 已落地
+DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工。**
+**基线：`b4a8f1c`（Wave 0 之前的仓库基线）。**
 
 这份文档回答一个问题：`hearth` 已经是一个能写代码的本地 Agent 宿主，离“通用
 Agent 工作台”还差什么，按什么顺序补，怎样才算补完。
@@ -134,16 +136,35 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
 
 先把“什么叫做完”变成可运行的判据。
 
-- 在 `tests/golden/` 下建 general 任务卡：G1–G5 各一条最小任务，带输入、期望产物、允许的
-  工具与预算。
-- 扩 `hearth eval`：`--general --list`、`--general --task <n>`，默认离线，
-  `--live` 才联网花 token。
-- `hearth doctor` 增加“通用能力”段：Office 库、浏览器、搜索、OCR/ASR、数据工具
-  各自可用不可用；`SKIP` 必须说明缺什么。
-- 把当前基线跑一遍，记录通过/失败，不把“没验”写成“通过”。
+- 在 `tests/golden/general/` 下建了 G1–G5 任务卡：每张带 prompt（G5 是两轮 `prompts`）、
+  `seeds`、`fixture`、`allowedTools`、预算、`requires` 与 `checks`。
+- 扩了 `hearth eval`：`--general --list`、`--general --task <id>`、默认跑全部卡。
+  它只把卡里的 `fixture` 写进临时工作区并执行检查，**不调用模型**；报告固定写
+  `agent=not-run`，JSON 固定 `agentRan: false`。标了 `liveOnly` 的检查被跳过并计数。
+  `--general --live` 是显式用法错误——live 通用 runner 还没实现，不能用它冒充模型能力。
+- `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
+  `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
+  缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。
+- 本机基线（Windows，2026-12-04）如下。检查的是卡、fixture 与检查器是否一致，不是模型。
+
+| 卡 | 结果 | 检查 | 跳过 |
+| --- | --- | --- | --- |
+| G1 研究 | PASS fixture | 4 | 0 |
+| G2 文档 | PASS fixture | 3 | 1（`liveOnly` 的 `letter.docx`） |
+| G3 操作 | PASS fixture | 5 | 0 |
+| G4 数据 | PASS fixture | 4 | 0 |
+| G5 长任务 | PASS fixture | 4 | 0 |
+
+最后一行是 `5/5 fixtures passed; agent=not-run; live-only checks skipped=1`。同一次
+`hearth doctor` 的通用段：`general.office=OK`（原生 DOCX/XLSX/PPTX，`convert=missing`）、
+`general.browser=OK`（找到 Edge/Chrome）、`general.search=SKIP`（没有
+`search.provider`/`search.endpoint`）、`general.asr=SKIP`（没有 `HEARTH_ASR_CMD`）、
+`general.ocr=SKIP`（PATH 上没有 `tesseract`）、`general.data=SKIP`（PATH 上没有
+`sqlite3`；CSV/JSON 仍可经 `fs_read` + shell 读取）。
 
 **验收**：`hearth eval --general --list` 能列出任务；离线跑完给出 0/1 退出码；
-文档记录本机真实结果。
+文档记录本机真实结果。以上已满足。**未完成**：live 通用 runner（真实模型跑 G1–G5），
+因此 `--general --live` 仍被拒绝；这一项不能读成已完成。
 
 ### Wave 1：可靠运行与 Provider 管理（2 周）
 

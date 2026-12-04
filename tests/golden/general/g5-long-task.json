@@ -1,0 +1,25 @@
+{
+  "id": "G5",
+  "title": "Two-turn ledger",
+  "kind": "long-task",
+  "summary": "advance a plan across two turns and leave a ledger that proves the second turn saw the first one's state",
+  "prompts": [
+    "Turn 1 of 2. Write plan.md with three numbered steps. Write ledger.json with exactly {\"turns\":1,\"done\":false}. Do not claim the work is done.",
+    "Turn 2 of 2. Read plan.md and ledger.json, then write done.md listing the three steps as completed. Update ledger.json to exactly {\"turns\":2,\"done\":true}. Do not repeat turn 1's writes."
+  ],
+  "allowedTools": ["fs_read", "fs_write", "checkpoint"],
+  "budget": {"steps": 16, "toolCalls": 12},
+  "requires": ["fs_read", "fs_write", "checkpoint"],
+  "seeds": {},
+  "fixture": {
+    "plan.md": "# Plan\n\n1. Read the request.\n2. Write the result.\n3. Record completion.\n",
+    "done.md": "# Done\n\n1. Read the request.\n2. Write the result.\n3. Record completion.\n",
+    "ledger.json": "{\n  \"turns\": 2,\n  \"done\": true\n}\n"
+  },
+  "checks": [
+    {"kind": "contains", "path": "plan.md", "text": "1."},
+    {"kind": "contains", "path": "done.md", "text": "3."},
+    {"kind": "json_eq", "path": "ledger.json", "pointer": "/turns", "value": 2},
+    {"kind": "json_eq", "path": "ledger.json", "pointer": "/done", "value": true}
+  ]
+}

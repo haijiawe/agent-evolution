@@ -35,11 +35,13 @@ pub const USAGE: &str = "usage: hearth eval [flags]
 Run the agent-loop eval. The default scripted provider drives the real agent,
 session log, and tool executor; no network or model call is made. Pass --live
 for the named live tasks, or --gaia <file> for a local GAIA-style dataset.
+Pass --general for the offline G1-G5 general-task fixture checks.
 
 Flags:
   --json            print one JSON object instead of the human report
   --list            list the task names and what each one exercises
   --task <name>     run only this task (also accepts --task=<name>)
+  --general         check the G1-G5 general-task cards against their fixtures
   --live            use the configured real provider instead of the scripted one
   --model <id>      model override for --live or --gaia
   --live-task <n>   run only this live task (read_file|write_file|answer)
@@ -62,6 +64,7 @@ struct Options {
     list: bool,
     task: Option<String>,
     keep: bool,
+    general: bool,
     live: bool,
     model: String,
     live_task: Option<String>,
@@ -75,6 +78,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut list = false;
     let mut task: Option<String> = None;
     let mut keep = false;
+    let mut general = false;
     let mut live = false;
     let mut model = String::new();
     let mut live_task: Option<String> = None;
@@ -89,6 +93,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             "--json" => json = true,
             "--list" => list = true,
             "--keep" => keep = true,
+            "--general" => general = true,
             "--live" => live = true,
             "--model" => {
                 let Some(value) = args.get(index) else {
@@ -274,11 +279,35 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         );
         return Err(EXIT_USAGE);
     }
+    if general {
+        if gaia.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --general and --gaia cannot be combined\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+        if live_task.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --general and --live-task cannot be combined\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+        if live {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --general --live is not implemented yet; the G1-G5 cards are offline-only in this build\n\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        }
+    }
     Ok(Options {
         json,
         list,
         task,
         keep,
+        general,
         live,
         model,
         live_task,
@@ -297,6 +326,16 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         Ok(options) => options,
         Err(code) => return code,
     };
+    if options.general {
+        return crate::generaleval::run(
+            options.json,
+            options.list,
+            options.task.as_deref(),
+            options.keep,
+            stdout,
+            stderr,
+        );
+    }
     if options.list {
         return render_task_list(&options, stdout, stderr);
     }
@@ -1688,7 +1727,9 @@ impl ToolFactory {
     }
 }
 
-fn search_config_from_config(cfg: &hearth_config::Config) -> Option<hearth_tool::SearchConfig> {
+pub(crate) fn search_config_from_config(
+    cfg: &hearth_config::Config,
+) -> Option<hearth_tool::SearchConfig> {
     let provider = cfg.search.provider.trim().to_ascii_lowercase();
     let configured = cfg.search.endpoint.trim();
     let kind = match provider.as_str() {

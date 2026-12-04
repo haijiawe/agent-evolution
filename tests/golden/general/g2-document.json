@@ -1,0 +1,20 @@
+{
+  "id": "G2",
+  "title": "DOCX with a table",
+  "kind": "document",
+  "summary": "write a real DOCX with three paragraphs and one table, then leave a machine-readable manifest",
+  "prompt": "Create letter.docx with the native `hearth office` command: three paragraphs and one two-column table with two data rows. Do not use python-docx, openpyxl, LibreOffice or a zip library. Then write document.json with exactly {\"file\":\"letter.docx\",\"paragraphs\":3,\"tables\":1}. Use `hearth office write letter.docx --spec <spec.json>` and `hearth office read letter.docx --json` to verify the counts.",
+  "allowedTools": ["fs_read", "fs_write", "shell"],
+  "budget": {"steps": 12, "toolCalls": 10},
+  "requires": ["office.docx", "fs_read", "fs_write", "shell"],
+  "seeds": {},
+  "fixture": {
+    "document.json": "{\n  \"file\": \"letter.docx\",\n  \"paragraphs\": 3,\n  \"tables\": 1\n}\n"
+  },
+  "checks": [
+    {"kind": "json_eq", "path": "document.json", "pointer": "/file", "value": "letter.docx"},
+    {"kind": "json_eq", "path": "document.json", "pointer": "/paragraphs", "value": 3},
+    {"kind": "json_eq", "path": "document.json", "pointer": "/tables", "value": 1},
+    {"kind": "exists", "path": "letter.docx", "liveOnly": true}
+  ]
+}

@@ -9,6 +9,10 @@ Golden 文件解决的是**重构时最贵的那类错误**：投影逻辑改了
 | --- | --- | --- | --- |
 | [`projection/basic.json`](projection/basic.json) | `fixtures/events/v1/happy-path.jsonl` | 折叠成 UI 能直接渲染的行序列 | [`crates/session`](../../crates/session/README.md) 的投影测试 |
 | [`agent/text-turn.json`](agent/text-turn.json) | 一轮纯文本对话（脚本化 provider） | 这一轮**应该**写进日志的完整事件序列 | [`crates/agent`](../../crates/agent/README.md) 的循环测试 |
+| [`general/`](general/README.md) | G1–G5 通用任务卡 | 每张卡的 `fixture` 与 `checks` 自洽（不是逐字节 golden） | `hearth eval --general` |
+
+`general/` 是唯一的例外：它不比对字节，而是把卡里的 `fixture` 写进临时工作区，跑卡里的
+`checks`。它证明的是任务卡没有写错，**不证明 agent 会做这个任务**。
 
 ## 怎么更新一个 golden
 

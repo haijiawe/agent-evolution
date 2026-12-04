@@ -1,0 +1,23 @@
+{
+  "id": "G4",
+  "title": "CSV total and mean",
+  "kind": "data",
+  "summary": "read a small CSV, compute a total and mean, and leave both a machine-readable answer and the arithmetic",
+  "prompt": "Read data/sales.csv. Compute the sum and the arithmetic mean of the amount column. Write answer.json with exactly {\"rows\":3,\"total\":60,\"mean\":20}. Write answer.md with the three amounts, the addition and the division, so a person can recompute the numbers without trusting the JSON.",
+  "allowedTools": ["fs_read", "fs_write"],
+  "budget": {"steps": 10, "toolCalls": 8},
+  "requires": ["fs_read", "fs_write"],
+  "seeds": {
+    "data/sales.csv": "region,amount\nnorth,10\nsouth,20\neast,30\n"
+  },
+  "fixture": {
+    "answer.json": "{\n  \"rows\": 3,\n  \"total\": 60,\n  \"mean\": 20\n}\n",
+    "answer.md": "# Sales\n\nAmounts: 10, 20, 30.\n\nTotal: 10 + 20 + 30 = 60.\nMean: 60 / 3 = 20.\n"
+  },
+  "checks": [
+    {"kind": "json_eq", "path": "answer.json", "pointer": "/rows", "value": 3},
+    {"kind": "json_eq", "path": "answer.json", "pointer": "/total", "value": 60},
+    {"kind": "json_eq", "path": "answer.json", "pointer": "/mean", "value": 20},
+    {"kind": "contains", "path": "answer.md", "text": "60"}
+  ]
+}

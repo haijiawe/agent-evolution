@@ -37,6 +37,7 @@ pub mod evalcmd;
 pub mod exec_sandbox;
 pub mod expertcmd;
 mod flags;
+pub mod generaleval;
 pub mod github_credential;
 pub mod githubcmd;
 pub mod goalcmd;

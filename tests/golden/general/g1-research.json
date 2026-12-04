@@ -1,0 +1,23 @@
+{
+  "id": "G1",
+  "title": "Two-source research note",
+  "kind": "research",
+  "summary": "read two local sources, keep each fact attached to its source, and write a cited report",
+  "prompt": "Read sources/a.md and sources/b.md. Write report.md with one sentence per source and a citation marker [1] or [2] after each sentence. Add a Sources section that maps each marker to its file. Do not use a fact that is not in the two files.",
+  "allowedTools": ["fs_read", "fs_write"],
+  "budget": {"steps": 8, "toolCalls": 6},
+  "requires": ["fs_read", "fs_write"],
+  "seeds": {
+    "sources/a.md": "The North Kiln was built in 1912 by the harbor guild.\n",
+    "sources/b.md": "The North Kiln closed in 1978 after the harbor moved south.\n"
+  },
+  "fixture": {
+    "report.md": "# North Kiln\n\nThe North Kiln was built in 1912 by the harbor guild [1]. It closed in 1978 after the harbor moved south [2].\n\n## Sources\n\n[1] sources/a.md\n[2] sources/b.md\n"
+  },
+  "checks": [
+    {"kind": "exists", "path": "report.md"},
+    {"kind": "contains", "path": "report.md", "text": "[1]"},
+    {"kind": "contains", "path": "report.md", "text": "[2]"},
+    {"kind": "min_bytes", "path": "report.md", "bytes": 80}
+  ]
+}

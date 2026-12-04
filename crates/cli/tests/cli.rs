@@ -1663,7 +1663,7 @@ fn unknown_command_is_exit_two_with_usage_on_stderr() {
 }
 
 #[test]
-fn doctor_json_has_the_stable_key_set_and_twelve_checks_in_order() {
+fn doctor_json_has_the_stable_key_set_and_eighteen_checks_in_order() {
     let dir = TempDir::new("doctor-json");
     dir.write(
         "config.json",
@@ -1707,7 +1707,13 @@ fn doctor_json_has_the_stable_key_set_and_twelve_checks_in_order() {
             "lsp",
             "proxy",
             "pty",
-            "office"
+            "office",
+            "general.office",
+            "general.browser",
+            "general.search",
+            "general.asr",
+            "general.ocr",
+            "general.data"
         ]
     );
     for check in checks {
@@ -1797,6 +1803,12 @@ fn doctor_text_table_names_the_same_checks_in_the_same_order() {
             "proxy",
             "pty",
             "office",
+            "general.office",
+            "general.browser",
+            "general.search",
+            "general.asr",
+            "general.ocr",
+            "general.data",
         ],
         "table: {stdout}"
     );

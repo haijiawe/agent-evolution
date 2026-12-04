@@ -546,7 +546,7 @@ flag：
 | `-json` / `--json` | bool | `false` | 输出 JSON 报告而不是文本报告。两种拼写都被接受（`flag` 包）。 |
 | `-prune-profiles` / `--prune-profiles` | bool | `false` | 仅 Windows：删除本工具创建的每一个 `hearth.sandbox.*` 包 profile，然后打印一行汇总（带 `--json` 时是一个 JSON 对象）。它跑*而不是*那些检查，因为这操作会改动机器，而检查必须保持只读。只要有任何一个 profile 删不掉就退出 `1`。 |
 
-检查，按这个顺序（十一个总是全跑；顺序与名字都是契约）：
+检查，按这个顺序（十八个总是全跑；顺序与名字都是契约）：
 
 | # | 名字 | 验证什么 |
 | --- | --- | --- |
@@ -558,9 +558,16 @@ flag：
 | 6 | `disk` | 数据目录所在卷的空闲空间：低于 512 MiB 是 `fail`，低于 2 GiB 是 `warn`。 |
 | 7 | `model` | 对 provider 的 base URL 发一个 `HEAD` 请求，超时 2 秒。从不是 `fail`：401/403 时是 `warn`（指向 `HEARTH_API_KEY`），传输有问题时是 `warn`，没有配置模型时是 `skip`。 |
 | 8 | `mcp` | 只看 MCP 配置——不拉起任何服务器。没有配置服务器时是 `skip`，有条目被丢弃或重复时是 `warn`（原因在 hint 里），`ok` 时列出被接受的名字。 |
-| 9 | `proxy` | HTTP(S) 代理环境变量，如果有。 |
-| 10 | `pty` | PTY 可用性。在 windows/linux/darwin 上是 `skip`，细节是 `shell runs on pipes, not a pty: interactive programs will not render`（shell 工具刻意用管道；M0 的试验证明 ConPTY 能用，但产品里没有接 PTY）；其他任何平台上都是 `warn`。 |
-| 11 | `office` | 这台机器能不能做文档工作。DOCX/XLSX 读写与 PPTX 标题/要点写入、文本读取已编进 `hearth office`；只有格式转换会探测 `soffice`。转换器有回应时是 `ok`；缺失时是 `warn`，并带上那句拒绝的话；某个探针定不下来时（超时、启动器起不来、预算里没时间了）是 `skip`。从不是 `fail`：缺转换器意味着转换必须拒绝，而那不是 harness 坏了。 |
+| 9 | `lsp` | 只看 LSP 配置——不拉起任何服务器。没有配置服务器时是 `skip`，有条目被丢弃时是 `warn`，`ok` 时列出被接受的名字。 |
+| 10 | `proxy` | HTTP(S) 代理环境变量，如果有。 |
+| 11 | `pty` | PTY 可用性。在 windows/linux/darwin 上是 `skip`，细节是 `shell runs on pipes, not a pty: interactive programs will not render`（shell 工具刻意用管道；M0 的试验证明 ConPTY 能用，但产品里没有接 PTY）；其他任何平台上都是 `warn`。 |
+| 12 | `office` | 这台机器能不能做文档工作。DOCX/XLSX 读写与 PPTX 标题/要点写入、文本读取已编进 `hearth office`；只有格式转换会探测 `soffice`。转换器有回应时是 `ok`；缺失时是 `warn`，并带上那句拒绝的话；某个探针定不下来时（超时、启动器起不来、预算里没时间了）是 `skip`。从不是 `fail`：缺转换器意味着转换必须拒绝，而那不是 harness 坏了。 |
+| 13 | `general.office` | 不依赖外部程序的原生文档路径是否完整：DOCX/XLSX/PPTX 全部就绪时是 `ok`，否则是 `skip` 并带上缺什么的汇总。格式转换由 `office` 那一行报告，不在这里。 |
+| 14 | `general.browser` | `browser_check`/`browser_session` 能不能找到一个 Chromium 系浏览器：找到时是 `ok`，细节是 `headless Edge/Chrome is available`；找不到时是 `skip`。 |
+| 15 | `general.search` | `web_search` 有没有 provider（`search.provider` 或 `search.endpoint`）：有则 `ok`，带上种类与 endpoint；两者都没配时是 `skip`。密钥只报告 `set`/`not-set`；不会去连 endpoint。 |
+| 16 | `general.asr` | `HEARTH_ASR_CMD` 是否已设置且非空：是则 `ok`，否则 `skip`（`read_media` 的 transcript 不可用）。 |
+| 17 | `general.ocr` | `PATH` 上有没有 `tesseract`：有则 `ok` 并给出路径（只能经 shell 调用；没有第一等 OCR 工具），否则 `skip`。 |
+| 18 | `general.data` | `PATH` 上有没有 `sqlite3`：有则 `ok` 并给出路径，否则 `skip`。两种情况下 CSV/JSON 都能经 `fs_read` 加 shell 读取；这一行报告的是 SQLite 的缺口，不是 harness 故障。 |
 
 每项检查的状态词汇：`ok`、`warn`、`fail`、`skip`。**只有 `fail` 影响退出码**；`warn` 与
 `skip` 不影响。
@@ -582,13 +589,20 @@ WARN  sandbox    windows-job-object: windows job object: process tree (KILL_ON_J
 OK    disk       38.5 GiB free of 149.1 GiB on the volume holding C:\Users\Administrator\.hearth
 SKIP  model      no model configured
 SKIP  mcp        no MCP servers configured
+SKIP  lsp        no LSP servers configured
 OK    proxy      none set
 SKIP  pty        shell runs on pipes, not a pty: interactive programs will not render
                  -> ConPTY/pty is available on this platform and can be wired when a terminal is needed
 WARN  office     docx=native xlsx=native pptx=native convert=missing
                  -> unavailable on this machine: format conversion (LibreOffice soffice). Install LibreOffice for format conversion; native DOCX/XLSX/PPTX support still works; say so instead of writing an empty file.
+OK    general.office   native docx/xlsx/pptx; convert=missing
+OK    general.browser  headless Edge/Chrome is available
+SKIP  general.search   no search.provider or search.endpoint; web_search is not registered
+SKIP  general.asr      no HEARTH_ASR_CMD; read_media transcript is unavailable
+SKIP  general.ocr      no tesseract on PATH; read_pdf extracts only the text layer, read_image attaches pixels
+SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqlite3 on PATH and no built-in SQLite tool
 
-11 checks in 22 ms
+18 checks in 359 ms
 ```
 
 逐行看结构：
@@ -640,7 +654,7 @@ WARN  office     docx=native xlsx=native pptx=native convert=missing
 }
 ```
 
-（节选：真实的一次运行在 `checks` 里有十一个条目。）
+（节选：真实的一次运行在 `checks` 里有十八个条目。）
 
 模式：
 
@@ -653,7 +667,7 @@ WARN  office     docx=native xlsx=native pptx=native convert=missing
 | `configPath` | string | 总有 | 所使用的配置文件路径（已存在的或默认的）。 |
 | `workspace` | string | 总有 | 被检查的工作区目录。 |
 | `durationMs` | integer | 总有 | 耗时的毫秒数；不稳定。 |
-| `checks` | array of object | 总有 | 十一个条目，顺序与上面那张表一致。 |
+| `checks` | array of object | 总有 | 十八个条目，顺序与上面那张表一致。 |
 | `checks[].name` | string | 总有 | 检查名，例如 `data dir`。 |
 | `checks[].status` | string 枚举 | 总有 | `ok` \| `warn` \| `fail` \| `skip`。 |
 | `checks[].detail` | string | 总有 | 一行解释；可以为空。 |
@@ -926,6 +940,12 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 `web_fetch`，只有配置了 `search` 才出现 `web_search`。评分是本地归一化的精确匹配，
 不是官方 leaderboard scorer。
 
+`--general` 是对 `tests/golden/general/` 里 G1–G5 通用任务卡的离线模式。它把每张卡的
+`seeds` 与 `fixture` 写进临时工作区，再对它们跑卡里的检查。**不调用任何模型**，所以报告
+永远写 `agent=not-run`；一个 `PASS` 证明的是卡、fixture 与检查器彼此一致，不是 agent 能
+做这个任务。标了 `liveOnly` 的检查会被跳过并计数。`--general --live` 在这个构建里没有
+实现，是用法错误；当前没有可选的 live 通用 runner。
+
 ```text
 hearth eval [flags]
 ```
@@ -933,8 +953,9 @@ hearth eval [flags]
 | 旗标 | 类型 | 默认 | 含义 |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
-| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--live` 时列出 live 任务。 |
-| `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。 |
+| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--general` 时列出 G1–G5 卡；带 `--live` 时列出 live 任务。 |
+| `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。带 `--general` 时是卡 id，例如 `G2`（大小写不敏感）。 |
+| `--general` | bool | `false` | 跑离线的 G1–G5 通用任务 fixture 检查。不能与 `--gaia`、`--live-task` 或 `--live` 同用（live 通用 runner 尚未实现）。 |
 | `--live` | bool | `false` | 使用配置里的真实 provider，而不是脚本化 provider。 |
 | `--model <id>` | string | 配置 `model` | `--live` 或 `--gaia` 的模型覆盖。必须与 `--live` 或 `--gaia` 同用。 |
 | `--live-task <n>` | string | 全部 live 任务 | 只跑这个 live 任务：`read_file`、`write_file` 或 `answer`。必须与 `--live` 同用。 |
@@ -971,6 +992,18 @@ GAIA 模式有自己的人读报告：每行打印任务 id、级别、步数、
 墙钟时间，最后一行是 `<passed>/<total> correct (<accuracy>%)`。失败的行后面跟一条缩进的
 `- <failure>`；带 `--keep` 时还会打印 `  kept: <path>`。
 
+通用模式每张卡打印一行，最后一行是不能被读成模型结果的汇总：
+
+```text
+PASS fixture G1 Two-source research note checks=4 skipped=0 wall=2ms
+PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
+...
+5/5 fixtures passed; agent=not-run; live-only checks skipped=1
+```
+
+失败的检查后面跟一条缩进的 `- <failure>`；带 `--keep` 时，打印卡的临时目录
+`  kept: <path>`，且它在运行结束后保留。
+
 `--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --live` 改为列出 live
 任务。`--list --json` 是一个对象：
 
@@ -984,6 +1017,13 @@ GAIA 模式有自己的人读报告：每行打印任务 id、级别、步数、
 时还可选 `keptDir`。`error` 是字符串或 `null`；`failures` 是数组（成功时为空）。
 `--task` 与 `--list` 不能同时使用。
 
+`--general --json` 是一个对象，含 `mode`（`general-offline`）、`agentRan`（永远是
+`false`）、`passed`、`total`、`tasks`。每个通用任务报告含 `id`、`title`、`passed`、
+`checks`、`skipped`、`elapsedMs`、`failures`，带 `--keep` 时还可选 `keptDir`。
+`--general --list --json` 是一个对象，含 `mode`（`general`）、`agentRan`（`false`）与
+`tasks`；每个列表条目含 `id`、`title`、`kind`、`summary`、`promptTurns`、
+`allowedTools`、`requires`、`steps`、`toolCalls`。
+
 `--gaia --json` 是一个对象，含 `dataset`、`model`、`passed`、`total`、`accuracy`、
 `warnings`、`tasks`。每个 GAIA 任务报告含 `taskId`、`level`、`correct`、`prediction`、
 `answer`、`steps`、`toolCalls`、`toolErrors`、`requests`、`inputTokens`、
@@ -995,8 +1035,9 @@ GAIA 模式有自己的人读报告：每行打印任务 id、级别、步数、
 - **退出 `0`**：选中的每个任务或 GAIA 行都通过。**`1`**：至少一个失败，包括准备阶段
   失败。**`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、`--model`/
   `--live-task` 未与 `--live` 或 `--gaia` 同用、未知 live 任务、`--gaia` 与 `--list`/
-  `--task`/`--live-task` 同用、`--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用，
-  或者 `--list` 与 `--task` 同用）。
+  `--task`/`--live-task` 同用、`--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用、
+  `--general` 与 `--gaia`/`--live-task`/`--live` 同用、`--general --list` 与 `--task`
+  同用，或者 `--list` 与 `--task` 同用）。
 
 ### 2.11 `hearth verify [flags]`
 
