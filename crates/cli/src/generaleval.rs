@@ -1,22 +1,28 @@
-//! General-task eval cards: the Wave 0 half that can be checked without a model.
+//! General-task eval cards: one offline fixture check and one live runner.
 //!
 //! The five cards under `tests/golden/general/` name a task, its inputs, its
-//! allowed tools, its budget, and the checks its output must satisfy. This
-//! module runs the checks against each card's own fixture. That proves the
-//! card, fixture and checker agree; it does **not** prove a model can do the
-//! task, so every report says `agent=not-run` out loud.
+//! allowed tools, its budget, and the checks its output must satisfy. The
+//! offline half runs the checks against each card's own fixture. That proves
+//! the card, fixture and checker agree; it does **not** prove a model can do the
+//! task, so that report says `agent=not-run` out loud.
 //!
-//! The next half is a live runner over the same cards. It is deliberately not
-//! faked here: a fixture passing its own checks would be a photograph, not a
-//! measurement.
+//! The live half runs the same cards through the real agent loop, a configured
+//! provider, the real tool executor and a temporary workspace. It filters the
+//! tool surface to the card's `allowedTools`, enforces its tool-call budget, and
+//! runs every check including the `liveOnly` ones. A live `PASS` is evidence
+//! about one model on one machine, not a benchmark.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use hearth_agent::{Agent, EventLog, Options as AgentOptions, ToolResult, ToolRunner};
+use hearth_llm::{Provider, ToolCall as LlmCall, ToolSpec};
+use hearth_session::{Options as StoreOptions, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -92,6 +98,21 @@ enum Check {
         #[serde(default, rename = "liveOnly")]
         live_only: bool,
     },
+    /// Read a DOCX through the same reader `hearth office read` uses, instead
+    /// of trusting the model's own JSON report or a file-exists check.
+    Docx {
+        path: String,
+        #[serde(default)]
+        paragraphs: Option<usize>,
+        #[serde(default)]
+        tables: Option<usize>,
+        #[serde(default, rename = "tableRows")]
+        table_rows: Option<usize>,
+        #[serde(default)]
+        contains: Vec<String>,
+        #[serde(default, rename = "liveOnly")]
+        live_only: bool,
+    },
 }
 
 impl Check {
@@ -101,7 +122,8 @@ impl Check {
             | Check::Contains { live_only, .. }
             | Check::MinBytes { live_only, .. }
             | Check::JsonEq { live_only, .. }
-            | Check::CsvRows { live_only, .. } => *live_only,
+            | Check::CsvRows { live_only, .. }
+            | Check::Docx { live_only, .. } => *live_only,
         }
     }
 
@@ -111,7 +133,8 @@ impl Check {
             | Check::Contains { path, .. }
             | Check::MinBytes { path, .. }
             | Check::JsonEq { path, .. }
-            | Check::CsvRows { path, .. } => path,
+            | Check::CsvRows { path, .. }
+            | Check::Docx { path, .. } => path,
         }
     }
 }
@@ -157,6 +180,38 @@ struct TaskReport {
     checks: usize,
     skipped: usize,
     elapsed_ms: u64,
+    failures: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_dir: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveRunReport<'a> {
+    mode: &'static str,
+    agent_ran: bool,
+    model: &'a str,
+    passed: usize,
+    total: usize,
+    tasks: &'a [LiveTaskReport],
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveTaskReport {
+    id: String,
+    title: String,
+    passed: bool,
+    checks: usize,
+    steps: usize,
+    tool_calls: usize,
+    tool_errors: usize,
+    input_tokens: i64,
+    output_tokens: i64,
+    elapsed_ms: u64,
+    final_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     failures: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kept_dir: Option<String>,
@@ -217,6 +272,454 @@ pub fn run(
     } else {
         EXIT_FAILURE
     }
+}
+
+/// Run the same cards through a real provider and the real tool executor.
+///
+/// Offline mode is the cheap gate: a live run against a broken card would
+/// measure the card, not the model. The caller still has to ask for `--live`
+/// explicitly; no default path spends tokens.
+pub fn run_live(
+    json: bool,
+    list: bool,
+    task: Option<&str>,
+    keep: bool,
+    model_override: &str,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    let cards = match cards() {
+        Ok(cards) => cards,
+        Err(message) => {
+            let _ = writeln!(stderr, "hearth eval: general cards: {message}");
+            return EXIT_FAILURE;
+        }
+    };
+    if list {
+        if task.is_some() {
+            let _ = writeln!(
+                stderr,
+                "hearth eval: --general --list cannot be combined with --task"
+            );
+            return EXIT_USAGE;
+        }
+        return render_list(&cards, json, stdout, stderr);
+    }
+    let selected = match select(cards, task, stderr) {
+        Ok(selected) => selected,
+        Err(code) => return code,
+    };
+    let path = match hearth_config::default_path() {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let cfg = match hearth_config::Config::load(&path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let model = if model_override.trim().is_empty() {
+        cfg.model.trim().to_string()
+    } else {
+        model_override.trim().to_string()
+    };
+    if model.is_empty() {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: no model configured; pass --model or set config.json model"
+        );
+        return EXIT_USAGE;
+    }
+    let (provider, _label) = match crate::build_provider(&cfg) {
+        Ok(provider) => provider,
+        Err(err) => {
+            let _ = writeln!(stderr, "hearth eval: provider: {}", err.message());
+            return EXIT_FAILURE;
+        }
+    };
+    let mut reports = Vec::with_capacity(selected.len());
+    for card in &selected {
+        reports.push(run_live_card(card, &model, Arc::clone(&provider), keep));
+    }
+    let passed = reports.iter().filter(|report| report.passed).count();
+    let total = reports.len();
+    if json {
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: &model,
+            passed,
+            total,
+            tasks: &reports,
+        };
+        let code = crate::write_json(stdout, stderr, "eval", &doc);
+        if code != EXIT_OK {
+            return code;
+        }
+    } else {
+        render_live_human(stdout, &reports, passed, total, &model);
+    }
+    if passed == total {
+        EXIT_OK
+    } else {
+        EXIT_FAILURE
+    }
+}
+
+fn run_live_card(
+    card: &TaskCard,
+    model: &str,
+    provider: Arc<dyn Provider>,
+    keep: bool,
+) -> LiveTaskReport {
+    let started = Instant::now();
+    let base = unique_base();
+    let mut report = match run_live_card_inner(card, model, provider, &base) {
+        Ok(report) => report,
+        Err(message) => LiveTaskReport {
+            id: card.id.clone(),
+            title: card.title.clone(),
+            passed: false,
+            checks: 0,
+            steps: 0,
+            tool_calls: 0,
+            tool_errors: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            elapsed_ms: 0,
+            final_text: String::new(),
+            error: Some(message.clone()),
+            failures: vec![message],
+            kept_dir: None,
+        },
+    };
+    report.elapsed_ms = started.elapsed().as_millis() as u64;
+    if keep {
+        report.kept_dir = Some(base.to_string_lossy().into_owned());
+    } else {
+        let _ = fs::remove_dir_all(&base);
+    }
+    report
+}
+
+fn run_live_card_inner(
+    card: &TaskCard,
+    model: &str,
+    provider: Arc<dyn Provider>,
+    base: &Path,
+) -> Result<LiveTaskReport, String> {
+    let workspace = base.join("workspace");
+    let data_dir = base.join("data");
+    fs::create_dir_all(&workspace).map_err(|err| format!("create live workspace: {err}"))?;
+    fs::create_dir_all(&data_dir).map_err(|err| format!("create live data dir: {err}"))?;
+    for (path, text) in &card.seeds {
+        write_relative(&workspace, path, text)?;
+    }
+    if card.allowed_tools.iter().any(|tool| tool == "shell") {
+        install_hearth_shim(&workspace)?;
+    }
+
+    let inner = crate::evalcmd::ToolFactory::plain().build(&workspace, &data_dir);
+    verify_allowed_tools(inner.as_ref(), &card.allowed_tools)?;
+    let tools = Arc::new(CardTools::new(
+        inner,
+        &card.allowed_tools,
+        card.budget.tool_calls,
+    ));
+
+    let log_path = data_dir
+        .join("sessions")
+        .join(format!("s_{}.jsonl", card.id.to_ascii_lowercase()));
+    if let Some(sessions) = log_path.parent() {
+        fs::create_dir_all(sessions).map_err(|err| format!("create live sessions: {err}"))?;
+    }
+    let store = Arc::new(
+        Store::open(
+            &log_path,
+            StoreOptions {
+                no_fsync: true,
+                ..StoreOptions::default()
+            },
+        )
+        .map_err(|err| format!("open live log: {}", err.message()))?,
+    );
+
+    let prompts: Vec<String> = if card.prompts.is_empty() {
+        card.prompt.iter().cloned().collect()
+    } else {
+        card.prompts.clone()
+    };
+    let session = format!("s_general_{}", card.id.to_ascii_lowercase());
+    let mut steps = 0;
+    let mut final_text = String::new();
+    let mut error = None;
+    for prompt in &prompts {
+        let mut options = AgentOptions::new(
+            Arc::clone(&provider),
+            Arc::clone(&store) as Arc<dyn EventLog>,
+            model,
+            session.clone(),
+            workspace.to_string_lossy().into_owned(),
+        );
+        options.system = live_system(card, &workspace);
+        options.tools = Some(Arc::clone(&tools) as Arc<dyn ToolRunner>);
+        options.max_steps = card.budget.steps;
+        options.dispatch = crate::telemetry::dispatch(&session, model, "general-eval");
+        let agent = match Agent::new(options) {
+            Ok(agent) => agent,
+            Err(err) => {
+                error = Some(format!("build agent: {}", err.message()));
+                break;
+            }
+        };
+        let (result, turn_error) = agent.run(prompt);
+        steps += result.steps;
+        if let Some(err) = turn_error {
+            error = Some(format!("agent error: {}", err.message()));
+            break;
+        }
+        if result.reason != "completed" {
+            error = Some(format!("turn reason is {}", result.reason));
+            break;
+        }
+        final_text = result
+            .final_answer
+            .clone()
+            .unwrap_or_else(|| result.last_text.clone());
+    }
+
+    let stats = crate::evalcmd::read_log(&store)?;
+    let (checks, _, check_failures) = run_checks(&workspace, &card.checks, false);
+    let mut failures = Vec::new();
+    if let Some(message) = &error {
+        failures.push(message.clone());
+    }
+    failures.extend(tools.violations());
+    failures.extend(check_failures);
+    Ok(LiveTaskReport {
+        id: card.id.clone(),
+        title: card.title.clone(),
+        passed: failures.is_empty(),
+        checks,
+        steps,
+        tool_calls: stats.tool_calls,
+        tool_errors: stats.tool_errors,
+        input_tokens: stats.input_tokens,
+        output_tokens: stats.output_tokens,
+        elapsed_ms: 0,
+        final_text,
+        error,
+        failures,
+        kept_dir: None,
+    })
+}
+
+fn live_system(card: &TaskCard, workspace: &Path) -> String {
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "hearth".to_string());
+    format!(
+        "You are running general-agent acceptance card {} ({}). Work only inside the \
+         workspace {}. Use the tools you are offered. This card allows at most {} steps \
+         and {} tool calls; a call outside `allowedTools` or beyond the budget is refused \
+         and fails the card. Do not claim work you did not do: the files are the evidence. \
+         The hearth executable is at {}.",
+        card.id,
+        card.title,
+        workspace.display(),
+        card.budget.steps,
+        card.budget.tool_calls,
+        exe
+    )
+}
+
+fn verify_allowed_tools(inner: &dyn ToolRunner, allowed: &[String]) -> Result<(), String> {
+    let available: BTreeSet<String> = inner.specs().into_iter().map(|spec| spec.name).collect();
+    let missing: Vec<&str> = allowed
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !available.contains(*name))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "card allows tools the registry does not offer: {}; available: {}",
+        missing.join(", "),
+        available.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+fn install_hearth_shim(workspace: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("resolve current executable for the hearth shim: {err}"))?;
+    let exe = exe.to_string_lossy();
+    #[cfg(windows)]
+    let (name, body) = ("hearth.cmd", format!("@echo off\r\n\"{exe}\" %*\r\n"));
+    #[cfg(not(windows))]
+    let (name, body) = ("hearth", format!("#!/bin/sh\nexec \"{exe}\" \"$@\"\n"));
+    let path = workspace.join(name);
+    fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&path)
+            .map_err(|err| format!("stat {}: {err}", path.display()))?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions)
+            .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The real runner, narrowed to one card's `allowedTools` and tool-call budget.
+///
+/// Denials are tool errors, not process errors: the model sees why a call did
+/// not run and can still finish. Every denial is also recorded, because a card
+/// that silently tolerated an out-of-contract tool call would be measuring the
+/// wrong thing.
+struct CardTools {
+    inner: Arc<dyn ToolRunner>,
+    allowed: BTreeSet<String>,
+    budget: usize,
+    calls: Mutex<usize>,
+    violations: Mutex<Vec<String>>,
+}
+
+impl CardTools {
+    fn new(inner: Arc<dyn ToolRunner>, allowed: &[String], budget: usize) -> Self {
+        Self {
+            inner,
+            allowed: allowed.iter().cloned().collect(),
+            budget,
+            calls: Mutex::new(0),
+            violations: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn violations(&self) -> Vec<String> {
+        self.violations
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn violate(&self, code: &'static str, message: String) -> ToolResult {
+        {
+            let mut violations = self
+                .violations
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if !violations.iter().any(|existing| existing == &message) {
+                violations.push(message.clone());
+            }
+        }
+        ToolResult {
+            output: message,
+            is_error: true,
+            code: code.to_string(),
+            ..ToolResult::default()
+        }
+    }
+
+    fn run_guarded(
+        &self,
+        call: LlmCall,
+        workspace: Option<&str>,
+    ) -> hearth_core::Result<ToolResult> {
+        let name = call.name.clone();
+        {
+            let mut calls = self
+                .calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if *calls >= self.budget {
+                return Ok(self.violate(
+                    "tool_budget_exhausted",
+                    format!(
+                        "tool call refused: this card allows at most {} calls, and that budget is spent",
+                        self.budget
+                    ),
+                ));
+            }
+            *calls += 1;
+        }
+        if !self.allowed.contains(&name) {
+            return Ok(self.violate(
+                "tool_not_allowed",
+                format!(
+                    "tool {:?} is not in this card's allowedTools; allowed: {}",
+                    name,
+                    self.allowed.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+        match workspace {
+            Some(workspace) => self.inner.run_in(call, workspace),
+            None => self.inner.run(call),
+        }
+    }
+}
+
+impl ToolRunner for CardTools {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner
+            .specs()
+            .into_iter()
+            .filter(|spec| self.allowed.contains(&spec.name))
+            .collect()
+    }
+
+    fn run(&self, call: LlmCall) -> hearth_core::Result<ToolResult> {
+        self.run_guarded(call, None)
+    }
+
+    fn run_in(&self, call: LlmCall, workspace: &str) -> hearth_core::Result<ToolResult> {
+        self.run_guarded(call, Some(workspace))
+    }
+
+    fn parallel_safe(&self, name: &str) -> bool {
+        self.allowed.contains(name) && self.inner.parallel_safe(name)
+    }
+}
+
+fn render_live_human(
+    stdout: &mut dyn Write,
+    reports: &[LiveTaskReport],
+    passed: usize,
+    total: usize,
+    model: &str,
+) {
+    for report in reports {
+        let _ = writeln!(
+            stdout,
+            "{} live {} {:<11} checks={} steps={} tools={} errors={} tokens={}/{} wall={}ms  {}",
+            if report.passed { "PASS" } else { "FAIL" },
+            report.id,
+            report.title,
+            report.checks,
+            report.steps,
+            report.tool_calls,
+            report.tool_errors,
+            report.input_tokens,
+            report.output_tokens,
+            report.elapsed_ms,
+            if report.passed { "" } else { "see failures" }
+        );
+        for failure in &report.failures {
+            let _ = writeln!(stdout, "  - {failure}");
+        }
+        if let Some(path) = &report.kept_dir {
+            let _ = writeln!(stdout, "  kept: {path}");
+        }
+    }
+    let _ = writeln!(stdout, "{passed}/{total} live tasks passed; model={model}");
 }
 
 fn cards() -> Result<Vec<TaskCard>, String> {
@@ -355,20 +858,24 @@ fn run_fixture_inner(card: &TaskCard, base: &Path) -> Result<(usize, usize, Vec<
     for (path, text) in &card.fixture {
         write_relative(&workspace, path, text)?;
     }
-    let mut checks = 0;
+    Ok(run_checks(&workspace, &card.checks, true))
+}
+
+fn run_checks(workspace: &Path, checks: &[Check], skip_live: bool) -> (usize, usize, Vec<String>) {
+    let mut ran = 0;
     let mut skipped = 0;
     let mut failures = Vec::new();
-    for check in &card.checks {
-        if check.live_only() {
+    for check in checks {
+        if skip_live && check.live_only() {
             skipped += 1;
             continue;
         }
-        checks += 1;
-        if let Err(message) = run_check(&workspace, check) {
+        ran += 1;
+        if let Err(message) = run_check(workspace, check) {
             failures.push(format!("{}: {message}", check.path()));
         }
     }
-    Ok((checks, skipped, failures))
+    (ran, skipped, failures)
 }
 
 fn run_check(workspace: &Path, check: &Check) -> Result<(), String> {
@@ -428,6 +935,55 @@ fn run_check(workspace: &Path, check: &Check) -> Result<(), String> {
                     "the CSV has {data_rows} data rows, expected {rows}"
                 ))
             }
+        }
+        Check::Docx {
+            paragraphs,
+            tables,
+            table_rows,
+            contains,
+            ..
+        } => {
+            let summary = crate::officefmt::read(&path)
+                .map_err(|err| format!("the file is not a readable DOCX: {err}"))?;
+            if let Some(expected) = paragraphs {
+                if summary.paragraphs.len() != *expected {
+                    return Err(format!(
+                        "the DOCX has {} body paragraphs, expected {expected}",
+                        summary.paragraphs.len()
+                    ));
+                }
+            }
+            if let Some(expected) = tables {
+                if summary.tables.len() != *expected {
+                    return Err(format!(
+                        "the DOCX has {} tables, expected {expected}",
+                        summary.tables.len()
+                    ));
+                }
+            }
+            if let Some(expected) = table_rows {
+                let actual = summary.tables.first().map(Vec::len).unwrap_or(0);
+                if actual != *expected {
+                    return Err(format!(
+                        "the first DOCX table has {actual} rows, expected {expected}"
+                    ));
+                }
+            }
+            if !contains.is_empty() {
+                let mut text = summary.paragraphs.join("\n");
+                for table in &summary.tables {
+                    for row in table {
+                        text.push('\n');
+                        text.push_str(&row.join("\t"));
+                    }
+                }
+                for needle in contains {
+                    if !text.contains(needle) {
+                        return Err(format!("the DOCX text does not contain {needle:?}"));
+                    }
+                }
+            }
+            Ok(())
         }
     }
 }
@@ -519,6 +1075,35 @@ mod tests {
     }
 
     #[test]
+    fn a_docx_check_reads_the_file_not_the_manifest() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("base");
+        let spec: crate::officefmt::WriteSpec = serde_json::from_str(
+            r#"{"blocks":[
+                {"type":"paragraph","text":"Dear Ms. Vega,"},
+                {"type":"paragraph","text":"Thank you for your order. It ships Monday."},
+                {"type":"paragraph","text":"Sincerely, A. Ito"},
+                {"type":"table","rows":[["Item","Qty"],["Notebook","4"],["Pen","12"]]}
+            ]}"#,
+        )
+        .expect("spec");
+        crate::officefmt::write(&base.join("letter.docx"), &spec).expect("write docx");
+
+        let check: Check = serde_json::from_str(
+            r#"{"kind":"docx","path":"letter.docx","paragraphs":3,"tables":1,
+                "tableRows":3,"contains":["Dear Ms. Vega","Notebook","Pen"]}"#,
+        )
+        .expect("check");
+        run_check(&base, &check).expect("the generated DOCX matches");
+
+        let wrong: Check =
+            serde_json::from_str(r#"{"kind":"docx","path":"letter.docx","paragraphs":4}"#)
+                .expect("check");
+        assert!(run_check(&base, &wrong).is_err(), "a wrong count must fail");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn every_fixture_passes_its_own_checks() {
         for card in cards().expect("cards") {
             let report = run_fixture(&card, false);
@@ -585,5 +1170,106 @@ mod tests {
         assert!(out.is_empty());
         let text = String::from_utf8(err).expect("utf8");
         assert!(text.contains("cannot be combined with --task"), "{text}");
+    }
+
+    struct FakeRunner {
+        specs: Vec<ToolSpec>,
+    }
+
+    impl ToolRunner for FakeRunner {
+        fn specs(&self) -> Vec<ToolSpec> {
+            self.specs.clone()
+        }
+
+        fn run(&self, _call: LlmCall) -> hearth_core::Result<ToolResult> {
+            Ok(ToolResult {
+                output: "ok".to_string(),
+                ..ToolResult::default()
+            })
+        }
+    }
+
+    fn fake_spec(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.to_string(),
+            description: String::new(),
+            schema: Value::Null,
+        }
+    }
+
+    fn fake_call(name: &str) -> LlmCall {
+        LlmCall {
+            id: "call-1".to_string(),
+            name: name.to_string(),
+            args: Value::Null,
+        }
+    }
+
+    #[test]
+    fn card_tools_hide_disallowed_specs_and_refuse_them() {
+        let inner = Arc::new(FakeRunner {
+            specs: vec![fake_spec("fs_read"), fake_spec("shell")],
+        });
+        let tools = CardTools::new(inner, &["fs_read".to_string()], 10);
+        let names: Vec<String> = tools.specs().into_iter().map(|spec| spec.name).collect();
+        assert_eq!(names, ["fs_read"]);
+
+        let refused = tools
+            .run(fake_call("shell"))
+            .expect("denial is a tool result");
+        assert!(refused.is_error);
+        assert_eq!(refused.code, "tool_not_allowed");
+        assert!(
+            refused.output.contains("not in this card's allowedTools"),
+            "{}",
+            refused.output
+        );
+        assert_eq!(tools.violations().len(), 1);
+    }
+
+    #[test]
+    fn card_tools_enforce_the_tool_call_budget() {
+        let inner = Arc::new(FakeRunner {
+            specs: vec![fake_spec("fs_read")],
+        });
+        let tools = CardTools::new(inner, &["fs_read".to_string()], 1);
+        assert!(!tools.run(fake_call("fs_read")).expect("first").is_error);
+        let refused = tools.run(fake_call("fs_read")).expect("budget denial");
+        assert!(refused.is_error);
+        assert_eq!(refused.code, "tool_budget_exhausted");
+        assert!(
+            refused.output.contains("budget is spent"),
+            "{}",
+            refused.output
+        );
+    }
+
+    #[test]
+    fn a_card_cannot_allow_a_tool_the_registry_does_not_offer() {
+        let inner = FakeRunner {
+            specs: vec![fake_spec("fs_read"), fake_spec("fs_write")],
+        };
+        let err = verify_allowed_tools(&inner, &["checkpoint".to_string()])
+            .expect_err("checkpoint is not a tool");
+        assert!(err.contains("checkpoint"), "{err}");
+    }
+
+    #[test]
+    fn a_live_check_runs_the_live_only_rule_too() {
+        let card = cards().expect("cards").remove(1);
+        let base = unique_base();
+        let workspace = base.join("workspace");
+        fs::create_dir_all(&workspace).expect("workspace");
+        for (path, text) in &card.fixture {
+            write_relative(&workspace, path, text).expect("fixture");
+        }
+        let (checks, skipped, failures) = run_checks(&workspace, &card.checks, false);
+        assert_eq!(checks, 4);
+        assert_eq!(skipped, 0);
+        assert!(
+            failures.iter().any(|line| line.contains("letter.docx")),
+            "{failures:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -9,10 +9,11 @@ Golden 文件解决的是**重构时最贵的那类错误**：投影逻辑改了
 | --- | --- | --- | --- |
 | [`projection/basic.json`](projection/basic.json) | `fixtures/events/v1/happy-path.jsonl` | 折叠成 UI 能直接渲染的行序列 | [`crates/session`](../../crates/session/README.md) 的投影测试 |
 | [`agent/text-turn.json`](agent/text-turn.json) | 一轮纯文本对话（脚本化 provider） | 这一轮**应该**写进日志的完整事件序列 | [`crates/agent`](../../crates/agent/README.md) 的循环测试 |
-| [`general/`](general/README.md) | G1–G5 通用任务卡 | 每张卡的 `fixture` 与 `checks` 自洽（不是逐字节 golden） | `hearth eval --general` |
+| [`general/`](general/README.md) | G1–G5 通用任务卡 | 离线自检 fixture，或真实模型 live 运行（不是逐字节 golden） | `hearth eval --general [--live]` |
 
-`general/` 是唯一的例外：它不比对字节，而是把卡里的 `fixture` 写进临时工作区，跑卡里的
-`checks`。它证明的是任务卡没有写错，**不证明 agent 会做这个任务**。
+`general/` 是唯一的例外：它不比对字节。离线模式把 `fixture` 写进临时工作区跑 `checks`，
+证明任务卡没有写错；`--live` 模式只写 `seeds`，让真实模型在收窄后的工具面上做同一张卡，
+再跑同一组 `checks`（包括 `liveOnly`）。前者不证明模型会做，后者只证明这一轮、这个模型。
 
 ## 怎么更新一个 golden
 

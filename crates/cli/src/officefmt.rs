@@ -23,6 +23,7 @@ pub const CODE_OFFICE_FORMAT: &str = "office_format";
 pub const CODE_OFFICE_UNSUPPORTED: &str = "office_unsupported";
 pub const CODE_OFFICE_MALFORMED: &str = "office_malformed";
 pub const CODE_OFFICE_IO: &str = "office_io";
+pub const CODE_OFFICE_SPEC: &str = "office_spec";
 
 /// A single OOXML part larger than this is rejected instead of inflated into
 /// memory. Real document parts are far smaller; the cap turns a zip bomb into
@@ -96,7 +97,7 @@ pub struct SlideSummary {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WriteSpec {
     #[serde(default)]
     pub format: Option<String>,
@@ -199,7 +200,15 @@ pub fn write(path: &Path, spec: &WriteSpec) -> OfficeResult<OfficeSummary> {
         ));
     }
     match format.as_str() {
-        "docx" => write_docx(path, spec),
+        "docx" => {
+            if spec.blocks.is_empty() {
+                return Err(OfficeError::new(
+                    CODE_OFFICE_SPEC,
+                    "a docx spec needs at least one block; nothing was written".to_string(),
+                ));
+            }
+            write_docx(path, spec)
+        }
         "xlsx" => write_xlsx(path, spec),
         "pptx" => write_pptx(path, spec),
         other => Err(OfficeError::new(
@@ -1233,6 +1242,30 @@ mod tests {
         format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
         )
+    }
+
+    #[test]
+    fn a_docx_spec_cannot_silently_ignore_top_level_paragraphs() {
+        let text = r#"{"format":"docx","paragraphs":["hello"],"tables":[{"rows":[["a"]]}]}"#;
+        let error = serde_json::from_str::<WriteSpec>(text).expect_err("unknown fields");
+        let message = error.to_string();
+        assert!(message.contains("unknown field"), "{message}");
+        assert!(message.contains("paragraphs"), "{message}");
+    }
+
+    #[test]
+    fn an_empty_spec_is_refused_before_it_writes_an_empty_file() {
+        let path = temp_path("docx");
+        let spec = WriteSpec {
+            format: None,
+            blocks: Vec::new(),
+            sheets: Vec::new(),
+            slides: Vec::new(),
+        };
+        let error = write(&path, &spec).expect_err("nothing to write");
+        assert_eq!(error.code(), CODE_OFFICE_SPEC);
+        assert!(error.to_string().contains("at least one block"), "{error}");
+        assert!(!path.exists(), "a refused write must not create a file");
     }
 
     #[test]

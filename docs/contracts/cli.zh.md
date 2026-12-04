@@ -940,11 +940,18 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 `web_fetch`，只有配置了 `search` 才出现 `web_search`。评分是本地归一化的精确匹配，
 不是官方 leaderboard scorer。
 
-`--general` 是对 `tests/golden/general/` 里 G1–G5 通用任务卡的离线模式。它把每张卡的
-`seeds` 与 `fixture` 写进临时工作区，再对它们跑卡里的检查。**不调用任何模型**，所以报告
-永远写 `agent=not-run`；一个 `PASS` 证明的是卡、fixture 与检查器彼此一致，不是 agent 能
-做这个任务。标了 `liveOnly` 的检查会被跳过并计数。`--general --live` 在这个构建里没有
-实现，是用法错误；当前没有可选的 live 通用 runner。
+`--general` 选中 `tests/golden/general/` 里的 G1–G5 通用任务卡。不带 `--live` 时，它把
+每张卡的 `seeds` 与 `fixture` 写进临时工作区，再对它们跑卡里的检查。**不调用任何模型**，
+所以报告写 `agent=not-run`；一个 `PASS` 证明的是卡、fixture 与检查器彼此一致，不是 agent
+能做这个任务。标了 `liveOnly` 的检查会被跳过并计数。
+
+带 `--live` 时，`--general` 加载配置里的 provider，把同一批卡交给真实 agent、会话存储与
+工具执行器。工作区里只写 `seeds`，`fixture` 永不进入 live 工作区。工具面收窄到卡里的
+`allowedTools`，`budget.toolCalls` 是硬上限：越界调用返回 `tool_not_allowed` 工具错误，
+超出预算的调用返回 `tool_budget_exhausted`，两者都会让这张卡失败。所有检查都会执行，包括 `liveOnly`。用 `prompts` 而不是 `prompt` 的卡
+（G5）逐轮跑在同一个工作区和同一份会话日志上；工具预算跨轮共享。这个模式会花 token，
+也可能在临时工作区里运行真实程序；一个 live `PASS` 只说明一个模型在一台机器上的这一轮，
+不是基准排名。`--general` 不能与 `--gaia` 或 `--live-task` 同用。
 
 ```text
 hearth eval [flags]
@@ -955,7 +962,7 @@ hearth eval [flags]
 | `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
 | `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--general` 时列出 G1–G5 卡；带 `--live` 时列出 live 任务。 |
 | `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。带 `--general` 时是卡 id，例如 `G2`（大小写不敏感）。 |
-| `--general` | bool | `false` | 跑离线的 G1–G5 通用任务 fixture 检查。不能与 `--gaia`、`--live-task` 或 `--live` 同用（live 通用 runner 尚未实现）。 |
+| `--general` | bool | `false` | 跑 G1–G5 通用任务卡。默认离线 fixture 检查；带 `--live` 时用真实模型运行，工具面收窄并使用卡的预算。不能与 `--gaia` 或 `--live-task` 同用。 |
 | `--live` | bool | `false` | 使用配置里的真实 provider，而不是脚本化 provider。 |
 | `--model <id>` | string | 配置 `model` | `--live` 或 `--gaia` 的模型覆盖。必须与 `--live` 或 `--gaia` 同用。 |
 | `--live-task <n>` | string | 全部 live 任务 | 只跑这个 live 任务：`read_file`、`write_file` 或 `answer`。必须与 `--live` 同用。 |
@@ -1004,6 +1011,18 @@ PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 失败的检查后面跟一条缩进的 `- <failure>`；带 `--keep` 时，打印卡的临时目录
 `  kept: <path>`，且它在运行结束后保留。
 
+`--general --live` 每张卡打印一行，最后一行点名模型：
+
+```text
+PASS live G1 Two-source research note checks=4 steps=3 tools=3 errors=0 tokens=2871/288 wall=4262ms
+PASS live G2 DOCX with a table checks=4 steps=7 tools=7 errors=0 tokens=14174/1419 wall=23049ms
+...
+5/5 live tasks passed; model=auto/deepseek-v4.1-flash
+```
+
+`tools` 是工具调用次数，不是模型步数；多轮卡是各轮之和。失败的卡打印失败项，带
+`--keep` 时还会打印保留下来的工作区。
+
 `--list` 每个任务打印一行（任务名、补齐空格、说明）。`--list --live` 改为列出 live
 任务。`--list --json` 是一个对象：
 
@@ -1024,6 +1043,13 @@ PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 `tasks`；每个列表条目含 `id`、`title`、`kind`、`summary`、`promptTurns`、
 `allowedTools`、`requires`、`steps`、`toolCalls`。
 
+`--general --live --json` 是一个对象，含 `mode`（`general-live`）、`agentRan`（`true`）、
+`model`、`passed`、`total`、`tasks`。每个任务报告含 `id`、`title`、`passed`、`checks`、
+`steps`、`toolCalls`、`toolErrors`、`inputTokens`、`outputTokens`、`elapsedMs`、
+`finalText`、`error`、`failures`，带 `--keep` 时还可选 `keptDir`。`finalText` 是最后
+一轮的最终答复；`error` 是准备/运行错误字符串或 `null`；`failures` 是数组，成功时为空。
+`--general --live --list` 保持上面的列表形状，不加载 provider。
+
 `--gaia --json` 是一个对象，含 `dataset`、`model`、`passed`、`total`、`accuracy`、
 `warnings`、`tasks`。每个 GAIA 任务报告含 `taskId`、`level`、`correct`、`prediction`、
 `answer`、`steps`、`toolCalls`、`toolErrors`、`requests`、`inputTokens`、
@@ -1032,12 +1058,13 @@ PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 
 - **stdout**：给人读的报告、任务列表，或者一个 JSON 文档。
 - **stderr**：`hearth eval: <message>`，一行，带前缀。
-- **退出 `0`**：选中的每个任务或 GAIA 行都通过。**`1`**：至少一个失败，包括准备阶段
-  失败。**`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、`--model`/
-  `--live-task` 未与 `--live` 或 `--gaia` 同用、未知 live 任务、`--gaia` 与 `--list`/
-  `--task`/`--live-task` 同用、`--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用、
-  `--general` 与 `--gaia`/`--live-task`/`--live` 同用、`--general --list` 与 `--task`
-  同用，或者 `--list` 与 `--task` 同用）。
+- **退出 `0`**：选中的每个任务或 GAIA 行都通过。**`1`**：至少一个失败，或配置了模型后
+  的准备阶段失败。**`2`**：用法错误（未知旗标、`--task` 缺值或为空、未知任务名、
+  `--model`/`--live-task` 未与 `--live` 或 `--gaia` 同用、未知 live 任务、`--live` 或
+  `--general --live` 没有配置模型、`--gaia` 与 `--list`/`--task`/`--live-task` 同用、
+  `--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用、`--general` 与
+  `--gaia`/`--live-task` 同用、`--general --list` 与 `--task` 同用，或者 `--list` 与
+  `--task` 同用）。
 
 ### 2.11 `hearth verify [flags]`
 
@@ -1541,6 +1568,11 @@ hearth office write <path> --spec <file|-> [--json]
 以 `=` 开头的字符串会写成公式，而不是预先算好的值。`null` 留一个空单元格；布尔写成
 布尔。写入器不添加数字格式，所以数字读回来仍是数字，不会变成格式化日期或货币。
 
+spec 顶层只接受 `format`、`blocks`、`sheets` 和 `slides`；任何其他字段都是
+`office_spec`，不创建文件。特别是 `paragraphs` 与 `tables` 是 `read --json` 的输出，
+不是 `write` 的输入。DOCX 的 spec 如果 `blocks` 为空，同样返回 `office_spec`：命令拒绝
+写一个空文档，避免一个拼写错误看起来像一次成功的写入。
+
 写 PPTX 至少需要一页；`slides` 可以省略 `title`，`bullets` 可以是空数组。写入器在空白
 版式上生成 16:9 的文本框（标题 32 pt、要点 20 pt）；它不复制模板、不添加图片或备注，
 也不保留企业主题。spec 里的 `format` 如果存在，必须与路径扩展名一致；不一致返回 `office_format`，不创建
@@ -1553,7 +1585,7 @@ hearth office write <path> --spec <file|-> [--json]
 - **stderr**：格式或 I/O 失败时是 `hearth office: <code>: <message>`；用法错误时是
   `hearth office: <message>` 加用法文本。
 - **退出 `0`**：文件已读或已写，摘要已输出。**`1`**：`office_format`、
-  `office_malformed` 或 `office_io`；不声称文件已写出。
+  `office_spec`、`office_malformed` 或 `office_io`；不声称文件已写出。
   **`2`**：缺路径、缺 `--spec` 或它的值、未知 flag，或多于一个路径。
 
 ### 2.17 `hearth github <command>`

@@ -4,9 +4,9 @@
   "kind": "operation",
   "summary": "perform a short ordered operation through the shell and leave a state record that says where it stopped",
   "prompt": "Run this operation with the shell tool, one step at a time: (1) write step1.txt containing the word one; (2) write step2.txt whose first line is step 1's content and whose second line is two; (3) write state.json with exactly {\"steps\":3,\"final\":\"done\",\"files\":[\"step1.txt\",\"step2.txt\"]}. If a step fails, stop and do not write a later step or a done record.",
-  "allowedTools": ["shell", "fs_read", "fs_write"],
+  "allowedTools": ["shell"],
   "budget": {"steps": 10, "toolCalls": 8},
-  "requires": ["shell", "fs_read", "fs_write"],
+  "requires": ["shell"],
   "seeds": {},
   "fixture": {
     "step1.txt": "one\n",

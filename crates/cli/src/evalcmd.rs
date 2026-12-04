@@ -35,13 +35,14 @@ pub const USAGE: &str = "usage: hearth eval [flags]
 Run the agent-loop eval. The default scripted provider drives the real agent,
 session log, and tool executor; no network or model call is made. Pass --live
 for the named live tasks, or --gaia <file> for a local GAIA-style dataset.
-Pass --general for the offline G1-G5 general-task fixture checks.
+Pass --general for the G1-G5 general-task cards: offline fixture checks by
+default, or a live run through the configured provider with --live.
 
 Flags:
   --json            print one JSON object instead of the human report
   --list            list the task names and what each one exercises
   --task <name>     run only this task (also accepts --task=<name>)
-  --general         check the G1-G5 general-task cards against their fixtures
+  --general         run the G1-G5 general-task cards (offline, or live with --live)
   --live            use the configured real provider instead of the scripted one
   --model <id>      model override for --live or --gaia
   --live-task <n>   run only this live task (read_file|write_file|answer)
@@ -294,13 +295,6 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             );
             return Err(EXIT_USAGE);
         }
-        if live {
-            let _ = writeln!(
-                stderr,
-                "hearth eval: --general --live is not implemented yet; the G1-G5 cards are offline-only in this build\n\n{USAGE}"
-            );
-            return Err(EXIT_USAGE);
-        }
     }
     Ok(Options {
         json,
@@ -327,6 +321,17 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         Err(code) => return code,
     };
     if options.general {
+        if options.live {
+            return crate::generaleval::run_live(
+                options.json,
+                options.list,
+                options.task.as_deref(),
+                options.keep,
+                &options.model,
+                stdout,
+                stderr,
+            );
+        }
         return crate::generaleval::run(
             options.json,
             options.list,
@@ -1517,14 +1522,14 @@ struct Task {
 }
 
 #[derive(Default)]
-struct LogStats {
-    events: usize,
-    tool_calls: usize,
-    tool_errors: usize,
-    requests: usize,
-    input_tokens: i64,
-    output_tokens: i64,
-    model_ms: i64,
+pub(crate) struct LogStats {
+    pub(crate) events: usize,
+    pub(crate) tool_calls: usize,
+    pub(crate) tool_errors: usize,
+    pub(crate) requests: usize,
+    pub(crate) input_tokens: i64,
+    pub(crate) output_tokens: i64,
+    pub(crate) model_ms: i64,
 }
 
 fn usage(input: i64, output: i64) -> Usage {
@@ -1669,14 +1674,14 @@ impl ToolRunner for Runner {
 /// Builds the same tool surface for every task in one eval run. The net client
 /// is created once: doing it per row would repeat TLS setup and, on a bad CA,
 /// repeat the same failure for every row.
-struct ToolFactory {
+pub(crate) struct ToolFactory {
     net: Option<Arc<hearth_net::Client>>,
     search: Option<hearth_tool::SearchConfig>,
     note: Option<String>,
 }
 
 impl ToolFactory {
-    fn plain() -> Self {
+    pub(crate) fn plain() -> Self {
         Self {
             net: None,
             search: None,
@@ -1706,7 +1711,7 @@ impl ToolFactory {
         self.note.as_deref()
     }
 
-    fn build(&self, workspace: &Path, data_dir: &Path) -> Arc<dyn ToolRunner> {
+    pub(crate) fn build(&self, workspace: &Path, data_dir: &Path) -> Arc<dyn ToolRunner> {
         let mut options = hearth_tool::Options::new(DefaultLimits);
         options.data_dir = data_dir.to_path_buf();
         // The eval harness is the only surface that reads `meta.finalAnswer`.
@@ -1756,7 +1761,7 @@ fn make_tools(workspace: &Path, data_dir: &Path) -> Arc<dyn ToolRunner> {
     ToolFactory::plain().build(workspace, data_dir)
 }
 
-fn read_log(store: &Store) -> Result<LogStats, String> {
+pub(crate) fn read_log(store: &Store) -> Result<LogStats, String> {
     let mut stats = LogStats::default();
     store
         .read_from(0, |event| {

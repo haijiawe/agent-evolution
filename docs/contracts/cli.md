@@ -1089,13 +1089,24 @@ follow the same config: `web_fetch` appears when the net client builds, and
 `web_search` only when `search` is configured. Scoring is a local normalized
 exact match, not the official leaderboard scorer.
 
-`--general` is an offline mode over the G1–G5 general-task cards in
-`tests/golden/general/`. It writes each card's `seeds` and `fixture` into a
-temporary workspace and runs the card's checks against them. **No model is
-called**, so the report always says `agent=not-run`; a `PASS` proves the card,
-its fixture, and its checker agree, not that an agent can do the task. Checks
-marked `liveOnly` are skipped and counted. `--general --live` is not implemented
-in this build and is a usage error; there is no live general runner to select.
+`--general` selects the G1–G5 general-task cards in `tests/golden/general/`.
+Without `--live`, it writes each card's `seeds` and `fixture` into a temporary
+workspace and runs the card's checks against them. **No model is called**, so
+the report says `agent=not-run`; a `PASS` proves the card, its fixture, and its
+checker agree, not that an agent can do the task. Checks marked `liveOnly` are
+skipped and counted.
+
+With `--live`, `--general` loads the configured provider and runs the same cards
+through the real agent, session store and tool executor. Only `seeds` are
+written; `fixture` is never placed in the live workspace. The tool surface is
+narrowed to the card's `allowedTools`, and `budget.toolCalls` is a hard limit:
+an out-of-contract call returns a `tool_not_allowed` tool error, a call beyond
+the budget returns `tool_budget_exhausted`, and either fails the card. Every check runs, including `liveOnly`. A card with `prompts` instead of
+`prompt` (G5) runs each turn against the same workspace and session log; the
+tool budget is shared across turns. This mode spends tokens and may run real
+programs in the temporary workspace; a live `PASS` is evidence about one model
+on one machine, not a benchmark. `--general` cannot be combined with `--gaia`
+or `--live-task`.
 
 ```text
 hearth eval [flags]
@@ -1106,7 +1117,7 @@ hearth eval [flags]
 | `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
 | `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--general`, list the G1–G5 cards. With `--live`, list the live tasks. |
 | `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. With `--general`, a card id such as `G2` (case-insensitive). |
-| `--general` | bool | `false` | Run the offline G1–G5 general-task fixture checks. Cannot be combined with `--gaia`, `--live-task`, or `--live` (the live general runner is not implemented). |
+| `--general` | bool | `false` | Run the G1–G5 general-task cards. Offline fixture checks by default; with `--live`, a real-model run with narrowed tools and the card budget. Cannot be combined with `--gaia` or `--live-task`. |
 | `--live` | bool | `false` | Use the configured real provider instead of the scripted one. |
 | `--model <id>` | string | config `model` | Model override for `--live` or `--gaia`. Requires `--live` or `--gaia`. |
 | `--live-task <n>` | string | all live tasks | Run only this live task: `read_file`, `write_file`, or `answer`. Requires `--live`. |
@@ -1163,6 +1174,19 @@ PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 A failed check prints an indented `- <failure>`; with `--keep`, the card's
 temporary directory is printed as `  kept: <path>` and survives the run.
 
+`--general --live` prints one line per card and a summary naming the model:
+
+```text
+PASS live G1 Two-source research note checks=4 steps=3 tools=3 errors=0 tokens=2871/288 wall=4262ms
+PASS live G2 DOCX with a table checks=4 steps=7 tools=7 errors=0 tokens=14174/1419 wall=23049ms
+...
+5/5 live tasks passed; model=auto/deepseek-v4.1-flash
+```
+
+`tools` is the number of tool calls, not model steps; for a multi-turn card it
+is the total across turns. A failed card prints its failures and, with
+`--keep`, the surviving workspace.
+
 `--list` prints one line per task (`name`, padded, then description).
 `--list --live` lists the live tasks instead. `--list --json` is a single object:
 
@@ -1185,6 +1209,15 @@ optionally `keptDir`. `--general --list --json` is one object with `mode`
 `title`, `kind`, `summary`, `promptTurns`, `allowedTools`, `requires`, `steps`,
 and `toolCalls`.
 
+`--general --live --json` is one object with `mode` (`general-live`), `agentRan`
+(`true`), `model`, `passed`, `total`, and `tasks`. Each task report has `id`,
+`title`, `passed`, `checks`, `steps`, `toolCalls`, `toolErrors`,
+`inputTokens`, `outputTokens`, `elapsedMs`, `finalText`, `error`, `failures`,
+and optionally `keptDir`. `finalText` is the last turn's final answer. `error`
+is a setup/runtime error string or `null`; `failures` is an array and is empty
+on success. `--general --live --list` keeps the list shape above and does not
+load a provider.
+
 `--gaia --json` is one object with `dataset`, `model`, `passed`, `total`,
 `accuracy`, `warnings`, and `tasks`. Each GAIA task report has `taskId`, `level`,
 `correct`, `prediction`, `answer`, `steps`, `toolCalls`, `toolErrors`,
@@ -1195,12 +1228,13 @@ the web client could not be built).
 - **stdout**: the human report, the task list, or one JSON document.
 - **stderr**: `hearth eval: <message>`, one line, prefixed.
 - **Exit `0`**: every selected task or GAIA row passed. **`1`**: at least one
-  failed, including a setup failure. **`2`**: usage error (unknown flag, missing
-  or empty `--task` value, unknown task name, `--model`/`--live-task` without
-  `--live` or `--gaia`, unknown live task, `--gaia` with `--list`/`--task`/
-  `--live-task`, `--gaia-level` or `--gaia-limit` without `--gaia`, `--general`
-  with `--gaia`/`--live-task`/`--live`, `--general --list` with `--task`, or
-  `--list` together with `--task`).
+  failed, including a setup failure after a model is configured. **`2`**: usage
+  error (unknown flag, missing or empty `--task` value, unknown task name,
+  `--model`/`--live-task` without `--live` or `--gaia`, unknown live task,
+  `--live` or `--general --live` with no model configured, `--gaia` with
+  `--list`/`--task`/`--live-task`, `--gaia-level` or `--gaia-limit` without
+  `--gaia`, `--general` with `--gaia`/`--live-task`, `--general --list` with
+  `--task`, or `--list` together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 
@@ -1802,6 +1836,12 @@ A string beginning with `=` becomes a formula, not a precomputed value.
 not add a number format, so a number is read back as a number, not as a
 formatted date or currency.
 
+The spec object accepts only `format`, `blocks`, `sheets` and `slides`; any
+other top-level field is `office_spec` and no file is created. In particular,
+`paragraphs` and `tables` are `read --json` output, not `write` input. A DOCX
+spec with an empty `blocks` array is also `office_spec`: the command refuses to
+write an empty document, so a typo cannot look like a successful write.
+
 A PPTX write needs at least one slide; `slides` may omit `title` and may have
 an empty `bullets` array. The writer emits 16:9 slides on a blank layout with
 text boxes (title 32 pt, bullets 20 pt); it does not copy a template, add
@@ -1816,8 +1856,8 @@ created.
 - **stderr**: `hearth office: <code>: <message>` for a format or I/O failure;
   `hearth office: <message>` plus the usage text for a usage error.
 - **Exit `0`**: the file was read or written and the summary was emitted.
-  **`1`**: `office_format`, `office_malformed` or `office_io`; the file is not
-  claimed as written. **`2`**: missing path,
+  **`1`**: `office_format`, `office_spec`, `office_malformed` or `office_io`;
+  the file is not claimed as written. **`2`**: missing path,
   missing `--spec`/its value, unknown flag, or more than one path.
 
 ### 2.17 `hearth github <command>`

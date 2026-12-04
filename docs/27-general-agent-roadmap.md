@@ -1,8 +1,8 @@
 # 27 通用 Agent 完善路线
 
-**状态：Wave 0 已落地（2026-12-04）：离线 G1–G5 fixture 卡、`hearth eval --general` 与
-`hearth doctor` 的通用能力段；live 通用 runner 尚未实现。Wave 2 的 Office 原生 CLI 已落地
-DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工。**
+**状态：Wave 0 已完成（2026-12-04）：离线 G1–G5 fixture 卡、`hearth eval --general`
+离线自检与 `--general --live` 真实模型运行、`hearth doctor` 的通用能力段都已落地。
+Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工。**
 **基线：`b4a8f1c`（Wave 0 之前的仓库基线）。**
 
 这份文档回答一个问题：`hearth` 已经是一个能写代码的本地 Agent 宿主，离“通用
@@ -139,32 +139,49 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
 - 在 `tests/golden/general/` 下建了 G1–G5 任务卡：每张带 prompt（G5 是两轮 `prompts`）、
   `seeds`、`fixture`、`allowedTools`、预算、`requires` 与 `checks`。
 - 扩了 `hearth eval`：`--general --list`、`--general --task <id>`、默认跑全部卡。
-  它只把卡里的 `fixture` 写进临时工作区并执行检查，**不调用模型**；报告固定写
-  `agent=not-run`，JSON 固定 `agentRan: false`。标了 `liveOnly` 的检查被跳过并计数。
-  `--general --live` 是显式用法错误——live 通用 runner 还没实现，不能用它冒充模型能力。
+  不带 `--live` 时只把卡里的 `fixture` 写进临时工作区并执行检查，**不调用模型**；报告固定
+  写 `agent=not-run`，JSON 固定 `agentRan: false`。标了 `liveOnly` 的检查被跳过并计数。
+- `--general --live` 用配置里的真实 provider 跑同一批卡：临时工作区里只写 `seeds`，不写
+  fixture；工具面收窄到卡的 `allowedTools`，工具调用数受 `budget.toolCalls` 约束，越界的
+  调用会被拒绝并记为失败；所有 `checks` 都执行，包括 `liveOnly`。G5 的两轮共享同一个
+  工作区和同一份会话日志。
 - `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
   `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
   缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。
-- 本机基线（Windows，2026-12-04）如下。检查的是卡、fixture 与检查器是否一致，不是模型。
+- 本机基线（Windows，2026-12-04）分两半。离线检查的是卡、fixture 与检查器是否一致；
+  live 检查的是一台机器上的一个模型能不能做完。
 
-| 卡 | 结果 | 检查 | 跳过 |
-| --- | --- | --- | --- |
-| G1 研究 | PASS fixture | 4 | 0 |
-| G2 文档 | PASS fixture | 3 | 1（`liveOnly` 的 `letter.docx`） |
-| G3 操作 | PASS fixture | 5 | 0 |
-| G4 数据 | PASS fixture | 4 | 0 |
-| G5 长任务 | PASS fixture | 4 | 0 |
+| 卡 | 离线 fixture | 检查/跳过 | live（`auto/deepseek-v4.1-flash`） | 步数/工具 | 用时 |
+| --- | --- | --- | --- | --- | --- |
+| G1 研究 | PASS | 4/0 | PASS | 3/3 | 5.5 s |
+| G2 文档 | PASS | 3/1 | PASS | 7/6 | 27.1 s |
+| G3 操作 | PASS | 5/0 | PASS | 9/8 | 83.6 s |
+| G4 数据 | PASS | 4/0 | PASS | 3/3 | 6.7 s |
+| G5 长任务 | PASS | 4/0 | PASS | 7/9 | 16.4 s |
 
-最后一行是 `5/5 fixtures passed; agent=not-run; live-only checks skipped=1`。同一次
-`hearth doctor` 的通用段：`general.office=OK`（原生 DOCX/XLSX/PPTX，`convert=missing`）、
-`general.browser=OK`（找到 Edge/Chrome）、`general.search=SKIP`（没有
-`search.provider`/`search.endpoint`）、`general.asr=SKIP`（没有 `HEARTH_ASR_CMD`）、
-`general.ocr=SKIP`（PATH 上没有 `tesseract`）、`general.data=SKIP`（PATH 上没有
-`sqlite3`；CSV/JSON 仍可经 `fs_read` + shell 读取）。
+离线最后一行是 `5/5 fixtures passed; agent=not-run; live-only checks skipped=1`；live
+最后一行是 `5/5 live tasks passed; model=auto/deepseek-v4.1-flash`。live 那一轮的
+`tools` 是工具调用数（G5 跨两轮共 10 次），不是模型步数。同一次 `hearth doctor` 的通用段：
+`general.office=OK`（原生 DOCX/XLSX/PPTX，`convert=missing`）、`general.browser=OK`
+（找到 Edge/Chrome）、`general.search=SKIP`（没有 `search.provider`/`search.endpoint`）、
+`general.asr=SKIP`（没有 `HEARTH_ASR_CMD`）、`general.ocr=SKIP`（PATH 上没有
+`tesseract`）、`general.data=SKIP`（PATH 上没有 `sqlite3`；CSV/JSON 仍可经
+`fs_read` + shell 读取）。
 
-**验收**：`hearth eval --general --list` 能列出任务；离线跑完给出 0/1 退出码；
-文档记录本机真实结果。以上已满足。**未完成**：live 通用 runner（真实模型跑 G1–G5），
-因此 `--general --live` 仍被拒绝；这一项不能读成已完成。
+**首轮 live 暴露并修掉的问题**：G2 的首版 prompt 用 `read --json` 的输出形状
+（`paragraphs`/`tables`）当写 spec，而 `hearth office write` 当时会忽略未知顶层字段，
+写出一个 0 段的 DOCX 并返回成功。把 live 检查从“文件存在”改成真正读回 DOCX 之后，这个
+静默空文件立刻暴露。修法是双向的：`office write` 现在拒绝未知顶层字段和空 `blocks`
+（`office_spec`，不创建文件），G2 的 spec 改成 `format` + `blocks`；G2 的 live 检查用
+`hearth office read` 的同一套 reader 断言 3 个正文段落、1 张表、3 行、以及关键文本确实
+在文件里，不采信模型自报的 `document.json`。G3 原来允许 `fs_write`，模型可以绕开 shell
+完成任务；现在 `allowedTools` 只有 `shell`，任务真正测的是有序 shell 操作。G5 的
+`checkpoint` 不是工具名，已从 `allowedTools` 移除（checkpoint 是文件工具内部的恢复机制）。
+
+**验收**：`hearth eval --general --list` 能列出任务；离线与 live 都给出 0/1 退出码；
+文档记录本机真实结果。以上已满足。**限制**：live 结果只说明这个模型在这台机器上
+这一轮通过；它不是统计基准，也不能外推到别的 provider 或别的模型。模型输出有随机性，
+同一张卡早先的轮次曾在 G2/G3 失败，卡与 office 修复后的这一轮是 5/5。
 
 ### Wave 1：可靠运行与 Provider 管理（2 周）
 

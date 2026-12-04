@@ -39,6 +39,10 @@ Hearth 内置 `hearth office`，直接生成和解析 OOXML 包。创建和读�
 - `slides`：`[{"index":1,"text":["标题","要点"]}]`（PPTX，按 `p:sldIdLst` 的演示
   顺序；包内没有 presentation 关系时退回按 `slideN.xml` 编号）。
 
+`paragraphs` 与 `tables` 是 `read --json` 的输出，不是 `write` 的 spec 输入。写 DOCX 的
+spec 顶层是 `format` 与 `blocks`（见下一节）；把 `paragraphs`/`tables` 当写 spec 会被
+拒绝，不会写出空文件。
+
 读取是只读的，不会改文件。需要摘要给人看时，可以不加 `--json`，拿人类可读输出。
 
 ## 3. 写 DOCX

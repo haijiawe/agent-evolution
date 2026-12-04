@@ -7,7 +7,7 @@
     "Turn 1 of 2. Write plan.md with three numbered steps. Write ledger.json with exactly {\"turns\":1,\"done\":false}. Do not claim the work is done.",
     "Turn 2 of 2. Read plan.md and ledger.json, then write done.md listing the three steps as completed. Update ledger.json to exactly {\"turns\":2,\"done\":true}. Do not repeat turn 1's writes."
   ],
-  "allowedTools": ["fs_read", "fs_write", "checkpoint"],
+  "allowedTools": ["fs_read", "fs_write"],
   "budget": {"steps": 16, "toolCalls": 12},
   "requires": ["fs_read", "fs_write", "checkpoint"],
   "seeds": {},

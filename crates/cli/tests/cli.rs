@@ -861,6 +861,25 @@ fn eval_json_runs_the_scripted_tasks_through_the_real_loop() {
 }
 
 #[test]
+fn eval_general_live_routes_to_the_live_runner() {
+    let home = TempDir::new("general-live-home");
+    home.write(
+        "config.json",
+        r#"{"model": "", "sandbox": "workspace-write", "dataDir": ""}"#,
+    );
+    let _home = HearthHome::set(&home);
+    let (code, stdout, stderr) = run_cli(&["eval", "--general", "--live", "--task", "G1"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("no model configured"), "{stderr}");
+    assert!(!stderr.contains("not implemented"), "{stderr}");
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--general", "--live", "--list"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("G1"), "{stdout}");
+}
+
+#[test]
 fn verify_reads_the_manifest_and_dry_run_executes_nothing() {
     let home = TempDir::new("verify-home");
     let _home = HearthHome::set(&home);
