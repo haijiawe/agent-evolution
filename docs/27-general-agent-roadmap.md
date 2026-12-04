@@ -240,8 +240,15 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
    - 仍未完成：`turn/start.attempt`、`turn/end.interrupted` 的独立词表，以及让
      用户在“继续/重试/标记失败”之间选择。当前恢复沿用既有契约
      `cancelled` + `cancelledBy="cli:recovery"`，不是新的 `interrupted` 原因。
-   - 工具调用加幂等键，至少覆盖 `fs_write`、`shell`、`present`、`job start`；
-     重复执行要能被识别，不能靠“大概不会发生”。
+   - **已落地工具边界第一层**：崩溃留下的 `tool/call` 没有 `tool/result` 时，
+     下一次模型请求会在线上补一条 `interrupted ... side effect may or may not
+     have happened` 的工具结果，并把没有对应调用的孤立结果从请求里去掉；日志
+     不改写，仍保留开放调用。`fs_write` 在目标字节已经相同时直接返回
+     `unchanged`，不写盘、不建第二个 checkpoint，所以同一内容的崩溃重试是幂等的。
+     测试覆盖孤立调用、孤立结果、请求校验，以及相同字节不产生 checkpoint。
+   - 仍未完成：`shell`、`present`、`job start` 的显式幂等键；它们不能仅凭参数
+     相同就判定为同一次操作，尤其是重复启动同一个后台命令可能是用户本意。工具
+     调用的跨进程 side-effect receipt 需要单独设计。
    - `hearth web` 退出/崩溃后，下一次启动能列出“上次未收尾的回合”，让用户选择
      继续或标记失败。
 2. **Provider/模型**

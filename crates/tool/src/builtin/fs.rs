@@ -211,7 +211,7 @@ impl Tool for FsWrite {
     fn spec(&self) -> hearth_llm::ToolSpec {
         hearth_llm::ToolSpec {
             name: "fs_write".into(),
-            description: "Create or overwrite a file with exactly the content given. Parent directories are created. Use fs_edit for a small change. Example: {\"path\":\"notes/todo.md\",\"content\":\"# TODO\\n\"}".into(),
+            description: "Create or overwrite a file with exactly this content; parents are created and identical bytes are a no-op.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
@@ -247,6 +247,24 @@ impl Tool for FsWrite {
                     CODE_IO_ERROR,
                     format!("fs_write: {rel:?} is a directory; pass a file path"),
                 );
+            }
+        }
+        let bytes = args.content.as_bytes();
+        // A retry after a crash may re-issue the same write. If the bytes on disk
+        // already equal the request, the side effect happened: do not write again,
+        // do not create a second checkpoint, and say plainly that nothing changed.
+        // This is what makes fs_write replay-safe without guessing at the model's
+        // intent.
+        if let Ok(existing) = fs::read(&absolute) {
+            if existing == bytes {
+                return Result::ok(format!(
+                    "{} already has the requested content ({} bytes); nothing was written",
+                    rel,
+                    bytes.len()
+                ))
+                .with_meta("bytes", json!(bytes.len()))
+                .with_meta("path", json!(rel))
+                .with_meta("unchanged", json!(true));
             }
         }
         let checkpoint = if crate::path::rel(&call.workspace, &absolute).is_some() {
@@ -294,7 +312,6 @@ impl Tool for FsWrite {
         let previous = before.as_deref().unwrap_or_default();
         let readable = !existed || before.is_some();
 
-        let bytes = args.content.as_bytes();
         if let Err(err) = fs::write(&absolute, bytes) {
             return path_error("fs_write", &rel, err);
         }
@@ -1246,6 +1263,11 @@ mod tests {
         assert!(!result.is_error, "{}", result.output);
         let meta = &result.meta;
         assert!(meta.get("lines").is_none(), "{meta:?}");
+        assert_eq!(meta["unchanged"], true, "{meta:?}");
+        assert!(
+            meta.get("checkpoint").is_none(),
+            "a no-op write must not create a checkpoint: {meta:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

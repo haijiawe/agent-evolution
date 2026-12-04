@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use hearth_llm::{ContentPart, Message, ToolCall};
+use hearth_llm::{ContentPart, Message, Role, ToolCall};
 use hearth_session::projection::{
     Message as ProjectedMessage, MESSAGE_ASSISTANT, MESSAGE_SUMMARY, MESSAGE_TOOL, MESSAGE_USER,
 };
@@ -137,7 +137,65 @@ pub fn to_llm_messages_with_mode(
             out.push(Message::user(text));
         }
     }
+    repair_tool_pairs(&mut out);
     out
+}
+
+/// Text a provider sees for a call whose host died before a result was written.
+///
+/// This is a **wire** repair, not a log write: the log keeps the open call and
+/// the recovery contract keeps it unanswered. But a request that carries a tool
+/// call with no matching tool message is rejected by every provider, so the next
+/// turn after a crash could not start. The text says what is actually known —
+/// the side effect may or may not have happened — rather than inventing success.
+const INTERRUPTED_TOOL_RESULT: &str = "interrupted: no tool/result was recorded for this call. The host died before the tool returned, so its side effect may or may not have happened. Inspect the workspace before repeating it.";
+
+/// Close the two directions a provider validates: every assistant tool call gets
+/// exactly one tool result, and no tool result names a call that is not there.
+///
+/// A crash can leave either half in the log. The repair happens only in the
+/// model history; nothing is appended to the event log, so a reader still sees
+/// the open call and can count it.
+fn repair_tool_pairs(out: &mut Vec<Message>) {
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    let mut answered: BTreeSet<String> = BTreeSet::new();
+    for message in out.iter() {
+        for call in &message.tool_calls {
+            declared.insert(call.id.clone());
+        }
+        if let Some(id) = &message.tool_call_id {
+            answered.insert(id.clone());
+        }
+    }
+    // A result whose call is gone cannot be sent: providers reject a tool
+    // message with no matching call. Dropping it here loses no log byte.
+    out.retain(|message| match &message.tool_call_id {
+        Some(id) => declared.contains(id),
+        None => true,
+    });
+
+    let mut repaired = Vec::with_capacity(out.len());
+    for message in out.drain(..) {
+        let missing: Vec<String> = if message.role == Role::Assistant {
+            message
+                .tool_calls
+                .iter()
+                .filter(|call| !answered.contains(&call.id))
+                .map(|call| call.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        repaired.push(message);
+        for id in missing {
+            repaired.push(Message::tool_result(
+                id.clone(),
+                INTERRUPTED_TOOL_RESULT.to_string(),
+            ));
+            answered.insert(id);
+        }
+    }
+    *out = repaired;
 }
 
 /// Where the summary message goes: the index of the first record it replaces.

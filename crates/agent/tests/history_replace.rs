@@ -63,6 +63,51 @@ fn summary_user_count(out: &[hearth_llm::Message]) -> usize {
 }
 
 #[test]
+fn an_orphan_call_gets_an_interrupted_result() {
+    let mut assistant_call = msg("assistant", 2, "");
+    assistant_call.tool_calls = vec![call("c1")];
+    let snap = snapshot(vec![msg("user", 1, "start"), assistant_call]);
+
+    let out = to_llm_messages_hiding(&snap, "", &no_parts, &|_| false);
+
+    assert_pairs_closed(&out);
+    let result = out
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .expect("the call gets a wire result");
+    assert_eq!(result.tool_call_id.as_deref(), Some("c1"));
+    assert!(
+        result.content.contains("interrupted"),
+        "the model must be told the side effect is unknown: {}",
+        result.content
+    );
+    let request = Request {
+        model: "fake".to_string(),
+        messages: out,
+        ..Request::default()
+    };
+    assert!(
+        request.validate().is_ok(),
+        "the repaired history must be a valid provider request"
+    );
+}
+
+#[test]
+fn an_orphan_result_is_dropped_from_the_wire() {
+    let mut result = msg("tool", 2, "a result with no call");
+    result.call_id = "ghost".to_string();
+    let snap = snapshot(vec![msg("user", 1, "start"), result]);
+
+    let out = to_llm_messages_hiding(&snap, "", &no_parts, &|_| false);
+
+    assert_pairs_closed(&out);
+    assert!(
+        out.iter().all(|m| m.role != Role::Tool),
+        "a tool message with no call would be rejected"
+    );
+}
+
+#[test]
 fn replace_hides_the_selected_range_and_puts_one_summary_message_in_its_place() {
     let mut assistant_call = msg("assistant", 2, "");
     assistant_call.tool_calls = vec![call("c1")];
