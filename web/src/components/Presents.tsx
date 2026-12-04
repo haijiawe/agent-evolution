@@ -254,7 +254,7 @@ export function Presents({ load, onOpen, workspace, loadFile }: PresentsProps) {
           {reading && report === null ? ui('dyn.fcabadb2a7') : ui('dyn.7784972fc8')}
         </button>
       </div>
-      <p className="muted presents-note">{ui('ui.af0a9df8b1')}<code>present</code>{ui('ui.b6deab2e1a')}</p>
+      <p className="muted presents-note">{ui('presents.note')}</p>
 
       {reading && <p className="muted presents-note presents-reading">{ui('ui.cd178d24a2')}</p>}
 
@@ -269,7 +269,10 @@ export function Presents({ load, onOpen, workspace, loadFile }: PresentsProps) {
       )}
 
       {!reading && error === null && handoffs.length === 0 && (
-        <p className="empty presents-empty">{ui('ui.ec6c63c704')}</p>
+        <div className="empty presents-empty">
+          <p className="presents-empty-title">{ui('presents.emptyTitle')}</p>
+          <p className="presents-empty-hint">{ui('presents.emptyHint')}</p>
+        </div>
       )}
 
       {handoffs.length > 0 && report !== null && (

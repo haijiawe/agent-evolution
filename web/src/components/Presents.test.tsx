@@ -127,6 +127,7 @@ describe('Presents', () => {
       Promise.resolve({ presents: [], skipped: 0, truncated: false, note: null }),
     );
     expect(empty.container.querySelector('.presents-empty')).not.toBeNull();
+    expect(empty.container.querySelector('.presents-empty-title')?.textContent).toBe('还没有交付');
     expect(empty.container.querySelector('.banner-error')).toBeNull();
     empty.unmount();
 

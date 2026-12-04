@@ -187,7 +187,7 @@ export function NewSessionPage(props: NewSessionPageProps) {
                 type="text"
                 className="nav-input mono"
                 list={workspaces.length > 0 ? LIST_ID : undefined}
-                placeholder={ui('ui.aecbe52138')}
+                placeholder={ui('new.workspacePlaceholder')}
                 value={workspace}
                 aria-invalid={workspaceInvalid || undefined}
                 aria-describedby="nav-workspace-hint"
@@ -207,7 +207,7 @@ export function NewSessionPage(props: NewSessionPageProps) {
               <input
                 type="text"
                 className="nav-input mono"
-                placeholder={ui('ui.2778f5c81f')}
+                placeholder={ui('new.modelPlaceholder')}
                 value={model}
                 onChange={(event) => setModel(event.currentTarget.value)}
               />

@@ -109,7 +109,7 @@ describe('NewSessionPage', () => {
     live = mount(<NewSessionPage {...props()} />);
     const { container } = live;
     const input = container.querySelector('.nav-input') as HTMLInputElement;
-    expect(input.getAttribute('placeholder')).toBe('必须是已存在的绝对路径，例如 D:\\hearth');
+    expect(input.getAttribute('placeholder')).toBe('如 E:\\hearth');
     const listId = input.getAttribute('list');
     expect(listId).not.toBeNull();
     const options = [...container.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'));

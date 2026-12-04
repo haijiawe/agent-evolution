@@ -1404,6 +1404,13 @@ const EN_BY_ZH: Record<string, string> = {
 // Count-dependent English cannot be looked up by the Chinese source string,
 // because the same Chinese value covers both grammatical numbers.
 const EN_EXTRA: Record<string, string> = {
+  "new.workspacePlaceholder": "e.g. E:\\hearth",
+  "new.modelPlaceholder": "Default model",
+  "presents.note":
+    "Files the model handed over with present, newest first. The list stores paths only; files stay on disk.",
+  "presents.emptyTitle": "No deliveries yet",
+  "presents.emptyHint":
+    "Ask the agent to hand over a file with present, and the first row will appear here.",
   // Count-dependent English cannot be looked up by the Chinese source string,
   // because the same Chinese value covers both grammatical numbers.
   "unit.file.one": " file",
