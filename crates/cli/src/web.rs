@@ -282,9 +282,10 @@ impl EventLog for ServerLog {
 ///
 /// The lease is what makes this safe. A live host holds the OS lock, so this
 /// returns `Err(Conflict)` and the caller refuses to start a second UI; a dead
-/// host's lock is gone, so the recovery can append. The appended row follows
-/// the existing contract (`reason="cancelled"`, `cancelledBy="cli:recovery"`),
-/// not a new vocabulary.
+/// host's lock is gone, so the recovery can append. The appended row says
+/// `reason="interrupted"`: nobody cancelled this turn, the host died. It is a
+/// different word from `cancelled`, because a reader that offers "retry the last
+/// failed turn" needs to know a person is not the one who stopped it.
 fn recover_open_turn(
     server: &hearth_server::Server,
     data_dir: &Path,
@@ -307,9 +308,8 @@ fn recover_open_turn(
         session_id,
         EventType::TURN_END,
         Some(json!({
-            "reason": "cancelled",
+            "reason": hearth_agent::TURN_INTERRUPTED,
             "steps": turn.steps,
-            "cancelledBy": "cli:recovery",
         })),
     );
     end.turn = turn.number;
@@ -2426,8 +2426,11 @@ mod tests {
             .expect("turn/end landed");
         assert_eq!(end.turn, 1);
         let payload = end.payload.as_ref().expect("payload");
-        assert_eq!(payload["reason"], "cancelled");
-        assert_eq!(payload["cancelledBy"], "cli:recovery");
+        assert_eq!(payload["reason"], "interrupted");
+        assert!(
+            payload.get("cancelledBy").is_none(),
+            "nobody cancelled a turn the host abandoned"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -293,7 +293,8 @@ pub struct RunResult {
     /// `meta.finalAnswer`. `None` means no tool supplied one; `last_text` is
     /// then the best fallback, but it may contain narration.
     pub final_answer: Option<String>,
-    /// One of `TURN_COMPLETED`, `TURN_CANCELLED`, `TURN_ERROR`.
+    /// One of `TURN_COMPLETED`, `TURN_CANCELLED`, `TURN_ERROR`. Recovery writes
+    /// `TURN_INTERRUPTED` directly; the loop never returns it.
     pub reason: &'static str,
 }
 

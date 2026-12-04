@@ -44,7 +44,7 @@ pub use payload::{
     turn_end, turn_reason, turn_start, turn_start_attempt, usage_payload, user_message,
     CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, FINAL_ANSWER_META, MAX_SYSTEM_BYTES,
     STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE, TURN_CANCELLED,
-    TURN_COMPLETED, TURN_ERROR,
+    TURN_COMPLETED, TURN_ERROR, TURN_INTERRUPTED,
 };
 pub use summarizer::{
     clip_summary, strip_thinking, ProviderSummarizer, Summary, DEFAULT_SUMMARY_BYTES,

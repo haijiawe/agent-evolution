@@ -518,6 +518,7 @@ export function SessionView({
       ? 'bad'
       : stateTone === 'good' &&
           (lastTurnReason === 'cancelled' ||
+            lastTurnReason === 'interrupted' ||
             (lastTurnReason === 'completed' &&
               plan !== null &&
               plan.items.some((item) => item.status !== 'completed')))

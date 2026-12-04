@@ -9,7 +9,7 @@ import type { Row } from './rows';
 
 export interface FailedTurn {
   turn: number;
-  reason: 'error' | 'cancelled';
+  reason: 'error' | 'cancelled' | 'interrupted';
 }
 
 export function lastFailedTurn(rows: readonly Row[]): FailedTurn | null {
@@ -23,7 +23,11 @@ export function lastFailedTurn(rows: readonly Row[]): FailedTurn | null {
     const row = rows[index];
     if (row === undefined || row.kind !== 'turn' || row.turn !== newest) continue;
     if (row.phase !== 'end') continue;
-    if (row.reason === 'error' || row.reason === 'cancelled') {
+    if (
+      row.reason === 'error' ||
+      row.reason === 'cancelled' ||
+      row.reason === 'interrupted'
+    ) {
       return { turn: newest, reason: row.reason };
     }
     return null;

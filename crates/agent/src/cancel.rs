@@ -126,8 +126,8 @@ impl Cancel {
     }
 
     /// The cause as `turn/end.cancelledBy` spells it. The member is free-form
-    /// (the recovery path writes `cli:recovery`), so readers must treat an
-    /// unrecognised value as data rather than an error.
+    /// (imported logs and older recovery rows carry `cli:recovery`), so readers
+    /// must treat an unrecognised value as data rather than an error.
     pub fn cause_str(&self) -> Option<&'static str> {
         self.cause().map(Cause::as_str)
     }

@@ -17,6 +17,9 @@ pub const STOP_ERROR: &str = "error";
 pub const TURN_COMPLETED: &str = "completed";
 pub const TURN_CANCELLED: &str = "cancelled";
 pub const TURN_ERROR: &str = "error";
+/// A host died while the turn was open, and a later writer closed it. This is
+/// not a person's cancellation: recovery and retry write it, never the loop.
+pub const TURN_INTERRUPTED: &str = "interrupted";
 
 pub const CODE_CANCELLED: &str = "cancelled";
 
@@ -141,10 +144,11 @@ pub fn user_message(text: &str) -> (EventType, Value) {
 /// owner. `cancelled` alone is not an answer: several paths stop a turn, and a
 /// reader cannot tell a decision from a bug without the reason.
 ///
-/// The member already existed in the contract (the recovery path writes
-/// `cli:recovery`, imported logs carry the old implementation's words), so this
-/// extends its vocabulary rather than inventing a second field that would say
-/// the same thing under a different name.
+/// The member already existed in the contract (imported logs and older recovery
+/// rows carry `cli:recovery`), so this extends its vocabulary rather than
+/// inventing a second field that would say the same thing under a different
+/// name. A turn that ended `interrupted` has no `cancelledBy`: no person stopped
+/// it, the host died.
 pub fn turn_end(reason: &str, steps: usize, cancelled_by: Option<&str>) -> (EventType, Value) {
     let mut m = Map::new();
     m.insert("reason".into(), json!(reason));

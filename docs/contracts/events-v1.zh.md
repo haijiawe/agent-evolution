@@ -159,7 +159,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
 | `session/renamed` | 操作者给会话改了名 | `title`（§4.0.18） |
 | `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序）、可选 `attempt`（从 1 开始；缺失表示第一次尝试）、可选 `retryOf`（本次重试的较早轮次号） |
-| `turn/end` | 轮次结束时 | `reason`（`completed` \| `cancelled` \| `error`）、`steps`，可选的 `cancelledBy`（自由形式；循环写一个原因词，恢复路径写 `cli:recovery`，HTTP 重试路径写 `api:retry`） |
+| `turn/end` | 轮次结束时 | `reason`（`completed` \| `cancelled` \| `error` \| `interrupted`）、`steps`，可选的 `cancelledBy`（自由形式；循环写一个原因词，导入的日志带旧实现的词） |
 | `step/start` | 轮次内一次模型调用开始时 | `index`（轮次内从 0 开始）、`model` |
 | `step/end` | 一次模型调用结束时 | `index`、`reason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`） |
 | `llm/call` | 一个请求即将发出时 | `model`、`messages`（数量）、`tools`（名字），可选的 `temperature`、`maxTokens` |
@@ -250,14 +250,16 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 
 在轮次**内部**死掉的进程会留下一个有 `turn/start` 而没有 `turn/end` 的轮次。那不是
 损坏：那是一个从未结束的轮次的诚实记录，读者自己的投影看到的是一个 `running` 轮次。
-下一个恢复这条日志的进程通过**追加**一条 `reason="cancelled"`、`cancelledBy="cli:recovery"`
-的 `turn/end` 来关闭它（§5 禁止那种本来很诱人的重写），然后以接下来的轮次号继续。
-`POST /api/sessions/{id}/retry` 对一个 runner 已经不在的轮次做同样的事，在开新尝试之前
-写 `cancelledBy="api:retry"`；runner 还活着时它用 `409` 拒绝，而不是关闭一个活轮次。
-缺口里不发明任何东西：一个没人答复的 `step/start` 保持没人答复，因为「这一步被放弃了」
-本来就是「一个开着的步」的含义。没有 `tool/result` 的 `tool/call` 也一样。之后的一次
-**模型请求**可以为它带一条只存在于请求里的工具消息，说明副作用未知，因为提供方拒绝
-没有答复的调用；那条消息不是事件，永远不改日志。
+下一个恢复这条日志的进程通过**追加**一条 `reason="interrupted"` 的 `turn/end` 来关闭它
+（§5 禁止那种本来很诱人的重写），然后以接下来的轮次号继续。`interrupted` 说的是宿主
+消失了，没有谁取消这次工作。`POST /api/sessions/{id}/retry` 对一个 runner 已经不在的
+轮次做同样的事；runner 还活着时它用 `409` 拒绝，而不是关闭一个活轮次。旧日志可能把
+同一种情况记成 `reason="cancelled"` 加 `cancelledBy="cli:recovery"`；两种写法都表示
+「进程死时这个轮次还开着」，读者 MUST 接受任一种。缺口里不发明任何东西：一个没人答复
+的 `step/start` 保持没人答复，因为「这一步被放弃了」本来就是「一个开着的步」的含义。
+没有 `tool/result` 的 `tool/call` 也一样。之后的一次**模型请求**可以为它带一条只存在于
+请求里的工具消息，说明副作用未知，因为提供方拒绝没有答复的调用；那条消息不是事件，
+永远不改日志。
 
 唯一的生产者是**由 `subagent` 工具创建的子会话**：没有人能恢复它（它的 id 在工具结果里
 返回，而不是由用户选择），所以它按构造就是终结性的，它写一次 `session/end`，`reason`
@@ -283,10 +285,11 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 施加动作的实体。
 
 **``turn/end.cancelledBy`` 说的是谁停下了轮次。** 它只在 `reason` 为 `cancelled` 且
-写者知道原因时被写，并且它是**自由形式**的：恢复路径写 `cli:recovery`，导入的 v0 日志
-带着旧实现的词，而循环写 `user`、`parent`、`timeout`、`hook`、`disposed`、`unknown`
-之一。读者 MUST 把无法识别的值当作数据（法则 2）——这个成员的职责是让「操作者按了
-停止」与「属主被释放」可区分，而这个职责并不要求一份封闭的词表。
+写者知道原因时被写，并且它是**自由形式**的：导入的 v0 日志带着旧实现的词，而循环写
+`user`、`parent`、`timeout`、`hook`、`disposed`、`unknown` 之一。读者 MUST 把无法
+识别的值当作数据（法则 2）——这个成员的职责是让「操作者按了停止」与「属主被释放」
+可区分，而这个职责并不要求一份封闭的词表。以 `interrupted` 结束的轮次没有
+`cancelledBy`：没有谁停下它，是宿主死了。
 
 `unknown` 不是沉默。一个没有说明原因就被升起的令牌故意报告 `unknown`：轮次确实被
 取消了，而拒绝说出来会让那条唯一能解释该轮次的记录少一个字段。
@@ -295,9 +298,10 @@ agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之�
 回答的是不同的问题，所以它们不共享词表：
 
   **`turn/end.reason`——整个轮次怎么样了：** `completed` |
-  `cancelled` | `error`。一个用光了 token（`max_tokens`）或因为模型索要工具
-  （`tool_use`）而结束的步，属于一个**完成了**的轮次：模型做了它能做的，
-  这个轮次不算失败。写者 MUST NOT 把步级别的 reason 抄进 `turn/end`。
+  `cancelled` | `error` | `interrupted`。一个用光了 token（`max_tokens`）或因为
+  模型索要工具（`tool_use`）而结束的步，属于一个**完成了**的轮次：模型做了它能做的，
+  这个轮次不算失败。`interrupted` 只由后来的写者关闭一个死宿主留下的开放轮次时写下；
+  循环从不写它。写者 MUST NOT 把步级别的 reason 抄进 `turn/end`。
   **`step/end.reason`——一次模型调用为什么停下：** `end_turn` | `tool_use` |
   `cancelled` | `max_tokens` | `error`。`assistant/message.stopReason` 使用
   同一套步级别的列表外加 `error`，因为一个在吐出文本之后失败的流确实会

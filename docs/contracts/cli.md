@@ -255,7 +255,7 @@ completion tokens, `total` is their sum (cache tokens are not included).
 | `--json` | bool | `false` | Write one report object on stdout instead of streaming (below). Diagnostics still go to stderr. |
 | `--resume <id>` | string | — | Continue the existing session `<id>` instead of starting a new one: the next turn number is one greater than the highest turn in the log, and the model sees the prior conversation. Refused (exit `1`) for an unknown id, a log waiting for an approval, or a session another process is writing. Mutually exclusive with `--fork` and `--session`. |
 | `--continue` | bool | `false` | Resume the newest session whose `session/start.workspace` names the current working directory. The lookup reads only the first record of each `sessions/*.jsonl`; malformed logs and logs from other trees are skipped. No match is exit `1`: `hearth chat: --continue found no session in this workspace`. Mutually exclusive with `--session`, `--resume` and `--fork`. |
-| `--retry-last` | bool | `false` | Re-run the last turn when it ended in `error`, was `cancelled`, or is still open; requires `--resume` or `--continue`, takes no prompt, and is mutually exclusive with `--goal`, `--fork` and `--session`. The prompt is the last user message of that turn. The new turn keeps its own number and records `attempt` (one more than the retried turn) and `retryOf`; the failed turn is never edited. An open turn is first closed by the same `cli:recovery` rule used by `--resume`, then retried. A completed turn, or a turn with no user message, is refused with exit `1` before any model call. |
+| `--retry-last` | bool | `false` | Re-run the last turn when it ended in `error`, was `cancelled`, was `interrupted`, or is still open; requires `--resume` or `--continue`, takes no prompt, and is mutually exclusive with `--goal`, `--fork` and `--session`. The prompt is the last user message of that turn. The new turn keeps its own number and records `attempt` (one more than the retried turn) and `retryOf`; the failed turn is never edited. An open turn is first closed as `interrupted`, the same rule used by `--resume`, then retried. A completed turn, or a turn with no user message, is refused with exit `1` before any model call. |
 | `--cache-friendly` | bool | `false` | Cache-hygiene preset: it skips the compaction pass like `--no-compact`, and before the first request it compares the current `systemFingerprint` / `toolsFingerprint` with the newest `request/context` row of the session, printing `hearth chat: cache: prefix unchanged (…)` or `hearth chat: cache: prefix drift: …`. It does not choose or continue a session — pair it with `--continue` or `--resume` for that — does not change the provider's declared cache mode, and sends no extra requests. |
 | `--fork <id>` | string | — | Copy the session `<id>` up to its last `turn/end` into a new session and run the turn there; the parent log is never modified. `--session` names the copy (default: a generated id). Mutually exclusive with `--resume`. |
 | `--sandbox` | string enum | config `sandbox` | Containment mode for this process: `read-only`, `workspace-write` or `full-access`. Any other value is a usage error: exit `2`, `hearth chat: invalid --sandbox "…": use read-only, workspace-write or full-access`, decided before any file access. A mode this host cannot enforce exits `1` before the turn with `sandbox: mode "…" cannot be enforced on this host: …`. A mode that is only partly enforced prints one warning line (§2.8). |
@@ -298,9 +298,10 @@ the normal reason to resume:
   `hearth chat: recovered session <id>: dropped <n> bytes of a torn final record`.
   Every byte before that point is untouched.
 - A `turn/start` with no `turn/end` (the process died mid-turn) is closed by
-  appending a `turn/end` with `reason="cancelled"` and `cancelledBy="cli:recovery"`
-  — a corrective event, never a rewrite. The next turn is then the one after it.
-  stderr says
+  appending a `turn/end` with `reason="interrupted"` — a corrective event, never
+  a rewrite. The next turn is then the one after it. Older logs may carry
+  `reason="cancelled"` and `cancelledBy="cli:recovery"` for the same situation;
+  both mean the host died with the turn open. stderr says
   `hearth chat: recovered session <id>: closed turn <n>, which a dead process left open`.
   Nothing else is invented: an unanswered `step/start` stays unanswered, and its
   assistant text, if any, is already in the log.
@@ -1006,7 +1007,7 @@ two chats) cannot advance one session at the same time.
 answers `409` and names no id to recover. `hearth web` therefore finds the active
 session by workspace, checks it for a turn with no `turn/end`, and — if the lease
 is free, meaning the previous host died or exited — appends one `turn/end` with
-`reason` `cancelled` and `cancelledBy` `cli:recovery`, prints
+`reason` `interrupted`, prints
 `hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`,
 then retries the create once. The new session is the one the browser opens; the
 recovered session is idle in the sidebar. If a live host still owns the lease,

@@ -831,11 +831,12 @@ fn session_log_path(cfg: &Config, session_id: &str) -> PathBuf {
 
 /// Resolve `--retry-last` into the prompt and retry identity.
 ///
-/// Only a turn that ended in `error` or `cancelled` is retryable: retrying a
-/// completed turn would ask the model to repeat work that already finished,
-/// which is how a retry turns into a duplicate side effect. The new turn keeps
-/// its own number (numbers stay unique) and records `attempt`/`retryOf` so a
-/// reader can see it is the second attempt at the older question.
+/// Only a turn that ended in `error`, `cancelled` or `interrupted` is retryable:
+/// retrying a completed turn would ask the model to repeat work that already
+/// finished, which is how a retry turns into a duplicate side effect. The new
+/// turn keeps its own number (numbers stay unique) and records
+/// `attempt`/`retryOf` so a reader can see it is the second attempt at the
+/// older question.
 fn retry_last_turn(
     cfg: &Config,
     session_id: &str,
@@ -858,11 +859,16 @@ fn retry_last_turn(
             "--retry-last: the session has no turn to retry",
         ));
     };
-    if last.end_seq != 0 && last.end_reason != "error" && last.end_reason != "cancelled" {
+    if last.end_seq != 0
+        && !matches!(
+            last.end_reason.as_str(),
+            "error" | "cancelled" | "interrupted"
+        )
+    {
         return Err(runtime_error_str(
             stderr,
             &format!(
-                "--retry-last: turn {} ended as {:?}; only error or cancelled turns are retried",
+                "--retry-last: turn {} ended as {:?}; only error, cancelled or interrupted turns are retried",
                 last.number, last.end_reason
             ),
         ));
@@ -1805,9 +1811,8 @@ fn execute_turn(
                     0,
                     EventType::TURN_END,
                     json!({
-                        "reason": hearth_agent::TURN_CANCELLED,
+                        "reason": hearth_agent::TURN_INTERRUPTED,
                         "steps": last.steps,
-                        "cancelledBy": "cli:recovery",
                     }),
                 );
                 store.append(&event).map_err(|e| {
@@ -2254,6 +2259,59 @@ mod tests {
         assert_eq!(retry_of, 1);
         let notice = String::from_utf8_lossy(&err);
         assert!(notice.contains("retrying turn 1 as attempt 2"), "{notice}");
+    }
+
+    #[test]
+    fn retry_last_accepts_an_interrupted_turn() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "hearth-retry-interrupted-{nanos}-{}",
+            std::process::id()
+        ));
+        let sessions = base.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let cfg = Config {
+            data_dir: base.to_string_lossy().to_string(),
+            ..Config::default()
+        };
+        let path = session_log_path(&cfg, "s1");
+        let store = Store::open(&path, hearth_session::Options::default()).unwrap();
+        for event in [
+            step_event(
+                "s1",
+                0,
+                0,
+                EventType::SESSION_START,
+                json!({"workspace": "/w"}),
+            ),
+            step_event("s1", 1, 0, EventType::TURN_START, json!({"number": 1})),
+            step_event(
+                "s1",
+                1,
+                0,
+                EventType::USER_MESSAGE,
+                json!({"text": "finish after the crash"}),
+            ),
+            step_event(
+                "s1",
+                1,
+                0,
+                EventType::TURN_END,
+                json!({"reason": "interrupted", "steps": 2}),
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let mut err = Vec::new();
+        let (text, attempt, retry_of) =
+            retry_last_turn(&cfg, "s1", &mut err).expect("interrupted turn is retryable");
+        assert_eq!(text, "finish after the crash");
+        assert_eq!(attempt, 2);
+        assert_eq!(retry_of, 1);
     }
 
     #[test]

@@ -604,7 +604,12 @@ impl Server {
                     .with_details(json!({ "turn": last.number })),
             );
         }
-        if !last.open && !matches!(last.end_reason.as_str(), "error" | "cancelled") {
+        if !last.open
+            && !matches!(
+                last.end_reason.as_str(),
+                "error" | "cancelled" | "interrupted"
+            )
+        {
             return Err(ApiFailure::new(
                 409,
                 code::CONFLICT,
@@ -616,15 +621,14 @@ impl Server {
         let factory = self.turn_factory(id)?;
         if last.open {
             // A crashed host left the turn without an ending row. Close it the
-            // way `--resume` does, but name this API as the closer, so a reader
-            // can tell an operator retry from a startup recovery.
+            // way `--resume` does, but say `interrupted`: nobody cancelled this
+            // turn, the process hosting it disappeared.
             let mut end = Event::new(
                 id,
                 EventType::TURN_END,
                 Some(json!({
-                    "reason": "cancelled",
+                    "reason": hearth_agent::TURN_INTERRUPTED,
                     "steps": state.turn_steps,
-                    "cancelledBy": "api:retry"
                 })),
             );
             end.turn = last.number;

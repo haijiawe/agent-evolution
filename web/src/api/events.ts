@@ -108,7 +108,7 @@ export interface TurnStartPayload {
 }
 
 export interface TurnEndPayload {
-  reason?: 'completed' | 'cancelled' | 'error' | string;
+  reason?: 'completed' | 'cancelled' | 'error' | 'interrupted' | string;
   steps?: number;
   cancelledBy?: string;
 }

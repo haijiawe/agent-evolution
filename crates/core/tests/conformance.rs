@@ -90,9 +90,10 @@ fn every_case_file_is_present() {
     // eighth: H1 added `request/context`, which names a request's inputs rather
     // than copying them. The cancelled-by case is the ninth: H2 gave the
     // cancellation token a cause, and `turn/end.cancelledBy` was already a
-    // free-form member the recovery path filled in. The file-write case is the
-    // tenth: the IDE's write route added `file/write`, the first event type that
-    // records an act by the person rather than by the loop. The file-revert case
+    // free-form member older recovery rows and imported logs filled in. The
+    // file-write case is the tenth: the IDE's write route added `file/write`, the
+    // first event type that records an act by the person rather than by the
+    // loop. The file-revert case
     // is the eleventh, and exists for the same reason: putting a file back is a
     // different act from writing one, so it may not borrow that type's name. The
     // terminal case is the twelfth: the IDE terminal added `terminal/run` and

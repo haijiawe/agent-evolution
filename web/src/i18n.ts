@@ -1790,6 +1790,7 @@ const ZH: Record<string, string> = {
   "morrow.checkpoints.turn": "第 {v1} 轮",
   "morrow.checkpoints.reason.completed": "跑完",
   "morrow.checkpoints.reason.cancelled": "被取消",
+  "morrow.checkpoints.reason.interrupted": "被中断",
   "morrow.checkpoints.reason.error": "出错",
   "morrow.checkpoints.readFailed": "读取会话事件失败。",
   "morrow.checkpoints.forkFailed": "开新分支失败。",

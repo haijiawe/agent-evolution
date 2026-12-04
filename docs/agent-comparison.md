@@ -164,7 +164,7 @@ export interface AgentEventDispatch { emit; serial; waterfall }
 | | DSH | hearth |
 |---|---|---|
 | 取消原因 | 联合类型 `user \| parent \| disposed \| hook`，另带 `keepInbox` | `Cancel`（原子标志），无原因分类 |
-| stop reason | `completed \| max-tokens \| aborted{cause} \| error{failure} \| blocked`；max-tokens 是 **sticky**（后续正常 step 不降级） | `STOP_*`：`end_turn/tool_use/cancelled/max_tokens/error`；turn reason `TURN_COMPLETED/CANCELLED/ERROR`（`payload.rs`，131 行） |
+| stop reason | `completed \| max-tokens \| aborted{cause} \| error{failure} \| blocked`；max-tokens 是 **sticky**（后续正常 step 不降级） | `STOP_*`：`end_turn/tool_use/cancelled/max_tokens/error`；turn reason `TURN_COMPLETED/CANCELLED/ERROR/INTERRUPTED`（`payload.rs`；`interrupted` 只由恢复路径写） |
 | 词表归一 | 由 provider stop 词映射到 harness 词（`normalize_stop`） | 同（`normalize_stop`），另有 `stop_with_calls`：有 calls 且 end_turn → tool_use |
 | 工具调用恢复 | `ToolCallRecovery` 观察 session/event，在失败时补 `tool/result` | 无独立恢复器；`run_tools()` 串行写结果，缺失靠 provider 侧约束 |
 

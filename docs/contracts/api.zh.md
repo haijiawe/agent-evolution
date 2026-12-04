@@ -414,8 +414,8 @@ runner 已经消失却仍在运行的轮次。已经发出的 `202` 响应不会
 
 ### 4.6.1 `POST /api/sessions/{id}/retry`
 
-把最后一轮在 `error` 或 `cancelled` 之后作为**新**回合重跑。请求没有正文，要求
-`Idempotency-Key: {uuid}`。
+把最后一轮在 `error`、`cancelled` 或 `interrupted` 之后作为**新**回合重跑。请求没有
+正文，要求 `Idempotency-Key: {uuid}`。
 
 服务端从最后一轮的第一条非 steer 的 `user/message` 行读取问题、附件引用和
 `plan:true` 标记。它刻意不接受提示词：重试必须重复真正跑过的东西，而不是调用方
@@ -428,11 +428,11 @@ runner 已经消失却仍在运行的轮次。已经发出的 `202` 响应不会
 
 最后一轮仍开放且 runner 还活着时是 `409 conflict`，不追加任何行。最后一轮仍开放、
 但 runner 已经不在——宿主死了——先以
-`turn/end {"reason":"cancelled","steps":n,"cancelledBy":"api:retry"}` 收尾，再重试。
-已完成的回合是 `409 conflict`：重复它会重复它的副作用。同一个 key 重放返回 `200`
-与 `"deduplicated":true`；首次接受为 `202`，形状与 §4.6 相同的
-`{"seq","accepted","deduplicated"}`。其余错误与 §4.6 相同：没有 key 是 `428`，会话
-已结束是 `409`，触发限流是 `429`，本进程没有 runner 是 `503`。
+`turn/end {"reason":"interrupted","steps":n}` 收尾，再重试。`interrupted` 说的是宿主
+消失了，没有谁取消那个回合。已完成的回合是 `409 conflict`：重复它会重复它的副作用。
+同一个 key 重放返回 `200` 与 `"deduplicated":true`；首次接受为 `202`，形状与 §4.6
+相同的 `{"seq","accepted","deduplicated"}`。其余错误与 §4.6 相同：没有 key 是 `428`，
+会话已结束是 `409`，触发限流是 `429`，本进程没有 runner 是 `503`。
 
 ### 4.7 `POST /api/sessions/{id}/approvals/{approvalId}`
 

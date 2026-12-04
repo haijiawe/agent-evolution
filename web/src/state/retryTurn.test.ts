@@ -33,6 +33,13 @@ describe('lastFailedTurn', () => {
     });
   });
 
+  it('offers a retry when the newest turn was interrupted by a dead host', () => {
+    expect(lastFailedTurn(rows(turn(1, 'start'), turn(1, 'end', 'interrupted')))).toEqual({
+      turn: 1,
+      reason: 'interrupted',
+    });
+  });
+
   it('does not offer a retry for a completed turn', () => {
     expect(lastFailedTurn(rows(turn(1, 'start'), turn(1, 'end', 'completed')))).toBeNull();
   });

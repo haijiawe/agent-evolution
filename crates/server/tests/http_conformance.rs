@@ -1123,8 +1123,11 @@ fn retry_closes_a_crashed_open_turn_before_opening_the_new_attempt() {
         .iter()
         .find(|event| event["type"] == "turn/end" && event["turn"] == 1)
         .expect("the crashed turn is closed");
-    assert_eq!(closed["payload"]["reason"], "cancelled");
-    assert_eq!(closed["payload"]["cancelledBy"], "api:retry");
+    assert_eq!(closed["payload"]["reason"], "interrupted");
+    assert!(
+        closed["payload"].get("cancelledBy").is_none(),
+        "the host died; nobody cancelled this turn"
+    );
     assert_eq!(
         events
             .iter()
@@ -1141,6 +1144,67 @@ fn retry_closes_a_crashed_open_turn_before_opening_the_new_attempt() {
             .find(|event| event["type"] == "turn/start" && event["turn"] == 2)
             .expect("the retry opens turn 2")["payload"]["attempt"],
         2
+    );
+}
+
+#[test]
+fn retry_repeats_an_interrupted_turn() {
+    let world = World::new("retry-interrupted");
+    let workspace = world.base.join("ws").join("retry-interrupted");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let session = world.create_session(&workspace.to_string_lossy());
+    world.append_event(&session, EventType::TURN_START, 1, json!({ "number": 1 }));
+    world.append_event(
+        &session,
+        EventType::USER_MESSAGE,
+        1,
+        json!({ "text": "finish what the crash stopped" }),
+    );
+    world.append_event(
+        &session,
+        EventType::TURN_END,
+        1,
+        json!({ "reason": "interrupted", "steps": 0 }),
+    );
+    world.hold_for(&session, Script::CompleteTurn(2));
+
+    let retried = world.retry_turn(&session, "interrupted-retry");
+    assert_eq!(
+        retried.status,
+        202,
+        "retry failed: {}",
+        String::from_utf8_lossy(&retried.body)
+    );
+    world.wait_detail(&session, |detail| {
+        detail["status"] == "idle" && detail["turns"] == 2
+    });
+
+    let path = world
+        .data_dir
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let text = fs::read_to_string(path).expect("session log");
+    let events: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("log line is JSON"))
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .find(|event| event["type"] == "turn/start" && event["turn"] == 2)
+            .expect("the retry opens turn 2")["payload"]["attempt"],
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event["type"] == "user/message"
+                    && event["payload"]["text"] == "finish what the crash stopped"
+            })
+            .count(),
+        2,
+        "the retry repeats the interrupted turn's prompt"
     );
 }
 

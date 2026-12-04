@@ -468,8 +468,9 @@ bodies; `428 precondition_required` when `Idempotency-Key` is missing.
 
 ### 4.6.1 `POST /api/sessions/{id}/retry`
 
-Re-runs the last turn after it ended in `error` or `cancelled`, as a **new**
-turn. The request has no body and requires `Idempotency-Key: {uuid}`.
+Re-runs the last turn after it ended in `error`, `cancelled` or `interrupted`,
+as a **new** turn. The request has no body and requires
+`Idempotency-Key: {uuid}`.
 
 The server reads the question, attachment references and `plan:true` flag from
 the last turn's first non-steering `user/message` row. It deliberately accepts
@@ -484,13 +485,13 @@ carries the caller's new idempotency key.
 
 An open last turn with a live runner is `409 conflict` and nothing is appended.
 An open turn whose runner is gone — the host died — is first closed with
-`turn/end {"reason":"cancelled","steps":n,"cancelledBy":"api:retry"}`, then
-retried. A completed turn is `409 conflict`: repeating it would duplicate its
-side effects. A replay of the same key returns `200` with
-`"deduplicated":true`; the first acceptance is `202` and the same
-`{"seq","accepted","deduplicated"}` shape as §4.6. Other errors are the same as
-§4.6: `428` without the key, `409` for an ended session, `429` for the rate
-limit and `503` when this process has no runner.
+`turn/end {"reason":"interrupted","steps":n}`, then retried. `interrupted` means
+the host disappeared; nobody cancelled that turn. A completed turn is
+`409 conflict`: repeating it would duplicate its side effects. A replay of the
+same key returns `200` with `"deduplicated":true`; the first acceptance is `202`
+and the same `{"seq","accepted","deduplicated"}` shape as §4.6. Other errors are
+the same as §4.6: `428` without the key, `409` for an ended session, `429` for
+the rate limit and `503` when this process has no runner.
 
 ### 4.7 `POST /api/sessions/{id}/approvals/{approvalId}`
 

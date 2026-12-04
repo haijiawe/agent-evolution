@@ -1758,6 +1758,7 @@ const EN_EXTRA: Record<string, string> = {
   "morrow.checkpoints.turn": "Round {v1}",
   "morrow.checkpoints.reason.completed": "Completed",
   "morrow.checkpoints.reason.cancelled": "Cancelled",
+  "morrow.checkpoints.reason.interrupted": "Interrupted",
   "morrow.checkpoints.reason.error": "Errored",
   "morrow.checkpoints.readFailed": "Reading session events failed.",
   "morrow.checkpoints.forkFailed": "Creating the branch failed.",

@@ -411,9 +411,10 @@ export interface HearthApi {
     plan?: boolean,
   ): Promise<PostMessageResponse>;
   /**
-   * Retry the last turn after it ended in `error` or `cancelled` (§4.6.1).
-   * The prompt comes from the log, not from this request; the new turn records
-   * its own attempt and the turn it repeats. A completed turn is refused.
+   * Retry the last turn after it ended in `error`, `cancelled` or
+   * `interrupted` (§4.6.1). The prompt comes from the log, not from this
+   * request; the new turn records its own attempt and the turn it repeats. A
+   * completed turn is refused.
    */
   retryLastTurn?(id: string): Promise<PostMessageResponse>;
   /** Ask the running turn to stop (§4.9); the turn's ending arrives on the stream. */

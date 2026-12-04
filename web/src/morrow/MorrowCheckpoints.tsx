@@ -58,6 +58,7 @@ const MAX_PAGES = 40;
 const TURN_REASON_LABEL: Readonly<Record<string, string>> = {
   completed: 'morrow.checkpoints.reason.completed',
   cancelled: 'morrow.checkpoints.reason.cancelled',
+  interrupted: 'morrow.checkpoints.reason.interrupted',
   error: 'morrow.checkpoints.reason.error',
 };
 

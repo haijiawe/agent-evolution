@@ -174,7 +174,7 @@ The v1 type catalogue is **open**. These forty types have producers in `hearth` 
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
 | `session/renamed` | the operator renamed the session | `title` (§4.0.18) |
 | `turn/start` | a user turn begins | `number` (the 1 based turn number; absent in older logs, where a reader falls back to arrival order), optional `attempt` (1 based; absent means the first attempt), optional `retryOf` (the earlier turn this one repeats) |
-| `turn/end` | a turn finishes | `reason` (`completed` \| `cancelled` \| `error`), `steps`, optional `cancelledBy` (free form; the loop writes a cause word, the recovery path writes `cli:recovery`, the HTTP retry path writes `api:retry`) |
+| `turn/end` | a turn finishes | `reason` (`completed` \| `cancelled` \| `error` \| `interrupted`), `steps`, optional `cancelledBy` (free form; the loop writes a cause word, imported logs carry the old implementation's words) |
 | `step/start` | one model call begins inside a turn | `index` (0 based within the turn), `model` |
 | `step/end` | one model call finished | `index`, `reason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`) |
 | `llm/call` | a request is about to be sent | `model`, `messages` (count), `tools` (names), optional `temperature`, `maxTokens` |
@@ -245,7 +245,7 @@ away" has lost the only thing it was for.
 
 **`session/end` belongs to terminal sessions only.** A resumable session file is **resumable**: `hearth chat   session X` appends turn 2 to the same log, and a later process may append turn 3. So "the session ended" is not a fact the harness can observe for those — the process exiting is an operator event, not a domain event. Writing `session/end` when a process detaches would be a lie the next process has to contradict. Readers must therefore treat absence of `session/end` as normal, and must not use it to decide whether a resumable session is complete.
 
-A process that dies **inside** a turn leaves a `turn/start` with no `turn/end`. That is not corruption: it is the honest record of a turn that never finished, and the reader's own projection sees a `running` turn. The next process to resume the log closes it by **appending** a `turn/end` with `reason="cancelled"` and `cancelledBy="cli:recovery"` (§5 forbids the rewrite that would otherwise be tempting), and then continues with the following turn number. `POST /api/sessions/{id}/retry` does the same for a turn whose runner is gone, writing `cancelledBy="api:retry"` before it opens the new attempt; when the runner is still alive it refuses with `409` instead of closing a live turn. Nothing is invented to fill the gap: an unanswered `step/start` stays unanswered, because "this step was abandoned" is already what an open step means. The same holds for a `tool/call` without a `tool/result`. A later **model request** may carry a wire-only tool message for that call saying its side effect is unknown, because providers reject an unanswered call; that message is not an event and never changes the log.
+A process that dies **inside** a turn leaves a `turn/start` with no `turn/end`. That is not corruption: it is the honest record of a turn that never finished, and the reader's own projection sees a `running` turn. The next process to resume the log closes it by **appending** a `turn/end` with `reason="interrupted"` (§5 forbids the rewrite that would otherwise be tempting), and then continues with the following turn number. `interrupted` says the host disappeared; nobody cancelled the work. `POST /api/sessions/{id}/retry` does the same for a turn whose runner is gone; when the runner is still alive it refuses with `409` instead of closing a live turn. Older logs may have recorded the same situation as `reason="cancelled"` with `cancelledBy="cli:recovery"`; both spellings mean "the process died with this turn open", and a reader MUST accept either. Nothing is invented to fill the gap: an unanswered `step/start` stays unanswered, because "this step was abandoned" is already what an open step means. The same holds for a `tool/call` without a `tool/result`. A later **model request** may carry a wire-only tool message for that call saying its side effect is unknown, because providers reject an unanswered call; that message is not an event and never changes the log.
 
 The one producer is a **child session created by the `subagent` tool**: nobody can resume it (its id is returned in a tool result, not chosen by a user), so it is terminal by construction, and it writes `session/end` once with `reason` `completed` or `aborted` and the turn count it ran. A reader that wants "is this subtree finished" can rely on that; a reader that wants "is this conversation finished" still cannot.
 
@@ -272,13 +272,13 @@ The refusal names the session that is archived — which may be an ancestor rath
 than the one asked about — because that is the only entity an operator can act on.
 
 **``turn/end.cancelledBy`` says who stopped a turn.** It is written only when
-``reason`` is ``cancelled`` and the writer knows why, and it is **free form**: the
-recovery path writes ``cli:recovery``, imported v0 logs carry the old
-implementation's words, and the loop writes one of ``user``, ``parent``,
-``timeout``, ``hook``, ``disposed``, ``unknown``. A reader MUST treat an
-unrecognised value as data (rule 2) — the member's job is to make "the operator
-pressed stop" distinguishable from "the owner was disposed", and that job does not
-require a closed vocabulary.
+``reason`` is ``cancelled`` and the writer knows why, and it is **free form**:
+imported v0 logs carry the old implementation's words, and the loop writes one
+of ``user``, ``parent``, ``timeout``, ``hook``, ``disposed``, ``unknown``. A
+reader MUST treat an unrecognised value as data (rule 2) — the member's job is
+to make "the operator pressed stop" distinguishable from "the owner was
+disposed", and that job does not require a closed vocabulary. A turn that ends
+``interrupted`` has no ``cancelledBy``: no person stopped it, the host died.
 
 ``unknown`` is not silence. A token raised without a stated cause reports
 ``unknown`` deliberately: the turn really was cancelled, and refusing to say so
@@ -287,10 +287,12 @@ would leave the one row that explains the turn short a field.
 A turn and a step answer different questions, so they do not share a word list:
 
   **`turn/end.reason` — what became of the whole turn:** `completed` \|
-  `cancelled` \| `error`. A step that ran out of tokens (`max_tokens`) or ended
-  because the model asked for tools (`tool_use`) is part of a turn that
-  **completed**: the model did what it could and the turn was not a failure. A
-  writer MUST NOT copy a step level reason into `turn/end`.
+  `cancelled` \| `error` \| `interrupted`. A step that ran out of tokens
+  (`max_tokens`) or ended because the model asked for tools (`tool_use`) is part
+  of a turn that **completed**: the model did what it could and the turn was not
+  a failure. `interrupted` is written only when a later writer closes a turn a
+  dead host left open; the loop never writes it. A writer MUST NOT copy a step
+  level reason into `turn/end`.
   **`step/end.reason` — why one model call stopped:** `end_turn` \| `tool_use` \|
   `cancelled` \| `max_tokens` \| `error`. `assistant/message.stopReason` uses the
   same step level list plus `error`, because a stream that fails after emitting

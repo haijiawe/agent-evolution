@@ -223,7 +223,7 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
    - **已落地重启恢复第一切片**：`hearth web` 启动时若 `POST /sessions` 因工作区
      已有活跃会话返回 `409`，按工作区找到那个会话；若日志最后一轮没有 `turn/end`
      且租约空闲（旧宿主已死或已退出），追加一条
-     `turn/end {reason:"cancelled", cancelledBy:"cli:recovery"}`，报告后重试创建一次，
+     `turn/end {reason:"interrupted", steps:n}`，报告后重试创建一次，
      浏览器打开新会话，被恢复的会话留在侧栏且已空闲。活着的宿主持有租约时启动直接
      失败，不会打开第二个界面；活跃但没有开放轮次的会话也是启动错误，不会被悄悄
      忽略。重复启动不会关闭两次。测试覆盖死宿主恢复、活宿主被拒绝、释放后可启动、
@@ -238,17 +238,22 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      追加 `turn/end`、离开 runner 集合。测试用一个协作式 runner 验证了关停会取消
      在飞轮次并写下 `turn/end`，而不是把开放轮次留给下一次启动。
    - **已落地重试身份第一层**：`turn/start` 可选记录 `attempt` 与 `retryOf`；
-     `hearth chat --retry-last` 只在最后一轮以 `error` 或 `cancelled` 结束时重跑
-     同一问题，新轮次保留自己的编号并递增 `attempt`，失败的轮次永不改写。投影
-     把两个字段暴露为 `Turn.attempt` / `Turn.retry_of`，缺失按第一次尝试读。
-     仍未完成：`turn/end.interrupted` 的独立词表，以及让用户选择“继续/标记失败”的
-     显式状态机。
+     `hearth chat --retry-last` 只在最后一轮以 `error`、`cancelled` 或
+     `interrupted` 结束时重跑同一问题，新轮次保留自己的编号并递增 `attempt`，
+     失败的轮次永不改写。投影把两个字段暴露为 `Turn.attempt` /
+     `Turn.retry_of`，缺失按第一次尝试读。
+   - **已落地 `turn/end.interrupted` 词表**：死宿主留下的开放轮次不再伪装成
+     `cancelled + cancelledBy`；`hearth chat --resume` 与 `hearth web` 启动恢复都写
+     `reason="interrupted"`，不带 `cancelledBy`。CLI、HTTP retry 和会话页都把
+     `interrupted` 与 `error` / `cancelled` 一样视为可重试；旧日志里的
+     `cancelled + cli:recovery` 仍被接受。只剩“继续/标记失败”的显式状态机。
    - **已落地 web/API 重试入口**：`POST /api/sessions/{id}/retry` 从最后一轮的
      `user/message` 读回问题、附件引用和 `plan:true`，不接受新的提示词；新轮次写
      `attempt` / `retryOf`，失败轮次不改写。最后一轮的 runner 还活着时 `409`；
-     宿主已死留下的开放轮次先以 `cancelledBy="api:retry"` 收尾再重试；已完成轮次
-     `409`，避免重复副作用。会话页在最后一轮为 `error` / `cancelled` 且空闲时显示
-     “重试上一轮”，只显示一个动作，点击一次只发一个带新幂等键的请求。
+     宿主已死留下的开放轮次先以 `reason="interrupted"` 收尾再重试；已完成轮次
+     `409`，避免重复副作用。会话页在最后一轮为 `error` / `cancelled` /
+     `interrupted` 且空闲时显示“重试上一轮”，只显示一个动作，点击一次只发一个
+     带新幂等键的请求。
    - **已落地工具边界第一层**：崩溃留下的 `tool/call` 没有 `tool/result` 时，
      下一次模型请求会在线上补一条 `interrupted ... side effect may or may not
      have happened` 的工具结果，并把没有对应调用的孤立结果从请求里去掉；日志

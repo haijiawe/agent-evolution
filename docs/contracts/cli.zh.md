@@ -233,7 +233,7 @@ stdout/stderr 的分工是契约：
 | `--json` | bool | `false` | 在 stdout 上写一个报告对象，而不是流式输出（见下文）。诊断仍然去 stderr。 |
 | `--resume <id>` | string | — | 继续已存在的会话 `<id>`，而不是新起一个：下一个轮次号是日志里最高的轮次号加一，且模型能看到之前的对话。id 未知、日志在等待审批、或者另一个进程正在写这个会话时拒绝（退出 `1`）。与 `--fork` 和 `--session` 互斥。 |
 | `--continue` | bool | `false` | 继续当前工作区里最新的会话：只读每个 `sessions/*.jsonl` 的第一条 `session/start`，比较 `workspace`；格式坏掉或属于别的工作区的日志跳过。找不到时退出 `1`：`hearth chat: --continue found no session in this workspace`。与 `--session`、`--resume`、`--fork` 互斥。 |
-| `--retry-last` | bool | `false` | 当最后一轮以 `error` 结束、为 `cancelled`、或仍开放时重跑它；需要 `--resume` 或 `--continue`，不接受提示词，并与 `--goal`、`--fork`、`--session` 互斥。提示词取该轮的最后一条用户消息。新轮次保留自己的编号，并记录 `attempt`（被重试轮次加一）与 `retryOf`；失败轮次永不改写。仍开放的轮次先按 `--resume` 相同的 `cli:recovery` 规则收尾，再重试。已完成的轮次、或没有用户消息的轮次会在任何模型调用前以退出 `1` 拒绝。 |
+| `--retry-last` | bool | `false` | 当最后一轮以 `error` 结束、为 `cancelled`、为 `interrupted`、或仍开放时重跑它；需要 `--resume` 或 `--continue`，不接受提示词，并与 `--goal`、`--fork`、`--session` 互斥。提示词取该轮的最后一条用户消息。新轮次保留自己的编号，并记录 `attempt`（被重试轮次加一）与 `retryOf`；失败轮次永不改写。仍开放的轮次先按 `--resume` 相同的规则收尾为 `interrupted`，再重试。已完成的轮次、或没有用户消息的轮次会在任何模型调用前以退出 `1` 拒绝。 |
 | `--cache-friendly` | bool | `false` | 缓存卫生预设：像 `--no-compact` 一样跳过压缩；第一次请求前把当前 `systemFingerprint` / `toolsFingerprint` 与该会话最新一条 `request/context` 比较，打印 `hearth chat: cache: prefix unchanged (…)` 或 `hearth chat: cache: prefix drift: …`。它不选会话、不续会话，要复用同一会话就与 `--continue` 或 `--resume` 连用；也不改线路声明的缓存模式、不额外发请求。 |
 | `--fork <id>` | string | — | 把会话 `<id>` 复制到它最后一个 `turn/end` 为止，形成一个新会话，并在那里跑这一轮；父日志永远不会被修改。`--session` 给这份拷贝命名（默认：生成的 id）。与 `--resume` 互斥。 |
 | `--sandbox` | string 枚举 | 配置里的 `sandbox` | 本进程的限定模式：`read-only`、`workspace-write` 或 `full-access`。任何其他值都是用法错误：退出 `2`，`hearth chat: invalid --sandbox "…": use read-only, workspace-write or full-access`，这个判定发生在任何文件访问之前。本机无法强制执行的模式会在这一轮开始前退出 `1`，并给出 `sandbox: mode "…" cannot be enforced on this host: …`。只被部分强制执行的模式会打印一行警告（§2.8）。 |
@@ -268,9 +268,10 @@ stdout/stderr 的分工是契约：
 - 末尾被撕裂的记录——`write` 中途崩溃——会被丢弃：文件被截回它最后一条完整记录，stderr 上说
   `hearth chat: recovered session <id>: dropped <n> bytes of a torn final record`。那一点
   之前的每一个字节都不动。
-- 没有 `turn/end` 的 `turn/start`（进程在轮次中途死了）通过追加一个带 `reason="cancelled"` 与
-  `cancelledBy="cli:recovery"` 的 `turn/end` 来关闭——这是修正性事件，永远不是重写。于是下一
-  轮就是它之后的那一轮。stderr 上说
+- 没有 `turn/end` 的 `turn/start`（进程在轮次中途死了）通过追加一个带
+  `reason="interrupted"` 的 `turn/end` 来关闭——这是修正性事件，永远不是重写。于是下一
+  轮就是它之后的那一轮。旧日志可能把同一种情况记成 `reason="cancelled"` 加
+  `cancelledBy="cli:recovery"`；两者都表示宿主死时这个轮次还开着。stderr 上说
   `hearth chat: recovered session <id>: closed turn <n>, which a dead process left open`。
   别的东西一概不发明：一个没被回答的 `step/start` 就保持没被回答，它的助手文本（如果有）已经
   在日志里了。
@@ -873,7 +874,7 @@ token 文件坏了，命令在打印 URL 之前就失败。关掉浏览器标签
 工作区创建会话：`POST /sessions` 返回 `409`，且不给出可恢复的会话 id。因此
 `hearth web` 会按工作区找到这个活跃会话，检查它有没有缺少 `turn/end` 的轮次；如果
 租约空闲——说明上一个宿主已经退出或死亡——就追加一条 `turn/end`，`reason` 为
-`cancelled`，`cancelledBy` 为 `cli:recovery`，输出
+`interrupted`，输出
 `hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`，
 然后把创建请求重试一次。浏览器打开的是新会话；被恢复的会话在侧栏里已经是空闲状态。
 如果活着的宿主仍持有租约，启动会以上一段的租约句子失败，不会打开第二个界面；一个
