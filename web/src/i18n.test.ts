@@ -32,6 +32,24 @@ describe('i18n table', () => {
     }
   });
 
+  it('translates the Morrow shell chrome and its count grammar', async () => {
+    const previous = getLocale();
+    try {
+      await setLocale('en');
+      expect(t('morrow.preview.title')).toBe('Morrow preview');
+      expect(t('morrow.sidebar.new')).toBe('New chat');
+      expect(t('morrow.sidebar.teams.one', { v1: '1' })).toBe('1 board');
+      expect(t('morrow.sidebar.teams.many', { v1: '2' })).toBe('2 boards');
+      expect(t('morrow.status.live')).toBe('Connected');
+      expect(t('morrow.composer.send')).toBe('Send');
+      await setLocale('zh');
+      expect(t('morrow.preview.title')).toBe('Morrow 预览');
+      expect(t('morrow.sidebar.teams.one', { v1: '1' })).toBe('1 块');
+    } finally {
+      await setLocale(previous);
+    }
+  });
+
   it('translates the empty-goal headline and the turn-done line', async () => {
     const previous = getLocale();
     try {

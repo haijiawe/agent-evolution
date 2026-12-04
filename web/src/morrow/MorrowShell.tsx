@@ -33,6 +33,7 @@ import { MorrowSidebar } from './MorrowSidebar';
 import { MorrowTitlebar } from './MorrowTitlebar';
 import type { MorrowShellModel } from './types';
 import type { CapabilityReport } from '../api/capabilities';
+import { t as ui } from '../i18n';
 
 export interface MorrowShellProps {
   model: MorrowShellModel;
@@ -169,12 +170,20 @@ export function MorrowShell({
     <div className="morrow-root" data-morrow-root="">
       <div className="grain-overlay" aria-hidden="true" />
       <div className="mo-preview-bar">
-        <strong>Morrow 预览</strong>
-        <span>数据源：{model.source === 'hearth' ? '真实会话' : 'demo（静态 fixture，不写真实日志）'}</span>
+        <strong>{ui('morrow.preview.title')}</strong>
+        <span>
+          {ui('morrow.preview.source', {
+            v1: model.source === 'hearth' ? ui('morrow.preview.source.hearth') : ui('morrow.preview.source.demo'),
+          })}
+          {model.source === 'hearth' ? null : (
+            <span className="mo-preview-source-hint">{ui('morrow.preview.source.demoHint')}</span>
+          )}
+        </span>
         <span className="mo-spacer" />
         <button type="button" className="mo-link" onClick={onLeave}>
-          返回 Hearth
+          {ui('morrow.preview.back')}
         </button>
+        <nav className="mo-preview-nav" aria-label={ui('morrow.preview.nav')}>
         {/* 这三个入口都只有预览条一处：左栏是会话清单，配置与长期资料不归它管。
             顺序刻意固定（连接器 / 记忆 / 项目），并且都排在「返回 Hearth」之后——
             那个链接必须是第一个 .mo-link，MorrowShell.test.tsx 与 App.test.tsx 都按
@@ -185,7 +194,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'connectors'}
           onClick={() => setRightView(rightView === 'connectors' ? 'canvas' : 'connectors')}
         >
-          连接器
+          {ui('morrow.nav.connectors')}
         </button>
         <button
           type="button"
@@ -193,7 +202,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'memory'}
           onClick={() => setRightView(rightView === 'memory' ? 'canvas' : 'memory')}
         >
-          记忆
+          {ui('morrow.nav.memory')}
         </button>
         <button
           type="button"
@@ -201,7 +210,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'projects'}
           onClick={() => setRightView(rightView === 'projects' ? 'canvas' : 'projects')}
         >
-          项目
+          {ui('morrow.nav.projects')}
         </button>
         <button
           type="button"
@@ -209,7 +218,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'git'}
           onClick={() => setRightView(rightView === 'git' ? 'canvas' : 'git')}
         >
-          改动
+          {ui('morrow.nav.git')}
         </button>
         <button
           type="button"
@@ -217,7 +226,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'search'}
           onClick={() => setRightView(rightView === 'search' ? 'canvas' : 'search')}
         >
-          搜索
+          {ui('morrow.nav.search')}
         </button>
         <button
           type="button"
@@ -225,7 +234,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'skills'}
           onClick={() => setRightView(rightView === 'skills' ? 'canvas' : 'skills')}
         >
-          技能
+          {ui('morrow.nav.skills')}
         </button>
         <button
           type="button"
@@ -233,7 +242,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'goal'}
           onClick={() => setRightView(rightView === 'goal' ? 'canvas' : 'goal')}
         >
-          目标
+          {ui('morrow.nav.goal')}
         </button>
         <button
           type="button"
@@ -241,7 +250,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'checkpoints'}
           onClick={() => setRightView(rightView === 'checkpoints' ? 'canvas' : 'checkpoints')}
         >
-          检查点
+          {ui('morrow.nav.checkpoints')}
         </button>
         <button
           type="button"
@@ -249,7 +258,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'terminal'}
           onClick={() => setRightView(rightView === 'terminal' ? 'canvas' : 'terminal')}
         >
-          终端
+          {ui('morrow.nav.terminal')}
         </button>
         <button
           type="button"
@@ -257,7 +266,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'todos'}
           onClick={() => setRightView(rightView === 'todos' ? 'canvas' : 'todos')}
         >
-          计划
+          {ui('morrow.nav.todos')}
         </button>
         <button
           type="button"
@@ -265,7 +274,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'progress'}
           onClick={() => setRightView(rightView === 'progress' ? 'canvas' : 'progress')}
         >
-          进展
+          {ui('morrow.nav.progress')}
         </button>
         <button
           type="button"
@@ -273,7 +282,7 @@ export function MorrowShell({
           aria-pressed={rightView === 'find'}
           onClick={() => setRightView(rightView === 'find' ? 'canvas' : 'find')}
         >
-          查找
+          {ui('morrow.nav.find')}
         </button>
         <button
           type="button"
@@ -281,8 +290,9 @@ export function MorrowShell({
           aria-pressed={rightView === 'superagent'}
           onClick={() => setRightView(rightView === 'superagent' ? 'canvas' : 'superagent')}
         >
-          协作
+          {ui('morrow.nav.superagent')}
         </button>
+        </nav>
       </div>
       <div className="app">
         <MorrowTitlebar
@@ -318,7 +328,7 @@ export function MorrowShell({
                 {model.plan === null ? null : (
                   <div className="mo-plan-bar" role="status">
                     <span className="mo-plan-dot" aria-hidden="true" />
-                    <span>计划完成 {model.plan.done}/{model.plan.total}</span>
+                    <span>{ui('morrow.plan.done', { v1: String(model.plan.done), v2: String(model.plan.total) })}</span>
                   </div>
                 )}
                 <MorrowComposer

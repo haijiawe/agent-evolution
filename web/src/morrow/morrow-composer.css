@@ -71,10 +71,20 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  /* 全局 .composer-toolbar 为了 Hearth 自己的附件按钮组允许换行；Morrow 的
+   * 工具条只有模型、chip、发送三件事，换行只会把发送甩到下一行左边。
+   * 窄屏靠模型名省略，不靠换行。 */
+  flex-wrap: nowrap;
+  justify-content: flex-start;
 }
 
 .morrow-root .composer-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .morrow-root .mo-spacer {
@@ -83,6 +93,7 @@
 }
 
 .morrow-root .mo-btn {
+  flex: 0 0 auto;
   height: 28px;
   padding: 0 12px;
   border: 1px solid transparent;
@@ -172,4 +183,12 @@
   color: var(--text-3);
   font-size: var(--fs-xs);
   line-height: var(--lh-copy);
+}
+
+/* 375/320 的工具条只有不到 300px：模型名、两个 chip 和发送都得留在同一行。
+ * 「Ask」已是最短的可读权限词，再把间距收 2px，模型名才不会被压成 dee…。 */
+@media (max-width: 420px) {
+  .morrow-root .composer-toolbar {
+    gap: 6px;
+  }
 }

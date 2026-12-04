@@ -15,6 +15,7 @@
 import type { JSX } from 'react';
 import { FolderIcon } from './icons';
 import type { MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 
 export interface MorrowTitlebarProps {
   model: MorrowShellModel;
@@ -35,16 +36,16 @@ export interface MorrowTitlebarProps {
 }
 
 /** 四个状态词与 SessionHeader 一致，只用颜色区分会漏掉色觉障碍读者。 */
-export const STATUS_LABEL: Record<MorrowShellModel['status'], string> = {
-  connecting: '连接中',
-  live: '已连接',
-  resync: '重新同步',
-  ended: '已结束',
+const STATUS_KEY: Record<MorrowShellModel['status'], string> = {
+  connecting: 'morrow.status.connecting',
+  live: 'morrow.status.live',
+  resync: 'morrow.status.resync',
+  ended: 'morrow.status.ended',
 };
 
 export function MorrowTitlebar({ model, onLeave, onToggleCanvas, rightOpen }: MorrowTitlebarProps): JSX.Element {
   const railOpen = rightOpen ?? (model.canvas !== null && model.canvas.open);
-  const status = STATUS_LABEL[model.status];
+  const status = ui(STATUS_KEY[model.status]);
   return (
     <header className="titlebar tb-root">
       <div className="tb-left">
@@ -54,13 +55,13 @@ export function MorrowTitlebar({ model, onLeave, onToggleCanvas, rightOpen }: Mo
             .filter(Boolean)
             .join(' ')}
           onClick={onLeave}
-          title="返回 Hearth"
+          title={ui('morrow.preview.back')}
         >
           <span className="tb-workspace-icon" aria-hidden="true">
             <FolderIcon size={13} strokeWidth={1.5} />
           </span>
           <span className="tb-workspace-name mo-truncate">
-            {model.workspace === '' ? '未选择工作区' : model.workspace}
+            {model.workspace === '' ? ui('morrow.titlebar.noWorkspace') : model.workspace}
           </span>
         </button>
       </div>
@@ -89,12 +90,12 @@ export function MorrowTitlebar({ model, onLeave, onToggleCanvas, rightOpen }: Mo
             aria-label={model.goal.text}
           >
             <span className="tb-goal-round mo-mono">
-              第 {model.goal.round}/{model.goal.maxRounds} 轮
+              {ui('morrow.titlebar.goalRound', { v1: String(model.goal.round), v2: String(model.goal.maxRounds) })}
             </span>
             {model.goal.text === '' ? null : <span className="tb-goal-text mo-truncate">{model.goal.text}</span>}
           </span>
         )}
-        <span className="tb-status" role="status" aria-label={'状态：' + status} title={'状态：' + status}>
+        <span className="tb-status" role="status" aria-label={ui('morrow.titlebar.status', { v1: status })} title={ui('morrow.titlebar.status', { v1: status })}>
           <span className={'mo-status-dot is-' + model.status} aria-hidden="true" />
           {status}
         </span>
@@ -106,9 +107,9 @@ export function MorrowTitlebar({ model, onLeave, onToggleCanvas, rightOpen }: Mo
             className="tb-canvas-toggle"
             aria-pressed={railOpen}
             onClick={onToggleCanvas}
-            title="显示或收起右栏"
+            title={ui('morrow.titlebar.toggleRail')}
           >
-            右栏
+            {ui('morrow.titlebar.rightRail')}
           </button>
         )}
       </div>

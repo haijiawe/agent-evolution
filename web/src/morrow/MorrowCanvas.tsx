@@ -7,6 +7,7 @@
 // PDF 与 Office 没有接通，所以它们显示明确的「尚未接入」空态，而不是一个
 // 看起来能打开、点了什么都不发生的按钮。
 import type { JSX } from 'react';
+import { t as ui } from '../i18n';
 import { MorrowDocPage } from './MorrowDocPage';
 import { MorrowResizeHandle } from './MorrowResizeHandle';
 import type { MorrowCanvasModel } from './types';
@@ -48,7 +49,7 @@ export function MorrowCanvas({
           value={shown}
           min={minWidth}
           max={maxWidth}
-          label="拖动调整画布宽度（方向键微调，双击恢复默认）"
+          label={ui('morrow.canvas.resize')}
           onChange={onWidthChange}
           onCommit={onWidthCommit ?? onWidthChange}
           onReset={onWidthReset}
@@ -58,16 +59,16 @@ export function MorrowCanvas({
     <section
       className="mo-canvas-track"
       style={{ width: String(shown) + 'px' }}
-      aria-label="右画布"
+      aria-label={ui('morrow.canvas.aria')}
     >
       <header className="mo-canvas-head">
         <span className="mo-canvas-title mo-truncate">{model.title}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起画布">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('morrow.canvas.collapseTitle')}>
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
-      <div className="mo-canvas-tabs" role="tablist" aria-label="画布标签">
+      <div className="mo-canvas-tabs" role="tablist" aria-label={ui('morrow.canvas.tabs')}>
         {model.tabs.map((tab) => (
           <span
             key={tab.id}
@@ -84,7 +85,7 @@ export function MorrowCanvas({
           <div className="mo-canvas-empty">
             <p className="mo-canvas-empty-title">{doc.title}</p>
             <p className="mo-canvas-empty-hint">
-              {doc.kind === 'html' ? 'HTML 预览尚未接入' : 'PDF / Office 预览尚未接入'}
+              {doc.kind === 'html' ? ui('morrow.canvas.htmlUnsupported') : ui('morrow.canvas.fileUnsupported')}
             </p>
           </div>
         ) : (

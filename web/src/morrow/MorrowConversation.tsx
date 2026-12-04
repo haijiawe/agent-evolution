@@ -8,6 +8,7 @@ import type { JSX } from 'react';
 import { parseBlocksCached } from '../markdown/parse';
 import { inline } from './inline';
 import type { ExecItem, MorrowMessage, MorrowShellModel } from './types';
+import { t as ui } from '../i18n';
 
 export interface MorrowConversationProps {
   model: MorrowShellModel;
@@ -116,13 +117,13 @@ function ThinkingRow({ message }: { message: Extract<MorrowMessage, { kind: 'thi
           }}
         >
           <span className="mo-thinking-rail" aria-hidden="true" />
-          <span className="mo-thinking-label">{message.done ? '思考过程' : '正在思考…'}</span>
+          <span className="mo-thinking-label">{message.done ? ui('morrow.chat.thinking') : ui('morrow.chat.thinkingActive')}</span>
           {message.done ? null : <span className="mo-thinking-pulse" aria-hidden="true" />}
           <span className="mo-thinking-chevron" aria-hidden="true">
             {open ? '−' : '+'}
           </span>
         </button>
-        {open ? <div className="mo-thinking-body">{message.text.trim() === '' ? '正在思考…' : message.text}</div> : null}
+        {open ? <div className="mo-thinking-body">{message.text.trim() === '' ? ui('morrow.chat.thinkingActive') : message.text}</div> : null}
       </div>
     </article>
   );
@@ -154,7 +155,7 @@ function Message({ message }: { message: MorrowMessage }): JSX.Element {
       return (
         <article className="mo-msg mo-msg-plan">
           <span className="mo-plan-inline">
-            计划完成 {message.done}/{message.total}
+            {ui('morrow.chat.plan', { v1: String(message.done), v2: String(message.total) })}
           </span>
         </article>
       );
@@ -164,15 +165,15 @@ function Message({ message }: { message: MorrowMessage }): JSX.Element {
         <article className="mo-msg mo-msg-error">
           <span className="mo-error-mark" aria-hidden="true" />
           <p className="mo-error-text">{message.message}</p>
-          {message.retryable === true ? <span className="mo-error-hint mo-mono">可重试</span> : null}
+          {message.retryable === true ? <span className="mo-error-hint mo-mono">{ui('morrow.chat.retryable')}</span> : null}
         </article>
       );
     case 'turn':
       // 轮次分隔：一条细线加一个序号，Morrow 的对话流按轮分段。
       return (
-        <article className="mo-msg mo-msg-turn" aria-label={'第 ' + String(message.turn) + ' 轮'}>
+        <article className="mo-msg mo-msg-turn" aria-label={ui('morrow.chat.turn', { v1: String(message.turn) })}>
           <span className="mo-turn-rule" aria-hidden="true" />
-          <span className="mo-turn-label mo-mono">第 {message.turn} 轮</span>
+          <span className="mo-turn-label mo-mono">{ui('morrow.chat.turn', { v1: String(message.turn) })}</span>
           <span className="mo-turn-rule" aria-hidden="true" />
         </article>
       );
@@ -208,8 +209,8 @@ export function MorrowConversation({ model, emptyHint }: MorrowConversationProps
       <div className="mo-column">
         {model.messages.length === 0 ? (
           <div className="mo-empty">
-            <p className="mo-empty-title">还没有消息</p>
-            <p className="mo-empty-hint">{emptyHint ?? '在这个会话里说一句话，它就会出现在这里。'}</p>
+            <p className="mo-empty-title">{ui('morrow.chat.emptyTitle')}</p>
+            <p className="mo-empty-hint">{emptyHint ?? ui('morrow.chat.emptyHint')}</p>
           </div>
         ) : (
           model.messages.map((message) => <Message key={message.id} message={message} />)

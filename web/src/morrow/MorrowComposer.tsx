@@ -12,6 +12,7 @@
 // 附件入口第一版不渲染：没有接通的东西不做成「点了没反应」的按钮。
 import type { JSX } from 'react';
 import { isSubmitKey, useComposerDraft } from '../state/composerDraft';
+import { t as ui } from '../i18n';
 
 export interface MorrowComposerProps {
   value: string;
@@ -54,6 +55,14 @@ export function MorrowComposer({
     onStop,
   });
   const empty = draft.trim() === '';
+  const inputLabel = disabled
+    ? ui('morrow.composer.waiting')
+    : steering
+      ? ui('morrow.composer.steer')
+      : ui('morrow.composer.message');
+  const modeText =
+    mode === '默认' ? ui('morrow.composer.mode.default') : mode === '计划' ? ui('morrow.composer.mode.plan') : mode;
+  const permissionText = permission === '每次询问' ? ui('morrow.composer.permission.ask') : permission;
 
   return (
     <form
@@ -68,8 +77,8 @@ export function MorrowComposer({
         rows={2}
         value={draft}
         disabled={blocked}
-        aria-label={disabled ? '等待审批，暂时不能输入' : steering ? '引导正在运行的回合' : '给代理发消息'}
-        placeholder={disabled ? '等待审批，暂时不能输入' : steering ? '引导正在运行的回合' : '给代理发消息'}
+        aria-label={inputLabel}
+        placeholder={inputLabel}
         onChange={(event) => changeDraft(event.target.value)}
         onKeyDown={(event) => {
           if (isSubmitKey(event)) {
@@ -83,11 +92,11 @@ export function MorrowComposer({
         {/* 模式与权限：Morrow 的输入区左边有一组 chip，值是 store 里的 plan 与
             permission。这里两个值都由模型给（mode/permission），不读任何 store；
             它们是纯展示，不是可点的下拉——预览里没有切换器可点，做下拉就是死按钮。 */}
-        <span className="composer-chip mo-mono" title="本轮的运行模式">
-          {mode}
+        <span className="composer-chip mo-mono" title={ui('morrow.composer.mode')}>
+          {modeText}
         </span>
-        <span className="composer-chip composer-chip-quiet mo-mono" title="工具的审批方式">
-          {permission}
+        <span className="composer-chip composer-chip-quiet mo-mono" title={ui('morrow.composer.permission')}>
+          {permissionText}
         </span>
         <span className="mo-spacer" />
         {running && onStop !== undefined ? (
@@ -99,11 +108,17 @@ export function MorrowComposer({
               void stop();
             }}
           >
-            {stopping ? '停止中' : '停止'}
+            {stopping ? ui('morrow.composer.stopping') : ui('morrow.composer.stop')}
           </button>
         ) : null}
         <button type="submit" className="mo-btn mo-btn-send" disabled={blocked || empty}>
-          {sending ? '发送中' : steering ? '引导' : plan ? '计划' : '发送'}
+          {sending
+            ? ui('morrow.composer.sending')
+            : steering
+              ? ui('morrow.composer.steer')
+              : plan
+                ? ui('morrow.composer.plan')
+                : ui('morrow.composer.send')}
         </button>
       </div>
       {notice === '' ? null : (

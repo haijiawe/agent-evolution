@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { JSX, RefObject } from 'react';
 import { FolderIcon, PlusIcon, SearchIcon, SettingsIcon } from './icons';
 import type { MorrowShellModel, NavSession } from './types';
+import { t as ui } from '../i18n';
 
 export interface MorrowSidebarProps {
   model: MorrowShellModel;
@@ -114,11 +115,34 @@ export function MorrowSidebar({
     if (next === '' || next === current) return;
     onRename(id, next);
   };
+  const countHint = (count: number, one: string, many: string, none: string): string =>
+    count === 0 ? ui(none) : ui(count === 1 ? one : many, { v1: String(count) });
+  // 分组名是外壳给的显示值（今天/昨天/更早），不是用户标题；换语言时只翻标签，
+  // 分组本身仍按原始字符串归并，避免同一组在切换语言后被拆成两段。
+  const groupLabel = (label: string): string => {
+    if (label === '今天') return ui('morrow.sidebar.group.today');
+    if (label === '昨天') return ui('morrow.sidebar.group.yesterday');
+    if (label === '更早') return ui('morrow.sidebar.group.earlier');
+    if (label === '项目') return ui('morrow.sidebar.group.projects');
+    if (label === '临时') return ui('morrow.sidebar.group.scratch');
+    return label;
+  };
+  // demo fixture 存的是写死的显示串，真实会话走 adapter 的 relativeTime。
+  // 这里只翻外壳能识别的几种相对时间，日期和轮次原样保留。
+  const metaLabel = (meta: string): string => {
+    if (meta === '昨天') return ui('morrow.relative.yesterday');
+    if (meta === '周一') return ui('morrow.relative.monday');
+    const hours = /^(\d+) 小时前$/.exec(meta);
+    if (hours?.[1] !== undefined) return ui('morrow.relative.hours', { v1: hours[1] });
+    const minutes = /^(\d+) 分钟前$/.exec(meta);
+    if (minutes?.[1] !== undefined) return ui('morrow.relative.minutes', { v1: minutes[1] });
+    return meta;
+  };
   return (
-    <aside className="sidebar" aria-label="会话列表">
+    <aside className="sidebar" aria-label={ui('morrow.sidebar.aria')}>
       <button type="button" className="sb-new" onClick={onNewSession}>
         <PlusIcon />
-        <span className="sb-new-label">新建对话</span>
+        <span className="sb-new-label">{ui('morrow.sidebar.new')}</span>
         <span className="sb-new-kbd mo-mono" aria-hidden="true">
           Ctrl N
         </span>
@@ -133,8 +157,8 @@ export function MorrowSidebar({
           type="button"
           className="sb-palette-trigger"
           onClick={onOpenPalette}
-          title="打开命令面板（Ctrl K）"
-          aria-label="打开命令面板"
+          title={ui('morrow.sidebar.palette')}
+          aria-label={ui('morrow.sidebar.paletteAria')}
         >
           <SearchIcon />
         </button>
@@ -143,8 +167,8 @@ export function MorrowSidebar({
           className="sb-search-input"
           type="search"
           value={query}
-          placeholder="搜索或筛选会话"
-          aria-label="搜索或筛选会话标题"
+          placeholder={ui('morrow.sidebar.searchPlaceholder')}
+          aria-label={ui('morrow.sidebar.searchAria')}
           onChange={(event) => onQueryChange(event.target.value)}
         />
         <span className="sb-search-kbd mo-mono" aria-hidden="true">
@@ -156,12 +180,12 @@ export function MorrowSidebar({
         type="button"
         className="sb-projects"
         onClick={onOpenBoards}
-        title="团队工作板：hearth team run 留下的记录"
+        title={ui('morrow.sidebar.teamsTitle')}
       >
         <FolderIcon />
-        <span className="sb-projects-label">团队</span>
+        <span className="sb-projects-label">{ui('morrow.sidebar.teams')}</span>
         <span className="sb-projects-hint mo-mono" aria-hidden="true">
-          {boardCount === 0 ? '没跑过' : String(boardCount) + ' 块'}
+          {countHint(boardCount, 'morrow.sidebar.teams.one', 'morrow.sidebar.teams.many', 'morrow.sidebar.teams.none')}
         </span>
       </button>
 
@@ -169,12 +193,12 @@ export function MorrowSidebar({
         type="button"
         className="sb-projects"
         onClick={onOpenPresents}
-        title="交付清单：模型用 present 交给你的文件"
+        title={ui('morrow.sidebar.presentsTitle')}
       >
         <FolderIcon />
-        <span className="sb-projects-label">交付</span>
+        <span className="sb-projects-label">{ui('morrow.sidebar.presents')}</span>
         <span className="sb-projects-hint mo-mono" aria-hidden="true">
-          {presentCount === 0 ? '没有' : String(presentCount) + ' 个'}
+          {countHint(presentCount, 'morrow.sidebar.presents.one', 'morrow.sidebar.presents.many', 'morrow.sidebar.presents.none')}
         </span>
       </button>
 
@@ -182,25 +206,25 @@ export function MorrowSidebar({
         type="button"
         className="sb-projects"
         onClick={onOpenSchedules}
-        title="定时任务：到点自动开始一件事"
+        title={ui('morrow.sidebar.schedulesTitle')}
       >
         <FolderIcon />
-        <span className="sb-projects-label">定时任务</span>
+        <span className="sb-projects-label">{ui('morrow.sidebar.schedules')}</span>
         <span className="sb-projects-hint mo-mono" aria-hidden="true">
-          {scheduleCount === 0 ? '没有' : String(scheduleCount) + ' 条'}
+          {countHint(scheduleCount, 'morrow.sidebar.schedules.one', 'morrow.sidebar.schedules.many', 'morrow.sidebar.schedules.none')}
         </span>
       </button>
 
-      <nav className="sb-nav" aria-label="会话">
+      <nav className="sb-nav" aria-label={ui('morrow.sidebar.nav')}>
         {groups.length === 0 ? (
           <div className="sb-empty">
-            <p className="sb-empty-title">还没有会话</p>
-            <p className="sb-empty-hint">从这个壳开始。</p>
+            <p className="sb-empty-title">{ui('morrow.sidebar.emptyTitle')}</p>
+            <p className="sb-empty-hint">{ui('morrow.sidebar.emptyHint')}</p>
           </div>
         ) : (
           groups.map((group) => (
-            <section key={group.label} className="sb-group" aria-label={group.label + '的会话'}>
-              <h2 className="sb-group-head">{group.label}</h2>
+            <section key={group.label} className="sb-group" aria-label={ui('morrow.sidebar.groupAria', { v1: groupLabel(group.label) })}>
+              <h2 className="sb-group-head">{groupLabel(group.label)}</h2>
               <ul className="sb-session-list">
                 {group.items.map((session) => (
                   <li
@@ -218,7 +242,7 @@ export function MorrowSidebar({
                         ref={inputRef}
                         className="sb-session-input"
                         value={draft}
-                        aria-label={'改名：' + session.title}
+                        aria-label={ui('morrow.sidebar.renameAria', { v1: session.title })}
                         maxLength={80}
                         onChange={(event) => {
                           setDraft(event.target.value);
@@ -242,7 +266,7 @@ export function MorrowSidebar({
                       type="button"
                       className="sb-session-main"
                       aria-current={session.id === model.activeSessionId ? 'true' : undefined}
-                      title={session.title + '（双击改名）'}
+                      title={session.title + ui('morrow.sidebar.renameHint')}
                       onClick={() => {
                         onOpenSession(session.id);
                       }}
@@ -252,32 +276,32 @@ export function MorrowSidebar({
                     >
                       <span className="sb-session-title mo-truncate">{session.title}</span>
                       {session.attention === true ? (
-                        <span className="sb-session-flag is-attention" aria-label="等待确认" />
+                        <span className="sb-session-flag is-attention" aria-label={ui('morrow.sidebar.attention')} />
                       ) : session.running === true ? (
-                        <span className="sb-session-flag is-running" aria-label="运行中" />
+                        <span className="sb-session-flag is-running" aria-label={ui('morrow.sidebar.running')} />
                       ) : null}
                       {session.meta !== undefined ? (
-                        <span className="sb-session-time mo-mono">{session.meta}</span>
+                        <span className="sb-session-time mo-mono">{metaLabel(session.meta)}</span>
                       ) : null}
                     </button>
                     )}
                     {session.archived === true ? (
                       // 已归档：给一个不可点的标记，而不是再画一个能点的按钮
                       // ——那个按钮点了也不会有任何变化。
-                      <span className="sb-session-archived mo-mono" title="已归档：不再开始新工作">
-                        已归档
+                      <span className="sb-session-archived mo-mono" title={ui('morrow.sidebar.archivedTitle')}>
+                        {ui('morrow.sidebar.archived')}
                       </span>
                     ) : (
                       <button
                         type="button"
                         className="sb-session-archive"
-                        title="归档：声明这个会话不再开始新工作（不删除）"
-                        aria-label={'归档 ' + session.title}
+                        title={ui('morrow.sidebar.archiveTitle')}
+                        aria-label={ui('morrow.sidebar.archiveAria', { v1: session.title })}
                         onClick={() => {
                           onArchive(session.id);
                         }}
                       >
-                        归档
+                        {ui('morrow.sidebar.archive')}
                       </button>
                     )}
                     {confirmingId === session.id ? (
@@ -285,36 +309,36 @@ export function MorrowSidebar({
                         <button
                           type="button"
                           className="sb-session-delete is-confirming"
-                          title="再点一次：这条日志会被删除，没有撤销"
+                          title={ui('morrow.sidebar.deleteConfirmTitle')}
                           onClick={() => {
                             setConfirmingId(null);
                             onDelete(session.id);
                           }}
                         >
-                          确认删除
+                          {ui('morrow.sidebar.deleteConfirm')}
                         </button>
                         <button
                           type="button"
                           className="sb-session-delete is-cancel"
-                          title="取消"
+                          title={ui('morrow.sidebar.cancel')}
                           onClick={() => {
                             setConfirmingId(null);
                           }}
                         >
-                          取消
+                          {ui('morrow.sidebar.cancel')}
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
                         className="sb-session-delete"
-                        title="删除：移除这条会话日志，没有撤销"
-                        aria-label={'删除 ' + session.title}
+                        title={ui('morrow.sidebar.deleteTitle')}
+                        aria-label={ui('morrow.sidebar.deleteAria', { v1: session.title })}
                         onClick={() => {
                           setConfirmingId(session.id);
                         }}
                       >
-                        删除
+                        {ui('morrow.sidebar.delete')}
                       </button>
                     )}
                   </li>
@@ -328,10 +352,10 @@ export function MorrowSidebar({
       <footer className="sb-foot">
         <button type="button" className="sb-foot-row" onClick={onOpenSettings}>
           <SettingsIcon />
-          <span className="sb-foot-label">设置</span>
+          <span className="sb-foot-label">{ui('morrow.sidebar.settings')}</span>
           <span className={['sb-foot-conn', model.status === 'live' ? 'is-on' : 'is-off'].join(' ')}>
             <span className="sb-conn-dot" aria-hidden="true" />
-            {model.status === 'live' ? '已连接' : '未连接'}
+            {model.status === 'live' ? ui('morrow.sidebar.connected') : ui('morrow.sidebar.disconnected')}
           </span>
           <span className="sb-foot-version mo-mono" aria-hidden="true">
             v{model.version === '' ? '0.1.0' : model.version}

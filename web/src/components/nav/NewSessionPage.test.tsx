@@ -119,10 +119,13 @@ describe('NewSessionPage', () => {
     expect(chips.map((chip) => chip.textContent)).toEqual(['hearth', 'notes']);
     expect(chips.map((chip) => chip.getAttribute('title'))).toEqual(['D:\\hearth', 'D:\\notes']);
     expect(chips.map((chip) => chip.getAttribute('aria-label'))).toEqual(['D:\\hearth', 'D:\\notes']);
-    interact(() => chips[1].click());
+    const first = chips[0];
+    const second = chips[1];
+    if (first === undefined || second === undefined) throw new Error('missing workspace chips');
+    interact(() => second.click());
     expect(input.value).toBe('D:\\notes');
-    expect(chips[1].getAttribute('aria-pressed')).toBe('true');
-    expect(chips[0].getAttribute('aria-pressed')).toBe('false');
+    expect(second.getAttribute('aria-pressed')).toBe('true');
+    expect(first.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('explains a non-empty relative workspace instead of only disabling the button', () => {

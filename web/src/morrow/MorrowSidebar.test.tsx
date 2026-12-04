@@ -3,6 +3,7 @@
 // 这几条测的是「什么时候会写日志」——一个空名字不该跑到服务端去挨 422，
 // 一个按了 Escape 的人也不该发现名字被改了。
 import { describe, expect, it, vi } from 'vitest';
+import { setLocale } from '../i18n';
 import { MorrowSidebar } from './MorrowSidebar';
 import { demoModel } from './demo';
 import { interact, mount } from '../test/render';
@@ -170,5 +171,21 @@ describe('MorrowSidebar inline rename', () => {
     expect(onRename).not.toHaveBeenCalled();
     expect(view.container.querySelector(".sb-session-main")?.textContent).toBe(current);
     view.unmount();
+  });
+
+  it('translates group headers and demo relative times', async () => {
+    await setLocale('en');
+    try {
+      const view = mount(<MorrowSidebar {...props()} />);
+      const heads = [...view.container.querySelectorAll('.sb-group-head')].map((node) => node.textContent);
+      expect(heads).toEqual(['Projects', 'Scratch']);
+      const times = [...view.container.querySelectorAll('.sb-session-time')].map((node) => node.textContent);
+      expect(times).toContain('2h');
+      expect(times).toContain('1d');
+      expect(times).toContain('Mon');
+      view.unmount();
+    } finally {
+      await setLocale('zh');
+    }
   });
 });

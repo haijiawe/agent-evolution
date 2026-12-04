@@ -316,6 +316,53 @@
   text-align: left;
 }
 
+/* 团队 / 交付 / 定时任务：三条和会话行同高的入口。移植时只写了结构，
+ * 没有样式；英文标签比中文长，计数会直接贴到标签上（Teams1 board）。 */
+.morrow-root .sb-projects {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  flex: 0 0 auto;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-base);
+  text-align: left;
+  transition:
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+}
+
+.morrow-root .sb-projects:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.morrow-root .sb-projects svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+
+.morrow-root .sb-projects-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .sb-projects-hint {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+
 .morrow-root .sb-new-kbd,
 .morrow-root .sb-search-kbd {
   color: var(--text-3);
@@ -581,16 +628,32 @@
   font-weight: var(--fw-semibold);
 }
 
+.morrow-root .mo-preview-source-hint {
+  margin-left: 4px;
+  color: color-mix(in srgb, var(--gold) 62%, var(--text-3));
+}
+
+/* 预览入口单独成组：宽屏跟标题同一行，窄屏整组落到第二行横向滚动。
+ * 不再让 15 个入口参与外层 flex-wrap —— 那样 375px 会摊成四五行，
+ * 把对话页往下推掉一百多像素。 */
+.morrow-root .mo-preview-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .morrow-root .mo-preview-bar .mo-spacer {
   flex: 1 1 auto;
 }
 
-/* 窄窗口：左栏收起，预览条与标题栏各自换行。
- * 15 个预览入口挤在一行时每个字都会被压成竖排，标题栏的三段网格也会让
- * 中间标题和右侧状态互相盖住。这里让预览条换行、标题栏改成两行。 */
-@media (max-width: 760px) {
+/* 窄窗口：左栏收起，预览条两行、标题栏两行。
+ * 预览条的断点是 1100：英文入口条本身约 650px，加上标题/数据源/返回，
+ * 低于 1100 就会横向溢出。标题栏的 760 断点单独留在下面。 */
+@media (max-width: 1100px) {
   .morrow-root .mo-preview-bar {
     flex-wrap: wrap;
+    align-items: center;
     gap: 4px 8px;
     padding: 6px 8px;
   }
@@ -599,10 +662,33 @@
     display: none;
   }
 
-  .morrow-root .mo-preview-bar .mo-link {
-    white-space: nowrap;
+  .morrow-root .mo-preview-source-hint {
+    display: none;
   }
 
+  .morrow-root .mo-preview-nav {
+    flex: 1 0 100%;
+    gap: 14px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+  }
+
+  .morrow-root .mo-preview-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .morrow-root .mo-preview-nav .mo-link {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+/* 标题栏的三段网格在 1024 仍会把会话标题和目标摘要叠在一起。1100 以下
+ * 改成两行：工作区/状态在上一行，标题独占下一行；目标摘要让位。 */
+@media (max-width: 1100px) {
   .morrow-root .tb-root.titlebar {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:

@@ -10,6 +10,7 @@
 // 审批不进消息流（继续用现有 ApprovalDialog），错误横幅仍由 SessionView 负责。
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { HearthClient, captureToken } from '../api/client';
+import { t } from '../i18n';
 import { latestPlan, planCounts } from '../state/plan';
 import type { Row, ToolRow } from '../state/rows';
 import { SessionStore } from '../state/sessionStore';
@@ -207,13 +208,13 @@ export function sessionGroup(updatedAt: number | undefined, now: number): string
 /** Morrow 的 relativeTime：刚刚 / N 分钟前 / N 小时前 / 昨天 / 日期。 */
 export function relativeTime(updatedAt: number): string {
   const diff = Date.now() - updatedAt;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${String(Math.floor(diff / 60_000))} 分钟前`;
-  if (diff < 86_400_000) return `${String(Math.floor(diff / 3_600_000))} 小时前`;
+  if (diff < 60_000) return t('morrow.relative.justNow');
+  if (diff < 3_600_000) return t('morrow.relative.minutes', { v1: String(Math.floor(diff / 60_000)) });
+  if (diff < 86_400_000) return t('morrow.relative.hours', { v1: String(Math.floor(diff / 3_600_000)) });
   const date = new Date(updatedAt);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  if (updatedAt >= today.getTime() - 86_400_000) return '昨天';
+  if (updatedAt >= today.getTime() - 86_400_000) return t('morrow.relative.yesterday');
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return date.getFullYear() === today.getFullYear() ? `${month}/${day}` : `${String(date.getFullYear())}/${month}/${day}`;
