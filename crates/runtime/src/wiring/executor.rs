@@ -1,0 +1,134 @@
+//! The tool runner and diagnostic logger the wiring hands to the agent loop.
+//!
+//! `ExecutorRunner` is the narrow adapter between the frozen `Executor` and the
+//! agent's `ToolRunner`; `NoteLogger` collects MCP and subagent diagnostics so a
+//! caller can print them without this module capturing a process's stderr.
+
+use std::sync::{Arc, Mutex};
+
+use hearth_config::Config;
+use hearth_llm::ToolSpec;
+use hearth_tool::{Call, Executor, Registry};
+use serde_json::Value;
+
+use super::Notes;
+
+/// A logger that collects diagnostics for the caller to print. Both
+/// `hearth-mcp` and `hearth-subagent` define their own narrow `Logger` trait on
+/// purpose (neither may depend on a CLI type), so this implements both.
+#[derive(Clone, Default)]
+pub struct NoteLogger {
+    notes: Arc<Mutex<Vec<String>>>,
+}
+
+impl NoteLogger {
+    pub fn take(&self) -> Notes {
+        match self.notes.lock() {
+            Ok(mut notes) => std::mem::take(&mut *notes),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+
+    fn push(&self, level: &str, message: &str) {
+        if let Ok(mut notes) = self.notes.lock() {
+            notes.push(format!("{level}: {message}"));
+        }
+    }
+}
+
+impl hearth_mcp::Logger for NoteLogger {
+    fn debug(&self, message: &str) {
+        // Debug output is protocol chatter; it is only interesting when
+        // something is wrong, and then the warning says so.
+        let _ = message;
+    }
+
+    fn warn(&self, message: &str) {
+        self.push("mcp", message);
+    }
+}
+
+impl hearth_subagent::Logger for NoteLogger {
+    fn info(&self, message: &str) {
+        self.push("subagent", message);
+    }
+
+    fn warn(&self, message: &str) {
+        self.push("subagent", message);
+    }
+
+    fn error(&self, message: &str) {
+        self.push("subagent", message);
+    }
+}
+
+/// Wires the frozen `Executor` into the agent's `ToolRunner` boundary.
+pub(super) struct ExecutorRunner {
+    pub(super) executor: Executor,
+    /// `Some(only)` when the parent opted into auto verify and its registry
+    /// actually carries `verify`. A subagent tool adapter reads this through
+    /// `ToolRunner::auto_verify` and runs it only when the child's filtered tool
+    /// list also advertises `verify`.
+    pub(super) auto_verify: Option<String>,
+}
+
+impl hearth_agent::ToolRunner for ExecutorRunner {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.executor.specs()
+    }
+
+    fn parallel_safe(&self, name: &str) -> bool {
+        self.executor.parallel_safe(name)
+    }
+
+    fn auto_verify(&self) -> Option<String> {
+        self.auto_verify.clone()
+    }
+
+    fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+        let input = Call::from_tool_call(&call, self.executor.workspace());
+        Ok(agent_result(self.executor.run(input)))
+    }
+
+    fn run_in(
+        &self,
+        call: hearth_llm::ToolCall,
+        workspace: &str,
+    ) -> hearth_core::Result<hearth_agent::ToolResult> {
+        let input = Call::from_tool_call(&call, workspace);
+        Ok(agent_result(
+            self.executor
+                .with_workspace(workspace.to_string())
+                .run(input),
+        ))
+    }
+}
+
+/// The auto-verify group a subagent/team runner should expose. The child only
+/// runs it when its own filtered tool list advertises `verify`; this function
+/// decides whether the parent has both the opt-in and the tool at all.
+pub(super) fn auto_verify_group(registry: &Registry, cfg: &Config) -> Option<String> {
+    if !cfg.verify.after_edit {
+        return None;
+    }
+    registry
+        .specs()
+        .iter()
+        .any(|spec| spec.name == "verify")
+        .then(|| cfg.verify.only.clone())
+}
+
+pub(super) fn agent_result(out: hearth_tool::Result) -> hearth_agent::ToolResult {
+    hearth_agent::ToolResult {
+        output: out.output,
+        is_error: out.is_error,
+        code: out.code,
+        truncated: out.truncated,
+        meta: if out.meta.is_empty() {
+            None
+        } else {
+            Some(Value::Object(out.meta))
+        },
+        parts: out.parts,
+    }
+}

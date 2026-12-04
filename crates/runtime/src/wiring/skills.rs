@@ -1,0 +1,300 @@
+//! The single `skill` tool: one registry entry for every installed skill.
+//!
+//! Loading happens at call time, not wiring time, so an edited `SKILL.md` is
+//! picked up by the next call and a large skill set costs no file reads at
+//! startup. The containment check on an auxiliary file is a security boundary:
+//! a skill is third-party content, and a prompt-injected model must not turn a
+//! relative path into a read outside the skill directory.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use hearth_llm::ToolSpec;
+use hearth_skill::{Set as SkillSet, Skill};
+use hearth_tool::{
+    decode_args, effective_limits, resolve, truncate, Call, Limits, Result as ToolResult, Tool,
+    CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE, ERR_BAD_ARGS,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{MAX_SKILLS_IN_DESCRIPTION, SKILL_TOOL_NAME, SKILL_TOOL_SCHEMA};
+
+#[derive(Deserialize)]
+struct SkillToolArgs {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    file: String,
+}
+
+/// The single tool for a scanned skill set.
+pub(super) struct SkillTool {
+    by_name: BTreeMap<String, Skill>,
+    /// Sorted, so the description and every "available skills" list is stable.
+    pub(super) names: Vec<String>,
+    pub(super) description: String,
+    limits: Limits,
+}
+
+/// The schema is a build-time constant; parsing it once keeps every tool-list
+/// request from re-decoding the same JSON. `ToolSpec` owns a `Value`, so the
+/// clone is the only per-call cost left.
+static SKILL_SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+
+impl Tool for SkillTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: SKILL_TOOL_NAME.to_string(),
+            description: self.description.clone(),
+            schema: SKILL_SCHEMA
+                .get_or_init(|| {
+                    serde_json::from_str(SKILL_TOOL_SCHEMA).expect("the skill schema is a constant")
+                })
+                .clone(),
+        }
+    }
+
+    fn call(&self, call: Call) -> ToolResult {
+        let args: SkillToolArgs = match decode_args(&call) {
+            Ok(args) => args,
+            Err(fail) => return fail,
+        };
+        let name = args.name.trim();
+        if name.is_empty() {
+            return ToolResult::error(
+                ERR_BAD_ARGS,
+                format!(
+                    "{SKILL_TOOL_NAME}: \"name\" is required; available skills: {}",
+                    self.available()
+                ),
+            );
+        }
+        let Some(skill) = self.by_name.get(name) else {
+            // not_found rather than bad_args: the name was well formed, the
+            // skill simply is not installed, and the list is the recovery hint.
+            return ToolResult::error(
+                CODE_NOT_FOUND,
+                format!(
+                    "{SKILL_TOOL_NAME}: no skill named {name:?}; available skills: {}",
+                    self.available()
+                ),
+            );
+        };
+
+        let want = args.file.trim();
+        if !want.is_empty() {
+            return self.read_file(skill, want);
+        }
+
+        // Loaded at call time, so wiring 50 skills reads no files and an edited
+        // SKILL.md is picked up by the next call instead of after a restart.
+        let loaded = match skill.load() {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                return ToolResult::error(
+                    CODE_IO_ERROR,
+                    format!("{SKILL_TOOL_NAME}: load skill {name:?}: {err}"),
+                )
+            }
+        };
+        let mut out = loaded.body.trim().to_string();
+        if out.is_empty() && loaded.files.is_empty() {
+            out = format!("Skill {name:?} has an empty body.");
+        }
+        if !loaded.files.is_empty() {
+            out = append_file_list(out, &loaded.files);
+        }
+        let (text, cut) = truncate(&out, effective_limits(self.limits));
+        let mut result = ToolResult::ok(text);
+        result.truncated = cut;
+        result.meta.insert("skill".into(), json!(name));
+        result
+            .meta
+            .insert("files".into(), json!(loaded.files.len()));
+        result
+    }
+}
+
+impl SkillTool {
+    fn available(&self) -> String {
+        if self.names.is_empty() {
+            return "none".to_string();
+        }
+        self.names.join(", ")
+    }
+
+    /// Reads one auxiliary file from inside the skill directory.
+    ///
+    /// The containment check is a security boundary, not a convenience: a skill
+    /// is third-party content, and a prompt-injected model must not be able to
+    /// turn `{"name":"x","file":"../../config.json"}` into a read of the user's
+    /// configuration. `resolve` cleans the path and rechecks it after resolving
+    /// symlinks, so both `..` and a symlink out of the directory are refused.
+    fn read_file(&self, skill: &Skill, want: &str) -> ToolResult {
+        if skill.dir.trim().is_empty() {
+            return ToolResult::error(
+                CODE_NOT_FOUND,
+                format!(
+                    "{SKILL_TOOL_NAME}: skill {:?} has no directory on disk",
+                    skill.name
+                ),
+            );
+        }
+        let path = match resolve(&skill.dir, want) {
+            Ok(path) => path,
+            Err(err) => {
+                if hearth_tool::is_outside(&err) {
+                    return ToolResult::error(
+                        CODE_OUTSIDE_WORKSPACE,
+                        format!(
+                            "{SKILL_TOOL_NAME}: {want:?} is outside the skill directory of {:?}; only files inside it can be read",
+                            skill.name
+                        ),
+                    );
+                }
+                return ToolResult::error(
+                    CODE_NOT_FOUND,
+                    format!("{SKILL_TOOL_NAME}: {}", describe(&err)),
+                );
+            }
+        };
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                return ToolResult::error(
+                    CODE_NOT_FOUND,
+                    format!("{SKILL_TOOL_NAME}: {want:?}: {err}"),
+                )
+            }
+        };
+        if meta.is_dir() {
+            return ToolResult::error(
+                CODE_IO_ERROR,
+                format!(
+                    "{SKILL_TOOL_NAME}: {want:?} is a directory in skill {:?}, not a file; its files are: {}",
+                    skill.name,
+                    if skill.files.is_empty() {
+                        "none".to_string()
+                    } else {
+                        skill.files.join(", ")
+                    }
+                ),
+            );
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return ToolResult::error(
+                    CODE_IO_ERROR,
+                    format!("{SKILL_TOOL_NAME}: read {want:?}: {err}"),
+                )
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let (output, cut) = truncate(&text, effective_limits(self.limits));
+        let mut result = ToolResult::ok(output);
+        result.truncated = cut;
+        result.meta.insert("skill".into(), json!(skill.name));
+        result.meta.insert("file".into(), json!(want));
+        result.meta.insert("bytes".into(), json!(bytes.len()));
+        result
+    }
+}
+
+fn append_file_list(body: String, files: &[String]) -> String {
+    let mut out = body;
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str("Files in this skill's directory: ");
+    out.push_str(&files.join(", "));
+    out
+}
+
+fn describe(err: &hearth_tool::PathError) -> String {
+    format!("{err}")
+}
+
+fn skill_description(names: &[String], by_name: &BTreeMap<String, Skill>) -> String {
+    let mut out = String::from(
+        "Load an installed skill: the full instructions for a task, kept in a skill directory. Call with {\"name\": ...}; pass \"file\" to read one auxiliary file from that skill's directory.",
+    );
+    if names.is_empty() {
+        out.push_str(" No skills are installed in this session.");
+        return out;
+    }
+    out.push_str(" Available skills:");
+    for (index, name) in names.iter().enumerate() {
+        if index == MAX_SKILLS_IN_DESCRIPTION {
+            // Sorted order makes the truncation stable across runs.
+            out.push_str(&format!(
+                " …and {} more (call with a name to use one).",
+                names.len() - index
+            ));
+            break;
+        }
+        let description = by_name
+            .get(name)
+            .map(|skill| skill.description.trim().to_string())
+            .unwrap_or_default();
+        if description.is_empty() {
+            out.push_str(&format!(" {name}."));
+        } else {
+            out.push_str(&format!(" {name} ({description})."));
+        }
+    }
+    out
+}
+
+/// Keep only the skills a workbench named, and return the names it asked for
+/// that this machine does not have.
+///
+/// An empty `requested` list is "no opinion", not "none": a pack that does not
+/// mention skills keeps the whole scanned set. The order of the returned missing
+/// names follows the pack so diagnostics read like the file the operator wrote.
+pub(super) fn restrict_skills(set: &mut SkillSet, requested: &[String]) -> Vec<String> {
+    use std::collections::BTreeSet;
+
+    let wanted: BTreeSet<&str> = requested
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let missing: Vec<String> = wanted
+        .iter()
+        .filter(|name| !set.skills.iter().any(|skill| skill.name == **name))
+        .map(|name| (*name).to_string())
+        .collect();
+    set.skills
+        .retain(|skill| wanted.contains(skill.name.as_str()));
+    missing
+}
+
+pub(super) fn skill_tool(set: SkillSet, limits: Limits) -> SkillTool {
+    let mut by_name = BTreeMap::new();
+    let mut names = Vec::new();
+    for skill in set.skills {
+        if skill.name.trim().is_empty() {
+            continue;
+        }
+        // `scan` already resolves duplicates (first root wins); this only stops
+        // a hand-built set from silently shadowing one.
+        if by_name.contains_key(&skill.name) {
+            continue;
+        }
+        names.push(skill.name.clone());
+        by_name.insert(skill.name.clone(), skill);
+    }
+    names.sort();
+    let description = skill_description(&names, &by_name);
+    SkillTool {
+        by_name,
+        names,
+        description,
+        limits,
+    }
+}

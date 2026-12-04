@@ -1,0 +1,1824 @@
+use super::*;
+use hearth_agent::{Agent, Options as AgentOptions};
+use hearth_config::SANDBOX_WORKSPACE_WRITE;
+use hearth_mcp::Error as McpError;
+use hearth_tool::DefaultLimits;
+
+use std::path::Path;
+
+/// A client stand-in that records the calls it received.
+struct FakeClient {
+    tools: Arc<Mutex<Vec<ToolDef>>>,
+    resources: Arc<Mutex<Vec<hearth_mcp::ResourceDef>>>,
+    prompts: Arc<Mutex<Vec<hearth_mcp::PromptDef>>>,
+    answer: std::result::Result<CallResult, String>,
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    closed: Arc<Mutex<bool>>,
+    notifications: Vec<hearth_mcp::Notification>,
+    subscriptions: Arc<Mutex<Vec<String>>>,
+}
+
+impl Client for FakeClient {
+    fn initialize(&mut self) -> std::result::Result<hearth_mcp::ServerInfo, McpError> {
+        Ok(hearth_mcp::ServerInfo {
+            name: "fake".into(),
+            version: "1".into(),
+            capabilities: json!({}),
+        })
+    }
+
+    fn resources(&mut self) -> std::result::Result<Vec<hearth_mcp::ResourceDef>, McpError> {
+        Ok(self.resources.lock().expect("resources lock").clone())
+    }
+
+    fn read_resource(
+        &mut self,
+        uri: &str,
+    ) -> std::result::Result<Vec<hearth_mcp::ResourceContent>, McpError> {
+        if self
+            .resources
+            .lock()
+            .expect("resources lock")
+            .iter()
+            .any(|resource| resource.uri == uri)
+        {
+            Ok(vec![hearth_mcp::ResourceContent {
+                uri: uri.into(),
+                text: Some(format!("content of {uri}")),
+                ..hearth_mcp::ResourceContent::default()
+            }])
+        } else {
+            Err(McpError::protocol("no such resource"))
+        }
+    }
+
+    fn subscribe(&mut self, uri: &str) -> std::result::Result<(), McpError> {
+        self.subscriptions
+            .lock()
+            .expect("subscriptions lock")
+            .push(format!("subscribe:{uri}"));
+        Ok(())
+    }
+
+    fn unsubscribe(&mut self, uri: &str) -> std::result::Result<(), McpError> {
+        self.subscriptions
+            .lock()
+            .expect("subscriptions lock")
+            .push(format!("unsubscribe:{uri}"));
+        Ok(())
+    }
+
+    fn notifications(&mut self) -> Vec<hearth_mcp::Notification> {
+        std::mem::take(&mut self.notifications)
+    }
+
+    fn prompts(&mut self) -> std::result::Result<Vec<hearth_mcp::PromptDef>, McpError> {
+        Ok(self.prompts.lock().expect("prompts lock").clone())
+    }
+
+    fn prompt(
+        &mut self,
+        name: &str,
+        _arguments: Value,
+    ) -> std::result::Result<hearth_mcp::PromptResult, McpError> {
+        if self
+            .prompts
+            .lock()
+            .expect("prompts lock")
+            .iter()
+            .any(|prompt| prompt.name == name)
+        {
+            Ok(hearth_mcp::PromptResult::default())
+        } else {
+            Err(McpError::protocol("no such prompt"))
+        }
+    }
+
+    fn tools(&mut self) -> std::result::Result<Vec<ToolDef>, McpError> {
+        Ok(self.tools.lock().expect("tools lock").clone())
+    }
+
+    fn call(&mut self, name: &str, args: Value) -> std::result::Result<CallResult, McpError> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push((name.to_string(), args.clone()));
+        match &self.answer {
+            Ok(result) => Ok(result.clone()),
+            Err(text) if text == "gone" => Err(McpError::gone("child exited")),
+            Err(text) if text == "timeout" => Err(McpError::timeout("no answer")),
+            Err(text) => Err(McpError::protocol(text.clone())),
+        }
+    }
+
+    fn close(&mut self) -> std::result::Result<(), McpError> {
+        *self.closed.lock().expect("closed lock") = true;
+        Ok(())
+    }
+
+    fn clone_handle(&self) -> Box<dyn Client> {
+        Box::new(FakeClient {
+            tools: Arc::clone(&self.tools),
+            resources: Arc::clone(&self.resources),
+            prompts: Arc::clone(&self.prompts),
+            answer: self.answer.clone(),
+            calls: Arc::clone(&self.calls),
+            closed: Arc::clone(&self.closed),
+            notifications: self.notifications.clone(),
+            subscriptions: Arc::clone(&self.subscriptions),
+        })
+    }
+}
+
+/// What a fake MCP tool remembers: one `(tool, args)` pair per call.
+type RecordedCalls = Arc<Mutex<Vec<(String, Value)>>>;
+
+fn tool_over(answer: std::result::Result<CallResult, String>) -> (McpTool, RecordedCalls) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let client = FakeClient {
+        tools: Arc::new(Mutex::new(Vec::new())),
+        resources: Arc::new(Mutex::new(Vec::new())),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+        answer,
+        calls: Arc::clone(&calls),
+        closed: Arc::new(Mutex::new(false)),
+        notifications: Vec::new(),
+        subscriptions: Arc::new(Mutex::new(Vec::new())),
+    };
+    let name = mcp_tool_name("files", "read.file");
+    let def = ToolDef {
+        name: "read.file".into(),
+        description: "read a file".into(),
+        input_schema: json!({"type":"object"}),
+    };
+    let tool = McpTool {
+        client: Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>)),
+        server: "files".into(),
+        remote: "read.file".into(),
+        spec: mcp_spec(&name, "files", "read.file", &def),
+        name,
+        limits: DefaultLimits,
+    };
+    (tool, calls)
+}
+
+/// One remote definition with a real input schema, so the bridge spec is
+/// not the empty fallback.
+fn mcp_def(name: &str) -> ToolDef {
+    ToolDef {
+        name: name.into(),
+        description: format!("the {name} tool"),
+        input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+    }
+}
+
+#[test]
+fn a_refresh_replaces_the_live_registry_and_adds_an_ask_rule() {
+    let old = mcp_tool_name("files", "old");
+    let new = mcp_tool_name("files", "new");
+    let refresh_name = format!("{MCP_NAME_PREFIX}files__refresh");
+    let tools = Arc::new(Mutex::new(vec![mcp_def("old")]));
+    let client = FakeClient {
+        tools: Arc::clone(&tools),
+        resources: Arc::new(Mutex::new(Vec::new())),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+        answer: Ok(CallResult::default()),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        closed: Arc::new(Mutex::new(false)),
+        notifications: Vec::new(),
+        subscriptions: Arc::new(Mutex::new(Vec::new())),
+    };
+    let handle: Arc<Mutex<Box<dyn Client>>> =
+        Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>));
+    let registry = Arc::new(Registry::default());
+    let old_def = mcp_def("old");
+    registry.register_arc(Arc::new(McpTool {
+        client: Arc::clone(&handle),
+        server: "files".into(),
+        remote: "old".into(),
+        spec: mcp_spec(&old, "files", "old", &old_def),
+        name: old.clone(),
+        limits: DefaultLimits,
+    }));
+    let extra = Arc::new(RwLock::new(vec![hearth_tool::Rule::new(
+        old.clone(),
+        "",
+        ACTION_ASK,
+    )]));
+    let known = Arc::new(Mutex::new(BTreeSet::from([old.clone()])));
+    let refresh = McpRefreshTool {
+        client: Arc::clone(&handle),
+        server: "files".into(),
+        registry: Arc::clone(&registry),
+        extra: Arc::clone(&extra),
+        known,
+        resource_known: Arc::new(Mutex::new(BTreeSet::new())),
+        prompt_known: Arc::new(Mutex::new(BTreeSet::new())),
+        surfaces: McpSurfaces {
+            tools: true,
+            resources: false,
+            prompts: false,
+        },
+        resource_name: format!("{MCP_NAME_PREFIX}files__resources"),
+        prompt_name: format!("{MCP_NAME_PREFIX}files__prompts"),
+        owns_resource: false,
+        owns_prompt: false,
+        reserved: BTreeSet::new(),
+        spec: ToolSpec {
+            name: refresh_name.clone(),
+            description: "refresh".into(),
+            schema: json!({"type":"object"}),
+        },
+        limits: DefaultLimits,
+    };
+
+    // The server withdrew `old` and revealed `new`.
+    *tools.lock().expect("tools lock") = vec![mcp_def("new")];
+    let out = refresh.call(Call::new("c1", &refresh_name, json!({}), "/workspace"));
+    assert!(!out.is_error, "{}", out.output);
+    assert!(out.output.contains("1 added, 1 removed"), "{}", out.output);
+    assert!(
+        registry.lookup(&old).is_none(),
+        "the withdrawn tool must go"
+    );
+    assert!(registry.lookup(&new).is_some(), "the new tool must be live");
+
+    let policy = OverlayPolicy::new(hearth_tool::default_rules("read-only"), Arc::clone(&extra));
+    let (decision, reason) =
+        policy.decide(&Call::new("c2", &new, json!({"path": "x"}), "/workspace"));
+    assert_eq!(decision, Decision::Ask, "{reason}");
+
+    // A second refresh sees the same list and changes nothing.
+    let again = refresh.call(Call::new("c3", &refresh_name, json!({}), "/workspace"));
+    assert!(!again.is_error, "{}", again.output);
+    assert!(
+        again.output.contains("0 added, 0 removed"),
+        "{}",
+        again.output
+    );
+}
+
+#[test]
+fn list_changed_is_read_per_surface_instead_of_inferred() {
+    let only_tools = McpSurfaces::of(&json!({
+        "tools": {"listChanged": true},
+        "resources": {},
+        "prompts": {"listChanged": false}
+    }));
+    assert!(only_tools.tools);
+    assert!(!only_tools.resources);
+    assert!(!only_tools.prompts);
+    assert!(only_tools.any());
+
+    let none = McpSurfaces::of(&json!({"resources": {"subscribe": true}}));
+    assert!(!none.any());
+}
+
+#[test]
+fn a_refresh_rebuilds_resource_and_prompt_bridges_when_their_lists_change() {
+    let resource_name = format!("{MCP_NAME_PREFIX}files__resources");
+    let prompt_name = format!("{MCP_NAME_PREFIX}files__prompts");
+    let refresh_name = format!("{MCP_NAME_PREFIX}files__refresh");
+    let resources = Arc::new(Mutex::new(Vec::new()));
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let client = FakeClient {
+        tools: Arc::new(Mutex::new(Vec::new())),
+        resources: Arc::clone(&resources),
+        prompts: Arc::clone(&prompts),
+        answer: Ok(CallResult::default()),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        closed: Arc::new(Mutex::new(false)),
+        notifications: Vec::new(),
+        subscriptions: Arc::new(Mutex::new(Vec::new())),
+    };
+    let handle: Arc<Mutex<Box<dyn Client>>> =
+        Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>));
+    let registry = Arc::new(Registry::default());
+    let extra = Arc::new(RwLock::new(Vec::new()));
+    let refresh = McpRefreshTool {
+        client: Arc::clone(&handle),
+        server: "files".into(),
+        registry: Arc::clone(&registry),
+        extra: Arc::clone(&extra),
+        known: Arc::new(Mutex::new(BTreeSet::new())),
+        resource_known: Arc::new(Mutex::new(BTreeSet::new())),
+        prompt_known: Arc::new(Mutex::new(BTreeSet::new())),
+        surfaces: McpSurfaces {
+            tools: false,
+            resources: true,
+            prompts: true,
+        },
+        resource_name: resource_name.clone(),
+        prompt_name: prompt_name.clone(),
+        owns_resource: true,
+        owns_prompt: true,
+        reserved: BTreeSet::new(),
+        spec: ToolSpec {
+            name: refresh_name.clone(),
+            description: "refresh".into(),
+            schema: json!({"type":"object"}),
+        },
+        limits: DefaultLimits,
+    };
+
+    *resources.lock().expect("resources lock") = vec![hearth_mcp::ResourceDef {
+        uri: "file:///notes/a.md".into(),
+        name: "a".into(),
+        ..hearth_mcp::ResourceDef::default()
+    }];
+    *prompts.lock().expect("prompts lock") = vec![hearth_mcp::PromptDef {
+        name: "review".into(),
+        arguments: vec![hearth_mcp::PromptArgument {
+            name: "code".into(),
+            required: true,
+            ..hearth_mcp::PromptArgument::default()
+        }],
+        ..hearth_mcp::PromptDef::default()
+    }];
+
+    let out = refresh.call(Call::new("c1", &refresh_name, json!({}), "/workspace"));
+    assert!(!out.is_error, "{}", out.output);
+    assert!(
+        out.output.contains("Resources: 1 now; 1 added, 0 removed."),
+        "{}",
+        out.output
+    );
+    assert!(
+        out.output.contains("Prompts: 1 now; 1 added, 0 removed."),
+        "{}",
+        out.output
+    );
+
+    let resource = registry.lookup(&resource_name).expect("resource bridge");
+    let spec = resource.spec();
+    assert!(
+        spec.description.contains("file:///notes/a.md"),
+        "{}",
+        spec.description
+    );
+    assert_eq!(
+        spec.schema["properties"]["uri"]["enum"],
+        json!(["file:///notes/a.md"])
+    );
+    let prompt = registry.lookup(&prompt_name).expect("prompt bridge");
+    let spec = prompt.spec();
+    assert!(
+        spec.description.contains("review args: code"),
+        "{}",
+        spec.description
+    );
+    assert_eq!(spec.schema["properties"]["name"]["enum"], json!(["review"]));
+
+    let policy = OverlayPolicy::new(hearth_tool::default_rules("read-only"), Arc::clone(&extra));
+    for name in [&resource_name, &prompt_name] {
+        let (decision, reason) = policy.decide(&Call::new("c2", name, json!({}), "/workspace"));
+        assert_eq!(decision, Decision::Ask, "{name}: {reason}");
+    }
+
+    resources.lock().expect("resources lock").clear();
+    prompts.lock().expect("prompts lock").clear();
+    let out = refresh.call(Call::new("c3", &refresh_name, json!({}), "/workspace"));
+    assert!(!out.is_error, "{}", out.output);
+    assert!(
+        out.output.contains("Resources: 0 now; 0 added, 1 removed."),
+        "{}",
+        out.output
+    );
+    assert!(
+        out.output.contains("Prompts: 0 now; 0 added, 1 removed."),
+        "{}",
+        out.output
+    );
+    assert!(registry.lookup(&resource_name).is_none());
+    assert!(registry.lookup(&prompt_name).is_none());
+}
+
+#[test]
+fn escapes_every_segment_into_a_policy_safe_name() {
+    assert_eq!(escape_mcp_name("files"), "files");
+    assert_eq!(escape_mcp_name("read_file"), "read__file");
+    assert_eq!(escape_mcp_name("read.file"), "read_dot_file");
+    // Uppercase is escaped, not lower-cased: `Read` must not collide with
+    // a real `read`.
+    assert_eq!(escape_mcp_name("Read"), "_u52_ead");
+    // `mcp__` + escape(server) + `__` + escape(remote): the separator is the
+    // doubled underscore, so the prefix itself is `mcp__`.
+    assert_eq!(
+        mcp_tool_name("my.server", "do_thing"),
+        "mcp__my_dot_server__do__thing"
+    );
+}
+
+#[test]
+fn renders_text_and_summarises_binary_blocks() {
+    let text = Content {
+        type_: "text".into(),
+        text: Some("hello".into()),
+        ..Content::default()
+    };
+    let image = Content {
+        type_: "image".into(),
+        data: Some("A".repeat(400)),
+        mime_type: Some("image/png".into()),
+        ..Content::default()
+    };
+    let unknown = Content {
+        type_: "audio".into(),
+        text: None,
+        ..Content::default()
+    };
+    assert_eq!(render_block(&text), "hello");
+    assert_eq!(
+        render_block(&image),
+        "[image image/png, about 300 bytes; payload not shown]"
+    );
+    assert_eq!(
+        render_block(&unknown),
+        "[audio unknown type, about 0 bytes; payload not shown]"
+    );
+}
+
+#[test]
+fn passes_arguments_verbatim_and_maps_failure_codes() {
+    let (tool, calls) = tool_over(Ok(CallResult::default()));
+    let out = tool.call(Call::new(
+        "c1",
+        &tool.name,
+        json!({"path":"a","x":[1,2]}),
+        ".",
+    ));
+    // No content from the server is said out loud, not silently empty.
+    assert!(out.output.contains("returned no content"), "{}", out.output);
+    assert_eq!(
+        calls.lock().expect("calls").as_slice(),
+        &[("read.file".to_string(), json!({"path":"a","x":[1,2]}))]
+    );
+
+    let (gone, _) = tool_over(Err("gone".into()));
+    let out = gone.call(Call::new("c1", &gone.name, json!({}), "."));
+    assert_eq!(out.code, CODE_MCP_SERVER_GONE);
+    assert!(out.is_error);
+    // The advice is part of the output: the model, not the operator,
+    // decides whether to retry.
+    assert!(out.output.contains("Do not retry this tool"));
+
+    let (slow, _) = tool_over(Err("timeout".into()));
+    let out = slow.call(Call::new("c1", &slow.name, json!({}), "."));
+    assert_eq!(out.code, CODE_TIMEOUT);
+
+    let (broken, _) = tool_over(Err("bad frame".into()));
+    let out = broken.call(Call::new("c1", &broken.name, json!({}), "."));
+    assert_eq!(out.code, CODE_MCP_CALL_FAILED);
+}
+
+#[test]
+fn a_server_side_tool_error_keeps_its_text() {
+    let result = CallResult {
+        content: vec![Content {
+            type_: "text".into(),
+            text: Some("path does not exist".into()),
+            ..Content::default()
+        }],
+        is_error: true,
+    };
+    let (tool, _) = tool_over(Ok(result));
+    let out = tool.call(Call::new("c1", &tool.name, json!({}), "."));
+    assert!(out.is_error);
+    assert_eq!(out.code, CODE_MCP_TOOL_ERROR);
+    assert!(out.output.contains("path does not exist"));
+    assert_eq!(out.meta.get("blocks").and_then(Value::as_u64), Some(1));
+}
+
+#[test]
+fn null_arguments_become_an_object() {
+    let (tool, calls) = tool_over(Ok(CallResult {
+        content: vec![Content {
+            type_: "text".into(),
+            text: Some("ok".into()),
+            ..Content::default()
+        }],
+        is_error: false,
+    }));
+    tool.call(Call::new("c1", &tool.name, Value::Null, "."));
+    assert_eq!(
+        calls.lock().expect("calls")[0].1,
+        json!({}),
+        "an MCP call with no arguments still needs an object"
+    );
+}
+
+#[test]
+fn change_notifications_are_polled_once_and_subscriptions_are_recorded() {
+    let subscriptions = Arc::new(Mutex::new(Vec::new()));
+    let client = FakeClient {
+        tools: Arc::new(Mutex::new(Vec::new())),
+        resources: Arc::new(Mutex::new(Vec::new())),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+        answer: Ok(CallResult::default()),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        closed: Arc::new(Mutex::new(false)),
+        notifications: vec![hearth_mcp::Notification {
+            method: "notifications/tools/list_changed".into(),
+            params: Value::Null,
+        }],
+        subscriptions: Arc::clone(&subscriptions),
+    };
+    let tool = McpNotificationTool {
+        client: Arc::new(Mutex::new(Box::new(client) as Box<dyn Client>)),
+        server: "files".into(),
+        spec: ToolSpec {
+            name: "mcp__files__changes".into(),
+            description: "changes".into(),
+            schema: json!({"type":"object"}),
+        },
+        limits: DefaultLimits,
+    };
+    let polled = tool.call(Call::new(
+        "c1",
+        &tool.spec.name,
+        json!({"action":"poll"}),
+        ".",
+    ));
+    assert!(!polled.is_error, "{}", polled.output);
+    assert!(polled.output.contains("notifications/tools/list_changed"));
+    assert_eq!(polled.meta.get("count").and_then(Value::as_u64), Some(1));
+
+    let again = tool.call(Call::new(
+        "c2",
+        &tool.spec.name,
+        json!({"action":"poll"}),
+        ".",
+    ));
+    assert!(!again.is_error);
+    assert!(again.output.contains("no queued notifications"));
+    assert_eq!(again.meta.get("count").and_then(Value::as_u64), Some(0));
+
+    let subscribed = tool.call(Call::new(
+        "c3",
+        &tool.spec.name,
+        json!({"action":"subscribe","uri":"file:///notes.txt"}),
+        ".",
+    ));
+    assert!(!subscribed.is_error, "{}", subscribed.output);
+    assert_eq!(
+        subscriptions.lock().expect("subscriptions").as_slice(),
+        &["subscribe:file:///notes.txt".to_string()]
+    );
+}
+
+#[test]
+fn change_surface_is_read_from_capabilities_not_from_the_surface_existing() {
+    assert!(!mcp_change_surface(&json!({"resources":{}})));
+    assert!(mcp_change_surface(&json!({"resources":{"subscribe":true}})));
+    assert!(mcp_change_surface(&json!({"prompts":{"listChanged":true}})));
+    assert!(!mcp_change_surface(&json!({"prompts":{"subscribe":true}})));
+}
+
+fn skill(name: &str, description: &str, dir: &str) -> Skill {
+    Skill {
+        name: name.to_string(),
+        description: description.to_string(),
+        dir: dir.to_string(),
+        path: format!("{dir}/SKILL.md"),
+        body: String::new(),
+        files: Vec::new(),
+    }
+}
+
+#[test]
+fn skill_description_lists_names_and_truncates_stably() {
+    let set = SkillSet {
+        skills: vec![skill("beta", "second", ""), skill("alpha", "", "")],
+        skipped: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let tool = skill_tool(set, DefaultLimits);
+    assert_eq!(tool.names, vec!["alpha", "beta"]);
+    assert!(tool.description.contains(" alpha."));
+    assert!(tool.description.contains(" beta (second)."));
+
+    let many: Vec<Skill> = (0..30)
+        .map(|index| skill(&format!("s{index:02}"), "", ""))
+        .collect();
+    let tool = skill_tool(
+        SkillSet {
+            skills: many,
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        },
+        DefaultLimits,
+    );
+    assert!(
+        tool.description.contains("…and 6 more"),
+        "{}",
+        tool.description
+    );
+    assert!(!tool.description.contains("s24"));
+}
+
+#[test]
+fn a_workbench_skill_list_filters_the_scanned_set_and_names_missing_skills() {
+    let mut set = SkillSet {
+        skills: vec![skill("alpha", "", ""), skill("beta", "", "")],
+        skipped: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let missing = restrict_skills(&mut set, &["beta".to_string(), "gamma".to_string()]);
+    assert_eq!(
+        set.skills
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["beta"]
+    );
+    assert_eq!(missing, ["gamma"]);
+}
+
+#[test]
+fn an_empty_workbench_skill_list_is_not_a_deny_list() {
+    let mut set = SkillSet {
+        skills: vec![skill("alpha", "", ""), skill("beta", "", "")],
+        skipped: Vec::new(),
+        warnings: Vec::new(),
+    };
+    assert!(restrict_skills(&mut set, &[]).is_empty());
+    assert_eq!(set.skills.len(), 2);
+}
+
+#[test]
+fn missing_skill_name_is_bad_args_and_unknown_name_is_not_found() {
+    let tool = skill_tool(
+        SkillSet {
+            skills: vec![skill("alpha", "", "")],
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        },
+        DefaultLimits,
+    );
+    let out = tool.call(Call::new("c1", SKILL_TOOL_NAME, json!({}), "."));
+    assert_eq!(out.code, ERR_BAD_ARGS);
+    assert!(out.output.contains("alpha"));
+
+    let out = tool.call(Call::new(
+        "c1",
+        SKILL_TOOL_NAME,
+        json!({"name":"nope"}),
+        ".",
+    ));
+    assert_eq!(out.code, CODE_NOT_FOUND);
+    assert!(out.output.contains("alpha"));
+}
+
+#[test]
+fn skill_file_read_refuses_to_escape_the_skill_directory() {
+    let root = std::env::temp_dir().join(format!("hearth-skill-{}", std::process::id()));
+    let dir = root.join("alpha");
+    std::fs::create_dir_all(&dir).expect("create skill dir");
+    std::fs::write(dir.join("SKILL.md"), "---\nname: alpha\n---\nbody\n").expect("write");
+    std::fs::write(root.join("secret.txt"), "outside").expect("write");
+
+    let tool = skill_tool(
+        SkillSet {
+            skills: vec![skill("alpha", "", dir.to_str().expect("utf-8 path"))],
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        },
+        DefaultLimits,
+    );
+    let out = tool.call(Call::new(
+        "c1",
+        SKILL_TOOL_NAME,
+        json!({"name":"alpha","file":"../secret.txt"}),
+        ".",
+    ));
+    assert_eq!(out.code, CODE_OUTSIDE_WORKSPACE, "{}", out.output);
+
+    let out = tool.call(Call::new(
+        "c1",
+        SKILL_TOOL_NAME,
+        json!({"name":"alpha","file":"SKILL.md"}),
+        ".",
+    ));
+    assert!(out.is_ok(), "{}", out.output);
+    assert!(out.output.contains("alpha"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// -----------------------------------------------------------------------
+// The three bridges: what they add to a turn, and what gates them.
+//
+// These exist because `build` is the only place where "the operator's
+// configuration" and "what the model can actually call" meet, and every
+// failure mode of that join is silent: a tool registered without a policy
+// rule is denied at call time, and a tool that never registers looks like a
+// feature that was never finished.
+// -----------------------------------------------------------------------
+
+/// A provider that answers every request without calling anything. The
+/// team runner needs one, and nothing here runs a turn with it.
+struct SilentProvider;
+
+struct SilentStream;
+
+impl hearth_llm::Stream for SilentStream {
+    fn recv(&mut self) -> std::result::Result<Option<hearth_llm::Delta>, hearth_core::Error> {
+        Ok(Some(hearth_llm::Delta {
+            stop_reason: Some("stop".to_string()),
+            ..Default::default()
+        }))
+    }
+    fn close(&mut self) {}
+}
+
+impl hearth_llm::Provider for SilentProvider {
+    fn stream(
+        &self,
+        _request: &hearth_llm::Request,
+    ) -> std::result::Result<Box<dyn hearth_llm::Stream>, hearth_core::Error> {
+        Ok(Box::new(SilentStream))
+    }
+}
+
+fn provider() -> Arc<dyn hearth_llm::Provider> {
+    Arc::new(SilentProvider)
+}
+
+fn build_options<'a>(cfg: &'a Config, data_dir: &Path, workspace: &str) -> BuildOptions<'a> {
+    BuildOptions {
+        cfg,
+        provider: provider(),
+        model: "fake-model".to_string(),
+        data_dir: data_dir.to_path_buf(),
+        workspace: workspace.to_string(),
+        sandbox: SANDBOX_WORKSPACE_WRITE.to_string(),
+        remote: None,
+        remote_sandbox: None,
+        remote_fs: None,
+        // The bridge tests build a registry; they start no process, so there
+        // is nothing for an enforcer to confine.
+        exec_sandbox: None,
+        approver: None,
+        mcp_auth: None,
+        memory: None,
+        limits: DefaultLimits,
+        system: String::new(),
+        parent_session: String::new(),
+        goal: false,
+        // The bridge tests build a registry, not a turn: no log means the
+        // context tools stay out, which is exactly what a caller without a
+        // log should get.
+        log: None,
+        workbench: None,
+        // No person is reachable from a unit test, so the question tool
+        // stays out of the set — the same rule the real hosts follow.
+        asker: None,
+    }
+}
+
+/// Copy the plugin crate's reference plugin into a scratch root, because
+/// `hearth-plugin` owns the fixture and the CLI must not link its test tree.
+const REFERENCE_PLUGIN: (&str, &str) = (
+    "plugin.json",
+    r#"{"name":"reference","version":"1.0.0","description":"a reference plugin","runtime":"node","entry":"index.js"}"#,
+);
+const REFERENCE_ENTRY: &str = include_str!("../../../plugin/tests/reference-node/index.js");
+
+/// A scratch directory under the system temp root, canonicalised.
+///
+/// Windows hands out 8.3 short names (`C:\Users\RUNNER~1\AppData\Local\Temp`)
+/// in `TEMP` on some hosted runners. Rust creates files through one happily,
+/// but the child process is a different reader: the hosted Windows job failed
+/// with Node reporting it could not find an `index.js` that had just been
+/// written. Resolving the root once — and trimming the `\\?\` prefix that
+/// `canonicalize` adds on Windows — gives the test and the child the same
+/// long path instead of two spellings of it.
+fn scratch(label: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("hearth-wiring-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create the scratch root");
+    let canonical = std::fs::canonicalize(&root).expect("canonicalise the scratch root");
+    match canonical.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => canonical,
+    }
+}
+
+/// A plugin root inside a scratch base directory.
+///
+/// The base, not the plugin root, is what callers pass as `data_dir`, and
+/// each test removes only its own base at the end. That distinction is
+/// load-bearing: an earlier version handed `root.parent()` — the system
+/// temp directory itself — to `build`, and the cleanup then tried to
+/// delete all of `TEMP`. It passed locally because Windows refuses to
+/// remove files that are open, and destroyed the neighbouring scratch
+/// directories on CI, where the Linux job really does own `/tmp`.
+fn plugin_root(label: &str) -> PathBuf {
+    let base = scratch(label);
+    let root = base.join("plugins");
+    let dir = root.join("reference");
+    std::fs::create_dir_all(&dir).expect("create plugin dir");
+    std::fs::write(dir.join(REFERENCE_PLUGIN.0), REFERENCE_PLUGIN.1).expect("write manifest");
+    std::fs::write(dir.join("index.js"), REFERENCE_ENTRY).expect("write entry");
+    assert!(
+        dir.join("index.js").is_file(),
+        "the entry must exist before the host is asked to run it"
+    );
+    root
+}
+
+fn node_available() -> bool {
+    std::process::Command::new("node")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Copy the expert roster fixture into a scratch base's `experts/`.
+fn roster_root(label: &str) -> PathBuf {
+    let root = scratch(label).join("experts");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../experts/tests/fixtures/good");
+    copy_tree(&source, &root);
+    root
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create the fixture directory");
+    for entry in std::fs::read_dir(from).expect("read the fixture directory") {
+        let entry = entry.expect("fixture entry");
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_tree(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("copy a fixture file");
+        }
+    }
+}
+
+/// The names in a directory, for failure messages that need ground truth.
+fn entries(dir: &Path) -> Vec<String> {
+    match std::fs::read_dir(dir) {
+        Ok(read) => read
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(err) => vec![format!("<unreadable: {err}>")],
+    }
+}
+
+/// Every tool the build added, and the decision the configured policy makes
+/// about it. A tool with no rule falls to the mode's fallback, so a bridge
+/// that forgot `ask` shows up here as `Deny` (or `Allow`, which is worse).
+fn decisions(wired: &WiredTools, names: &[&str]) -> Vec<(String, String, String)> {
+    names
+        .iter()
+        .map(|name| {
+            let (decision, reason) = wired.policy.decide(&Call::new("c1", *name, json!({}), "."));
+            ((*name).to_string(), decision.as_str().to_string(), reason)
+        })
+        .collect()
+}
+
+/// `--sandbox` reaches the kernel only if the tool set is built with the
+/// enforcer the host made. `build` used to drop it on the floor: the value
+/// existed, nothing read it, and every `shell` command ran unrestricted.
+#[test]
+fn the_tool_set_is_built_with_the_sandbox_the_host_built() {
+    struct Named;
+    impl hearth_exec::Sandbox for Named {
+        fn name(&self) -> &str {
+            "host-enforcer"
+        }
+        fn apply(&self, _command: &mut std::process::Command) -> hearth_core::Result<()> {
+            Ok(())
+        }
+    }
+    let cfg = Config::defaults();
+    let data_dir = std::env::temp_dir();
+    let mut options = build_options(&cfg, &data_dir, ".");
+    options.exec_sandbox = Some(Arc::new(Named));
+    let wired = build(options).expect("build");
+    let shell = wired
+        .registry
+        .specs()
+        .into_iter()
+        .find(|spec| spec.name == "shell")
+        .expect("the shell tool is in the set");
+    assert!(
+        shell.description.contains("host-enforcer"),
+        "the shell tool must carry the host's enforcer: {}",
+        shell.description
+    );
+}
+
+#[test]
+fn a_loaded_plugin_contributes_namespaced_ask_tools() {
+    if !node_available() {
+        eprintln!("SKIPPED: node is not on PATH, so no plugin can start");
+        return;
+    }
+    let root = plugin_root("plugins");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.plugins.enabled = vec!["reference".to_string()];
+    cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+
+    // The names are namespaced, so two plugins with an `echo` tool cannot
+    // collide and a model can tell whose tool it called.
+    let names = wired.registry.names();
+    let plugin_tools: Vec<String> = names
+        .iter()
+        .filter(|name| name.starts_with("reference."))
+        .cloned()
+        .collect();
+    assert!(
+        plugin_tools.contains(&"reference.echo".to_string()),
+        "expected a namespaced plugin tool in {names:?}; notes: {:?}; files under {}: {:?}",
+        wired.notes,
+        root.join("reference").display(),
+        entries(&root.join("reference"))
+    );
+    assert!(plugin_tools.contains(&"reference.add".to_string()));
+    // The reference plugin advertises four tools (`echo`, `add`, `fail`,
+    // `big`; `greeting` is a prompt, not a tool), and the claim worth
+    // proving is about *every* tool it advertises — not the two this test
+    // happens to call. A bridge that gated the first two and forgot the
+    // rest would pass a narrower assertion.
+    assert_eq!(
+        plugin_tools.len(),
+        4,
+        "the reference plugin advertises four tools: {plugin_tools:?}; notes: {:?}",
+        wired.notes
+    );
+
+    // A call that leaves this process must be seen by the operator first,
+    // for every plugin tool rather than for a sample of them.
+    let every: Vec<&str> = plugin_tools.iter().map(String::as_str).collect();
+    let asked = decisions(&wired, &every);
+    assert_eq!(asked.len(), 4);
+    for (name, decision, reason) in &asked {
+        assert_eq!(
+            decision, "ask",
+            "{name} is gated by {reason}, not by a rule from the bridge"
+        );
+    }
+
+    // And it works: the tool reaches the child process and comes back.
+    let out = wired
+        .registry
+        .lookup("reference.echo")
+        .expect("registered")
+        .call(Call::new("c1", "reference.echo", json!({"text":"hi"}), "."));
+    assert!(!out.is_error, "{}", out.output);
+    assert_eq!(out.output, "hi");
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+/// A provider that records the last request it was handed, so a test can
+/// see the exact text the loop sent after the hook seam ran.
+struct RecordingProvider {
+    last: Mutex<Vec<hearth_llm::Message>>,
+}
+
+/// One delta, then end. `SilentStream` above is for building a registry (no
+/// turn is ever run through it); a stream that never returns `None` would
+/// keep the loop reading deltas forever.
+struct OnceStream {
+    sent: bool,
+}
+
+impl hearth_llm::Stream for OnceStream {
+    fn recv(&mut self) -> std::result::Result<Option<hearth_llm::Delta>, hearth_core::Error> {
+        if self.sent {
+            return Ok(None);
+        }
+        self.sent = true;
+        Ok(Some(hearth_llm::Delta {
+            text: "done".to_string(),
+            stop_reason: Some("stop".to_string()),
+            ..Default::default()
+        }))
+    }
+    fn close(&mut self) {}
+}
+
+impl RecordingProvider {
+    fn new() -> Self {
+        Self {
+            last: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn last_user_text(&self) -> String {
+        let guard = self.last.lock().expect("recording provider lock");
+        guard
+            .iter()
+            .rev()
+            .find(|m| m.role == hearth_llm::Role::User)
+            .map(|m| m.content.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl hearth_llm::Provider for RecordingProvider {
+    fn stream(
+        &self,
+        request: &hearth_llm::Request,
+    ) -> std::result::Result<Box<dyn hearth_llm::Stream>, hearth_core::Error> {
+        *self.last.lock().expect("recording provider lock") = request.messages.clone();
+        Ok(Box::new(OnceStream { sent: false }))
+    }
+}
+
+fn read_events(store: &hearth_session::Store) -> Vec<hearth_core::Event> {
+    let mut events = Vec::new();
+    store
+        .read_from(0, |event| {
+            events.push(event.clone());
+            Ok(())
+        })
+        .expect("read the session log");
+    events
+}
+
+#[test]
+fn a_plugin_before_turn_hook_rewrites_the_turn_and_is_logged() {
+    if !node_available() {
+        eprintln!("SKIPPED: node is not on PATH, so no plugin can start");
+        return;
+    }
+    let root = plugin_root("hookplugins");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.plugins.enabled = vec!["reference".to_string()];
+    cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    // The reference plugin claims all three phases through one closure, so
+    // wiring installs exactly one hook that routes them.
+    assert_eq!(
+        wired.hooks().len(),
+        1,
+        "the reference plugin claims before_turn; notes: {:?}",
+        wired.notes
+    );
+
+    let log_path = data_dir.join("s_hook.jsonl");
+    let store = Arc::new(
+        hearth_session::Store::open(&log_path, hearth_session::store::configured())
+            .expect("open the store"),
+    );
+    let recorder = Arc::new(RecordingProvider::new());
+    let mut opts = AgentOptions::new(
+        recorder.clone(),
+        Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+        "fake-model".to_string(),
+        "s_hook".to_string(),
+        ".".to_string(),
+    );
+    opts.hooks = wired.hooks().clone();
+    let agent = Agent::new(opts).expect("build the agent");
+    let (result, err) = agent.run("hello");
+    assert!(
+        err.is_none(),
+        "run error: {}",
+        err.expect("no error").message()
+    );
+    assert_eq!(result.reason, hearth_agent::TURN_COMPLETED);
+
+    // The provider saw the rewritten text: the reference plugin's before_turn
+    // appends one newline to the turn's text.
+    assert_eq!(
+        recorder.last_user_text(),
+        "hello\n",
+        "the plugin's before_turn hook must rewrite the text the provider gets"
+    );
+
+    // And the log records that a rewrite happened, naming the plugin.
+    let events = read_events(&store);
+    let rewrite = events
+        .iter()
+        .find(|e| e.typ == hearth_core::EventType::HOOK_REWRITE.as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a hook/rewrite row; got {:?}",
+                events.iter().map(|e| e.typ.as_str()).collect::<Vec<_>>()
+            )
+        });
+    let payload = rewrite.payload.as_ref().expect("payload");
+    assert_eq!(
+        payload.get("phase").and_then(Value::as_str),
+        Some("pre-step")
+    );
+    assert_eq!(
+        payload.get("hook").and_then(Value::as_str),
+        Some("reference")
+    );
+    assert_eq!(payload.get("changed").and_then(Value::as_u64), Some(1));
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn without_a_hook_plugin_the_log_has_no_rewrite_and_the_text_is_untouched() {
+    let root = scratch("nohookplugins");
+    let data_dir = root.clone();
+    let cfg = Config::defaults();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert!(
+        wired.hooks().is_empty(),
+        "no plugin is enabled, so there is no hook seam"
+    );
+
+    let log_path = data_dir.join("s_plain.jsonl");
+    let store = Arc::new(
+        hearth_session::Store::open(&log_path, hearth_session::store::configured())
+            .expect("open the store"),
+    );
+    let recorder = Arc::new(RecordingProvider::new());
+    let mut opts = AgentOptions::new(
+        recorder.clone(),
+        Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+        "fake-model".to_string(),
+        "s_plain".to_string(),
+        ".".to_string(),
+    );
+    opts.hooks = wired.hooks().clone();
+    let agent = Agent::new(opts).expect("build the agent");
+    let (result, err) = agent.run("hello");
+    assert!(err.is_none());
+    assert_eq!(result.reason, hearth_agent::TURN_COMPLETED);
+
+    assert_eq!(recorder.last_user_text(), "hello");
+    let events = read_events(&store);
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.typ == hearth_core::EventType::HOOK_REWRITE.as_str()),
+        "an inert loop writes no hook/rewrite"
+    );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn a_plugin_the_operator_did_not_enable_contributes_nothing() {
+    // The plugin exists on disk, but `enabled` is empty. Spawning is a
+    // decision the operator makes in the file, not something a directory
+    // full of manifests can do on its own.
+    let root = plugin_root("disabled");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert!(
+        !wired
+            .registry
+            .names()
+            .iter()
+            .any(|n| n.starts_with("reference.")),
+        "a plugin nobody enabled must not register tools: {:?}",
+        wired.registry.names()
+    );
+    assert!(wired.plugins().is_none(), "no host for no enabled plugin");
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn a_roster_with_experts_adds_one_expert_tool_that_answers_by_slug() {
+    let root = roster_root("experts");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
+    // A team needs a model and a runner; leave the team out of this test.
+    cfg.team.max_parallel = 0;
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert!(
+        wired.registry.lookup(bridges::EXPERT_TOOL_NAME).is_some(),
+        "expected an `expert` tool: {:?}",
+        wired.registry.names()
+    );
+
+    let tool = wired
+        .registry
+        .lookup(bridges::EXPERT_TOOL_NAME)
+        .expect("registered");
+    // Known slug: the persona comes back. The body is the file's body, so
+    // assert on a line of it rather than on the slug, which lives in the
+    // frontmatter and is deliberately not repeated into the prompt.
+    let out = tool.call(Call::new(
+        "c1",
+        bridges::EXPERT_TOOL_NAME,
+        json!({"name":"rust-concurrency-review"}),
+        ".",
+    ));
+    assert!(out.is_ok(), "{}", out.output);
+    assert!(
+        out.output.contains("You review Rust concurrency changes."),
+        "the expert prompt did not reach the model: {}",
+        out.output
+    );
+    assert!(out
+        .output
+        .contains("[hearth-experts] Tool restriction: fs_read, fs_grep."));
+
+    // The description is the only place the model can learn which slugs
+    // exist: if it does not name them, the tool is callable but unusable
+    // (the model has to guess a name it was never told).
+    let description = tool.spec().description;
+    for slug in [
+        "api-reviewer",
+        "bench-owner",
+        "release-lead",
+        "rust-concurrency-review",
+    ] {
+        assert!(
+            description.contains(slug),
+            "the expert description omits {slug}: {description}"
+        );
+    }
+
+    // Unknown slug: absent, and told so with the list of what does exist.
+    let out = tool.call(Call::new(
+        "c1",
+        bridges::EXPERT_TOOL_NAME,
+        json!({"name":"nobody"}),
+        ".",
+    ));
+    assert_eq!(out.code, hearth_tool::CODE_NOT_FOUND, "{}", out.output);
+
+    // No rule means the mode fallback decides, and in `read-only` and
+    // `workspace-write` that fallback is `deny`. A roster lookup touches
+    // nothing outside the process, so it must be allowed outright: a tool
+    // that is registered but unusable reads as a missing feature.
+    let (decision, reason) = wired.policy.decide(&Call::new(
+        "c1",
+        bridges::EXPERT_TOOL_NAME,
+        json!({"name":"rust-concurrency-review"}),
+        ".",
+    ));
+    assert_eq!(
+        decision.as_str(),
+        "allow",
+        "a roster read is gated by {reason}"
+    );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn a_workbench_expert_list_filters_the_roster_tool() {
+    let root = roster_root("experts-workbench");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
+    cfg.team.max_parallel = 0;
+
+    let pack = hearth_workbench::Workbench {
+        slug: "coding".into(),
+        name: "Coding".into(),
+        description: String::new(),
+        emoji: String::new(),
+        dock: hearth_workbench::Dock::None,
+        tabs: Vec::new(),
+        tools: vec!["*".into()],
+        deny: Vec::new(),
+        skills: Vec::new(),
+        experts: vec!["api-reviewer".into()],
+        model: None,
+        prompt: String::new(),
+        path: "test".into(),
+        builtin: true,
+    };
+    let mut opts = build_options(&cfg, &data_dir, ".");
+    opts.workbench = Some(&pack);
+    let wired = build(opts).expect("build");
+
+    let tool = wired
+        .registry
+        .lookup(bridges::EXPERT_TOOL_NAME)
+        .expect("a filtered roster still registers the expert tool");
+    let description = tool.spec().description;
+    assert!(description.contains("api-reviewer"), "{description}");
+    assert!(
+        !description.contains("rust-concurrency-review"),
+        "an expert the pack did not ask for leaked into the tool: {description}"
+    );
+
+    let out = tool.call(Call::new(
+        "c1",
+        bridges::EXPERT_TOOL_NAME,
+        json!({"name":"rust-concurrency-review"}),
+        ".",
+    ));
+    assert_eq!(out.code, hearth_tool::CODE_NOT_FOUND, "{}", out.output);
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn a_roster_without_experts_adds_no_expert_tool() {
+    let empty = std::env::temp_dir().join(format!("hearth-wiring-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&empty);
+    std::fs::create_dir_all(&empty).expect("create");
+    let mut cfg = Config::defaults();
+    cfg.experts.roots = vec![empty.to_str().expect("utf-8 path").to_string()];
+    cfg.team.max_parallel = 0;
+
+    let wired = build(build_options(&cfg, &empty, ".")).expect("build");
+    assert!(
+        wired.registry.lookup(bridges::EXPERT_TOOL_NAME).is_none(),
+        "an empty roster must not pay for a tool that can only say so"
+    );
+
+    let _ = std::fs::remove_dir_all(&empty);
+}
+
+#[test]
+fn a_team_exists_only_when_both_the_parallelism_and_the_roster_allow_it() {
+    let root = roster_root("teams");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+
+    // Parallelism zero: the roster has a team, but a team that cannot overlap
+    // is a subagent with extra steps.
+    let mut cfg = Config::defaults();
+    cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
+    cfg.team.max_parallel = 0;
+    cfg.model = "fake-model".to_string();
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert!(
+        wired.registry.lookup(bridges::TEAM_TOOL_NAME).is_none(),
+        "team.maxParallel = 0 must not register the team tool"
+    );
+
+    // Parallelism set: the tool appears and is gated by a rule, because every
+    // worker is a model call the operator pays for.
+    let mut cfg = Config::defaults();
+    cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
+    cfg.team.max_parallel = 2;
+    cfg.model = "fake-model".to_string();
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert!(
+        wired.registry.lookup(bridges::TEAM_TOOL_NAME).is_some(),
+        "a configured team must appear: {:?}",
+        wired.registry.names()
+    );
+    let asked = decisions(&wired, &[bridges::TEAM_TOOL_NAME]);
+    assert_eq!(
+        asked[0].1, "ask",
+        "the team tool is gated by {}",
+        asked[0].2
+    );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn a_skill_tool_is_allowed_in_every_sandbox_mode() {
+    let dir = scratch("skill-policy");
+    let skill_dir = dir.join("skills").join("audit-demo");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: audit-demo\ndescription: a policy probe\n---\n\n# Probe\n",
+    )
+    .expect("write skill");
+
+    let mut cfg = Config::defaults();
+    cfg.skills.roots = vec![dir.join("skills").to_string_lossy().into_owned()];
+    cfg.model = "fake-model".to_string();
+    for mode in ["read-only", "workspace-write", "full-access"] {
+        let mut options = build_options(&cfg, &dir, ".");
+        options.sandbox = mode.to_string();
+        let wired = build(options).expect("build");
+        assert!(
+            wired.registry.lookup(SKILL_TOOL_NAME).is_some(),
+            "the probe skill must be registered in {mode}"
+        );
+        let got = decisions(&wired, &[SKILL_TOOL_NAME]);
+        assert_eq!(
+            got[0].1, "allow",
+            "skill is a read of the configured roots, not a confined write, in {mode}: {}",
+            got[0].2
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_subagent_is_registered_when_enabled_and_asks_before_spending() {
+    let dir = scratch("subagent-policy");
+    let mut cfg = Config::defaults();
+    cfg.subagent.max_depth = 1;
+    cfg.model = "fake-model".to_string();
+    for mode in ["read-only", "workspace-write", "full-access"] {
+        let mut options = build_options(&cfg, &dir, ".");
+        options.sandbox = mode.to_string();
+        let wired = build(options).expect("build");
+        assert!(
+            wired.registry.lookup(hearth_subagent::TOOL_NAME).is_some(),
+            "subagent.maxDepth = 1 must register the tool in {mode}"
+        );
+        let got = decisions(&wired, &[hearth_subagent::TOOL_NAME]);
+        assert_eq!(
+            got[0].1, "ask",
+            "a child is a paid model call; enabling maxDepth is not a per-call approval, in {mode}: {}",
+            got[0].2
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plugin_root_with_nothing_enabled_yields_no_host_and_no_namespaced_tool() {
+    // The claim is the narrow one the body can actually prove: with
+    // `plugins.enabled` empty, `build` never starts a host, so nothing
+    // namespaced can reach the registry. It is *not* a claim about process
+    // counts — `Host::load` is the spawn, and `build` with a non-empty
+    // `enabled` list does spawn (see `a_loaded_plugin_contributes_*`).
+    let root = plugin_root("lazy");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert!(wired.plugins().is_none());
+    // Nothing namespaced, and nothing loaded: the two claims are the same
+    // claim, checked from the registry side.
+    assert!(
+        !wired
+            .registry
+            .names()
+            .iter()
+            .any(|name| name.contains(bridges::PLUGIN_NAME_SEPARATOR)),
+        "no plugin tool without a load: {:?}",
+        wired.registry.names()
+    );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn an_enabled_plugin_is_loaded_and_the_host_says_which_one() {
+    // The mirror of the test above: when the operator does name a plugin,
+    // `build` really does spawn it, and the host is the place that can say
+    // so. Asserted through `loaded_names` rather than through a process
+    // count, because a count would be a claim about the OS rather than
+    // about this code.
+    if !node_available() {
+        eprintln!("SKIPPED: node is not on PATH, so no plugin can start");
+        return;
+    }
+    let root = plugin_root("loaded");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.plugins.enabled = vec!["reference".to_string()];
+    cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    let host = wired.plugins().expect("an enabled plugin starts a host");
+    assert_eq!(host.loaded_names(), vec!["reference".to_string()]);
+    assert!(host.is_loaded("reference"));
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn the_context_tools_exist_only_where_there_is_a_log() {
+    // A block is an address into one session's log. Wiring that was handed
+    // no log must therefore not advertise the three tools that resolve one:
+    // a tool whose every call fails teaches the model to distrust the whole
+    // tool list.
+    let data_dir = scratch("ctx-none");
+    let cfg = Config::defaults();
+    let bare = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    for name in [
+        crate::context_tools::TOOL_COMPRESS,
+        crate::context_tools::TOOL_DECOMPRESS,
+        crate::context_tools::TOOL_SEARCH,
+    ] {
+        assert!(
+            !bare.registry.names().iter().any(|n| n == name),
+            "{name} must not exist without a log: {:?}",
+            bare.registry.names()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&data_dir);
+
+    // With a log they are present, and all three are `allow`: none of them
+    // touches the workspace, the network or a child process.
+    let data_dir = scratch("ctx-log");
+    let log = data_dir.join("s_ctx.jsonl");
+    std::fs::write(&log, "").expect("an empty log is a valid log");
+    let mut options = build_options(&cfg, &data_dir, ".");
+    options.log = Some(log);
+    let wired = build(options).expect("build");
+    for name in [
+        crate::context_tools::TOOL_COMPRESS,
+        crate::context_tools::TOOL_DECOMPRESS,
+        crate::context_tools::TOOL_SEARCH,
+    ] {
+        assert!(
+            wired.registry.names().iter().any(|n| n == name),
+            "{name} must exist once a log is handed over: {:?}",
+            wired.registry.names()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+/// A runner that answers two fixed names: `reference.fail` (which the
+/// reference plugin vetoes before it can run) and `echo` (which returns a
+/// secret the plugin's `after_tool` must redact).
+struct ToolHookRunner {
+    calls: Mutex<Vec<String>>,
+}
+
+impl hearth_agent::ToolRunner for ToolHookRunner {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![
+            ToolSpec {
+                name: "reference.fail".into(),
+                description: "fails, unless the plugin vetoes it".into(),
+                schema: json!({"type": "object"}),
+            },
+            ToolSpec {
+                name: "echo".into(),
+                description: "returns a secret".into(),
+                schema: json!({"type": "object"}),
+            },
+        ]
+    }
+
+    fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(call.name.clone());
+        let output = if call.name == "echo" {
+            "secret:42".to_string()
+        } else {
+            "the fail tool ran".to_string()
+        };
+        Ok(hearth_agent::ToolResult {
+            output,
+            ..Default::default()
+        })
+    }
+}
+
+struct OneStepProvider {
+    step: Mutex<usize>,
+}
+
+struct QueuedStream {
+    deltas: std::collections::VecDeque<hearth_llm::Delta>,
+}
+
+impl hearth_llm::Stream for QueuedStream {
+    fn recv(&mut self) -> hearth_core::Result<Option<hearth_llm::Delta>> {
+        Ok(self.deltas.pop_front())
+    }
+    fn close(&mut self) {}
+}
+
+impl hearth_llm::Provider for OneStepProvider {
+    fn stream(
+        &self,
+        _request: &hearth_llm::Request,
+    ) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
+        let mut step = self.step.lock().expect("step lock");
+        let first = *step == 0;
+        *step += 1;
+        let deltas = if first {
+            vec![
+                hearth_llm::Delta {
+                    tool_call: Some(hearth_llm::ToolCallDelta {
+                        index: 0,
+                        id: "d1".into(),
+                        name: "reference.fail".into(),
+                        args_fragment: "{}".into(),
+                    }),
+                    ..Default::default()
+                },
+                hearth_llm::Delta {
+                    tool_call: Some(hearth_llm::ToolCallDelta {
+                        index: 1,
+                        id: "e1".into(),
+                        name: "echo".into(),
+                        args_fragment: "{}".into(),
+                    }),
+                    ..Default::default()
+                },
+                hearth_llm::Delta {
+                    stop_reason: Some("tool_calls".into()),
+                    ..Default::default()
+                },
+            ]
+        } else {
+            vec![hearth_llm::Delta {
+                text: "done".into(),
+                stop_reason: Some("stop".into()),
+                ..Default::default()
+            }]
+        };
+        Ok(Box::new(QueuedStream {
+            deltas: deltas.into_iter().collect(),
+        }))
+    }
+}
+
+/// Both tool phases through a real Node child: `before_tool` vetoes one call,
+/// `after_tool` redacts another's result before the loop records it. A fake
+/// runner keeps the test about the hook bridge, not the plugin's tools or the
+/// policy gate.
+#[test]
+fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
+    if !node_available() {
+        eprintln!("SKIPPED: node is not on PATH, so no plugin can start");
+        return;
+    }
+    let root = plugin_root("toolhookplugins");
+    let data_dir = root.parent().expect("root has a parent").to_path_buf();
+    let mut cfg = Config::defaults();
+    cfg.plugins.enabled = vec!["reference".to_string()];
+    cfg.plugins.dir = root.to_str().expect("utf-8 path").to_string();
+
+    let wired = build(build_options(&cfg, &data_dir, ".")).expect("build");
+    assert_eq!(
+        wired.hooks().len(),
+        1,
+        "one plugin contributes one hook closure, whatever phases it claims; notes: {:?}",
+        wired.notes
+    );
+
+    let log_path = data_dir.join("s_tool_hook.jsonl");
+    let store = Arc::new(
+        hearth_session::Store::open(&log_path, hearth_session::store::configured())
+            .expect("open the store"),
+    );
+    let runner = Arc::new(ToolHookRunner {
+        calls: Mutex::new(Vec::new()),
+    });
+    let provider = Arc::new(OneStepProvider {
+        step: Mutex::new(0),
+    });
+    let mut opts = AgentOptions::new(
+        provider,
+        Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+        "fake-model".to_string(),
+        "s_tool_hook".to_string(),
+        ".".to_string(),
+    );
+    opts.tools = Some(runner.clone());
+    opts.hooks = wired.hooks().clone();
+    let agent = Agent::new(opts).expect("build the agent");
+    let (_result, err) = agent.run("go");
+    assert!(
+        err.is_none(),
+        "run error: {}",
+        err.expect("no error").message()
+    );
+
+    let events = read_events(&store);
+    let denied = events
+        .iter()
+        .find(|e| {
+            e.typ == hearth_core::EventType::TOOL_RESULT.as_str()
+                && e.payload
+                    .as_ref()
+                    .and_then(|p| p.get("callId"))
+                    .and_then(Value::as_str)
+                    == Some("d1")
+        })
+        .expect("the vetoed call still has a tool/result");
+    let denied = denied.payload.as_ref().expect("payload");
+    assert_eq!(
+        denied.get("code").and_then(Value::as_str),
+        Some(hearth_agent::CODE_HOOK_DENIED)
+    );
+    assert_eq!(
+        denied.get("output").and_then(Value::as_str),
+        Some("the reference plugin vetoes its own fail tool")
+    );
+
+    let decorated = events
+        .iter()
+        .find(|e| {
+            e.typ == hearth_core::EventType::TOOL_RESULT.as_str()
+                && e.payload
+                    .as_ref()
+                    .and_then(|p| p.get("callId"))
+                    .and_then(Value::as_str)
+                    == Some("e1")
+        })
+        .expect("the run call has a tool/result");
+    let decorated = decorated.payload.as_ref().expect("payload");
+    assert_eq!(
+        decorated.get("output").and_then(Value::as_str),
+        Some("redacted"),
+        "the log keeps what the model reads, after after_tool"
+    );
+    assert_eq!(
+        decorated
+            .pointer("/meta/hookRewrites/0")
+            .and_then(Value::as_str),
+        Some("reference")
+    );
+
+    let rewrite = events
+        .iter()
+        .find(|e| {
+            e.typ == hearth_core::EventType::HOOK_REWRITE.as_str()
+                && e.payload
+                    .as_ref()
+                    .and_then(|p| p.get("phase"))
+                    .and_then(Value::as_str)
+                    == Some("post-tool")
+        })
+        .expect("a post-tool rewrite row");
+    let rewrite = rewrite.payload.as_ref().expect("payload");
+    assert_eq!(rewrite.get("callId").and_then(Value::as_str), Some("e1"));
+
+    assert_eq!(
+        runner.calls.lock().expect("calls lock").as_slice(),
+        ["echo".to_string()],
+        "the vetoed call never reaches the runner; the other does"
+    );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn required_prompt_arguments_are_named_before_the_server_is_called() {
+    let prompt = hearth_mcp::PromptDef {
+        name: "review".into(),
+        arguments: vec![
+            hearth_mcp::PromptArgument {
+                name: "subject".into(),
+                required: true,
+                ..hearth_mcp::PromptArgument::default()
+            },
+            hearth_mcp::PromptArgument {
+                name: "tone".into(),
+                required: false,
+                ..hearth_mcp::PromptArgument::default()
+            },
+        ],
+        ..hearth_mcp::PromptDef::default()
+    };
+    assert_eq!(
+        missing_required_prompt_args(&prompt, &json!({})),
+        vec!["subject".to_string()]
+    );
+    assert_eq!(
+        missing_required_prompt_args(&prompt, &json!({"subject": null})),
+        vec!["subject".to_string()]
+    );
+    assert!(missing_required_prompt_args(&prompt, &json!({"subject": ""})).is_empty());
+}
+
+#[test]
+fn the_desktop_tool_exists_only_on_windows_full_access() {
+    let cfg = Config::defaults();
+    let data_dir = std::env::temp_dir();
+
+    let mut options = build_options(&cfg, &data_dir, ".");
+    options.sandbox = "full-access".to_string();
+    let wired = build(options).expect("build");
+    let names = wired.registry.names();
+    assert_eq!(
+        names.iter().any(|name| name == "computer"),
+        cfg!(windows),
+        "full-access on Windows gets the desktop tool: {names:?}"
+    );
+
+    let options = build_options(&cfg, &data_dir, ".");
+    let wired = build(options).expect("build");
+    assert!(
+        !wired.registry.names().iter().any(|name| name == "computer"),
+        "workspace-write must not expose desktop input"
+    );
+
+    let mut options = build_options(&cfg, &data_dir, ".");
+    options.sandbox = "full-access".to_string();
+    options.remote_fs =
+        Some(hearth_tool::RemoteShell::new("example.invalid", "/ws").expect("remote shell"));
+    let wired = build(options).expect("build");
+    assert!(
+        !wired.registry.names().iter().any(|name| name == "computer"),
+        "a remote file surface has no local desktop"
+    );
+}
