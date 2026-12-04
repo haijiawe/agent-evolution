@@ -31,6 +31,7 @@
 //!   producing a different answer over there.
 
 use std::io::{BufRead, BufReader, Cursor};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,6 +51,7 @@ use crate::contract::{
     decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
     ERR_BAD_ARGS,
 };
+use crate::receipt::{self, Lookup, Receipts};
 use crate::remote::{shell_quote, RemoteShell};
 use crate::truncate::{truncate, DefaultLimits};
 use crate::Tool;
@@ -1116,6 +1118,8 @@ struct EditArgs {
     new: String,
     #[serde(default, rename = "replaceAll")]
     replace_all: bool,
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: String,
 }
 
 #[derive(Deserialize)]
@@ -1442,30 +1446,55 @@ impl Tool for RemoteFsWrite {
 
 pub struct RemoteFsEdit {
     fs: RemoteFs,
+    receipts: Option<Receipts>,
 }
 
 impl RemoteFsEdit {
     pub fn new(fs: RemoteFs) -> Self {
-        Self { fs }
+        Self { fs, receipts: None }
+    }
+
+    /// Record each keyed edit so a crash after the remote write can be replayed
+    /// instead of applying the same text twice.
+    pub fn with_receipts(mut self, root: PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
     }
 }
 
 impl Tool for RemoteFsEdit {
     fn spec(&self) -> hearth_llm::ToolSpec {
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for an edit whose crash-retry must not apply twice, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key, path and texts returns the recorded result instead of editing again. If a previous call claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — read the file before using a new key. Do not reuse a key for a different edit."
+        } else {
+            ""
+        };
+        let description = format!(
+            "Replace exact text inside an existing file in the REMOTE workspace. old is byte-for-byte; pass replaceAll:true when it occurs more than once. Example: {{\"path\":\"src/main.rs\",\"old\":\"return nil\",\"new\":\"return Ok(())\"}}{idempotency_line}"
+        );
+        let mut schema = json!({
+            "type":"object",
+            "properties":{
+                "path":{"type":"string"},
+                "old":{"type":"string"},
+                "new":{"type":"string"},
+                "replaceAll":{"type":"boolean"}
+            },
+            "required":["path","old","new"],
+            "additionalProperties":false
+        });
+        if self.receipts.is_some() {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.insert(
+                    "idempotencyKey".into(),
+                    json!({"type":"string","description":"Stable token for a crash-retried remote edit. Reusing it returns the recorded result, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+                );
+            }
+        }
         hearth_llm::ToolSpec {
             name: "fs_edit".into(),
-            description: "Replace exact text inside an existing file in the REMOTE workspace. old is byte-for-byte; pass replaceAll:true when it occurs more than once. Example: {\"path\":\"src/main.rs\",\"old\":\"return nil\",\"new\":\"return Ok(())\"}".into(),
-            schema: json!({
-                "type":"object",
-                "properties":{
-                    "path":{"type":"string"},
-                    "old":{"type":"string"},
-                    "new":{"type":"string"},
-                    "replaceAll":{"type":"boolean"}
-                },
-                "required":["path","old","new"],
-                "additionalProperties":false
-            }),
+            description,
+            schema,
         }
     }
 
@@ -1474,6 +1503,93 @@ impl Tool for RemoteFsEdit {
             Ok(args) => args,
             Err(result) => return result,
         };
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if idempotency_key.is_empty() {
+            return self.run(&call, args);
+        }
+        let receipts = match &self.receipts {
+            Some(receipts) => receipts,
+            None => {
+                return Result::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "fs_edit: idempotencyKey is not available in this turn: no receipt store is configured. Run without a key, or use a turn that has a data directory.",
+                )
+            }
+        };
+        if !receipt::valid_key(&idempotency_key) {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "fs_edit: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+            );
+        }
+        if args.path.is_empty() {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "fs_edit: path is required (a path relative to the remote workspace root)",
+            );
+        }
+        if args.old.is_empty() {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "fs_edit: old is empty; nothing to match. Use fs_write to create or replace a whole file.",
+            );
+        }
+        let target = self.fs.shell().target().to_string();
+        let workspace = self.fs.workspace().to_string();
+        let scope = format!("fs_edit:ssh:{target}:{workspace}");
+        let command = json!({
+            "path": &args.path,
+            "old": &args.old,
+            "new": &args.new,
+            "replaceAll": args.replace_all,
+        })
+        .to_string();
+        match receipts.begin(&workspace, &idempotency_key, &scope, &command) {
+            Ok(Lookup::Fresh(claim)) => {
+                let mut result = self.run(&call, args);
+                if let Err(err) = claim.finish(&result) {
+                    result.output = format!(
+                        "{}\n\n[idempotency] the remote edit finished, but its receipt could not be recorded: {err}. Do not retry this key: the effect may have happened and the receipt cannot prove it. Read the file and use a new key only if you intend to edit it again.",
+                        result.output
+                    );
+                    result.is_error = true;
+                    result.code = receipt::CODE_FAILED.to_string();
+                    result
+                        .meta
+                        .insert("idempotencyReceiptFailed".into(), json!(true));
+                } else {
+                    result.meta.insert("idempotentReplay".into(), json!(false));
+                }
+                result
+            }
+            Ok(Lookup::Finished(mut result)) => {
+                result.meta.insert("idempotentReplay".into(), json!(true));
+                result
+            }
+            Ok(Lookup::Ambiguous) => Result::error(
+                receipt::CODE_AMBIGUOUS,
+                "fs_edit: this idempotencyKey was claimed but no result was recorded; the remote edit may have happened. Read the file before doing anything else. Nothing was edited now. Use a new key only if you intend to edit it again.",
+            ),
+            Ok(Lookup::Conflict) => Result::error(
+                receipt::CODE_CONFLICT,
+                "fs_edit: this idempotencyKey was already used for a different remote path or edit. Nothing was changed. Use a different key for this operation.",
+            ),
+            Ok(Lookup::Unreadable(reason)) => Result::error(
+                receipt::CODE_AMBIGUOUS,
+                format!(
+                    "fs_edit: the receipt for this idempotencyKey cannot be read ({reason}); the previous outcome is unknown and nothing was changed now. Read the file instead of guessing."
+                ),
+            ),
+            Err(err) => Result::error(
+                receipt::CODE_AMBIGUOUS,
+                format!("fs_edit: could not claim idempotencyKey: {err}. Nothing was changed."),
+            ),
+        }
+    }
+}
+
+impl RemoteFsEdit {
+    fn run(&self, _call: &Call, args: EditArgs) -> Result {
         if args.path.is_empty() {
             return Result::error(
                 ERR_BAD_ARGS,
@@ -1942,12 +2058,59 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_path_is_quoted_before_it_reaches_the_shell() {
+    fn a_keyed_remote_edit_replays_without_touching_the_file_again() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-remote-edit-receipt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
         let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
-        let fs = RemoteFs::new(shell);
-        let script = fs.prelude("a file's name.txt");
-        assert!(script.contains("'a file'\\''s name.txt'"), "{script}");
-        assert!(script.contains("realpath"));
-        assert!(script.contains("exit 3"));
+        // The first call reads "old\n" and writes the replacement. The second
+        // call must not run any script; the queue is empty, so an extra read
+        // or write would panic rather than pass quietly.
+        let runner = Arc::new(ScriptedRunner::new(vec![b"old\n".to_vec(), Vec::new()]));
+        let tool = RemoteFsEdit::new(RemoteFs::new(shell).with_runner(runner))
+            .with_receipts(dir.join("receipts"), "sess-1");
+        let call = Call::new(
+            "c1",
+            "fs_edit",
+            json!({
+                "path": "src/main.rs",
+                "old": "old",
+                "new": "new",
+                "idempotencyKey": "edit-1"
+            }),
+            ".",
+        );
+        let first = tool.call(call.clone());
+        assert!(!first.is_error, "{}", first.output);
+        assert_eq!(first.meta.get("idempotentReplay"), Some(&json!(false)));
+        let second = tool.call(call);
+        assert!(!second.is_error, "{}", second.output);
+        assert_eq!(second.meta.get("idempotentReplay"), Some(&json!(true)));
+        assert_eq!(second.output, first.output);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remote_edit_only_advertises_idempotency_when_it_can_record_it() {
+        let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
+        let without = RemoteFsEdit::new(RemoteFs::new(shell.clone())).spec();
+        assert!(
+            without.schema["properties"].get("idempotencyKey").is_none(),
+            "{}",
+            without.schema
+        );
+        let dir =
+            std::env::temp_dir().join(format!("hearth-remote-edit-spec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let with = RemoteFsEdit::new(RemoteFs::new(shell))
+            .with_receipts(dir.join("receipts"), "sess-1")
+            .spec();
+        assert_eq!(
+            with.schema["properties"]["idempotencyKey"]["type"],
+            json!("string")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

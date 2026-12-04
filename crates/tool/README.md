@@ -29,7 +29,7 @@ gate: cargo run -q -p archcheck --offline
 
 `checkpoint` 在 `.hearth/checkpoints/<id>/` 写 `manifest.json` 与按索引命名的 blob，动作是 `create`/`list`/`restore`/`discard`。`fs_write`、`fs_edit`、`fs_apply_patch` 在写盘前调用 `before_write`；快照失败就不写。最多 64 个文件、单文件 32 MiB、合计 128 MiB、保留 64 份；恢复逐文件写，中途失败返回 `checkpoint_partial`，且恢复前不再自动快照，所以 restore 本身是破坏性动作。已批准的工作区外写不快照，meta 写 `checkpointSkipped: "outside_workspace"`，因为快照只表示工作区相对路径。
 
-`fs_edit` 在 `Options.data_dir` 与 `Options.session_log` 都存在时接受 `idempotencyKey`：在读写之前认领 `<dataDir>/receipts/fs_edit/` 下的 receipt，写完把结果记成 `done`；同 key 同身份的重放返回记录并标 `meta.idempotentReplay=true`，不再碰文件，只找到 `started` 返回 `idempotency_ambiguous`，路径或文本不同返回 `idempotency_conflict`。不带 key 时行为不变，`old` 已不存在仍是错误，不猜成“已经应用过”。receipt store 在打开时清理：超过 30 天的删除；单个会话最多 2048 份，超出只最旧优先淘汰 `done`，`started` 只按年龄退休；解析不出的文件永远不删。
+`fs_edit` 在 `Options.data_dir` 与 `Options.session_log` 都存在时接受 `idempotencyKey`，本地与远端工具集都是：在读写之前认领 `<dataDir>/receipts/fs_edit/` 下的 receipt，写完把结果记成 `done`；同 key 同身份的重放返回记录并标 `meta.idempotentReplay=true`，不再碰文件，只找到 `started` 返回 `idempotency_ambiguous`，路径、文本、本地审批范围、远端主机或远端 workspace 不同返回 `idempotency_conflict`。不带 key 时行为不变，`old` 已不存在仍是错误，不猜成“已经应用过”。receipt store 在打开时清理：超过 30 天的删除；单个会话最多 2048 份，超出只最旧优先淘汰 `done`，`started` 只按年龄退休；解析不出的文件永远不删。
 
 `repo_map` 是只读启发式结构图：按源码扩展名扫描，跳过 `.git`/`target`/`node_modules`/`bin`/`.hearth`/`dist`/`build`/`.cache`/`vendor`，跳过二进制与超过 1 MiB 的单文件；用 regex 抽定义，按引用计数与 `focus` 邻近度排序。`maxFiles` 只限制展示，不提前停止扫描；扫描总预算 64 MiB / 20 秒，输出在 `Limits` 之外再有 16 KiB 默认上限。策略在三种模式都 `allow`，声明 20 秒 deadline，`parallel_safe=true`。
 

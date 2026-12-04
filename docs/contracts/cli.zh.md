@@ -431,15 +431,17 @@ receipt 落在 `<dataDir>/receipts/present/`。第一次 handoff 在追加
 会以 `idempotency_unavailable` 被拒绝。重放不会重新检查文件是否还在、大小是否仍然相同；
 它返回记录下来的 handoff。
 
-`fs_edit` 在轮次同时有会话日志和数据目录时也接受 `idempotencyKey`。key 的身份包含会话、
-workspace、路径、`old`、`new`、`replaceAll`，以及这次调用是否获批离开工作区；receipt 落在
-`<dataDir>/receipts/fs_edit/`。第一次调用在读写文件之前认领 key，写入之后记录结果。同 key、
-同身份的重试返回该结果并标 `meta.idempotentReplay=true`，不再碰文件；只找到 `started` 的重试
-返回 `idempotency_ambiguous`，也不编辑，因为第一次编辑可能已经落盘。把同一个 key 用在另一个
-路径或另一段文本上是 `idempotency_conflict`，读不出来的 receipt 同样按 ambiguous 处理。
-如果编辑已经完成但 receipt 写不下去，输出会保留，设置 `code=idempotency_receipt_failed`，
-并留下 `started` 认领。没有 receipt store 的轮次带 key 会以 `idempotency_unavailable` 被拒绝。
-不带 key 时，`fs_edit` 保持原行为：`old` 已经不存在就是错误，不会猜成“已经应用过”的成功。
+`fs_edit` 在轮次同时有会话日志和数据目录时也接受 `idempotencyKey`，本地与远端工具集都是。
+key 的身份包含会话、workspace、路径、`old`、`new`、`replaceAll`，以及本地是否获批离开
+工作区，或远端主机与 workspace；receipt 落在 `<dataDir>/receipts/fs_edit/`。第一次调用在
+读写文件之前认领 key，写入之后记录结果。同 key、同身份的重试返回该结果并标
+`meta.idempotentReplay=true`，不再碰文件；只找到 `started` 的重试返回
+`idempotency_ambiguous`，也不编辑，因为第一次编辑可能已经落盘。把同一个 key 用在另一个
+路径、另一段文本、另一台主机或另一个远端 workspace 上是 `idempotency_conflict`，读不出来
+的 receipt 同样按 ambiguous 处理。如果编辑已经完成但 receipt 写不下去，输出会保留，设置
+`code=idempotency_receipt_failed`，并留下 `started` 认领。没有 receipt store 的轮次带 key
+会以 `idempotency_unavailable` 被拒绝。不带 key 时，`fs_edit` 保持原行为：`old` 已经不存在
+就是错误，不会猜成“已经应用过”的成功。
 
 `browser_session` 是每个工具实例一个持久页面，由同一份 Node helper 的 `--serve` 模式驱动。
 已有会话时 `start` 返回 `browser_session_exists`；`close`、Drop 或进程退出都会杀掉 helper

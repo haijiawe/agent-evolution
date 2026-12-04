@@ -286,12 +286,12 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      workspace + 解析后的文件定身份，远端按主机 + 远端 workspace + 相对路径定
      身份；receipt 落在 `<dataDir>/receipts/present/`。重放不重新检查文件是否
      还在或大小是否变化。
-   - **已落地 `fs_edit` 的 side-effect receipt**：带 `idempotencyKey` 的编辑在
-     读写之前认领 key，写入后记录结果；同 key 同身份的重放返回记录、不再碰文件，
-     只找到 `started` 返回 `idempotency_ambiguous`，路径或文本不同返回
-     `idempotency_conflict`。身份还包含 `replaceAll` 与是否获批离开工作区；
-     receipt 落在 `<dataDir>/receipts/fs_edit/`。不带 key 时保持原行为，`old`
-     已不存在仍是错误，不猜成“已经应用过”。
+   - **已落地 `fs_edit` 的 side-effect receipt（本地与远端）**：带
+     `idempotencyKey` 的编辑在读写之前认领 key，写入后记录结果；同 key 同身份的重放
+     返回记录、不再碰文件，只找到 `started` 返回 `idempotency_ambiguous`，路径、
+     文本、本地审批范围、远端主机或远端 workspace 不同返回 `idempotency_conflict`。
+     身份还包含 `replaceAll`；receipt 落在 `<dataDir>/receipts/fs_edit/`。不带 key
+     时保持原行为，`old` 已不存在仍是错误，不猜成“已经应用过”。
    - **已落地 receipt 保留期**：打开 store 时清理，超过 30 天的 receipt 删除；
      单个会话最多 2048 份，超出只最旧优先淘汰 `done`，`started` 只按年龄退休；
      解析不出的文件永远不删，删除失败不影响工具。

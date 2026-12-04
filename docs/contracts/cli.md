@@ -509,14 +509,15 @@ that the file still exists or has the recorded size; they return the recorded
 handoff.
 
 `fs_edit` also accepts `idempotencyKey` when the turn has a session log and a
-data directory. The key is scoped by session, workspace, path, `old`, `new`,
-`replaceAll` and whether this call was approved to leave the workspace, and the
-receipt lives under `<dataDir>/receipts/fs_edit/`. The first call claims the key
-before reading or writing the file and records the result after the write. A
-retry with the same key and identity returns that result with
-`meta.idempotentReplay=true` and does not touch the file; a retry that finds only
-`started` returns `idempotency_ambiguous` and edits nothing, because the first
-edit may already be on disk. A key reused for a different path or text is
+data directory, in both the local and the remote tool set. The key is scoped by
+session, workspace, path, `old`, `new`, `replaceAll`, and either the local
+escalation approval or the remote host and workspace, and the receipt lives
+under `<dataDir>/receipts/fs_edit/`. The first call claims the key before reading
+or writing the file and records the result after the write. A retry with the
+same key and identity returns that result with `meta.idempotentReplay=true` and
+does not touch the file; a retry that finds only `started` returns
+`idempotency_ambiguous` and edits nothing, because the first edit may already be
+on disk. A key reused for a different path, text, host or workspace is
 `idempotency_conflict`; an unreadable receipt is ambiguous. If the edit finished
 but the receipt cannot be recorded, the output is kept with
 `code=idempotency_receipt_failed` and the claim stays `started`. A keyed edit

@@ -217,10 +217,15 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         let verify = VerifyTool::new(limits)
             .with_remote(fs.shell())
             .with_remote_fs(fs.clone());
+        let mut remote_edit = RemoteFsEdit::new(fs.clone());
+        if let Some(session) = &receipt_session {
+            remote_edit = remote_edit
+                .with_receipts(options.data_dir.join("receipts").join("fs_edit"), session);
+        }
         let mut remote_tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(RemoteFsRead::new(fs.clone())),
             Arc::new(RemoteFsWrite::new(fs.clone())),
-            Arc::new(RemoteFsEdit::new(fs.clone())),
+            Arc::new(remote_edit),
             Arc::new(RemoteFsGlob::new(fs.clone())),
             Arc::new(RemoteFsGrep::new(fs.clone())),
             Arc::new(RemoteFsReadImage::new(fs.clone())),
