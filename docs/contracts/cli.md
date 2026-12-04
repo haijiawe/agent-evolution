@@ -970,6 +970,12 @@ exit `2`, `hearth web: unexpected argument "<arg>": the command takes flags only
   end-to-end session call. **`2`**: usage error. **`130`**: a second Ctrl+C while
   shutting down; the process exits without waiting for the grace period.
 
+The first Ctrl+C stops accepting and cancels every in-flight turn through both
+the runner and its `TurnContext` token. It waits up to five seconds for those
+turns to append their `turn/end` and leave the runner set. A turn still open
+after that bound is left for the next start's crash recovery; the process does
+not pretend it closed something it did not.
+
 Start-up opens (or reuses) exactly one session for the workspace through the same
 HTTP API the browser uses, and it reuses an existing session whose workspace
 matches and whose status is `idle` or `running`; otherwise it creates one. The

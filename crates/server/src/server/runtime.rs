@@ -78,9 +78,46 @@ impl Server {
 
     /// Graceful stop: the accept loop and the per-session pump threads observe
     /// this flag; in-flight requests finish their current response.
+    ///
+    /// An in-flight **turn** is cancelled rather than abandoned: the server
+    /// flips both the runner's own flag and the `TurnContext` token, then waits
+    /// up to five seconds for the workers to append their `turn/end` and leave
+    /// the runner map. Without this a Ctrl+C during a model call left an open
+    /// turn for the next process to discover as a crash.
+    ///
+    /// A runner that ignores cancellation keeps the process waiting only for
+    /// that bound, then the error says how many are still running. The caller
+    /// (the web entry point) is exiting either way, but the log is honest about
+    /// what it could close.
     pub fn shutdown(&self) -> Result<()> {
         self.shared.stopping.store(true, Ordering::Release);
-        Ok(())
+        let (tokens, runners) = {
+            let state = lock_state(&self.shared.state);
+            (
+                state.cancel.values().cloned().collect::<Vec<_>>(),
+                state.runners.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        for token in &tokens {
+            token.cancel();
+        }
+        for runner in &runners {
+            let _ = runner.cancel();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let active = lock_state(&self.shared.state).runners.len();
+            if active == 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(
+                    ErrorKind::Conflict,
+                    format!("server: shutdown left {active} turn(s) running"),
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Bind and serve on the caller's thread. Only loopback addresses are

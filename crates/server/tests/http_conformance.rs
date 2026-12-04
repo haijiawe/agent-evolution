@@ -293,6 +293,7 @@ enum Script {
     Hold,
     Approval,
     Fail,
+    Graceful,
 }
 
 #[derive(Clone)]
@@ -399,6 +400,21 @@ impl TurnRunner for FakeRunner {
                     hearth_core::ErrorKind::Io,
                     "fake runner exploded",
                 ));
+            }
+            Script::Graceful => {
+                // A cooperative runner: shutdown's cancellation reaches it,
+                // and it closes the turn before returning, the same order the
+                // real agent uses.
+                if let Some(control) = control {
+                    self.hold(&control.release, &context.cancel);
+                }
+                self.append(
+                    &server,
+                    session_id,
+                    EventType::TURN_END,
+                    1,
+                    json!({ "reason": "cancelled", "steps": 0, "cancelledBy": "user" }),
+                );
             }
         }
         Ok(())
@@ -858,6 +874,47 @@ impl Drop for World {
 // Tests. Well-formedness is checked independently so a malformed case file is
 // reported as a schema failure, not as an obscure assertion later.
 // ---------------------------------------------------------------------------
+
+#[test]
+fn shutdown_cancels_an_inflight_turn() {
+    let world = World::new("shutdown-cancel");
+    let workspace = world.base.join("ws").join("shutdown-cancel");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let session = world.create_session(&workspace.to_string_lossy());
+    world.hold_for(&session, Script::Graceful);
+
+    let response = world.post_message(&session, "shutdown-cancel-key", "hold this turn");
+    assert_eq!(
+        response.status,
+        202,
+        "post failed: {}",
+        String::from_utf8_lossy(&response.body)
+    );
+    world.wait_detail(&session, |detail| detail["status"] == "running");
+
+    let started = Instant::now();
+    world.server.shutdown().expect("graceful shutdown");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "shutdown waited for the full bound: {:?}",
+        started.elapsed()
+    );
+
+    let path = world
+        .data_dir
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let text = fs::read_to_string(path).expect("session log");
+    let events: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("log line is JSON"))
+        .collect();
+    let end = events
+        .iter()
+        .find(|event| event["type"] == "turn/end")
+        .expect("turn/end row");
+    assert_eq!(end["payload"]["reason"], "cancelled");
+}
 
 #[test]
 fn a_runner_error_closes_the_turn() {
