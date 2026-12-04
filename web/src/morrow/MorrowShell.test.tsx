@@ -152,6 +152,62 @@ describe('MorrowShell', () => {
     expect(view.container.querySelectorAll('.mo-palette-scrim').length).toBe(1);
     view.unmount();
   });
+
+  it('keeps session navigation reachable in the narrow drawer', () => {
+    const model = demoModel(DEMO_PRIMARY_ID);
+    const onOpenSession = vi.fn();
+    const view = mount(
+      <MorrowShell
+        model={model}
+        onNewSession={() => {}}
+        onOpenSession={onOpenSession}
+        onOpenSettings={() => {}}
+        onLeave={() => {}}
+        onToggleCanvas={() => {}}
+        onSend={() => Promise.resolve(true)}
+        onStop={() => Promise.resolve(true)}
+        canvasOpen={model.canvas !== null}
+        draft=""
+        onDraftChange={() => {}}
+        onRenameSession={() => undefined}
+        onArchiveSession={() => undefined}
+        onDeleteSession={() => undefined}
+      />,
+    );
+    const menu = view.container.querySelector<HTMLButtonElement>('.tb-menu');
+    const sidebar = view.container.querySelector<HTMLElement>('.sidebar');
+    if (menu === null || sidebar === null) throw new Error('missing drawer controls');
+    expect(view.container.querySelector('.mo-sidebar-scrim')).toBeNull();
+    expect(sidebar.classList.contains('is-open')).toBe(false);
+    expect(menu.getAttribute('aria-expanded')).toBe('false');
+
+    interact(() => menu.click());
+    expect(view.container.querySelector('.mo-sidebar-scrim')).not.toBeNull();
+    expect(sidebar.classList.contains('is-open')).toBe(true);
+    expect(menu.getAttribute('aria-expanded')).toBe('true');
+
+    // 选一个会话就关掉抽屉：抽屉是通道，不是第二个页面。
+    const row = view.container.querySelector<HTMLButtonElement>('.sb-session-main');
+    if (row === null) throw new Error('missing session row');
+    interact(() => row.click());
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('.mo-sidebar-scrim')).toBeNull();
+    expect(sidebar.classList.contains('is-open')).toBe(false);
+
+    // 关闭键与 Escape 都能退出。
+    interact(() => menu.click());
+    const close = view.container.querySelector<HTMLButtonElement>('.sb-mobile-close');
+    if (close === null) throw new Error('missing drawer close');
+    interact(() => close.click());
+    expect(sidebar.classList.contains('is-open')).toBe(false);
+
+    interact(() => menu.click());
+    interact(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(sidebar.classList.contains('is-open')).toBe(false);
+    view.unmount();
+  });
 });
 
 // 标题栏的结构断言：只钉「渲染了什么」，几何在 CSS 里量不到（jsdom 没有布局）。

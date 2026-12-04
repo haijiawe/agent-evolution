@@ -16,15 +16,12 @@ import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import { captureToken, HearthClient } from '../api/client';
 import { parseReport, type CapabilityEntry } from '../api/capabilities';
+import { t as ui } from '../i18n';
 import './morrow-connectors.css';
 
-/** 九组里的一组：标题、一句「这组是什么」、空着时的一句人话。 */
+/** 九组里的一组。标题、说明和空态文案都由 key 从 i18n 取。 */
 interface ConnectorGroup {
   key: string;
-  title: string;
-  detail: string;
-  /** 这组没有条目时显示的那句话。空是事实，不是一个要藏起来的角落。 */
-  empty: string;
   entries: CapabilityEntry[];
 }
 
@@ -40,22 +37,22 @@ interface ConnectorReport {
  *
  * 顺序固定，不按条目数排序：一个每分钟都在重排的表，读者没法用它对照上一次看到的。
  */
-const GROUPS: ReadonlyArray<Omit<ConnectorGroup, 'entries'>> = [
-  { key: 'plugins', title: '插件', detail: '装在这台机器上的插件，启没启用都列。', empty: '没有安装任何插件。' },
-  { key: 'experts', title: '专家', detail: '名册上的专家。', empty: '名册上还没有专家。' },
-  { key: 'teams', title: '团队', detail: '名册上定义的团队。', empty: '名册上还没有团队。' },
-  { key: 'bundles', title: '能力包', detail: '从市场装下来的能力包。', empty: '没有装任何能力包。' },
-  { key: 'skills', title: '技能', detail: '配置的根目录里找到的技能。', empty: '技能目录里没有技能。' },
-  { key: 'mcp', title: 'MCP 服务器', detail: '配置里点名的 MCP 服务器。', empty: '配置里没有 MCP 服务器。' },
-  {
-    key: 'tools',
-    title: '工具',
-    detail: '这个构建默认注册的工具；插件或 MCP 加载后才有的工具不在这里。',
-    empty: '这个构建没有注册工具。',
-  },
-  { key: 'routes', title: '路由', detail: '这个进程对外开的 HTTP 表面。', empty: '没有 HTTP 路由。' },
-  { key: 'events', title: '事件类型', detail: '这个构建会写的事件类型。', empty: '这个构建不写事件类型。' },
+const GROUPS: ReadonlyArray<Pick<ConnectorGroup, 'key'>> = [
+  { key: 'plugins' },
+  { key: 'experts' },
+  { key: 'teams' },
+  { key: 'bundles' },
+  { key: 'skills' },
+  { key: 'mcp' },
+  { key: 'tools' },
+  { key: 'routes' },
+  { key: 'events' },
 ];
+
+/** 一组的三段文案：标题、一句「这组是什么」、空着时的一句人话。 */
+function groupText(group: string, part: 'title' | 'detail' | 'empty'): string {
+  return ui(`morrow.connectors.group.${group}.${part}`);
+}
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -149,7 +146,7 @@ export function MorrowConnectors({ source, onClose }: MorrowConnectorsProps): JS
         // 失败时**不画九张空表**：空组的意思是「一个都没有配置」，而这里的事实是
         // 「没读到」。两件事在能力面板里正好相反，压成一种画面就是撒谎。
         setReport(null);
-        setError(failure instanceof Error ? failure.message : '读取能力快照失败。');
+        setError(failure instanceof Error ? failure.message : ui('morrow.connectors.readFailed'));
       },
     );
     return () => {
@@ -158,41 +155,39 @@ export function MorrowConnectors({ source, onClose }: MorrowConnectorsProps): JS
   }, [source]);
 
   return (
-    <section className="mo-canvas-track" aria-label="连接器">
+    <section className="mo-canvas-track" aria-label={ui('morrow.connectors.title')}>
       <header className="mo-canvas-head">
-        <span className="mo-canvas-title mo-truncate">连接器</span>
+        <span className="mo-canvas-title mo-truncate">{ui('morrow.connectors.title')}</span>
         <span className="mo-spacer" />
-        <button type="button" className="mo-canvas-close" onClick={onClose} title="收起">
-          收起
+        <button type="button" className="mo-canvas-close" onClick={onClose} title={ui('morrow.canvas.collapseTitle')}>
+          {ui('morrow.canvas.collapse')}
         </button>
       </header>
       <div className="mo-canvas-body">
         {error !== null ? (
           <div className="mo-conn-error" role="status">
-            <p className="mo-conn-error-title">读不到能力快照</p>
+            <p className="mo-conn-error-title">{ui('morrow.connectors.errorTitle')}</p>
             <p className="mo-conn-error-body">{error}</p>
-            <p className="mo-conn-note">
-              这不代表什么都没有配置 —— 只是这次没读到。刷新页面会重新读一次。
-            </p>
+            <p className="mo-conn-note">{ui('morrow.connectors.errorNote')}</p>
           </div>
         ) : report === null ? (
-          <p className="mo-conn-note">正在读取能力快照…</p>
+          <p className="mo-conn-note">{ui('morrow.connectors.loading')}</p>
         ) : (
           <>
             <p className="mo-conn-meta mo-mono">
-              {report.mode === '' ? '模式未知' : report.mode}
+              {report.mode === '' ? ui('morrow.connectors.modeUnknown') : report.mode}
               {report.workspace === '' ? '' : ' · ' + report.workspace}
               {report.model === '' ? '' : ' · ' + report.model}
             </p>
             {report.groups.map((group) => (
-              <section key={group.key} className="mo-conn-group" aria-label={group.title}>
+              <section key={group.key} className="mo-conn-group" aria-label={groupText(group.key, 'title')}>
                 <h3 className="mo-conn-group-title">
-                  {group.title}
+                  {groupText(group.key, 'title')}
                   <span className="mo-conn-count mo-mono">{group.entries.length}</span>
                 </h3>
-                <p className="mo-conn-group-detail">{group.detail}</p>
+                <p className="mo-conn-group-detail">{groupText(group.key, 'detail')}</p>
                 {group.entries.length === 0 ? (
-                  <p className="mo-conn-empty">{group.empty}</p>
+                  <p className="mo-conn-empty">{groupText(group.key, 'empty')}</p>
                 ) : (
                   <ul className="mo-conn-list">
                     {group.entries.map((entry) => (
@@ -203,7 +198,7 @@ export function MorrowConnectors({ source, onClose }: MorrowConnectorsProps): JS
                         <span className="mo-conn-dot" aria-hidden="true" />
                         <span className="mo-conn-name mo-truncate">{entry.name}</span>
                         <span className="mo-conn-state mo-mono">
-                          {entry.active ? '已启用' : '未启用'}
+                          {entry.active ? ui('morrow.connectors.enabled') : ui('morrow.connectors.disabled')}
                         </span>
                         {entry.detail === '' ? null : (
                           <span className="mo-conn-detail mo-truncate" title={entry.detail}>
@@ -216,9 +211,7 @@ export function MorrowConnectors({ source, onClose }: MorrowConnectorsProps): JS
                 )}
               </section>
             ))}
-            <p className="mo-conn-note">
-              空着的组表示「一个都没有配置」，不是「不支持」。这个面板只读：要开要关，改配置文件然后重启。
-            </p>
+            <p className="mo-conn-note">{ui('morrow.connectors.note')}</p>
           </>
         )}
       </div>

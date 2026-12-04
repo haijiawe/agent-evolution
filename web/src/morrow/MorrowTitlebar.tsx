@@ -13,7 +13,7 @@
 // 没有对应行为，加了就是点了没反应）、窗口控制（归宿主）、临时对话徽记（模型里
 // 没有 temporary 字段）、创作台入口（Hearth 没有这个面板）。
 import type { JSX } from 'react';
-import { FolderIcon } from './icons';
+import { FolderIcon, MenuIcon } from './icons';
 import type { MorrowShellModel } from './types';
 import { t as ui } from '../i18n';
 
@@ -21,6 +21,13 @@ export interface MorrowTitlebarProps {
   model: MorrowShellModel;
   /** 点工作区名回到 Hearth 原有路由。 */
   onLeave: () => void;
+  /**
+   * 窄屏会话抽屉。桌面左栏常驻时按钮由 CSS 隐藏；不传就完全不画，
+   * 因为一个点了没反应的菜单键比没有更糟。
+   */
+  onOpenSidebar?: () => void;
+  /** 抽屉是否打开；只用于 aria-expanded，不决定渲染。 */
+  sidebarOpen?: boolean;
   /**
    * 右栏开关。Morrow 的标题栏有画布开关，Hearth 的预览里右栏有四个视图
    * （画布 / 团队 / 交付 / 收起），所以这个按钮管的是「右栏要不要在」，
@@ -43,12 +50,32 @@ const STATUS_KEY: Record<MorrowShellModel['status'], string> = {
   ended: 'morrow.status.ended',
 };
 
-export function MorrowTitlebar({ model, onLeave, onToggleCanvas, rightOpen }: MorrowTitlebarProps): JSX.Element {
+export function MorrowTitlebar({
+  model,
+  onLeave,
+  onOpenSidebar,
+  sidebarOpen = false,
+  onToggleCanvas,
+  rightOpen,
+}: MorrowTitlebarProps): JSX.Element {
   const railOpen = rightOpen ?? (model.canvas !== null && model.canvas.open);
   const status = ui(STATUS_KEY[model.status]);
   return (
     <header className="titlebar tb-root">
       <div className="tb-left">
+        {onOpenSidebar === undefined ? null : (
+          <button
+            type="button"
+            className="tb-menu"
+            onClick={onOpenSidebar}
+            title={ui('morrow.titlebar.openSessions')}
+            aria-label={ui('morrow.titlebar.openSessions')}
+            aria-expanded={sidebarOpen}
+            aria-controls="morrow-sidebar"
+          >
+            <MenuIcon size={16} />
+          </button>
+        )}
         <button
           type="button"
           className={['tb-workspace', model.workspace === '' ? 'is-empty' : '']

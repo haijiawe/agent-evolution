@@ -112,9 +112,35 @@
   align-items: center;
   justify-content: flex-start;
   gap: 4px;
-  /* flex 鍙栧€兼惉鑷?Morrow features/shell.css 鐨?.tb-left锛氫笁娈电綉鏍奸噷鍙涓垪浼哥缉 */
+  /* flex 取自 Morrow features/shell.css 的 .tb-left：三段网格里只让中列伸缩 */
   flex: 0 0 auto;
   min-width: 0;
+}
+
+/* 窄屏才有会话抽屉；桌面左栏常驻，菜单键会变成重复入口。 */
+.morrow-root .tb-menu {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  background: transparent;
+}
+
+.morrow-root .tb-menu:hover {
+  border-color: var(--line);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.morrow-root .tb-menu:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .morrow-root .tb-center {
@@ -280,6 +306,38 @@
   background: var(--bg-elev);
   overflow: hidden;
   transition: width var(--dur-base) var(--ease-out);
+}
+
+.morrow-root .mo-sidebar-scrim,
+.morrow-root .sb-mobile-close {
+  display: none;
+}
+
+.morrow-root .sb-mobile-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text-3);
+  background: var(--surface);
+}
+
+.morrow-root .sb-mobile-close:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+
+.morrow-root .sb-mobile-close:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .morrow-root .sb-new {
@@ -728,8 +786,71 @@
   }
 }
 
+/* 375 以下一行塞不下「菜单 + 工作区 + 轮次 + 状态 + 右栏」：工作区名会被
+ * 截成 hearth-m…。改成三行——工作区 / 状态组 / 标题，各占一行。 */
+@media (max-width: 420px) {
+  .morrow-root .tb-root.titlebar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'left'
+      'right'
+      'center';
+  }
+
+  .morrow-root .tb-right {
+    justify-self: end;
+  }
+}
+
 @media (max-width: 1023px) {
+  .morrow-root .tb-menu {
+    display: inline-flex;
+  }
+
+  /* app-body 平时在标题栏下面（z=2 / z=5）。抽屉打开时它必须整体升到
+   * 标题栏上面，否则工作区名和轮次会从抽屉顶部透出来。 */
+  .morrow-root.has-drawer .app-body {
+    z-index: 10;
+  }
+
+  /* 左栏不再消失：它变成覆盖在对话上的抽屉。三栏缩小到两栏时，
+   * 会话清单是唯一的导航，藏起来等于让读者无法换会话。 */
   .morrow-root .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 46;
+    display: flex;
+    width: min(280px, 86vw);
+    max-width: 100%;
+    height: 100dvh;
+    transform: translateX(-100%);
+    box-shadow: 18px 0 40px color-mix(in srgb, var(--bg) 55%, transparent);
+    transition: transform 160ms var(--ease-out);
+  }
+
+  .morrow-root .sidebar.is-open {
+    transform: translateX(0);
+  }
+
+  .morrow-root .mo-sidebar-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    display: block;
+    padding: 0;
+    border: 0;
+    background: rgb(0 0 0 / 48%);
+  }
+
+  .morrow-root .sb-mobile-close {
+    display: inline-flex;
+  }
+
+  .morrow-root .sb-new {
+    padding-right: 34px;
+  }
+
+  .morrow-root .sb-new-kbd {
     display: none;
   }
 }

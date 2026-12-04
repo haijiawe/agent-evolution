@@ -5,12 +5,16 @@
 // （项目 / 临时）——置顶、归档、文件树在 Hearth 没有对应数据，因此不画假控件。
 import { useEffect, useRef, useState } from 'react';
 import type { JSX, RefObject } from 'react';
-import { FolderIcon, PlusIcon, SearchIcon, SettingsIcon } from './icons';
+import { FolderIcon, PlusIcon, SearchIcon, SettingsIcon, CloseIcon } from './icons';
 import type { MorrowShellModel, NavSession } from './types';
 import { t as ui } from '../i18n';
 
 export interface MorrowSidebarProps {
   model: MorrowShellModel;
+  /** 窄屏抽屉打开时由外壳置 true；桌面三栏下没有效果。 */
+  open?: boolean;
+  /** 窄屏抽屉的关闭入口；不传就不画关闭按钮。 */
+  onClose?: () => void;
   onNewSession: () => void;
   onOpenSession: (id: string) => void;
   onOpenSettings: () => void;
@@ -65,6 +69,8 @@ export function groupSessions(
 
 export function MorrowSidebar({
   model,
+  open = false,
+  onClose,
   onNewSession,
   onOpenSession,
   onOpenSettings,
@@ -139,7 +145,18 @@ export function MorrowSidebar({
     return meta;
   };
   return (
-    <aside className="sidebar" aria-label={ui('morrow.sidebar.aria')}>
+    <aside id="morrow-sidebar" className={['sidebar', open ? 'is-open' : ''].filter(Boolean).join(' ')} aria-label={ui('morrow.sidebar.aria')}>
+      {onClose === undefined ? null : (
+        <button
+          type="button"
+          className="sb-mobile-close"
+          onClick={onClose}
+          title={ui('morrow.sidebar.close')}
+          aria-label={ui('morrow.sidebar.close')}
+        >
+          <CloseIcon size={15} />
+        </button>
+      )}
       <button type="button" className="sb-new" onClick={onNewSession}>
         <PlusIcon />
         <span className="sb-new-label">{ui('morrow.sidebar.new')}</span>

@@ -121,6 +121,11 @@ export function MorrowShell({
     | 'find'
     | 'superagent'
   >('canvas');
+  // 窄屏（<=1023）左栏是抽屉：桌面常驻，手机上不能没有会话入口。
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const closeSidebar = (): void => {
+    setSidebarOpen(false);
+  };
   const showCanvas = (): void => {
     setRightView('canvas');
     if (!canvasOpen) onToggleCanvas();
@@ -166,8 +171,22 @@ export function MorrowShell({
     };
   }, [onNewSession]);
 
+  useEffect(() => {
+    if (!sidebarOpen) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    // 打开抽屉后焦点进搜索框：这个抽屉最常见的用途就是换一个会话。
+    const timer = window.setTimeout(() => searchRef.current?.focus(), 0);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.clearTimeout(timer);
+    };
+  }, [sidebarOpen]);
+
   return (
-    <div className="morrow-root" data-morrow-root="">
+    <div className={['morrow-root', sidebarOpen ? 'has-drawer' : ''].filter(Boolean).join(' ')} data-morrow-root="">
       <div className="grain-overlay" aria-hidden="true" />
       <div className="mo-preview-bar">
         <strong>{ui('morrow.preview.title')}</strong>
@@ -298,25 +317,58 @@ export function MorrowShell({
         <MorrowTitlebar
           model={model}
           onLeave={onLeave}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          sidebarOpen={sidebarOpen}
           onToggleCanvas={toggleRight}
           rightOpen={rightView !== 'canvas' || (canvasOpen && model.canvas !== null)}
         />
         <div className="app-body">
+          {sidebarOpen ? (
+            <button
+              type="button"
+              className="mo-sidebar-scrim"
+              aria-label={ui('morrow.sidebar.close')}
+              onClick={closeSidebar}
+            />
+          ) : null}
           <MorrowSidebar
             model={filtered}
-            onNewSession={onNewSession}
-            onOpenSession={onOpenSession}
-            onOpenSettings={onOpenSettings}
+            open={sidebarOpen}
+            onClose={closeSidebar}
+            onNewSession={() => {
+              closeSidebar();
+              onNewSession();
+            }}
+            onOpenSession={(id) => {
+              closeSidebar();
+              onOpenSession(id);
+            }}
+            onOpenSettings={() => {
+              closeSidebar();
+              onOpenSettings();
+            }}
             query={query}
             onQueryChange={setQuery}
             searchRef={searchRef}
             boardCount={model.boards.length}
-            onOpenBoards={() => setRightView('boards')}
+            onOpenBoards={() => {
+              closeSidebar();
+              setRightView('boards');
+            }}
             presentCount={model.presents.length}
-            onOpenPresents={() => setRightView('presents')}
-            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenPresents={() => {
+              closeSidebar();
+              setRightView('presents');
+            }}
+            onOpenPalette={() => {
+              closeSidebar();
+              setPaletteOpen(true);
+            }}
             scheduleCount={model.schedules.length}
-            onOpenSchedules={() => setRightView('schedules')}
+            onOpenSchedules={() => {
+              closeSidebar();
+              setRightView('schedules');
+            }}
             onRename={onRenameSession}
             onArchive={onArchiveSession}
             onDelete={onDeleteSession}
