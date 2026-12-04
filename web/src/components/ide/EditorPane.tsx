@@ -79,6 +79,12 @@ export interface EditorPaneProps {
    * so the bar says the file moved, which is also what a save will answer with.
    */
   outsideChange?: boolean;
+  /**
+   * Soft-wrap long lines. Off by default at the Workbench: source is read by its
+   * line structure, and a wrapped line no longer matches what git or the agent
+   * wrote. The Workbench exposes it as an explicit toolbar toggle.
+   */
+  wrap?: boolean;
 }
 
 /** Numbers are capped: a 1 MiB file can be 30k lines, and 30k spans cost more than the text. */
@@ -172,6 +178,7 @@ function PlainEditor({
   onRevertFile,
   reverting,
   outsideChange,
+  wrap,
 }: EditorPaneProps) {
   const gutter = useRef<HTMLDivElement | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
@@ -286,7 +293,7 @@ function PlainEditor({
           value={text}
           readOnly={readOnly === true}
           spellCheck={false}
-          wrap="off"
+          wrap={wrap === true ? 'soft' : 'off'}
           aria-label={`contents of ${path}`}
           onChange={edited}
           onScroll={follow}
@@ -332,6 +339,7 @@ function MonacoEditor({
   onRevertFile,
   reverting,
   outsideChange,
+  wrap,
 }: EditorPaneProps) {
   const host = useRef<HTMLDivElement | null>(null);
   const editor = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null);
@@ -386,10 +394,10 @@ function MonacoEditor({
         scrollBeyondLastLine: false,
         renderWhitespace: 'selection',
         tabSize: 2,
-        // The work surface is a reading pane as much as an editor, and at the
-        // desktop's default width a long prose line runs off the edge. Wrapping
-        // keeps the sentence readable; the gutter still marks each real line.
-        wordWrap: 'on',
+        // Off by default: a wrapped line hides where the line ends, which is the
+        // first thing a reader of source or a diff needs to see. The Workbench
+        // toolbar turns soft wrap back on for prose and narrow panes.
+        wordWrap: wrap === true ? 'on' : 'off',
       });
       editor.current = instance;
       setReady(true);
@@ -426,6 +434,19 @@ function MonacoEditor({
     }, 120);
     return () => window.clearTimeout(settle);
   }, [ready]);
+
+  // The editor is built once, so the toggle has to reach the live instance.
+  useEffect(() => {
+    if (!ready) return;
+    const instance = editor.current;
+    if (instance === null) return;
+    instance.updateOptions({ wordWrap: wrap === true ? 'on' : 'off' });
+    // `updateOptions` changes the model's wrapping, but the viewport width is
+    // measured by the layout pass; without this the old horizontal extent can
+    // survive until the next resize.
+    const frame = window.requestAnimationFrame(() => instance.layout());
+    return () => window.cancelAnimationFrame(frame);
+  }, [ready, wrap]);
 
   // A file switch replaces the model, so undo history and language follow.
   useEffect(() => {

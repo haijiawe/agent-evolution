@@ -1552,6 +1552,7 @@ const EN_EXTRA: Record<string, string> = {
   "morrow.canvas.aria": "Right canvas",
   "morrow.canvas.collapse": "Collapse",
   "morrow.canvas.collapseTitle": "Collapse canvas",
+  "morrow.canvas.dismiss": "Close panel",
   "morrow.canvas.tabs": "Canvas tabs",
   "morrow.canvas.htmlUnsupported": "HTML preview is not connected yet",
   "morrow.canvas.fileUnsupported": "PDF / Office preview is not connected yet",

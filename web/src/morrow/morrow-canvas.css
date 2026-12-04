@@ -59,7 +59,30 @@
  * 项目、改动、搜索、技能、目标、检查点、终端、计划、进展、查找、协作这些
  * 入口全部还在预览条上，点下去状态变了却什么也不出现——一个按了没反应的按钮
  * 比没有按钮更糟。抽屉保留完整高度，收起仍走每块面板自己的「收起」。 */
+/* The canvas is inline on wide windows, so the dismiss layer only exists when
+ * the canvas becomes an overlay (<=1279). Hidden by default: a click target
+ * over the transcript on desktop would swallow text selection. */
+.morrow-root .mo-canvas-scrim {
+  display: none;
+}
+
 @media (max-width: 1279px) {
+  .morrow-root .mo-canvas-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    display: block;
+    padding: 0;
+    border: 0;
+    background: rgb(0 0 0 / 44%);
+    cursor: pointer;
+  }
+
+  .morrow-root .mo-canvas-scrim:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
   .morrow-root .mo-canvas-track {
     position: absolute;
     inset: 0 0 0 auto;

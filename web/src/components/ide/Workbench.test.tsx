@@ -466,13 +466,45 @@ describe('Workbench', () => {
     // Four tracks while the tree is drawn: tree, centre, grip, agent. The
     // string is compared by its first track only — jsdom normalises `minmax(0,…)`
     // to `minmax(0px,…)`, and the point of the assertion is the lead track.
-    expect(body()?.style.gridTemplateColumns.startsWith('240px minmax(')).toBe(true);
+    expect(body()?.style.gridTemplateColumns.startsWith('200px minmax(')).toBe(true);
 
     click(buttonByText(view.container, '◀ 文件树'));
     expect(view.container.querySelector('.wb-tree')).toBeNull();
     // Three, once the tree is gone: a collapsed tree is an absent column, not a
     // 0px track that would swallow the flexible one.
     expect(body()?.style.gridTemplateColumns.startsWith('minmax(')).toBe(true);
+    view.unmount();
+  });
+
+  it('starts with soft wrap off and toggles it from the toolbar', async () => {
+    const view = mount(
+      <Workbench
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.querySelector('.wb-row-dir[title="src"]') !== null);
+    const dir = view.container.querySelector<HTMLButtonElement>('.wb-row-dir[title="src"]');
+    if (dir === null) throw new Error('the src row was not drawn');
+    click(dir);
+    await waitFor(() => view.container.querySelector('.wb-row-file') !== null);
+    const file = view.container.querySelector<HTMLButtonElement>('.wb-row-file[title^="src/main.ts"]');
+    if (file === null) throw new Error('the main.ts row was not drawn');
+    click(file);
+    await waitFor(() => view.container.querySelector('.wb-textarea') !== null);
+
+    const editor = (): HTMLTextAreaElement | null =>
+      view.container.querySelector<HTMLTextAreaElement>('.wb-textarea');
+    expect(editor()?.getAttribute('wrap')).toBe('off');
+    const toggle = buttonByText(view.container, '换行');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    click(toggle);
+    expect(editor()?.getAttribute('wrap')).toBe('soft');
+    expect(buttonByText(view.container, '不换行').getAttribute('aria-pressed')).toBe('true');
     view.unmount();
   });
 

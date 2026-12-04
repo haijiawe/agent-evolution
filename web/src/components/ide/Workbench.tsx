@@ -36,7 +36,7 @@ import { t as ui } from '../../i18n';
 // Two definitions would be two answers to the same question.
 export { WIDE_QUERY, useWideLayout } from './layout';
 
-const TREE_WIDTH = 240;
+const TREE_WIDTH = 200;
 const GRIP_WIDTH = 6;
 const MIN_RIGHT = 320;
 /** The centre column's floor, used when the window is small but still wide. */
@@ -186,6 +186,10 @@ export function Workbench({
   // not a work site, it is an empty room. The tree can still be collapsed, and
   // that choice is local to this pane rather than a fact about the session.
   const [treeOpen, setTreeOpen] = useState(true);
+  // Code is read by its line structure: a wrapped `build` line is no longer the
+  // line git or the agent wrote. Wrapping stays available as an explicit toggle
+  // for prose files and narrow panes.
+  const [wrap, setWrap] = useState(false);
   const [rightWidth, setRightWidth] = useState(420);
   const [dragging, setDragging] = useState(false);
   // Restoring is a click, not a state of the session: which row is waiting and
@@ -339,6 +343,17 @@ export function Workbench({
             }}
           >
             {treeOpen ? ui("dyn.5fad9463b8") : ui("dyn.4f99b824f8")}
+          </button>
+          <button
+            type="button"
+            className={wrap ? 'button button-primary' : 'button button-ghost'}
+            aria-pressed={wrap}
+            title={wrap ? ui('codeBlock.unwrap') : ui('codeBlock.wrap')}
+            onClick={() => {
+              setWrap((on) => !on);
+            }}
+          >
+            {wrap ? ui('codeBlock.unwrap') : ui('codeBlock.wrap')}
           </button>
           <span className="wb-view">
             <span className="wb-view-label">{ui('ui.wb-view')}</span>
@@ -498,6 +513,7 @@ export function Workbench({
                     path={tab.file.path}
                     text={tab.draft ?? tab.file.text}
                     readOnly={tab.file.binary || tab.file.truncated}
+                    wrap={wrap}
                     // A reveal belongs to the path it was recorded for: a line
                     // number left over from a search hit would otherwise jump the
                     // reader to line 40 of whatever file they opened next.

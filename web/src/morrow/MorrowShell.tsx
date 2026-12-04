@@ -331,6 +331,20 @@ export function MorrowShell({
               onClick={closeSidebar}
             />
           ) : null}
+          {rightView !== 'canvas' || (canvasOpen && model.canvas !== null) ? (
+            <button
+              type="button"
+              className="mo-canvas-scrim"
+              aria-label={ui('morrow.canvas.dismiss')}
+              onClick={() => {
+                if (rightView !== 'canvas') {
+                  setRightView('canvas');
+                  return;
+                }
+                onToggleCanvas();
+              }}
+            />
+          ) : null}
           <MorrowSidebar
             model={filtered}
             open={sidebarOpen}

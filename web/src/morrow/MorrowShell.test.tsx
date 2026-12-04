@@ -66,6 +66,40 @@ describe('MorrowShell', () => {
     view.unmount();
   });
 
+  it('dismisses an overlay panel from the canvas scrim', () => {
+    const model = demoModel(DEMO_PRIMARY_ID);
+    const view = mount(
+      <MorrowShell
+        model={model}
+        onNewSession={() => {}}
+        onOpenSession={() => {}}
+        onOpenSettings={() => {}}
+        onLeave={() => {}}
+        onToggleCanvas={() => {}}
+        onSend={() => Promise.resolve(true)}
+        onStop={() => Promise.resolve(true)}
+        canvasOpen={model.canvas !== null}
+        draft=""
+        onDraftChange={() => {}}
+        onRenameSession={() => undefined}
+        onArchiveSession={() => undefined}
+        onDeleteSession={() => undefined}
+      />,
+    );
+    const projects = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>('.mo-preview-nav .mo-link'),
+    ).find((node) => node.textContent === '项目');
+    if (projects === undefined) throw new Error('missing projects entry');
+    interact(() => projects.click());
+    expect(view.container.querySelector('.mo-proj-note')).not.toBeNull();
+    const scrim = view.container.querySelector<HTMLButtonElement>('.mo-canvas-scrim');
+    if (scrim === null) throw new Error('missing canvas scrim');
+    // 点遮罩回到画布，而不是直接收起整个右栏：面板是画布上面的一层。
+    interact(() => scrim.click());
+    expect(view.container.querySelector('.mo-proj-note')).toBeNull();
+    view.unmount();
+  });
+
   it('reports the entry points it actually wires', () => {
     const model = demoModel(DEMO_PRIMARY_ID);
     const onOpenSession = vi.fn();

@@ -1586,6 +1586,7 @@ const ZH: Record<string, string> = {
   "morrow.canvas.aria": "右画布",
   "morrow.canvas.collapse": "收起",
   "morrow.canvas.collapseTitle": "收起画布",
+  "morrow.canvas.dismiss": "关闭面板",
   "morrow.canvas.tabs": "画布标签",
   "morrow.canvas.htmlUnsupported": "HTML 预览尚未接入",
   "morrow.canvas.fileUnsupported": "PDF / Office 预览尚未接入",
