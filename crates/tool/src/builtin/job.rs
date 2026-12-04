@@ -1380,7 +1380,10 @@ mod tests {
     }
 
     fn wait_for(tool: &JobTool, workspace: &Path, id: &str) -> String {
-        for _ in 0..100 {
+        // A loaded CI box can take more than two seconds to start and reap a
+        // child. Five seconds is still bounded, but it does not turn scheduling
+        // delay into a fake job failure.
+        for _ in 0..250 {
             let result = tool.call(call(workspace, json!({"action":"status","id":id})));
             if result.is_error {
                 panic!("{}", result.output);
