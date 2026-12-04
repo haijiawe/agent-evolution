@@ -211,10 +211,15 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
 这是“通用”的前提：任务要能跨进程活着，模型要能安全切换。
 
 1. **持久执行**
-   - 在 `crates/cli/src/resident.rs` 增加会话 lease/epoch：同一会话同一时刻只有
-     一个宿主能推进；旧宿主被接管后不能再写。
-   - 在 `crates/agent` 记录 `turn/start` 的 attempt 与 `turn/end` 的
-     `interrupted` 原因；重启后从日志判断“继续、重试还是交给用户”。
+   - **已落地第一切片**：`crates/cli/src/resident.rs` 的 `SessionLease` 用
+     `<dataDir>/leases/<sessionId>.lease` 上的 OS 文件锁认领会话，并把单调
+     `epoch` 写在同一文件里。`WebRunner` 在构建常驻宿主、压缩或调用模型之前认领；
+     第二个宿主得到 `Conflict`，不构建 agent；宿主被淘汰或进程死亡后锁由内核释放，
+     下一个宿主接管并递增 epoch。每轮开始前 `ensure_current` 重读 epoch，旧宿主
+     拒绝继续写。测试覆盖独占、释放后接管、epoch 递增、未知租约文件 fail closed，
+     以及两个 `WebRunner` 争同一会话。
+   - 仍未完成：`turn/start.attempt`、`turn/end.interrupted`、重启后“继续/重试/
+     交给用户”的判定。
    - 工具调用加幂等键，至少覆盖 `fs_write`、`shell`、`present`、`job start`；
      重复执行要能被识别，不能靠“大概不会发生”。
    - `hearth web` 退出/崩溃后，下一次启动能列出“上次未收尾的回合”，让用户选择

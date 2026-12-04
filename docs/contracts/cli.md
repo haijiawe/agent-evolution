@@ -975,8 +975,21 @@ HTTP API the browser uses, and it reuses an existing session whose workspace
 matches and whose status is `idle` or `running`; otherwise it creates one. The
 command therefore fails before printing the URL if routing, auth or the token file
 is broken. Closing a browser tab does not end anything: the server runs until it
-is interrupted, one turn per accepted message, and it does **not** compact the
-event log (§2.3 "Compaction" is `hearth chat`-only).
+is interrupted, one turn per accepted message. Like `hearth chat`, it makes one
+best-effort compaction pass before a turn when the log has at least 200 events; a
+failed or empty summary does not fail the turn.
+
+**One host per session.** Every resident host claims
+`<dataDir>/leases/<sessionId>.lease` before it builds an agent, runs compaction or
+calls a model. The claim is an OS file lock plus a monotonic `epoch` written inside
+the file. A second `hearth web` process that asks to advance a live session gets
+`lease: session <id> is already owned by another host; close that host or wait for
+it to exit` and builds no agent, MCP client or plugin. When the owner exits, is
+evicted, or its process dies, the kernel releases the lock; the next host takes
+over and increments the epoch. Before a turn the host re-reads the epoch and
+refuses to continue if it changed, so an old host cannot write into a session that
+has moved on. The lease is coordination state, not a conversation event: it is
+never appended to the JSONL log, and deleting it does not change history.
 
 **Saving from the editor.** The UI can open a file from the session's workspace
 and save it back (§4.18 and §4.20 of [`api.md`](api.md)). A save appends one

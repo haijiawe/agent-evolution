@@ -29,6 +29,7 @@ use serde_json::json;
 
 use crate::chat::{AlwaysApprover, RecordingApprover, ToolRunnerAdapter};
 use crate::reorder_flags;
+use crate::resident::SessionLease;
 use crate::VERSION;
 
 const EXIT_OK: i32 = 0;
@@ -242,6 +243,10 @@ fn load_config(stderr: &mut dyn Write) -> std::result::Result<(Config, std::path
 struct ServerLog {
     server: Arc<hearth_server::Server>,
     session: String,
+    /// Kept with the log so the host cannot outlive its claim accidentally:
+    /// dropping this handle releases the OS lock, and `ResidentHost::turn`
+    /// checks the epoch before letting a model call start.
+    _lease: Arc<SessionLease>,
 }
 
 impl EventLog for ServerLog {
@@ -706,6 +711,9 @@ struct ResidentHost {
     agent: Agent,
     cancel: hearth_agent::Cancel,
     slot: Arc<Mutex<Option<TurnContext>>>,
+    /// The cross-process claim on this session. Held for the host's lifetime;
+    /// eviction drops the host, which releases the OS lock for the next build.
+    lease: Arc<SessionLease>,
     /// Turns are serialised: two runs at once would interleave two turns in one
     /// log, and the second would read a history the first is still writing.
     lock: Mutex<()>,
@@ -844,6 +852,12 @@ impl WebRunner {
             hosts.remove(session_id);
         }
 
+        // Claim the session before any host object exists. If another live
+        // process owns it, this fails here and no agent, MCP client or plugin
+        // is built for a session this process cannot advance.
+        let lease = Arc::new(SessionLease::acquire(&self.env.data_dir, session_id)?);
+        // Count only after the lease is ours: a refused claim built nothing, and
+        // the counter is the witness for "dialled once per session".
         self.host_builds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
@@ -856,6 +870,7 @@ impl WebRunner {
         let log: Arc<dyn EventLog> = Arc::new(ServerLog {
             server: Arc::clone(&self.server),
             session: session_id.to_string(),
+            _lease: Arc::clone(&lease),
         });
 
         let approver: Option<Arc<dyn Approver>> = match self.approve {
@@ -996,6 +1011,7 @@ impl WebRunner {
             agent,
             cancel,
             slot,
+            lease,
             lock: Mutex::new(()),
             workbench: slug,
             pack: pack.clone(),
@@ -1029,6 +1045,12 @@ impl WebRunner {
 
 impl TurnRunner for WebRunner {
     fn run_turn(&self, ctx: &TurnContext, session_id: &str, text: &str) -> Result<()> {
+        // The lease comes before compaction, not after. Compaction appends a
+        // summary; a process that does not own the session must not get that
+        // far. Building the host is also what fails fast when another live
+        // process already owns this session.
+        let host = self.host_for(session_id)?;
+        host.lease.ensure_current()?;
         // Compaction happens at the top of the turn, before the loop reads the log,
         // which means it can never cut into the prompt the user is waiting on: the
         // HTTP layer already wrote turn/start + user/message, so those records are
@@ -1039,7 +1061,6 @@ impl TurnRunner for WebRunner {
         // server calls `cancel()` before flipping ctx.cancel, so this is mostly
         // a belt-and-braces path for in-process callers.
         *self.turn_cancel.lock().expect("web: turn_cancel poisoned") = Some(ctx.cancel.clone());
-        let host = self.host_for(session_id)?;
         // Plan mode is a property of this turn, so it is set from the context on
         // every turn rather than left on the agent: a host is resident across
         // turns, and a flag nobody clears is a session stuck unable to write.
@@ -2213,6 +2234,94 @@ mod tests {
             .filter(|event| event.typ == EventType::ASSISTANT_MESSAGE.as_str())
             .count();
         assert_eq!(answers, 2, "both turns must produce an answer");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second host must not be able to claim a session while the first holds
+    /// it, and must be able to take over only after the first host releases the
+    /// lease. This is the cross-process half of the resident-host contract; the
+    /// unit tests in `resident` cover the lease itself.
+    #[test]
+    fn a_second_host_cannot_claim_a_live_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-web-lease-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let server = Arc::new(
+            hearth_server::Server::new(ServerOptions {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                version: "test".to_string(),
+                token: "test-token".to_string(),
+                ..ServerOptions::default()
+            })
+            .expect("server"),
+        );
+        let session = "web_lease_session";
+        server
+            .append_event(
+                session,
+                &Event::new(session, EventType::SESSION_START, Some(json!({}))),
+            )
+            .expect("session/start");
+        for typ in [EventType::TURN_START, EventType::USER_MESSAGE] {
+            let mut event = Event::new(session, typ, Some(json!({ "text": "first" })));
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+
+        let new_runner = || {
+            WebRunner::new(
+                Arc::clone(&server),
+                Arc::new(FixedProvider("answer".to_string())),
+                String::new(),
+                "fixed-model".to_string(),
+                dir.to_string_lossy().to_string(),
+                SandboxMode::ReadOnly,
+                WebApproveMode::Never,
+                TurnEnv {
+                    cfg: Arc::new(Config::default()),
+                    data_dir: dir.clone(),
+                    system: String::new(),
+                    workbenches: Arc::new(
+                        hearth_workbench::builtin().expect("built-in packs parse"),
+                    ),
+                    selected: crate::workbenches::DEFAULT_SLUG.to_string(),
+                },
+            )
+        };
+        let first = new_runner();
+        let second = new_runner();
+
+        first
+            .run_turn(&TurnContext::default(), session, "first")
+            .expect("the first host runs the turn");
+        let refused = match second.host_for(session) {
+            Ok(_) => panic!("a live lease must refuse a second host"),
+            Err(error) => error,
+        };
+        assert_eq!(refused.kind(), hearth_core::ErrorKind::Conflict);
+        assert_eq!(
+            second.host_builds.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a refused host must not build an agent"
+        );
+
+        // Evicting the first host drops its `SessionLease`; only then may the
+        // second claim the session, and the epoch must advance.
+        first.hosts.lock().expect("hosts lock").remove(session);
+        let takeover = second
+            .host_for(session)
+            .expect("the released lease is free");
+        assert_eq!(takeover.lease.epoch(), 2);
+        drop(takeover);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
