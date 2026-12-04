@@ -21,6 +21,10 @@
 //!    "there are no skills" costs tokens on every request);
 //! 4. the `subagent` tool last, because it has to be built from the registry
 //!    it is about to join.
+//!
+//! `surfaces` owns the optional experts, skills and workbench phases. Their
+//! order is the order in `build`: a workbench may select experts and narrow
+//! skills, and it must narrow the registry before a child is handed a copy.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -33,7 +37,6 @@ use hearth_mcp::ToolDef;
 #[cfg(test)]
 use hearth_mcp::{CallResult, Content};
 use hearth_mcp::{Client, Server as McpServer};
-use hearth_skill::scan;
 #[cfg(test)]
 use hearth_skill::Set as SkillSet;
 #[cfg(test)]
@@ -51,6 +54,7 @@ use crate::bridges;
 mod executor;
 mod mcp;
 mod skills;
+mod surfaces;
 
 pub use executor::NoteLogger;
 use executor::{auto_verify_group, ExecutorRunner};
@@ -484,7 +488,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         }
     }
 
-    let mut registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
+    let registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
     // Memory is optional here: the CLI passes its server-backed tool, while a
     // host without memory simply does not offer the capability. It is still a
     // normal tool, so it gets an allow rule in every sandbox mode.
@@ -950,68 +954,8 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     }
 
     // --- Experts -----------------------------------------------------------
-    // One `expert` tool for the whole roster, registered only when the roster
-    // holds at least one summonable expert: an always-present tool that can only
-    // say "the roster is empty" costs tokens on every request.
-    let mut expert_set: Option<hearth_experts::Set> = None;
-    let expert_roots: Vec<PathBuf> = options
-        .cfg
-        .expert_roots()
-        .iter()
-        .map(|root| PathBuf::from(root.trim()))
-        .filter(|root| !root.as_os_str().is_empty())
-        .collect();
-    if !expert_roots.is_empty() {
-        for root in &expert_roots {
-            match hearth_experts::scan(root) {
-                Ok(set) => {
-                    if set.is_empty() {
-                        continue;
-                    }
-                    if let Some(existing) = &mut expert_set {
-                        notes.push(format!(
-                            "expert root {} ignored: the first roster with experts wins",
-                            root.display()
-                        ));
-                        let _ = existing;
-                    } else {
-                        expert_set = Some(set);
-                    }
-                }
-                Err(err) => notes.push(format!("expert roster {}: {err}", root.display())),
-            }
-        }
-    }
-    if let Some(pack) = options.workbench {
-        if !pack.experts.is_empty() {
-            if let Some(set) = expert_set.take() {
-                for name in set.missing_experts(&pack.experts) {
-                    notes.push(format!(
-                        "workbench {:?}: expert {:?} is not installed",
-                        pack.slug, name
-                    ));
-                }
-                expert_set = Some(set.select_experts(&pack.experts));
-            }
-        }
-    }
-    if let Some(set) = &expert_set {
-        if !bridges::expert_slugs(set).is_empty() {
-            registry.register_arc(Arc::new(bridges::ExpertTool::new(
-                set.clone(),
-                options.limits,
-            )));
-            // Reading a roster touches nothing outside this process, so every
-            // mode may do it. Without a rule the mode fallback decides, and in
-            // `read-only` and `workspace-write` the fallback is `deny`: the tool
-            // would be registered and unusable, which reads as a missing feature.
-            bridge_rules.push(hearth_tool::Rule::new(
-                bridges::EXPERT_TOOL_NAME,
-                "",
-                hearth_tool::ACTION_ALLOW,
-            ));
-        }
-    }
+    let expert_set = surfaces::find_experts(&options, &mut notes);
+    surfaces::register_expert_tool(&options, &registry, &mut bridge_rules, &expert_set);
 
     // --- Teams -------------------------------------------------------------
     // `team` spends money per worker, so it exists only when the operator asked
@@ -1034,124 +978,14 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     }
 
     // --- Skills ------------------------------------------------------------
-    let roots: Vec<PathBuf> = options
-        .cfg
-        .skill_roots()
-        .iter()
-        .map(|root| PathBuf::from(root.as_str().trim()))
-        .filter(|root| !root.as_os_str().is_empty())
-        .collect();
-    if !roots.is_empty() {
-        match scan(&roots) {
-            Ok(set) => {
-                let mut set = set;
-                for warning in &set.warnings {
-                    notes.push(format!("skill: {warning}"));
-                }
-                for skipped in &set.skipped {
-                    notes.push(format!("skill skipped: {skipped}"));
-                }
-                if let Some(pack) = options.workbench {
-                    if !pack.skills.is_empty() {
-                        for name in restrict_skills(&mut set, &pack.skills) {
-                            notes.push(format!(
-                                "workbench {:?}: skill {:?} is not installed",
-                                pack.slug, name
-                            ));
-                        }
-                    }
-                }
-                if !set.skills.is_empty() {
-                    registry.register(skill_tool(set, options.limits));
-                    // The skill tool only reads the operator-configured skill
-                    // roots. Like memory, it must stay available in every
-                    // sandbox mode; without this rule the confined modes fall
-                    // through to `deny` and advertise a tool that cannot run.
-                    bridge_rules.push(hearth_tool::Rule::new(
-                        SKILL_TOOL_NAME,
-                        "",
-                        hearth_tool::ACTION_ALLOW,
-                    ));
-                }
-            }
-            Err(err) => notes.push(format!("skill: scan: {}", err.message())),
-        }
-    }
+    surfaces::add_skills(&options, &registry, &mut bridge_rules, &mut notes);
 
     // --- Workbench (capability pack) ---------------------------------------
     // Applied *before* the team and subagent bridges, because both hand a copy
-    // of this registry to a child (below). Filtering afterwards would leave a
-    // delegated turn holding tools the pack denied — the one thing a deny list
-    // must not do.
-    let mut allowed: Option<BTreeSet<String>> = None;
-    if let Some(pack) = options.workbench {
-        let mut available = registry.names();
-        // Two names are registered below, once the policy exists. They count as
-        // available here so a pack may name them; the check at the end of this
-        // function catches the case where building one of them failed.
-        if team_wanted {
-            available.push(bridges::TEAM_TOOL_NAME.to_string());
-        }
-        if options.cfg.subagent.max_depth > 0 {
-            available.push(hearth_subagent::TOOL_NAME.to_string());
-        }
-        available.sort();
-        available.dedup();
-        let missing = hearth_workbench::missing_tools(pack, &available);
-        if !missing.is_empty() {
-            let listed = missing
-                .iter()
-                .map(|name| format!("{name:?}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let message = if missing.len() == 1 {
-                format!(
-                    "workbench {:?} requires tool {listed}, which this build does not provide",
-                    pack.slug
-                )
-            } else {
-                format!(
-                    "workbench {:?} requires tools {listed}, which this build does not provide",
-                    pack.slug
-                )
-            };
-            return Err(hearth_core::Error::new(
-                hearth_core::ErrorKind::Invalid,
-                message,
-            ));
-        }
-        let mut keep = hearth_workbench::effective_tools(pack, &available);
-        // `goal_end` is how the model tells the goal loop it is finished. A pack
-        // that forgot it would leave an open goal unable to close, so in goal
-        // mode it is kept even when the allow list omitted it — and said out
-        // loud, because a tool the pack did not ask for is the operator's
-        // business.
-        if options.goal
-            && !keep.iter().any(|name| name == "goal_end")
-            && registry.lookup("goal_end").is_some()
-        {
-            keep.push("goal_end".to_string());
-            notes.push(format!(
-                "workbench {:?}: goal_end kept in goal mode although the pack did not list it",
-                pack.slug
-            ));
-        }
-        allowed = Some(keep.iter().cloned().collect());
-        let kept: Vec<Arc<dyn Tool>> = keep
-            .iter()
-            .filter_map(|name| registry.lookup(name))
-            .collect();
-        let before = registry.len();
-        if kept.len() != before {
-            notes.push(format!(
-                "workbench {:?}: {} of {} tools",
-                pack.slug,
-                kept.len(),
-                before
-            ));
-            registry = Arc::new(Registry::new(kept));
-        }
-    }
+    // of this registry to a child. Filtering afterwards would leave a delegated
+    // turn holding tools the pack denied — the one thing a deny list must not do.
+    let (registry, allowed) =
+        surfaces::apply_workbench(&options, registry, team_wanted, &mut notes)?;
 
     // --- Policy ------------------------------------------------------------
     let base = hearth_tool::default_rules(&options.sandbox);

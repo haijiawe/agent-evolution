@@ -46,6 +46,13 @@ fn builtin_tools() -> Vec<Entry> {
 /// Returns a `&'static str` so every arm stays a literal: a `String` return type
 /// would force every arm to allocate for a caller that already owns the row it
 /// is building.
+/// The line a tool gets when no one wrote one for it.
+///
+/// This is a diagnostic, not a description. A test below requires every builtin
+/// to have its own line, so adding a tool without updating this table fails the
+/// build instead of silently shipping a row that says nothing.
+const UNDESCRIBED: &str = "这个构建注册的工具；没有为它写说明";
+
 fn describe_tool(name: &str) -> &'static str {
     match name {
         "fs_read" => "读工作区里的文件",
@@ -61,7 +68,9 @@ fn describe_tool(name: &str) -> &'static str {
         "worktree" => "在 git 里建、列、删工作树",
         "present" => "把一个文件交给操作者（登记路径，不改内容）",
         "todo_write" => "维护本轮的任务清单",
+        "progress" => "向操作者报告长任务的阶段进度；它不是一条对话消息",
         "environment" => "读 .hearth/environment.json 的 setup / verify 声明（只读，不执行）",
+        "verify" => "跑 .hearth/environment.json 声明的 test/lint/build；没有声明就是 unavailable，不是通过",
         "session_trace" => "按序号、类型或轮次读取当前会话的事件日志（只读）",
         "checkpoint" => "在 .hearth/checkpoints/ 里建、列、恢复或丢弃工作区快照；写盘前自动快照",
         "repo_map" => "只读地把工作区的定义与文件排成一张有预算的结构图",
@@ -81,7 +90,7 @@ fn describe_tool(name: &str) -> &'static str {
         "goal_end" => "声明目标的裁决（完成或受阻）",
         // A tool added later would otherwise show an empty line, and an empty
         // line reads like "nothing to say" rather than "not described yet".
-        _ => "这个构建注册的工具；没有为它写说明",
+        _ => UNDESCRIBED,
     }
 }
 
@@ -347,6 +356,19 @@ mod tests {
         assert!(!row.detail.contains("未启用"), "{}", row.detail);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_builtin_tool_has_its_own_description() {
+        let mut default = hearth_tool::Options::new(hearth_tool::DefaultLimits);
+        default.browser = hearth_tool::builtin::BrowserCheck::available();
+        for name in hearth_tool::names(&default) {
+            assert_ne!(
+                describe_tool(&name),
+                UNDESCRIBED,
+                "{name} fell through to the unnamed-tool line; add it to describe_tool"
+            );
+        }
     }
 
     #[test]
