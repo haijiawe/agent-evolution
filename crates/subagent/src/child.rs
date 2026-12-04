@@ -101,7 +101,7 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
 
 /// Mint a fresh child id: `<stamp>-<first 8 hex of a new random id>`. No
 /// collision with the parent is possible because a new random suffix is drawn.
-pub(crate) fn new_child_id(now_ms: i64) -> Result<String> {
+pub fn new_child_id(now_ms: i64) -> Result<String> {
     let id = new_id()?;
     let suffix: String = id.chars().take(8).collect();
     Ok(format!("{}-{}", format_stamp(now_ms), suffix))
@@ -300,6 +300,21 @@ pub fn is_child_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         && id != "."
         && id != ".."
+}
+
+/// Whether `id` may name a log under `<data_dir>/sessions`.
+///
+/// A parent session is not a child: the web mints `s_…` ids, and an underscore
+/// is legal in a file name. The only thing that matters here is that the value
+/// stays one path segment; refusing a parent by the child-id rule would make
+/// every web session unable to start a subagent.
+pub(crate) fn is_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && !id.contains('/')
+        && !id.contains('\\')
 }
 
 /// Reopen an existing child log for a cold resume. Fails when the id is not a

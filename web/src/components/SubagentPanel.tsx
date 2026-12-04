@@ -30,6 +30,12 @@ export interface SubagentPanelProps {
   onInterrupt?: (child: string) => Promise<void>;
   /** Create a new one-shot child. Omitted means no create button. */
   onSpawn?: (prompt: string) => Promise<void>;
+  /**
+   * Open this child's own transcript in the right-hand window. Omitted means
+   * the panel stays a directory: a page that cannot read child logs must not
+   * pretend a row is clickable.
+   */
+  onOpen?: (row: SubagentRow) => void;
 }
 
 function title(row: SubagentRow): string {
@@ -38,7 +44,7 @@ function title(row: SubagentRow): string {
   return parts.join(' · ');
 }
 
-export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: SubagentPanelProps) {
+export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn, onOpen }: SubagentPanelProps) {
   const [target, setTarget] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -170,6 +176,16 @@ export function SubagentPanel({ tree, error, onPrompt, onInterrupt, onSpawn }: S
             >
               {describeState(row)}
             </span>
+            {onOpen === undefined ? null : (
+              <button
+                type="button"
+                className="button subagent-action subagent-open"
+                aria-label={ui('查看 {v1} 的对话', { v1: row.name ?? row.sessionId })}
+                onClick={() => onOpen(row)}
+              >
+                {ui('对话')}
+              </button>
+            )}
             {onPrompt !== undefined && row.mode === 'continuable' ? (
               <button
                 type="button"

@@ -428,6 +428,10 @@ const PRESENT_FILE = 'gate-note.md';
 const PRESENT_MARKER = 'Browser Gate Preview';
 const GATE_TOOL_CALL = 'call_browser_gate';
 const PRESENT_TOOL_CALL = 'call_browser_present';
+// The child window test needs a prompt whose text is unique to the child log.
+// The scripted provider answers every turn with GATE_REPLY, so the prompt is
+// the fact that proves the window read the child's own file and not the parent.
+const SUBAGENT_PROMPT = 'BROWSER GATE CHILD';
 
 function lastUserText(request) {
   const messages = request.messages ?? [];
@@ -547,6 +551,15 @@ async function startServer(binary, temp, timeoutMs, provider) {
   const workspace = path.join(temp, 'workspace');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
+  // `--model fake` is a process argument for the server, but a child process
+  // started by the subagent route reads the config file instead. Seed the same
+  // line there so the browser gate can create a real child; the provider panel
+  // later overwrites this file as part of its own write-path check.
+  fs.writeFileSync(
+    path.join(home, 'config.json'),
+    `${JSON.stringify({ model: 'fake' }, null, 2)}\n`,
+    'utf8',
+  );
   const child = spawn(
     binary,
     ['web', '--model', 'fake', '--no-browser', '--addr', '127.0.0.1:0', '--sandbox', 'workspace-write'],
@@ -1556,6 +1569,127 @@ async function assertDeliveryAndTeams(cdp, timeoutMs) {
   return 'delivery empty read-only panel; team boards roster datalist and dispatch form';
 }
 
+/**
+ * The subagent window is the one surface where the browser must read a second
+ * session log without replacing the first. Create a real child through the
+ * footer form, open its transcript from the row, and pin both facts: the child
+ * prompt is visible in the window, and the parent transcript still has width
+ * behind it. jsdom can prove neither the second log read nor the geometry.
+ */
+async function assertSubagentWindow(cdp, timeoutMs, screenshotDir) {
+  const spawn = await cdp.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.subagents button'))
+      .find((node) => (node.textContent || '').trim() === '新建子代理');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!spawn) {
+    fail('browser-check: the subagent create button is missing');
+  }
+  await waitSelector(cdp, '.subagents-spawn-form .subagent-prompt-text', timeoutMs, 'subagent prompt box');
+  const typed = await cdp.evaluate(`(() => {
+    const input = document.querySelector('.subagents-spawn-form .subagent-prompt-text');
+    if (!(input instanceof HTMLTextAreaElement)) return '';
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(SUBAGENT_PROMPT)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  })()`);
+  if (typed !== SUBAGENT_PROMPT) {
+    fail(`browser-check: the subagent prompt box kept ${JSON.stringify(typed)}`);
+  }
+  const submitted = await cdp.evaluate(`(() => {
+    const form = document.querySelector('.subagents-spawn-form');
+    if (!form) return false;
+    const button = Array.from(form.querySelectorAll('button'))
+      .find((node) => (node.textContent || '').trim() === '创建');
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!submitted) {
+    fail('browser-check: the subagent create button never became clickable');
+  }
+
+  // The row reaches the catalogue before the child's model turn finishes; the
+  // window then pages the child log until the prompt is there.
+  await waitSelector(cdp, '.subagent-open', timeoutMs, 'the subagent conversation button');
+  const childLabel = await cdp.evaluate(
+    `(document.querySelector('.subagent-name')?.textContent || '').trim()`,
+  );
+  await clickSelector(cdp, '.subagent-open', timeoutMs, 'the subagent conversation button');
+  await waitVisible(cdp, '[data-testid="subagent-window"]', timeoutMs, 'the subagent window');
+  await waitForExpression(
+    cdp,
+    `(document.querySelector('[data-testid="subagent-window"]')?.innerText || '').includes(${JSON.stringify(SUBAGENT_PROMPT)})`,
+    30_000,
+    'the child prompt in the subagent window',
+  );
+
+  // The window slides in over 160ms. Measuring mid-animation reads the offset
+  // transform (`translateX(14px)`) as if the window were outside the viewport.
+  await new Promise((resolve) => setTimeout(resolve, 220));
+
+  const geometry = await cdp.evaluate(`(() => {
+    const win = document.querySelector('[data-testid="subagent-window"]');
+    const parent = document.querySelector('.screen-session .chatview-host, .screen-session .transcript');
+    if (!win || !parent) return { ok: false, why: 'window or parent transcript missing' };
+    const w = win.getBoundingClientRect();
+    const p = parent.getBoundingClientRect();
+    return {
+      ok: true,
+      windowWidth: Math.round(w.width),
+      rightGap: Math.round(window.innerWidth - w.right),
+      parentWidth: Math.round(p.width),
+      parentHeight: Math.round(p.height),
+    };
+  })()`);
+  if (!geometry.ok) {
+    fail(`browser-check: subagent window geometry: ${JSON.stringify(geometry)}`);
+  }
+  if (geometry.windowWidth < 360 || geometry.windowWidth > 480) {
+    fail(`browser-check: subagent window width is ${String(geometry.windowWidth)}px`);
+  }
+  if (geometry.rightGap !== 0) {
+    fail(`browser-check: subagent window is ${String(geometry.rightGap)}px from the right edge`);
+  }
+  // The window may cover the dock, never the whole centre column: the parent
+  // conversation is the context the reader opened the child to understand.
+  if (geometry.parentWidth < 200 || geometry.parentHeight < 200) {
+    fail(`browser-check: parent transcript is not still visible: ${JSON.stringify(geometry)}`);
+  }
+
+  const label = await cdp.evaluate(
+    `(document.querySelector('.subagent-window-title')?.textContent || '').trim()`,
+  );
+  if (label === '' || (childLabel !== '' && label !== childLabel)) {
+    fail(`browser-check: subagent window title is ${JSON.stringify(label)}, row name ${JSON.stringify(childLabel)}`);
+  }
+
+  // Keep visual evidence of the one surface the DOM tests cannot see: the
+  // window over the parent, with the child transcript inside it.
+  if (screenshotDir) {
+    await capture(cdp, path.join(screenshotDir, 'subagent-window-1440.png'));
+  }
+
+  await clickSelector(cdp, '[data-testid="subagent-window-close"]', timeoutMs, 'the subagent window close button');
+  await waitForExpression(
+    cdp,
+    `document.querySelector('[data-testid="subagent-window"]') === null`,
+    timeoutMs,
+    'the subagent window to close',
+  );
+  const parentAfter = await cdp.evaluate(`(() => {
+    const parent = document.querySelector('.screen-session .chatview-host, .screen-session .transcript');
+    return parent ? Math.round(parent.getBoundingClientRect().width) : 0;
+  })()`);
+  if (parentAfter !== geometry.parentWidth) {
+    fail(`browser-check: closing the child window changed the parent width from ${String(geometry.parentWidth)} to ${String(parentAfter)}`);
+  }
+  return `subagent window child=${JSON.stringify(label)} parent=${String(geometry.parentWidth)}px`;
+}
+
 /// Checks that the shell is usable without seeing it: every visible control has
 /// a name a screen reader can announce, form fields have a label, and there is
 /// exactly one main landmark. This is deliberately a page-wide gate rather than
@@ -1990,6 +2124,66 @@ async function assertPhone(cdp, timeoutMs) {
   return 'phone 320px header wraps all six tools; right slide-over opens and closes; composer holds the floor';
 }
 
+/**
+ * The phone form of the same window: full width, with a scrim, and a header
+ * that still has room for the title and both actions. A desktop-only window
+ * that clips its close button on a phone is not a window, it is a trap.
+ */
+async function assertSubagentWindowPhone(cdp, timeoutMs, screenshotDir) {
+  const opened = await cdp.evaluate(`(() => {
+    const button = document.querySelector('.subagent-open');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!opened) fail('browser-check: the phone subagent conversation button is missing');
+  await waitVisible(cdp, '[data-testid="subagent-window"]', timeoutMs, 'the phone subagent window');
+  await waitForExpression(
+    cdp,
+    `(document.querySelector('[data-testid="subagent-window"]')?.innerText || '').includes(${JSON.stringify(SUBAGENT_PROMPT)})`,
+    30_000,
+    'the child prompt in the phone subagent window',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const geometry = await cdp.evaluate(`(() => {
+    const win = document.querySelector('[data-testid="subagent-window"]');
+    const title = document.querySelector('.subagent-window-title');
+    const actions = document.querySelector('.subagent-window-actions');
+    const close = document.querySelector('[data-testid="subagent-window-close"]');
+    if (!win || !title || !actions || !close) return { ok: false };
+    const w = win.getBoundingClientRect();
+    const t = title.getBoundingClientRect();
+    const a = actions.getBoundingClientRect();
+    const c = close.getBoundingClientRect();
+    return {
+      ok: true,
+      width: Math.round(w.width),
+      left: Math.round(w.left),
+      titleRight: Math.round(t.right),
+      actionsLeft: Math.round(a.left),
+      closeVisible: c.width > 0 && c.right <= window.innerWidth + 1,
+    };
+  })()`);
+  if (!geometry.ok) fail('browser-check: the phone subagent window lost its header parts');
+  if (geometry.width < 300 || geometry.left > 1) {
+    fail(`browser-check: the phone subagent window is not full width: ${JSON.stringify(geometry)}`);
+  }
+  if (geometry.titleRight > geometry.actionsLeft + 1 || !geometry.closeVisible) {
+    fail(`browser-check: the phone subagent header overlaps its actions: ${JSON.stringify(geometry)}`);
+  }
+  if (screenshotDir) {
+    await capture(cdp, path.join(screenshotDir, 'subagent-window-320.png'));
+  }
+  await clickSelector(cdp, '[data-testid="subagent-window-close"]', timeoutMs, 'the phone subagent window close button');
+  await waitForExpression(
+    cdp,
+    `document.querySelector('[data-testid="subagent-window"]') === null`,
+    timeoutMs,
+    'the phone subagent window to close',
+  );
+  return `phone subagent window ${String(geometry.width)}px full-width, header intact`;
+}
+
 async function capture(cdp, file) {
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   if (!shot.data) fail(`browser-check: screenshot ${file} had no data`);
@@ -2100,6 +2294,7 @@ async function main() {
     checks.push(await assertCookie(cdp, opts.timeoutMs));
     checks.push(await assertWebSocket(cdp, opts.timeoutMs));
     checks.push(await assertUi(cdp, opts.timeoutMs));
+    checks.push(await assertSubagentWindow(cdp, opts.timeoutMs, evidenceDir));
     checks.push(await assertAccessibility(cdp));
     checks.push(await assertDiagnostics(cdp, opts.timeoutMs));
     checks.push(await assertIndex(cdp, opts.timeoutMs));
@@ -2125,6 +2320,7 @@ async function main() {
     const narrowFile = path.join(evidenceDir, `browser-gate-${stamp}-700.png`);
     checks.push(`screenshot 700x900 ${narrowFile} (${await capture(cdp, narrowFile)} bytes)`);
     checks.push(await assertPhone(cdp, opts.timeoutMs));
+    checks.push(await assertSubagentWindowPhone(cdp, opts.timeoutMs, evidenceDir));
     const phoneFile = path.join(evidenceDir, `browser-gate-${stamp}-320.png`);
     checks.push(`screenshot 320x900 ${phoneFile} (${await capture(cdp, phoneFile)} bytes)`);
     consoleFailures(cdp, { allowAbortedWebSocket: true });

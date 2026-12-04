@@ -16,7 +16,7 @@ public:
   - CatalogEntry / CATALOG_META / SUBAGENT_CATALOG_VERSION
   - Descriptor / Mode / ToolFilter / SUBAGENT_DESCRIPTOR_VERSION
   - is_agent_name / join_agent_path / parent_agent_path / NameError / ROOT_AGENT_NAME
-  - is_child_id / child_log_path / format_stamp
+  - is_child_id / new_child_id / child_log_path / format_stamp
   - Backend / ProcessBackend / BackendRequest / BackendOutcome / BACKEND_PROTOCOL_VERSION / DEFAULT_BACKEND_TIMEOUT
   - Node / Diagnostic / descendants / render_tree / resolve_name
   - Timing / of_log / of_child

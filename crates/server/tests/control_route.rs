@@ -466,6 +466,13 @@ fn a_new_subagent_gets_an_id_a_name_and_a_catalog_row_before_the_process_starts(
     let value: Value = serde_json::from_slice(&bytes).expect("json");
     assert_eq!(value["accepted"], json!(true));
     let child = value["child"].as_str().expect("child id").to_string();
+    // The spawn route must mint a child id, not a session id. The subagent
+    // runner rejects ids containing `_`, so an `s_…` value would pass this
+    // route, write a catalog row, and then fail in a process nobody can see.
+    assert!(
+        hearth_subagent::is_child_id(&child),
+        "spawn returned a non-child id: {child:?}"
+    );
     assert_eq!(value["name"], json!("agent-1"));
     assert!(value["log"].as_str().unwrap_or("").ends_with(".log"));
 

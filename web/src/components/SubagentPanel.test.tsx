@@ -120,6 +120,35 @@ describe('SubagentPanel', () => {
     unmount();
   });
 
+  it('opens the child transcript only when a viewer is wired', async () => {
+    const onOpen = vi.fn();
+    const view = mount(
+      <SubagentPanel
+        tree={tree([row({ sessionId: 'child-a', name: 'agent-1' })])}
+        onOpen={onOpen}
+      />,
+    );
+    const open = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '对话',
+    );
+    expect(open).toBeDefined();
+    interact(() => open?.click());
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'child-a' }));
+    view.unmount();
+  });
+
+  it('does not offer a transcript button without a viewer', () => {
+    const { container, unmount } = mount(
+      <SubagentPanel tree={tree([row({ sessionId: 'child-a', name: 'agent-1' })])} />,
+    );
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>('button')].some(
+        (button) => button.textContent === '对话',
+      ),
+    ).toBe(false);
+    unmount();
+  });
+
   it('prompts only a continuable child, with the trimmed text', async () => {
     const onPrompt = vi.fn(async () => undefined);
     const view = mount(

@@ -658,6 +658,77 @@ describe('正文里的文件链接要落在看得见的地方', () => {
     await flush();
   });
 });
+describe('SessionView 子代理窗口', () => {
+  it('打开子代理对话时，父会话的正文仍然挂在原地', async () => {
+    const childPage = {
+      ...eventsPage(['session/start']),
+      sessionId: 'child-a',
+      events: [
+        {
+          v: 1,
+          seq: 1,
+          id: 'child-e1',
+          ts: 1_700_000_000_000,
+          session: 'child-a',
+          type: 'user/message',
+          payload: { text: 'child-only question' },
+        },
+      ],
+    };
+    const api = fakeApi({
+      subagents: vi.fn(async () => ({
+        session: 'sess-1',
+        count: 1,
+        subagents: [
+          {
+            sessionId: 'child-a',
+            name: 'agent-1',
+            mode: 'one-shot',
+            path: 'lead/agent-1',
+            depth: 1,
+            timing: { settledMs: 1200, active: false, turns: 1 },
+            children: [],
+          },
+        ],
+      })),
+      events: vi.fn(async (id: string) =>
+        id === 'child-a' ? childPage : eventsPage(['session/start']),
+      ),
+    });
+    const view = mountView(api);
+
+    await waitFor(() => (view.container.textContent ?? '').includes('agent-1'));
+    const open = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === '对话',
+    );
+    if (open === undefined) throw new Error('no 对话 button');
+    interact(() => open.click());
+
+    await waitFor(() => document.querySelector('[data-testid="subagent-window"]') !== null);
+    await waitFor(() =>
+      (document.querySelector('[data-testid="subagent-window"]')?.textContent ?? '').includes(
+        'child-only question',
+      ),
+    );
+    expect(api.events).toHaveBeenCalledWith('child-a', 0, 1000);
+    // The parent transcript is still in the document: the window is an extra
+    // surface, not a route change that replaced the centre column.
+    expect(
+      view.container.querySelector('.screen-session .transcript, .screen-session .chatview-host'),
+    ).not.toBeNull();
+
+    const close = document.querySelector<HTMLButtonElement>('[data-testid="subagent-window-close"]');
+    if (close === null) throw new Error('no close button');
+    interact(() => close.click());
+    await waitFor(() => document.querySelector('[data-testid="subagent-window"]') === null);
+    expect(
+      view.container.querySelector('.screen-session .transcript, .screen-session .chatview-host'),
+    ).not.toBeNull();
+
+    view.unmount();
+  });
+});
+
 describe('SessionView 首屏读取失败', () => {
   it('读不到会话时是「读取失败 + 重试」，点一下真的重读', async () => {
     let calls = 0;

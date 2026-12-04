@@ -30,7 +30,7 @@ pub const DEFAULT_REASON: &str = "archived by the operator";
 /// hiding one. It matters for the common case of asking about a session that
 /// never ran.
 pub fn is_archived(data_dir: &Path, session_id: &str) -> Result<bool> {
-    if !crate::child::is_child_id(session_id) {
+    if !crate::child::is_session_id(session_id) {
         return Err(Error::new(
             ErrorKind::Invalid,
             format!("not a session id: {session_id:?}"),
@@ -157,6 +157,16 @@ mod tests {
         start(&dir, "s-1", None);
         assert!(!is_archived(&dir, "s-1").expect("check"));
         assert!(admit(&dir, "s-1").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_web_session_with_an_underscore_is_admitted() {
+        // The web mints `s_…` session ids. Parent checks must accept that shape,
+        // or every browser-created session fails before its first child.
+        let dir = scratch("web-parent");
+        start(&dir, "s_ke8p9ff94zepyggy40wapv0mpr", None);
+        assert!(admit(&dir, "s_ke8p9ff94zepyggy40wapv0mpr").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -10,7 +10,7 @@ import type { CapabilityReport } from '../api/capabilities';
 import type { Goal } from '../api/goal';
 import { currentRound } from '../api/goal';
 import type { ApprovalDecision } from '../api/types';
-import type { SubagentTree } from '../api/subagents';
+import type { SubagentRow, SubagentTree } from '../api/subagents';
 import { SessionStore } from '../state/sessionStore';
 import type { Row } from '../state/rows';
 import type { WorkbenchesStore } from '../state/workbenches';
@@ -27,6 +27,7 @@ import { sessionStatus, type SessionStatusInput } from '../state/sessionStatus';
 import { workspaceName } from './nav/format';
 import { StatusBar } from './StatusBar';
 import { SubagentPanel } from './SubagentPanel';
+import { SubagentWindow } from './SubagentWindow';
 import { TeamBoards } from './TeamBoards';
 import { UsagePanel } from './UsagePanel';
 import { DeliveryPanel } from './DeliveryPanel';
@@ -250,6 +251,15 @@ export function SessionView({
   const [subagents, setSubagents] = useState<SubagentTree | null>(null);
   const [subagentError, setSubagentError] = useState<string | null>(null);
   const [subagentAttempt, setSubagentAttempt] = useState(0);
+  // The child whose own log is open in the right-hand window. This is a view,
+  // not a route: the parent transcript stays mounted and keeps its scroll.
+  const [watchingSubagent, setWatchingSubagent] = useState<SubagentRow | null>(null);
+  const openSubagentWindow = useCallback((row: SubagentRow) => {
+    setWatchingSubagent(row);
+  }, []);
+  const closeSubagentWindow = useCallback(() => {
+    setWatchingSubagent(null);
+  }, []);
   useEffect(() => {
     if (settled === null) return;
     let live = true;
@@ -615,6 +625,7 @@ export function SessionView({
             await api.spawnSubagent(sessionId, { prompt });
             setSubagentAttempt((previous) => previous + 1);
           }}
+          onOpen={openSubagentWindow}
         />
 
         <DeliveryPanel
@@ -710,6 +721,22 @@ export function SessionView({
       ? createPortal(<PlanStrip plan={plan} onOpen={onOpenPlan} />, planSummarySlot)
       : null;
 
+  // The child transcript is a window over the right dock, not a replacement
+  // for the parent. It portals to <body> so the dock's overflow and width
+  // cannot clip it; the parent column underneath is untouched.
+  const subagentWindow =
+    watchingSubagent === null
+      ? null
+      : createPortal(
+          <SubagentWindow
+            api={api}
+            child={watchingSubagent}
+            live={watchingSubagent.timing?.active === true}
+            onClose={closeSubagentWindow}
+          />,
+          document.body,
+        );
+
   return (
     <main className="screen screen-session">
       {/* 标题是会话的第一句话，不是它的编号。还没发过消息的会话没有标题，
@@ -767,6 +794,7 @@ export function SessionView({
       {dock}
       {planSummary}
       {planDock}
+      {subagentWindow}
       {utility !== null && (
         <Suspense fallback={null}>
           <SessionUtilities

@@ -1740,7 +1740,16 @@ impl Server {
         }
         let name = hearth_subagent::names::reserve(&names, None)
             .map_err(|error| ApiFailure::new(500, code::INTERNAL, error.message()))?;
-        let child = hearth_core::new_id()
+        // A child id is not a session id: subagent paths enforce the
+        // `<stamp>-<hex>` shape, and a session-shaped `s_…` id would be refused
+        // by `hearth subagent start` after the catalog row had already been
+        // written. Mint the child-shaped id here, from the same rule the
+        // subagent runner uses.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or(0);
+        let child = hearth_subagent::new_child_id(now_ms)
             .map_err(|error| ApiFailure::new(500, code::INTERNAL, error.message()))?;
         let request = crate::control_route::SubagentSpawnRequest {
             prompt,

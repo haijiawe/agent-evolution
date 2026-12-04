@@ -23,7 +23,7 @@ use std::path::Path;
 use hearth_core::event::EventType;
 use hearth_core::{Error, ErrorKind, Result};
 
-use crate::child::{child_log_path, is_child_id};
+use crate::child::{child_log_path, is_child_id, is_session_id};
 use crate::names::ROOT_AGENT_NAME;
 
 /// How many hops up the tree a walk may take. A real delegation depth is capped
@@ -131,7 +131,7 @@ fn parent_of(data_dir: &Path, session_id: &str) -> Result<Option<String>> {
 /// that is not shaped like a session id is [`ErrorKind::Invalid`] and is never
 /// joined onto a path.
 pub fn ancestry(data_dir: &Path, child_id: &str) -> Result<Vec<String>> {
-    if !is_child_id(child_id) {
+    if !is_session_id(child_id) {
         return Err(Error::new(
             ErrorKind::Invalid,
             format!("not a session id: {child_id:?}"),
@@ -151,7 +151,7 @@ pub fn ancestry(data_dir: &Path, child_id: &str) -> Result<Vec<String>> {
         let Some(parent) = parent_of(data_dir, &current)? else {
             return Ok(chain);
         };
-        if !is_child_id(&parent) {
+        if !is_session_id(&parent) {
             return Err(Error::new(
                 ErrorKind::Invalid,
                 format!("the session/start of {current} names an unusable parent {parent:?}"),
