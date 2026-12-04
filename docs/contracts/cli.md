@@ -990,6 +990,9 @@ over and increments the epoch. Before a turn the host re-reads the epoch and
 refuses to continue if it changed, so an old host cannot write into a session that
 has moved on. The lease is coordination state, not a conversation event: it is
 never appended to the JSONL log, and deleting it does not change history.
+`hearth chat` claims the same lease for the lifetime of the command, including
+`--resume`, `--continue` and every round of a goal, so a chat and a web host (or
+two chats) cannot advance one session at the same time.
 
 **Recovering after a crash.** When `hearth web` starts and reuses a session, it
 checks the log for a turn with no `turn/end`. If the lease is free — meaning the

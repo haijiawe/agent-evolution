@@ -217,7 +217,9 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      第二个宿主得到 `Conflict`，不构建 agent；宿主被淘汰或进程死亡后锁由内核释放，
      下一个宿主接管并递增 epoch。每轮开始前 `ensure_current` 重读 epoch，旧宿主
      拒绝继续写。测试覆盖独占、释放后接管、epoch 递增、未知租约文件 fail closed，
-     以及两个 `WebRunner` 争同一会话。
+     以及两个 `WebRunner` 争同一会话。`hearth chat` 也在整个命令生命周期里认领
+     同一份租约，覆盖 `--resume`、`--continue` 和 goal 的每一轮，所以 chat 与 web
+     不能同时推进同一个会话。
    - **已落地重启恢复第一切片**：`hearth web` 启动并复用会话时，若日志里最后一轮
      没有 `turn/end` 且租约空闲（旧宿主已死或已退出），追加一条
      `turn/end {reason:"cancelled", cancelledBy:"cli:recovery"}`，并在打印 URL

@@ -23,6 +23,7 @@ use hearth_tool::{ApprovalRequest, Approver, Call as ToolCall};
 use serde_json::{json, Value};
 
 use crate::reorder_flags;
+use crate::resident::SessionLease;
 use crate::{goalcmd, one_line};
 
 const EXIT_OK: i32 = 0;
@@ -448,6 +449,14 @@ fn run_inner(
         opts.session.clone()
     } else {
         new_session_id().map_err(|e| runtime_error_str(stderr, &format!("{e}")))?
+    };
+    // `hearth chat` is a resident host too: it can append turns, recover an open
+    // one, and pursue a goal. Claim the same lease `hearth web` claims so two
+    // processes cannot advance one session at the same time. The guard lives
+    // until this command returns, not merely until the first turn ends.
+    let _lease = match SessionLease::acquire(std::path::Path::new(&cfg.data_dir), &session_id) {
+        Ok(lease) => lease,
+        Err(error) => return Err(runtime_error_str(stderr, error.message())),
     };
     if let Some(remote) = &remote {
         let result = if opts.ssh_fs {
