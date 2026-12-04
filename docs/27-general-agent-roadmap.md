@@ -254,8 +254,8 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      `attempt` / `retryOf`，失败轮次不改写。最后一轮的 runner 还活着时 `409`；
      宿主已死留下的开放轮次先以 `reason="interrupted"` 收尾再重试；已完成轮次
      `409`，避免重复副作用。会话页在最后一轮为 `error` / `cancelled` /
-     `interrupted` 且空闲时显示“重试上一轮”，只显示一个动作，点击一次只发一个
-     带新幂等键的请求。
+     `interrupted` 且空闲时显示“继续这一轮”“重试上一轮”“放弃这一轮”，点击一次只发一个
+     带新幂等键的请求；继续发一条明确的新用户消息，重试沿用原提示词，放弃只收起本机提示。
    - **已落地工具边界第一层**：崩溃留下的 `tool/call` 没有 `tool/result` 时，
      下一次模型请求会在线上补一条 `interrupted ... side effect may or may not
      have happened` 的工具结果，并把没有对应调用的孤立结果从请求里去掉；日志
@@ -268,8 +268,8 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      记录而不跑第二次，`started` 无结果返回 `idempotency_ambiguous` 而不是猜，
      不同命令/scope 复用 key 返回 `idempotency_conflict`。身份含会话、workspace、
      命令、超时、沙箱/远端 scope 与 escalation；没有 receipt store 的轮次带 key
-     会被 `idempotency_unavailable` 拒绝。崩溃留下的 `started` 永远报告为
-     ambiguous，本地 receipt 不假装能证明未记录的效果。契约见
+     会被 `idempotency_unavailable` 拒绝。崩溃留下的 `started` 只要 receipt 还在就报告为
+     ambiguous；30 天保留期过后这个 key 不再被识别，本地 receipt 不假装能证明未记录的效果。契约见
      `docs/contracts/cli.md` 的 `shell` 段。
    - **已落地 `job start` 的 side-effect receipt**：带 `idempotencyKey` 的
      start 在发出进程或 daemon 请求之前认领 key，返回后记录结果（含 job id）；
