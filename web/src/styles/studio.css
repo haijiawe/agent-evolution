@@ -398,6 +398,16 @@
   .screen-session .chatview-host {
     min-height: min(240px, 40vh);
   }
+
+  /* On a phone the utility panels can make the page much taller than the
+   * viewport. Without this the composer — the only way to answer — sits at the
+   * very bottom, past the delivery form and the team board. Keep it in reach
+   * while the page scrolls behind it. */
+  .screen-session .composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+  }
 }
 
 /* A 400px chat column still carries the full header: return, status, title,

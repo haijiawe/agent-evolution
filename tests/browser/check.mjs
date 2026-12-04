@@ -1794,6 +1794,13 @@ async function assertPhone(cdp, timeoutMs) {
       }).map((el) => (el.textContent || '').trim()),
       scrollWidth: document.documentElement.scrollWidth,
       clientWidth: document.documentElement.clientWidth,
+      viewportHeight: window.innerHeight,
+      composer: (() => {
+        const el = document.querySelector('.composer');
+        if (el === null) return null;
+        const r = rect(el);
+        return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height), position: getComputedStyle(el).position };
+      })(),
       bars: (() => {
         const one = (sel) => {
           const el = document.querySelector(sel);
@@ -1828,7 +1835,16 @@ async function assertPhone(cdp, timeoutMs) {
   if (bars.detail !== null && bars.host !== null && bars.detail.bottom > bars.host.bottom + 1) {
     fail(`browser-check: phone reading-mode bar overflows the chat host: ${JSON.stringify(layout)}`);
   }
-  return 'phone 320px header wraps all six tools; conversation and reading modes keep their floor';
+  if (layout.composer === null || layout.composer.position !== 'sticky') {
+    fail(`browser-check: phone composer is not pinned while the page scrolls: ${JSON.stringify(layout)}`);
+  }
+  if (layout.composer.top < layout.head.bottom - 1) {
+    fail(`browser-check: phone composer covers the session header: ${JSON.stringify(layout)}`);
+  }
+  if (layout.composer.bottom > layout.viewportHeight + 1 || layout.composer.bottom < layout.viewportHeight - 2) {
+    fail(`browser-check: phone composer is not sitting on the viewport edge: ${JSON.stringify(layout)}`);
+  }
+  return 'phone 320px header wraps all six tools; conversation and composer keep their floor';
 }
 
 async function capture(cdp, file) {
