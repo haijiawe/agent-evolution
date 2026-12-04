@@ -1741,7 +1741,48 @@ async function assertNarrow(cdp, timeoutMs) {
   if (overflow.formRight !== null && overflow.formRight > overflow.viewport + 1) {
     fail(`browser-check: the PR form is clipped at 700px: ${JSON.stringify(overflow)}`);
   }
-  return 'narrow 700px drawer button visible; delivery and team forms fit the viewport';
+  // Below 1024px the right dock becomes a slide-over instead of a track, but
+  // it must remain reachable from the header. The mask is the only way back
+  // out that does not depend on a keyboard.
+  await waitVisible(cdp, '[data-testid="session-right-toggle"]', timeoutMs, '700 right toggle');
+  await cdp.evaluate(
+    `document.querySelector('[data-testid="session-right-toggle"]').click(); true`,
+  );
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const el = document.querySelector('[data-testid="frame-right"]');
+      return el !== null && el.classList.contains('frame-right-overlay')
+        && el.getAttribute('data-right-open') === 'true'
+        && el.getBoundingClientRect().width >= 500;
+    })()`,
+    timeoutMs,
+    'the 700px right slide-over',
+  );
+  const overlay = await cdp.evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="frame-right"]');
+    const mask = document.querySelector('[data-testid="frame-right-mask"]');
+    return {
+      dialog: panel?.getAttribute('role') || '',
+      modal: panel?.getAttribute('aria-modal') || '',
+      mask: mask !== null && getComputedStyle(mask).display !== 'none',
+    };
+  })()`);
+  if (overlay.dialog !== 'dialog' || overlay.modal !== 'true' || !overlay.mask) {
+    fail(`browser-check: the 700px right overlay is not modal: ${JSON.stringify(overlay)}`);
+  }
+  await cdp.evaluate(`document.querySelector('[data-testid="frame-right-mask"]').click(); true`);
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const el = document.querySelector('[data-testid="frame-right"]');
+      return el !== null && el.getAttribute('data-right-open') === 'false'
+        && getComputedStyle(el).visibility === 'hidden';
+    })()`,
+    timeoutMs,
+    'the 700px right slide-over to close from its mask',
+  );
+  return 'narrow 700px drawer button visible; right slide-over opens and closes; forms fit';
 }
 
 /// A phone-width chat column is where the six session tools stop fitting on one
@@ -1760,6 +1801,10 @@ async function assertPhone(cdp, timeoutMs) {
   // screenshot shows the header and the first rows instead of a mid-scroll
   // frame with the task bar covering the reading-mode bar.
   await cdp.evaluate(`(() => {
+    // The 700px slide-over returns focus to its toggle. If that focus survives
+    // the resize, the browser scrolls the session column sideways to reveal a
+    // control that is now off-screen, which shifts every header rect.
+    document.activeElement?.blur();
     document.querySelector('.chatview-stage')?.scrollTo(0, 0);
     document.querySelector('.screen-session')?.scrollTo(0, 0);
   })()`);
@@ -1777,7 +1822,7 @@ async function assertPhone(cdp, timeoutMs) {
     const headStyle = head === null ? null : getComputedStyle(head);
     return {
       tools: tools.length,
-      head: headRect === null ? null : { top: Math.round(headRect.top), bottom: Math.round(headRect.bottom), height: Math.round(headRect.height), cssHeight: headStyle.height, minHeight: headStyle.minHeight, flexWrap: headStyle.flexWrap, inline: head.getAttribute('style') },
+      head: headRect === null ? null : { left: Math.round(headRect.left), right: Math.round(headRect.right), top: Math.round(headRect.top), bottom: Math.round(headRect.bottom), height: Math.round(headRect.height), cssHeight: headStyle.height, minHeight: headStyle.minHeight, flexWrap: headStyle.flexWrap, inline: head.getAttribute('style'), scrollLeft: head.scrollLeft },
       toolRects: tools.map((el) => {
         const r = rect(el);
         return { text: (el.textContent || '').trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) };
@@ -1844,7 +1889,61 @@ async function assertPhone(cdp, timeoutMs) {
   if (layout.composer.bottom > layout.viewportHeight + 1 || layout.composer.bottom < layout.viewportHeight - 2) {
     fail(`browser-check: phone composer is not sitting on the viewport edge: ${JSON.stringify(layout)}`);
   }
-  return 'phone 320px header wraps all six tools; conversation and composer keep their floor';
+  // The phone header keeps one visible entry to the slide-over; inside it the
+  // five tabs lose their labels, so each tab must still carry an accessible
+  // name and the close button must return focus to the toggle.
+  await waitVisible(cdp, '[data-testid="session-right-toggle"]', timeoutMs, 'phone right toggle');
+  await cdp.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="session-right-toggle"]');
+    el.focus();
+    el.click();
+    return true;
+  })()`);
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const el = document.querySelector('[data-testid="frame-right"]');
+      return el !== null && el.getAttribute('data-right-open') === 'true'
+        && el.getBoundingClientRect().left <= 1
+        && el.getBoundingClientRect().width >= window.innerWidth - 1;
+    })()`,
+    timeoutMs,
+    'the phone right slide-over',
+  );
+  const dock = await cdp.evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="dock-panel"]');
+    const tabs = [...document.querySelectorAll('[data-testid^="dock-tab-"]')];
+    const close = document.querySelector('[data-testid="dock-close"]');
+    return {
+      tabs: tabs.length,
+      unnamed: tabs.filter((el) => !(el.getAttribute('aria-label') || '').trim()).length,
+      clipped: tabs.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width < 1 || r.left < -1 || r.right > window.innerWidth + 1;
+      }).length,
+      close: close !== null && close.getBoundingClientRect().width > 0,
+      focus: document.activeElement?.getAttribute('data-testid') || '',
+    };
+  })()`);
+  if (dock.tabs !== 5 || dock.unnamed > 0 || dock.clipped > 0 || !dock.close) {
+    fail(`browser-check: the phone right slide-over is not usable: ${JSON.stringify(dock)}`);
+  }
+  if (dock.focus !== 'dock-close') {
+    fail(`browser-check: opening the phone right slide-over did not move focus: ${JSON.stringify(dock)}`);
+  }
+  await cdp.evaluate(`document.querySelector('[data-testid="dock-close"]').click(); true`);
+  await waitForExpression(
+    cdp,
+    `(() => {
+      const el = document.querySelector('[data-testid="frame-right"]');
+      return el !== null && el.getAttribute('data-right-open') === 'false'
+        && getComputedStyle(el).visibility === 'hidden'
+        && document.activeElement?.getAttribute('data-testid') === 'session-right-toggle';
+    })()`,
+    timeoutMs,
+    'the phone right slide-over to close and return focus',
+  );
+  return 'phone 320px header wraps all six tools; right slide-over opens and closes; composer holds the floor';
 }
 
 async function capture(cdp, file) {

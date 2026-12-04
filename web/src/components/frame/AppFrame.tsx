@@ -70,6 +70,16 @@ export interface AppFrameProps {
    * （让位规则），全屏是操作者明确要的例外，所以这里单独算。
    */
   rightFullscreen?: boolean;
+  /**
+   * Below the wide layout the right column becomes a slide-over instead of a
+   * grid track. The occupant stays mounted (open editors keep their drafts),
+   * but it covers the centre only while `rightOverlayOpen` is true.
+   */
+  rightOverlay?: boolean;
+  /** Whether the slide-over is open. Ignored unless `rightOverlay`. */
+  rightOverlayOpen?: boolean;
+  /** Called when the slide-over mask or Escape asks to close it. */
+  onRightOverlayClose?(): void;
 }
 
 /** Read the frame width from the window; jsdom reports 0 box widths. */
@@ -90,10 +100,15 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
     onCollapsedChange,
     onRightWidthChange,
     rightFullscreen = false,
+    rightOverlay = false,
+    rightOverlayOpen = false,
+    onRightOverlayClose,
   } = props;
 
   const [viewport, setViewport] = useState<number>(readViewport);
   const [dragging, setDragging] = useState(false);
+  const rightRef = useRef<HTMLDivElement | null>(null);
+  const overlayReturnFocus = useRef<HTMLElement | null>(null);
 
   // Track the window width (the real frame is the window in this milestone).
   useEffect(() => {
@@ -111,6 +126,8 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
   // when the caller has it un-collapsed.
   const drawerOpen = drawer && !collapsed;
   const hasRight = right !== null && right !== undefined;
+  const overlay = hasRight && rightOverlay;
+  const overlayOpen = overlay && rightOverlayOpen;
 
   const rightPreference = rightWidth ?? Math.round(viewport * RIGHTBAR_DEFAULT_RATIO);
 
@@ -124,13 +141,17 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
 
   const frameWidth = viewport || SIDEBAR_DEFAULT + CENTER_MIN + RIGHTBAR_MIN;
   // 全屏只在宽屏有意义：抽屉模式下右栏本来就收着，不给它让位。
-  const fullscreen = hasRight && rightFullscreen && !drawer;
+  const fullscreen = hasRight && rightFullscreen && !drawer && !overlay;
   // The right track exists only when there is a right occupant and it can fit.
-  const rightTrack = fullscreen
-    ? Math.max(0, frameWidth - sidebarTrack)
-    : hasRight
-      ? computeColumns(frameWidth, collapsed ? 0 : sidebarWidth, rightPreference, SIDEBAR_COLLAPSED).rightbar
-      : 0;
+  // An overlay owns no track: the centre keeps its width and the panel slides
+  // over it.
+  const rightTrack = overlay
+    ? 0
+    : fullscreen
+      ? Math.max(0, frameWidth - sidebarTrack)
+      : hasRight
+        ? computeColumns(frameWidth, collapsed ? 0 : sidebarWidth, rightPreference, SIDEBAR_COLLAPSED).rightbar
+        : 0;
 
   const centerMin = rightTrack === 0 || fullscreen ? 0 : CENTER_MIN;
   const gridTemplateColumns = drawer
@@ -208,6 +229,46 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
     onRightWidthChangeRef.current?.(Math.round(base + delta));
   }, [rightWidth, rightTrack, rightPreference]);
 
+  // ---- slide-over focus & dismissal --------------------------------------
+  // The panel is a dialog only while it covers the centre. Escape closes it and
+  // focus returns to the control that opened it; without the return, focus would
+  // sit inside a hidden track after the panel closes.
+  useEffect(() => {
+    if (!overlayOpen) return;
+    overlayReturnFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rightRef.current?.querySelector<HTMLElement>('[data-testid="dock-close"]')?.focus();
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onRightOverlayClose?.();
+        return;
+      }
+      if (event.key !== 'Tab' || rightRef.current === null) return;
+      // Keep Tab inside the dialog. Hidden tabpanels are skipped because their
+      // controls are not part of the current panel.
+      const focusable = [...rightRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )].filter((element) => element.closest('[hidden]') === null);
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (first === undefined || last === undefined) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      overlayReturnFocus.current?.focus();
+    };
+  }, [overlayOpen, onRightOverlayClose]);
+
   // ---- grid style ---------------------------------------------------------
   const frameStyle: CSSProperties = useMemo(() => ({
     gridTemplateColumns,
@@ -220,6 +281,7 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
     dragging ? 'frame-dragging' : '',
     drawer ? 'frame-drawer' : '',
     collapsed ? 'frame-collapsed' : '',
+    overlayOpen ? 'frame-right-open' : '',
   ].filter(Boolean).join(' ');
 
   return (
@@ -267,12 +329,25 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
         </button>
       )}
       <div className="frame-centre" data-testid="frame-centre">{children}</div>
+      {overlayOpen && (
+        <div
+          className="frame-right-mask"
+          data-testid="frame-right-mask"
+          aria-hidden="true"
+          onClick={() => onRightOverlayClose?.()}
+        />
+      )}
       {hasRight && (
         <div
-          className="frame-right"
+          ref={rightRef}
+          className={overlay ? 'frame-right frame-right-overlay' : 'frame-right'}
           data-testid="frame-right"
-          data-right-open={rightTrack > 0}
+          data-right-open={overlay ? overlayOpen : rightTrack > 0}
+          data-right-overlay={overlay || undefined}
           data-fullscreen={fullscreen || undefined}
+          role={overlay ? 'dialog' : undefined}
+          aria-modal={overlayOpen || undefined}
+          aria-label={overlay ? ui('停靠面板') : undefined}
         >
           {right}
         </div>

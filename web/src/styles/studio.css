@@ -1050,6 +1050,29 @@ section.capabilities {
   color: var(--text-muted);
 }
 
+/* Phone slide-over: a 200px tree beside a 120px editor is not a work surface.
+ * The tree covers the editor completely, and picking a file closes it. The
+ * toolbar above stays reachable as the toggle. The inline track is overridden
+ * only inside this container query, so the 700px slide-over keeps the split. */
+.wb-dock.wb-compact .wb-body {
+  position: relative;
+}
+
+@container work-surface (max-width: 520px) {
+  .wb-dock.wb-compact .wb-body {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .wb-dock.wb-compact .wb-pane-tree {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    width: 100%;
+    border-right: 0;
+    box-shadow: var(--shadow-drawer);
+  }
+}
+
 .wb-dock .wb-toolbar::-webkit-scrollbar {
   display: none;
 }
@@ -1643,13 +1666,6 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
 
   .nav-form {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 899px) {
-  /* 画布在 900px 以下根本不出现，留一个点不开的图标只会让人以为坏了。 */
-  .hs-right {
-    display: none;
   }
 }
 

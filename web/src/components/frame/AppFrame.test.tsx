@@ -221,4 +221,58 @@ describe('AppFrame', () => {
     expect(view.container.querySelector('[data-testid="frame-centre"]')?.textContent).toContain('中列');
     view.unmount();
   });
+
+  // 1024 is the wide-layout line; 800 still has the sidebar rail but cannot
+  // afford a third 300px column. The dock must remain reachable there, so it
+  // slides over the centre instead of disappearing with the track.
+  it('a right slide-over owns no track and closes through its mask', () => {
+    setViewport(800);
+    const onClose = vi.fn();
+    const view = mount(
+      <AppFrame
+        sidebar={<nav />}
+        collapsed
+        right={<aside>右栏</aside>}
+        rightOverlay
+        rightOverlayOpen
+        onRightOverlayClose={onClose}
+      >
+        <main>中列</main>
+      </AppFrame>,
+    );
+    const right = view.container.querySelector('[data-testid="frame-right"]') as HTMLElement;
+    expect(right.className).toContain('frame-right-overlay');
+    expect(right.getAttribute('data-right-open')).toBe('true');
+    expect(right.getAttribute('role')).toBe('dialog');
+    expect(right.getAttribute('aria-modal')).toBe('true');
+    // The centre is not narrowed by a track that the overlay does not own.
+    const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
+    expect(frame.style.gridTemplateColumns).toContain('minmax(0px, 0px)');
+    expect(view.container.querySelector('[data-testid="frame-grip-right"]')).toBeNull();
+    const mask = view.container.querySelector<HTMLElement>('[data-testid="frame-right-mask"]');
+    expect(mask).not.toBeNull();
+    interact(() => mask?.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // Escape is the keyboard equivalent of the mask; it does not leak to the
+    // conversation behind the dialog.
+    interact(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it('a closed slide-over is out of sight and has no mask', () => {
+    setViewport(700);
+    const view = mount(
+      <AppFrame sidebar={<nav />} right={<aside />} rightOverlay rightOverlayOpen={false}>
+        <main />
+      </AppFrame>,
+    );
+    const right = view.container.querySelector('[data-testid="frame-right"]') as HTMLElement;
+    expect(right.getAttribute('data-right-open')).toBe('false');
+    expect(right.hasAttribute('aria-modal')).toBe(false);
+    expect(view.container.querySelector('[data-testid="frame-right-mask"]')).toBeNull();
+    view.unmount();
+  });
 });

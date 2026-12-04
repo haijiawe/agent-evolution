@@ -14,7 +14,12 @@
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
+  /* `clip`, not `hidden`: a closed slide-over sits off the right edge, and
+     `hidden` is still a scroll container. When focus returned to the header
+     toggle the browser scrolled the whole frame sideways to reveal it, which
+     pushed the centre column off-screen. `clip` forbids that scroll outright. */
   overflow: hidden;
+  overflow: clip;
   /* 画布是导航面（DSH 实测 rgb(27,27,28)），中列是浮在它上面的一张卡片。 */
   background: var(--bg-nav);
   color: var(--text);
@@ -197,6 +202,63 @@
 @media (prefers-reduced-motion: reduce) {
   .frame-sidebar-drawer,
   .frame-drawer.frame-collapsed .frame-sidebar-drawer {
+    transition: none;
+  }
+}
+
+/* Below the wide layout the panel is a slide-over: it owns no grid track, so
+ * the centre keeps the width it had, and only the open state lets it cover the
+ * centre. It stays mounted while closed (drafts and scroll survive) but leaves
+ * the tab order and the accessibility tree. */
+.frame-right.frame-right-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  z-index: 74;
+  width: min(680px, calc(100vw - 48px));
+  border-left: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-drawer);
+  transform: translateX(100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 200ms ease-in-out, visibility 0s linear 200ms;
+}
+
+.frame-right.frame-right-overlay[data-right-open='true'] {
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 200ms ease-in-out, visibility 0s;
+}
+
+.frame-right-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 73;
+  background: var(--scrim);
+}
+
+/* The sidebar's "open" button sits at the leading edge of the centre. With the
+ * right slide-over open at 700px, the panel starts 48px in and the button's
+ * right edge pokes through the panel. One overlay at a time: hide it until the
+ * panel closes. */
+.frame-right-open .frame-drawer-open {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .frame-right.frame-right-overlay {
+    width: 100vw;
+    border-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame-right.frame-right-overlay,
+  .frame-right.frame-right-overlay[data-right-open='true'] {
     transition: none;
   }
 }

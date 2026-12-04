@@ -49,8 +49,8 @@ export interface SessionHeaderProps {
   switchError: string | null;
   rightOpen: boolean;
   /**
-   * 右栏真的存在时才画这个开关（默认存在）。窄屏没有右列，一个按下去什么都
-   * 不会发生的按钮比没有按钮更糟：它教人忽略按钮。
+   * 右栏真的存在时才画这个开关（默认存在）。窄屏的右栏是滑出层，也存在；
+   * 只有面板从未挂载、按下去不会发生任何事时才传 false。
    */
   rightAvailable?: boolean;
   onToggleRight(): void;

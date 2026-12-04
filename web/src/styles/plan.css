@@ -151,6 +151,21 @@
   color: var(--accent);
 }
 
+/* The 320px slide-over has 320px total for the fraction, the title and the dot
+ * rail. The dots are a second representation of the same 6/6 fact the fraction
+ * already states, so at phone width the title wins the space. */
+@container work-surface (max-width: 520px) {
+  .plan-strip {
+    grid-template-columns: 40px 1px minmax(0, 1fr) 10px;
+    gap: 10px;
+    padding: 9px 12px 10px 14px;
+  }
+
+  .plan-strip-dots {
+    display: none;
+  }
+}
+
 .plan-panel {
   height: 100%;
   overflow: auto;

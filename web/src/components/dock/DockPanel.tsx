@@ -35,6 +35,8 @@ export interface DockPanelProps {
    * and give way to the full page when the plan tab itself is active.
    */
   planSummary?: ReactNode;
+  /** True when the panel is a slide-over rather than a grid column. */
+  overlay?: boolean;
 }
 
 interface TabMeta {
@@ -71,6 +73,7 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
     presents,
     browser,
     planSummary,
+    overlay = false,
   } = props;
 
   // tabs 是数组，父组件每次渲染都可能是新引用；用拼接出的键当稳定依赖。
@@ -166,6 +169,8 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
                 className="dock-tab"
                 data-testid={`dock-tab-${tab}`}
                 aria-selected={selected}
+                aria-label={ui(meta.label)}
+                title={ui(meta.label)}
                 aria-controls={`dock-panel-${tab}`}
                 tabIndex={selected ? 0 : -1}
                 ref={(element) => {
@@ -184,19 +189,21 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
           })}
         </div>
         <div className="dock-actions">
-          <button
-            type="button"
-            className="dock-icon-button"
-            data-testid="dock-fullscreen"
-            aria-pressed={fullscreen}
-            aria-label={fullscreen ? ui("dyn.a170c537d0") : ui("dyn.93c44f6b1b")}
-            title={fullscreen ? ui("dyn.a170c537d0") : ui("dyn.93c44f6b1b")}
-            onClick={() => {
-              onFullscreenChange(!fullscreen);
-            }}
-          >
-            <span aria-hidden="true">{fullscreen ? '⤡' : '⛶'}</span>
-          </button>
+          {!overlay && (
+            <button
+              type="button"
+              className="dock-icon-button"
+              data-testid="dock-fullscreen"
+              aria-pressed={fullscreen}
+              aria-label={fullscreen ? ui("dyn.a170c537d0") : ui("dyn.93c44f6b1b")}
+              title={fullscreen ? ui("dyn.a170c537d0") : ui("dyn.93c44f6b1b")}
+              onClick={() => {
+                onFullscreenChange(!fullscreen);
+              }}
+            >
+              <span aria-hidden="true">{fullscreen ? '⤡' : '⛶'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="dock-icon-button"

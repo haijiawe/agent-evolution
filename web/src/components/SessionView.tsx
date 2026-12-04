@@ -387,7 +387,7 @@ export function SessionView({
     setChangesTurn(turn);
     setChangesRequest((current) => current + 1);
   }, [onOpenChanges]);
-  const changeOpener = wide && filesSlot !== null && onOpenChanges !== undefined ? openChanges : undefined;
+  const changeOpener = filesSlot !== null && onOpenChanges !== undefined ? openChanges : undefined;
 
   // Which promoted Morrow panel is open, if any. It is local to this session
   // screen: switching sessions closes it rather than leaving the previous
@@ -400,14 +400,13 @@ export function SessionView({
   // 聊天正文里点一个路径，要真的看得见它。右栏是一条 0px 宽的轨道：文件面板
   // 一直挂在里面（标签与草稿不能因为收起而丢掉），所以「打开文件」在收起状态
   // 下也会成功，只是打开在一个看不见的列里——那等于点击没反应。这里补上另一半：
-  // 有请求进来时把右栏展开。窄窗口没有右栏可展，这时不订阅，让那个请求落空，
-  // 调用方会如实说「右栏的文件面板没打开」。
+  // 有请求进来时把右栏展开；窄屏展开成滑出层，桌面展开成第三列。
   useEffect(() => {
-    if (!wide || filesSlot === null) return;
+    if (filesSlot === null) return;
     return subscribeOpenInWorkbench(sessionId, () => {
       if (!rightOpen) onToggleRight();
     });
-  }, [wide, filesSlot, sessionId, rightOpen, onToggleRight]);
+  }, [filesSlot, sessionId, rightOpen, onToggleRight]);
 
   // A 201 answer is a fact, not a guess: until the detail is re-read it is the
   // newest statement about which pack this session runs. Absent from both means
@@ -671,13 +670,14 @@ export function SessionView({
   );
 
   const dock =
-    wide && filesSlot !== null
+    filesSlot !== null
       ? createPortal(
           // Suspense 贴着 lazy 组件放，而不是包住整个会话视图：只有右栏在等，
           // 转录、输入框与状态栏照旧可用。fallback 见 workbenchLoading。
           <Suspense fallback={workbenchLoading()}>
             <LazyWorkbench
               dock
+              compact={!wide}
               head={canvasHead}
               sessionId={sessionId}
               connecting={state.connecting}
@@ -696,14 +696,14 @@ export function SessionView({
   // 计划页与工作区页一样用 portal 进 App 拥有的槽位：切换页签或收起右栏都不
   // 重挂载，读者滚到哪、面板读到哪，再打开时还在。
   const planDock =
-    wide && planSlot !== null
+    planSlot !== null
       ? createPortal(<PlanPanel plan={plan} />, planSlot)
       : null;
 
   // 摘要条和整页计划用不同的槽：摘要常驻在工作区/终端页上方，只有打开计划页
   // 才让位。没有计划时不画空条，而不是留一块等着未来填。
   const planSummary =
-    wide && planSummarySlot !== null && plan !== null
+    planSummarySlot !== null && plan !== null
       ? createPortal(<PlanStrip plan={plan} onOpen={onOpenPlan} />, planSummarySlot)
       : null;
 
@@ -721,7 +721,7 @@ export function SessionView({
         switching={wb.switching}
         switchError={wb.switchError}
         rightOpen={rightOpen}
-        rightAvailable={wide}
+        rightAvailable
         onToggleRight={onToggleRight}
         onSwitch={switchPack}
         onRename={(title) => void store.rename(title)}
@@ -755,7 +755,7 @@ export function SessionView({
             : null
         }
         rightOpen={rightOpen}
-        rightAvailable={wide}
+        rightAvailable
         onOpenPlan={onOpenPlan}
         onOpenChanges={taskChangeOpener}
         onToggleRight={onToggleRight}

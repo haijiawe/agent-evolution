@@ -23,6 +23,7 @@ interface HarnessProps {
   onClose?: () => void;
   onActiveChange?: (next: DockTab) => void;
   onFullscreenChange?: (next: boolean) => void;
+  overlay?: boolean;
 }
 
 // A controlled harness: it owns active/fullscreen like the real host, so clicks
@@ -44,6 +45,7 @@ function Harness(props: HarnessProps) {
         props.onFullscreenChange?.(next);
         setFullscreen(next);
       }}
+      overlay={props.overlay}
       onClose={props.onClose ?? (() => undefined)}
       files={props.files ?? <div>文件页</div>}
       terminal={props.terminal}
@@ -304,5 +306,30 @@ describe('DockPanel', () => {
     expect(close.getAttribute('title')).toBe('收起右栏');
     interact(() => close.click());
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a slide-over has no fullscreen action but keeps every tab named', () => {
+    live = mount(
+      <Harness
+        tabs={['files', 'plan', 'presents', 'terminal', 'browser']}
+        initialActive="files"
+        overlay
+      />,
+    );
+    const container = live.container;
+    // Fullscreen means "take the other columns' width"; a slide-over already
+    // covers them, so the action would do nothing.
+    expect(container.querySelector('[data-testid="dock-fullscreen"]')).toBeNull();
+    const tabs = [...container.querySelectorAll('[role="tab"]')];
+    expect(tabs.map((tab) => tab.getAttribute('aria-label'))).toEqual([
+      '工作区',
+      '计划',
+      '交付',
+      '终端',
+      '浏览器',
+    ]);
+    // The label stays in the DOM for the desktop layout; the phone rule hides
+    // it visually, and the accessible name above survives that.
+    expect(tabs[0]?.getAttribute('title')).toBe('工作区');
   });
 });

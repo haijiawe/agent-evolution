@@ -125,9 +125,38 @@ describe('App', () => {
     // This log records no workbench, so the picker says so. Guessing general
     // here would put a pack name on a session that never ran under one.
     expect(text).toContain('未记录');
-    // jsdom has no matchMedia, so useWideLayout answers false: no dock and no
-    // toggle for a column that does not exist.
-    expect(view.container.querySelector('[data-testid="session-right-toggle"]')).toBeNull();
+    // jsdom has no matchMedia, so useWideLayout answers false: the dock is a
+    // slide-over and is not mounted until the reader opens it.
+    expect(view.container.querySelector('[data-testid="session-right-toggle"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="dock-panel"]')).toBeNull();
+    view.unmount();
+  });
+
+  it('opens the dock as a slide-over when the three columns do not fit', async () => {
+    window.location.hash = '#/s/sess-1';
+    const view = mount(<App baseUrl="" />);
+    const rendered = () => view.container.textContent ?? '';
+    await waitFor(() => rendered().includes('hello') && rendered().includes('序号'));
+
+    const toggle = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="session-right-toggle"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-pressed')).toBe('false');
+    interact(() => toggle?.click());
+
+    await waitFor(() => view.container.querySelector('[data-testid="dock-panel"]') !== null);
+    const right = view.container.querySelector('[data-testid="frame-right"]') as HTMLElement;
+    expect(right.className).toContain('frame-right-overlay');
+    expect(right.getAttribute('data-right-open')).toBe('true');
+    expect(view.container.querySelector('[data-testid="frame-right-mask"]')).not.toBeNull();
+
+    const mask = view.container.querySelector<HTMLElement>('[data-testid="frame-right-mask"]');
+    interact(() => mask?.click());
+    await waitFor(() => {
+      const current = view.container.querySelector('[data-testid="frame-right"]') as HTMLElement;
+      return current.getAttribute('data-right-open') === 'false';
+    });
     view.unmount();
   });
 

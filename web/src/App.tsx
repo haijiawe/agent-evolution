@@ -461,6 +461,19 @@ export function App({ baseUrl }: AppProps) {
   const readDock = useCallback(() => docks.getSnapshot(sessionId), [docks, sessionId]);
   const dock = useSyncExternalStore(subscribeDock, readDock, readDock);
 
+  // 宽屏的右栏状态由 DockStore 记住；窄屏的滑出层是一次本地决定，不写进
+  // 持久化状态。否则在手机上打开过一次，回到宽屏或下次进来都会自己弹开。
+  // 挂载是另一件事：第一次打开之前不挂载右栏，避免窄屏首屏白跑一个 Monaco。
+  const [compactDockOpen, setCompactDockOpen] = useState(false);
+  const [dockMounted, setDockMounted] = useState(wide);
+  useEffect(() => {
+    setCompactDockOpen(false);
+    setDockMounted(wide);
+  }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (wide) setDockMounted(true);
+  }, [wide]);
+
   // 会话列表里没有 workbench 字段，详情读回来才知道它跑在哪个包下，所以由 SessionView 报上来。
   // 报上来之后才按包的 dock 自动开页——这是「声明」而不是「猜测」：coding 声明 files，
   // writing 声明 manuscript；general 声明 none，桌面端就保持收起，对话优先。
@@ -507,18 +520,38 @@ export function App({ baseUrl }: AppProps) {
   }, [allowedTabs, dock.active, knownSession, sessionId]);
 
   // 右列是一条轨道不是一个盒子：会话路由下它一直渲染，轨道 0px 宽时里面的 portal 目标
-  // 也还挂着。卸载它会把每个打开的编辑器标签和未保存的草稿一起扔掉。
-  const dockVisible = viewRoute.name === 'session' && wide && dock.open;
-  const effectiveRight = dockVisible ? rightWidth : 0;
+  // 也还挂着。卸载它会把每个打开的编辑器标签和未保存的草稿一起扔掉。窄屏则等到
+  // 第一次打开再挂载：滑出层收起时仍然保留里面的草稿。
+  const dockOpen = viewRoute.name === 'session' && (wide ? dock.open : compactDockOpen);
+  const dockOverlay = viewRoute.name === 'session' && !wide;
+  const dockVisible = dockOpen;
+  const effectiveRight = wide && dockOpen ? rightWidth : 0;
+  const closeRight = useCallback(() => {
+    if (sessionId === '') return;
+    dockTouched.current.add(sessionId);
+    if (!wide) {
+      setCompactDockOpen(false);
+      return;
+    }
+    // 收起右栏时顺带退出全屏：否则下一次打开会直接占满整个窗口，
+    // 而且持久化只记 open / active，不该让一个瞬态状态活成默认。
+    if (dock.fullscreen) docks.setFullscreen(sessionId, false);
+    docks.setOpen(sessionId, false);
+  }, [docks, sessionId, dock.fullscreen, wide]);
   const toggleRight = useCallback(() => {
     if (sessionId === '') return;
     dockTouched.current.add(sessionId);
+    if (!wide) {
+      setDockMounted(true);
+      setCompactDockOpen((open) => !open);
+      return;
+    }
     const next = !dock.open;
     // 收起右栏时顺带退出全屏：否则下一次打开会直接占满整个窗口，
     // 而且持久化只记 open / active，不该让一个瞬态状态活成默认。
     if (!next && dock.fullscreen) docks.setFullscreen(sessionId, false);
     docks.setOpen(sessionId, next);
-  }, [docks, sessionId, dock.open, dock.fullscreen]);
+  }, [docks, sessionId, dock.open, dock.fullscreen, wide]);
 
   const toggleSidebar = useCallback(() => {
     onCollapsedChange(!collapsed);
@@ -527,14 +560,19 @@ export function App({ baseUrl }: AppProps) {
   const openPlanPanel = useCallback(() => {
     if (sessionId === '') return;
     dockTouched.current.add(sessionId);
-    docks.setOpen(sessionId, true);
+    if (wide) {
+      docks.setOpen(sessionId, true);
+    } else {
+      setDockMounted(true);
+      setCompactDockOpen(true);
+    }
     docks.setActive(sessionId, 'plan');
     // The strip disappears with the switch; put focus on the tab it opened
     // instead of dropping it on <body>.
     window.setTimeout(() => {
       document.getElementById('dock-tab-plan')?.focus();
     }, 0);
-  }, [docks, sessionId]);
+  }, [docks, sessionId, wide]);
 
   const openChangesPanel = useCallback(() => {
     if (sessionId === '') return;
@@ -543,9 +581,14 @@ export function App({ baseUrl }: AppProps) {
     // carry it. Workbench itself switches the centre pane to the per-turn view
     // on the request counter.
     dockTouched.current.add(sessionId);
-    docks.setOpen(sessionId, true);
+    if (wide) {
+      docks.setOpen(sessionId, true);
+    } else {
+      setDockMounted(true);
+      setCompactDockOpen(true);
+    }
     docks.setActive(sessionId, 'files');
-  }, [docks, sessionId]);
+  }, [docks, sessionId, wide]);
 
   const loadArtifact = useCallback((path: string) => readFile(sessionId, path), [sessionId]);
 
@@ -591,6 +634,9 @@ export function App({ baseUrl }: AppProps) {
           rightWidth={effectiveRight}
           onRightWidthChange={setRightWidth}
           rightFullscreen={viewRoute.name === 'session' && dock.fullscreen}
+          rightOverlay={dockOverlay}
+          rightOverlayOpen={dockOpen}
+          onRightOverlayClose={closeRight}
           sidebar={
             <Sidebar
               collapsed={collapsed}
@@ -615,11 +661,12 @@ export function App({ baseUrl }: AppProps) {
             />
           }
           right={
-            viewRoute.name === 'session' ? (
+            viewRoute.name === 'session' && dockMounted ? (
               <DockPanel
                 sessionId={viewRoute.id}
                 tabs={tabsForPanel}
                 active={dock.active}
+                overlay={!wide}
                 onActiveChange={(next) => {
                   dockTouched.current.add(viewRoute.id);
                   docks.setActive(viewRoute.id, next);
@@ -629,11 +676,7 @@ export function App({ baseUrl }: AppProps) {
                   dockTouched.current.add(viewRoute.id);
                   docks.setFullscreen(viewRoute.id, next);
                 }}
-                onClose={() => {
-                  dockTouched.current.add(viewRoute.id);
-                  if (dock.fullscreen) docks.setFullscreen(viewRoute.id, false);
-                  docks.setOpen(viewRoute.id, false);
-                }}
+                onClose={closeRight}
                 files={<div className="dock-files-slot" ref={setFilesSlot} />}
                 plan={<div className="dock-plan-slot" ref={setPlanSlot} />}
                 presents={

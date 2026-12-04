@@ -28,6 +28,7 @@ import type { TerminalConnect } from './TerminalPanel';
 import type { TerminalStore } from '../../state/terminal';
 import { TurnChanges } from './TurnChanges';
 import type { TurnChangeTurn } from '../../state/turnChanges';
+import { useWideLayout } from './layout';
 import { t as ui } from '../../i18n';
 
 
@@ -86,6 +87,11 @@ export interface WorkbenchProps {
    * (automaticLayout is on). Two components would lose all of that on a toggle.
    */
   dock?: boolean;
+  /**
+   * The dock is a slide-over rather than a column. The tree still opens, but at
+   * a phone width it covers the editor instead of squeezing it to 120px.
+   */
+  compact?: boolean;
   connecting: boolean;
   needsResync: boolean;
   /** Injectable for tests; production leaves it out. */
@@ -134,6 +140,7 @@ export function Workbench({
   head = null,
   agent = null,
   dock = false,
+  compact = false,
   connecting,
   needsResync,
   api,
@@ -186,6 +193,10 @@ export function Workbench({
   // not a work site, it is an empty room. The tree can still be collapsed, and
   // that choice is local to this pane rather than a fact about the session.
   const [treeOpen, setTreeOpen] = useState(true);
+  // At a phone's slide-over width the tree and the editor cannot share a row
+  // (200px of tree leaves 120px of code). The tree becomes an overlay; picking
+  // a file closes it so the editor is visible without a second tap.
+  const narrowTree = useWideLayout('(max-width: 520px)');
   // Code is read by its line structure: a wrapped `build` line is no longer the
   // line git or the agent wrote. Wrapping stays available as an explicit toggle
   // for prose files and narrow panes.
@@ -323,7 +334,7 @@ export function Workbench({
     : treeOpen
       ? `${String(TREE_WIDTH)}px minmax(0, 1fr) ${String(GRIP_WIDTH)}px ${String(rightWidth)}px`
       : `minmax(0, 1fr) ${String(GRIP_WIDTH)}px ${String(rightWidth)}px`;
-  const shellClass = ['wb-shell', dock ? 'wb-dock' : '', dragging ? 'wb-dragging' : '']
+  const shellClass = ['wb-shell', dock ? 'wb-dock' : '', compact ? 'wb-compact' : '', dragging ? 'wb-dragging' : '']
     .filter((part) => part !== '')
     .join(' ');
 
@@ -417,6 +428,7 @@ export function Workbench({
               }}
               onOpenHit={(path, line) => {
                 store.openHit(path, line);
+                if (narrowTree) setTreeOpen(false);
               }}
             />
             {state.search === null && (
@@ -429,6 +441,7 @@ export function Workbench({
                 }}
                 onOpenFile={(path) => {
                   store.openFile(path);
+                  if (narrowTree) setTreeOpen(false);
                 }}
               />
             )}

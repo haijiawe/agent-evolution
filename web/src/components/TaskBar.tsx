@@ -117,9 +117,10 @@ export function TaskBar({
   const total = plan === null ? 0 : plan.items.length;
   const hasFacts = plan !== null || changedFiles > 0 || (blocksLabel !== null && blocksLabel !== '');
 
-  // A plan action that cannot reveal a plan is worse than no action: on a
-  // narrow window the right dock is not mounted, so the plan stays in the
-  // transcript's PlanStrip and this button goes away.
+  // A plan action that cannot reveal a plan is worse than no action. The plan
+  // lives in the dock, which is a column on a wide window and a slide-over on a
+  // narrow one; both can reveal it, so the button no longer disappears below
+  // the three-column breakpoint.
   const action =
     changedFiles > 0 && onOpenChanges !== undefined
       ? { label: ui('task.openChanges'), run: onOpenChanges }
