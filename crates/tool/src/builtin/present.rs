@@ -21,6 +21,7 @@ use crate::contract::{
     decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
     ERR_BAD_ARGS,
 };
+use crate::receipt::{self, Claim, Lookup, Receipts};
 use crate::truncate::{effective_limits, truncate, Limits};
 use crate::Tool;
 
@@ -48,17 +49,41 @@ struct Args {
     path: String,
     #[serde(default)]
     description: String,
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: String,
 }
 
 /// The `present` tool.
 pub struct PresentTool {
     limits: Limits,
     data_dir: PathBuf,
+    receipts: Option<Receipts>,
 }
 
 impl PresentTool {
     pub fn new(limits: Limits, data_dir: PathBuf) -> Self {
-        Self { limits, data_dir }
+        Self {
+            limits,
+            data_dir,
+            receipts: None,
+        }
+    }
+
+    /// Record keyed handoffs under `<root>/<session-hash>/<workspace-hash>/`.
+    ///
+    /// A key without a session has no scope that would not leak across
+    /// conversations, so the caller leaves the store absent.
+    pub fn with_receipts(mut self, root: PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
+    }
+
+    /// Wire the store when the host has a session to scope it to.
+    pub fn with_receipts_option(self, session: Option<&str>, data_dir: &Path) -> Self {
+        match session {
+            Some(session) => self.with_receipts(data_dir.join("receipts").join("present"), session),
+            None => self,
+        }
     }
 
     /// The manifest for calls made in `workspace`, plus whether the fallback
@@ -77,29 +102,42 @@ impl PresentTool {
 
 impl Tool for PresentTool {
     fn spec(&self) -> ToolSpec {
-        let description = "Hand the operator a file that already exists on disk so they can open it. A handoff, not a transfer: the file is not copied, its contents are not read, and only the path and size enter the conversation.\n\n\
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for a handoff whose crash-retry must not append a second manifest line, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key, workspace and path returns the recorded result instead of appending again. If a previous call claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — check the presented list before using a new key. Do not reuse a key for a different file."
+        } else {
+            ""
+        };
+        let description = format!("Hand the operator a file that already exists on disk so they can open it. A handoff, not a transfer: the file is not copied, its contents are not read, and only the path and size enter the conversation.\n\n\
              When to use: you produced a report, an image, a document, an archive or a log meant to be opened or downloaded, and the command or fs_write that created it succeeded.\n\n\
              When not to use: short text, a code snippet or a diff belongs in your reply; this returns no contents, so it cannot read a file back; a file outside the workspace is refused rather than copied in.\n\n\
-             The path may be relative to the workspace root or absolute, but it must resolve inside the workspace — symlinks and `..` included — and be a regular file of at most 8 MiB. A refusal records nothing and says why, so read the error instead of retrying the same arguments."
-        .to_string();
+             The path may be relative to the workspace root or absolute, but it must resolve inside the workspace — symlinks and `..` included — and be a regular file of at most 8 MiB. A refusal records nothing and says why, so read the error instead of retrying the same arguments.{idempotency_line}");
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to an existing regular file, relative to the workspace root or absolute. Must resolve inside the workspace. `../` escapes and directories are rejected."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "One line saying what the file is, shown next to it in the operator's list. Optional; keep it short and concrete."
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        });
+        if self.receipts.is_some() {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.insert(
+                    "idempotencyKey".into(),
+                    json!({"type":"string","description":"Stable token for a crash-retried handoff. Reusing it returns the recorded handoff, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+                );
+            }
+        }
         hearth_llm::ToolSpec {
             name: "present".to_string(),
             description,
-            schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Path to an existing regular file, relative to the workspace root or absolute. Must resolve inside the workspace. `../` escapes and directories are rejected."
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "One line saying what the file is, shown next to it in the operator's list. Optional; keep it short and concrete."
-                    }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
+            schema,
         }
     }
 
@@ -118,6 +156,21 @@ impl Tool for PresentTool {
                     call.name
                 ),
             );
+        }
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if !idempotency_key.is_empty() {
+            if self.receipts.is_none() {
+                return Result::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "present: idempotencyKey is not available in this turn: no receipt store is configured. Call without a key, or use a turn that has a data directory and session log.",
+                );
+            }
+            if !receipt::valid_key(&idempotency_key) {
+                return Result::error(
+                    ERR_BAD_ARGS,
+                    "present: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+                );
+            }
         }
 
         let workspace = match workspace_root(&call) {
@@ -178,6 +231,54 @@ impl Tool for PresentTool {
         }
 
         let (manifest, fell_back) = self.manifest_path(&workspace);
+        let mut claim = None;
+        if !idempotency_key.is_empty() {
+            let receipts = self
+                .receipts
+                .as_ref()
+                .expect("the key was rejected before this when receipts are absent");
+            let identity = target.to_string_lossy();
+            match receipts.begin(
+                &workspace.to_string_lossy(),
+                &idempotency_key,
+                "present:local",
+                &identity,
+            ) {
+                Ok(Lookup::Fresh(claimed)) => claim = Some(claimed),
+                Ok(Lookup::Finished(mut result)) => {
+                    result.meta.insert("idempotentReplay".into(), json!(true));
+                    return result;
+                }
+                Ok(Lookup::Ambiguous) => {
+                    return Result::error(
+                        receipt::CODE_AMBIGUOUS,
+                        "present: this idempotencyKey was claimed but no result was recorded; a handoff may already have been appended. Check the presented list before doing anything else. Nothing was appended now. Use a new key only if you intend to present the file again.",
+                    )
+                }
+                Ok(Lookup::Conflict) => {
+                    return Result::error(
+                        receipt::CODE_CONFLICT,
+                        "present: this idempotencyKey was already used for a different file or workspace. Nothing was appended. Use a different key for this handoff.",
+                    )
+                }
+                Ok(Lookup::Unreadable(reason)) => {
+                    return Result::error(
+                        receipt::CODE_AMBIGUOUS,
+                        format!(
+                            "present: the idempotency receipt cannot be trusted ({reason}); a handoff may already have been appended. Nothing was appended now. Check the presented list before using a new key."
+                        ),
+                    )
+                }
+                Err(err) => {
+                    return Result::error(
+                        receipt::CODE_FAILED,
+                        format!(
+                            "present: could not claim idempotencyKey before appending: {err}; nothing was appended"
+                        ),
+                    )
+                }
+            }
+        }
         let record = json!({
             "ts": unix_millis(),
             "path": displayed,
@@ -185,7 +286,7 @@ impl Tool for PresentTool {
             "description": description,
         });
         if let Err(err) = append_manifest(&manifest, &record) {
-            return Result::error(
+            let result = Result::error(
                 CODE_IO_ERROR,
                 format!(
                     "{}: the manifest {:?} could not be appended: {err}; the file was not registered, so the operator was not told about {displayed:?}. Check that the directory exists and is writable, then call present again",
@@ -193,6 +294,10 @@ impl Tool for PresentTool {
                     shown(&manifest)
                 ),
             );
+            return match claim {
+                Some(claim) => finish_present(claim, result),
+                None => result,
+            };
         }
 
         let mut text = String::new();
@@ -237,8 +342,28 @@ impl Tool for PresentTool {
         if !description.is_empty() {
             result = result.with_meta("description", json!(description));
         }
-        result
+        match claim {
+            Some(claim) => finish_present(claim, result),
+            None => result,
+        }
     }
+}
+
+fn finish_present(claim: Claim, mut result: Result) -> Result {
+    if let Err(err) = claim.finish(&result) {
+        result.output = format!(
+            "{}\n\n[idempotency] the handoff returned, but its receipt could not be recorded: {err}. Do not retry this key: a manifest line may already exist and the receipt cannot prove it. Check the presented list, then use a new key only if you intend to present the file again.",
+            result.output
+        );
+        result.is_error = true;
+        result.code = receipt::CODE_FAILED.to_string();
+        result
+            .meta
+            .insert("idempotencyReceiptFailed".into(), json!(true));
+    } else {
+        result.meta.insert("idempotentReplay".into(), json!(false));
+    }
+    result
 }
 
 /// The remote half of `present`: the handoff is still a pointer, but the
@@ -249,6 +374,7 @@ pub struct RemotePresentTool {
     limits: Limits,
     data_dir: PathBuf,
     fs: RemoteFs,
+    receipts: Option<Receipts>,
 }
 
 impl RemotePresentTool {
@@ -257,6 +383,20 @@ impl RemotePresentTool {
             limits,
             data_dir,
             fs,
+            receipts: None,
+        }
+    }
+
+    pub fn with_receipts(mut self, root: PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
+    }
+
+    /// Wire the store when the host has a session to scope it to.
+    pub fn with_receipts_option(self, session: Option<&str>, data_dir: &Path) -> Self {
+        match session {
+            Some(session) => self.with_receipts(data_dir.join("receipts").join("present"), session),
+            None => self,
         }
     }
 
@@ -274,31 +414,46 @@ impl RemotePresentTool {
 
 impl Tool for RemotePresentTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "present".into(),
-            description: "Hand the operator a file that already exists in the REMOTE workspace (the SSH host), so they can open it themselves. \
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for a remote handoff whose crash-retry must not append a second manifest line, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key, remote host, remote workspace and path returns the recorded result instead of appending again. A key left in `started` returns `idempotency_ambiguous`; check the presented list before using a new key. Do not reuse a key for a different file."
+        } else {
+            ""
+        };
+        let description = format!("Hand the operator a file that already exists in the REMOTE workspace (the SSH host), so they can open it themselves. \
                  Presenting is a handoff, not a transfer: the file is not copied, its contents are not read, and nothing is added to the conversation except the path and the size. \
                  The manifest is appended locally so the interface can show the handoff; the path names the remote host and is not a local path.\n\n\
                  When to use: you produced a report, an image, a document, an archive, a spreadsheet, a log or any other artifact in the remote workspace and the user should see it or download it. \
                  When not to use: short text, code snippets, diffs, explanations, or a file outside the remote workspace. \
                  Checks the file first: a missing path, a directory, a special file, or more than 8 MiB is refused and records nothing.\n\n\
                  Example arguments:\n\
-                 {\"path\":\"reports/q3-summary.md\",\"description\":\"Q3 summary report with the revenue table\"}".to_string(),
-            schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Path to an existing regular file relative to the remote workspace root. `../` escapes, absolute paths and directories are rejected."
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "One line saying what the file is, shown next to it in the operator's list. Optional; keep it short and concrete."
-                    }
+                 {{\"path\":\"reports/q3-summary.md\",\"description\":\"Q3 summary report with the revenue table\"}}{idempotency_line}");
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to an existing regular file relative to the remote workspace root. `../` escapes, absolute paths and directories are rejected."
                 },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
+                "description": {
+                    "type": "string",
+                    "description": "One line saying what the file is, shown next to it in the operator's list. Optional; keep it short and concrete."
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        });
+        if self.receipts.is_some() {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.insert(
+                    "idempotencyKey".into(),
+                    json!({"type":"string","description":"Stable token for a crash-retried remote handoff. Reusing it returns the recorded handoff, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+                );
+            }
+        }
+        ToolSpec {
+            name: "present".into(),
+            description,
+            schema,
         }
     }
 
@@ -317,6 +472,21 @@ impl Tool for RemotePresentTool {
                     call.name
                 ),
             );
+        }
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if !idempotency_key.is_empty() {
+            if self.receipts.is_none() {
+                return Result::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "present: idempotencyKey is not available in this turn: no receipt store is configured. Call without a key, or use a turn that has a data directory and session log.",
+                );
+            }
+            if !receipt::valid_key(&idempotency_key) {
+                return Result::error(
+                    ERR_BAD_ARGS,
+                    "present: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+                );
+            }
         }
         let rel = match normalize_relative(raw) {
             Ok(rel) => rel,
@@ -379,6 +549,49 @@ impl Tool for RemotePresentTool {
         };
         let (manifest, fell_back) = self.manifest_path(&workspace);
         let displayed = remote_display(&self.fs, &rel);
+        let mut claim = None;
+        if !idempotency_key.is_empty() {
+            let receipts = self
+                .receipts
+                .as_ref()
+                .expect("the key was rejected before this when receipts are absent");
+            let scope = format!("present:ssh:{}:{}", self.fs.target(), self.fs.workspace());
+            match receipts.begin(self.fs.workspace(), &idempotency_key, &scope, &rel) {
+                Ok(Lookup::Fresh(claimed)) => claim = Some(claimed),
+                Ok(Lookup::Finished(mut result)) => {
+                    result.meta.insert("idempotentReplay".into(), json!(true));
+                    return result;
+                }
+                Ok(Lookup::Ambiguous) => {
+                    return Result::error(
+                        receipt::CODE_AMBIGUOUS,
+                        "present: this idempotencyKey was claimed but no result was recorded; a remote handoff may already have been appended. Check the presented list before doing anything else. Nothing was appended now. Use a new key only if you intend to present the file again.",
+                    )
+                }
+                Ok(Lookup::Conflict) => {
+                    return Result::error(
+                        receipt::CODE_CONFLICT,
+                        "present: this idempotencyKey was already used for a different file, host or remote workspace. Nothing was appended. Use a different key for this handoff.",
+                    )
+                }
+                Ok(Lookup::Unreadable(reason)) => {
+                    return Result::error(
+                        receipt::CODE_AMBIGUOUS,
+                        format!(
+                            "present: the idempotency receipt cannot be trusted ({reason}); a remote handoff may already have been appended. Nothing was appended now. Check the presented list before using a new key."
+                        ),
+                    )
+                }
+                Err(err) => {
+                    return Result::error(
+                        receipt::CODE_FAILED,
+                        format!(
+                            "present: could not claim idempotencyKey before appending: {err}; nothing was appended"
+                        ),
+                    )
+                }
+            }
+        }
         let record = json!({
             "ts": unix_millis(),
             "path": displayed,
@@ -390,7 +603,7 @@ impl Tool for RemotePresentTool {
             }),
         });
         if let Err(err) = append_manifest(&manifest, &record) {
-            return Result::error(
+            let result = Result::error(
                 CODE_IO_ERROR,
                 format!(
                     "{}: the manifest {:?} could not be appended: {err}; the remote file was not registered, so the operator was not told about {displayed:?}",
@@ -398,6 +611,10 @@ impl Tool for RemotePresentTool {
                     shown(&manifest)
                 ),
             );
+            return match claim {
+                Some(claim) => finish_present(claim, result),
+                None => result,
+            };
         }
 
         let mut text = String::new();
@@ -444,7 +661,10 @@ impl Tool for RemotePresentTool {
         if !description.is_empty() {
             result = result.with_meta("description", json!(description));
         }
-        result
+        match claim {
+            Some(claim) => finish_present(claim, result),
+            None => result,
+        }
     }
 }
 
@@ -1049,6 +1269,121 @@ mod tests {
         assert!(result.output.contains("0 bytes"), "{}", result.output);
         assert_eq!(result.meta.get("empty"), Some(&json!(true)));
         assert_eq!(manifest_records(&data.join("presented.jsonl")).len(), 1);
+    }
+
+    #[test]
+    fn a_keyed_present_replays_without_a_second_manifest_line() {
+        let tree = TempTree::new("receipt-replay");
+        let workspace = tree.dir("ws");
+        let data = tree.dir("data");
+        fs::write(workspace.join("report.md"), b"report\n").expect("write report");
+        let tool = PresentTool::new(Limits::default(), data.clone())
+            .with_receipts(data.join("receipts"), "test-session");
+        let args =
+            json!({"path": "report.md", "description": "report", "idempotencyKey": "present-once"});
+
+        let first = tool.call(call_in(&workspace, args.clone()));
+        assert!(!first.is_error, "{}", first.output);
+        assert_eq!(first.meta.get("idempotentReplay"), Some(&json!(false)));
+        assert_eq!(manifest_records(&data.join("presented.jsonl")).len(), 1);
+
+        let replay = tool.call(call_in(&workspace, args));
+        assert!(!replay.is_error, "{}", replay.output);
+        assert_eq!(replay.meta.get("idempotentReplay"), Some(&json!(true)));
+        assert_eq!(
+            manifest_records(&data.join("presented.jsonl")).len(),
+            1,
+            "a replay must not append a second manifest line"
+        );
+    }
+
+    #[test]
+    fn a_started_present_receipt_refuses_to_append() {
+        let tree = TempTree::new("receipt-started");
+        let workspace = tree.dir("ws");
+        let data = tree.dir("data");
+        let file = workspace.join("report.md");
+        fs::write(&file, b"report\n").expect("write report");
+        let target = fs::canonicalize(&file).expect("canonical file");
+        let resolved_workspace = fs::canonicalize(&workspace).expect("canonical workspace");
+        let receipts = Receipts::for_session(data.join("receipts"), "test-session");
+        let claim = receipts
+            .begin(
+                &resolved_workspace.to_string_lossy(),
+                "present-once",
+                "present:local",
+                &target.to_string_lossy(),
+            )
+            .expect("claim");
+        assert!(matches!(claim, Lookup::Fresh(_)));
+        // Dropping the claim leaves `started` on disk, as a crash would.
+
+        let tool = PresentTool::new(Limits::default(), data.clone())
+            .with_receipts(data.join("receipts"), "test-session");
+        let refused = tool.call(call_in(
+            &workspace,
+            json!({"path": "report.md", "idempotencyKey": "present-once"}),
+        ));
+        assert!(refused.is_error, "{}", refused.output);
+        assert_eq!(refused.code, receipt::CODE_AMBIGUOUS);
+        assert!(
+            !data.join("presented.jsonl").exists(),
+            "nothing may be appended under an ambiguous key"
+        );
+    }
+
+    #[test]
+    fn a_present_key_reused_for_another_file_is_a_conflict() {
+        let tree = TempTree::new("receipt-conflict");
+        let workspace = tree.dir("ws");
+        let data = tree.dir("data");
+        fs::write(workspace.join("a.md"), b"a").expect("write a");
+        fs::write(workspace.join("b.md"), b"b").expect("write b");
+        let tool = PresentTool::new(Limits::default(), data.clone())
+            .with_receipts(data.join("receipts"), "test-session");
+
+        let first = tool.call(call_in(
+            &workspace,
+            json!({"path": "a.md", "idempotencyKey": "same-key"}),
+        ));
+        assert!(!first.is_error, "{}", first.output);
+        let second = tool.call(call_in(
+            &workspace,
+            json!({"path": "b.md", "idempotencyKey": "same-key"}),
+        ));
+        assert!(second.is_error, "{}", second.output);
+        assert_eq!(second.code, receipt::CODE_CONFLICT);
+        assert_eq!(manifest_records(&data.join("presented.jsonl")).len(), 1);
+    }
+
+    #[test]
+    fn a_present_key_without_a_receipt_store_is_refused() {
+        let tree = TempTree::new("receipt-missing");
+        let workspace = tree.dir("ws");
+        let data = tree.dir("data");
+        fs::write(workspace.join("report.md"), b"report\n").expect("write report");
+        let tool = PresentTool::new(Limits::default(), data.clone());
+        let refused = tool.call(call_in(
+            &workspace,
+            json!({"path": "report.md", "idempotencyKey": "present-once"}),
+        ));
+        assert!(refused.is_error, "{}", refused.output);
+        assert_eq!(refused.code, receipt::CODE_UNAVAILABLE);
+        assert!(!data.join("presented.jsonl").exists());
+    }
+
+    #[test]
+    fn the_present_key_is_advertised_only_with_receipts() {
+        let tree = TempTree::new("receipt-spec");
+        let data = tree.dir("data");
+        let bare = PresentTool::new(Limits::default(), data.clone());
+        assert!(bare.spec().schema["properties"]["idempotencyKey"].is_null());
+        assert!(!bare.spec().description.contains("Idempotency:"));
+
+        let keyed = PresentTool::new(Limits::default(), data.clone())
+            .with_receipts(data.join("receipts"), "test-session");
+        assert!(keyed.spec().schema["properties"]["idempotencyKey"].is_object());
+        assert!(keyed.spec().description.contains("Idempotency:"));
     }
 
     #[test]

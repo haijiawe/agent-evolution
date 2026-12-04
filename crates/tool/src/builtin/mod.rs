@@ -226,11 +226,10 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
             Arc::new(RemoteFsReadImage::new(fs.clone())),
             Arc::new(RemoteReadMediaTool::new(fs.clone())),
             Arc::new(RemoteEnvironmentTool::new(fs.clone())),
-            Arc::new(RemotePresentTool::new(
-                limits,
-                options.data_dir.clone(),
-                fs.clone(),
-            )),
+            Arc::new(
+                RemotePresentTool::new(limits, options.data_dir.clone(), fs.clone())
+                    .with_receipts_option(receipt_session.as_deref(), &options.data_dir),
+            ),
             Arc::new(RemoteWorktreeTool::new(limits, fs.clone())),
             Arc::new(shell),
             Arc::new(TodoWriteTool::new(limits)),
@@ -324,7 +323,10 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     // Remote mode omits it because its paths are local and the file tools
     // deliberately never write a local path.
     if options.remote_fs.is_none() {
-        tools.push(Arc::new(PresentTool::new(limits, options.data_dir.clone())));
+        tools.push(Arc::new(
+            PresentTool::new(limits, options.data_dir.clone())
+                .with_receipts_option(receipt_session.as_deref(), &options.data_dir),
+        ));
     }
 
     // A platform capability, not a turn capability: it depends on a browser and

@@ -492,6 +492,22 @@ without a receipt store is `idempotency_unavailable`, never silently unkeyed.
 Replays return the original job id; they do not verify that the job is still
 running. Status still comes from `action=status` and the manifest.
 
+`present` also accepts `idempotencyKey` when the turn has a session log and a
+data directory. The key is scoped by session, workspace and the resolved file
+(local) or the remote host, remote workspace and relative path (remote), and the
+receipt lives under `<dataDir>/receipts/present/`. The first handoff claims the
+key before appending `presented.jsonl` and records the returned result after the
+line is written. A retry with the same key and identity returns that result with
+`meta.idempotentReplay=true` and appends nothing; a retry that finds only
+`started` returns `idempotency_ambiguous` and appends nothing, because a line
+may already exist. A key reused for another file, host or workspace is
+`idempotency_conflict`; an unreadable receipt is ambiguous. If the line was
+written but the receipt cannot be recorded, the output is kept with
+`code=idempotency_receipt_failed` and the claim stays `started`. A keyed handoff
+without a receipt store is `idempotency_unavailable`. Replays do not re-check
+that the file still exists or has the recorded size; they return the recorded
+handoff.
+
 `browser_session` is one persistent page per tool instance, driven by the same
 Node helper's `--serve` mode. `start` fails with `browser_session_exists` when a
 session is already live; `close`, Drop, or process exit kills both the helper
