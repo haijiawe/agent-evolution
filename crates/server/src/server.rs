@@ -626,6 +626,16 @@ enum FoldError {
     Read,
 }
 
+impl std::fmt::Display for FoldError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            FoldError::NotFound => "no such session",
+            FoldError::UnsupportedVersion => "the session log uses an unsupported event version",
+            FoldError::Read => "the session log could not be read",
+        })
+    }
+}
+
 /// A failure the caller cannot fix: the server's own storage broke.
 fn internal(error: hearth_core::Error) -> ApiFailure {
     ApiFailure::new(500, code::INTERNAL, format!("storage: {}", error.message()))
@@ -837,6 +847,29 @@ impl EventWriter for Server {
 }
 
 impl Server {
+    /// The session that makes `POST /sessions` answer `409` for this workspace,
+    /// if one exists.
+    ///
+    /// `hearth web` uses this after a `409` to find the crashed session whose
+    /// open turn must be closed before a new session can start. The same path
+    /// comparison as session creation is used, so a caller cannot get a
+    /// different answer from the two lookups.
+    pub fn active_session_for_workspace(&self, workspace: &str) -> Result<Option<String>> {
+        let states = self.list_sessions().map_err(|error| {
+            Error::new(
+                ErrorKind::Io,
+                format!("server: the session logs could not be read: {error}"),
+            )
+        })?;
+        Ok(states
+            .into_iter()
+            .find(|state| {
+                matches!(state.status(), status::RUNNING | status::AWAITING_APPROVAL)
+                    && same_path(&state.workspace, workspace)
+            })
+            .map(|state| state.id))
+    }
+
     /// Convenience form of [`EventWriter::append`] for callers that do not
     /// import the trait.
     pub fn append_event(&self, session_id: &str, event: &Event) -> Result<u64> {

@@ -868,14 +868,16 @@ token 文件坏了，命令在打印 URL 之前就失败。关掉浏览器标签
 `--continue` 和 goal 的每一轮，所以一个 chat 与一个 web 宿主（或两个 chat）不能同时推进
 同一个会话。
 
-**崩溃后的恢复。** `hearth web` 启动并复用会话时，会检查日志里有没有一个缺少
-`turn/end` 的轮次。如果租约是空闲的——说明上一个宿主已经退出或死亡——它追加一条
-`turn/end`，`reason` 为 `cancelled`，`cancelledBy` 为 `cli:recovery`，并在打印 URL
-之前输出
-`hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`。
-如果活着的宿主仍持有租约，启动会以上一段的租约句子失败，不会打开第二个界面；一个没有
-开放轮次的空闲会话也会被同样探测，所以第二个 web 进程不能因为恰好遇到轮次之间的空档
-就启动。第二次启动不会把同一轮关闭两次；第一次追加之后，投影就把它看成已关闭。
+**崩溃后的恢复。** 崩溃会让会话停在 `running`，所以下一个 `hearth web` 无法为同一
+工作区创建会话：`POST /sessions` 返回 `409`，且不给出可恢复的会话 id。因此
+`hearth web` 会按工作区找到这个活跃会话，检查它有没有缺少 `turn/end` 的轮次；如果
+租约空闲——说明上一个宿主已经退出或死亡——就追加一条 `turn/end`，`reason` 为
+`cancelled`，`cancelledBy` 为 `cli:recovery`，输出
+`hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`，
+然后把创建请求重试一次。浏览器打开的是新会话；被恢复的会话在侧栏里已经是空闲状态。
+如果活着的宿主仍持有租约，启动会以上一段的租约句子失败，不会打开第二个界面；一个
+活跃但没有开放轮次的会话不会被悄悄忽略，而是启动错误。第二次启动不会把同一轮关闭
+两次；第一次追加之后，投影就把它看成已关闭。
 
 **从编辑器保存。** 界面可以从会话的工作区打开一个文件并把它存回去（[`api.md`](api.md) 的
 §4.18 与 §4.20）。一次保存追加一个 `file/write` 事件，记下路径、字节数以及所写入字节的

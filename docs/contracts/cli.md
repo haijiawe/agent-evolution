@@ -1000,16 +1000,19 @@ never appended to the JSONL log, and deleting it does not change history.
 `--resume`, `--continue` and every round of a goal, so a chat and a web host (or
 two chats) cannot advance one session at the same time.
 
-**Recovering after a crash.** When `hearth web` starts and reuses a session, it
-checks the log for a turn with no `turn/end`. If the lease is free — meaning the
-previous host died or exited — it appends one `turn/end` with `reason` `cancelled`
-and `cancelledBy` `cli:recovery`, then prints
-`hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`
-before the URL. If a live host still owns the lease, start-up fails with the
-lease sentence from the previous paragraph and no second UI is opened; an idle
-session with no open turn is probed the same way, so a second web process cannot
-start just because it found a gap between turns. A second start cannot close the
-same turn twice; the projection shows it as closed after the first append.
+**Recovering after a crash.** A crash leaves its session `running`, so the next
+`hearth web` cannot create a session for the same workspace: `POST /sessions`
+answers `409` and names no id to recover. `hearth web` therefore finds the active
+session by workspace, checks it for a turn with no `turn/end`, and — if the lease
+is free, meaning the previous host died or exited — appends one `turn/end` with
+`reason` `cancelled` and `cancelledBy` `cli:recovery`, prints
+`hearth web: recovered session <id>: closed turn <n> (<steps> step(s)) a dead process left open`,
+then retries the create once. The new session is the one the browser opens; the
+recovered session is idle in the sidebar. If a live host still owns the lease,
+start-up fails with the lease sentence from the previous paragraph and no second
+UI is opened; an active session with no open turn is not silently ignored, it is
+a start-up error. A second start cannot close the same turn twice; the
+projection shows it as closed after the first append.
 
 **Saving from the editor.** The UI can open a file from the session's workspace
 and save it back (§4.18 and §4.20 of [`api.md`](api.md)). A save appends one

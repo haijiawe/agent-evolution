@@ -333,6 +333,27 @@ fn ensure_session_available(data_dir: &Path, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Find the active session that made `POST /sessions` answer `409`, close the
+/// turn a dead host left open, and return its id plus that turn.
+///
+/// A crash leaves the session status `running`, so the next `hearth web`
+/// process cannot create a session for the same workspace until this turn is
+/// closed. Recovering only the id returned by `create_session` never ran on
+/// that path: the create request failed before there was an id to recover.
+fn recover_conflicting_session(
+    server: &hearth_server::Server,
+    data_dir: &Path,
+    workspace: &str,
+) -> Result<Option<(String, u32, usize)>> {
+    let Some(session_id) = server.active_session_for_workspace(workspace)? else {
+        return Ok(None);
+    };
+    match recover_open_turn(server, data_dir, &session_id)? {
+        Some((turn, steps)) => Ok(Some((session_id, turn, steps))),
+        None => Ok(None),
+    }
+}
+
 /// Answers one approval by polling the session log for the decision the HTTP
 /// handler appended for a browser click (`decidedBy: user`).
 struct WebApprover {
@@ -1591,11 +1612,39 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // process — is what says which pack the session began in.
         workbench: Some(workbench.clone()),
     };
-    let session: CreateSessionResponse = match server.create_session(&request) {
-        Ok(response) => response,
-        Err(e) => {
-            let _ = server.shutdown();
-            return runtime_error(stderr, e.message());
+    let mut retried = false;
+    let session: CreateSessionResponse = loop {
+        match server.create_session(&request) {
+            Ok(response) => break response,
+            Err(e) if e.kind() == hearth_core::ErrorKind::Conflict && !retried => {
+                retried = true;
+                match recover_conflicting_session(&server, &data_dir, &workspace_str) {
+                    Ok(Some((old_id, turn, steps))) => {
+                        let _ = writeln!(
+                            stderr,
+                            "hearth web: recovered session {old_id}: closed turn {turn} ({steps} step(s)) a dead process left open"
+                        );
+                    }
+                    Ok(None) => {
+                        let _ = server.shutdown();
+                        return runtime_error(
+                            stderr,
+                            "a session for this workspace is already active but has no open turn to recover",
+                        );
+                    }
+                    Err(recover) => {
+                        let _ = server.shutdown();
+                        return runtime_error(
+                            stderr,
+                            &format!("recover session: {}", recover.message()),
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = server.shutdown();
+                return runtime_error(stderr, e.message());
+            }
         }
     };
     let session_id = session.session.id;
@@ -2379,6 +2428,89 @@ mod tests {
         let payload = end.payload.as_ref().expect("payload");
         assert_eq!(payload["reason"], "cancelled");
         assert_eq!(payload["cancelledBy"], "cli:recovery");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A crashed turn makes `POST /sessions` answer `409` for its workspace.
+    /// Recovery has to find that session before a new one can be created; this
+    /// covers the lookup the start-up retry uses.
+    #[test]
+    fn a_crashed_session_is_found_by_workspace_and_recovered() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-web-conflict-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let server = hearth_server::Server::new(ServerOptions {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: dir.clone(),
+            version: "test".to_string(),
+            token: "test-token".to_string(),
+            ..ServerOptions::default()
+        })
+        .expect("server");
+        let session = "crashed_workspace";
+        let workspace_path = dir.join("workspace");
+        std::fs::create_dir_all(&workspace_path).expect("workspace");
+        let workspace = workspace_path.to_string_lossy().to_string();
+        server
+            .append_event(
+                session,
+                &Event::new(
+                    session,
+                    EventType::SESSION_START,
+                    Some(json!({ "workspace": workspace, "cwd": workspace })),
+                ),
+            )
+            .expect("session/start");
+        for (typ, payload) in [
+            (EventType::TURN_START, json!({ "number": 1 })),
+            (EventType::USER_MESSAGE, json!({ "text": "left open" })),
+        ] {
+            let mut event = Event::new(session, typ, Some(payload));
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+
+        assert_eq!(
+            server
+                .active_session_for_workspace(&workspace)
+                .expect("lookup"),
+            Some(session.to_string())
+        );
+        assert!(
+            server
+                .active_session_for_workspace(&dir.join("other").to_string_lossy())
+                .expect("lookup")
+                .is_none(),
+            "another workspace must not match"
+        );
+        assert_eq!(
+            recover_conflicting_session(&server, &dir, &workspace).expect("conflict recovery"),
+            Some((session.to_string(), 1, 0))
+        );
+        assert!(
+            server
+                .active_session_for_workspace(&workspace)
+                .expect("lookup after recovery")
+                .is_none(),
+            "the session is idle after its open turn is closed"
+        );
+        let request = CreateSessionRequest {
+            workspace: workspace.clone(),
+            model: None,
+            profile: None,
+            workbench: None,
+        };
+        let created = server
+            .create_session(&request)
+            .expect("a new session can start after the crashed one is closed");
+        assert_ne!(created.session.id, session);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

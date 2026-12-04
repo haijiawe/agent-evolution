@@ -220,12 +220,14 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      以及两个 `WebRunner` 争同一会话。`hearth chat` 也在整个命令生命周期里认领
      同一份租约，覆盖 `--resume`、`--continue` 和 goal 的每一轮，所以 chat 与 web
      不能同时推进同一个会话。
-   - **已落地重启恢复第一切片**：`hearth web` 启动并复用会话时，若日志里最后一轮
-     没有 `turn/end` 且租约空闲（旧宿主已死或已退出），追加一条
-     `turn/end {reason:"cancelled", cancelledBy:"cli:recovery"}`，并在打印 URL
-     前报告；活着的宿主持有租约时启动直接失败，不会打开第二个界面；没有开放轮次的
-     空闲会话也会探测租约，所以第二个 web 进程不能利用轮次之间的空档启动。重复启动
-     不会关闭两次。测试覆盖死宿主恢复、活宿主被拒绝、释放后可启动。
+   - **已落地重启恢复第一切片**：`hearth web` 启动时若 `POST /sessions` 因工作区
+     已有活跃会话返回 `409`，按工作区找到那个会话；若日志最后一轮没有 `turn/end`
+     且租约空闲（旧宿主已死或已退出），追加一条
+     `turn/end {reason:"cancelled", cancelledBy:"cli:recovery"}`，报告后重试创建一次，
+     浏览器打开新会话，被恢复的会话留在侧栏且已空闲。活着的宿主持有租约时启动直接
+     失败，不会打开第二个界面；活跃但没有开放轮次的会话也是启动错误，不会被悄悄
+     忽略。重复启动不会关闭两次。测试覆盖死宿主恢复、活宿主被拒绝、释放后可启动、
+     按工作区找到冲突会话并在恢复后创建成功。
    - **已落地 runner 失败收尾**：HTTP 已经写下 `turn/start` 和 `user/message`
      后，如果 `run_turn` 返回错误，worker 补一条 `error` 和
      `turn/end {reason:"error", steps:<本轮回合内 step/start 数>}`，会话回到
