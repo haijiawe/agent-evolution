@@ -508,6 +508,22 @@ without a receipt store is `idempotency_unavailable`. Replays do not re-check
 that the file still exists or has the recorded size; they return the recorded
 handoff.
 
+`fs_edit` also accepts `idempotencyKey` when the turn has a session log and a
+data directory. The key is scoped by session, workspace, path, `old`, `new`,
+`replaceAll` and whether this call was approved to leave the workspace, and the
+receipt lives under `<dataDir>/receipts/fs_edit/`. The first call claims the key
+before reading or writing the file and records the result after the write. A
+retry with the same key and identity returns that result with
+`meta.idempotentReplay=true` and does not touch the file; a retry that finds only
+`started` returns `idempotency_ambiguous` and edits nothing, because the first
+edit may already be on disk. A key reused for a different path or text is
+`idempotency_conflict`; an unreadable receipt is ambiguous. If the edit finished
+but the receipt cannot be recorded, the output is kept with
+`code=idempotency_receipt_failed` and the claim stays `started`. A keyed edit
+without a receipt store is `idempotency_unavailable`. Without a key, `fs_edit`
+keeps its ordinary behavior: an `old` that is no longer present is an error, not
+a guessed "already applied" success.
+
 `browser_session` is one persistent page per tool instance, driven by the same
 Node helper's `--serve` mode. `start` fails with `browser_session_exists` when a
 session is already live; `close`, Drop, or process exit kills both the helper
@@ -568,8 +584,16 @@ keyed call in a turn with no receipt store is refused with
 `idempotency_unavailable`, never silently run. Receipts are coordination state,
 not history: deleting them removes replay protection, not a log record. A crash
 between the effect and the `done` write leaves `started`, which is reported as
-ambiguous forever — no local receipt can prove an effect that was never
-recorded.
+ambiguous for as long as the receipt exists — no local receipt can prove an
+effect that was never recorded.
+
+Receipts are pruned when a store is opened, not on every call. A receipt older
+than 30 days is removed; within one session store at most 2048 receipts are
+kept, and reaching that bound evicts only `done` receipts, oldest first. A
+`started` claim is retired by age alone, never by the count bound, because it may
+still describe an effect in flight. Files that do not parse as a receipt of this
+version are never deleted. Pruning is best effort: a deletion failure does not
+fail the tool.
 
 The eight path-taking file tools (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`,
 `fs_grep`, `read_image`, `read_media`, `read_pdf`) also accept `escalate: true`, but only for one exact

@@ -15,6 +15,7 @@ use crate::contract::{
     decode_args, Call, Result, CODE_DENIED, CODE_IO_ERROR, CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE,
     CODE_TIMEOUT, ERR_BAD_ARGS,
 };
+use crate::receipt::{self, Lookup, Receipts};
 use crate::truncate::{truncate, DefaultLimits};
 use crate::Tool;
 
@@ -50,9 +51,30 @@ const SKIP_DIRS: [&str; 7] = [
 
 pub struct FsRead;
 pub struct FsWrite;
-pub struct FsEdit;
+pub struct FsEdit {
+    receipts: Option<Receipts>,
+}
 pub struct FsGlob;
 pub struct FsGrep;
+
+impl FsEdit {
+    pub fn new() -> Self {
+        Self { receipts: None }
+    }
+
+    /// Record each keyed edit so a process that dies after the write but before
+    /// the tool result can be replayed instead of applied a second time.
+    pub fn with_receipts(mut self, root: PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
+    }
+}
+
+impl Default for FsEdit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Deserialize)]
 struct ReadArgs {
@@ -76,6 +98,8 @@ struct EditArgs {
     new: String,
     #[serde(default)]
     replace_all: bool,
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: String,
 }
 
 #[derive(Deserialize)]
@@ -334,21 +358,38 @@ impl Tool for FsWrite {
 
 impl Tool for FsEdit {
     fn spec(&self) -> hearth_llm::ToolSpec {
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for an edit whose crash-retry must not apply twice, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key, path and texts returns the recorded result instead of editing again. If a previous call claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — read the file before using a new key. Do not reuse a key for a different edit."
+        } else {
+            ""
+        };
+        let description = format!(
+            "Replace exact text inside an existing file. old is byte-for-byte; pass replaceAll:true when it occurs more than once. Example: {{\"path\":\"src/main.rs\",\"old\":\"return nil\",\"new\":\"return Ok(())\"}}{idempotency_line}"
+        );
+        let mut schema = json!({
+            "type":"object",
+            "properties":{
+                "path":{"type":"string"},
+                "old":{"type":"string"},
+                "new":{"type":"string"},
+                "replaceAll":{"type":"boolean"},
+                "escalate":{"type":"boolean","description":"Set true only when this exact path is outside the workspace and must be edited anyway. The operator is asked once; if approved, this one call may write outside. A refusal means nothing is changed."}
+            },
+            "required":["path","old","new"],
+            "additionalProperties":false
+        });
+        if self.receipts.is_some() {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.insert(
+                    "idempotencyKey".into(),
+                    json!({"type":"string","description":"Stable token for a crash-retried edit. Reusing it returns the recorded result, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+                );
+            }
+        }
         hearth_llm::ToolSpec {
             name: "fs_edit".into(),
-            description: "Replace exact text inside an existing file. old is byte-for-byte; pass replaceAll:true when it occurs more than once. Example: {\"path\":\"src/main.rs\",\"old\":\"return nil\",\"new\":\"return Ok(())\"}".into(),
-            schema: json!({
-                "type":"object",
-                "properties":{
-                    "path":{"type":"string"},
-                    "old":{"type":"string"},
-                    "new":{"type":"string"},
-                    "replaceAll":{"type":"boolean"},
-                    "escalate":{"type":"boolean","description":"Set true only when this exact path is outside the workspace and must be edited anyway. The operator is asked once; if approved, this one call may write outside. A refusal means nothing is changed."}
-                },
-                "required":["path","old","new"],
-                "additionalProperties":false
-            }),
+            description,
+            schema,
         }
     }
 
@@ -357,6 +398,96 @@ impl Tool for FsEdit {
             Ok(args) => args,
             Err(result) => return result,
         };
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if idempotency_key.is_empty() {
+            return self.run(&call, args);
+        }
+        let receipts = match &self.receipts {
+            Some(receipts) => receipts,
+            None => {
+                return Result::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "fs_edit: idempotencyKey is not available in this turn: no receipt store is configured. Run without a key, or use a turn that has a data directory.",
+                )
+            }
+        };
+        if !receipt::valid_key(&idempotency_key) {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "fs_edit: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+            );
+        }
+        if args.path.is_empty() {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "fs_edit: path is required (a path relative to the workspace root)",
+            );
+        }
+        if args.old.is_empty() {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "fs_edit: old is empty; nothing to match. Use fs_write to create or replace a whole file.",
+            );
+        }
+        let workspace = if call.workspace.is_empty() {
+            ".".to_string()
+        } else {
+            call.workspace.clone()
+        };
+        let scope = format!("fs_edit:local:{}", call.approved_escalation);
+        let command = json!({
+            "path": &args.path,
+            "old": &args.old,
+            "new": &args.new,
+            "replaceAll": args.replace_all,
+        })
+        .to_string();
+        match receipts.begin(&workspace, &idempotency_key, &scope, &command) {
+            Ok(Lookup::Fresh(claim)) => {
+                let mut result = self.run(&call, args);
+                if let Err(err) = claim.finish(&result) {
+                    result.output = format!(
+                        "{}\n\n[idempotency] the edit finished, but its receipt could not be recorded: {err}. Do not retry this key: the effect may have happened and the receipt cannot prove it. Read the file and use a new key only if you intend to edit it again.",
+                        result.output
+                    );
+                    result.is_error = true;
+                    result.code = receipt::CODE_FAILED.to_string();
+                    result
+                        .meta
+                        .insert("idempotencyReceiptFailed".into(), json!(true));
+                } else {
+                    result.meta.insert("idempotentReplay".into(), json!(false));
+                }
+                result
+            }
+            Ok(Lookup::Finished(mut result)) => {
+                result.meta.insert("idempotentReplay".into(), json!(true));
+                result
+            }
+            Ok(Lookup::Ambiguous) => Result::error(
+                receipt::CODE_AMBIGUOUS,
+                "fs_edit: this idempotencyKey was claimed but no result was recorded; the edit may have happened. Read the file before doing anything else. Nothing was edited now. Use a new key only if you intend to edit it again.",
+            ),
+            Ok(Lookup::Conflict) => Result::error(
+                receipt::CODE_CONFLICT,
+                "fs_edit: this idempotencyKey was already used for a different path or edit. Nothing was changed. Use a different key for this operation.",
+            ),
+            Ok(Lookup::Unreadable(reason)) => Result::error(
+                receipt::CODE_AMBIGUOUS,
+                format!(
+                    "fs_edit: the receipt for this idempotencyKey cannot be read ({reason}); the previous outcome is unknown and nothing was changed now. Read the file instead of guessing."
+                ),
+            ),
+            Err(err) => Result::error(
+                receipt::CODE_AMBIGUOUS,
+                format!("fs_edit: could not claim idempotencyKey: {err}. Nothing was changed."),
+            ),
+        }
+    }
+}
+
+impl FsEdit {
+    fn run(&self, call: &Call, args: EditArgs) -> Result {
         if args.path.is_empty() {
             return Result::error(
                 ERR_BAD_ARGS,
@@ -366,11 +497,11 @@ impl Tool for FsEdit {
         if args.old.is_empty() {
             return Result::error(ERR_BAD_ARGS, "fs_edit: old is empty; nothing to match. Use fs_write to create or replace a whole file.");
         }
-        let absolute = match resolve_path(&call, &args.path) {
+        let absolute = match resolve_path(call, &args.path) {
             Ok(path) => path,
             Err(result) => return result,
         };
-        let rel = display_path(&call, &absolute);
+        let rel = display_path(call, &absolute);
         let metadata = match fs::metadata(&absolute) {
             Ok(meta) => meta,
             Err(err) => return path_error("fs_edit", &rel, err),
@@ -1071,7 +1202,8 @@ mod tests {
 
     #[test]
     fn the_five_path_tools_advertise_escalation() {
-        let tools: [&dyn Tool; 5] = [&FsRead, &FsWrite, &FsEdit, &FsGlob, &FsGrep];
+        let edit = FsEdit::new();
+        let tools: [&dyn Tool; 5] = [&FsRead, &FsWrite, &edit, &FsGlob, &FsGrep];
         for tool in tools {
             let spec = tool.spec();
             assert_eq!(
@@ -1344,7 +1476,7 @@ mod tests {
             approved_escalation: false,
             deadline: None,
         };
-        let result = FsEdit.call(call);
+        let result = FsEdit::new().call(call);
         assert!(!result.is_error, "{}", result.output);
         let id = result.meta["checkpoint"]
             .as_str()
@@ -1383,7 +1515,7 @@ mod tests {
             approved_escalation: false,
             deadline: None,
         };
-        let result = FsEdit.call(call);
+        let result = FsEdit::new().call(call);
         assert!(!result.is_error, "{}", result.output);
         let meta = &result.meta;
         assert_eq!(meta["path"], "a.txt");
@@ -1391,6 +1523,115 @@ mod tests {
         assert_eq!(meta["lines"]["removed"], 1);
         assert_eq!(meta["lines"]["ranges"][0]["from"], 4);
         assert_eq!(meta["lines"]["ranges"][0]["to"], 5);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_edit_replays_instead_of_editing_twice() {
+        let dir = scratch("edit-receipt-replay");
+        fs::write(dir.join("a.txt"), "old\n").expect("seed");
+        let tool = FsEdit::new().with_receipts(dir.join("data").join("receipts"), "s1");
+        let call = || Call {
+            id: "edit-1".into(),
+            name: "fs_edit".into(),
+            args: json!({
+                "path": "a.txt",
+                "old": "old",
+                "new": "new",
+                "idempotencyKey": "edit-once",
+            }),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        };
+        let first = tool.call(call());
+        assert!(!first.is_error, "{}", first.output);
+        assert_eq!(first.meta["idempotentReplay"], false);
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("edited"),
+            "new\n"
+        );
+
+        // Running the edit again would fail with "old text not found". A replay
+        // is the only way this can still be a success with one replacement.
+        let second = tool.call(call());
+        assert!(!second.is_error, "{}", second.output);
+        assert_eq!(second.meta["idempotentReplay"], true);
+        assert_eq!(second.meta["replacements"], 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("still edited once"),
+            "new\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_edit_reused_for_another_edit_is_a_conflict() {
+        let dir = scratch("edit-receipt-conflict");
+        fs::write(dir.join("a.txt"), "old\n").expect("seed");
+        let tool = FsEdit::new().with_receipts(dir.join("data").join("receipts"), "s1");
+        let call = |new: &str| Call {
+            id: "edit-1".into(),
+            name: "fs_edit".into(),
+            args: json!({
+                "path": "a.txt",
+                "old": "old",
+                "new": new,
+                "idempotencyKey": "same-key",
+            }),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        };
+        let first = tool.call(call("new"));
+        assert!(!first.is_error, "{}", first.output);
+        let second = tool.call(call("other"));
+        assert!(second.is_error, "{}", second.output);
+        assert_eq!(second.code, receipt::CODE_CONFLICT);
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("unchanged"),
+            "new\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_edit_without_a_receipt_store_is_refused() {
+        let dir = scratch("edit-receipt-unavailable");
+        fs::write(dir.join("a.txt"), "old\n").expect("seed");
+        let call = Call {
+            id: "edit-1".into(),
+            name: "fs_edit".into(),
+            args: json!({
+                "path": "a.txt",
+                "old": "old",
+                "new": "new",
+                "idempotencyKey": "no-store",
+            }),
+            workspace: dir.to_string_lossy().into_owned(),
+            approved_escalation: false,
+            deadline: None,
+        };
+        let result = FsEdit::new().call(call);
+        assert!(result.is_error, "{}", result.output);
+        assert_eq!(result.code, receipt::CODE_UNAVAILABLE);
+        assert_eq!(
+            fs::read_to_string(dir.join("a.txt")).expect("untouched"),
+            "old\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_edit_advertises_the_key_only_with_receipts() {
+        let bare = FsEdit::new();
+        assert!(bare.spec().schema["properties"]["idempotencyKey"].is_null());
+        assert!(!bare.spec().description.contains("Idempotency:"));
+
+        let dir = scratch("edit-receipt-spec");
+        let keyed = FsEdit::new().with_receipts(dir.join("receipts"), "s1");
+        assert!(keyed.spec().schema["properties"]["idempotencyKey"].is_object());
+        assert!(keyed.spec().description.contains("Idempotency:"));
         let _ = fs::remove_dir_all(&dir);
     }
 

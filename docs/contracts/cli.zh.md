@@ -431,6 +431,16 @@ receipt 落在 `<dataDir>/receipts/present/`。第一次 handoff 在追加
 会以 `idempotency_unavailable` 被拒绝。重放不会重新检查文件是否还在、大小是否仍然相同；
 它返回记录下来的 handoff。
 
+`fs_edit` 在轮次同时有会话日志和数据目录时也接受 `idempotencyKey`。key 的身份包含会话、
+workspace、路径、`old`、`new`、`replaceAll`，以及这次调用是否获批离开工作区；receipt 落在
+`<dataDir>/receipts/fs_edit/`。第一次调用在读写文件之前认领 key，写入之后记录结果。同 key、
+同身份的重试返回该结果并标 `meta.idempotentReplay=true`，不再碰文件；只找到 `started` 的重试
+返回 `idempotency_ambiguous`，也不编辑，因为第一次编辑可能已经落盘。把同一个 key 用在另一个
+路径或另一段文本上是 `idempotency_conflict`，读不出来的 receipt 同样按 ambiguous 处理。
+如果编辑已经完成但 receipt 写不下去，输出会保留，设置 `code=idempotency_receipt_failed`，
+并留下 `started` 认领。没有 receipt store 的轮次带 key 会以 `idempotency_unavailable` 被拒绝。
+不带 key 时，`fs_edit` 保持原行为：`old` 已经不存在就是错误，不会猜成“已经应用过”的成功。
+
 `browser_session` 是每个工具实例一个持久页面，由同一份 Node helper 的 `--serve` 模式驱动。
 已有会话时 `start` 返回 `browser_session_exists`；`close`、Drop 或进程退出都会杀掉 helper
 与浏览器。它接受与 `browser_check` 相同的 loopback 与工作区 `file://` URL，只有
@@ -475,8 +485,13 @@ workspace、命令、超时、沙箱/远端 scope 与 escalation 标志。工具
 输出会保留，设置 `code=idempotency_receipt_failed` 与 `isError=true`，并留下 `started`
 认领，让下一次调用拒绝而不是重复效果。没有 receipt store 的轮次里带 key 的调用会以
 `idempotency_unavailable` 被拒绝，绝不静默运行。receipt 是协调状态，不是历史：删掉它只去掉
-重放保护，不会删掉日志记录。效果发生之后、`done` 写入之前崩溃会留下 `started`，此后永远
-报告为 ambiguous——本地 receipt 无法证明一件从未被记录的效果。
+重放保护，不会删掉日志记录。效果发生之后、`done` 写入之前崩溃会留下 `started`，只要这份
+receipt 还在就报告为 ambiguous——本地 receipt 无法证明一件从未被记录的效果。
+
+receipt 在打开 store 时清理，不是每次调用都扫。超过 30 天的 receipt 会被删除；单个会话 store
+最多保留 2048 份，达到上限时只按最旧优先淘汰 `done`，绝不因数量淘汰 `started`，因为它可能
+还描述着一件正在发生的效果。解析不出本版本 receipt 的文件永远不删。清理是 best effort：
+删不掉不会让工具失败。
 
 八个带路径的文件工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
 `fs_grep`、`read_image`、`read_media`、`read_pdf`）也接受 `escalate: true`，但只针对一个确切的工作区外路径。在

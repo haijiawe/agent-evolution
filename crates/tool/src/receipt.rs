@@ -19,7 +19,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use hearth_core::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,13 @@ use serde::{Deserialize, Serialize};
 use crate::contract::Result as ToolResult;
 
 const VERSION: u32 = 1;
+/// A receipt older than this is not evidence a live retry can rely on. Keeping
+/// it forever would make the store grow with every command a workspace ever ran.
+const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// A per-session ceiling for callers that run thousands of keyed calls. Only
+/// finished receipts are removed for this bound; a `started` claim is never
+/// discarded just because the store is busy.
+const MAX_PER_SESSION: usize = 2048;
 
 /// A retry found a claim whose effect may or may not have happened.
 pub const CODE_AMBIGUOUS: &str = "idempotency_ambiguous";
@@ -79,13 +87,83 @@ pub struct Receipts {
 
 impl Receipts {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        let receipts = Self { root };
+        receipts.prune();
+        receipts
     }
 
     /// Scope the store to one session so a key in one conversation cannot
     /// replay a result from another.
     pub fn for_session(root: PathBuf, session: &str) -> Self {
         Self::new(root.join(sha256_hex(session.as_bytes())))
+    }
+
+    /// Best-effort retention. This runs when a store is opened, not on every
+    /// call, because the store is built once per session. A failure to delete
+    /// is ignored: cleanup is a convenience, not a precondition for a tool.
+    ///
+    /// Unknown or unreadable files are never removed. Only a receipt this build
+    /// can parse is ours to delete.
+    fn prune(&self) {
+        let Ok(workspaces) = fs::read_dir(&self.root) else {
+            return;
+        };
+        let now = SystemTime::now();
+        let mut files = Vec::new();
+        for workspace in workspaces.flatten() {
+            if !workspace
+                .file_type()
+                .map(|kind| kind.is_dir())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(workspace.path()) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() {
+                    continue;
+                }
+                let Ok(modified) = metadata.modified() else {
+                    continue;
+                };
+                files.push((path, modified));
+            }
+        }
+        files.sort_by_key(|(_, modified)| *modified);
+        let mut kept = 0usize;
+        for (path, modified) in files {
+            let old = now
+                .duration_since(modified)
+                .map(|age| age > RETENTION)
+                .unwrap_or(false);
+            let over = kept >= MAX_PER_SESSION;
+            if !old && !over {
+                kept += 1;
+                continue;
+            }
+            let Some(state) = receipt_state(&path) else {
+                kept += 1;
+                continue;
+            };
+            // A busy store may only evict finished work. `started` means an
+            // effect may be in flight, so only age can retire it.
+            if !old && state != "done" {
+                kept += 1;
+                continue;
+            }
+            if fs::remove_file(&path).is_err() {
+                kept += 1;
+            }
+        }
     }
 
     /// Claim `key`, or report what a previous holder left behind.
@@ -183,6 +261,15 @@ impl Claim {
         }
         Ok(())
     }
+}
+
+fn receipt_state(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let file: ReceiptFile = serde_json::from_slice(&bytes).ok()?;
+    if file.version != VERSION {
+        return None;
+    }
+    matches!(file.state.as_str(), "started" | "done").then_some(file.state)
 }
 
 fn classify(bytes: &[u8], workspace: &str, scope: &str, command: &str) -> Lookup {
@@ -359,5 +446,70 @@ mod tests {
         assert!(!valid_key("two words"));
         assert!(!valid_key("line\nbreak"));
         assert!(!valid_key(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn an_expired_receipt_is_removed_when_the_store_is_reopened() {
+        let dir = scratch("prune-old");
+        let root = dir.join("shell");
+        let receipts = Receipts::new(root.clone());
+        let claim = match receipts
+            .begin("/w", "old-key", "local:none:120000", "make")
+            .expect("begin")
+        {
+            Lookup::Fresh(claim) => claim,
+            _ => panic!("fresh"),
+        };
+        claim.finish(&ToolResult::ok("built\n")).expect("finish");
+        let path = receipts.path("/w", "old-key");
+        assert!(path.exists());
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open receipt");
+        file.set_modified(SystemTime::now() - RETENTION - Duration::from_secs(60))
+            .expect("age receipt");
+        drop(file);
+
+        let reopened = Receipts::new(root);
+        assert!(!path.exists(), "an expired receipt must not survive");
+        assert!(matches!(
+            reopened
+                .begin("/w", "old-key", "local:none:120000", "make")
+                .expect("begin after prune"),
+            Lookup::Fresh(_)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recent_receipt_survives_and_a_foreign_file_is_never_deleted() {
+        let dir = scratch("prune-keep");
+        let root = dir.join("shell");
+        let receipts = Receipts::new(root.clone());
+        let claim = match receipts
+            .begin("/w", "recent", "local:none:120000", "make")
+            .expect("begin")
+        {
+            Lookup::Fresh(claim) => claim,
+            _ => panic!("fresh"),
+        };
+        claim.finish(&ToolResult::ok("built\n")).expect("finish");
+        let recent = receipts.path("/w", "recent");
+
+        let foreign = root.join("workspace").join("foreign.json");
+        std::fs::create_dir_all(foreign.parent().expect("parent")).expect("dir");
+        std::fs::write(&foreign, b"{not a receipt").expect("write foreign");
+
+        let reopened = Receipts::new(root);
+        assert!(recent.exists(), "a recent receipt must survive");
+        assert!(foreign.exists(), "an unreadable file is not ours to delete");
+        assert!(matches!(
+            reopened
+                .begin("/w", "recent", "local:none:120000", "make")
+                .expect("replay"),
+            Lookup::Finished(_)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

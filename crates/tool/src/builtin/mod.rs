@@ -247,10 +247,14 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         if let Some(sandbox) = &options.sandbox {
             verify = verify.with_sandbox(Arc::clone(sandbox));
         }
+        let mut edit = FsEdit::new();
+        if let Some(session) = &receipt_session {
+            edit = edit.with_receipts(options.data_dir.join("receipts").join("fs_edit"), session);
+        }
         vec![
             Arc::new(FsRead),
             Arc::new(FsWrite),
-            Arc::new(FsEdit),
+            Arc::new(edit),
             Arc::new(FsApplyPatch),
             Arc::new(CheckpointTool::new()),
             Arc::new(FsGlob),

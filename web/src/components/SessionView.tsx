@@ -14,6 +14,7 @@ import type { SubagentRow, SubagentTree } from '../api/subagents';
 import { SessionStore } from '../state/sessionStore';
 import type { Row } from '../state/rows';
 import { lastFailedTurn } from '../state/retryTurn';
+import { dismissedTurn, dismissTurn } from '../state/attention';
 import type { WorkbenchesStore } from '../state/workbenches';
 import type { SessionUtilityPanel } from './SessionUtilities';
 import { ApprovalDialog } from './ApprovalDialog';
@@ -353,22 +354,55 @@ export function SessionView({
   );
   const steer = useCallback((text: string) => store.steerTurn(text), [store]);
   const stop = useCallback(() => store.cancelTurn(), [store]);
-  // A ref, not only state: two clicks in the same tick both run before React
-  // commits `disabled`, and each POST would carry a fresh idempotency key.
-  const retryingRef = useRef(false);
-  const [retrying, setRetrying] = useState(false);
   const retryTarget = useMemo(() => lastFailedTurn(state.rows), [state.rows]);
-  const retryLastTurn = useCallback(async () => {
-    if (retryingRef.current) return;
-    retryingRef.current = true;
-    setRetrying(true);
-    try {
-      await store.retryLastTurn();
-    } finally {
-      retryingRef.current = false;
-      setRetrying(false);
-    }
-  }, [store]);
+  // "Abandon" is a browser-local decision: the turn is already closed, so this
+  // only remembers that this reader does not want the banner for it again.
+  const [dismissed, setDismissed] = useState<number | null>(() => dismissedTurn(sessionId));
+  useEffect(() => {
+    setDismissed(dismissedTurn(sessionId));
+  }, [sessionId]);
+  const attentionTarget = useMemo(
+    () => (retryTarget !== null && retryTarget.turn !== dismissed ? retryTarget : null),
+    [retryTarget, dismissed],
+  );
+  // A ref, not only state: two clicks in the same tick both run before React
+  // commits `disabled`, and each action would otherwise POST twice.
+  const attentionRef = useRef(false);
+  const [attention, setAttention] = useState<'retry' | 'continue' | null>(null);
+  const runAttention = useCallback(
+    async (kind: 'retry' | 'continue', action: () => Promise<unknown>) => {
+      if (attentionRef.current) return;
+      attentionRef.current = true;
+      setAttention(kind);
+      try {
+        await action();
+      } finally {
+        attentionRef.current = false;
+        setAttention(null);
+      }
+    },
+    [],
+  );
+  const retryLastTurn = useCallback(
+    () => runAttention('retry', () => store.retryLastTurn()),
+    [runAttention, store],
+  );
+  const continueTurn = useCallback(
+    () =>
+      runAttention('continue', () =>
+        store.sendMessage(
+          ui('继续上一轮：从上次停止的地方接着做。先检查当前状态，不要重复已经成功的工作。'),
+          [],
+          false,
+        ),
+      ),
+    [runAttention, store],
+  );
+  const abandonTurn = useCallback(() => {
+    if (attentionTarget === null) return;
+    dismissTurn(sessionId, attentionTarget.turn);
+    setDismissed(attentionTarget.turn);
+  }, [attentionTarget, sessionId]);
   const runCommand = useCallback(
     (command: Parameters<typeof store.runCommand>[0]) => store.runCommand(command),
     [store],
@@ -676,22 +710,43 @@ export function SessionView({
         <ApprovalDialog pending={state.pendingApproval} onDecide={decide} />
       )}
 
-      {/* The newest turn failed, or the operator stopped it: offer exactly one
-          action, and only when no turn is open. The server still decides; this
-          banner is the visible half of the same rule. */}
-      {retryTarget !== null && state.status === 'idle' && (
+      {/* The newest turn failed, or the operator stopped it: offer the three
+          honest choices and only when no turn is open. Continue sends a new
+          instruction, retry re-sends the logged prompt, abandon only hides
+          this banner in this browser. The server still decides what it accepts. */}
+      {attentionTarget !== null && state.status === 'idle' && (
         <div className="banner banner-warn retry-turn" role="status">
           <p className="banner-detail">
-            {ui('第 {turn} 轮没有完成，可以重跑这一轮。', { turn: String(retryTarget.turn) })}
+            {ui(
+              '第 {turn} 轮没有完成。继续会从当前进度往下做；重试会重跑这一轮；放弃只收起提示，不改日志。',
+              { turn: String(attentionTarget.turn) },
+            )}
           </p>
           <div className="banner-actions">
             <button
               type="button"
               className="link-button"
-              disabled={retrying}
+              disabled={attention !== null}
+              onClick={() => void continueTurn()}
+            >
+              {attention === 'continue' ? ui('继续中…') : ui('继续这一轮')}
+            </button>
+            <button
+              type="button"
+              className="link-button"
+              disabled={attention !== null}
               onClick={() => void retryLastTurn()}
             >
-              {retrying ? ui('重试中…') : ui('重试上一轮')}
+              {attention === 'retry' ? ui('重试中…') : ui('重试上一轮')}
+            </button>
+            <button
+              type="button"
+              className="link-button"
+              disabled={attention !== null}
+              title={ui('只是不再提示这一轮，不改会话日志。')}
+              onClick={abandonTurn}
+            >
+              {ui('放弃这一轮')}
             </button>
           </div>
         </div>

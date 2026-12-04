@@ -286,12 +286,22 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      workspace + 解析后的文件定身份，远端按主机 + 远端 workspace + 相对路径定
      身份；receipt 落在 `<dataDir>/receipts/present/`。重放不重新检查文件是否
      还在或大小是否变化。
-   - 仍未完成：`fs_edit` 还没有 `fs_write` 同款的 no-op 重试
-     语义。receipt 的保留期与上限清理尚未决定。
+   - **已落地 `fs_edit` 的 side-effect receipt**：带 `idempotencyKey` 的编辑在
+     读写之前认领 key，写入后记录结果；同 key 同身份的重放返回记录、不再碰文件，
+     只找到 `started` 返回 `idempotency_ambiguous`，路径或文本不同返回
+     `idempotency_conflict`。身份还包含 `replaceAll` 与是否获批离开工作区；
+     receipt 落在 `<dataDir>/receipts/fs_edit/`。不带 key 时保持原行为，`old`
+     已不存在仍是错误，不猜成“已经应用过”。
+   - **已落地 receipt 保留期**：打开 store 时清理，超过 30 天的 receipt 删除；
+     单个会话最多 2048 份，超出只最旧优先淘汰 `done`，`started` 只按年龄退休；
+     解析不出的文件永远不删，删除失败不影响工具。
    - **已落地启动列出未收尾回合**：上面那次启动扫描就是“上次未收尾的回合”清单，
-     每条打印 session、turn、steps 与 workspace；被关闭的会话留在侧栏且可点“重试
-     上一轮”，等于选择继续。仍缺的是一个显式的“标记失败/放弃”写路径，以及把
-     continue/retry/abandon 三选一做进同一个状态机。
+     每条打印 session、turn、steps 与 workspace；被关闭的会话留在侧栏。
+   - **已落地 continue / retry / abandon 三选一**：最后一轮为 `error` /
+     `cancelled` / `interrupted` 且空闲时，会话页同时给出“继续这一轮”“重试上一轮”
+     “放弃这一轮”。继续发送一条明确的新用户消息，让模型从当前进度往下做；重试沿用
+     服务端日志里的原提示词；放弃只把这一轮写进本机浏览器的
+     `hearth.dismissed-turn.<session>`，不改日志、不伪造事件，刷新后仍不再提示。
 2. **Provider/模型**
    - 已落地 `GET /api/providers`：线路名、provider、模型、协议、端点、上下
      文窗口、凭据来源与备用线路；绝不返回密钥。设置页有“模型与线路”一节。

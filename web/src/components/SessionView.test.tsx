@@ -359,6 +359,7 @@ function stopButton(container: HTMLElement): HTMLButtonElement {
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
+  window.localStorage.clear();
   vi.stubGlobal('WebSocket', FakeWebSocket);
 });
 
@@ -452,6 +453,129 @@ describe('SessionView turn controls', () => {
     expect(api.retryLastTurn).toHaveBeenCalledWith('sess-1');
     expect(api.postMessage).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it('failed turn: continue posts one new instruction instead of retrying', async () => {
+    const events = [
+      {
+        v: 1,
+        seq: 1,
+        id: 'e1',
+        ts: 1_700_000_000_000,
+        session: 'sess-1',
+        type: 'turn/start',
+        turn: 1,
+        payload: { number: 1 },
+      },
+      {
+        v: 1,
+        seq: 2,
+        id: 'e2',
+        ts: 1_700_000_000_001,
+        session: 'sess-1',
+        type: 'turn/end',
+        turn: 1,
+        payload: { reason: 'interrupted', steps: 1 },
+      },
+    ] as EventsPage['events'];
+    const api = fakeApi({
+      events: vi.fn(async () => ({
+        sessionId: 'sess-1',
+        from: 0,
+        to: events.length,
+        lastSeq: events.length,
+        events,
+        nextAfter: events.length,
+      })),
+      retryLastTurn: vi.fn(async () => ({ seq: 3, accepted: true, deduplicated: false })),
+      postMessage: vi.fn(async () => ({ seq: 3, accepted: true, deduplicated: false })),
+    });
+    const view = mountView(api);
+    const continueButton = () =>
+      Array.from(view.container.querySelectorAll('button')).find(
+        (button) => button.textContent === '继续这一轮',
+      );
+    await waitFor(() => continueButton() !== undefined);
+    const button = continueButton();
+    interact(() => {
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await waitFor(() => {
+      expect(api.postMessage).toHaveBeenCalledTimes(1);
+      return true;
+    });
+    expect(api.postMessage).toHaveBeenCalledWith(
+      'sess-1',
+      '继续上一轮：从上次停止的地方接着做。先检查当前状态，不要重复已经成功的工作。',
+      [],
+    );
+    expect(api.retryLastTurn).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('failed turn: abandon hides the banner and survives a remount', async () => {
+    const events = [
+      {
+        v: 1,
+        seq: 1,
+        id: 'e1',
+        ts: 1_700_000_000_000,
+        session: 'sess-1',
+        type: 'turn/start',
+        turn: 1,
+        payload: { number: 1 },
+      },
+      {
+        v: 1,
+        seq: 2,
+        id: 'e2',
+        ts: 1_700_000_000_001,
+        session: 'sess-1',
+        type: 'turn/end',
+        turn: 1,
+        payload: { reason: 'error', steps: 1 },
+      },
+    ] as EventsPage['events'];
+    const api = fakeApi({
+      events: vi.fn(async () => ({
+        sessionId: 'sess-1',
+        from: 0,
+        to: events.length,
+        lastSeq: events.length,
+        events,
+        nextAfter: events.length,
+      })),
+      retryLastTurn: vi.fn(async () => ({ seq: 3, accepted: true, deduplicated: false })),
+    });
+    const view = mountView(api);
+    const abandonButton = () =>
+      Array.from(view.container.querySelectorAll('button')).find(
+        (button) => button.textContent === '放弃这一轮',
+      );
+    await waitFor(() => abandonButton() !== undefined);
+    interact(() => {
+      abandonButton()?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await waitFor(() => abandonButton() === undefined);
+    expect(window.localStorage.getItem('hearth.dismissed-turn.sess-1')).toBe('1');
+    expect(api.retryLastTurn).not.toHaveBeenCalled();
+    view.unmount();
+
+    const again = mountView(api);
+    await waitFor(() => textareaOf(again.container).placeholder.includes('给代理发消息'));
+    await flush();
+    expect(
+      Array.from(again.container.querySelectorAll('button')).some(
+        (button) => button.textContent === '重试上一轮',
+      ),
+    ).toBe(false);
+    expect(
+      Array.from(again.container.querySelectorAll('button')).some(
+        (button) => button.textContent === '继续这一轮',
+      ),
+    ).toBe(false);
+    again.unmount();
   });
 
   it('completed turn: does not offer a retry action', async () => {
