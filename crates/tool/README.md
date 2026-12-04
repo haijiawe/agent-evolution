@@ -31,6 +31,8 @@ gate: cargo run -q -p archcheck --offline
 
 `fs_edit` 在 `Options.data_dir` 与 `Options.session_log` 都存在时接受 `idempotencyKey`，本地与远端工具集都是：在读写之前认领 `<dataDir>/receipts/fs_edit/` 下的 receipt，写完把结果记成 `done`；同 key 同身份的重放返回记录并标 `meta.idempotentReplay=true`，不再碰文件，只找到 `started` 返回 `idempotency_ambiguous`，路径、文本、本地审批范围、远端主机或远端 workspace 不同返回 `idempotency_conflict`。不带 key 时行为不变，`old` 已不存在仍是错误，不猜成“已经应用过”。receipt store 在打开时清理：超过 30 天的删除；单个会话最多 2048 份，超出只最旧优先淘汰 `done`，`started` 只按年龄退休；解析不出的文件永远不删。
 
+`fs_apply_patch` 在同一对条件下也接受 `idempotencyKey`，receipt 落在 `<dataDir>/receipts/fs_apply_patch/`。它先做纯语法解析，再认领 key，然后才读文件、建 checkpoint、逐个写；同 key 同 patch 的重放直接返回记录，不再解析 hunk，也不会再读或写文件。只找到 `started` 返回 `idempotency_ambiguous`，不同 patch 或 workspace 返回 `idempotency_conflict`；规划失败的结果会作为 `done` 记录，因为那次尝试确实没有写入。
+
 `repo_map` 是只读启发式结构图：按源码扩展名扫描，跳过 `.git`/`target`/`node_modules`/`bin`/`.hearth`/`dist`/`build`/`.cache`/`vendor`，跳过二进制与超过 1 MiB 的单文件；用 regex 抽定义，按引用计数与 `focus` 邻近度排序。`maxFiles` 只限制展示，不提前停止扫描；扫描总预算 64 MiB / 20 秒，输出在 `Limits` 之外再有 16 KiB 默认上限。策略在三种模式都 `allow`，声明 20 秒 deadline，`parallel_safe=true`。
 
 `lsp` 的客户端在 `src/lsp/{protocol,client}.rs`：Content-Length 帧、initialize/initialized、同步请求、超时与 server 请求应答；`LspManager` 最多 4 个客户端、10 分钟空闲回收。`builtin/lsp.rs` 提供 `symbols`/`definition`/`references`/`hover`/`diagnostics`，位置是 1-based 行与 UTF-16 列。语言服务器只来自 `Options.lsp`（CLI 从 `lsp.servers` 的可用项构造），`read-only`/`workspace-write` 为 `ask`，`full-access` 为 `allow`；`diagnostics` 只走 pull，不支持就返回 `lsp_unsupported`。stderr 当前丢弃，不进日志。

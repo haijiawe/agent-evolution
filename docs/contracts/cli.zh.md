@@ -443,6 +443,13 @@ key 的身份包含会话、workspace、路径、`old`、`new`、`replaceAll`，
 会以 `idempotency_unavailable` 被拒绝。不带 key 时，`fs_edit` 保持原行为：`old` 已经不存在
 就是错误，不会猜成“已经应用过”的成功。
 
+`fs_apply_patch` 在同样条件下接受同一个 key，receipt 落在
+`<dataDir>/receipts/fs_apply_patch/`。它先解析 patch 语法并认领 key，然后才读目标文件、
+建 checkpoint，所以同 key 同 patch 文本的重放直接返回记录，不再解析 hunk，也不再碰文件。
+规划失败会作为 `done` 结果记录，因为那次尝试没有写入；进程在记录结果前死亡会留下
+`started`，下一次调用报告 `idempotency_ambiguous`。同一个 key 用在另一个 patch 或
+workspace 上是 `idempotency_conflict`。
+
 `browser_session` 是每个工具实例一个持久页面，由同一份 Node helper 的 `--serve` 模式驱动。
 已有会话时 `start` 返回 `browser_session_exists`；`close`、Drop 或进程退出都会杀掉 helper
 与浏览器。它接受与 `browser_check` 相同的 loopback 与工作区 `file://` URL，只有

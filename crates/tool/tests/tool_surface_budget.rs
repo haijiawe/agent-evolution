@@ -129,7 +129,7 @@ fn surface() -> Vec<Arc<dyn Tool>> {
         Arc::new(FsRead),
         Arc::new(FsWrite),
         Arc::new(FsEdit::new()),
-        Arc::new(FsApplyPatch),
+        Arc::new(FsApplyPatch::new()),
         Arc::new(CheckpointTool::new()),
         Arc::new(FsGlob),
         Arc::new(FsGrep),

@@ -256,11 +256,18 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
         if let Some(session) = &receipt_session {
             edit = edit.with_receipts(options.data_dir.join("receipts").join("fs_edit"), session);
         }
+        let mut patch = FsApplyPatch::new();
+        if let Some(session) = &receipt_session {
+            patch = patch.with_receipts(
+                options.data_dir.join("receipts").join("fs_apply_patch"),
+                session,
+            );
+        }
         vec![
             Arc::new(FsRead),
             Arc::new(FsWrite),
             Arc::new(edit),
-            Arc::new(FsApplyPatch),
+            Arc::new(patch),
             Arc::new(CheckpointTool::new()),
             Arc::new(FsGlob),
             Arc::new(FsGrep),

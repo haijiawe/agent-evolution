@@ -292,6 +292,12 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      文本、本地审批范围、远端主机或远端 workspace 不同返回 `idempotency_conflict`。
      身份还包含 `replaceAll`；receipt 落在 `<dataDir>/receipts/fs_edit/`。不带 key
      时保持原行为，`old` 已不存在仍是错误，不猜成“已经应用过”。
+   - **已落地 `fs_apply_patch` 的 side-effect receipt**：带 `idempotencyKey` 的
+     多文件补丁先做纯语法解析，再认领 key，然后才读文件、建 checkpoint、逐个写；
+     同 key 同 patch 文本的重放返回记录，不再解析 hunk，也不再碰文件。只找到
+     `started` 返回 `idempotency_ambiguous`，不同 patch 或 workspace 返回
+     `idempotency_conflict`；规划失败作为 `done` 记录，因为那次尝试没有写入。
+     receipt 落在 `<dataDir>/receipts/fs_apply_patch/`。
    - **已落地 receipt 保留期**：打开 store 时清理，超过 30 天的 receipt 删除；
      单个会话最多 2048 份，超出只最旧优先淘汰 `done`，`started` 只按年龄退休；
      解析不出的文件永远不删，删除失败不影响工具。

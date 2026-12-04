@@ -20,6 +20,7 @@ use crate::builtin::lines;
 use crate::contract::{
     decode_args, Call, Result as ToolResult, CODE_IO_ERROR, CODE_NOT_FOUND, ERR_BAD_ARGS,
 };
+use crate::receipt::{self, Lookup, Receipts};
 use crate::Tool;
 
 const BEGIN_PATCH: &str = "*** Begin Patch";
@@ -30,11 +31,34 @@ const DELETE_FILE: &str = "*** Delete File: ";
 const MAX_PATCH_BYTES: usize = 16 << 20;
 const MAX_FILE_BYTES: u64 = 8 << 20;
 
-pub struct FsApplyPatch;
+pub struct FsApplyPatch {
+    receipts: Option<Receipts>,
+}
+
+impl FsApplyPatch {
+    pub fn new() -> Self {
+        Self { receipts: None }
+    }
+
+    /// Record a keyed multi-file patch so a crash after some files were written
+    /// can be replayed instead of applying the same hunks twice.
+    pub fn with_receipts(mut self, root: PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
+    }
+}
+
+impl Default for FsApplyPatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Deserialize)]
 struct ApplyArgs {
     patch: String,
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,17 +134,34 @@ enum FileOp {
 
 impl Tool for FsApplyPatch {
     fn spec(&self) -> hearth_llm::ToolSpec {
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for a patch whose crash-retry must not apply twice, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key and patch text returns the recorded result instead of writing again. If a previous call claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — inspect the files before using a new key. Do not reuse a key for a different patch."
+        } else {
+            ""
+        };
+        let description = format!(
+            "Apply a Codex-style patch to one or more UTF-8 text files in the workspace. The patch is parsed and every hunk is applied in memory before any file is written: a bad path, a missing file, a non-UTF-8 file, or a hunk that does not match changes nothing. The write phase is sequential, not a cross-file transaction; an I/O failure after earlier files were written is reported as partial. Use this for coordinated, multi-file edits; use fs_edit for one exact replacement and fs_write to create or replace a whole file.\n\nFormat:\n*** Begin Patch\n*** Add File: path\n+new line\n*** Update File: path\n@@\n context line\n-old line\n+new line\n*** Delete File: path\n*** End Patch\n\nEvery path must stay inside the workspace. An update hunk must contain at least one context or removed line so it can be located; use Add File for a new file. Example: {{\"patch\":\"*** Begin Patch\\n*** Update File: src/main.rs\\n@@\\n-return nil\\n+return Ok(())\\n*** End Patch\"}}{idempotency_line}"
+        );
+        let mut schema = json!({
+            "type":"object",
+            "properties":{
+                "patch":{"type":"string","description":"Whole patch text, beginning with *** Begin Patch and ending with *** End Patch. Max 16 MiB."}
+            },
+            "required":["patch"],
+            "additionalProperties":false
+        });
+        if self.receipts.is_some() {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.insert(
+                    "idempotencyKey".into(),
+                    json!({"type":"string","description":"Stable token for a crash-retried patch. Reusing it returns the recorded result, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+                );
+            }
+        }
         hearth_llm::ToolSpec {
             name: "fs_apply_patch".into(),
-            description: "Apply a Codex-style patch to one or more UTF-8 text files in the workspace. The patch is parsed and every hunk is applied in memory before any file is written: a bad path, a missing file, a non-UTF-8 file, or a hunk that does not match changes nothing. The write phase is sequential, not a cross-file transaction; an I/O failure after earlier files were written is reported as partial. Use this for coordinated, multi-file edits; use fs_edit for one exact replacement and fs_write to create or replace a whole file.\n\nFormat:\n*** Begin Patch\n*** Add File: path\n+new line\n*** Update File: path\n@@\n context line\n-old line\n+new line\n*** Delete File: path\n*** End Patch\n\nEvery path must stay inside the workspace. An update hunk must contain at least one context or removed line so it can be located; use Add File for a new file. Example: {\"patch\":\"*** Begin Patch\\n*** Update File: src/main.rs\\n@@\\n-return nil\\n+return Ok(())\\n*** End Patch\"}".into(),
-            schema: json!({
-                "type":"object",
-                "properties":{
-                    "patch":{"type":"string","description":"Whole patch text, beginning with *** Begin Patch and ending with *** End Patch. Max 16 MiB."}
-                },
-                "required":["patch"],
-                "additionalProperties":false
-            }),
+            description,
+            schema,
         }
     }
 
@@ -151,27 +192,112 @@ impl Tool for FsApplyPatch {
                 return ToolResult::error(ERR_BAD_ARGS, format!("fs_apply_patch: {err}"));
             }
         };
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if idempotency_key.is_empty() {
+            return self.apply_ops(&call, ops);
+        }
+        let receipts = match &self.receipts {
+            Some(receipts) => receipts,
+            None => {
+                return ToolResult::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "fs_apply_patch: idempotencyKey is not available in this turn: no receipt store is configured. Run without a key, or use a turn that has a data directory.",
+                )
+            }
+        };
+        if !receipt::valid_key(&idempotency_key) {
+            return ToolResult::error(
+                ERR_BAD_ARGS,
+                "fs_apply_patch: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+            );
+        }
+        let workspace = if call.workspace.is_empty() {
+            ".".to_string()
+        } else {
+            call.workspace.clone()
+        };
+        let command = json!({"patch": &args.patch}).to_string();
+        match receipts.begin(&workspace, &idempotency_key, "fs_apply_patch:local", &command) {
+            Ok(Lookup::Fresh(claim)) => {
+                let mut result = self.apply_ops(&call, ops);
+                if let Err(err) = claim.finish(&result) {
+                    result
+                        .meta
+                        .insert("idempotencyReceiptFailed".into(), json!(true));
+                    if result.is_error {
+                        result.output = format!(
+                            "{}\n\n[idempotency] the patch attempt ended with an error, and its receipt could not be recorded: {err}. Inspect the files; this key cannot prove the outcome. Use a new key only if you intend to apply another patch.",
+                            result.output
+                        );
+                    } else {
+                        result.output = format!(
+                            "{}\n\n[idempotency] the patch finished, but its receipt could not be recorded: {err}. Do not retry this key: the effect may have happened and the receipt cannot prove it. Inspect the files and use a new key only if you intend to apply another patch.",
+                            result.output
+                        );
+                        result.is_error = true;
+                        result.code = receipt::CODE_FAILED.to_string();
+                    }
+                } else {
+                    result.meta.insert("idempotentReplay".into(), json!(false));
+                }
+                result
+            }
+            Ok(Lookup::Finished(mut result)) => {
+                result.meta.insert("idempotentReplay".into(), json!(true));
+                result
+            }
+            Ok(Lookup::Ambiguous) => ToolResult::error(
+                receipt::CODE_AMBIGUOUS,
+                "fs_apply_patch: this idempotencyKey was claimed but no result was recorded; the patch may have been applied partially or fully. Inspect the files before doing anything else. Nothing was written now. Use a new key only if you intend to apply another patch.",
+            ),
+            Ok(Lookup::Conflict) => ToolResult::error(
+                receipt::CODE_CONFLICT,
+                "fs_apply_patch: this idempotencyKey was already used for a different patch or workspace. Nothing was changed. Use a different key for this operation.",
+            ),
+            Ok(Lookup::Unreadable(reason)) => ToolResult::error(
+                receipt::CODE_AMBIGUOUS,
+                format!(
+                    "fs_apply_patch: the receipt for this idempotencyKey cannot be read ({reason}); the previous outcome is unknown and nothing was changed now. Inspect the files instead of guessing."
+                ),
+            ),
+            Err(err) => ToolResult::error(
+                receipt::CODE_AMBIGUOUS,
+                format!("fs_apply_patch: could not claim idempotencyKey: {err}. Nothing was changed."),
+            ),
+        }
+    }
+}
 
+impl FsApplyPatch {
+    fn apply_ops(&self, call: &Call, ops: Vec<FileOp>) -> ToolResult {
+        let plans = match self.plan(call, ops) {
+            Ok(plans) => plans,
+            Err(result) => return result,
+        };
+        self.apply(call, plans)
+    }
+
+    fn plan(&self, call: &Call, ops: Vec<FileOp>) -> std::result::Result<Vec<Planned>, ToolResult> {
         let mut plans = Vec::with_capacity(ops.len());
         let mut seen = BTreeSet::new();
         for op in ops {
-            let planned = match plan(call.clone(), op) {
-                Ok(planned) => planned,
-                Err(result) => return result,
-            };
+            let planned = plan(call.clone(), op)?;
             let key = path_key(&planned.path);
             if !seen.insert(key) {
-                return ToolResult::error(
+                return Err(ToolResult::error(
                     ERR_BAD_ARGS,
                     format!(
                         "fs_apply_patch: path {:?} appears more than once; one patch may change a path only once",
                         planned.rel
                     ),
-                );
+                ));
             }
             plans.push(planned);
         }
+        Ok(plans)
+    }
 
+    fn apply(&self, call: &Call, plans: Vec<Planned>) -> ToolResult {
         let checkpoint_paths: Vec<String> =
             plans.iter().map(|planned| planned.rel.clone()).collect();
         let checkpoint = match checkpoint::before_write(
@@ -681,7 +807,7 @@ mod tests {
             "*** Delete File: gone.txt\n",
             "*** End Patch"
         );
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(!result.is_error, "{}", result.output);
         let id = result.meta["checkpoint"]
             .as_str()
@@ -734,7 +860,7 @@ mod tests {
             "*** Delete File: gone.txt\n",
             "*** End Patch"
         );
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(!result.is_error, "{}", result.output);
         assert_eq!(
             fs::read_to_string(dir.join("old.txt")).expect("old"),
@@ -762,7 +888,7 @@ mod tests {
             *** Add File: b.txt\n\
             +would have been written\n\
             *** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(result.is_error, "{}", result.output);
         assert_eq!(result.code, ERR_BAD_ARGS);
         assert_eq!(
@@ -778,7 +904,7 @@ mod tests {
         let dir = scratch("add-existing");
         fs::write(dir.join("a.txt"), "keep\n").expect("seed");
         let patch = "*** Begin Patch\n*** Add File: a.txt\n+replace\n*** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(result.is_error, "{}", result.output);
         assert_eq!(result.code, ERR_BAD_ARGS);
         assert_eq!(fs::read_to_string(dir.join("a.txt")).expect("a"), "keep\n");
@@ -797,7 +923,7 @@ mod tests {
             *** Add File: ../outside.txt\n\
             +nope\n\
             *** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(result.is_error, "{}", result.output);
         assert_eq!(result.code, CODE_OUTSIDE_WORKSPACE);
         assert_eq!(fs::read_to_string(dir.join("a.txt")).expect("a"), "one\n");
@@ -814,7 +940,7 @@ mod tests {
             -two\n\
             +TWO\n\
             *** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(!result.is_error, "{}", result.output);
         assert_eq!(
             fs::read_to_string(dir.join("a.txt")).expect("a"),
@@ -826,7 +952,7 @@ mod tests {
     #[test]
     fn a_patch_must_begin_and_end_with_the_markers() {
         let dir = scratch("markers");
-        let result = FsApplyPatch.call(call(&dir, "*** Update File: a.txt\n*** End Patch"));
+        let result = FsApplyPatch::new().call(call(&dir, "*** Update File: a.txt\n*** End Patch"));
         assert_eq!(result.code, ERR_BAD_ARGS);
         assert!(result.output.contains("expected"), "{}", result.output);
         let _ = fs::remove_dir_all(&dir);
@@ -846,7 +972,7 @@ mod tests {
             -ONE\n\
             +one\n\
             *** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(result.is_error, "{}", result.output);
         assert_eq!(result.code, ERR_BAD_ARGS);
         assert_eq!(fs::read_to_string(dir.join("a.txt")).expect("a"), "one\n");
@@ -858,7 +984,7 @@ mod tests {
         let dir = scratch("delete");
         fs::write(dir.join("a.txt"), "one\ntwo\n").expect("seed");
         let patch = "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(!result.is_error, "{}", result.output);
         assert_eq!(result.meta["removed"], 2);
         assert_eq!(result.meta["files"][0]["change"], "delete");
@@ -875,7 +1001,7 @@ mod tests {
             @@\n\
             +two\n\
             *** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(result.is_error, "{}", result.output);
         assert_eq!(result.code, ERR_BAD_ARGS);
         assert_eq!(fs::read_to_string(dir.join("a.txt")).expect("a"), "one\n");
@@ -892,7 +1018,7 @@ mod tests {
             -one\n\
             +ONE\n\
             *** End Patch";
-        let result = FsApplyPatch.call(call(&dir, patch));
+        let result = FsApplyPatch::new().call(call(&dir, patch));
         assert!(!result.is_error, "{}", result.output);
         let value = serde_json::to_value(&result.meta).expect("meta");
         assert_eq!(value["files"][0]["path"], "a.txt");
@@ -900,6 +1026,83 @@ mod tests {
         assert_eq!(value["files"][0]["lines"]["added"], 1);
         assert_eq!(value["files"][0]["lines"]["removed"], 1);
         let _: Value = value;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_patch_replays_instead_of_applying_twice() {
+        let dir = scratch("receipt-replay");
+        fs::write(dir.join("a.txt"), "one\n").expect("seed");
+        let patch = "*** Begin Patch\n\
+            *** Update File: a.txt\n\
+            @@\n\
+            -one\n\
+            +two\n\
+            *** End Patch";
+        let tool = FsApplyPatch::new().with_receipts(dir.join("receipts"), "sess-1");
+        let mut call = call(&dir, patch);
+        call.args["idempotencyKey"] = json!("patch-1");
+        let first = tool.call(call.clone());
+        assert!(!first.is_error, "{}", first.output);
+        assert_eq!(first.meta.get("idempotentReplay"), Some(&json!(false)));
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+
+        // The patch no longer matches the file. If the keyed call tried to
+        // parse and apply it again, it would fail; replay must not.
+        let second = tool.call(call);
+        assert!(!second.is_error, "{}", second.output);
+        assert_eq!(second.meta.get("idempotentReplay"), Some(&json!(true)));
+        assert_eq!(second.output, first.output);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyed_patch_refuses_a_different_patch_under_the_same_key() {
+        let dir = scratch("receipt-conflict");
+        fs::write(dir.join("a.txt"), "one\n").expect("seed");
+        let first_patch = "*** Begin Patch\n\
+            *** Update File: a.txt\n\
+            @@\n\
+            -one\n\
+            +two\n\
+            *** End Patch";
+        let second_patch = "*** Begin Patch\n\
+            *** Add File: b.txt\n\
+            +other\n\
+            *** End Patch";
+        let tool = FsApplyPatch::new().with_receipts(dir.join("receipts"), "sess-1");
+        let mut first_call = call(&dir, first_patch);
+        first_call.args["idempotencyKey"] = json!("patch-1");
+        let first = tool.call(first_call);
+        assert!(!first.is_error, "{}", first.output);
+
+        let mut second_call = call(&dir, second_patch);
+        second_call.args["idempotencyKey"] = json!("patch-1");
+        let second = tool.call(second_call);
+        assert!(second.is_error, "{}", second.output);
+        assert_eq!(second.code, receipt::CODE_CONFLICT);
+        assert!(!dir.join("b.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_patch_only_advertises_idempotency_when_it_can_record_it() {
+        let without = FsApplyPatch::new().spec();
+        assert!(
+            without.schema["properties"].get("idempotencyKey").is_none(),
+            "{}",
+            without.schema
+        );
+        let dir = scratch("receipt-spec");
+        let with = FsApplyPatch::new()
+            .with_receipts(dir.join("receipts"), "sess-1")
+            .spec();
+        assert_eq!(
+            with.schema["properties"]["idempotencyKey"]["type"],
+            json!("string")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -525,6 +525,15 @@ without a receipt store is `idempotency_unavailable`. Without a key, `fs_edit`
 keeps its ordinary behavior: an `old` that is no longer present is an error, not
 a guessed "already applied" success.
 
+`fs_apply_patch` accepts the same key under the same conditions, with its
+receipt under `<dataDir>/receipts/fs_apply_patch/`. It parses the patch syntax
+and claims the key before it reads any target file or creates a checkpoint, so a
+replay with the same key and patch text returns the recorded result without
+parsing hunks or touching the files. A planning failure is recorded as a `done`
+result because nothing was written; a process death before the result leaves
+`started` and is reported as `idempotency_ambiguous` on the next call. A key
+reused for a different patch or workspace is `idempotency_conflict`.
+
 `browser_session` is one persistent page per tool instance, driven by the same
 Node helper's `--serve` mode. `start` fails with `browser_session_exists` when a
 session is already live; `close`, Drop, or process exit kills both the helper
