@@ -30,9 +30,10 @@ use crate::hooks::CODE_HOOK_FAILED;
 use crate::inbox::{Inbox, Msg, Target};
 use crate::payload::{
     assistant_attempt, clip_system, error_event, llm_call, normalize_stop, request_context,
-    request_header, step_end, step_start, stop_with_calls, turn_end, turn_reason, turn_start,
-    usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, FINAL_ANSWER_META,
-    MAX_SYSTEM_BYTES, STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE,
+    request_header, step_end, step_start, stop_with_calls, turn_end, turn_reason,
+    turn_start_attempt, usage_payload, user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META,
+    FINAL_ANSWER_META, MAX_SYSTEM_BYTES, STOP_CANCELLED, STOP_END_TURN, STOP_ERROR,
+    STOP_MAX_TOKENS, STOP_TOOL_USE,
 };
 use crate::repeat::Decision;
 use crate::tool::{EventLog, ToolResult, ToolRunner};
@@ -174,6 +175,12 @@ pub struct Options {
     pub plan_mode: Arc<AtomicBool>,
     /// The HTTP layer already wrote `turn/start` and `user/message`.
     pub prompt_recorded: bool,
+    /// The attempt number this turn records in `turn/start`. Zero means "not a
+    /// retry" and keeps the field out of the log; a retry writes 2, 3, ...
+    pub turn_attempt: u32,
+    /// The earlier turn this one retries, recorded as `retryOf`. Zero means
+    /// this is not a retry.
+    pub retry_of: u32,
     pub steering: Option<SteeringHook>,
     pub on_text: Option<TextHook>,
     pub on_delta: Option<DeltaHook>,
@@ -244,6 +251,8 @@ impl Options {
             max_tokens: None,
             plan_mode: Arc::new(AtomicBool::new(false)),
             prompt_recorded: false,
+            turn_attempt: 0,
+            retry_of: 0,
             steering: None,
             on_text: None,
             on_delta: None,
@@ -818,7 +827,11 @@ impl Agent {
             }
         }
         if !adopted {
-            if let Err(e) = self.emit(turn, 0, turn_start(turn)) {
+            if let Err(e) = self.emit(
+                turn,
+                0,
+                turn_start_attempt(turn, self.opt.turn_attempt, self.opt.retry_of),
+            ) {
                 return (RunResult::default(), Some(e));
             }
             if let Err(e) = self.emit(turn, 0, user_message(text)) {

@@ -43,6 +43,7 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --session <id>     session id to use (generated if absent)\n\
   --resume <id>      resume an existing session, adopting its open turn\n\
   --continue         resume the newest session that ran in this workspace\n\
+  --retry-last       re-run the last turn if it ended in error or was cancelled; requires --resume or --continue and takes no prompt\n\
   --fork <id>        fork a session at its last completed turn\n\
   --system <text>    override the system prompt\n\
   --workbench <slug> capability pack to run under (default general; the session log wins once it records one)\n\
@@ -129,6 +130,10 @@ struct ChatOptions {
     /// workspace. The log already keys sessions by workspace; this only saves the
     /// operator from copying an id between two invocations.
     continue_latest: bool,
+    /// `--retry-last`: re-run the last turn when it ended in error or was
+    /// cancelled. The new turn gets a later attempt number and names the turn
+    /// it retries; a completed turn is refused rather than duplicated.
+    retry_last: bool,
     /// `--cache-friendly`: the cache-preserving bundle — skip the compaction
     /// pass that rewrites history, and print prefix drift instead of leaving it
     /// to the trace. It does not choose a session; pair it with `--continue` or
@@ -224,6 +229,7 @@ fn parse_chat_flags(
             "json" => opts.json = true,
             "no-compact" => opts.no_compact = true,
             "continue" => opts.continue_latest = true,
+            "retry-last" => opts.retry_last = true,
             "cache-friendly" => opts.cache_friendly = true,
             _ => {
                 return Err(usage_error(
@@ -371,19 +377,50 @@ fn run_inner(
     if !opts.fork.is_empty() && !valid_session_id(&opts.fork) {
         return Err(runtime_error_str(stderr, &format!("invalid --fork {:?}: use 1-128 letters, digits, '.', '_' or '-', starting with a letter or digit", opts.fork)));
     }
+    if opts.retry_last {
+        if opts.resume.is_empty() && !opts.continue_latest {
+            return Err(runtime_error_str(
+                stderr,
+                "--retry-last needs --resume <id> or --continue: it retries a turn that already exists",
+            ));
+        }
+        if !opts.fork.is_empty() || !opts.session.is_empty() {
+            return Err(runtime_error_str(
+                stderr,
+                "--retry-last continues an existing session: drop --fork and --session",
+            ));
+        }
+        if !opts.goal.is_empty() {
+            return Err(runtime_error_str(
+                stderr,
+                "--retry-last runs exactly one turn: drop --goal",
+            ));
+        }
+        if !opts.positionals.is_empty() {
+            return Err(runtime_error_str(
+                stderr,
+                "--retry-last repeats the last user message: drop the prompt argument",
+            ));
+        }
+    }
     let approve = approval_mode(&opts.approve)?;
     if approve == ApproveMode::Prompt && !std::io::stdin().is_terminal() {
         return Err(runtime_error_str(stderr, "--approve=prompt needs a terminal on stdin: use --approve=always to allow every tool call, or run hearth chat in a terminal"));
     }
 
     let cfg = load_config()?;
-    let prompt = chat_prompt(&opts, stderr)?;
-    if prompt.is_empty() {
-        return Err(usage_error_str(
-            stderr,
-            "empty prompt: pass it as an argument or pipe it on stdin",
-        ));
-    }
+    let prompt = if opts.retry_last {
+        String::new()
+    } else {
+        let prompt = chat_prompt(&opts, stderr)?;
+        if prompt.is_empty() {
+            return Err(usage_error_str(
+                stderr,
+                "empty prompt: pass it as an argument or pipe it on stdin",
+            ));
+        }
+        prompt
+    };
     let sandbox = resolve_sandbox(&opts.sandbox, &cfg)?;
     // SSH flags are usage errors, so they must be judged before a missing model
     // turns the same command into a runtime error. `execute_turn` resolves them
@@ -472,6 +509,12 @@ fn run_inner(
         }
     }
 
+    let (prompt, turn_attempt, retry_of) = if opts.retry_last {
+        retry_last_turn(&cfg, &session_id, stderr)?
+    } else {
+        (prompt, 0, 0)
+    };
+
     if opts.max_rounds.trim().is_empty() {
         // nothing to validate
     } else if opts.goal.is_empty() {
@@ -495,6 +538,8 @@ fn run_inner(
             false,
             hearth_agent::Cancel::default(),
             None,
+            turn_attempt,
+            retry_of,
             stdout,
             stderr,
         );
@@ -644,6 +689,8 @@ fn execute_goal(
             true,
             pause.clone(),
             Some(reservation),
+            0,
+            0,
             stdout,
             stderr,
         )?;
@@ -780,6 +827,73 @@ fn session_log_path(cfg: &Config, session_id: &str) -> PathBuf {
         PathBuf::from(cfg.data_dir.trim())
     };
     base.join("sessions").join(format!("{session_id}.jsonl"))
+}
+
+/// Resolve `--retry-last` into the prompt and retry identity.
+///
+/// Only a turn that ended in `error` or `cancelled` is retryable: retrying a
+/// completed turn would ask the model to repeat work that already finished,
+/// which is how a retry turns into a duplicate side effect. The new turn keeps
+/// its own number (numbers stay unique) and records `attempt`/`retryOf` so a
+/// reader can see it is the second attempt at the older question.
+fn retry_last_turn(
+    cfg: &Config,
+    session_id: &str,
+    stderr: &mut dyn Write,
+) -> std::result::Result<(String, u32, u32), i32> {
+    let path = session_log_path(cfg, session_id);
+    if !path.exists() {
+        return Err(runtime_error_str(
+            stderr,
+            &format!("--retry-last: no session log at {}", path.display()),
+        ));
+    }
+    let store = Store::open(&path, hearth_session::store::configured())
+        .map_err(|e| runtime_error_str(stderr, &format!("read session: {}", e.message())))?;
+    let snapshot = Projection::from_store(&store)
+        .map_err(|e| runtime_error_str(stderr, &format!("read session: {}", e.message())))?;
+    let Some(last) = snapshot.turns.last() else {
+        return Err(runtime_error_str(
+            stderr,
+            "--retry-last: the session has no turn to retry",
+        ));
+    };
+    if last.end_seq != 0 && last.end_reason != "error" && last.end_reason != "cancelled" {
+        return Err(runtime_error_str(
+            stderr,
+            &format!(
+                "--retry-last: turn {} ended as {:?}; only error or cancelled turns are retried",
+                last.number, last.end_reason
+            ),
+        ));
+    }
+    let text = snapshot
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.kind == "user" && message.turn == last.number)
+        .map(|message| message.text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| {
+            runtime_error_str(
+                stderr,
+                &format!(
+                    "--retry-last: turn {} has no user message to repeat",
+                    last.number
+                ),
+            )
+        })?;
+    let attempt = if last.attempt > 1 {
+        last.attempt.saturating_add(1)
+    } else {
+        2
+    };
+    let _ = writeln!(
+        stderr,
+        "hearth chat: retrying turn {} as attempt {} (new turn)",
+        last.number, attempt
+    );
+    Ok((text, attempt, last.number))
 }
 
 /// The newest session whose `session/start` names `workspace`.
@@ -1504,6 +1618,10 @@ fn execute_turn(
     // A `pre-step` hook re-checks it against the log before every model call, so
     // a superseded or ended goal stops the round instead of spending more calls.
     fence: Option<hearth_goal::Reservation>,
+    // Retry identity: the attempt this turn records and the earlier turn it
+    // retries. Zero on both is a first attempt and leaves both fields out.
+    turn_attempt: u32,
+    retry_of: u32,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> std::result::Result<i32, i32> {
@@ -1885,6 +2003,8 @@ fn execute_turn(
     agent_opts.system = system;
     agent_opts.workbench = slug.clone();
     agent_opts.tools = tools;
+    agent_opts.turn_attempt = turn_attempt;
+    agent_opts.retry_of = retry_of;
     // The loop checks this between steps; a pause set here stops the round at its
     // next boundary rather than at the next process boundary.
     agent_opts.cancel = cancel;
@@ -2081,6 +2201,59 @@ mod tests {
         assert!(opts.cache_friendly);
         assert!(!opts.continue_latest);
         assert_eq!(opts.positionals, vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn retry_last_reads_the_question_and_numbers_the_next_attempt() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("hearth-retry-test-{nanos}-{}", std::process::id()));
+        let sessions = base.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let cfg = Config {
+            data_dir: base.to_string_lossy().to_string(),
+            ..Config::default()
+        };
+        let path = session_log_path(&cfg, "s1");
+        let store = Store::open(&path, hearth_session::Options::default()).unwrap();
+        for event in [
+            step_event(
+                "s1",
+                0,
+                0,
+                EventType::SESSION_START,
+                json!({"workspace": "/w"}),
+            ),
+            step_event("s1", 1, 0, EventType::TURN_START, json!({"number": 1})),
+            step_event(
+                "s1",
+                1,
+                0,
+                EventType::USER_MESSAGE,
+                json!({"text": "build it"}),
+            ),
+            step_event(
+                "s1",
+                1,
+                0,
+                EventType::TURN_END,
+                json!({"reason": "error", "steps": 1}),
+            ),
+        ] {
+            store.append(&event).unwrap();
+        }
+
+        let mut err = Vec::new();
+        let (text, attempt, retry_of) =
+            retry_last_turn(&cfg, "s1", &mut err).expect("error turn is retryable");
+        assert_eq!(text, "build it");
+        assert_eq!(attempt, 2);
+        assert_eq!(retry_of, 1);
+        let notice = String::from_utf8_lossy(&err);
+        assert!(notice.contains("retrying turn 1 as attempt 2"), "{notice}");
     }
 
     #[test]

@@ -106,7 +106,25 @@ pub fn clip_system(s: &str, cap: usize) -> (String, bool) {
 
 /// Convenience constructors that keep turn/step attribution in one place.
 pub fn turn_start(number: u32) -> (EventType, Value) {
-    (EventType::TURN_START, json!({"number": number}))
+    turn_start_attempt(number, 0, 0)
+}
+
+/// Open a turn that is a retry of an earlier one.
+///
+/// `attempt` is 1 based; zero means "do not record it", which is what every
+/// first attempt and every log written before retries existed carries. A retry
+/// also names the turn it retries, so a reader can tell a second attempt apart
+/// from a second question. Both fields are omitted at their defaults to keep
+/// old logs byte-identical.
+pub fn turn_start_attempt(number: u32, attempt: u32, retry_of: u32) -> (EventType, Value) {
+    let mut payload = json!({"number": number});
+    if attempt > 1 {
+        payload["attempt"] = json!(attempt);
+    }
+    if retry_of > 0 {
+        payload["retryOf"] = json!(retry_of);
+    }
+    (EventType::TURN_START, payload)
 }
 
 pub fn user_message(text: &str) -> (EventType, Value) {
@@ -301,6 +319,15 @@ pub fn error_event(message: &str, code: &str, retryable: bool) -> (EventType, Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_turn_leaves_retry_fields_out_and_a_retry_names_them() {
+        let (_, first) = turn_start(3);
+        assert_eq!(first, json!({"number": 3}));
+
+        let (_, retry) = turn_start_attempt(4, 2, 3);
+        assert_eq!(retry, json!({"number": 4, "attempt": 2, "retryOf": 3}));
+    }
 
     #[test]
     fn an_all_cache_hit_split_is_recorded_as_zero_not_omitted() {

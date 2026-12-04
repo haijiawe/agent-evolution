@@ -158,7 +158,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 | `session/end` | 一个**终结性**会话结束时（子会话有；可续的会话没有——见下文） | `reason`（`completed` \| `aborted`）、`turns` |
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
 | `session/renamed` | 操作者给会话改了名 | `title`（§4.0.18） |
-| `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序） |
+| `turn/start` | 用户轮次开始时 | `number`（从 1 开始的轮次号；旧日志里没有，此时读者回退到到达顺序）、可选 `attempt`（从 1 开始；缺失表示第一次尝试）、可选 `retryOf`（本次重试的较早轮次号） |
 | `turn/end` | 轮次结束时 | `reason`（`completed` \| `cancelled` \| `error`）、`steps`，可选的 `cancelledBy`（自由形式；循环写一个原因词，恢复路径写 `cli:recovery`） |
 | `step/start` | 轮次内一次模型调用开始时 | `index`（轮次内从 0 开始）、`model` |
 | `step/end` | 一次模型调用结束时 | `index`、`reason`（`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`） |
@@ -235,6 +235,12 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 agent 循环写，API 轮次由 HTTP 层写（它必须在请 runner 运行之前就开启轮次，这样
 `POST /api/sessions/{id}/messages` 才能同步地用提示词的 `seq` 作答）。读者不得假定
 某个 `turn/start` 是哪个界面写的，也不得据此推断是 CLI 还是 API。
+
+**重试是一个新轮次，不是被改写的轮次。** 对以 `error` 或 `cancelled` 结束的轮次重试，
+会开启下一个轮次号，并记录 `attempt`（从 1 开始；缺失表示第一次尝试）和 `retryOf`
+（被重复的较早轮次号）。原来的行保持不动：重试永远不会把失败的轮次改成成功。想知道
+「这个问题试了几次」的读者沿 `retryOf` 回溯；完全忽略这两个字段的读者看到的仍是一个
+普通且唯一的轮次。
 
 **`session/end` 只属于终结性会话。** 可续的会话文件是**可续的**：`hearth chat   session X`
 会把轮次 2 追加到同一条日志，之后另一个进程可能追加轮次 3。所以对这些会话来说，

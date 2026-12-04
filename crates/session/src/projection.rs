@@ -116,6 +116,15 @@ pub struct Turn {
     pub end_seq: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub end_reason: String,
+    /// The retry attempt this turn records. Zero means the log did not name
+    /// one, which is every first attempt and every turn written before retries
+    /// existed; readers treat zero as the first attempt.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempt: u32,
+    /// The earlier turn this one retries, from `turn/start.retryOf`. Zero means
+    /// this turn is not a retry.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub retry_of: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -272,6 +281,11 @@ struct UsagePayload {
 #[serde(default)]
 struct TurnStartPayload {
     number: u32,
+    attempt: u32,
+    #[serde(rename = "retryOf")]
+    retry_of_camel: u32,
+    #[serde(rename = "retry_of")]
+    retry_of_snake: u32,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -484,7 +498,12 @@ impl Projection {
             }
             "turn/start" => {
                 let payload: TurnStartPayload = decode(event)?;
-                self.start_turn(event, payload.number);
+                let retry_of = if payload.retry_of_camel != 0 {
+                    payload.retry_of_camel
+                } else {
+                    payload.retry_of_snake
+                };
+                self.start_turn(event, payload.number, payload.attempt, retry_of);
             }
             "turn/end" => {
                 let payload: TurnEndPayload = decode(event)?;
@@ -808,7 +827,7 @@ impl Projection {
         self.duplicates
     }
 
-    fn start_turn(&mut self, event: &Event, number: u32) {
+    fn start_turn(&mut self, event: &Event, number: u32, attempt: u32, retry_of: u32) {
         // A missing turn number means "the next one". Raise it above the last
         // explicit number as well: payload numbers may be sparse, and reusing a
         // number would merge two turns into one in `turn_index`.
@@ -823,9 +842,17 @@ impl Projection {
         };
         if let Some(&index) = self.turn_index.get(&number) {
             // A repeated turn/start is not a second turn: fill in a missing
-            // start seq but keep the first one authoritative.
+            // start seq but keep the first one authoritative. A retry can,
+            // however, be the first row to name the attempt when an older
+            // producer wrote a bare repeat.
             if self.turns[index].start_seq == 0 {
                 self.turns[index].start_seq = event.seq;
+            }
+            if self.turns[index].attempt == 0 {
+                self.turns[index].attempt = attempt;
+            }
+            if self.turns[index].retry_of == 0 {
+                self.turns[index].retry_of = retry_of;
             }
             return;
         }
@@ -835,6 +862,8 @@ impl Projection {
             status: TURN_RUNNING.to_string(),
             steps: 0,
             start_seq: event.seq,
+            attempt,
+            retry_of,
             ..Turn::default()
         });
         self.turn_index.insert(number, index);
@@ -857,7 +886,7 @@ impl Projection {
                 // A turn/end without turn/start is repaired rather than
                 // dropped: a log that lost only the opening record should not
                 // lose the fact that work happened.
-                self.start_turn(event, event.turn);
+                self.start_turn(event, event.turn, 0, 0);
                 self.turns.len() - 1
             }
         };

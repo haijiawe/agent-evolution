@@ -173,7 +173,7 @@ The v1 type catalogue is **open**. These forty types have producers in `hearth` 
 | `session/end` | a **terminal** session finishes (a child session has one; a resumable one does not — see below) | `reason` (`completed` \| `aborted`), `turns` |
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
 | `session/renamed` | the operator renamed the session | `title` (§4.0.18) |
-| `turn/start` | a user turn begins | `number` (the 1 based turn number; absent in older logs, where a reader falls back to arrival order) |
+| `turn/start` | a user turn begins | `number` (the 1 based turn number; absent in older logs, where a reader falls back to arrival order), optional `attempt` (1 based; absent means the first attempt), optional `retryOf` (the earlier turn this one repeats) |
 | `turn/end` | a turn finishes | `reason` (`completed` \| `cancelled` \| `error`), `steps`, optional `cancelledBy` (free form; the loop writes a cause word, the recovery path writes `cli:recovery`) |
 | `step/start` | one model call begins inside a turn | `index` (0 based within the turn), `model` |
 | `step/end` | one model call finished | `index`, `reason` (`end_turn` \| `tool_use` \| `cancelled` \| `max_tokens` \| `error`) |
@@ -240,6 +240,8 @@ itself, and an audit that cannot tell "the human said no" from "the human walked
 away" has lost the only thing it was for.
 
 **`turn/start` has more than one producer, on purpose.** Whichever surface owns the turn intake writes it: the agent loop for a CLI turn, the HTTP layer for an API turn (which must open the turn before the runner is asked to run it, so `POST /api/sessions/{id}/messages` can answer with the prompt's `seq` synchronously). Readers must not assume which surface wrote a given `turn/start`, and must not infer CLI versus API from it.
+
+**A retry is a new turn, not a rewritten one.** Retrying a turn that ended in `error` or `cancelled` opens the next turn number and records `attempt` (1 based; absent means the first attempt) and `retryOf` (the earlier turn number it repeats). The original rows stay untouched: a retry never edits the failed turn into a success. A reader that wants "how many times was this question tried" follows `retryOf` back; a reader that ignores both fields still sees a normal, unique turn.
 
 **`session/end` belongs to terminal sessions only.** A resumable session file is **resumable**: `hearth chat   session X` appends turn 2 to the same log, and a later process may append turn 3. So "the session ended" is not a fact the harness can observe for those — the process exiting is an operator event, not a domain event. Writing `session/end` when a process detaches would be a lie the next process has to contradict. Readers must therefore treat absence of `session/end` as normal, and must not use it to decide whether a resumable session is complete.
 

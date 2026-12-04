@@ -237,9 +237,14 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      每个 runner 自己的取消标志与它的 `TurnContext` token，并最多等五秒让 worker
      追加 `turn/end`、离开 runner 集合。测试用一个协作式 runner 验证了关停会取消
      在飞轮次并写下 `turn/end`，而不是把开放轮次留给下一次启动。
-   - 仍未完成：`turn/start.attempt`、`turn/end.interrupted` 的独立词表，以及让
-     用户在“继续/重试/标记失败”之间选择。当前恢复沿用既有契约
-     `cancelled` + `cancelledBy="cli:recovery"`，不是新的 `interrupted` 原因。
+   - **已落地重试身份第一层**：`turn/start` 可选记录 `attempt` 与 `retryOf`；
+     `hearth chat --retry-last` 只在最后一轮以 `error` 或 `cancelled` 结束时重跑
+     同一问题，新轮次保留自己的编号并递增 `attempt`，失败的轮次永不改写。投影
+     把两个字段暴露为 `Turn.attempt` / `Turn.retry_of`，缺失按第一次尝试读。
+     仍未完成：`turn/end.interrupted` 的独立词表，以及 web 界面上让用户选择
+     “继续/重试/标记失败”的入口。
+   - 仍未完成：web/API 的重试入口；当前 CLI 已能写重试身份，HTTP 入口仍只开
+     第一次尝试。
    - **已落地工具边界第一层**：崩溃留下的 `tool/call` 没有 `tool/result` 时，
      下一次模型请求会在线上补一条 `interrupted ... side effect may or may not
      have happened` 的工具结果，并把没有对应调用的孤立结果从请求里去掉；日志

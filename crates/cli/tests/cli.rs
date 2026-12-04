@@ -15,6 +15,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hearth_cli::{reorder_flags, run, USAGE};
+use hearth_core::{Event, EventType};
+use hearth_session::{Options as StoreOptions, Store as SessionStore};
 
 const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth github <command>       save or remove the GitHub token for PR publish\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth office <command>       read or write Office documents natively\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
 
@@ -2170,6 +2172,80 @@ fn a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace() {
         )),
         "{stdout}"
     );
+}
+
+#[test]
+fn retry_last_opens_a_new_attempt_instead_of_rewriting_the_error_turn() {
+    let dir = TempDir::new("chat-retry-last");
+    let fake = FakeLlm::start();
+    let home = dir.path.to_str().expect("utf8 temp path").to_string();
+    let _env = EnvVars::set(&[
+        ("HEARTH_HOME", Some(home.as_str())),
+        ("HEARTH_BASE_URL", Some(fake.base_url())),
+        ("HEARTH_API_KEY", Some("test-key")),
+    ]);
+    let sessions = dir.path.join("sessions");
+    fs::create_dir_all(&sessions).expect("sessions");
+    let path = sessions.join("r1.jsonl");
+    let store = SessionStore::open(&path, StoreOptions::default()).expect("store");
+    let workspace = std::env::current_dir()
+        .expect("cwd")
+        .to_string_lossy()
+        .to_string();
+    store
+        .append(&Event::new(
+            "r1",
+            EventType::SESSION_START,
+            Some(serde_json::json!({"workspace": workspace, "model": "fake"})),
+        ))
+        .expect("session/start");
+    let mut start = Event::new(
+        "r1",
+        EventType::TURN_START,
+        Some(serde_json::json!({"number": 1})),
+    );
+    start.turn = 1;
+    store.append(&start).expect("turn/start");
+    let mut user = Event::new(
+        "r1",
+        EventType::USER_MESSAGE,
+        Some(serde_json::json!({"text": "retry me"})),
+    );
+    user.turn = 1;
+    store.append(&user).expect("user/message");
+    let mut end = Event::new(
+        "r1",
+        EventType::TURN_END,
+        Some(serde_json::json!({"reason": "error", "steps": 1})),
+    );
+    end.turn = 1;
+    store.append(&end).expect("turn/end");
+
+    let (code, _stdout, stderr) =
+        run_cli(&["chat", "--model", "fake", "--resume", "r1", "--retry-last"]);
+    assert_eq!(code, 0, "retry turn: {stderr}");
+    assert_eq!(fake.count(), 1, "one provider request for the retry");
+
+    let log = fs::read_to_string(&path).expect("read log");
+    let events: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("event json"))
+        .collect();
+    let retry = events
+        .iter()
+        .find(|event| {
+            event["type"] == "turn/start" && event["payload"]["number"].as_u64() == Some(2)
+        })
+        .expect("second turn/start");
+    assert_eq!(retry["payload"]["attempt"], serde_json::json!(2));
+    assert_eq!(retry["payload"]["retryOf"], serde_json::json!(1));
+    let user_text = events
+        .iter()
+        .filter(|event| event["type"] == "user/message")
+        .filter_map(|event| event["payload"]["text"].as_str())
+        .next_back()
+        .expect("user message");
+    assert_eq!(user_text, "retry me");
 }
 
 #[test]

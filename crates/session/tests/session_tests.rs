@@ -1258,6 +1258,36 @@ fn fork_target_must_match_target_id() {
     assert_eq!(error.kind(), ErrorKind::Invalid);
 }
 
+/// A retry keeps its own turn number and records which attempt it is and which
+/// earlier turn it repeats. A first attempt leaves both fields out, so logs
+/// written before retries existed still project byte-identically.
+#[test]
+fn a_retry_names_its_attempt_and_the_turn_it_repeats() {
+    let events = vec![
+        event(1, "session/start", 0, 0, json!({"workspace": "/w"})),
+        event(2, "turn/start", 1, 0, json!({"number": 1})),
+        event(3, "user/message", 1, 0, json!({"text": "build it"})),
+        event(4, "turn/end", 1, 0, json!({"reason": "error", "steps": 1})),
+        event(
+            5,
+            "turn/start",
+            2,
+            0,
+            json!({"number": 2, "attempt": 2, "retryOf": 1}),
+        ),
+    ];
+    let projection = Projection::fold(&events).expect("fold");
+    let snapshot = projection.snapshot();
+    assert_eq!(snapshot.turns.len(), 2);
+    assert_eq!(snapshot.turns[0].attempt, 0);
+    assert_eq!(snapshot.turns[0].retry_of, 0);
+    assert_eq!(snapshot.turns[1].attempt, 2);
+    assert_eq!(snapshot.turns[1].retry_of, 1);
+    let first = serde_json::to_value(&snapshot.turns[0]).expect("serialize first");
+    assert!(first.get("attempt").is_none());
+    assert!(first.get("retry_of").is_none());
+}
+
 /// An attachment is projected as a reference, and the bytes are never in the
 /// projection: the log holds metadata and the blob store holds the body
 /// (`docs/contracts/events-v1.md` §4.0.1).

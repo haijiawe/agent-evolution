@@ -558,6 +558,40 @@ fn a_per_turn_system_override_does_not_change_the_next_turn() {
     );
 }
 
+#[test]
+fn a_retry_writes_the_attempt_before_the_answer() {
+    let path = temp_log("retry-attempt");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
+        Delta {
+            text: "second try".into(),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("stop".into()),
+            ..Default::default()
+        },
+    ])]));
+    let mut opt = Options::new(provider, Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.turn_attempt = 2;
+    opt.retry_of = 7;
+    opt.clock = fixed_clock();
+    let agent = Agent::new(opt).expect("new agent");
+    let (result, error) = agent.run("try again");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.turn, 1);
+
+    let events = read_all(&open_store(&path));
+    let start = events
+        .iter()
+        .find(|event| event.typ == hearth_core::EventType::TURN_START.as_str())
+        .expect("turn/start");
+    let payload = start.payload.as_ref().expect("payload");
+    assert_eq!(payload["attempt"], json!(2));
+    assert_eq!(payload["retryOf"], json!(7));
+}
+
 /// PromptRecorded: when the HTTP layer already wrote turn/start and
 /// user/message, the loop adopts the open turn and never writes the prompt a
 /// second time.
