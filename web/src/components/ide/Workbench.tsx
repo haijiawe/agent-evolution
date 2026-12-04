@@ -344,17 +344,19 @@ export function Workbench({
           >
             {treeOpen ? ui("dyn.5fad9463b8") : ui("dyn.4f99b824f8")}
           </button>
-          <button
-            type="button"
-            className={wrap ? 'button button-primary' : 'button button-ghost'}
-            aria-pressed={wrap}
-            title={wrap ? ui('codeBlock.unwrap') : ui('codeBlock.wrap')}
-            onClick={() => {
-              setWrap((on) => !on);
-            }}
-          >
-            {wrap ? ui('codeBlock.unwrap') : ui('codeBlock.wrap')}
-          </button>
+          {view === 'editor' && (
+            <button
+              type="button"
+              className={wrap ? 'button button-primary' : 'button button-ghost'}
+              aria-pressed={wrap}
+              title={wrap ? ui('codeBlock.unwrap') : ui('codeBlock.wrap')}
+              onClick={() => {
+                setWrap((on) => !on);
+              }}
+            >
+              {wrap ? ui('codeBlock.unwrap') : ui('codeBlock.wrap')}
+            </button>
+          )}
           <span className="wb-view">
             <span className="wb-view-label">{ui('ui.wb-view')}</span>
             <span className="wb-view-select-wrap">
