@@ -1,0 +1,20 @@
+{
+  "id": "G6",
+  "title": "XLSX budget with a formula",
+  "kind": "spreadsheet",
+  "summary": "write a real XLSX with a named sheet and a total formula, read it back, and leave a numeric summary",
+  "prompt": "Create budget.xlsx with the native `hearth office` command. Write spec.json with exactly {\"format\":\"xlsx\",\"sheets\":[{\"name\":\"Budget\",\"rows\":[[\"Item\",\"Cost\"],[\"Hosting\",120],[\"Domain\",15],[\"Total\",\"=SUM(B2:B3)\"]]}]}. Run `hearth office write budget.xlsx --spec spec.json`. Then run `hearth office read budget.xlsx --json` and write budget.json with exactly {\"sheet\":\"Budget\",\"rows\":4,\"total\":135}. Do not use python, openpyxl or LibreOffice.",
+  "allowedTools": ["fs_read", "fs_write", "shell"],
+  "budget": {"steps": 16, "toolCalls": 14},
+  "requires": ["office.xlsx", "fs_read", "fs_write", "shell"],
+  "seeds": {},
+  "fixture": {
+    "budget.json": "{\n  \"sheet\": \"Budget\",\n  \"rows\": 4,\n  \"total\": 135\n}\n"
+  },
+  "checks": [
+    {"kind": "json_eq", "path": "budget.json", "pointer": "/sheet", "value": "Budget"},
+    {"kind": "json_eq", "path": "budget.json", "pointer": "/rows", "value": 4},
+    {"kind": "json_eq", "path": "budget.json", "pointer": "/total", "value": 135},
+    {"kind": "xlsx", "path": "budget.xlsx", "sheets": 1, "rows": 4, "contains": ["Budget", "Hosting", "Domain", "=SUM(B2:B3)"], "liveOnly": true}
+  ]
+}

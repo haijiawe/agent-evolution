@@ -1,13 +1,14 @@
-# general/ — 通用 Agent 的五张最小任务卡
+# general/ — 通用 Agent 的八张最小任务卡
 
-这五张卡回答的是 [docs/27](../../../docs/27-general-agent-roadmap.md) 的 Wave 0：
-G1 研究、G2 文档、G3 操作、G4 数据、G5 长任务，各一条能独立验收的最小任务。
+这八张卡回答的是 [docs/27](../../../docs/27-general-agent-roadmap.md) 的 Wave 0：
+G1 研究、G2 文档、G3 操作、G4 数据、G5 长任务、G6 表格、G7 对账、G8 缺失输入，
+各一条能独立验收的最小任务。
 
 它们不是 `projection/` 那种逐字节日志 golden。每张卡包含：
 
 | 字段 | 作用 |
 | --- | --- |
-| `id` / `title` / `kind` | `G1`–`G5`，以及这是哪类任务 |
+| `id` / `title` / `kind` | `G1`–`G8`，以及这是哪类任务 |
 | `prompt` 或 `prompts` | 给模型的任务文本；G5 有两轮 |
 | `allowedTools` | 允许调用的工具名；live runner 在 `specs()` 里隐藏其余工具，越界调用会被拒绝并记失败 |
 | `budget` | 步数与工具调用上限；live runner 用 `steps` 做 `max_steps`，用 `toolCalls` 拒绝超额调用 |
@@ -36,13 +37,47 @@ G1 研究、G2 文档、G3 操作、G4 数据、G5 长任务，各一条能独�
   `letter.docx`，断言 3 个正文段落、1 张表、3 行和关键文本都在文件里。`document.json`
   只是模型自报，不能替代这个检查。
 - G5 的两轮在同一个工作区、同一份会话日志上跑；第二轮能从日志读到第一轮的历史。
+- G6 的 `liveOnly` 检查是 `kind: "xlsx"`：它用 `hearth office read` 的同一套 reader 读回
+  `budget.xlsx`，断言 1 个 sheet、首个 sheet 4 行，并且 `Budget`、`Hosting`、`Domain`、
+  `=SUM(B2:B3)` 都在单元格里。`budget.json` 只是模型自报。
+- G7 写入两个只有 `fs_read` / `fs_write` 的 CSV；模型必须自己读、比、写 `reconcile.json`，
+  检查器逐字段比对总数、冲突数组和只在一边出现的 SKU。
+- G8 的 `sales.csv` 不存在；模型必须写 `missing.json` 报缺失，并且不得创建 `total.json`。
+  这条卡测的是“缺输入时如实报告”，不是“编一个总数”。
 - 工具预算跨轮共享；`steps` 是每一轮的 `max_steps`，不是两轮相加。
 
 live 会花 token、会调用真实工具。它证明的是“这个模型在这台机器上这一轮做完了”，
-不是模型排名。2026-12-04 的本机基线是 `5/5 live tasks passed`，模型
-`auto/deepseek-v4.1-flash`；G1–G5 的步数/工具调用依次是 3/3、7/6、9/8、3/3、7/9。
-G3 那一轮用了 83.6 秒和 8 次工具调用，接近预算上限，说明它是五张卡里最不稳定的一张。
-模型有随机性：同一张卡早先的轮次曾在 G2 和 G3 失败，卡与 office 修复后的这一轮才是 5/5。
+不是模型排名。
+
+单轮全过不能说明稳定。要测稳定性，用 `--repeat`：
+
+```text
+hearth eval --general --live --repeat 3 --baseline tests/golden/general/baseline.json
+```
+
+- `--repeat 3` 把八张卡各跑三次，共 24 次尝试；每次尝试单独打印 `#n/3`，一次失败就让
+  命令失败。
+- `--baseline` 第一次运行在全部尝试通过后写入 baseline；以后同一模型再跑，会打印每张卡
+  的 `旧 passed/total -> 新 passed/total`。baseline 只供比较，不改变退出码。
+
+2026-12-04 的 G1–G5 单轮基线是 `5/5 live tasks passed`，模型
+`auto/deepseek-v4.1-flash`；步数/工具调用依次是 3/3、7/6、9/8、3/3、7/9。G3 那一轮用了
+83.6 秒和 8 次工具调用，接近预算上限，是五张卡里最不稳定的一张。G6–G8 加入后的 8 卡
+live 结果见文末“当前基线”，不用旧 5/5 冒充 8 卡结果。
+
+## 当前基线
+
+2026-12-04，Windows，模型 `auto/deepseek-v4.1-flash`：
+
+- 单轮 `hearth eval --general --live`：8/8 通过；步数/工具调用依次是 G1 3/3、G2 7/6、
+  G3 5/4、G4 4/5、G5 6/8、G6 5/6、G7 3/3、G8 3/2。
+- `--repeat 3`：23/24 次尝试通过；G1–G5、G7、G8 都是 3/3，G6 是 2/3。G6 的第 1 次尝试
+  把 `budget.json` 的 `/total` 写成了 `null`，不是 `135`；检查器按 prompt 的精确要求
+  判失败，没有误杀。随后单独把 G6 再跑三次是 3/3，所以这是抖动，不是固定失败。
+- 因为 repeat 轮没有全过，按“只有全通过才记录”的规则，`--baseline` 没有覆盖单轮
+  8/8 的 baseline 文件。
+
+这些数字只说明这个模型在这一台机器上的表现，不是模型排名，也不能外推到别的 provider。
 
 ## 加一张卡
 
@@ -52,3 +87,5 @@ G3 那一轮用了 83.6 秒和 8 次工具调用，接近预算上限，说明�
 3. 写 `checks`，优先检查可复算的值和引用，不要只检查“文件存在”。
 4. 跑 `hearth eval --general --task Gx` 和 `hearth eval --general --live --task Gx`；
    失败时先判断是卡错了、模型没做完，还是检查器错了。
+5. 真要进基线，再跑 `--repeat 3 --baseline <file>`；单轮全过只说明这一轮。baseline
+   不接收失败的运行，也不该为了让某次运行过关去放宽卡里的精确要求。

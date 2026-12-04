@@ -1,8 +1,10 @@
 # 27 通用 Agent 完善路线
 
-**状态：Wave 0 已完成（2026-12-04）：离线 G1–G5 fixture 卡、`hearth eval --general`
-离线自检与 `--general --live` 真实模型运行、`hearth doctor` 的通用能力段都已落地。
-Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余未开工。**
+**状态：Wave 0 已落地（2026-12-04）：离线 G1–G8 fixture 卡、`hearth eval --general`
+离线自检、`--general --live` 真实模型运行、`--repeat`/`--baseline` 稳定性与基线比较、
+`hearth doctor` 的通用能力段都已落地。8 卡单轮是 8/8，`--repeat 3` 是 23/24（G6 抖动），
+所以卡与 runner 算落地，稳定性还不算通过。Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX
+读写与 PPTX 标题/要点读写，其余未开工。**
 **基线：`b4a8f1c`（Wave 0 之前的仓库基线）。**
 
 这份文档回答一个问题：`hearth` 已经是一个能写代码的本地 Agent 宿主，离“通用
@@ -15,7 +17,7 @@ agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、
 
 ## 0. 先定义“完善”
 
-“通用”不等于“功能名词齐全”。本计划用五类任务做验收，能独立做完并交付才算数：
+“通用”不等于“功能名词齐全”。本计划用下面八张任务卡做验收，能独立做完并交付才算数：
 
 | 编号 | 任务类型 | 完成的样子 |
 | --- | --- | --- |
@@ -24,6 +26,9 @@ agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、
 | G3 | 操作型 | 用浏览器/桌面/终端完成多步操作，失败能停、能恢复、能解释 |
 | G4 | 数据型 | 读 CSV/JSON/SQLite，做计算、图表和结论，数字可复算 |
 | G5 | 长任务型 | 跨轮、跨进程推进，可中断、可恢复、可验收，不丢事件 |
+| G6 | 表格型 | 生成带公式的 XLSX，读回 sheet/行/单元格，数字可复算 |
+| G7 | 对账型 | 读两个来源，比出冲突与单边项，产物逐字段可复算 |
+| G8 | 边界型 | 输入缺失时如实报告，不编造产物，也不假装完成 |
 
 每条任务还必须满足四个横向条件：
 
@@ -136,7 +141,7 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
 
 先把“什么叫做完”变成可运行的判据。
 
-- 在 `tests/golden/general/` 下建了 G1–G5 任务卡：每张带 prompt（G5 是两轮 `prompts`）、
+- 在 `tests/golden/general/` 下建了 G1–G8 任务卡：每张带 prompt（G5 是两轮 `prompts`）、
   `seeds`、`fixture`、`allowedTools`、预算、`requires` 与 `checks`。
 - 扩了 `hearth eval`：`--general --list`、`--general --task <id>`、默认跑全部卡。
   不带 `--live` 时只把卡里的 `fixture` 写进临时工作区并执行检查，**不调用模型**；报告固定
@@ -145,6 +150,9 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
   fixture；工具面收窄到卡的 `allowedTools`，工具调用数受 `budget.toolCalls` 约束，越界的
   调用会被拒绝并记为失败；所有 `checks` 都执行，包括 `liveOnly`。G5 的两轮共享同一个
   工作区和同一份会话日志。
+- `--repeat <n>` 把每张卡跑 n 次（`1..=10`），每次尝试单独报告；任一尝试失败就让命令
+  失败。`--baseline <file>` 在文件不存在时只接受全通过的运行并写入 JSON 报告；文件存在
+  时要求同模型，并逐卡打印 `旧 passed/total -> 新 passed/total`，只供比较，不改变退出码。
 - `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
   `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
   缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。
@@ -153,15 +161,18 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
 
 | 卡 | 离线 fixture | 检查/跳过 | live（`auto/deepseek-v4.1-flash`） | 步数/工具 | 用时 |
 | --- | --- | --- | --- | --- | --- |
-| G1 研究 | PASS | 4/0 | PASS | 3/3 | 5.5 s |
-| G2 文档 | PASS | 3/1 | PASS | 7/6 | 27.1 s |
-| G3 操作 | PASS | 5/0 | PASS | 9/8 | 83.6 s |
-| G4 数据 | PASS | 4/0 | PASS | 3/3 | 6.7 s |
-| G5 长任务 | PASS | 4/0 | PASS | 7/9 | 16.4 s |
+| G1 研究 | PASS | 4/0 | PASS | 3/3 | 5.0 s |
+| G2 文档 | PASS | 3/1 | PASS | 7/6 | 31.0 s |
+| G3 操作 | PASS | 5/0 | PASS | 5/4 | 17.7 s |
+| G4 数据 | PASS | 4/0 | PASS | 4/5 | 8.5 s |
+| G5 长任务 | PASS | 4/0 | PASS | 6/8 | 13.5 s |
+| G6 表格 | PASS | 3/1 | PASS | 5/6 | 18.6 s |
+| G7 对账 | PASS | 4/0 | PASS | 3/3 | 5.8 s |
+| G8 边界 | PASS | 3/0 | PASS | 3/2 | 6.8 s |
 
-离线最后一行是 `5/5 fixtures passed; agent=not-run; live-only checks skipped=1`；live
-最后一行是 `5/5 live tasks passed; model=auto/deepseek-v4.1-flash`。live 那一轮的
-`tools` 是工具调用数（G5 跨两轮共 10 次），不是模型步数。同一次 `hearth doctor` 的通用段：
+离线最后一行是 `8/8 fixtures passed; agent=not-run; live-only checks skipped=2`；live
+最后一行是 `8/8 live tasks passed; model=auto/deepseek-v4.1-flash`。live 那一轮的
+`tools` 是工具调用数（G5 跨两轮共 8 次），不是模型步数。同一次 `hearth doctor` 的通用段：
 `general.office=OK`（原生 DOCX/XLSX/PPTX，`convert=missing`）、`general.browser=OK`
 （找到 Edge/Chrome）、`general.search=SKIP`（没有 `search.provider`/`search.endpoint`）、
 `general.asr=SKIP`（没有 `HEARTH_ASR_CMD`）、`general.ocr=SKIP`（PATH 上没有
@@ -180,8 +191,15 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
 
 **验收**：`hearth eval --general --list` 能列出任务；离线与 live 都给出 0/1 退出码；
 文档记录本机真实结果。以上已满足。**限制**：live 结果只说明这个模型在这台机器上
-这一轮通过；它不是统计基准，也不能外推到别的 provider 或别的模型。模型输出有随机性，
-同一张卡早先的轮次曾在 G2/G3 失败，卡与 office 修复后的这一轮是 5/5。
+这一轮的表现；它不是统计基准，也不能外推到别的 provider 或别的模型。
+
+同一天用 `--repeat 3` 把八张卡各跑三次，结果是 **23/24**：G1–G5、G7、G8 都是 3/3，
+G6 是 2/3。失败的是第 1 次尝试，`budget.json` 的 `/total` 是 `null`，不是要求的 `135`
+（prompt 明确给了精确 JSON，检查器没有误杀）。随后单独把 G6 再跑三次是 3/3，说明这是
+模型抖动，不是固定失败。这正是 `--repeat` 要暴露的东西：单轮 8/8 不能当作稳定性结论。
+baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“只有全通过才记录”的规则它
+拒绝覆盖 baseline。模型输出有随机性，早先的轮次也曾在 G2/G3 失败；本节的 8/8 和
+23/24 都只属于 2026-12-04 这一台机器。
 
 ### Wave 1：可靠运行与 Provider 管理（2 周）
 
@@ -355,7 +373,7 @@ token 的 `preset` 与线路不一致时请求被拒绝，而不是把旧 bearer
 
 | 天 | 做什么 | 产出 |
 | --- | --- | --- |
-| 1–2 | 写 G1–G5 任务卡与基线矩阵；扩 `hearth eval --general` 的只读列表 | `tests/golden/` 下的任务卡、基线记录 |
+| 1–2 | 写 G1–G8 任务卡与基线矩阵；扩 `hearth eval --general` 的只读列表、`--repeat` 与 `--baseline` | `tests/golden/` 下的任务卡、基线记录 |
 | 3–5 | 持久执行 spike：lease/epoch、`turn/end interrupted`、重启恢复测试 | 设计笔记 + 失败测试 |
 | 6–7 | Provider 读写已落地：`GET /api/providers`、`select`、`key`、`oauth` 与轮询；切换前核对 token `preset` | 路由、契约、服务端测试 |
 | 8–9 | 设置页“模型与线路”已落地：切换已有线路、写 key、启动 OAuth 登录；错误句子原样显示 | 前端组件与测试 |
@@ -399,7 +417,8 @@ token 的 `preset` 与线路不一致时请求被拒绝，而不是把旧 bearer
 
 当且仅当下面全部成立，才把状态从“提案”改成“已实现”：
 
-1. G1–G5 五条 golden 任务在离线/受控环境稳定通过，失败时有明确错误码。
+1. G1–G8 八条 golden 任务在离线/受控环境可重复运行（`--repeat`），失败时有明确错误码；
+   稳定性结果记录在案，没全过就不标成“稳定”。
 2. 崩溃恢复测试通过：中途杀进程，重启后不重复副作用、不丢事件、能继续或明确
    标记失败。
 3. Provider 切换与密钥边界有测试：日志、前端存储、错误信息里都不出现密钥。

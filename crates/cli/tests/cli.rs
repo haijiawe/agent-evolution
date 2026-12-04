@@ -880,6 +880,44 @@ fn eval_general_live_routes_to_the_live_runner() {
 }
 
 #[test]
+fn eval_repeat_and_baseline_are_gated_on_general_live() {
+    let (code, stdout, stderr) = run_cli(&["eval", "--repeat", "2"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--repeat requires --general and --live"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--general", "--live", "--repeat", "0"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--repeat needs an integer from 1 to 10"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--baseline", "base.json"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--baseline requires --general and --live"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&[
+        "eval",
+        "--general",
+        "--live",
+        "--list",
+        "--baseline",
+        "base.json",
+    ]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--baseline cannot be combined with --list"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn verify_reads_the_manifest_and_dry_run_executes_nothing() {
     let home = TempDir::new("verify-home");
     let _home = HearthHome::set(&home);

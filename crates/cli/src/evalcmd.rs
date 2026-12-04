@@ -35,20 +35,22 @@ pub const USAGE: &str = "usage: hearth eval [flags]
 Run the agent-loop eval. The default scripted provider drives the real agent,
 session log, and tool executor; no network or model call is made. Pass --live
 for the named live tasks, or --gaia <file> for a local GAIA-style dataset.
-Pass --general for the G1-G5 general-task cards: offline fixture checks by
+Pass --general for the G1-G8 general-task cards: offline fixture checks by
 default, or a live run through the configured provider with --live.
 
 Flags:
   --json            print one JSON object instead of the human report
   --list            list the task names and what each one exercises
   --task <name>     run only this task (also accepts --task=<name>)
-  --general         run the G1-G5 general-task cards (offline, or live with --live)
+  --general         run the G1-G8 general-task cards (offline, or live with --live)
   --live            use the configured real provider instead of the scripted one
   --model <id>      model override for --live or --gaia
   --live-task <n>   run only this live task (read_file|write_file|answer)
   --gaia <file>     run a local GAIA-style JSON/JSONL dataset against the live provider
   --gaia-level <n>  only level 1, 2, 3 or all; requires --gaia
   --gaia-limit <n>  run at most n selected GAIA tasks; requires --gaia
+  --repeat <n>      run each general card n times (1-10); requires --general --live
+  --baseline <file> record/compare a passing general-live run; requires --general --live
   --keep            keep each task's temporary workspace and data dir
   -h, --help        print this message
 
@@ -72,6 +74,8 @@ struct Options {
     gaia: Option<PathBuf>,
     gaia_level: Option<String>,
     gaia_limit: Option<usize>,
+    repeat: usize,
+    baseline: Option<PathBuf>,
 }
 
 fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
@@ -86,6 +90,9 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut gaia: Option<PathBuf> = None;
     let mut gaia_level: Option<String> = None;
     let mut gaia_limit: Option<usize> = None;
+    let mut repeat = 1usize;
+    let mut repeat_given = false;
+    let mut baseline: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -172,6 +179,44 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                     return Err(EXIT_USAGE);
                 }
                 gaia_limit = Some(limit);
+                index += 1;
+            }
+            "--repeat" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --repeat needs an integer from 1 to 10\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                let Ok(count) = value.parse::<usize>() else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --repeat needs an integer from 1 to 10\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                if !(1..=10).contains(&count) {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth eval: --repeat needs an integer from 1 to 10\n\n{USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                }
+                repeat = count;
+                repeat_given = true;
+                index += 1;
+            }
+            "--baseline" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(stderr, "hearth eval: --baseline needs a file\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                };
+                if value.trim().is_empty() {
+                    let _ = writeln!(stderr, "hearth eval: --baseline needs a file\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                }
+                baseline = Some(PathBuf::from(value));
                 index += 1;
             }
             "--task" => {
@@ -296,6 +341,27 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             return Err(EXIT_USAGE);
         }
     }
+    if repeat_given && !(general && live) {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --repeat requires --general and --live\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if baseline.is_some() && !(general && live) {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --baseline requires --general and --live\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if baseline.is_some() && list {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --baseline cannot be combined with --list\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
     Ok(Options {
         json,
         list,
@@ -308,6 +374,8 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         gaia,
         gaia_level,
         gaia_limit,
+        repeat,
+        baseline,
     })
 }
 
@@ -323,11 +391,15 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     if options.general {
         if options.live {
             return crate::generaleval::run_live(
-                options.json,
-                options.list,
-                options.task.as_deref(),
-                options.keep,
-                &options.model,
+                crate::generaleval::LiveOptions {
+                    json: options.json,
+                    list: options.list,
+                    task: options.task.as_deref(),
+                    keep: options.keep,
+                    model_override: &options.model,
+                    repeat: options.repeat,
+                    baseline: options.baseline.as_deref(),
+                },
                 stdout,
                 stderr,
             );

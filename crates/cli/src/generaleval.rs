@@ -1,6 +1,6 @@
 //! General-task eval cards: one offline fixture check and one live runner.
 //!
-//! The five cards under `tests/golden/general/` name a task, its inputs, its
+//! The eight cards under `tests/golden/general/` name a task, its inputs, its
 //! allowed tools, its budget, and the checks its output must satisfy. The
 //! offline half runs the checks against each card's own fixture. That proves
 //! the card, fixture and checker agree; it does **not** prove a model can do the
@@ -30,12 +30,15 @@ use crate::{one_line, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-const CARDS: [&str; 5] = [
+const CARDS: [&str; 8] = [
     include_str!("../../../tests/golden/general/g1-research.json"),
     include_str!("../../../tests/golden/general/g2-document.json"),
     include_str!("../../../tests/golden/general/g3-operation.json"),
     include_str!("../../../tests/golden/general/g4-data.json"),
     include_str!("../../../tests/golden/general/g5-long-task.json"),
+    include_str!("../../../tests/golden/general/g6-spreadsheet.json"),
+    include_str!("../../../tests/golden/general/g7-reconcile.json"),
+    include_str!("../../../tests/golden/general/g8-missing-input.json"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -113,6 +116,23 @@ enum Check {
         #[serde(default, rename = "liveOnly")]
         live_only: bool,
     },
+    /// Read an XLSX through the same reader `hearth office read` uses.
+    Xlsx {
+        path: String,
+        #[serde(default)]
+        sheets: Option<usize>,
+        #[serde(default)]
+        rows: Option<usize>,
+        #[serde(default)]
+        contains: Vec<String>,
+        #[serde(default, rename = "liveOnly")]
+        live_only: bool,
+    },
+    NotExists {
+        path: String,
+        #[serde(default, rename = "liveOnly")]
+        live_only: bool,
+    },
 }
 
 impl Check {
@@ -123,7 +143,9 @@ impl Check {
             | Check::MinBytes { live_only, .. }
             | Check::JsonEq { live_only, .. }
             | Check::CsvRows { live_only, .. }
-            | Check::Docx { live_only, .. } => *live_only,
+            | Check::Docx { live_only, .. }
+            | Check::Xlsx { live_only, .. }
+            | Check::NotExists { live_only, .. } => *live_only,
         }
     }
 
@@ -134,7 +156,9 @@ impl Check {
             | Check::MinBytes { path, .. }
             | Check::JsonEq { path, .. }
             | Check::CsvRows { path, .. }
-            | Check::Docx { path, .. } => path,
+            | Check::Docx { path, .. }
+            | Check::Xlsx { path, .. }
+            | Check::NotExists { path, .. } => path,
         }
     }
 }
@@ -191,9 +215,32 @@ struct LiveRunReport<'a> {
     mode: &'static str,
     agent_ran: bool,
     model: &'a str,
+    repeat: usize,
     passed: usize,
     total: usize,
     tasks: &'a [LiveTaskReport],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline: Option<BaselineReport>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BaselineReport {
+    path: String,
+    recorded: bool,
+    model: String,
+    repeat: usize,
+    tasks: Vec<BaselineCard>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BaselineCard {
+    id: String,
+    passed: usize,
+    total: usize,
+    current_passed: usize,
+    current_total: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -201,6 +248,7 @@ struct LiveRunReport<'a> {
 struct LiveTaskReport {
     id: String,
     title: String,
+    attempt: usize,
     passed: bool,
     checks: usize,
     steps: usize,
@@ -279,15 +327,26 @@ pub fn run(
 /// Offline mode is the cheap gate: a live run against a broken card would
 /// measure the card, not the model. The caller still has to ask for `--live`
 /// explicitly; no default path spends tokens.
-pub fn run_live(
-    json: bool,
-    list: bool,
-    task: Option<&str>,
-    keep: bool,
-    model_override: &str,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> i32 {
+pub struct LiveOptions<'a> {
+    pub json: bool,
+    pub list: bool,
+    pub task: Option<&'a str>,
+    pub keep: bool,
+    pub model_override: &'a str,
+    pub repeat: usize,
+    pub baseline: Option<&'a Path>,
+}
+
+pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    let LiveOptions {
+        json,
+        list,
+        task,
+        keep,
+        model_override,
+        repeat,
+        baseline,
+    } = options;
     let cards = match cards() {
         Ok(cards) => cards,
         Err(message) => {
@@ -342,33 +401,200 @@ pub fn run_live(
             return EXIT_FAILURE;
         }
     };
-    let mut reports = Vec::with_capacity(selected.len());
-    for card in &selected {
-        reports.push(run_live_card(card, &model, Arc::clone(&provider), keep));
+    let mut reports = Vec::with_capacity(selected.len() * repeat);
+    for attempt in 1..=repeat {
+        for card in &selected {
+            let mut report = run_live_card(card, &model, Arc::clone(&provider), keep);
+            report.attempt = attempt;
+            reports.push(report);
+        }
     }
     let passed = reports.iter().filter(|report| report.passed).count();
     let total = reports.len();
+    let baseline = match baseline {
+        Some(path) => match baseline_report(path, &reports, repeat, &model) {
+            Ok(report) => Some(report),
+            Err(message) => {
+                let _ = writeln!(stderr, "hearth eval: baseline: {message}");
+                return EXIT_USAGE;
+            }
+        },
+        None => None,
+    };
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: &model,
+        repeat,
+        passed,
+        total,
+        tasks: &reports,
+        baseline,
+    };
+    if let Some(record) = &doc.baseline {
+        if record.recorded {
+            if let Err(message) = write_baseline(&record.path, &doc) {
+                let _ = writeln!(stderr, "hearth eval: baseline: {message}");
+                return EXIT_FAILURE;
+            }
+        }
+    }
     if json {
-        let doc = LiveRunReport {
-            mode: "general-live",
-            agent_ran: true,
-            model: &model,
-            passed,
-            total,
-            tasks: &reports,
-        };
         let code = crate::write_json(stdout, stderr, "eval", &doc);
         if code != EXIT_OK {
             return code;
         }
     } else {
-        render_live_human(stdout, &reports, passed, total, &model);
+        render_live_human(
+            stdout,
+            &reports,
+            repeat,
+            passed,
+            total,
+            &model,
+            doc.baseline.as_ref(),
+        );
     }
     if passed == total {
         EXIT_OK
     } else {
         EXIT_FAILURE
     }
+}
+
+#[derive(Debug, Clone)]
+struct CardCount {
+    id: String,
+    passed: usize,
+    total: usize,
+}
+
+fn current_card_counts(reports: &[LiveTaskReport]) -> Vec<CardCount> {
+    let mut order = Vec::new();
+    let mut counts: BTreeMap<String, CardCount> = BTreeMap::new();
+    for report in reports {
+        let entry = counts.entry(report.id.clone()).or_insert_with(|| {
+            order.push(report.id.clone());
+            CardCount {
+                id: report.id.clone(),
+                passed: 0,
+                total: 0,
+            }
+        });
+        entry.total += 1;
+        if report.passed {
+            entry.passed += 1;
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| counts.remove(&id))
+        .collect()
+}
+
+fn baseline_report(
+    path: &Path,
+    reports: &[LiveTaskReport],
+    repeat: usize,
+    model: &str,
+) -> Result<BaselineReport, String> {
+    let current = current_card_counts(reports);
+    let shown = path.to_string_lossy().into_owned();
+    if !path.exists() {
+        if reports.iter().any(|report| !report.passed) {
+            return Err(format!(
+                "refusing to record a baseline from a failing run; keep the JSON instead of {}",
+                shown
+            ));
+        }
+        return Ok(BaselineReport {
+            path: shown,
+            recorded: true,
+            model: model.to_string(),
+            repeat,
+            tasks: current
+                .into_iter()
+                .map(|card| BaselineCard {
+                    id: card.id,
+                    passed: card.passed,
+                    total: card.total,
+                    current_passed: card.passed,
+                    current_total: card.total,
+                })
+                .collect(),
+        });
+    }
+
+    let body = fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let doc: Value = serde_json::from_str(&body)
+        .map_err(|err| format!("{} is not JSON: {err}", path.display()))?;
+    if doc["mode"] != "general-live" {
+        return Err(format!("{} is not a general-live report", path.display()));
+    }
+    let baseline_model = doc["model"]
+        .as_str()
+        .ok_or_else(|| format!("{} has no model", path.display()))?;
+    if baseline_model != model {
+        return Err(format!(
+            "baseline was recorded with {baseline_model:?}, current model is {model:?}; use a separate baseline path"
+        ));
+    }
+    let baseline_repeat = doc["repeat"].as_u64().unwrap_or(1) as usize;
+    let mut saved: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for task in doc["tasks"].as_array().into_iter().flatten() {
+        let Some(id) = task["id"].as_str() else {
+            continue;
+        };
+        let entry = saved.entry(id.to_string()).or_insert((0, 0));
+        entry.1 += 1;
+        if task["passed"].as_bool().unwrap_or(false) {
+            entry.0 += 1;
+        }
+    }
+    if saved.is_empty() {
+        return Err(format!("{} has no task results", path.display()));
+    }
+    for card in &current {
+        if !saved.contains_key(&card.id) {
+            return Err(format!(
+                "{} has no result for {}; record a new baseline for this card set",
+                path.display(),
+                card.id
+            ));
+        }
+    }
+    Ok(BaselineReport {
+        path: shown,
+        recorded: false,
+        model: model.to_string(),
+        repeat: baseline_repeat,
+        tasks: current
+            .into_iter()
+            .map(|card| {
+                let (passed, total) = saved.get(&card.id).copied().unwrap_or((0, 0));
+                BaselineCard {
+                    id: card.id,
+                    passed,
+                    total,
+                    current_passed: card.passed,
+                    current_total: card.total,
+                }
+            })
+            .collect(),
+    })
+}
+
+fn write_baseline(path: &str, doc: &LiveRunReport<'_>) -> Result<(), String> {
+    let path = Path::new(path);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("create {}: {err}", parent.display()))?;
+        }
+    }
+    let body =
+        serde_json::to_string_pretty(doc).map_err(|err| format!("encode baseline: {err}"))?;
+    fs::write(path, body).map_err(|err| format!("write {}: {err}", path.display()))
 }
 
 fn run_live_card(
@@ -384,6 +610,7 @@ fn run_live_card(
         Err(message) => LiveTaskReport {
             id: card.id.clone(),
             title: card.title.clone(),
+            attempt: 0,
             passed: false,
             checks: 0,
             steps: 0,
@@ -504,6 +731,7 @@ fn run_live_card_inner(
     Ok(LiveTaskReport {
         id: card.id.clone(),
         title: card.title.clone(),
+        attempt: 0,
         passed: failures.is_empty(),
         checks,
         steps,
@@ -692,15 +920,23 @@ impl ToolRunner for CardTools {
 fn render_live_human(
     stdout: &mut dyn Write,
     reports: &[LiveTaskReport],
+    repeat: usize,
     passed: usize,
     total: usize,
     model: &str,
+    baseline: Option<&BaselineReport>,
 ) {
     for report in reports {
+        let attempt = if repeat > 1 {
+            format!("#{}/{} ", report.attempt, repeat)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             stdout,
-            "{} live {} {:<11} checks={} steps={} tools={} errors={} tokens={}/{} wall={}ms  {}",
+            "{} live {}{} {:<11} checks={} steps={} tools={} errors={} tokens={}/{} wall={}ms  {}",
             if report.passed { "PASS" } else { "FAIL" },
+            attempt,
             report.id,
             report.title,
             report.checks,
@@ -719,7 +955,45 @@ fn render_live_human(
             let _ = writeln!(stdout, "  kept: {path}");
         }
     }
-    let _ = writeln!(stdout, "{passed}/{total} live tasks passed; model={model}");
+    if repeat > 1 {
+        let _ = writeln!(
+            stdout,
+            "{passed}/{total} live attempts passed (repeat={repeat}); model={model}"
+        );
+        let counts = current_card_counts(reports);
+        let mut per_card = Vec::new();
+        for card in &counts {
+            per_card.push(format!("{} {}/{}", card.id, card.passed, card.total));
+        }
+        let _ = writeln!(stdout, "per card: {}", per_card.join(", "));
+    } else {
+        let _ = writeln!(stdout, "{passed}/{total} live tasks passed; model={model}");
+    }
+    if let Some(baseline) = baseline {
+        if baseline.recorded {
+            let _ = writeln!(stdout, "baseline recorded: {}", baseline.path);
+        } else {
+            let _ = writeln!(
+                stdout,
+                "baseline: {} (model={}, repeat={})",
+                baseline.path, baseline.model, baseline.repeat
+            );
+            for card in &baseline.tasks {
+                let saved_rate = card.passed as u64 * card.current_total as u64;
+                let current_rate = card.current_passed as u64 * card.total as u64;
+                let mark = match current_rate.cmp(&saved_rate) {
+                    std::cmp::Ordering::Less => " (down)",
+                    std::cmp::Ordering::Greater => " (up)",
+                    std::cmp::Ordering::Equal => "",
+                };
+                let _ = writeln!(
+                    stdout,
+                    "  {} {}/{} -> {}/{}{}",
+                    card.id, card.passed, card.total, card.current_passed, card.current_total, mark
+                );
+            }
+        }
+    }
 }
 
 fn cards() -> Result<Vec<TaskCard>, String> {
@@ -985,6 +1259,62 @@ fn run_check(workspace: &Path, check: &Check) -> Result<(), String> {
             }
             Ok(())
         }
+        Check::Xlsx {
+            sheets,
+            rows,
+            contains,
+            ..
+        } => {
+            let summary = crate::officefmt::read(&path)
+                .map_err(|err| format!("the file is not a readable XLSX: {err}"))?;
+            if let Some(expected) = sheets {
+                if summary.sheets.len() != *expected {
+                    return Err(format!(
+                        "the XLSX has {} sheets, expected {expected}",
+                        summary.sheets.len()
+                    ));
+                }
+            }
+            if let Some(expected) = rows {
+                let actual = summary
+                    .sheets
+                    .first()
+                    .map(|sheet| sheet.rows.len())
+                    .unwrap_or(0);
+                if actual != *expected {
+                    return Err(format!(
+                        "the first XLSX sheet has {actual} rows, expected {expected}"
+                    ));
+                }
+            }
+            if !contains.is_empty() {
+                let mut text = summary
+                    .sheets
+                    .iter()
+                    .map(|sheet| sheet.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for sheet in &summary.sheets {
+                    for row in &sheet.rows {
+                        text.push('\n');
+                        text.push_str(&row.join("\t"));
+                    }
+                }
+                for needle in contains {
+                    if !text.contains(needle) {
+                        return Err(format!("the XLSX text does not contain {needle:?}"));
+                    }
+                }
+            }
+            Ok(())
+        }
+        Check::NotExists { .. } => {
+            if path.exists() {
+                Err("the file exists, but this card says it must not".to_string())
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
@@ -1064,14 +1394,103 @@ mod tests {
     #[test]
     fn every_card_parses_and_has_a_unique_id() {
         let cards = cards().expect("cards");
-        assert_eq!(cards.len(), 5);
+        assert_eq!(cards.len(), 8);
         assert_eq!(
             cards
                 .iter()
                 .map(|card| card.id.as_str())
                 .collect::<Vec<_>>(),
-            ["G1", "G2", "G3", "G4", "G5"]
+            ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]
         );
+    }
+
+    fn fake_live_report(id: &str, attempt: usize, passed: bool) -> LiveTaskReport {
+        LiveTaskReport {
+            id: id.to_string(),
+            title: id.to_string(),
+            attempt,
+            passed,
+            checks: 0,
+            steps: 0,
+            tool_calls: 0,
+            tool_errors: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            elapsed_ms: 0,
+            final_text: String::new(),
+            error: None,
+            failures: Vec::new(),
+            kept_dir: None,
+        }
+    }
+
+    #[test]
+    fn a_baseline_records_only_passing_runs_and_rejects_another_model() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("base");
+        let path = base.join("baseline.json");
+        let failing = vec![fake_live_report("G1", 1, false)];
+        assert!(baseline_report(&path, &failing, 1, "m").is_err());
+        assert!(!path.exists(), "a failing run must not create a baseline");
+
+        let reports = vec![
+            fake_live_report("G1", 1, true),
+            fake_live_report("G1", 2, true),
+        ];
+        let record = baseline_report(&path, &reports, 2, "m").expect("record");
+        assert!(record.recorded);
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "m",
+            repeat: 2,
+            passed: 2,
+            total: 2,
+            tasks: &reports,
+            baseline: Some(record),
+        };
+        write_baseline(path.to_str().expect("utf-8 path"), &doc).expect("write");
+
+        let compare = baseline_report(&path, &reports, 2, "m").expect("compare");
+        assert!(!compare.recorded);
+        assert_eq!(compare.tasks.len(), 1);
+        assert_eq!(compare.tasks[0].passed, 2);
+        assert_eq!(compare.tasks[0].current_passed, 2);
+        assert!(baseline_report(&path, &reports, 2, "other").is_err());
+        let extended = vec![
+            fake_live_report("G1", 1, true),
+            fake_live_report("G1", 2, true),
+            fake_live_report("G2", 1, true),
+        ];
+        let err = baseline_report(&path, &extended, 2, "m").expect_err("missing card");
+        assert!(err.contains("no result for G2"), "{err}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_baseline_marks_a_lower_pass_rate_as_down() {
+        let reports = vec![
+            fake_live_report("G1", 1, true),
+            fake_live_report("G1", 2, true),
+            fake_live_report("G1", 3, false),
+        ];
+        let baseline = BaselineReport {
+            path: "base.json".to_string(),
+            recorded: false,
+            model: "m".to_string(),
+            repeat: 1,
+            tasks: vec![BaselineCard {
+                id: "G1".to_string(),
+                passed: 1,
+                total: 1,
+                current_passed: 2,
+                current_total: 3,
+            }],
+        };
+        let mut out = Vec::new();
+        render_live_human(&mut out, &reports, 3, 2, 3, "m", Some(&baseline));
+        let text = String::from_utf8(out).expect("utf-8");
+        assert!(text.contains("G1 1/1 -> 2/3 (down)"), "{text}");
     }
 
     #[test]
@@ -1100,6 +1519,41 @@ mod tests {
             serde_json::from_str(r#"{"kind":"docx","path":"letter.docx","paragraphs":4}"#)
                 .expect("check");
         assert!(run_check(&base, &wrong).is_err(), "a wrong count must fail");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn an_xlsx_check_reads_the_file_not_the_manifest() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("base");
+        let spec: crate::officefmt::WriteSpec = serde_json::from_str(
+            r#"{"format":"xlsx","sheets":[{"name":"Budget","rows":[
+                ["Item","Cost"],["Hosting",120],["Domain",15],["Total","=SUM(B2:B3)"]
+            ]}]}"#,
+        )
+        .expect("spec");
+        crate::officefmt::write(&base.join("budget.xlsx"), &spec).expect("write xlsx");
+        let check: Check = serde_json::from_str(
+            r#"{"kind":"xlsx","path":"budget.xlsx","sheets":1,"rows":4,
+                "contains":["Budget","Hosting","=SUM(B2:B3)"]}"#,
+        )
+        .expect("check");
+        run_check(&base, &check).expect("the generated XLSX matches");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_not_exists_check_fails_only_when_the_file_is_there() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("base");
+        let check: Check =
+            serde_json::from_str(r#"{"kind":"not_exists","path":"total.json"}"#).expect("check");
+        run_check(&base, &check).expect("missing");
+        fs::write(base.join("total.json"), "{}").expect("write");
+        assert!(
+            run_check(&base, &check).is_err(),
+            "an existing file must fail"
+        );
         let _ = fs::remove_dir_all(base);
     }
 

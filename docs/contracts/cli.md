@@ -1089,7 +1089,7 @@ follow the same config: `web_fetch` appears when the net client builds, and
 `web_search` only when `search` is configured. Scoring is a local normalized
 exact match, not the official leaderboard scorer.
 
-`--general` selects the G1–G5 general-task cards in `tests/golden/general/`.
+`--general` selects the G1–G8 general-task cards in `tests/golden/general/`.
 Without `--live`, it writes each card's `seeds` and `fixture` into a temporary
 workspace and runs the card's checks against them. **No model is called**, so
 the report says `agent=not-run`; a `PASS` proves the card, its fixture, and its
@@ -1108,6 +1108,22 @@ programs in the temporary workspace; a live `PASS` is evidence about one model
 on one machine, not a benchmark. `--general` cannot be combined with `--gaia`
 or `--live-task`.
 
+`--repeat <n>` runs every selected card `n` times (`1..=10`) and reports each
+attempt separately. The exit code still reflects all attempts: one failed
+attempt fails the command, so a single lucky pass cannot hide a flaky card.
+
+`--baseline <file>` records or compares one general-live run. When the file does
+not exist, the run must pass every attempt, then the JSON report is written
+there; a failing run refuses to create a baseline. When the file exists, it
+must be a `general-live` report for the same model, and the command prints the
+per-card `passed/total` from the saved run next to the current one. The `up` and
+`down` marks compare pass **rates**, not raw counts, so a baseline recorded with
+`--repeat 1` can be compared with a later `--repeat 3`. A baseline that has no
+result for one of the selected cards is a usage error, not a silent `0/0`.
+Baseline comparison is informational: it does not change the exit code or gate a
+release. Use one baseline path per model, since a mismatch is a usage error
+rather than a silent comparison across models.
+
 ```text
 hearth eval [flags]
 ```
@@ -1115,15 +1131,17 @@ hearth eval [flags]
 | Flag | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
-| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--general`, list the G1–G5 cards. With `--live`, list the live tasks. |
+| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--general`, list the G1–G8 cards. With `--live`, list the live tasks. |
 | `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. With `--general`, a card id such as `G2` (case-insensitive). |
-| `--general` | bool | `false` | Run the G1–G5 general-task cards. Offline fixture checks by default; with `--live`, a real-model run with narrowed tools and the card budget. Cannot be combined with `--gaia` or `--live-task`. |
+| `--general` | bool | `false` | Run the G1–G8 general-task cards. Offline fixture checks by default; with `--live`, a real-model run with narrowed tools and the card budget. Cannot be combined with `--gaia` or `--live-task`. |
 | `--live` | bool | `false` | Use the configured real provider instead of the scripted one. |
 | `--model <id>` | string | config `model` | Model override for `--live` or `--gaia`. Requires `--live` or `--gaia`. |
 | `--live-task <n>` | string | all live tasks | Run only this live task: `read_file`, `write_file`, or `answer`. Requires `--live`. |
 | `--gaia <file>` | string | — | Run a local GAIA-style JSON/JSONL dataset against the configured provider. |
 | `--gaia-level <n>` | string | all levels | Keep only Level `1`, `2`, `3`, or `all`. Requires `--gaia`. |
 | `--gaia-limit <n>` | integer | no limit | Run at most this many selected GAIA rows. Requires `--gaia`. |
+| `--repeat <n>` | integer | `1` | Run each general card this many times (`1..=10`). Requires `--general --live`. |
+| `--baseline <file>` | string | — | Record a passing general-live run, or compare against a saved one for the same model. Requires `--general --live` and cannot be combined with `--list`. |
 | `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
 | `-h`, `--help` | flag | — | Print usage on stdout, exit `0`. |
 
@@ -1168,7 +1186,7 @@ model result:
 PASS fixture G1 Two-source research note checks=4 skipped=0 wall=2ms
 PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 ...
-5/5 fixtures passed; agent=not-run; live-only checks skipped=1
+8/8 fixtures passed; agent=not-run; live-only checks skipped=2
 ```
 
 A failed check prints an indented `- <failure>`; with `--keep`, the card's
@@ -1180,7 +1198,17 @@ temporary directory is printed as `  kept: <path>` and survives the run.
 PASS live G1 Two-source research note checks=4 steps=3 tools=3 errors=0 tokens=2871/288 wall=4262ms
 PASS live G2 DOCX with a table checks=4 steps=7 tools=7 errors=0 tokens=14174/1419 wall=23049ms
 ...
-5/5 live tasks passed; model=auto/deepseek-v4.1-flash
+8/8 live tasks passed; model=auto/deepseek-v4.1-flash
+```
+
+With `--repeat 3`, each line is tagged `#<attempt>/3` after `live` and the
+summary counts attempts rather than cards:
+
+```text
+PASS live #1/3 G1 Two-source research note checks=4 steps=3 tools=3 errors=0 tokens=2871/288 wall=4262ms
+...
+24/24 live attempts passed (repeat=3); model=auto/deepseek-v4.1-flash
+per card: G1 3/3, G2 3/3, G3 3/3, G4 3/3, G5 3/3, G6 3/3, G7 3/3, G8 3/3
 ```
 
 `tools` is the number of tool calls, not model steps; for a multi-turn card it
@@ -1210,13 +1238,18 @@ optionally `keptDir`. `--general --list --json` is one object with `mode`
 and `toolCalls`.
 
 `--general --live --json` is one object with `mode` (`general-live`), `agentRan`
-(`true`), `model`, `passed`, `total`, and `tasks`. Each task report has `id`,
-`title`, `passed`, `checks`, `steps`, `toolCalls`, `toolErrors`,
-`inputTokens`, `outputTokens`, `elapsedMs`, `finalText`, `error`, `failures`,
-and optionally `keptDir`. `finalText` is the last turn's final answer. `error`
-is a setup/runtime error string or `null`; `failures` is an array and is empty
-on success. `--general --live --list` keeps the list shape above and does not
-load a provider.
+(`true`), `model`, `repeat`, `passed`, `total`, `tasks`, and an optional
+`baseline`. Each task report has `id`, `title`, `attempt`, `passed`, `checks`,
+`steps`, `toolCalls`, `toolErrors`, `inputTokens`, `outputTokens`, `elapsedMs`,
+`finalText`, `error`, `failures`, and optionally `keptDir`. `attempt` is the
+1-based repetition index; without `--repeat` it is `1`. `finalText` is the last
+turn's final answer. `error` is a setup/runtime error string or `null`;
+`failures` is an array and is empty on success. With `--baseline`, `baseline`
+has `path`, `recorded` (true when this run wrote the file), `model`, `repeat`,
+and `tasks`; each baseline task has `id`, `passed`, `total`, `currentPassed`,
+and `currentTotal`, where `passed`/`total` are the saved run and
+`currentPassed`/`currentTotal` are this run. `--general --live --list` keeps
+the list shape above and does not load a provider.
 
 `--gaia --json` is one object with `dataset`, `model`, `passed`, `total`,
 `accuracy`, `warnings`, and `tasks`. Each GAIA task report has `taskId`, `level`,
@@ -1234,7 +1267,9 @@ the web client could not be built).
   `--live` or `--general --live` with no model configured, `--gaia` with
   `--list`/`--task`/`--live-task`, `--gaia-level` or `--gaia-limit` without
   `--gaia`, `--general` with `--gaia`/`--live-task`, `--general --list` with
-  `--task`, or `--list` together with `--task`).
+  `--task`, `--repeat` or `--baseline` without `--general --live`, `--repeat`
+  outside `1..=10`, `--baseline` with `--list`, a baseline recorded for a
+  different model, or `--list` together with `--task`).
 
 ### 2.11 `hearth verify [flags]`
 

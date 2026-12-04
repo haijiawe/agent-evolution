@@ -940,7 +940,7 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 `web_fetch`，只有配置了 `search` 才出现 `web_search`。评分是本地归一化的精确匹配，
 不是官方 leaderboard scorer。
 
-`--general` 选中 `tests/golden/general/` 里的 G1–G5 通用任务卡。不带 `--live` 时，它把
+`--general` 选中 `tests/golden/general/` 里的 G1–G8 通用任务卡。不带 `--live` 时，它把
 每张卡的 `seeds` 与 `fixture` 写进临时工作区，再对它们跑卡里的检查。**不调用任何模型**，
 所以报告写 `agent=not-run`；一个 `PASS` 证明的是卡、fixture 与检查器彼此一致，不是 agent
 能做这个任务。标了 `liveOnly` 的检查会被跳过并计数。
@@ -953,6 +953,17 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 也可能在临时工作区里运行真实程序；一个 live `PASS` 只说明一个模型在一台机器上的这一轮，
 不是基准排名。`--general` 不能与 `--gaia` 或 `--live-task` 同用。
 
+`--repeat <n>` 把每张选中的卡跑 `n` 次（`1..=10`），每次尝试单独报告。退出码仍覆盖所有
+尝试：一次失败就让命令失败，所以一次侥幸通过不能掩盖一张不稳定的卡。
+
+`--baseline <file>` 记录或比较一次 general-live 运行。文件不存在时，这次运行必须每次尝试
+都通过，然后才把 JSON 报告写进去；失败的运行拒绝创建 baseline。文件存在时，它必须是同
+一个模型的 `general-live` 报告，命令会把保存那次每张卡的 `passed/total` 打在本次旁边。
+`up`/`down` 比较的是通过**率**，不是原始计数，所以 `--repeat 1` 记录的 baseline 可以和
+后来的 `--repeat 3` 比较。baseline 里没有某张选中卡的结果是用法错误，而不是静默的
+`0/0`。baseline 比较只供阅读：它不改变退出码，也不充当发布门禁。每个模型用一个
+baseline 路径；模型不一致是用法错误，而不是跨模型静默比较。
+
 ```text
 hearth eval [flags]
 ```
@@ -960,15 +971,17 @@ hearth eval [flags]
 | 旗标 | 类型 | 默认 | 含义 |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
-| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--general` 时列出 G1–G5 卡；带 `--live` 时列出 live 任务。 |
+| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--general` 时列出 G1–G8 卡；带 `--live` 时列出 live 任务。 |
 | `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。带 `--general` 时是卡 id，例如 `G2`（大小写不敏感）。 |
-| `--general` | bool | `false` | 跑 G1–G5 通用任务卡。默认离线 fixture 检查；带 `--live` 时用真实模型运行，工具面收窄并使用卡的预算。不能与 `--gaia` 或 `--live-task` 同用。 |
+| `--general` | bool | `false` | 跑 G1–G8 通用任务卡。默认离线 fixture 检查；带 `--live` 时用真实模型运行，工具面收窄并使用卡的预算。不能与 `--gaia` 或 `--live-task` 同用。 |
 | `--live` | bool | `false` | 使用配置里的真实 provider，而不是脚本化 provider。 |
 | `--model <id>` | string | 配置 `model` | `--live` 或 `--gaia` 的模型覆盖。必须与 `--live` 或 `--gaia` 同用。 |
 | `--live-task <n>` | string | 全部 live 任务 | 只跑这个 live 任务：`read_file`、`write_file` 或 `answer`。必须与 `--live` 同用。 |
 | `--gaia <file>` | string | — | 用配置里的 provider 跑本地 GAIA 风格 JSON/JSONL 数据集。 |
 | `--gaia-level <n>` | string | 全部级别 | 只保留 Level `1`、`2`、`3` 或 `all`。必须与 `--gaia` 同用。 |
 | `--gaia-limit <n>` | integer | 不限 | 最多跑这么多条选中的 GAIA 行。必须与 `--gaia` 同用。 |
+| `--repeat <n>` | integer | `1` | 每张通用卡跑这么多次（`1..=10`）。必须与 `--general --live` 同用。 |
+| `--baseline <file>` | string | — | 记录一次通过的 general-live 运行，或与同模型的已保存运行比较。必须与 `--general --live` 同用，不能与 `--list` 同用。 |
 | `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
 | `-h`, `--help` | flag | — | 在 stdout 上打印用法，退出 `0`。 |
 
@@ -1005,7 +1018,7 @@ GAIA 模式有自己的人读报告：每行打印任务 id、级别、步数、
 PASS fixture G1 Two-source research note checks=4 skipped=0 wall=2ms
 PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 ...
-5/5 fixtures passed; agent=not-run; live-only checks skipped=1
+8/8 fixtures passed; agent=not-run; live-only checks skipped=2
 ```
 
 失败的检查后面跟一条缩进的 `- <failure>`；带 `--keep` 时，打印卡的临时目录
@@ -1017,7 +1030,17 @@ PASS fixture G2 DOCX with a table checks=3 skipped=1 wall=6ms
 PASS live G1 Two-source research note checks=4 steps=3 tools=3 errors=0 tokens=2871/288 wall=4262ms
 PASS live G2 DOCX with a table checks=4 steps=7 tools=7 errors=0 tokens=14174/1419 wall=23049ms
 ...
-5/5 live tasks passed; model=auto/deepseek-v4.1-flash
+8/8 live tasks passed; model=auto/deepseek-v4.1-flash
+```
+
+带 `--repeat 3` 时，每行在 `live` 后面标 `#<attempt>/3`，汇总统计的是尝试次数而不是
+卡数：
+
+```text
+PASS live #1/3 G1 Two-source research note checks=4 steps=3 tools=3 errors=0 tokens=2871/288 wall=4262ms
+...
+24/24 live attempts passed (repeat=3); model=auto/deepseek-v4.1-flash
+per card: G1 3/3, G2 3/3, G3 3/3, G4 3/3, G5 3/3, G6 3/3, G7 3/3, G8 3/3
 ```
 
 `tools` 是工具调用次数，不是模型步数；多轮卡是各轮之和。失败的卡打印失败项，带
@@ -1044,11 +1067,16 @@ PASS live G2 DOCX with a table checks=4 steps=7 tools=7 errors=0 tokens=14174/14
 `allowedTools`、`requires`、`steps`、`toolCalls`。
 
 `--general --live --json` 是一个对象，含 `mode`（`general-live`）、`agentRan`（`true`）、
-`model`、`passed`、`total`、`tasks`。每个任务报告含 `id`、`title`、`passed`、`checks`、
-`steps`、`toolCalls`、`toolErrors`、`inputTokens`、`outputTokens`、`elapsedMs`、
-`finalText`、`error`、`failures`，带 `--keep` 时还可选 `keptDir`。`finalText` 是最后
-一轮的最终答复；`error` 是准备/运行错误字符串或 `null`；`failures` 是数组，成功时为空。
-`--general --live --list` 保持上面的列表形状，不加载 provider。
+`model`、`repeat`、`passed`、`total`、`tasks`，以及可选的 `baseline`。每个任务报告含
+`id`、`title`、`attempt`、`passed`、`checks`、`steps`、`toolCalls`、`toolErrors`、
+`inputTokens`、`outputTokens`、`elapsedMs`、`finalText`、`error`、`failures`，带
+`--keep` 时还可选 `keptDir`。`attempt` 是从 1 开始的重复序号；不带 `--repeat` 时是
+`1`。`finalText` 是最后一轮的最终答复；`error` 是准备/运行错误字符串或 `null`；
+`failures` 是数组，成功时为空。带 `--baseline` 时，`baseline` 含 `path`、`recorded`
+（这次运行写了文件时为 true）、`model`、`repeat` 与 `tasks`；每个 baseline 任务含
+`id`、`passed`、`total`、`currentPassed`、`currentTotal`，其中 `passed`/`total` 是
+保存的那次，`currentPassed`/`currentTotal` 是本次。`--general --live --list` 保持上面
+的列表形状，不加载 provider。
 
 `--gaia --json` 是一个对象，含 `dataset`、`model`、`passed`、`total`、`accuracy`、
 `warnings`、`tasks`。每个 GAIA 任务报告含 `taskId`、`level`、`correct`、`prediction`、
@@ -1063,8 +1091,9 @@ PASS live G2 DOCX with a table checks=4 steps=7 tools=7 errors=0 tokens=14174/14
   `--model`/`--live-task` 未与 `--live` 或 `--gaia` 同用、未知 live 任务、`--live` 或
   `--general --live` 没有配置模型、`--gaia` 与 `--list`/`--task`/`--live-task` 同用、
   `--gaia-level` 或 `--gaia-limit` 未与 `--gaia` 同用、`--general` 与
-  `--gaia`/`--live-task` 同用、`--general --list` 与 `--task` 同用，或者 `--list` 与
-  `--task` 同用）。
+  `--gaia`/`--live-task` 同用、`--general --list` 与 `--task` 同用、`--repeat` 或
+  `--baseline` 未与 `--general --live` 同用、`--repeat` 超出 `1..=10`、`--baseline`
+  与 `--list` 同用、baseline 是为另一个模型记录的，或者 `--list` 与 `--task` 同用）。
 
 ### 2.11 `hearth verify [flags]`
 
