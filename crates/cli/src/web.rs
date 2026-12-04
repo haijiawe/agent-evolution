@@ -21,7 +21,7 @@ use hearth_protocol::decision;
 use hearth_protocol::{CreateSessionRequest, CreateSessionResponse};
 use hearth_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
 use hearth_server::{CancelToken, Options as ServerOptions, TurnContext, TurnRunner};
-use hearth_session::DecisionWatcher;
+use hearth_session::{DecisionWatcher, Projection};
 
 use hearth_tool::truncate::DefaultLimits;
 use hearth_tool::{ApprovalRequest, Approver};
@@ -270,6 +270,57 @@ impl EventLog for ServerLog {
             )),
         }
     }
+}
+
+/// Close a turn a dead process left open, but only when no live host owns it.
+///
+/// `hearth chat --resume` already does this for its own log. `hearth web`
+/// starts a server that reuses an existing `running` session after a crash, so
+/// the same recovery has to happen before the browser can send another turn:
+/// otherwise the projection says a turn is running forever and every later
+/// append looks like a second turn inside it.
+///
+/// The lease is what makes this safe. A live host holds the OS lock, so this
+/// returns `Ok(false)` and leaves the log alone; a dead host's lock is gone,
+/// so the recovery can append. The appended row follows the existing contract
+/// (`reason="cancelled"`, `cancelledBy="cli:recovery"`), not a new vocabulary.
+fn recover_open_turn(
+    server: &hearth_server::Server,
+    data_dir: &Path,
+    session_id: &str,
+) -> Result<bool> {
+    let snapshot = {
+        let path = server.path(session_id);
+        let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
+        Projection::from_store(&store)?
+    };
+    let Some(turn) = snapshot.turns.last() else {
+        return Ok(false);
+    };
+    if turn.end_seq != 0 {
+        return Ok(false);
+    }
+
+    let lease = match SessionLease::acquire(data_dir, session_id) {
+        Ok(lease) => lease,
+        // A different live host still owns this session. Recovery is that
+        // host's job, not ours; do not touch the open turn.
+        Err(error) if error.kind() == hearth_core::ErrorKind::Conflict => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut end = Event::new(
+        session_id,
+        EventType::TURN_END,
+        Some(json!({
+            "reason": "cancelled",
+            "steps": turn.steps,
+            "cancelledBy": "cli:recovery",
+        })),
+    );
+    end.turn = turn.number;
+    let result = server.append_event(session_id, &end).map(|_| true);
+    drop(lease);
+    result
 }
 
 /// Answers one approval by polling the session log for the decision the HTTP
@@ -1538,6 +1589,19 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         }
     };
     let session_id = session.session.id;
+    match recover_open_turn(&server, &data_dir, &session_id) {
+        Ok(true) => {
+            let _ = writeln!(
+                stderr,
+                "hearth web: recovered session {session_id}: closed the turn a dead process left open"
+            );
+        }
+        Ok(false) => {}
+        Err(e) => {
+            let _ = server.shutdown();
+            return runtime_error(stderr, &format!("recover session: {}", e.message()));
+        }
+    }
     let base_url = format!("http://{bound_addr}");
     let open_url = format!("{base_url}/?token={}#/s/{session_id}", server.token());
 
@@ -2235,6 +2299,120 @@ mod tests {
             .count();
         assert_eq!(answers, 2, "both turns must produce an answer");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A restart must close the turn a dead process left open, once, and must
+    /// not touch a turn that a live host still owns.
+    #[test]
+    fn a_dead_turns_open_turn_is_recovered_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-web-recover-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let server = hearth_server::Server::new(ServerOptions {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: dir.clone(),
+            version: "test".to_string(),
+            token: "test-token".to_string(),
+            ..ServerOptions::default()
+        })
+        .expect("server");
+        let session = "web_recover_session";
+        server
+            .append_event(
+                session,
+                &Event::new(session, EventType::SESSION_START, Some(json!({}))),
+            )
+            .expect("session/start");
+        for (typ, payload) in [
+            (EventType::TURN_START, json!({ "number": 1 })),
+            (
+                EventType::USER_MESSAGE,
+                json!({ "text": "before the crash" }),
+            ),
+        ] {
+            let mut event = Event::new(session, typ, Some(payload));
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+
+        assert!(
+            recover_open_turn(&server, &dir, session).expect("recovery runs"),
+            "an open turn must be closed"
+        );
+        assert!(
+            !recover_open_turn(&server, &dir, session).expect("second recovery runs"),
+            "a closed turn must not be closed twice"
+        );
+
+        let events =
+            parse_log(&std::fs::read_to_string(server.path(session)).expect("log")).expect("parse");
+        let end = events
+            .iter()
+            .find(|event| event.typ == EventType::TURN_END.as_str())
+            .expect("turn/end landed");
+        assert_eq!(end.turn, 1);
+        let payload = end.payload.as_ref().expect("payload");
+        assert_eq!(payload["reason"], "cancelled");
+        assert_eq!(payload["cancelledBy"], "cli:recovery");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovery_leaves_a_live_hosts_turn_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-web-recover-live-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let server = hearth_server::Server::new(ServerOptions {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: dir.clone(),
+            version: "test".to_string(),
+            token: "test-token".to_string(),
+            ..ServerOptions::default()
+        })
+        .expect("server");
+        let session = "web_recover_live";
+        server
+            .append_event(
+                session,
+                &Event::new(session, EventType::SESSION_START, Some(json!({}))),
+            )
+            .expect("session/start");
+        for (typ, payload) in [
+            (EventType::TURN_START, json!({ "number": 1 })),
+            (EventType::USER_MESSAGE, json!({ "text": "still running" })),
+        ] {
+            let mut event = Event::new(session, typ, Some(payload));
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+        let live = SessionLease::acquire(&dir, session).expect("live host lease");
+        assert!(
+            !recover_open_turn(&server, &dir, session).expect("recovery answers"),
+            "a live host's turn must stay open"
+        );
+        let events =
+            parse_log(&std::fs::read_to_string(server.path(session)).expect("log")).expect("parse");
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.typ == EventType::TURN_END.as_str()),
+            "nothing may close a live turn"
+        );
+        drop(live);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

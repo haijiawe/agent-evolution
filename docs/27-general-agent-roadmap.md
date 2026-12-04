@@ -218,8 +218,14 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      下一个宿主接管并递增 epoch。每轮开始前 `ensure_current` 重读 epoch，旧宿主
      拒绝继续写。测试覆盖独占、释放后接管、epoch 递增、未知租约文件 fail closed，
      以及两个 `WebRunner` 争同一会话。
-   - 仍未完成：`turn/start.attempt`、`turn/end.interrupted`、重启后“继续/重试/
-     交给用户”的判定。
+   - **已落地重启恢复第一切片**：`hearth web` 启动并复用会话时，若日志里最后一轮
+     没有 `turn/end` 且租约空闲（旧宿主已死或已退出），追加一条
+     `turn/end {reason:"cancelled", cancelledBy:"cli:recovery"}`，并在打印 URL
+     前报告；活着的宿主持有租约时不动它。重复启动不会关闭两次。测试覆盖死宿主
+     恢复与活宿主不被打扰。
+   - 仍未完成：`turn/start.attempt`、`turn/end.interrupted` 的独立词表，以及让
+     用户在“继续/重试/标记失败”之间选择。当前恢复沿用既有契约
+     `cancelled` + `cancelledBy="cli:recovery"`，不是新的 `interrupted` 原因。
    - 工具调用加幂等键，至少覆盖 `fs_write`、`shell`、`present`、`job start`；
      重复执行要能被识别，不能靠“大概不会发生”。
    - `hearth web` 退出/崩溃后，下一次启动能列出“上次未收尾的回合”，让用户选择

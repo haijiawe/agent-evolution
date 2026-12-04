@@ -991,6 +991,15 @@ refuses to continue if it changed, so an old host cannot write into a session th
 has moved on. The lease is coordination state, not a conversation event: it is
 never appended to the JSONL log, and deleting it does not change history.
 
+**Recovering after a crash.** When `hearth web` starts and reuses a session, it
+checks the log for a turn with no `turn/end`. If the lease is free — meaning the
+previous host died or exited — it appends one `turn/end` with `reason` `cancelled`
+and `cancelledBy` `cli:recovery`, then prints
+`hearth web: recovered session <id>: closed the turn a dead process left open`
+before the URL. If a live host still owns the lease, recovery leaves the turn
+alone. A second start cannot close the same turn twice; the projection shows it
+as closed after the first append.
+
 **Saving from the editor.** The UI can open a file from the session's workspace
 and save it back (§4.18 and §4.20 of [`api.md`](api.md)). A save appends one
 `file/write` event naming the path, the byte count and the SHA-256 of the bytes

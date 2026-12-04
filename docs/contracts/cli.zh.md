@@ -862,6 +862,14 @@ token 文件坏了，命令在打印 URL 之前就失败。关掉浏览器标签
 写进一个已经不属于它的会话。租约是协调状态，不是对话事件：它永远不会追加进 JSONL 日志，删掉
 它也不会改变历史。
 
+**崩溃后的恢复。** `hearth web` 启动并复用会话时，会检查日志里有没有一个缺少
+`turn/end` 的轮次。如果租约是空闲的——说明上一个宿主已经退出或死亡——它追加一条
+`turn/end`，`reason` 为 `cancelled`，`cancelledBy` 为 `cli:recovery`，并在打印 URL
+之前输出
+`hearth web: recovered session <id>: closed the turn a dead process left open`。
+如果活着的宿主仍持有租约，恢复就不碰这个轮次。第二次启动不会把同一轮关闭两次；
+第一次追加之后，投影就把它看成已关闭。
+
 **从编辑器保存。** 界面可以从会话的工作区打开一个文件并把它存回去（[`api.md`](api.md) 的
 §4.18 与 §4.20）。一次保存追加一个 `file/write` 事件，记下路径、字节数以及所写入字节的
 SHA-256——它**不是** `tool/call`，因为没有模型参与，而 transcript 不得声称相反（见
