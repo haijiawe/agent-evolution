@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::builtin::danger::dangerous;
 use crate::contract::{decode_args, Call, Result, CODE_CANCELLED, CODE_TIMEOUT};
+use crate::receipt::{self, Lookup, Receipts};
 use crate::remote::{RemoteSandbox, RemoteShell, ERR_REMOTE_ESCALATION};
 use crate::truncate::{truncate, Limits};
 use crate::Tool;
@@ -32,6 +33,7 @@ pub struct ShellTool {
     sandbox: Option<Arc<dyn Sandbox>>,
     cancelled: Option<Arc<AtomicBool>>,
     remote: Option<RemoteShell>,
+    receipts: Option<Receipts>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +47,10 @@ struct ShellArgs {
     /// alone; `Call::approved_escalation` is the executor's proof of consent.
     #[serde(default)]
     escalate: bool,
+    /// Optional stable token for a side-effecting command. Present only when a
+    /// receipt store is configured.
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: String,
 }
 
 impl ShellTool {
@@ -55,7 +61,19 @@ impl ShellTool {
             sandbox: None,
             cancelled: None,
             remote: None,
+            receipts: None,
         }
+    }
+
+    /// Record keyed calls under `<root>/<session-hash>/<workspace-hash>/<key-hash>.json`.
+    ///
+    /// The root is chosen by the host (normally `<dataDir>/receipts/shell`).
+    /// The session keeps one conversation's keys from replaying another's. A
+    /// turn with no session log gets no receipt store: cross-process replay
+    /// would otherwise need a scope the tool does not have.
+    pub fn with_receipts(mut self, root: std::path::PathBuf, session: &str) -> Self {
+        self.receipts = Some(Receipts::for_session(root, session));
+        self
     }
 
     /// Run every command on an SSH host instead of the local machine.
@@ -120,20 +138,43 @@ impl Tool for ShellTool {
         } else {
             "Escalation: when the sandbox refuses a command that genuinely needs a path or network outside the workspace, retry once with \"escalate\": true — one operator decision for this exact command, full privileges if approved, nothing if refused. Never use it to skip an ordinary approval, and never claim the sandbox still applies afterwards."
         };
+        let idempotency_line = if self.receipts.is_some() {
+            "\n\nIdempotency: for a command with a side effect that a crash could replay, pass a stable \"idempotencyKey\". The first run records its result under that key; a later call with the same key, command and scope returns the recorded result instead of running again. If a previous call with the key started but recorded no result, the tool refuses with `idempotency_ambiguous` and nothing runs — inspect the workspace and use a new key only if you mean to run it again. Do not reuse a key for a different command."
+        } else {
+            ""
+        };
         let description = format!(
-            "Run a command line in the workspace shell and return its combined output.\n\nWhen to use: builds, tests, package managers, git, or any job that exists only as a CLI. Read and edit files with fs_* instead: structured arguments, workspace containment, an auditable effect.\n\n{shell_line} Windows: quotes work as in a terminal, a line break does not — cmd.exe stops at the first one and runs only that line, so chain with && or use a .cmd file.\n\nExit status is data: a non-zero exit returns normally with the code on the first line and Meta.exitCode set. Only a timeout, a cancellation, or a shell that could not start is an error.\n\n{escalation_line}\n\n{containment}\n\nEnvironment: a minimal set (PATH, HOME, TEMP, SystemRoot, ...), never the harness's credentials; over SSH, OpenSSH also gets SSH_AUTH_SOCK."
+            "Run a command line in the workspace shell and return its combined output.\n\nWhen to use: builds, tests, package managers, git, or any job that exists only as a CLI. Read and edit files with fs_* instead: structured arguments, workspace containment, an auditable effect.\n\n{shell_line} Windows: quotes work as in a terminal, a line break does not — cmd.exe stops at the first one and runs only that line, so chain with && or use a .cmd file.\n\nExit status is data: a non-zero exit returns normally with the code on the first line and Meta.exitCode set. Only a timeout, a cancellation, or a shell that could not start is an error.\n\n{escalation_line}\n\n{containment}\n\nEnvironment: a minimal set (PATH, HOME, TEMP, SystemRoot, ...), never the harness's credentials; over SSH, OpenSSH also gets SSH_AUTH_SOCK.{idempotency_line}"
         );
+        let mut properties = serde_json::Map::new();
+        properties.insert(
+            "command".into(),
+            json!({"type":"string","description":"Command line; sh syntax, cmd.exe on Windows. Empty is rejected."}),
+        );
+        properties.insert(
+            "timeout_ms".into(),
+            json!({"type":"integer","description":"Whole-command timeout in ms. Default 120000, clamp 600000; 0 means default."}),
+        );
+        properties.insert(
+            "description".into(),
+            json!({"type":"string","description":"5-10 word label for the transcript and approval prompt."}),
+        );
+        properties.insert(
+            "escalate".into(),
+            json!({"type":"boolean","description":"Only after a sandbox refusal that needs a path or network outside the workspace. One operator decision; a refusal runs nothing."}),
+        );
+        if self.receipts.is_some() {
+            properties.insert(
+                "idempotencyKey".into(),
+                json!({"type":"string","description":"Stable token for a side-effecting command. Reusing it after a crash returns the recorded result, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
+            );
+        }
         hearth_llm::ToolSpec {
             name: "shell".into(),
             description,
             schema: json!({
                 "type":"object",
-                "properties":{
-                    "command":{"type":"string","description":"Command line; sh syntax, cmd.exe on Windows. Empty is rejected."},
-                    "timeout_ms":{"type":"integer","description":"Whole-command timeout in ms. Default 120000, clamp 600000; 0 means default."},
-                    "description":{"type":"string","description":"5-10 word label for the transcript and approval prompt."},
-                    "escalate":{"type":"boolean","description":"Only after a sandbox refusal that needs a path or network outside the workspace. One operator decision; a refusal runs nothing."}
-                },
+                "properties":properties,
                 "required":["command"],
                 "additionalProperties":false
             }),
@@ -152,6 +193,22 @@ impl Tool for ShellTool {
                 SHELL_CODE_EMPTY_COMMAND,
                 "shell: command is empty; pass the command line to run in \"command\", for example {\"command\":\"go test ./...\"}",
             );
+        }
+
+        let idempotency_key = args.idempotency_key.trim().to_string();
+        if !idempotency_key.is_empty() {
+            if self.receipts.is_none() {
+                return Result::error(
+                    receipt::CODE_UNAVAILABLE,
+                    "shell: idempotencyKey is not available in this turn: no receipt store is configured. Run without a key, or use a turn that has a data directory.",
+                );
+            }
+            if !receipt::valid_key(&idempotency_key) {
+                return Result::error(
+                    crate::contract::ERR_BAD_ARGS,
+                    "shell: idempotencyKey must be 1-128 characters from letters, digits, '.', '_', ':' or '-'.",
+                );
+            }
         }
 
         // Danger is checked before any process starts and never consults policy
@@ -189,6 +246,13 @@ impl Tool for ShellTool {
             }
             None => (timeout_ms, false),
         };
+        let workspace = if call.workspace.is_empty() {
+            std::env::current_dir()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            call.workspace.clone()
+        };
         let mut exec_command = if let Some(remote) = &self.remote {
             if args.escalate {
                 return Result::error(
@@ -207,17 +271,10 @@ impl Tool for ShellTool {
             }
             remote.command(&command, Duration::from_millis(timeout_ms as u64))
         } else {
-            let dir = if call.workspace.is_empty() {
-                std::env::current_dir()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                call.workspace.clone()
-            };
             let (path, argv, cmd_line) = shell_invocation(&command);
             let mut local = Command::new(path)
                 .args(argv)
-                .dir(dir)
+                .dir(workspace.clone())
                 .timeout(Duration::from_millis(timeout_ms as u64));
             if let Some(line) = cmd_line {
                 local = local.cmd_line(line);
@@ -231,6 +288,82 @@ impl Tool for ShellTool {
         if let Some(sandbox) = &self.sandbox {
             if !escalated && self.remote.is_none() {
                 exec_command = exec_command.sandbox(Arc::clone(sandbox));
+            }
+        }
+
+        // Claim the key before the process starts. A crash from here on leaves
+        // `started`, so the next call refuses instead of running the side effect
+        // a second time. The claim is finished with the actual result below.
+        let mut claim = None;
+        if !idempotency_key.is_empty() {
+            let receipt_workspace = self
+                .remote
+                .as_ref()
+                .map(|remote| remote.workspace().to_string())
+                .unwrap_or_else(|| workspace.clone());
+            let scope = match &self.remote {
+                Some(remote) => format!(
+                    "ssh:{}:{}:{}:{}",
+                    remote.target(),
+                    remote.workspace(),
+                    remote
+                        .sandbox()
+                        .map(|sandbox| sandbox.name())
+                        .unwrap_or("none"),
+                    timeout_ms
+                ),
+                None => format!(
+                    "local:{}:{}:{}",
+                    if escalated {
+                        "escalated"
+                    } else {
+                        self.sandbox
+                            .as_ref()
+                            .map(|sandbox| sandbox.name())
+                            .unwrap_or("none")
+                    },
+                    timeout_ms,
+                    escalated
+                ),
+            };
+            let receipts = self
+                .receipts
+                .as_ref()
+                .expect("the key was rejected before this when receipts are absent");
+            match receipts.begin(&receipt_workspace, &idempotency_key, &scope, &command) {
+                Ok(Lookup::Fresh(claimed)) => claim = Some(claimed),
+                Ok(Lookup::Finished(mut result)) => {
+                    result.meta.insert("idempotentReplay".into(), json!(true));
+                    return result;
+                }
+                Ok(Lookup::Ambiguous) => {
+                    return Result::error(
+                        receipt::CODE_AMBIGUOUS,
+                        "shell: this idempotencyKey was claimed but no result was recorded; the command may have run. Inspect the workspace before doing anything else. Nothing ran now. Use a new key only if you intend to run the command again.",
+                    );
+                }
+                Ok(Lookup::Conflict) => {
+                    return Result::error(
+                        receipt::CODE_CONFLICT,
+                        "shell: this idempotencyKey was already used for a different command or execution scope. Nothing ran. Use a different key for this operation.",
+                    );
+                }
+                Ok(Lookup::Unreadable(reason)) => {
+                    return Result::error(
+                        receipt::CODE_AMBIGUOUS,
+                        format!(
+                            "shell: the receipt for this idempotencyKey cannot be read ({reason}); the previous outcome is unknown and nothing ran now. Inspect the workspace instead of guessing."
+                        ),
+                    );
+                }
+                Err(err) => {
+                    return Result::error(
+                        receipt::CODE_FAILED,
+                        format!(
+                            "shell: the idempotency receipt could not be claimed ({err}); nothing ran."
+                        ),
+                    );
+                }
             }
         }
 
@@ -309,7 +442,7 @@ impl Tool for ShellTool {
         let note = notes.join("\n");
         let meta = meta_of(meta);
 
-        match run_error {
+        let mut result = match run_error {
             None => {
                 let header = with_note(
                     &note,
@@ -373,7 +506,24 @@ impl Tool for ShellTool {
                     parts: Vec::new(),
                 }
             }
+        };
+
+        if let Some(claim) = claim {
+            if let Err(err) = claim.finish(&result) {
+                result.output = format!(
+                    "{}\n\n[idempotency] the command finished, but its receipt could not be recorded: {err}. Do not retry this key: the effect may have happened and the receipt cannot prove it. Inspect the workspace and use a new key only if you intend to run the command again.",
+                    result.output
+                );
+                result.is_error = true;
+                result.code = receipt::CODE_FAILED.to_string();
+                result
+                    .meta
+                    .insert("idempotencyReceiptFailed".into(), json!(true));
+            } else {
+                result.meta.insert("idempotentReplay".into(), json!(false));
+            }
         }
+        result
     }
 }
 
@@ -590,6 +740,141 @@ mod tests {
         assert!(result.is_ok(), "{}", result.output);
         assert!(runner.saw_sandbox.load(Ordering::SeqCst));
         assert_eq!(result.meta.get("escalated"), None);
+    }
+
+    #[test]
+    fn a_keyed_command_replays_its_receipt_instead_of_running_twice() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-shell-replay-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let runner = Arc::new(FakeRunner {
+            result: Mutex::new(Some(Ok(ExecResult {
+                exit_code: 0,
+                stdout: b"built\n".to_vec(),
+                stderr: Vec::new(),
+                duration: Duration::from_millis(3),
+                truncated: false,
+                cancelled: false,
+            }))),
+            ..FakeRunner::default()
+        });
+        let tool = ShellTool::new(Limits::default())
+            .with_runner(runner.clone())
+            .with_receipts(dir.join("shell"), "test-session");
+
+        let mut first = call("go build ./...");
+        first.args = json!({"command":"go build ./...","idempotencyKey":"build-1"});
+        let result = tool.call(first);
+        assert!(result.is_ok(), "{}", result.output);
+        assert_eq!(result.meta.get("idempotentReplay"), Some(&json!(false)));
+        assert!(runner.calls.load(Ordering::SeqCst));
+
+        runner.calls.store(false, Ordering::SeqCst);
+        let mut second = call("go build ./...");
+        second.args = json!({"command":"go build ./...","idempotencyKey":"build-1"});
+        let replay = tool.call(second);
+        assert!(replay.is_ok(), "{}", replay.output);
+        assert_eq!(replay.meta.get("idempotentReplay"), Some(&json!(true)));
+        assert!(replay.output.contains("built"));
+        assert!(
+            !runner.calls.load(Ordering::SeqCst),
+            "a replay must not start the process again"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_started_receipt_refuses_to_run_again() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-shell-ambiguous-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let receipts = crate::receipt::Receipts::for_session(dir.join("shell"), "test-session");
+        let claim = match receipts
+            .begin(".", "deploy-1", "local:none:120000:false", "go build ./...")
+            .expect("begin")
+        {
+            crate::receipt::Lookup::Fresh(claim) => claim,
+            _ => panic!("fresh claim"),
+        };
+        // Dropping without finishing is what a crash leaves behind.
+        drop(claim);
+
+        let runner = Arc::new(FakeRunner::default());
+        let tool = ShellTool::new(Limits::default())
+            .with_runner(runner.clone())
+            .with_receipts(dir.join("shell"), "test-session");
+        let mut retry = call("go build ./...");
+        retry.args = json!({"command":"go build ./...","idempotencyKey":"deploy-1"});
+        let result = tool.call(retry);
+        assert_eq!(result.code, crate::receipt::CODE_AMBIGUOUS);
+        assert!(result.is_error);
+        assert!(!runner.calls.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_reused_for_another_command_is_a_conflict() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-shell-conflict-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let runner = Arc::new(FakeRunner::default());
+        let tool = ShellTool::new(Limits::default())
+            .with_runner(runner.clone())
+            .with_receipts(dir.join("shell"), "test-session");
+        let mut first = call("first");
+        first.args = json!({"command":"first","idempotencyKey":"once"});
+        assert!(tool.call(first).is_ok());
+
+        runner.calls.store(false, Ordering::SeqCst);
+        let mut second = call("second");
+        second.args = json!({"command":"second","idempotencyKey":"once"});
+        let result = tool.call(second);
+        assert_eq!(result.code, crate::receipt::CODE_CONFLICT);
+        assert!(result.is_error);
+        assert!(!runner.calls.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_without_a_receipt_store_is_refused_before_exec() {
+        let runner = Arc::new(FakeRunner::default());
+        let tool = ShellTool::new(Limits::default()).with_runner(runner.clone());
+        let mut keyed = call("go build ./...");
+        keyed.args = json!({"command":"go build ./...","idempotencyKey":"build-1"});
+        let result = tool.call(keyed);
+        assert_eq!(result.code, crate::receipt::CODE_UNAVAILABLE);
+        assert!(!runner.calls.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_key_is_advertised_only_when_receipts_exist() {
+        let plain = ShellTool::new(Limits::default());
+        assert!(plain.spec().schema["properties"]
+            .get("idempotencyKey")
+            .is_none());
+        let keyed = ShellTool::new(Limits::default())
+            .with_receipts(std::path::PathBuf::from("r"), "test-session");
+        assert!(keyed.spec().schema["properties"]
+            .get("idempotencyKey")
+            .is_some());
     }
 
     #[test]

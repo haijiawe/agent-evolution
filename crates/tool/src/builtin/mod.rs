@@ -192,6 +192,16 @@ pub fn all(options: &Options) -> Vec<Arc<dyn Tool>> {
     // kernel rather than the policy layer: without it the mode only decided which
     // calls were asked about, and an approved command ran unrestricted.
     let mut shell = ShellTool::new(limits);
+    if !options.data_dir.as_os_str().is_empty() {
+        if let Some(log) = &options.session_log {
+            if let Some(session) = log.file_stem().and_then(|stem| stem.to_str()) {
+                if !session.is_empty() {
+                    shell = shell
+                        .with_receipts(options.data_dir.join("receipts").join("shell"), session);
+                }
+            }
+        }
+    }
     if let Some(sandbox) = &options.sandbox {
         shell = shell.with_sandbox(Arc::clone(sandbox));
     }

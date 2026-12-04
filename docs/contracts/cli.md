@@ -511,6 +511,33 @@ approved call skips the sandbox for that command only, reports
 `meta.escalated=true` and `meta.sandbox="none"`, and prefixes its output with
 `[escalated]`. A refusal leaves nothing running; a later call asks again.
 
+`shell` also accepts `idempotencyKey` when the turn has a session log and a data
+directory. It is optional; without a key nothing changes. The key is a stable
+token of 1–128 letters, digits, `.`, `_`, `:` or `-`, and its identity includes
+the session, workspace, command, timeout, sandbox/remote scope and escalation
+flag. The tool writes `started` under `<dataDir>/receipts/shell/` **before** the
+process starts and rewrites it to `done` with the result after the process
+finishes. Three outcomes follow from that state:
+
+- Same key, same identity, `done`: the recorded result is returned with
+  `meta.idempotentReplay=true`; the process does not run again.
+- Same key, `started` but no result: `code=idempotency_ambiguous` and nothing
+  runs. The effect may have happened; inspect the workspace before acting, and
+  use a new key only if you mean to run the command again.
+- Same key, different identity: `code=idempotency_conflict` and nothing runs.
+
+A receipt that cannot be read, or whose version this build does not know, is
+also `idempotency_ambiguous`; guessing is the one thing it must not do. If the
+command finishes but the `done` receipt cannot be written, the output is kept,
+`code=idempotency_receipt_failed` and `isError=true` are set, and the `started`
+claim remains so the next call refuses rather than repeating the effect. A
+keyed call in a turn with no receipt store is refused with
+`idempotency_unavailable`, never silently run. Receipts are coordination state,
+not history: deleting them removes replay protection, not a log record. A crash
+between the effect and the `done` write leaves `started`, which is reported as
+ambiguous forever — no local receipt can prove an effect that was never
+recorded.
+
 The eight path-taking file tools (`fs_read`, `fs_write`, `fs_edit`, `fs_glob`,
 `fs_grep`, `read_image`, `read_media`, `read_pdf`) also accept `escalate: true`, but only for one exact
 path outside the workspace. This is the local set: the `--ssh-fs` remote

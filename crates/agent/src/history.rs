@@ -148,7 +148,7 @@ pub fn to_llm_messages_with_mode(
 /// call with no matching tool message is rejected by every provider, so the next
 /// turn after a crash could not start. The text says what is actually known —
 /// the side effect may or may not have happened — rather than inventing success.
-const INTERRUPTED_TOOL_RESULT: &str = "interrupted: no tool/result was recorded for this call. The host died before the tool returned, so its side effect may or may not have happened. Inspect the workspace before repeating it.";
+const INTERRUPTED_TOOL_RESULT: &str = "interrupted: no tool/result was recorded for this call. The host died before the tool returned, so its side effect may or may not have happened. Inspect the workspace before repeating it. If this call carried an idempotencyKey, reuse the same key when repeating the same effect: the tool will return the recorded result or refuse because the outcome is unknown, instead of running twice.";
 
 /// Close the two directions a provider validates: every assistant tool call gets
 /// exactly one tool result, and no tool result names a call that is not there.

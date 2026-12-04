@@ -262,9 +262,18 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      不改写，仍保留开放调用。`fs_write` 在目标字节已经相同时直接返回
      `unchanged`，不写盘、不建第二个 checkpoint，所以同一内容的崩溃重试是幂等的。
      测试覆盖孤立调用、孤立结果、请求校验，以及相同字节不产生 checkpoint。
-   - 仍未完成：`shell`、`present`、`job start` 的显式幂等键；它们不能仅凭参数
-     相同就判定为同一次操作，尤其是重复启动同一个后台命令可能是用户本意。工具
-     调用的跨进程 side-effect receipt 需要单独设计。
+   - **已落地 `shell` 的 side-effect receipt**：带 `idempotencyKey` 的调用在进程
+     启动前写 `started`，结束后改写为带结果的 `done`；同一个 key、同一身份重放
+     记录而不跑第二次，`started` 无结果返回 `idempotency_ambiguous` 而不是猜，
+     不同命令/scope 复用 key 返回 `idempotency_conflict`。身份含会话、workspace、
+     命令、超时、沙箱/远端 scope 与 escalation；没有 receipt store 的轮次带 key
+     会被 `idempotency_unavailable` 拒绝。崩溃留下的 `started` 永远报告为
+     ambiguous，本地 receipt 不假装能证明未记录的效果。契约见
+     `docs/contracts/cli.md` 的 `shell` 段。
+   - 仍未完成：`present` 与 `job start` 的显式幂等键；尤其是重复启动同一个后台
+     命令可能是用户本意，不能仅凭参数相同就判定为同一次操作。`fs_edit` 与远端
+     `fs_write` 也还没有 `fs_write` 同款的 no-op 重试语义。receipt 的保留期与
+     上限清理尚未决定。
    - **已落地启动列出未收尾回合**：上面那次启动扫描就是“上次未收尾的回合”清单，
      每条打印 session、turn、steps 与 workspace；被关闭的会话留在侧栏且可点“重试
      上一轮”，等于选择继续。仍缺的是一个显式的“标记失败/放弃”写路径，以及把

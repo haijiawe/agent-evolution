@@ -434,6 +434,26 @@ typed unsupported。
 `meta.escalated=true` 与 `meta.sandbox="none"`，并在输出前加 `[escalated]`。拒绝则什么都不
 跑；下一次调用会重新问。
 
+当这一轮有会话日志和数据目录时，`shell` 还接受 `idempotencyKey`。它是可选的；不带 key 时行为
+不变。key 是 1–128 个字母、数字、`.`、`_`、`:` 或 `-` 组成的稳定令牌，它的身份包含会话、
+workspace、命令、超时、沙箱/远端 scope 与 escalation 标志。工具在进程启动**之前**于
+`<dataDir>/receipts/shell/` 下写 `started`，进程结束后改写为带结果的 `done`。这个状态给出
+三种结果：
+
+- 同一个 key、同一身份、状态 `done`：返回记录下来的结果，并标
+  `meta.idempotentReplay=true`；进程不会再跑一次。
+- 同一个 key、状态 `started` 但没有结果：返回 `code=idempotency_ambiguous`，什么都不跑。
+  效果可能已经发生；先检查 workspace，只有确实想再跑一次时才换新 key。
+- 同一个 key、不同身份：返回 `code=idempotency_conflict`，什么都不跑。
+
+读不出来的 receipt，或者版本号不是这个构建认识的 receipt，同样返回
+`idempotency_ambiguous`；猜是它唯一不能做的事。如果命令跑完了但 `done` receipt 写不下去，
+输出会保留，设置 `code=idempotency_receipt_failed` 与 `isError=true`，并留下 `started`
+认领，让下一次调用拒绝而不是重复效果。没有 receipt store 的轮次里带 key 的调用会以
+`idempotency_unavailable` 被拒绝，绝不静默运行。receipt 是协调状态，不是历史：删掉它只去掉
+重放保护，不会删掉日志记录。效果发生之后、`done` 写入之前崩溃会留下 `started`，此后永远
+报告为 ambiguous——本地 receipt 无法证明一件从未被记录的效果。
+
 八个带路径的文件工具（`fs_read`、`fs_write`、`fs_edit`、`fs_glob`、
 `fs_grep`、`read_image`、`read_media`、`read_pdf`）也接受 `escalate: true`，但只针对一个确切的工作区外路径。在
 `workspace-write` 下，这个路径会把正常判定变成恰好一次 `ask`；工作区内路径

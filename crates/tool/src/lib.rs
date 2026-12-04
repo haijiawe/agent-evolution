@@ -15,6 +15,7 @@ pub mod executor;
 pub mod lsp;
 pub mod path;
 pub mod policy;
+mod receipt;
 pub mod registry;
 pub mod remote;
 pub mod truncate;
