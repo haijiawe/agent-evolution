@@ -462,6 +462,28 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         Some(path) => match baseline_report(path, &reports, repeat, &model) {
             Ok(report) => Some(report),
             Err(message) => {
+                // The cards did run. If a baseline refuses this run (for
+                // example it would have to record a failing run), keep the
+                // history archive instead of losing the evidence with the
+                // error path.
+                if let Some(dir) = history {
+                    let doc = LiveRunReport {
+                        mode: "general-live",
+                        agent_ran: true,
+                        model: &model,
+                        recorded_at: Some(hearth_market::store::now_rfc3339()),
+                        repeat,
+                        passed,
+                        total,
+                        tasks: &reports,
+                        baseline: None,
+                        gate: None,
+                    };
+                    if let Err(history_message) = write_history(dir, &doc) {
+                        let _ = writeln!(stderr, "hearth eval: history: {history_message}");
+                        return EXIT_FAILURE;
+                    }
+                }
                 let _ = writeln!(stderr, "hearth eval: baseline: {message}");
                 return EXIT_USAGE;
             }
@@ -1795,6 +1817,29 @@ mod tests {
         let text = String::from_utf8(out).expect("utf-8");
         assert!(text.contains("1 runs"), "{text}");
         assert!(text.contains("1/1"), "{text}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn history_archives_a_failing_run() {
+        let base = unique_base();
+        fs::create_dir_all(&base).expect("base");
+        let reports = vec![fake_live_report("G1", 1, false)];
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "m",
+            recorded_at: Some("2026-12-04T12:05:00Z".to_string()),
+            repeat: 1,
+            passed: 0,
+            total: 1,
+            tasks: &reports,
+            baseline: None,
+            gate: None,
+        };
+        let path = write_history(&base, &doc).expect("history");
+        let body = fs::read_to_string(&path).expect("read history");
+        assert!(body.contains("\"passed\": 0"), "{body}");
         let _ = fs::remove_dir_all(base);
     }
 
