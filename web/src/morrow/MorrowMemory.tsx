@@ -34,8 +34,8 @@ import './morrow-memory.css';
 export interface MemoryApi {
   /** 读一边。workspace 只在 project 作用域下有意义。 */
   memory(scope: MemoryScope, workspace?: string): Promise<MemoryList>;
-  /** 追加一条。回来的那一行不用于渲染：写完重读，磁盘才是折叠的权威。 */
-  remember(scope: MemoryScope, text: string, workspace?: string): Promise<unknown>;
+  /** 追加一条；回来的那一行用于判断它是否已经替我们合并/忘记了旧条目。 */
+  remember(scope: MemoryScope, text: string, workspace?: string): Promise<MemoryEntry>;
   /** 忘记一条：服务端追加一行 forget，不是重写文件。 */
   forget(id: string): Promise<unknown>;
 }
@@ -205,9 +205,15 @@ export function MorrowMemory({
       let appended = false;
       try {
         // 记忆是只追加的：先写新条目，再忘记旧条目。两步之间失败最多留下重复，
-        // 不会把旧内容先删掉。
-        await api.remember(scope, text, scope === 'project' ? workspace : '');
+        // 不会把旧内容先删掉。remember 也可能已经做了近义归并并替我们忘记了旧条目，
+        // 这时再 forget 一次会得到 404；看它的 supersedes 再决定第二步。
+        const saved = await api.remember(scope, text, scope === 'project' ? workspace : '');
         appended = true;
+        if (saved.id === entry.id || saved.supersedes === entry.id) {
+          setEditingId(null);
+          setNonce((n) => n + 1);
+          return;
+        }
         await api.forget(entry.id);
         setEditingId(null);
         setNonce((n) => n + 1);
@@ -359,6 +365,7 @@ export function MorrowMemory({
                     <span className="mo-mem-meta mo-mono">
                       #{entry.seq} · {formatWhen(entry.ts)}
                       {entry.workspace === '' ? '' : ' · ' + entry.workspace}
+                      {entry.supersedes === undefined ? '' : ' · ' + ui('morrow.memory.supersedes')}
                     </span>
                     {pendingId === entry.id ? (
                       <div className="mo-mem-ask" role="group" aria-label={ui('morrow.memory.confirmGroup')}>

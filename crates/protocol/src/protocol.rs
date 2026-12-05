@@ -654,6 +654,8 @@ pub mod memory_scope {
 /// \`v\` 与 \`seq\` 是从盘上原样带过来的：客户端要能看见「第几行」，否则它无法解释
 /// 为什么两条记忆的顺序是这样。\`workspace\` 对 global 作用域是空串（不是缺席）：
 /// 一个键在有和没有之间摇摆，会让折叠出两种「同一个 global」。
+/// \`supersedes\` 指向被这条记忆替换掉的旧条目：写入近义归并时，新行会显式带上它，
+/// 旧条目随后的 forget 行仍然在盘上，读者能解释「为什么少了一条」。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub v: u8,
@@ -663,6 +665,8 @@ pub struct MemoryEntry {
     pub scope: String,
     pub workspace: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
 }
 
 /// \`POST /api/memory/forget\` 追加的那一行。
@@ -843,6 +847,7 @@ mod tests {
             scope: memory_scope::GLOBAL.into(),
             workspace: String::new(),
             text: "先读 AGENTS.md".into(),
+            supersedes: None,
         };
         let value = serde_json::to_value(&entry).unwrap();
         assert_eq!(
@@ -852,6 +857,24 @@ mod tests {
                 "scope": "global", "workspace": "", "text": "先读 AGENTS.md"
             })
         );
+        let back: MemoryEntry = serde_json::from_value(value).unwrap();
+        assert_eq!(back, entry);
+    }
+
+    #[test]
+    fn a_memory_entry_can_name_the_entry_it_replaced() {
+        let entry = MemoryEntry {
+            v: 1,
+            seq: 4,
+            id: "new".into(),
+            ts: 1_700_000_000_001,
+            scope: memory_scope::GLOBAL.into(),
+            workspace: String::new(),
+            text: "提交信息用中文".into(),
+            supersedes: Some("old".into()),
+        };
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(value["supersedes"], serde_json::json!("old"));
         let back: MemoryEntry = serde_json::from_value(value).unwrap();
         assert_eq!(back, entry);
     }

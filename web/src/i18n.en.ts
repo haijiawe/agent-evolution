@@ -1973,6 +1973,7 @@ const EN_EXTRA: Record<string, string> = {
   "morrow.memory.save": "Save",
   "morrow.memory.editCancel": "Cancel rewrite",
   "morrow.memory.editHint": "Saving appends a new memory and then forgets the old entry; the original line is never rewritten.",
+  "morrow.memory.supersedes": "merged an older memory",
   "morrow.memory.editPartial": "The new text may have been written, but the old entry was not forgotten. The list was re-read; check it and delete the extra entry.",
   "morrow.memory.confirmGroup": "Confirm forgetting",
   "morrow.memory.confirmQuestion": "Forget this one for good? Memory has no undo: the server only appends a forget line, and the entry cannot be folded back afterwards.",

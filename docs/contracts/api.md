@@ -1596,6 +1596,13 @@ Entries are ordered by `seq`, not `ts`. A forgotten id does not appear. Workspac
 comparison is normalised (a Windows extended-length prefix and a trailing separator name
 the same directory) so one project does not split in two.
 
+An entry may also carry `supersedes`: the id of the entry it replaced. A write whose
+comparison key is the same as a live entry, or is contained by it, is an upsert and appends
+nothing. A more specific text, a high-overlap paraphrase, or the same frame with one changed
+value is a conflict: the route appends the new entry (with `supersedes`) and then appends a
+forget row for the old id. This is a lexical comparison, not an embedding model; facts with
+no shared words remain separate.
+
 ### 4.33 `POST /api/memory`
 
 Appends one entry. `422` for blank `text`, and `422` for `scope=project` with no
@@ -1610,7 +1617,8 @@ evidence in the log.
 same scope and workspace is an upsert: the `201` body is the existing row and **no second
 line is appended**. After a `forget`, the same text can be remembered again and gets a new
 id and `seq`. Forgetting is a separate route that appends a row of its own; nothing here
-rewrites an existing line.
+rewrites an existing line. A conflict writes two rows (new entry, then forget old) and the
+returned row names the replaced id in `supersedes`.
 
 ### 4.34 `POST /api/memory/forget`
 

@@ -123,11 +123,13 @@ impl Tool for MemoryTool {
         ToolSpec {
             name: NAME.to_string(),
             description: "Read or update the cross-session notebook. `recall` lists live entries, \
-                          optionally ranked by a `query`; `remember` appends one (or returns the \
-                          existing entry when the same live text is already stored in that scope \
-                          and workspace); `forget` removes one by id. Project scope needs the \
-                          session workspace; global scope is shared by every project. Store \
-                          durable preferences and constraints, never secrets or tokens."
+                          optionally ranked by a `query`; `remember` appends one, returns the \
+                          existing entry when the same fact is already stored in that scope and \
+                          workspace, or replaces a near-duplicate when the new text is more \
+                          specific or changes one value (the new entry carries `supersedes`); \
+                          `forget` removes one by id. Project scope needs the session workspace; \
+                          global scope is shared by every project. Store durable preferences and \
+                          constraints, never secrets or tokens."
                 .to_string(),
             schema,
         }
@@ -332,6 +334,7 @@ mod tests {
                 scope: "project".into(),
                 workspace: "/w".into(),
                 text: "the build uses MSVC".into(),
+                supersedes: None,
             },
             hearth_protocol::MemoryEntry {
                 v: 1,
@@ -341,6 +344,7 @@ mod tests {
                 scope: "project".into(),
                 workspace: "/w".into(),
                 text: "deploy on Fridays is forbidden".into(),
+                supersedes: None,
             },
         ];
         let mut ranked = entries;

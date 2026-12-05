@@ -54,8 +54,9 @@ pub enum Problem {
 ///
 /// 字段顺序就是 JSON 的键顺序，所以一个 entry 行是
 /// `{"v":1,"seq":1,"id":"...","ts":...:,"scope":"global","workspace":"","text":"..."}`，
-/// 一个 forget 行把末尾换成 `"forget":"<entry id>"`。
-#[derive(Debug, Serialize, Deserialize)]
+/// 一个 forget 行把末尾换成 `"forget":"<entry id>"`。近义归并写入的新 entry 还会在
+/// `text` 后带上 `supersedes`，指向被它替换掉的旧 id；旧行仍在盘上，随后追加 forget。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Row {
     v: u8,
     seq: u64,
@@ -66,6 +67,8 @@ struct Row {
     workspace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supersedes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forget: Option<String>,
 }
@@ -130,6 +133,7 @@ pub fn report(data_dir: &Path, scope: &str, workspace: &str) -> Result<MemoryLis
             scope: row.scope,
             workspace: row.workspace,
             text: row.text.unwrap_or_default(),
+            supersedes: row.supersedes,
         })
         .collect();
     Ok(MemoryList {
@@ -139,6 +143,11 @@ pub fn report(data_dir: &Path, scope: &str, workspace: &str) -> Result<MemoryLis
 }
 
 /// 追加一条 entry；同一 scope/workspace 里已有相同正文的活条目时返回它，不追加第二行。
+///
+/// 近义归并也发生在这里：归一化后相同、或旧条目包含新条目，视为同一条，直接返回旧条目；
+/// 新条目更具体、或只是替换了一个值（例如同一个路径、不同的值），则写入新条目、追加
+/// 一行 forget 旧条目，并在新行上留下 `supersedes`。这样「新事实覆盖旧事实」是一个
+/// 可解释的追加序列，而不是把旧行改写掉。
 ///
 /// 校验在写之前：空白正文、project 却没说 workspace，都是 422 且**一行都不写**。
 /// 一个「先写再校验」的实现，会让被拒绝的请求在日志里留下证据，之后没法解释。
@@ -170,25 +179,62 @@ pub fn remember(
     let file = path(data_dir);
     let _lock = lock_for_write(data_dir)?;
     let (rows, last_seq) = read_rows(&file)?;
-    // A repeated `remember` for the same live scope/workspace/text is a no-op:
-    // it returns the existing entry instead of appending a second identical
-    // line. This keeps the notebook and the prompt budget from filling with
-    // copies of one fact, while a fact that was forgotten can be added again.
-    if let Some(existing) = fold(rows).into_iter().find(|row| {
-        row.scope == scope
-            && row.workspace == workspace
-            && row.text.as_deref().map(str::trim) == Some(text.trim())
-    }) {
-        return Ok(MemoryEntry {
-            v: VERSION,
-            seq: existing.seq,
-            id: existing.id,
-            ts: existing.ts,
-            scope: existing.scope,
-            workspace: existing.workspace,
-            text: existing.text.unwrap_or_default(),
-        });
+    let live = fold(rows);
+    let incoming_key = comparison_key(text);
+    // A one-character key is too broad to prove two facts are the same.
+    let comparable = incoming_key.chars().count() >= 2;
+
+    // A repeated `remember` for the same live scope/workspace/text is a no-op.
+    // A short form of an existing, more detailed fact is also a no-op: erasing
+    // detail is not a merge. Prefer an exact key over a broader entry.
+    if comparable {
+        let same: Option<&Row> = live
+            .iter()
+            .filter(|row| row.scope == scope && row.workspace == workspace)
+            .find(|row| {
+                row.text
+                    .as_deref()
+                    .is_some_and(|old| comparison_key(old) == incoming_key)
+            })
+            .or_else(|| {
+                live.iter().rev().find(|row| {
+                    row.scope == scope
+                        && row.workspace == workspace
+                        && row.text.as_deref().is_some_and(|old| {
+                            let old = comparison_key(old);
+                            !old.is_empty() && old.contains(&incoming_key)
+                        })
+                })
+            });
+        if let Some(existing) = same {
+            settle_supersedes(&file, &live, last_seq, existing, now_ms)?;
+            return Ok(entry_from_row(existing));
+        }
     }
+
+    // The new text is at least as specific as an existing entry, or it
+    // changes a single value inside the same frame. The newest statement wins;
+    // `supersedes` names what it replaced so the UI can explain the gap.
+    let replacement: Option<&Row> = if !comparable {
+        None
+    } else {
+        live.iter()
+            .filter(|row| row.scope == scope && row.workspace == workspace)
+            .filter_map(|row| {
+                let old = comparison_key(row.text.as_deref().unwrap_or_default());
+                if old.is_empty() {
+                    return None;
+                }
+                let score = replacement_score(&old, &incoming_key)?;
+                Some((row, score))
+            })
+            .max_by(|(_, left), (_, right)| {
+                left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(row, _)| row)
+    };
+
+    let supersedes = replacement.map(|row| row.id.clone());
     let row = Row {
         v: VERSION,
         seq: last_seq + 1,
@@ -197,18 +243,212 @@ pub fn remember(
         scope: scope.to_string(),
         workspace: workspace.clone(),
         text: Some(text.to_string()),
+        supersedes: supersedes.clone(),
         forget: None,
     };
     append_row(&file, &row)?;
-    Ok(MemoryEntry {
+    if let Some(old_id) = supersedes.as_deref() {
+        if let Some(old) = live.iter().find(|old| old.id == old_id) {
+            // New row first, forget row second. A crash in between leaves both
+            // live; the next identical remember settles the pending supersede.
+            append_forget(&file, row.seq + 1, old, old_id, now_ms)?;
+        }
+    }
+    Ok(entry_from_row(&row))
+}
+
+/// Pending supersedes are settled on the next identical remember. This is what
+/// makes the two-row write recoverable after a crash between the entry and its
+/// forget row.
+fn settle_supersedes(
+    file: &Path,
+    live: &[Row],
+    last_seq: u64,
+    existing: &Row,
+    now_ms: i64,
+) -> Result<(), Problem> {
+    let Some(old_id) = existing.supersedes.as_deref() else {
+        return Ok(());
+    };
+    let Some(old) = live.iter().find(|row| row.id == old_id) else {
+        return Ok(());
+    };
+    append_forget(file, last_seq + 1, old, old_id, now_ms)
+}
+
+fn append_forget(
+    file: &Path,
+    seq: u64,
+    target: &Row,
+    target_id: &str,
+    now_ms: i64,
+) -> Result<(), Problem> {
+    let row = Row {
+        v: VERSION,
+        seq,
+        id: new_id().map_err(|error| Problem::Encode(error.to_string()))?,
+        ts: now_ms,
+        scope: target.scope.clone(),
+        workspace: target.workspace.clone(),
+        text: None,
+        supersedes: None,
+        forget: Some(target_id.to_string()),
+    };
+    append_row(file, &row)
+}
+
+fn entry_from_row(row: &Row) -> MemoryEntry {
+    MemoryEntry {
         v: VERSION,
         seq: row.seq,
-        id: row.id,
+        id: row.id.clone(),
         ts: row.ts,
-        scope: row.scope,
-        workspace: row.workspace,
-        text: text.to_string(),
-    })
+        scope: row.scope.clone(),
+        workspace: row.workspace.clone(),
+        text: row.text.clone().unwrap_or_default(),
+        supersedes: row.supersedes.clone(),
+    }
+}
+
+/// Chinese filler that changes wording without changing the fact. These are
+/// removed as substrings because CJK text has no word boundaries.
+const CJK_FILLER: &[&str] = &[
+    "一律", "使用", "请", "记住", "的", "了", "是", "在", "和", "与", "把", "给", "用",
+];
+/// English filler is removed per token, never as a substring: replacing "a"
+/// inside every word would destroy the comparison key.
+const ASCII_FILLER: &[&str] = &[
+    "the", "a", "an", "to", "of", "for", "is", "are", "be", "please", "remember", "this", "that",
+    "always", "with", "and", "or", "in", "on",
+];
+
+/// A comparison key, not a display string. It keeps path separators and value
+/// characters, drops punctuation/whitespace, and removes only wording that is
+/// known not to carry the fact.
+fn comparison_key(text: &str) -> String {
+    let mut cleaned = String::new();
+    for c in text.to_lowercase().chars() {
+        if c.is_alphanumeric() || matches!(c, '\\' | '/' | '-' | '_' | ':') {
+            cleaned.push(c);
+        } else {
+            cleaned.push(' ');
+        }
+    }
+    for filler in CJK_FILLER {
+        cleaned = cleaned.replace(filler, " ");
+    }
+    cleaned
+        .split_whitespace()
+        .filter(|token| {
+            let token = token.to_ascii_lowercase();
+            !ASCII_FILLER.iter().any(|filler| *filler == token)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+/// CJK bigrams plus Latin words. Bigrams make short Chinese paraphrases
+/// comparable without a dictionary or a second model call.
+fn comparison_tokens(key: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for part in key.split_whitespace() {
+        let chars: Vec<char> = part.chars().collect();
+        if chars.iter().any(|c| is_cjk(*c)) {
+            if chars.len() == 1 {
+                tokens.push(chars[0].to_string());
+            } else {
+                for pair in chars.windows(2) {
+                    tokens.push(pair.iter().collect());
+                }
+            }
+        } else {
+            tokens.push(format!("w:{part}"));
+        }
+    }
+    tokens
+}
+
+fn similarity(left: &str, right: &str) -> f64 {
+    use std::collections::HashSet;
+    let left: HashSet<String> = comparison_tokens(left).into_iter().collect();
+    let right: HashSet<String> = comparison_tokens(right).into_iter().collect();
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let shared = left.intersection(&right).count() as f64;
+    let smaller = left.len().min(right.len()) as f64;
+    let union = left.len() + right.len() - left.intersection(&right).count();
+    (shared / smaller).max(shared / union as f64)
+}
+
+fn common_prefix_chars(left: &str, right: &str) -> usize {
+    left.chars()
+        .zip(right.chars())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+/// Return a score when the incoming key should replace the old one. A lower
+/// score loses to a more specific match when several entries are candidates.
+fn replacement_score(old: &str, new: &str) -> Option<f64> {
+    if new.contains(old) && old.chars().count() >= 2 {
+        // The new text adds detail to the old fact; keep the detail.
+        return Some(2.0 + similarity(old, new));
+    }
+    let score = similarity(old, new);
+    if score >= 0.82
+        || (common_prefix_chars(old, new) >= 4 && score >= 0.70)
+        || one_slot_conflict(old, new)
+    {
+        Some(score)
+    } else {
+        None
+    }
+}
+
+/// Same frame, one changed value: "build uses MSVC" -> "build uses GNU",
+/// "报告四段" -> "报告五段". Requiring at least three words (or six CJK chars)
+/// keeps "read AGENTS.md" and "read README.md" apart: they share only "read".
+fn one_slot_conflict(left: &str, right: &str) -> bool {
+    let left_words: Vec<&str> = left.split_whitespace().collect();
+    let right_words: Vec<&str> = right.split_whitespace().collect();
+    if left_words.len() == right_words.len() && left_words.len() >= 3 {
+        let differences = left_words
+            .iter()
+            .zip(&right_words)
+            .filter(|(a, b)| a != b)
+            .count();
+        let prefix = left_words
+            .iter()
+            .zip(&right_words)
+            .take_while(|(a, b)| a == b)
+            .count();
+        return differences == 1 && prefix >= 2;
+    }
+
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    if left_chars.len() == right_chars.len()
+        && left_chars.len() >= 6
+        && left_chars.iter().any(|c| is_cjk(*c))
+    {
+        let differences = left_chars
+            .iter()
+            .zip(&right_chars)
+            .filter(|(a, b)| a != b)
+            .count();
+        let prefix = left_chars
+            .iter()
+            .zip(&right_chars)
+            .take_while(|(a, b)| a == b)
+            .count();
+        return differences == 1 && prefix >= 3;
+    }
+    false
 }
 
 /// 追加一条 forget 行。未知 id 是 `Problem::Unknown`（404），且**一行都不写**。
@@ -232,6 +472,7 @@ pub fn forget(data_dir: &Path, id: &str, now_ms: i64) -> Result<MemoryForgetRow,
         scope: target.scope.clone(),
         workspace: target.workspace.clone(),
         text: None,
+        supersedes: None,
         forget: Some(id.to_string()),
     };
     append_row(&file, &row)?;
@@ -535,5 +776,136 @@ mod tests {
         assert_eq!(listed.entries.len(), 1);
         assert_eq!(listed.entries[0].id, second.id);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filler_differences_do_not_create_a_second_entry() {
+        let dir = scratch("filler");
+        let first =
+            remember(&dir, memory_scope::GLOBAL, "", "提交信息一律使用中文。", 1).expect("first");
+        let second =
+            remember(&dir, memory_scope::GLOBAL, "", "提交信息用中文。", 2).expect("second");
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.seq, first.seq);
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        let (rows, _) = read_rows(&path(&dir)).expect("rows");
+        assert_eq!(rows.len(), 1, "a paraphrase must not append a second row");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_more_specific_fact_replaces_the_older_one() {
+        let dir = scratch("specific");
+        let first = remember(&dir, memory_scope::GLOBAL, "", "提交信息用中文。", 1).expect("first");
+        let second = remember(
+            &dir,
+            memory_scope::GLOBAL,
+            "",
+            "提交信息用中文，不要英文。",
+            2,
+        )
+        .expect("second");
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.supersedes.as_deref(), Some(first.id.as_str()));
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].id, second.id);
+        assert_eq!(
+            listed.entries[0].supersedes.as_deref(),
+            Some(first.id.as_str())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shorter_version_does_not_erase_details() {
+        let dir = scratch("shorter");
+        let detailed = remember(
+            &dir,
+            memory_scope::GLOBAL,
+            "",
+            "构建使用 MSVC，并且必须离线。",
+            1,
+        )
+        .expect("detailed");
+        let shorter =
+            remember(&dir, memory_scope::GLOBAL, "", "构建使用 MSVC。", 2).expect("shorter");
+        assert_eq!(shorter.id, detailed.id);
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].text, "构建使用 MSVC，并且必须离线。");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_changed_value_replaces_the_old_value() {
+        let dir = scratch("value");
+        let first = remember(
+            &dir,
+            memory_scope::GLOBAL,
+            "",
+            "测试日志写到 E:\\hearth-target。",
+            1,
+        )
+        .expect("first");
+        let second =
+            remember(&dir, memory_scope::GLOBAL, "", "测试日志写到 E:\\logs。", 2).expect("second");
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.supersedes.as_deref(), Some(first.id.as_str()));
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].text, "测试日志写到 E:\\logs。");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unrelated_fact_stays_a_separate_entry() {
+        let dir = scratch("unrelated");
+        remember(&dir, memory_scope::GLOBAL, "", "提交信息用中文。", 1).expect("first");
+        remember(&dir, memory_scope::GLOBAL, "", "部署在周五禁止。", 2).expect("second");
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn different_files_are_not_one_changed_value() {
+        let dir = scratch("files");
+        remember(&dir, memory_scope::GLOBAL, "", "read AGENTS.md", 1).expect("first");
+        remember(&dir, memory_scope::GLOBAL, "", "read README.md", 2).expect("second");
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(
+            listed.entries.len(),
+            2,
+            "a shared verb must not merge two different files"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_changed_value_in_the_same_frame_is_a_conflict() {
+        let dir = scratch("one-slot");
+        let first = remember(&dir, memory_scope::GLOBAL, "", "build uses MSVC", 1).expect("first");
+        let second = remember(&dir, memory_scope::GLOBAL, "", "build uses GNU", 2).expect("second");
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.supersedes.as_deref(), Some(first.id.as_str()));
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].text, "build uses GNU");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-memory-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
     }
 }

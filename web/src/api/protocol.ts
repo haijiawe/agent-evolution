@@ -428,6 +428,8 @@ export interface MemoryEntry {
   scope: string;
   workspace: string;
   text: string;
+  /** Set when a near-duplicate write replaced this entry's predecessor. */
+  supersedes?: string;
 }
 
 /** MemoryForgetRow is one appended forget row. */

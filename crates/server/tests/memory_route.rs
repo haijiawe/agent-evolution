@@ -63,6 +63,30 @@ fn repeating_a_live_text_is_an_upsert_without_a_second_line() {
 }
 
 #[test]
+fn a_near_duplicate_replaces_the_old_row_and_names_it() {
+    let fixture = Fixture::start("hearth-memory-route", "supersede", "memory-route-test");
+    let (status, body) = fixture.remember("global", "", "提交信息用中文。");
+    assert_eq!(status, 201, "{body}");
+    let first: Value = serde_json::from_str(&body).expect("json");
+    let first_id = first["id"].as_str().expect("id").to_string();
+
+    let (status, body) = fixture.remember("global", "", "提交信息用中文，不要英文。");
+    assert_eq!(status, 201, "{body}");
+    let second: Value = serde_json::from_str(&body).expect("json");
+    assert_ne!(second["id"], first_id, "{body}");
+    assert_eq!(second["supersedes"], first_id, "{body}");
+    // New entry first, forget row second: three lines, still append-only.
+    assert_eq!(fixture.store_lines(), 3, "{body}");
+
+    let (status, body) = fixture.list("scope=global");
+    assert_eq!(status, 200, "{body}");
+    let rows = entries(&body);
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["id"], second["id"]);
+    assert_eq!(rows[0]["supersedes"], first_id);
+}
+
+#[test]
 fn a_stored_entry_comes_back_and_the_answer_names_the_file() {
     let fixture = Fixture::start("hearth-memory-route", "round-trip", "memory-route-test");
     let (status, body) = fixture.remember("global", "", "先读 AGENTS.md 再改文件");

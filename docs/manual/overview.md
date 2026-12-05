@@ -204,6 +204,10 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   等第二次调用；`chat` 在进程退出前同步做。失败只写 `web.log` 或 stderr，绝不把回合
   判成失败。按 token 计费的环境可以写 `"memory":{"autoExtract":false}` 关掉，此时仍可
   由模型显式调用 `memory` 工具。
+- 记忆写入会做词法近义归并：归一化后相同的文本只算一条，短文本不会覆盖更详细的旧
+  条目；新文本更具体、高重叠或只换了一个值时，先追加带 `supersedes` 的新条目，再
+  追加 forget 旧条目。面板会把新条目标成“已合并旧记忆”。比较不调用 embedding，没
+  有共享词的两个事实仍可能并存。
 - `oauth`：`preset` 可选订阅目录里的任意 id；OAuth 预置会填入该订阅登录的公开端点
   与厂商公开客户端 ID，API-key 预置只记录线路名与 base，不发起 OAuth。也可以不用预设，自己填
   `clientId`、`tokenUrl`、`authorizeUrl`（回环授权码 + PKCE）或

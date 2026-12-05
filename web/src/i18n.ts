@@ -2005,6 +2005,7 @@ const ZH: Record<string, string> = {
   "morrow.memory.save": "保存",
   "morrow.memory.editCancel": "取消改写",
   "morrow.memory.editHint": "保存会先追加一条新记忆，再忘记旧条目；原来的那一行不会被改写。",
+  "morrow.memory.supersedes": "已合并旧记忆",
   "morrow.memory.editPartial": "新内容可能已经写入，但旧条目没有忘记。列表已重新读取，请确认后删除多余的一条。",
   "morrow.memory.confirmGroup": "确认忘记",
   "morrow.memory.confirmQuestion": "永远忘掉这一条？记忆没有撤销：服务端只会再追加一行 forget，这一行之后就折叠不回来了。",

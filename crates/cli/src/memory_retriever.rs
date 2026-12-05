@@ -427,6 +427,7 @@ mod tests {
             scope: "project".to_string(),
             workspace: "/w".to_string(),
             text: text.to_string(),
+            supersedes: None,
         }
     }
 
