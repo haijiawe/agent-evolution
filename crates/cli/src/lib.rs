@@ -54,6 +54,7 @@ pub mod maintenance;
 pub mod marketcmd;
 pub mod mcp_oauth;
 pub mod mcpcmd;
+pub mod memory_extract;
 pub mod memory_prompt;
 pub mod memory_retriever;
 pub mod memory_tool;

@@ -853,6 +853,9 @@ struct ResidentHost {
     pack: hearth_workbench::Workbench,
     base_system: String,
     workspace: String,
+    /// The post-turn extractor, built with the same provider and model as the
+    /// turn. `None` means the operator turned automatic extraction off.
+    memory_extract: Option<crate::memory_extract::MemoryExtractor>,
     /// Number of turns holding a lease on this host. The cache must not evict
     /// a host between `host_for` returning it and `turn` taking its lock: the
     /// Arc would keep the turn alive while the next turn built a second agent
@@ -900,7 +903,7 @@ impl ResidentHost {
             &self.workspace,
             text,
         );
-        let _ = self.agent.run_with_system(text, Some(&system));
+        let (run, run_error) = self.agent.run_with_system(text, Some(&system));
         // A session can accumulate work while this turn ran: a background
         // subagent's answer is a `next-turn` message, another process's steer is
         // a `next-step` one, and a second POST is accepted while the first turn
@@ -923,6 +926,45 @@ impl ResidentHost {
                     crate::resident::MAX_DRAINED_TURNS
                 )],
             );
+        }
+        // Extraction runs after the turn has been written and drained, on a
+        // worker thread: the answer is already streamed and the HTTP turn must
+        // not wait for a second model call. A failure is a log line, never a
+        // failed turn.
+        if run_error.is_none() && run.reason == hearth_agent::TURN_COMPLETED {
+            if let Some(extractor) = self.memory_extract.clone() {
+                let user = text.to_string();
+                let assistant = run
+                    .final_answer
+                    .clone()
+                    .unwrap_or_else(|| run.last_text.clone());
+                let log_dir = data_dir.to_path_buf();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("hearth-memory-extract".to_string())
+                    .spawn(
+                        move || match extractor.extract_after_turn(&user, &assistant) {
+                            Ok(entries) if !entries.is_empty() => note_diagnostics(
+                                &log_dir,
+                                &[format!(
+                                    "memory auto-extract stored {} entr{}",
+                                    entries.len(),
+                                    if entries.len() == 1 { "y" } else { "ies" }
+                                )],
+                            ),
+                            Ok(_) => {}
+                            Err(error) => note_diagnostics(
+                                &log_dir,
+                                &[format!("memory auto-extract skipped: {}", error.message())],
+                            ),
+                        },
+                    )
+                {
+                    note_diagnostics(
+                        data_dir,
+                        &[format!("memory auto-extract could not start: {error}")],
+                    );
+                }
+            }
         }
         *self.slot.lock().expect("web: turn slot poisoned") = None;
     }
@@ -1144,6 +1186,13 @@ impl WebRunner {
             pack: pack.clone(),
             base_system: self.env.system.clone(),
             workspace: self.workspace.clone(),
+            memory_extract: crate::memory_extract::MemoryExtractor::from_config(
+                Arc::clone(&self.provider),
+                self.model.clone(),
+                self.env.data_dir.clone(),
+                self.workspace.clone(),
+                self.env.cfg.as_ref(),
+            ),
             in_flight: AtomicUsize::new(0),
             _wired: wired,
         });
@@ -1988,6 +2037,48 @@ mod tests {
         }
     }
 
+    /// Answers the turn with text, and the post-turn extractor with JSON. The
+    /// two calls share a provider in production, so the test uses the same
+    /// shape and tells them apart by the extractor's own system prompt.
+    struct TurnAndMemoryProvider;
+
+    struct TurnAndMemoryStream {
+        text: Option<String>,
+    }
+
+    impl hearth_llm::Stream for TurnAndMemoryStream {
+        fn recv(&mut self) -> Result<Option<hearth_llm::Delta>> {
+            Ok(self.text.take().map(|text| hearth_llm::Delta {
+                text,
+                ..Default::default()
+            }))
+        }
+        fn close(&mut self) {}
+    }
+
+    impl Provider for TurnAndMemoryProvider {
+        fn stream(&self, request: &hearth_llm::Request) -> Result<Box<dyn hearth_llm::Stream>> {
+            let system = request
+                .messages
+                .first()
+                .map(|message| message.content.as_str())
+                .unwrap_or("");
+            let text = if system.contains("extract durable memories") {
+                json!({
+                    "memories": [{
+                        "text": "这个项目的提交信息一律用中文。",
+                        "scope": "project",
+                        "confidence": 0.95
+                    }]
+                })
+                .to_string()
+            } else {
+                "answer".to_string()
+            };
+            Ok(Box::new(TurnAndMemoryStream { text: Some(text) }))
+        }
+    }
+
     /// The web surface must fold history the same way the CLI does: one summary
     /// record that replaces a run of complete turns, written through the server
     /// because the server owns the seq counter.
@@ -2279,6 +2370,91 @@ mod tests {
         assert!(
             left.is_empty(),
             "a drained queue must be empty afterwards, saw {left:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A completed web turn must leave a durable preference in the notebook
+    /// even when the model never calls the `memory` tool. The extractor runs on
+    /// a worker thread, so the test polls for the file instead of joining it.
+    #[test]
+    fn a_web_turn_extracts_memory_after_the_answer() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-web-memory-extract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let server = Arc::new(
+            hearth_server::Server::new(ServerOptions {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                version: "test".to_string(),
+                token: "test-token".to_string(),
+                ..ServerOptions::default()
+            })
+            .expect("server"),
+        );
+        let session = "web_memory_extract";
+        server
+            .append_event(
+                session,
+                &Event::new(session, EventType::SESSION_START, Some(json!({}))),
+            )
+            .expect("session/start");
+        for typ in [EventType::TURN_START, EventType::USER_MESSAGE] {
+            let mut event = Event::new(
+                session,
+                typ,
+                Some(json!({ "text": "请记住：这个项目的提交信息一律用中文。" })),
+            );
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+
+        let runner = WebRunner::new(
+            Arc::clone(&server),
+            Arc::new(TurnAndMemoryProvider),
+            String::new(),
+            "fixed-model".to_string(),
+            dir.to_string_lossy().to_string(),
+            SandboxMode::ReadOnly,
+            WebApproveMode::Never,
+            TurnEnv {
+                cfg: Arc::new(Config::default()),
+                data_dir: dir.clone(),
+                system: String::new(),
+                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
+            },
+        );
+        runner
+            .run_turn(
+                &TurnContext::default(),
+                session,
+                "请记住：这个项目的提交信息一律用中文。",
+            )
+            .expect("turn runs");
+
+        let path = dir.join("memory").join("memory.jsonl");
+        for _ in 0..100 {
+            if path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let log = std::fs::read_to_string(&path).expect("auto-extracted memory file");
+        assert!(log.contains("提交信息一律用中文"), "{log}");
+        let list = hearth_server::memory_route::report(
+            &dir,
+            hearth_protocol::memory_scope::PROJECT,
+            &dir.to_string_lossy(),
+        )
+        .expect("memory report");
+        assert_eq!(list.entries.len(), 1);
+        assert_eq!(
+            list.entries[0].scope,
+            hearth_protocol::memory_scope::PROJECT
         );
 
         let _ = std::fs::remove_dir_all(&dir);

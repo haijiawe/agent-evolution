@@ -197,6 +197,13 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   `meta.retrieval` 写 `lexical-fallback`、`meta.retrievalError` 写原因。系统提示里的
   自动记忆注入仍然只走词法，避免每一轮都发网络请求。配置了但环境变量缺失时，
   `memory` 工具仍能用，`meta.retrievalNote` 会说明 embedding 为什么没参与。
+- `memory.autoExtract`：默认 `true`。每个**完成**的回合结束后，`chat` 与 `web` 会再用
+  同一个 provider 做一次不带工具的结构化调用，从“用户说了什么 + 助手最后说了什么”
+  里提取最多 3 条持久偏好/项目事实；低于 0.75 置信度、疑似密钥、空文本、与现有条目
+  完全相同的候选都会被丢弃，取消或失败的回合不提取。`web` 在后台线程里做，回答不
+  等第二次调用；`chat` 在进程退出前同步做。失败只写 `web.log` 或 stderr，绝不把回合
+  判成失败。按 token 计费的环境可以写 `"memory":{"autoExtract":false}` 关掉，此时仍可
+  由模型显式调用 `memory` 工具。
 - `oauth`：`preset` 可选订阅目录里的任意 id；OAuth 预置会填入该订阅登录的公开端点
   与厂商公开客户端 ID，API-key 预置只记录线路名与 base，不发起 OAuth。也可以不用预设，自己填
   `clientId`、`tokenUrl`、`authorizeUrl`（回环授权码 + PKCE）或

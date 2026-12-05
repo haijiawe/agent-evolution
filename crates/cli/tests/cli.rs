@@ -2152,6 +2152,9 @@ fn a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace() {
         ("HEARTH_BASE_URL", Some(fake.base_url())),
         ("HEARTH_API_KEY", Some("test-key")),
     ]);
+    // This test counts the agent's requests and cache fields; the post-turn
+    // memory extractor is a second provider call and is exercised separately.
+    dir.write("config.json", r#"{"memory":{"autoExtract":false}}"#);
 
     let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--session", "c1", "hello"]);
     assert_eq!(code, 0, "first turn: {stderr}");
@@ -2184,6 +2187,9 @@ fn retry_last_opens_a_new_attempt_instead_of_rewriting_the_error_turn() {
         ("HEARTH_BASE_URL", Some(fake.base_url())),
         ("HEARTH_API_KEY", Some("test-key")),
     ]);
+    // The retry itself is one provider call; memory extraction is tested on its
+    // own and would otherwise make the count two.
+    dir.write("config.json", r#"{"memory":{"autoExtract":false}}"#);
     let sessions = dir.path.join("sessions");
     fs::create_dir_all(&sessions).expect("sessions");
     let path = sessions.join("r1.jsonl");
@@ -2258,6 +2264,9 @@ fn no_tools_reports_zero_tools_and_an_empty_json_list() {
         ("HEARTH_BASE_URL", Some(fake.base_url())),
         ("HEARTH_API_KEY", Some("test-key")),
     ]);
+    // "No tools" is about the agent request; the extractor is a separate,
+    // tool-free call with its own test.
+    dir.write("config.json", r#"{"memory":{"autoExtract":false}}"#);
 
     let (code, stdout, stderr) = run_cli(&[
         "chat",

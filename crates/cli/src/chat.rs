@@ -1999,7 +1999,7 @@ fn execute_turn(
 
     let log: Arc<dyn EventLog> = store.clone();
     let mut agent_opts = AgentOptions::new(
-        provider,
+        Arc::clone(&provider),
         log,
         model.to_string(),
         session_id.to_string(),
@@ -2121,6 +2121,43 @@ fn execute_turn(
     );
     if approve == ApproveMode::Never && ask_denied {
         let _ = stderr.write_all(NO_APPROVER_HINT.as_bytes());
+    }
+
+    // The model may have called the `memory` tool during the turn; it often
+    // does not. This second, tool-free call is the safety net that makes
+    // memory independent of the model remembering to use memory. It runs only
+    // after a completed turn, and a failure is a note, never a failed turn.
+    if !cancelled && run_err.is_none() && result.reason == hearth_agent::TURN_COMPLETED {
+        if let Some(extractor) = crate::memory_extract::MemoryExtractor::from_config(
+            Arc::clone(&provider),
+            model.to_string(),
+            data_dir.clone(),
+            workspace.to_string(),
+            cfg,
+        ) {
+            let assistant = result
+                .final_answer
+                .as_deref()
+                .unwrap_or(result.last_text.as_str());
+            match extractor.extract_after_turn(prompt, assistant) {
+                Ok(entries) if !entries.is_empty() => {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth chat: memory auto-extract stored {} entr{}",
+                        entries.len(),
+                        if entries.len() == 1 { "y" } else { "ies" }
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth chat: memory auto-extract skipped: {}",
+                        error.message()
+                    );
+                }
+            }
+        }
     }
 
     if cancelled {

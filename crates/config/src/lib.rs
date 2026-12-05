@@ -692,10 +692,26 @@ pub struct SearchConfig {
 /// deterministic. An embedding endpoint is opt-in because it leaves the
 /// machine and can fail; on failure the tool falls back to lexical ranking
 /// rather than refusing to recall.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MemoryConfig {
     pub embedding: EmbeddingConfig,
+    /// Extract durable memories after a completed turn. One extra model call
+    /// per turn; off is the only way to keep a turn to one request. The
+    /// extractor never runs on cancelled or failed turns.
+    pub auto_extract: bool,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            embedding: EmbeddingConfig::default(),
+            // Memory that only grows when someone remembers to ask is a
+            // notebook, not memory. The extractor is bounded, filtered, and
+            // logged; an operator who pays per token can still turn it off.
+            auto_extract: true,
+        }
+    }
 }
 
 /// One OpenAI-compatible embeddings endpoint.

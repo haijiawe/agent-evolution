@@ -418,6 +418,19 @@ impl CliRun {
     }
 }
 
+/// The acceptance suite drives scripted providers and counts requests; the
+/// post-turn memory extractor is a second provider call and has focused tests
+/// of its own. Leave an existing test config untouched so a test that needs
+/// other settings still owns the file.
+fn quiet_auto_memory(home: &Path) {
+    let path = home.join("config.json");
+    if path.exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(home);
+    let _ = fs::write(&path, r#"{"memory":{"autoExtract":false}}"#);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_chat(
     home: &Path,
@@ -426,6 +439,7 @@ fn run_chat(
     flags: &[&str],
     prompt: &str,
 ) -> CliRun {
+    quiet_auto_memory(home);
     let output = Command::new(hearth_bin())
         .arg("chat")
         .arg("--model")
@@ -751,6 +765,7 @@ struct WebInfo {
 }
 
 fn start_web(home: &Path, workspace: &Path, provider: &FakeProvider) -> WebInfo {
+    quiet_auto_memory(home);
     let mut child = Command::new(hearth_bin())
         .arg("web")
         .arg("--model")
