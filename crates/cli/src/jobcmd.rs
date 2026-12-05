@@ -262,7 +262,7 @@ fn detach(
             stderr,
             "hearth job: --detach is implemented only on Windows; run `hearth job daemon` in a terminal"
         );
-        return EXIT_FAILURE;
+        EXIT_FAILURE
     }
     #[cfg(windows)]
     {
