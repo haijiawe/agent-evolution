@@ -1101,13 +1101,17 @@ with a typed error and **appends no bytes**, so a retry after fixing the plan ca
 write twice. A successful compaction appends exactly one record, and the dense `seq`
 sequence continues without a break (§3).
 
-**How a reader renders it.** The visible conversation is the **last**
-`compaction/summary` event plus every event appended after it; earlier messages are no
-longer rendered. Cumulative counters do **not** reset: `turns`, `steps`, tool calls and
-token totals still describe the whole session, because compaction hides messages, it
-does not undo work that was done. A reader that needs to know exactly which range a
-summary replaced reads `replaces`; a reader that ignores compaction entirely still
-loads the log, it just renders more messages.
+**How a reader renders it.** For a summary that carries a readable `replaces` range,
+the messages whose `seq` falls in that inclusive range are hidden and one summary
+message is inserted where the first hidden message sat. Messages before and after the
+range stay visible, including the recent tail the planner kept verbatim and any prompt
+appended after the range. A summary without a readable range is an older record that
+starts a new visible beginning: only that summary and the events appended after it are
+rendered. Cumulative counters do **not** reset: `turns`, `steps`, tool calls and token
+totals still describe the whole session, because compaction hides messages, it does not
+undo work that was done. A reader that needs to know exactly which range a summary
+replaced reads `replaces`; a reader that ignores compaction entirely still loads the
+log, it just renders more messages.
 
 ## 6. Forward compatibility: unknown types and unknown members
 

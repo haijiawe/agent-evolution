@@ -368,6 +368,14 @@ struct ApprovalDecisionPayload {
 struct CompactionPayload {
     text: String,
     summary: String,
+    replaces: Option<CompactionRange>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CompactionRange {
+    from: u64,
+    to: u64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -721,19 +729,51 @@ impl Projection {
                 }
             }
             "compaction/summary" => {
-                // A compaction summary is a new visible beginning: messages
-                // before it are hidden, but the counters that describe the
-                // session's work are not rewritten.
+                // A summary hides only the range its `replaces` field names.
+                // It is written after the current turn's `user/message` when
+                // auto-compaction runs at a turn boundary, so clearing every
+                // message here would also drop the prompt that just arrived.
+                // Insert the summary where the first replaced record sat and
+                // keep everything outside the range in log order.
                 let payload: CompactionPayload = decode(event)?;
-                self.messages.clear();
-                self.push_message(Message {
+                let summary = Message {
                     kind: MESSAGE_SUMMARY.to_string(),
                     turn: event.turn,
                     seq: event.seq,
                     ts: event.ts,
                     text: take_first_non_empty([payload.text, payload.summary]),
                     ..Message::default()
-                });
+                };
+                match payload.replaces {
+                    Some(range) => {
+                        // Locate the first message the summary actually
+                        // replaces. Scanning by `seq >= from` alone would land
+                        // on an older summary, whose own seq is newer than the
+                        // range it stands for, and put this summary before it.
+                        let insert_at = self
+                            .messages
+                            .iter()
+                            .position(|message| {
+                                message.seq >= range.from && message.seq <= range.to
+                            })
+                            .or_else(|| {
+                                self.messages.iter().position(|message| {
+                                    message.kind != MESSAGE_SUMMARY && message.seq > range.to
+                                })
+                            })
+                            .unwrap_or(self.messages.len());
+                        self.messages
+                            .retain(|message| message.seq < range.from || message.seq > range.to);
+                        let insert_at = insert_at.min(self.messages.len());
+                        self.messages.insert(insert_at, summary);
+                    }
+                    // Old summaries without a readable range were written as a
+                    // new visible beginning; keep that behaviour for them.
+                    None => {
+                        self.messages.clear();
+                        self.push_message(summary);
+                    }
+                }
             }
             "error" => {
                 let payload: ErrorPayload = decode(event)?;

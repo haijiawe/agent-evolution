@@ -461,7 +461,16 @@ fn projection_replaces_the_range_with_one_summary_message() {
     compact(&store, &plan, "the story so far", None).expect("compact");
 
     let after = Projection::project(&read_all(&store)).expect("project");
-    assert_eq!(after.messages.len(), 1, "earlier messages are hidden");
+    let kept = before
+        .messages
+        .iter()
+        .filter(|message| message.seq < plan.from || message.seq > plan.to)
+        .count();
+    assert_eq!(
+        after.messages.len(),
+        kept + 1,
+        "only the planned range is hidden; the tail stays visible"
+    );
     assert_eq!(after.messages[0].kind, MESSAGE_SUMMARY);
     assert_eq!(after.messages[0].text, "the story so far");
     // Compaction hides history; it does not deny the work happened.
@@ -469,6 +478,127 @@ fn projection_replaces_the_range_with_one_summary_message() {
         after.counters.turns, before.counters.turns,
         "counters describe the session, not the visible window"
     );
+}
+
+#[test]
+fn a_summary_keeps_messages_outside_its_replaced_range() {
+    let dir = TempDir::new("compact-tail");
+    let store = Store::open(dir.join("events.jsonl"), Options::default()).expect("open store");
+    append(
+        &store,
+        "session/start",
+        0,
+        0,
+        json!({"cwd": "/work", "model": "m", "profile": "default"}),
+    );
+    for turn in 1..=3 {
+        append_turn(&store, turn);
+    }
+    let first_turn_end = read_all(&store)
+        .into_iter()
+        .find(|event| event.typ == "turn/end" && event.turn == 1)
+        .expect("first turn end")
+        .seq;
+
+    // Auto-compaction runs after the current prompt is already in the log.
+    // The summary covers only turn 1; turns 2, 3 and the open turn 4 must
+    // survive, including the prompt that just arrived.
+    append(&store, "turn/start", 4, 0, json!({"number": 4}));
+    append(&store, "user/message", 4, 0, json!({"text": "question 4"}));
+    append(
+        &store,
+        "compaction/summary",
+        0,
+        0,
+        json!({
+            "summary": "turn one only",
+            "replaces": {"from": 1, "to": first_turn_end},
+        }),
+    );
+
+    let projection = Projection::project(&read_all(&store)).expect("project");
+    let texts = projection
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(projection.messages[0].kind, MESSAGE_SUMMARY);
+    assert_eq!(projection.messages[0].text, "turn one only");
+    assert!(!texts.contains(&"question 1"));
+    assert!(texts.contains(&"question 2"));
+    assert!(texts.contains(&"question 3"));
+    assert!(texts.contains(&"question 4"));
+}
+
+#[test]
+fn a_second_summary_is_inserted_after_the_summary_it_follows() {
+    let dir = TempDir::new("compact-two-summaries");
+    let store = Store::open(dir.join("events.jsonl"), Options::default()).expect("open store");
+    append(
+        &store,
+        "session/start",
+        0,
+        0,
+        json!({"cwd": "/work", "model": "m", "profile": "default"}),
+    );
+    for turn in 1..=3 {
+        append_turn(&store, turn);
+    }
+    let first_turn_end = read_all(&store)
+        .into_iter()
+        .find(|event| event.typ == "turn/end" && event.turn == 1)
+        .expect("first turn end")
+        .seq;
+    append(
+        &store,
+        "compaction/summary",
+        0,
+        0,
+        json!({
+            "summary": "summary one",
+            "replaces": {"from": 1, "to": first_turn_end},
+        }),
+    );
+    for turn in 4..=5 {
+        append_turn(&store, turn);
+    }
+    let third_turn_end = read_all(&store)
+        .into_iter()
+        .find(|event| event.typ == "turn/end" && event.turn == 3)
+        .expect("third turn end")
+        .seq;
+    let second_from = read_all(&store)
+        .into_iter()
+        .find(|event| event.typ == "turn/start" && event.turn == 2)
+        .expect("second turn start")
+        .seq;
+    append(
+        &store,
+        "compaction/summary",
+        0,
+        0,
+        json!({
+            "summary": "summary two",
+            "replaces": {"from": second_from, "to": third_turn_end},
+        }),
+    );
+
+    let projection = Projection::project(&read_all(&store)).expect("project");
+    let texts = projection
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        &texts[..2],
+        &["summary one", "summary two"],
+        "summaries stay in log order, not newest-first: {texts:?}"
+    );
+    assert!(texts.contains(&"question 4"));
+    assert!(texts.contains(&"question 5"));
+    assert!(!texts.contains(&"question 1"));
+    assert!(!texts.contains(&"question 2"));
+    assert!(!texts.contains(&"question 3"));
 }
 
 #[test]

@@ -162,6 +162,10 @@ fn a_long_history_is_compacted_before_the_request_goes_out() {
         all.contains("SUMMARY-TEXT"),
         "summary did not reach the request"
     );
+    assert!(
+        all.contains("go"),
+        "the prompt that triggered compaction must stay in the request"
+    );
 }
 
 #[test]
