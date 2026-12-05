@@ -257,7 +257,7 @@ fn detach(
 ) -> i32 {
     #[cfg(not(windows))]
     {
-        let _ = (workspace, mode, json, stdout, stderr);
+        let _ = (workspace, mode, json, stdout);
         let _ = writeln!(
             stderr,
             "hearth job: --detach is implemented only on Windows; run `hearth job daemon` in a terminal"

@@ -417,6 +417,7 @@ fn optional_point(args: &serde_json::Map<String, Value>) -> Result<Option<(i32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::path::PathBuf;
 
     fn call(args: Value) -> Call {
@@ -505,6 +506,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn temp_dir() -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "hearth-computer-shot-{}-{}",
