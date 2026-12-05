@@ -21,7 +21,8 @@ pub mod remote;
 pub mod truncate;
 
 pub use approval::{
-    AllowAll, ApprovalRequest, Approver, Decision, DecisionRecorder, Policy, PolicyFunc,
+    call_target, AllowAll, ApprovalRequest, Approver, Decision, DecisionRecorder, Policy,
+    PolicyFunc,
 };
 pub use asker::{AskRequest, Asker};
 pub use batch::{BatchCall, BATCH_MAX_CALLS, BATCH_TOOL, CODE_BATCH_NESTED, DEFAULT_BATCH_MAX};

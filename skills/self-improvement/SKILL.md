@@ -27,6 +27,40 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 - `--live` 需要真实 provider；没有模型或额度时，停在离线层，明确说“没跑真实模型”，不要伪造通过。
 - `hearth skill list` 显示模型实际被提供的技能；`hearth doctor` 显示环境能力。两者都可能为空，为空就说为空。
 
+## 0.5 先读自己的日常，再决定改什么
+
+评测卡回答“这组任务过不过”，不回答“我平时把时间花在哪”。在给自己加功能之前，先让
+`hearth self habit` 读一遍自己的 session 日志：
+
+    hearth self habit --days 14 --brief
+
+它把 `<data-dir>/sessions` 里真实发生的工具调用、失败、长回合、压缩和审批拒绝聚合成
+`report.md` / `report.json` / `brief.md`，按证据给出 `H1`…`H5` 的摩擦提案。`errors` 是
+基础设施错误，`outcomes` 是 `verify`/`browser_check` 正常报告的失败，`refusals` 是策略
+拒绝；三者不要混成一个“工具坏了”。只选一个摩擦，核实后做最小实现，再跑同一份复盘看
+计数是否下降。没有日志证据就不要新增功能。
+
+要把“选摩擦 → 写简报 → 隔离修复 → 门禁 → 合并 → 记账”也交给机器，用：
+
+    hearth self habit --evolve --dry-run
+    hearth self habit --evolve --model <model-id> --recheck
+    hearth self habit --evolve --model <model-id> --apply --recheck
+
+不带 `--apply` 是 proposal，补丁留在工作树；`--apply` 只在门禁全绿后合并，并创建
+`evolve/gen-NNNN`、追加一条 `baseline` 为 `habit/v2:<id>` 的账本记录。`preScore` 是摩擦的
+原始计数，不是分数；`--recheck` 用同一个窗口复跑并记录同一条摩擦的计数。对同一批历史
+日志复跑通常得到相同计数，所以相等不是提升的证据，只是测量。`--no-verify` 不能与
+`--apply` 同时用。
+
+尺子有版本（`metricVersion: 2`）。v2 的 H1 只数用户会话里的长回合，`--recheck` 还会
+排除刚跑完的修复会话，所以 `--apply` 自己不会抬高 H1。要排除整份报告里的修复会话，用
+`--exclude-self` 或 `--exclude-session <id>`；被排除的会话会写进报告。v1 的
+`H1=14 -> H1=15` 是旧尺子被污染的历史，不能当成 v2 的退步，v1 与 v2 的计数也不可直接比较。
+`--ruler 1` 可以复现旧尺子用于对照；`tests/ruler/` 固定了 v1/v2 的冻结输出，改规则必须
+加版本，不能只改旧 golden。
+
+具体流程见 `self-habit-review` 技能。
+
 ## 1. 让失败留下简报
 
 用 `--brief` 把失败变成可带走的证据，而不是终端里滚掉的一行：
@@ -76,6 +110,80 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 
 自动修复不替代判据：`eval: PASS` 才是同一张卡复测通过，`verify: PASS` 才是仓库门禁通过。
 两者都绿之前，仍然只能叫“尝试”。
+
+如果连“跑评测 → 生成失败简报 → 修复”的编排也要机器走，用 `hearth self cycle`：
+
+    hearth self cycle --task <id> --model <model-id> --dry-run
+    hearth self cycle --task <id> --model <model-id> --rounds 1
+    hearth self cycle --task <id> --model <model-id> --rounds 2 --apply
+
+它先跑一张 live 卡；通过就结束，不调用修复。失败时读取该轮最新的 `index.md`，交给
+`self repair --task <id>`。默认不合并，结果是 `proposal`：补丁和验证日志留在工作树里。
+只有显式 `--apply` 才会合并，然后下一轮从合并后的 checkout 复测。没有简报的评测失败
+直接退出 1，不会凭猜测改代码。
+
+如果要求“别的卡也不能退步”，用全量版 `hearth self evolve`：
+
+    hearth self evolve --baseline <baseline.json> --model <model-id> --dry-run
+    hearth self evolve --baseline <baseline.json> --model <model-id> --rounds 1
+    hearth self evolve --baseline <baseline.json> --model <model-id> --rounds 1 --apply
+
+它先跑完整 general-live 卡集并过 baseline gate，取第一张失败卡交给 repair，然后在修复
+工作树里重跑全部卡。只有卡总数不变、通过数严格增加、且 gate 通过才允许 `--apply`；
+默认仍是 `proposal`。`regressed` 或 `not-stronger` 都会保留工作树但不合并，所以不能拿
+“单卡过了”替代全量证据。
+
+`--baseline` 可以省略：默认用 `<data-dir>/evolve/baselines/<repo>-<hash8>.json`，文件
+不存在就先跑一次全量记录。失败的全量运行不会被接受为 baseline，结果是
+`baseline-failed`，此时仍要显式提供一份健康的 baseline。
+
+每次运行还会写 `<data-dir>/evolve/ledger.jsonl`，同一仓库上一次已合并的最高分是下一次
+的下限。当前 checkout 低于它时是 `ledger-regressed`；确实要从低谷爬回来时加 `--restore`，
+它允许 repair，但修复后必须回到最佳分且严格高于修复前，刚好回到最佳分是 `restored`。
+`--no-ledger` 只用于一次性试验，不要用它绕过已经记录的下限。
+
+成功 `--apply` 会打本地 lightweight 标签 `evolve/gen-NNNN`（`--no-tag` 关闭）。用
+
+    hearth self history
+    hearth self history --json
+    git diff evolve/gen-0001..evolve/gen-0002
+
+对照每一代的分数与代码差异。标签创建失败是 `tag-failed` 并退出 1，不要把它当成一次
+干净提升。
+
+要从零造一张更难的卡，用 `hearth self grow`：
+
+    hearth self grow --from G6 --model <model-id> --dry-run
+    hearth self grow --from G6 --model <model-id>
+    hearth self grow --from G6 --model <model-id> --apply
+
+它让模型在隔离工作树里只新增一张卡，先要求新卡在当前 checkout 上真实失败，再交给
+`self repair`；修复前后都要求旧卡集完整通过，最终 `旧卡 + 新卡` 全绿才合并。新卡直接
+通过会报 `already-capable` 且不合并。`grown` 才是一条可验收的新代际；`pre-regressed`、
+`repair-failed`、`regressed` 都只算失败证据。
+
+要回放一张自己写的卡，而不是让模型出卡，加 `--card <file>`：
+
+    hearth self grow --from G6 --card .\g10.json --model <model-id> --dry-run
+    hearth self grow --from G6 --card .\g10.json --model <model-id> --apply
+
+`--card` 仍然要求 `--from` 作为名义来源；卡会被复制成
+`tests/golden/general/<id 小写>-harder.json`，之后走同一套“先失败、再修复、旧卡不退步、
+全量通过”的门禁。它不是跳过门禁的捷径。
+
+卡里的检查可以写 `{"kind":"command","argv":[...],"stdoutContains":[...],"liveOnly":true}`。
+命令检查会用当前 Hearth 二进制在卡工作区里真的执行，能挡住“模型提前拼好产物文件”这种
+绕过；`path` 只是报告标签，不是文件路径。它没有超时，命令挂起会拖住评测。
+
+要把已验证的流程固化成技能，用 `hearth self skill`：
+
+    hearth self skill --from G9 --name <slug> --smoke-card G9 --dry-run
+    hearth self skill --from G9 --name <slug> --smoke-card G9
+    hearth self skill --from G9 --name <slug> --smoke-card G9 --apply
+
+它只允许写 `skills/<name>/SKILL.md`，检查 frontmatter 和四段正文，先装到临时 root，
+再跑仓库门禁；`--smoke-card` 用临时 `HEARTH_HOME` 复测该卡。`codified` 才表示安装、
+门禁和 smoke 都过了；任何一步失败都不合并。
 
 手工路径仍然是：
 

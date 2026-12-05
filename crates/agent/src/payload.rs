@@ -311,13 +311,61 @@ pub fn assistant_attempt(
 }
 
 pub fn error_event(message: &str, code: &str, retryable: bool) -> (EventType, Value) {
+    let (category, next_action) = error_class(code, retryable);
     let mut m = Map::new();
     m.insert("message".into(), json!(message));
     if !code.is_empty() {
         m.insert("code".into(), json!(code));
     }
     m.insert("retryable".into(), json!(retryable));
+    m.insert("category".into(), json!(category));
+    m.insert("nextAction".into(), json!(next_action));
     (EventType::ERROR, Value::Object(m))
+}
+
+/// What an operator should do about a runtime error. The three categories are
+/// deliberately about the *next action*, not about who raised the error:
+///
+/// - `retryable`: the loop still has a retry budget, so waiting is the action.
+/// - `configuration`: the request, tool set, or hook is wrong and must change
+///   before another turn can succeed.
+/// - `terminal`: retrying the same turn unchanged will hit the same wall.
+///
+/// `code` is the stable code already recorded on the event; an unknown code
+/// is terminal, because inventing a retry is the expensive mistake.
+pub fn error_class(code: &str, retryable: bool) -> (&'static str, &'static str) {
+    if retryable {
+        return (
+            "retryable",
+            "wait for the retry budget; if it persists, check the provider status and the network path",
+        );
+    }
+    match code {
+        "invalid_request" => (
+            "configuration",
+            "fix the request before retrying (an empty message is the usual cause)",
+        ),
+        "tool_unavailable" => (
+            "configuration",
+            "enable this tool for the turn, or stop asking for a tool the turn does not carry",
+        ),
+        "no_tool_calls" => (
+            "configuration",
+            "check that the model supports tool calls, or run the turn without tools",
+        ),
+        "hook_failed" => (
+            "configuration",
+            "fix or remove the failing hook, then retry the turn",
+        ),
+        "max_steps" => (
+            "terminal",
+            "split the task or raise --max-steps; retrying unchanged will hit the same wall",
+        ),
+        _ => (
+            "terminal",
+            "stop retrying; read the message and change the request or the environment",
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -375,5 +423,22 @@ mod tests {
         assert!(truncated);
         assert!(kept.len() <= MAX_SYSTEM_BYTES);
         assert!(kept.is_char_boundary(kept.len()));
+    }
+
+    #[test]
+    fn an_error_event_carries_a_category_and_a_next_action() {
+        let (_, value) = error_event("agent: turn exceeded 3 steps", "max_steps", false);
+        assert_eq!(value["category"], json!("terminal"));
+        assert!(value["nextAction"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("--max-steps"));
+    }
+
+    #[test]
+    fn a_retryable_error_is_not_reported_as_terminal() {
+        assert_eq!(error_class("", true).0, "retryable");
+        assert_eq!(error_class("invalid_request", false).0, "configuration");
+        assert_eq!(error_class("something_new", false).0, "terminal");
     }
 }

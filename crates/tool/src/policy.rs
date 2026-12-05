@@ -166,6 +166,21 @@ impl Policy for Rules {
                 ),
             );
         }
+        // A path outside the workspace is a refusal the model can act on, not a
+        // missing tool. Without this sentence the only visible fact is "no rule
+        // matched", which reads as a policy bug and invites the same call again.
+        if decision == Decision::Deny {
+            let (path, state) = call_path_arg(call);
+            if state == PathState::Outside {
+                return (
+                    Decision::Deny,
+                    format!(
+                        "{reason}; the call path {:?} is outside the workspace: retry with a workspace-relative path, or set \"escalate\":true to request one-call approval",
+                        path
+                    ),
+                );
+            }
+        }
         if let Some(action) = media_engine_action(call) {
             if self.mode != "full-access" {
                 if decision == Decision::Deny {
@@ -547,6 +562,25 @@ fn media_engine_action(call: &Call) -> Option<&'static str> {
     }
 }
 
+/// Windows accepts `/C:/dir` as a spelling of `C:/dir`; the leading slash is
+/// Git Bash's, not part of the drive. Normalizing it here keeps the policy and
+/// the resolver looking at the same path the caller meant.
+fn normalize_rooted_drive(path: String) -> String {
+    #[cfg(windows)]
+    {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 4
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+            && (bytes[3] == b'/' || bytes[3] == b'\\')
+        {
+            return path[1..].to_string();
+        }
+    }
+    path
+}
+
 fn call_path_arg(call: &Call) -> (String, PathState) {
     let Value::Object(args) = &call.args else {
         return (String::new(), PathState::Missing);
@@ -555,6 +589,7 @@ fn call_path_arg(call: &Call) -> (String, PathState) {
         return (String::new(), PathState::Missing);
     };
     let normalized = raw.trim().replace('\\', "/");
+    let normalized = normalize_rooted_drive(normalized);
     if normalized.is_empty() {
         return (String::new(), PathState::Missing);
     }
@@ -622,6 +657,10 @@ fn is_slash_abs(path: &str) -> bool {
 
 fn clean_slash(path: &str) -> String {
     let absolute = is_slash_abs(path);
+    let drive = {
+        let bytes = path.as_bytes();
+        bytes.len() >= 3 && bytes[1] == b':' && bytes[2] == b'/' && bytes[0].is_ascii_alphabetic()
+    };
     let mut parts: Vec<&str> = Vec::new();
     for segment in path.split('/') {
         match segment {
@@ -638,7 +677,9 @@ fn clean_slash(path: &str) -> String {
         }
     }
     let joined = parts.join("/");
-    if absolute {
+    if drive {
+        joined
+    } else if absolute {
         format!("/{joined}")
     } else if joined.is_empty() {
         ".".to_string()
@@ -1037,6 +1078,37 @@ mod tests {
         let (decision, reason) = merged.decide(&call("fs_write", "../outside/notes.md", true));
         assert_eq!(decision, Decision::Deny);
         assert!(reason.contains("explicit rule denies"), "{reason}");
+    }
+
+    #[test]
+    fn a_path_outside_the_workspace_says_what_to_do_next() {
+        let call = Call::new(
+            "c",
+            "fs_edit",
+            serde_json::json!({"path": "../outside/notes.md"}),
+            "/ws",
+        );
+        let (decision, reason) = default_rules("workspace-write").decide(&call);
+        assert_eq!(decision, Decision::Deny);
+        assert!(reason.contains("outside the workspace"), "{reason}");
+        assert!(
+            reason.contains("workspace-relative path") && reason.contains("escalate"),
+            "a denial must name the two ways forward: {reason}"
+        );
+    }
+
+    #[test]
+    fn a_git_bash_drive_spelling_is_inside_its_workspace() {
+        #[cfg(windows)]
+        let (workspace, path) = ("C:/ws", "/C:/ws/src/main.rs");
+        #[cfg(not(windows))]
+        let (workspace, path) = ("/ws", "/ws/src/main.rs");
+        let call = Call::new("c", "fs_edit", serde_json::json!({"path": path}), workspace);
+        assert_eq!(
+            default_rules("workspace-write").decide(&call).0,
+            Decision::Allow,
+            "a /C:/... path is the same file as C:/..., not an escape"
+        );
     }
 
     #[test]

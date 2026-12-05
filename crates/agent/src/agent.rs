@@ -1192,7 +1192,13 @@ impl Agent {
     fn record_error(&self, message: &str, code: &str, retryable: bool) {
         // Append failures on the diagnostic channel are deliberately ignored;
         // the primary outcome is carried by the turn's own events.
-        let _ = self.emit(0, 0, error_event(message, code, retryable));
+        //
+        // The envelope names the turn and step the error belongs to. It used to
+        // write zero/zero, which made a turn-scoped reader (`turn_facts`) unable
+        // to see the error at all; the log looked like a clean turn.
+        let turn = self.cur_turn.load(Ordering::SeqCst);
+        let step = self.cur_step.load(Ordering::SeqCst);
+        let _ = self.emit(turn, step, error_event(message, code, retryable));
     }
 
     fn record_error_from(&self, err: &Error) {

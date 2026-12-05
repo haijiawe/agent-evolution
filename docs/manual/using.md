@@ -293,6 +293,23 @@ git 工作树，在工作树里跑一个 `hearth chat` 修复回合，写出 `re
 而 `--apply` 只有在修复回合确实改了东西、且每个实际跑过的检查都通过后才会 fast-forward。
 工作树无论成败都会保留，路径在报告里。
 
+`hearth self cycle --task <id>` 再把“评测 → 失败简报 → 修复”串起来：它先跑一张 live
+卡，失败时把最新简报交给 `self repair`，默认留下一个验证过的提案；显式 `--apply` 后才
+合并，并按 `--rounds` 继续复测。没有简报就不修，已经通过也不硬造第二轮。它仍然需要人
+选择卡、模型和是否合并，所以是编排半段，不是无人值守的自主进化。
+
+`hearth self evolve [--baseline <file>]` 把单卡循环扩到全量：先跑完整 general-live 卡集，
+取第一张失败卡交给 repair，然后在修复工作树里重跑**全部卡**。只有卡总数不变、通过数严格
+增加、且 baseline gate 通过，才允许 `--apply`；默认仍是 proposal。省略 `--baseline` 时
+使用 `<data-dir>/evolve/baselines/<repo>-<hash8>.json`；文件不存在就先跑一次全量记录，
+失败的全量运行不会被当成 baseline。它还会把每次运行写进
+`<data-dir>/evolve/ledger.jsonl`：以前合并过的最高分是同一仓库下一次运行的下限，低于它
+直接 `ledger-regressed`；确实要从低谷爬回来时用 `--restore`，但仍须回到最佳分并且比
+修复前更高。成功合并会打本地标签 `evolve/gen-NNNN`，`hearth self history` 按仓库列出
+每一代的分数与标签，`git diff evolve/gen-0001..evolve/gen-0002` 就是两代之间的代码差异。
+它仍不会自己挑新能力或造新技能，但已经不会因为“单卡变绿”就误合并，也不会在别的卡
+退步时继续往前，而且每一代都能在本地 git 里对照。
+
 - **MCP 变更通知**：服务器声明 `resources.subscribe` 或任一 `listChanged` 时，会多一个
   `mcp__<server>__changes` 工具。`action=poll` 取走本进程排队的通知；`subscribe` /
   `unsubscribe` 只在 `resources.subscribe` 已声明时发出请求，否则是带 `resources.subscribe`

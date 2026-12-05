@@ -4,6 +4,7 @@
 //! reattached to the deepest existing ancestor after symlink resolution so a
 //! symlinked parent cannot smuggle a path outside the workspace.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
@@ -49,6 +50,29 @@ pub fn is_outside(err: &PathError) -> bool {
     matches!(err, PathError::Outside { .. })
 }
 
+/// Windows tools and Git Bash spell a drive path as `/C:/dir`. Rust sees that
+/// as a rooted path without a drive prefix, so joining it under a workspace or
+/// stripping the workspace from it both fail. The spelling is unambiguous on
+/// Windows (`C:/dir`), and treating it as such is what both the policy and the
+/// resolver need. Other platforms keep the leading slash: there it is a real
+/// absolute path.
+fn normalize_rooted_drive(path: &Path) -> Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        let bytes = text.as_bytes();
+        if bytes.len() >= 4
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+            && (bytes[3] == b'/' || bytes[3] == b'\\')
+        {
+            return Cow::Owned(PathBuf::from(&text[1..]));
+        }
+    }
+    Cow::Borrowed(path)
+}
+
 /// Resolve `p` under `workspace` after symlink expansion and containment checks.
 pub fn resolve(
     workspace: impl AsRef<Path>,
@@ -62,11 +86,11 @@ pub fn resolve(
     let ws_abs = absolute(ws_raw)?;
     let ws_real = real_workspace(&ws_abs)?;
 
-    let raw = p.as_ref();
+    let raw = normalize_rooted_drive(p.as_ref());
     let raw = if raw.as_os_str().is_empty() {
         Path::new(".")
     } else {
-        raw
+        raw.as_ref()
     };
     let candidate = if raw.is_absolute() {
         clean(raw)
@@ -98,11 +122,11 @@ pub fn resolve_unconfined(
     if workspace.as_os_str().is_empty() {
         return Err(PathError::EmptyWorkspace);
     }
-    let raw = p.as_ref();
+    let raw = normalize_rooted_drive(p.as_ref());
     let candidate = if raw.is_absolute() {
-        clean(raw)
+        clean(raw.as_ref())
     } else {
-        clean(&workspace.join(raw))
+        clean(&workspace.join(raw.as_ref()))
     };
     resolve_existing(&candidate)
 }
@@ -276,6 +300,26 @@ mod tests {
     fn allows_missing_child_inside_workspace() {
         let path = resolve(".", "a/b/c.txt").unwrap();
         assert!(path.ends_with("a/b/c.txt") || path.ends_with("a\\b\\c.txt"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn accepts_a_git_bash_drive_spelling_of_an_inside_path() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("hearth-path-msys-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.md");
+        std::fs::write(&file, "x").unwrap();
+
+        let spelled = format!("/{}", file.to_string_lossy().replace('\\', "/"));
+        let resolved = resolve(&dir, &spelled).expect("/C:/... must resolve inside C:/...");
+        assert_eq!(resolved, std::fs::canonicalize(&file).unwrap());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

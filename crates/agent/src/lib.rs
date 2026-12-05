@@ -32,7 +32,7 @@ pub use err::{
     cancelled_error, code_of, is_cancelled, provider_error, refusal_error, retry_after_of,
     retryable_of, ProviderFailure,
 };
-pub use facts::{merge_usage, turn_facts, TurnApproval, TurnFacts};
+pub use facts::{merge_usage, turn_facts, TurnApproval, TurnError, TurnFacts, TurnNoApprover};
 pub use history::{next_turn, open_turn, to_llm_messages, to_llm_messages_with_parts};
 pub use hooks::{
     is_hook_phase, Hook, HookCall, HookOutcome, Hooks, CODE_HOOK_DENIED, CODE_HOOK_FAILED,
@@ -40,9 +40,9 @@ pub use hooks::{
 };
 pub use inbox::{Inbox, Msg, Target};
 pub use payload::{
-    clip_system, error_event, llm_call, normalize_stop, step_end, step_start, stop_with_calls,
-    turn_end, turn_reason, turn_start, turn_start_attempt, usage_payload, user_message,
-    CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, FINAL_ANSWER_META, MAX_SYSTEM_BYTES,
+    clip_system, error_class, error_event, llm_call, normalize_stop, step_end, step_start,
+    stop_with_calls, turn_end, turn_reason, turn_start, turn_start_attempt, usage_payload,
+    user_message, CODE_CANCELLED, CODE_SKIPPED, CONCLUDE_META, FINAL_ANSWER_META, MAX_SYSTEM_BYTES,
     STOP_CANCELLED, STOP_END_TURN, STOP_ERROR, STOP_MAX_TOKENS, STOP_TOOL_USE, TURN_CANCELLED,
     TURN_COMPLETED, TURN_ERROR, TURN_INTERRUPTED,
 };

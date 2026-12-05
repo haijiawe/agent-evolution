@@ -3,8 +3,8 @@
 **状态：Wave 0 已落地（2026-12-04）：离线 G1–G8 fixture 卡、`hearth eval --general`
 离线自检、`--general --live` 真实模型运行、`--repeat`/`--baseline` 稳定性与基线比较、
 `--history`/`--trend` 归档与趋势、`--gate` 回归门禁、`--brief` 失败改进简报、
-`hearth self repair` 的隔离工作树修复循环、
-`hearth doctor` 的通用能力段都已
+`hearth self repair` 的隔离工作树修复循环、`hearth self cycle` 的评测到修复编排、
+`hearth self evolve` 的全量卡集回归门禁与修复编排、`hearth doctor` 的通用能力段都已
 落地。8 卡单轮是 8/8，`--repeat 3` 是 23/24（G6 抖动），所以卡与 runner 算落地，稳定性
 还不算通过。Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余
 未开工。**
@@ -167,6 +167,30 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
   `hearth chat` 回合只改工作树，写 `repair.patch`、跑 `--verify`、按 `--task` 复测卡，
   全部通过且显式 `--apply` 才 fast-forward。失败保留工作树；没有检查跑过的修复不能被
   `--apply`。它不替人决定“要不要合”，只把“改了什么、凭什么说改对了”摆出来。
+- `hearth self cycle --task <id>` 把评测、失败简报和修复串成一轮：先跑 live 卡，失败时
+  读取该轮最新的 `index.md` 交给 `self repair`，默认留下验证过的提案，显式 `--apply`
+  才合并并按 `--rounds` 继续复测；没有简报就停，已经通过就不再启动修复回合。它仍然是“人选卡、
+  选模型、决定合并”的编排，不是无人值守的自主进化。
+- `hearth self evolve [--baseline <file>]` 把单卡循环扩到全量：跑完整 general-live 卡集，
+  取第一张失败卡 repair，再在修复工作树重跑全部卡。只有卡总数不变、通过数严格增加、且
+  baseline gate 通过才允许 `--apply`；默认 proposal。省略 `--baseline` 时用
+  `<data-dir>/evolve/baselines/<repo>-<hash8>.json`，不存在就先跑一次全量记录，失败运行
+  不会被当成 baseline。每次运行追加到 `<data-dir>/evolve/ledger.jsonl`，同一仓库上一次
+  已合并的最高分成为下一次的下限；`--restore` 允许从低谷爬回最佳分，但修复后仍须高于
+  修复前。成功合并打本地标签 `evolve/gen-NNNN`，`hearth self history` 列出每代分数与
+  标签，两代之间可直接 `git diff`。
+- `hearth self grow --from <card> [--card <file>]` 把“下一张卡”也交给机器：模型只能在隔离
+  工作树新增一张更难的卡，先证明它在当前 checkout 上失败，再走 `self repair`；修复前后都
+  要求旧卡集完整通过，最终 `旧卡 + 新卡` 全绿才允许 `--apply`。新卡直接通过会报
+  `already-capable` 且不合并，所以“模型写了一张卡”本身不算提升。`--card` 直接回放调用方
+  提供的 JSON 卡，跳过出卡回合但仍走全部失败/修复/全量门禁，用来把“手工造一张真正绕不过
+  的卡”变成可重复实验。卡里的 `command` 检查在卡工作区里启动当前 Hearth 二进制，检查退出
+  码和 stdout/stderr，能挡住“模型提前拼好产物文件”的绕过。
+- `hearth self skill --from <card> --name <slug>` 把已验证的卡固化成可复用技能：只允许
+  写 `skills/<name>/SKILL.md`，要求四段正文和合法 frontmatter，先装到临时 root，再跑
+  仓库门禁；`--smoke-card` 会在临时 `HEARTH_HOME` 下复测该卡。`--apply` 提交技能、打
+  `evolve/gen-NNNN` 标签并写 `codified` 账本。这样每一代不仅有代码 diff，还有可安装的
+  流程资产。
 - `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
   `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
   缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。

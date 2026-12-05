@@ -170,7 +170,7 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 | `approval/request` | 一个工具需要同意 | `approvalId`、`callId`、`tool`、`args`、`reason`，可选的 `timeoutMs`，可选的 `kind`（工具是 `ask_user`、答案就是 decision 的 `note` 时写 `question`） |
 | `approval/decision` | 用户答复了 | `approvalId`、`callId`、`decision`（`allow` \| `deny`）、`decidedBy`，可选的 `note` |
 | `compaction/summary` | 历史被压缩时 | `summary`、`replaces`（`{from,to}` 的 seq 范围） |
-| `error` | 框架让某一步失败了 | `message`，可选的 `code`、`retryable` |
+| `error` | 框架让某一步失败了 | `message`，可选的 `code`、`retryable`、`category`（`retryable` \| `configuration` \| `terminal`）、`nextAction` |
 | `goal/created` | 目标开始：一直干到完成或被阻塞 | `goalId`、`text`、`maxRounds`，可选的 `revision`（u64） |
 | `goal/continued` | 一个续作轮由框架开启，而不是由人开启 | `goalId`、`round`，可选的 `revision`（u64） |
 | `goal/ended` | 目标停止 | `goalId`、`reason`（`complete` \| `blocked` \| `cancelled` \| `exhausted`），可选的 `note`，可选的 `revision`（u64） |
@@ -193,6 +193,10 @@ v1 的类型目录是**开放的**。今天 `hearth` 里这四十种类型各有
 | `workbench/switch` | 会话换了它正在跑的能力包（§4.0.14） | `workbench`（现在生效的 slug）、可选 `from`（它之前的那个 slug） |
 | `command/run` | 界面接受并记录了一条斜杠命令（§4.0.16） | `command`（规范文本）、`name`（不带斜杠的命令名）、`outcome`（`handled`） |
 | `progress/update` | 模型报告了一件长任务干到哪了（§4.0.19） | `text`（一行，至多 512 字节）、可选 `percent`（0–100） |
+
+本构建写入的 `error` 带 `category` 与 `nextAction`；读旧日志的读者从 `code` 与
+`retryable` 推出分类（CLI 就是这么做的），而不是拒绝这一行。`category` 永不反转
+`retryable`：可重试的错误仍可能需要更窄的动作，而终局错误不得原样重试。
 
 三个 `goal/*` 载荷上可选的 `revision` 是多写者续作用来在**写入之前**判断自己是否
 仍然是推进该目标的那个写者的版本号：写者读取日志里最新的 `revision`，仅当自己的

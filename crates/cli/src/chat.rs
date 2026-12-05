@@ -5,10 +5,13 @@
 //! what happened. This module owns argument parsing, session recovery and the
 //! approval conversation; the agent crate owns the turn/step event order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use hearth_agent::{
     Agent, EventLog, Options as AgentOptions, ProviderSummarizer, ToolResult as AgentToolResult,
@@ -1309,6 +1312,7 @@ impl Approver for RecordingApprover {
                 "callId": req.call.id,
                 "tool": req.call.name,
                 "args": args,
+                "target": hearth_tool::call_target(&req.call),
                 "reason": req.reason,
             }),
         );
@@ -1474,15 +1478,100 @@ impl Approver for AlwaysApprover {
 }
 
 /// Ask on stderr and read one line from stdin. Used by --approve=prompt.
-struct PromptApprover;
+struct PromptApprover {
+    /// Each entry is `tool\0target`. A session consent is deliberately narrower
+    /// than "allow every call": the next edit to a different file asks again.
+    allowed: Mutex<HashSet<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApprovalAnswer {
+    Once,
+    Session,
+    Deny,
+}
+
+fn parse_approval_answer(raw: &str) -> ApprovalAnswer {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => ApprovalAnswer::Once,
+        "a" | "allow" | "session" => ApprovalAnswer::Session,
+        _ => ApprovalAnswer::Deny,
+    }
+}
+
+impl PromptApprover {
+    fn new() -> Self {
+        Self {
+            allowed: Mutex::new(HashSet::new()),
+        }
+    }
+
+    fn key(request: &ApprovalRequest) -> String {
+        format!(
+            "{}\u{0}{}",
+            request.call.name,
+            hearth_tool::call_target(&request.call)
+        )
+    }
+
+    fn remembered(&self, key: &str) -> bool {
+        self.allowed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    fn remember(&self, key: &str) {
+        self.allowed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_string());
+    }
+}
+
+fn denial_substitute(request: &ApprovalRequest, target: &str) -> String {
+    if request.reason.contains("outside the workspace") {
+        format!(
+            "use a workspace-relative path under {} instead of {target}, or rerun with --approve=always if this one call must cross the boundary",
+            request.call.workspace
+        )
+    } else {
+        format!(
+            "the call to {} on {target} was not run; narrow the target, fix the argument, or rerun with --approve=always",
+            request.call.name
+        )
+    }
+}
 
 impl Approver for PromptApprover {
     fn approve(&self, request: ApprovalRequest) -> std::result::Result<bool, String> {
+        let target = hearth_tool::call_target(&request.call);
+        let key = Self::key(&request);
         let mut stderr = std::io::stderr().lock();
+        if self.remembered(&key) {
+            let _ = writeln!(
+                stderr,
+                "hearth chat: approval: allow (session) {} {}",
+                request.call.name, target
+            );
+            return Ok(true);
+        }
+        let _ = writeln!(stderr, "hearth chat: approval needed");
+        let _ = writeln!(stderr, "  tool: {}", request.call.name);
+        let _ = writeln!(stderr, "  target: {target}");
+        let _ = writeln!(stderr, "  workspace: {}", request.call.workspace);
+        let _ = writeln!(
+            stderr,
+            "  reason: {}",
+            if request.reason.is_empty() {
+                "-"
+            } else {
+                request.reason.as_str()
+            }
+        );
         let _ = write!(
             stderr,
-            "hearth chat: approve tool={} in {}? {} [y/N] ",
-            request.call.name, request.call.workspace, request.reason
+            "  answer [y] once, [a] this target for the session, [N] deny: "
         );
         let _ = stderr.flush();
         let mut line = String::new();
@@ -1492,14 +1581,28 @@ impl Approver for PromptApprover {
         if n == 0 {
             return Err("cancelled: stdin closed".to_string());
         }
-        let answer = line.trim();
-        let yes = answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes");
+        let answer = parse_approval_answer(&line);
+        if answer == ApprovalAnswer::Session {
+            self.remember(&key);
+        }
         let _ = writeln!(
             stderr,
             "hearth chat: approval: {}",
-            if yes { "allow" } else { "deny" }
+            match answer {
+                ApprovalAnswer::Once => "allow",
+                ApprovalAnswer::Session => "allow (session)",
+                ApprovalAnswer::Deny => "deny",
+            }
         );
-        Ok(yes)
+        if answer == ApprovalAnswer::Deny {
+            let _ = writeln!(
+                stderr,
+                "hearth chat: denied: {}",
+                denial_substitute(&request, &target)
+            );
+            return Ok(false);
+        }
+        Ok(true)
     }
 }
 
@@ -1589,6 +1692,8 @@ struct ChatApproval {
     call_id: String,
     tool: String,
     decision: String,
+    target: String,
+    reason: String,
 }
 
 impl From<hearth_agent::TurnApproval> for ChatApproval {
@@ -1597,7 +1702,224 @@ impl From<hearth_agent::TurnApproval> for ChatApproval {
             call_id: value.call_id,
             tool: value.tool,
             decision: value.decision,
+            target: value.target,
+            reason: value.reason,
         }
+    }
+}
+
+/// How often a long turn says it is still alive, when it asks the operator to
+/// land the work, and when it says the turn already counts as long. All three
+/// are advisory: nothing here cancels a call, because a budget that silently
+/// kills a write is worse than a turn that runs long.
+const TURN_HEARTBEAT_MS: u64 = 15_000;
+const TURN_CHECKPOINT_MS: u64 = 60_000;
+/// The same two minutes `hearth habit` counts as a long turn. The checkpoint
+/// asks for a decision; this one says the review will see the turn as long, so
+/// the operator hears the threshold during the turn instead of in the next
+/// habit brief.
+const TURN_LANDING_MS: u64 = 120_000;
+
+/// The visible half of one turn's time budget. It is a pure state machine so a
+/// test can drive it without sleeping for a minute.
+struct TurnBudget {
+    turn: u32,
+    step: u32,
+    tool: String,
+    next_ms: u64,
+    checkpointed: bool,
+    landed: bool,
+}
+
+enum BudgetNotice {
+    Heartbeat,
+    Checkpoint,
+    Landing,
+}
+
+impl TurnBudget {
+    fn new() -> Self {
+        Self {
+            turn: 0,
+            step: 0,
+            tool: String::new(),
+            next_ms: TURN_HEARTBEAT_MS,
+            checkpointed: false,
+            landed: false,
+        }
+    }
+
+    fn observe(&mut self, view: &hearth_agent::EventView<'_>) {
+        if view.turn > 0 {
+            self.turn = view.turn;
+        }
+        if view.step > 0 {
+            self.step = view.step;
+        }
+        if view.is(&EventType::TOOL_CALL) {
+            if let Some(tool) = view
+                .payload
+                .and_then(|payload| payload.get("tool"))
+                .and_then(|value| value.as_str())
+            {
+                self.tool = tool.to_string();
+            }
+        } else if view.is(&EventType::TOOL_RESULT) {
+            // The next step has not started yet; do not claim a tool is still
+            // running when its result has already landed.
+            self.tool.clear();
+        }
+    }
+
+    fn poll(&mut self, elapsed_ms: u64) -> Option<(BudgetNotice, String)> {
+        // The two one-shot thresholds are deadlines, not ticks: a heartbeat that
+        // happened to fire just before 120s must not push the landing notice a
+        // whole interval past the threshold the habit review counts.
+        let checkpoint = !self.checkpointed && elapsed_ms >= TURN_CHECKPOINT_MS;
+        if checkpoint {
+            self.checkpointed = true;
+        }
+        let landing = !self.landed && elapsed_ms >= TURN_LANDING_MS;
+        if landing {
+            self.landed = true;
+        }
+        if !landing && !checkpoint && elapsed_ms < self.next_ms {
+            return None;
+        }
+        let seconds = elapsed_ms / 1000;
+        let tool = if self.tool.is_empty() {
+            "-"
+        } else {
+            self.tool.as_str()
+        };
+        let (notice, text) = match (landing, checkpoint) {
+            (true, _) => (
+                BudgetNotice::Landing,
+                format!(
+                    "hearth chat: LANDING elapsed={seconds}s turn={} step={} tool={tool}: this turn already counts as a long turn (>= {}s); stop starting new steps and report, or end the turn now (no deadline will cancel it)",
+                    self.turn,
+                    self.step,
+                    TURN_LANDING_MS / 1000
+                ),
+            ),
+            (false, true) => (
+                BudgetNotice::Checkpoint,
+                format!(
+                    "hearth chat: CHECKPOINT elapsed={seconds}s turn={} step={} tool={tool}: land the work before starting another step (no deadline will cancel the turn)",
+                    self.turn, self.step
+                ),
+            ),
+            (false, false) => (
+                BudgetNotice::Heartbeat,
+                format!(
+                    "hearth chat: elapsed={seconds}s turn={} step={} tool={tool} (checkpoint at {}s)",
+                    self.turn,
+                    self.step,
+                    TURN_CHECKPOINT_MS / 1000
+                ),
+            ),
+        };
+        self.next_ms = elapsed_ms.saturating_add(TURN_HEARTBEAT_MS);
+        Some((notice, text))
+    }
+
+    fn checkpointed(&self) -> bool {
+        self.checkpointed
+    }
+
+    fn landed(&self) -> bool {
+        self.landed
+    }
+}
+
+/// A background reporter for one turn. It is created only for an interactive
+/// stderr, so JSON reports and captured test output stay byte-for-byte quiet.
+struct TurnWatch {
+    state: Arc<Mutex<TurnBudget>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+    started: Instant,
+    enabled: bool,
+}
+
+impl TurnWatch {
+    fn start(enabled: bool) -> Self {
+        let started = Instant::now();
+        let state = Arc::new(Mutex::new(TurnBudget::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        if !enabled {
+            return Self {
+                state,
+                stop,
+                handle: None,
+                started,
+                enabled,
+            };
+        }
+        let handle = {
+            let state = Arc::clone(&state);
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(250));
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    let notice = {
+                        let mut budget = state.lock().unwrap_or_else(|e| e.into_inner());
+                        budget.poll(elapsed)
+                    };
+                    if let Some((_, line)) = notice {
+                        let mut stderr = std::io::stderr().lock();
+                        let _ = writeln!(stderr, "{line}");
+                        let _ = stderr.flush();
+                    }
+                }
+            })
+        };
+        Self {
+            state,
+            stop,
+            handle: Some(handle),
+            started,
+            enabled,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn listener(&self) -> Option<hearth_agent::dispatch::Listener> {
+        if !self.enabled {
+            return None;
+        }
+        let state = Arc::clone(&self.state);
+        Some(Arc::new(move |view: &hearth_agent::EventView<'_>| {
+            let mut budget = state.lock().unwrap_or_else(|e| e.into_inner());
+            budget.observe(view);
+        }))
+    }
+
+    /// Stop the reporter and print the final elapsed time. The join is what
+    /// guarantees no heartbeat can appear after the turn summary.
+    fn finish(mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let (checkpointed, landed) = {
+            let budget = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (budget.checkpointed(), budget.landed())
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "hearth chat: elapsed={}s total checkpoint={} landing={}",
+            self.started.elapsed().as_secs(),
+            if checkpointed { "yes" } else { "no" },
+            if landed { "yes" } else { "no" }
+        );
     }
 }
 
@@ -1863,7 +2185,7 @@ fn execute_turn(
         ApproveMode::Prompt => Some(Arc::new(RecordingApprover::new(
             Arc::clone(&store_log),
             session_id.to_string(),
-            Arc::new(PromptApprover),
+            Arc::new(PromptApprover::new()),
             "user",
             false,
         ))),
@@ -1977,6 +2299,17 @@ fn execute_turn(
     let _ = writeln!(stderr, "hearth chat: session={session_id}");
     let _ = writeln!(stderr, "hearth chat: log={}", log_path.display());
 
+    let watch = TurnWatch::start(!opts.json && std::io::stderr().is_terminal());
+    if watch.enabled() {
+        let _ = writeln!(
+            stderr,
+            "hearth chat: budget: elapsed every {}s, checkpoint at {}s, landing at {}s (advisory; nothing is cancelled)",
+            TURN_HEARTBEAT_MS / 1000,
+            TURN_CHECKPOINT_MS / 1000,
+            TURN_LANDING_MS / 1000
+        );
+    }
+
     let delta = Arc::new(Mutex::new(DeltaState {
         buffer: Vec::new(),
         wrote: false,
@@ -2039,7 +2372,11 @@ fn execute_turn(
     // looked up by that label and splitting the two is how they drift.
     crate::cachewire::apply(&mut agent_opts, cfg, &provider_name);
     crate::contextwire::apply(&mut agent_opts, cfg);
-    agent_opts.dispatch = crate::telemetry::dispatch(session_id, model, &provider_name);
+    let mut dispatch = crate::telemetry::dispatch(session_id, model, &provider_name);
+    if let Some(listener) = watch.listener() {
+        dispatch = dispatch.on_emit(listener);
+    }
+    agent_opts.dispatch = dispatch;
     // A goal round carries its reservation; the fence re-checks it at each step.
     if let Some(reservation) = fence {
         if goal_open {
@@ -2054,11 +2391,14 @@ fn execute_turn(
     let agent = Agent::new(agent_opts)
         .map_err(|e| runtime_error_str(stderr, &format!("agent: {}", e.message())))?;
     let (result, run_err) = agent.run(prompt);
+    watch.finish();
 
     let hearth_agent::TurnFacts {
         usage,
         approvals,
         ask_denied,
+        no_approver,
+        errors,
     } = hearth_agent::turn_facts(
         store.as_ref(),
         result.turn,
@@ -2085,6 +2425,25 @@ fn execute_turn(
         if let Some(uncached) = usage.uncached_input_tokens {
             usage_json["uncachedInputTokens"] = json!(uncached);
         }
+        let errors_json: Vec<Value> = errors
+            .iter()
+            .map(|error| {
+                json!({
+                    "code": error.code,
+                    "category": error.category,
+                    "retryable": error.retryable,
+                    "message": error.message,
+                    "nextAction": error.next_action,
+                })
+            })
+            .collect();
+        let no_approver_json = no_approver.as_ref().map(|denied| {
+            json!({
+                "callId": denied.call_id,
+                "tool": denied.tool,
+                "target": denied.target,
+            })
+        });
         let report = json!({
             "turn": result.turn,
             "reason": result.reason,
@@ -2094,6 +2453,8 @@ fn execute_turn(
             "events": appended,
             "tools": tool_names,
             "approvals": approvals,
+            "noApprover": no_approver_json,
+            "errors": errors_json,
         });
         let _ = writeln!(
             stdout,
@@ -2120,7 +2481,32 @@ fn execute_turn(
         usage.input_tokens + usage.output_tokens
     );
     if approve == ApproveMode::Never && ask_denied {
-        let _ = stderr.write_all(NO_APPROVER_HINT.as_bytes());
+        match &no_approver {
+            Some(denied) => {
+                let _ = writeln!(
+                    stderr,
+                    "hearth chat: {} needed approval for {} but --approve=never refused it: rerun with --approve=prompt to answer it, or --approve=always to allow every call (the turn itself succeeded)",
+                    denied.tool, denied.target
+                );
+            }
+            None => {
+                let _ = stderr.write_all(NO_APPROVER_HINT.as_bytes());
+            }
+        }
+    }
+    for error in &errors {
+        let _ = writeln!(
+            stderr,
+            "hearth chat: error category={} code={} retryable={} next={}",
+            error.category,
+            if error.code.is_empty() {
+                "-"
+            } else {
+                error.code.as_str()
+            },
+            error.retryable,
+            error.next_action
+        );
     }
 
     // The model may have called the `memory` tool during the turn; it often
@@ -2187,6 +2573,87 @@ mod tests {
         ));
         let store = Arc::new(Store::open(&path, hearth_session::Options::default()).unwrap());
         (store, path)
+    }
+
+    /// The habit brief counts a turn over two minutes as long, so the turn has
+    /// to say that out loud while it is still running. The landing notice is
+    /// one-shot and pending heartbeats between the checkpoint and it must not
+    /// swallow the tick that would have carried it.
+    #[test]
+    fn turn_budget_says_when_it_reaches_the_long_turn_threshold() {
+        let mut budget = TurnBudget::new();
+        assert!(budget.poll(15_000).is_some());
+        let (notice, _) = budget.poll(60_000).expect("60s is the checkpoint");
+        assert!(matches!(notice, BudgetNotice::Checkpoint));
+        assert!(!budget.landed());
+
+        let (notice, line) = budget.poll(119_999).expect("the tick before 120s");
+        assert!(matches!(notice, BudgetNotice::Heartbeat), "{line}");
+
+        let (notice, line) = budget.poll(120_000).expect("120s is the landing notice");
+        assert!(matches!(notice, BudgetNotice::Landing));
+        assert!(line.contains("LANDING"), "{line}");
+        assert!(line.contains("elapsed=120s"), "{line}");
+        assert!(line.contains(">= 120s"), "{line}");
+        assert!(budget.landed());
+
+        // One-shot: a later tick is an ordinary heartbeat again.
+        let (notice, line) = budget.poll(135_000).expect("heartbeats continue");
+        assert!(matches!(notice, BudgetNotice::Heartbeat), "{line}");
+    }
+
+    #[test]
+    fn turn_budget_names_the_step_tool_and_the_sixty_second_checkpoint() {
+        let payload = json!({"tool": "fs_edit"});
+        let view = hearth_agent::EventView::new(&EventType::TOOL_CALL, 3, 2, Some(&payload));
+        let mut budget = TurnBudget::new();
+        budget.observe(&view);
+
+        assert!(
+            budget.poll(14_999).is_none(),
+            "no notice before the first tick"
+        );
+        let (notice, line) = budget.poll(15_000).expect("15s is the first heartbeat");
+        assert!(matches!(notice, BudgetNotice::Heartbeat));
+        assert!(line.contains("elapsed=15s"), "{line}");
+        assert!(line.contains("turn=3 step=2 tool=fs_edit"), "{line}");
+
+        let (notice, line) = budget.poll(60_000).expect("60s is the checkpoint");
+        assert!(matches!(notice, BudgetNotice::Checkpoint));
+        assert!(line.contains("CHECKPOINT"), "{line}");
+        assert!(line.contains("land the work"), "{line}");
+        assert!(budget.checkpointed());
+
+        // A result clears the tool; the next heartbeat must not pretend the
+        // edit is still running.
+        let result = json!({"tool": "fs_edit"});
+        let view = hearth_agent::EventView::new(&EventType::TOOL_RESULT, 3, 2, Some(&result));
+        budget.observe(&view);
+        let (_, line) = budget
+            .poll(75_000)
+            .expect("heartbeats continue after the checkpoint");
+        assert!(line.contains("tool=-"), "{line}");
+    }
+
+    #[test]
+    fn approval_answers_are_explicit_and_session_consent_is_narrow() {
+        assert_eq!(parse_approval_answer("y"), ApprovalAnswer::Once);
+        assert_eq!(parse_approval_answer("YES"), ApprovalAnswer::Once);
+        assert_eq!(parse_approval_answer("a"), ApprovalAnswer::Session);
+        assert_eq!(parse_approval_answer("n"), ApprovalAnswer::Deny);
+        assert_eq!(parse_approval_answer(""), ApprovalAnswer::Deny);
+
+        let request = ApprovalRequest {
+            call: ToolCall::new("c1", "fs_edit", json!({"path": "src/main.rs"}), "C:/ws"),
+            reason: "path is outside the workspace".to_string(),
+        };
+        let approver = PromptApprover::new();
+        let key = PromptApprover::key(&request);
+        assert!(!approver.remembered(&key));
+        approver.remember(&key);
+        assert!(approver.remembered(&key));
+        assert!(!approver.remembered("fs_edit\u{0}src/other.rs"));
+        assert!(denial_substitute(&request, "src/main.rs").contains("workspace-relative path"));
     }
 
     /// An approver that always fails with a specific message — no real provider.
@@ -2577,8 +3044,17 @@ mod tests {
                 "s-test",
                 1,
                 1,
+                EventType::TOOL_CALL,
+                json!({"callId": "c1", "tool": "fs_read", "args": {"path": "notes.md"}}),
+            ))
+            .unwrap();
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
                 EventType::APPROVAL_REQUEST,
-                json!({"approvalId": "a1", "callId": "c1", "tool": "fs_read"}),
+                json!({"approvalId": "a1", "callId": "c1", "tool": "fs_read", "target": "notes.md"}),
             ))
             .unwrap();
         store
@@ -2596,7 +3072,22 @@ mod tests {
                 1,
                 1,
                 EventType::TOOL_RESULT,
-                json!({"ok": false, "code": hearth_tool::executor::CODE_NO_APPROVER}),
+                json!({"callId": "c1", "ok": false, "code": hearth_tool::executor::CODE_NO_APPROVER}),
+            ))
+            .unwrap();
+        store
+            .append(&step_event(
+                "s-test",
+                1,
+                1,
+                EventType::ERROR,
+                json!({
+                    "message": "agent: turn exceeded 3 steps",
+                    "code": "max_steps",
+                    "retryable": false,
+                    "category": "terminal",
+                    "nextAction": "split the task"
+                }),
             ))
             .unwrap();
         // Another turn must not leak into this turn's facts.
@@ -2618,7 +3109,16 @@ mod tests {
         assert_eq!(facts.approvals[0].call_id, "c1");
         assert_eq!(facts.approvals[0].tool, "fs_read");
         assert_eq!(facts.approvals[0].decision, "allow");
+        assert_eq!(facts.approvals[0].target, "notes.md");
         assert!(facts.ask_denied);
+        let denied = facts
+            .no_approver
+            .expect("the refused call keeps its target");
+        assert_eq!(denied.tool, "fs_read");
+        assert_eq!(denied.target, "notes.md");
+        assert_eq!(facts.errors.len(), 1, "the turn's error is classified");
+        assert_eq!(facts.errors[0].category, "terminal");
+        assert_eq!(facts.errors[0].code, "max_steps");
 
         store.close().unwrap();
         let _ = std::fs::remove_file(path);

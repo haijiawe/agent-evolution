@@ -128,6 +128,23 @@ enum Check {
         #[serde(default, rename = "liveOnly")]
         live_only: bool,
     },
+    /// Run the current `hearth` binary with these arguments in the workspace.
+    /// This is the only check the agent cannot satisfy by writing a file: a
+    /// command that the binary does not implement fails even if the agent
+    /// fabricates the expected output file.
+    Command {
+        /// Report label, not a filesystem path.
+        path: String,
+        argv: Vec<String>,
+        #[serde(default, rename = "expectExit")]
+        expect_exit: Option<i32>,
+        #[serde(default, rename = "stdoutContains")]
+        stdout_contains: Vec<String>,
+        #[serde(default, rename = "stderrContains")]
+        stderr_contains: Vec<String>,
+        #[serde(default, rename = "liveOnly")]
+        live_only: bool,
+    },
     NotExists {
         path: String,
         #[serde(default, rename = "liveOnly")]
@@ -145,6 +162,7 @@ impl Check {
             | Check::CsvRows { live_only, .. }
             | Check::Docx { live_only, .. }
             | Check::Xlsx { live_only, .. }
+            | Check::Command { live_only, .. }
             | Check::NotExists { live_only, .. } => *live_only,
         }
     }
@@ -158,6 +176,7 @@ impl Check {
             | Check::CsvRows { path, .. }
             | Check::Docx { path, .. }
             | Check::Xlsx { path, .. }
+            | Check::Command { path, .. }
             | Check::NotExists { path, .. } => path,
         }
     }
@@ -1441,13 +1460,77 @@ fn render_live_human(stdout: &mut dyn Write, doc: &LiveRunReport<'_>) {
 }
 
 fn cards() -> Result<Vec<TaskCard>, String> {
-    let mut cards = Vec::with_capacity(CARDS.len());
+    if let Some(dir) = general_card_dir() {
+        return cards_from_dir(&dir);
+    }
+    cards_from_texts(CARDS.iter().map(|text| (*text).to_string()).collect())
+}
+
+/// A checkout may grow its own cards after the binary was compiled. Prefer the
+/// `tests/golden/general` directory of the nearest checkout above the working
+/// directory, and fall back to the embedded eight for an installed binary that
+/// is not sitting in a repository.
+fn general_card_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("HEARTH_GENERAL_CARDS") {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            return Some(path);
+        }
+        return None;
+    }
+    let cwd = std::env::current_dir().ok()?;
+    for ancestor in cwd.ancestors() {
+        let candidate = ancestor.join("tests").join("golden").join("general");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn cards_from_dir(dir: &Path) -> Result<Vec<TaskCard>, String> {
+    let mut texts = Vec::new();
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|err| format!("read {}: {err}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name != "baseline.json")
+                .unwrap_or(false)
+        })
+        .collect();
+    entries.sort();
+    for path in entries {
+        let text =
+            fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+        texts.push((path.display().to_string(), text));
+    }
+    if texts.is_empty() {
+        return Err(format!("no general cards in {}", dir.display()));
+    }
+    cards_from_named_texts(texts)
+}
+
+fn cards_from_texts(texts: Vec<String>) -> Result<Vec<TaskCard>, String> {
+    cards_from_named_texts(
+        texts
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| (format!("card {}", index + 1), text))
+            .collect(),
+    )
+}
+
+fn cards_from_named_texts(texts: Vec<(String, String)>) -> Result<Vec<TaskCard>, String> {
+    let mut cards = Vec::with_capacity(texts.len());
     let mut ids = BTreeMap::new();
-    for (index, text) in CARDS.iter().enumerate() {
-        let card: TaskCard = serde_json::from_str(text)
-            .map_err(|err| format!("card {} does not parse: {err}", index + 1))?;
+    for (index, (name, text)) in texts.iter().enumerate() {
+        let card: TaskCard =
+            serde_json::from_str(text).map_err(|err| format!("{name} does not parse: {err}"))?;
         if card.id.trim().is_empty() {
-            return Err(format!("card {} has an empty id", index + 1));
+            return Err(format!("{name} has an empty id"));
         }
         if ids.insert(card.id.clone(), index).is_some() {
             return Err(format!("card id {:?} is used twice", card.id));
@@ -1752,6 +1835,46 @@ fn run_check(workspace: &Path, check: &Check) -> Result<(), String> {
             }
             Ok(())
         }
+        Check::Command {
+            argv,
+            expect_exit,
+            stdout_contains,
+            stderr_contains,
+            ..
+        } => {
+            let exe = std::env::current_exe()
+                .map_err(|err| format!("cannot find the current hearth binary: {err}"))?;
+            let output = std::process::Command::new(&exe)
+                .args(argv)
+                .current_dir(workspace)
+                .output()
+                .map_err(|err| format!("cannot run {}: {err}", exe.display()))?;
+            let code = output.status.code().unwrap_or(-1);
+            let expected = expect_exit.unwrap_or(0);
+            if code != expected {
+                let tail = one_line(&format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+                return Err(format!(
+                    "command exited {code}, expected {expected}; output: {tail}"
+                ));
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for needle in stdout_contains {
+                if !stdout.contains(needle) {
+                    return Err(format!("stdout does not contain {needle:?}"));
+                }
+            }
+            for needle in stderr_contains {
+                if !stderr.contains(needle) {
+                    return Err(format!("stderr does not contain {needle:?}"));
+                }
+            }
+            Ok(())
+        }
         Check::NotExists { .. } => {
             if path.exists() {
                 Err("the file exists, but this card says it must not".to_string())
@@ -1838,14 +1961,58 @@ mod tests {
     #[test]
     fn every_card_parses_and_has_a_unique_id() {
         let cards = cards().expect("cards");
-        assert_eq!(cards.len(), 8);
-        assert_eq!(
-            cards
-                .iter()
-                .map(|card| card.id.as_str())
-                .collect::<Vec<_>>(),
-            ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]
-        );
+        assert!(cards.len() >= 8);
+        let mut ids = cards
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), cards.len(), "card ids must be unique");
+        for baseline in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] {
+            assert!(
+                ids.contains(&baseline),
+                "the embedded baseline card {baseline} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn a_checkout_can_add_a_card_without_recompiling_the_embedded_list() {
+        let dir = unique_base();
+        fs::create_dir_all(&dir).expect("card dir");
+        fs::write(
+            dir.join("g9-test.json"),
+            r#"{
+              "id": "G9",
+              "title": "A ninth card",
+              "kind": "data",
+              "summary": "one new card",
+              "prompt": "write answer.txt",
+              "allowedTools": ["fs_write"],
+              "budget": {"steps": 2, "toolCalls": 1},
+              "requires": ["fs_write"],
+              "seeds": {},
+              "fixture": {"answer.txt": "ok\n"},
+              "checks": [{"kind": "contains", "path": "answer.txt", "text": "ok"}]
+            }"#,
+        )
+        .expect("card");
+        fs::write(dir.join("baseline.json"), r#"{"mode":"general-live"}"#).expect("baseline");
+        let cards = cards_from_dir(&dir).expect("load cards");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, "G9");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_command_check_parses_as_a_live_only_check() {
+        let check: Check = serde_json::from_str(
+            r#"{"kind":"command","path":"office read --sheet","argv":["office","read","x.xlsx","--sheet","Budget","--json"],"stdoutContains":["Budget"],"liveOnly":true}"#,
+        )
+        .expect("command check");
+        assert!(check.live_only());
+        assert_eq!(check.path(), "office read --sheet");
     }
 
     fn fake_live_report(id: &str, attempt: usize, passed: bool) -> LiveTaskReport {
@@ -2218,7 +2385,21 @@ mod tests {
                 "{} fixture failed: {:?}",
                 card.id, report.failures
             );
-            assert!(report.checks > 0, "{} ran no checks", card.id);
+            let offline_checks = card
+                .checks
+                .iter()
+                .filter(|check| !check.live_only())
+                .count();
+            if offline_checks > 0 {
+                assert!(report.checks > 0, "{} ran no checks", card.id);
+            } else {
+                assert_eq!(
+                    report.checks, 0,
+                    "{} has only live-only checks and must run none offline",
+                    card.id
+                );
+                assert!(report.skipped > 0, "{} skipped nothing", card.id);
+            }
         }
     }
 
@@ -2362,7 +2543,11 @@ mod tests {
 
     #[test]
     fn a_live_check_runs_the_live_only_rule_too() {
-        let card = cards().expect("cards").remove(1);
+        let card = cards()
+            .expect("cards")
+            .into_iter()
+            .find(|card| card.id == "G2")
+            .expect("G2");
         let base = unique_base();
         let workspace = base.join("workspace");
         fs::create_dir_all(&workspace).expect("workspace");

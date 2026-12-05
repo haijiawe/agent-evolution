@@ -193,12 +193,22 @@ stdout/stderr 的分工是契约：
   问题，都是诊断，不是答案。
 - **stderr** 承载每一条诊断，一行一条，全部以 `hearth chat: ` 开头。给了 `--ssh` 时，
   先是 `remote shell on <target> at <workspace>; the fs.* tools still use the local workspace`（带 `--ssh-fs` 时末句是 `fs_* tools operate on that host`）。顺序是：
-  `model={id} sandbox={mode} tools={n} approve={mode}`、`session=`、`log=`，然后是
-  `turn={n} steps={n} reason={r} usage in={n} out={n} total={n}`，然后在这一轮失败时给一条
-  一行的失败诊断，再然后——仅当某次工具调用因为 `--approve=never` 留下没人可问而被拒时——一条
-  提示行，点名 `--approve=always` 和 `--approve=prompt`。只要这一轮开始了，汇总行就会打印，
-  包括失败与 Ctrl+C 的情形。在 `--approve=prompt` 下问到并作答的审批也走 stderr，每条之后跟
-  `hearth chat: approval: allow` 或 `hearth chat: approval: deny`。
+  `model={id} sandbox={mode} tools={n} approve={mode}`、`session=`、`log=`，然后——仅当 stderr
+  是终端且没有 `--json`——`budget: elapsed every 15s, checkpoint at 60s, landing at 120s (advisory; nothing is cancelled)`，
+  然后是 `turn={n} steps={n} reason={r} usage in={n} out={n} total={n}`，然后在这一轮失败时给一条
+  一行的失败诊断，再然后为本轮每个运行时 `error` 事件给一行
+  `error category=… code=… retryable=… next=…`，再然后——仅当某次工具调用因为
+  `--approve=never` 留下没人可问而被拒时——一条提示行，点名工具与目标，并指向
+  `--approve=prompt` 与 `--approve=always`。只要这一轮开始了，汇总行就会打印，包括失败与
+  Ctrl+C 的情形。交互式长回合还会每 15 秒打印
+  `hearth chat: elapsed=15s turn=… step=… tool=…`，在 60 秒时打印一次
+  `hearth chat: CHECKPOINT elapsed=60s …`，并在 120 秒时打印一次
+  `hearth chat: LANDING elapsed=120s …`；checkpoint 与 landing 都只是提醒，永不取消调用。
+  最后一行同时报告两者：
+  `hearth chat: elapsed=…s total checkpoint=yes|no landing=yes|no`。在
+  `--approve=prompt` 下问到并作答的审批也走 stderr，每条之后跟
+  `hearth chat: approval: allow`、`hearth chat: approval: allow (session)` 或
+  `hearth chat: approval: deny`。
 - 因此 `hearth chat "q" > answer.txt` 只捕获答案，而 `2> err.txt` 只捕获诊断（加上任何工具或
   审批文本）。
 
@@ -540,7 +550,7 @@ receipt 在打开 store 时清理，不是每次调用都扫。超过 30 天的 
 | --- | --- | --- |
 | `never`（默认） | 无 | 不用问任何人就直接拒绝这次请求。`tool/result` 里 `ok=false`、`code="no_approver"`，并且**没有** `approval/request` 或 `approval/decision` 被记录——没人被问过，所以没有什么可记。汇总行之后会打印一行 stderr 提示（`--approve=always` / `--approve=prompt`）。 |
 | `always` | 放行一切 | `approval/request`，然后 `approval/decision`，其中 `decidedBy="flag:--approve=always"`、`decision="allow"`。 |
-| `prompt` | 人 | 每次请求在 stderr 上问一个问题，`hearth chat: approve tool={name} in {workspace}? args=… [y/N] `，然后从 stdin 读一行：`y` 或 `yes`（不区分大小写）放行，其他任何东西——包括 EOF——都拒绝。`decidedBy="user"`。一次拒绝是 `code="denied_refused"`。 |
+| `prompt` | 人 | 每次请求在 stderr 上打一块：`hearth chat: approval needed`，然后 `tool:`、`target:`、`workspace:`、`reason:`，再然后 `answer [y] once, [a] this target for the session, [N] deny: `。从 stdin 读一行：`y` 或 `yes` 放行一次，`a` 或 `always` 在本进程余下时间里放行同一工具同一目标，其他任何东西——包括 EOF——都拒绝并打印一条具体替代。`decidedBy="user"`。一次拒绝是 `code="denied_refused"`。 |
 
 `--approve=prompt` 要求 stdin 是一个终端。在管道、重定向或 `go test` 之下它是用法错误：
 退出 `2`，stderr 上带着
@@ -587,11 +597,21 @@ stdout 上一个 JSON 对象，紧凑（无缩进），后面跟一个 `\n`：
 | `approvals` | array of object | 这一轮内做出的审批，按事件顺序；没有时是 `[]`，从不是 `null`。 |
 | `approvals[].callId` | string | 这条审批所回答的 `tool/call` id。 |
 | `approvals[].tool` | string | 工具名，例如 `shell`。 |
+| `approvals[].target` | string | 这次决定覆盖的具体目标：路径、命令、模式，或压缩后的 JSON 兜底（最多 160 个字符）。 |
 | `approvals[].decision` | string 枚举 | `allow` 或 `deny`，与记录在 `approval/decision` 里的一致。 |
+| `noApprover` | object 或 `null` | 本轮第一次因没有审批者（`--approve=never`）被拒的请求：`{callId, tool, target}`。没人被留下未回答时为 `null`。 |
+| `errors` | array of object | 本轮的运行时 `error` 事件，按顺序；没有时是 `[]`，从不是 `null`。 |
+| `errors[].code` | string | `events-v1` §4 里的错误码；缺失时是 `error`。 |
+| `errors[].category` | string 枚举 | `retryable`、`configuration` 或 `terminal`。 |
+| `errors[].retryable` | boolean | 同一个调用原样重试是否可能成功。 |
+| `errors[].message` | string | 诊断文本。 |
+| `errors[].nextAction` | string | 给操作者的一个具体下一步。 |
 
 `tools` 是被*宣告*的东西，不是跑过的东西；模型可能一个都不用。`approvals` 只列这一轮内做出的
 决定——因缺少审批者而被拒绝的一次请求（`--approve=never`）不算，因为没人被问过。做出决定的
-一方（`decidedBy`）留在事件日志里，这里不重复。
+一方（`decidedBy`）留在事件日志里，这里不重复。`noApprover` 是那个没人回答的请求：它点名
+审批提示本来会显示的目标，所以脚本能区分“被策略拒绝”和“没人可问”。`errors` 携带持久
+`error` 事件里的分类；新事件会记录 `category` 与 `nextAction`，旧日志由报告按错误码兜底。
 
 这个对象在**每一条**开始过轮次的路径上都会被写出——包括 `reason` 为 `error` 与 `cancelled` 的
 情形——并且在这种模式下它是 stdout 上唯一的东西（答案不再同时流式输出）。退出码仍然遵循下面
@@ -1047,10 +1067,10 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 `web_fetch`，只有配置了 `search` 才出现 `web_search`。评分是本地归一化的精确匹配，
 不是官方 leaderboard scorer。
 
-`--general` 选中 `tests/golden/general/` 里的 G1–G8 通用任务卡。不带 `--live` 时，它把
-每张卡的 `seeds` 与 `fixture` 写进临时工作区，再对它们跑卡里的检查。**不调用任何模型**，
-所以报告写 `agent=not-run`；一个 `PASS` 证明的是卡、fixture 与检查器彼此一致，不是 agent
-能做这个任务。标了 `liveOnly` 的检查会被跳过并计数。
+`--general` 选中通用任务卡：内嵌的 G1–G8，加上 `tests/golden/general/` 里的任何额外
+JSON 卡。不带 `--live` 时，它把每张卡的 `seeds` 与 `fixture` 写进临时工作区，再对它们
+跑卡里的检查。**不调用任何模型**，所以报告写 `agent=not-run`；一个 `PASS` 证明的是卡、
+fixture 与检查器彼此一致，不是 agent 能做这个任务。标了 `liveOnly` 的检查会被跳过并计数。
 
 带 `--live` 时，`--general` 加载配置里的 provider，把同一批卡交给真实 agent、会话存储与
 工具执行器。工作区里只写 `seeds`，`fixture` 永不进入 live 工作区。工具面收窄到卡里的
@@ -1059,6 +1079,19 @@ provider，可能花 token。web 工具沿用同一份配置：net client 构造
 （G5）逐轮跑在同一个工作区和同一份会话日志上；工具预算跨轮共享。这个模式会花 token，
 也可能在临时工作区里运行真实程序；一个 live `PASS` 只说明一个模型在一台机器上的这一轮，
 不是基准排名。`--general` 不能与 `--gaia` 或 `--live-task` 同用。
+
+卡里可以带 `command` 检查，用来证明 CLI 能力，而不是证明文件形状：
+
+```json
+{"kind":"command","path":"office read --sheet Budget",
+ "argv":["office","read","budget.xlsx","--sheet","Budget","--json"],
+ "expectExit":0,"stdoutContains":["Budget","Hosting","Domain"],
+ "stderrContains":[],"liveOnly":true}
+```
+
+运行器以卡工作区为 `current_dir` 启动当前这个 Hearth 可执行文件，再检查退出码和要求的
+子串。`path` 是报告标签，不是文件路径。命令检查通常是 `liveOnly: true`，因为它证明的是
+活着的二进制真的做了这件事；离线 fixture 运行会跳过它。它没有超时：命令挂起，评测就挂起。
 
 `--repeat <n>` 把每张选中的卡跑 `n` 次（`1..=10`），每次尝试单独报告。退出码仍覆盖所有
 尝试：一次失败就让命令失败，所以一次侥幸通过不能掩盖一张不稳定的卡。
@@ -1100,9 +1133,9 @@ hearth eval [flags]
 | 旗标 | 类型 | 默认 | 含义 |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | stdout 上输出一个 JSON 对象，而不是给人读的报告。 |
-| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--general` 时列出 G1–G8 卡；带 `--live` 时列出 live 任务。 |
+| `--list` | bool | `false` | 列出任务名与说明，不运行任何任务。带 `--general` 时列出已加载的卡（内嵌 G1–G8 加额外卡）；带 `--live` 时列出 live 任务。 |
 | `--task <name>` | string | 全部任务 | 只跑这个任务；也接受 `--task=<name>`。带 `--general` 时是卡 id，例如 `G2`（大小写不敏感）。 |
-| `--general` | bool | `false` | 跑 G1–G8 通用任务卡。默认离线 fixture 检查；带 `--live` 时用真实模型运行，工具面收窄并使用卡的预算。不能与 `--gaia` 或 `--live-task` 同用。 |
+| `--general` | bool | `false` | 跑已加载的通用任务卡（内嵌 G1–G8 加额外卡）。默认离线 fixture 检查；带 `--live` 时用真实模型运行，工具面收窄并使用卡的预算。不能与 `--gaia` 或 `--live-task` 同用。 |
 | `--live` | bool | `false` | 使用配置里的真实 provider，而不是脚本化 provider。 |
 | `--model <id>` | string | 配置 `model` | `--live` 或 `--gaia` 的模型覆盖。必须与 `--live` 或 `--gaia` 同用。 |
 | `--live-task <n>` | string | 全部 live 任务 | 只跑这个 live 任务：`read_file`、`write_file` 或 `answer`。必须与 `--live` 同用。 |
@@ -1708,7 +1741,7 @@ hearth job stop [--workspace <dir>] [--json]
 它们。
 
 ```text
-hearth office read <path> [--json]
+hearth office read <path> [--sheet <name>] [--json]
 hearth office write <path> --spec <file|-> [--json]
 ```
 
@@ -1729,6 +1762,10 @@ hearth office write <path> --spec <file|-> [--json]
 `--json` 时打印一个对象，始终有 `path`、`format`、`bytes`，并按非空与否附带
 `paragraphs`（字符串数组）、`tables`（表格数组，每个表格是行数组，每行是单元格字符串
 数组）、`sheets`（`name`、`rows`）和 `slides`（`index`、`text`）。
+
+带 `--sheet <name>` 时，`read` 只返回这个 XLSX sheet。名字必须存在；不存在是用法错误
+（退出 `2`），对非 XLSX 文件使用 `--sheet` 会被拒绝。这个旗标只筛选 sheet，不求值公式；
+公式仍以 `=` 开头的字符串返回。
 
 `write` 必须给 `--spec`。spec 是一个 JSON 对象：
 
@@ -2560,8 +2597,45 @@ hearth self repair <brief-dir> [--model <id>] [--task <id>]
                    [--verify <command> | --no-verify]
                    [--apply] [--dry-run] [--json]
 
+hearth self cycle --task <id> [--model <id>] [--rounds <n>]
+                   [--verify <command> | --no-verify]
+                   [--apply] [--out <dir>] [--dry-run] [--json]
+
+hearth self evolve [--baseline <file>] [--model <id>] [--rounds <n>]
+                   [--verify <command> | --no-verify]
+                   [--apply] [--restore] [--no-tag] [--out <dir>]
+                   [--ledger <file> | --no-ledger] [--dry-run] [--json]
+
+hearth self grow --from <card> [--card <file>] [--model <id>]
+                [--verify <command> | --no-verify]
+                [--apply] [--no-tag] [--out <dir>]
+                [--ledger <file> | --no-ledger] [--dry-run] [--json]
+
+hearth self skill --from <card> --name <slug> [--model <id>]
+                  [--smoke-card <card>] [--verify <command> | --no-verify]
+                  [--apply] [--no-tag] [--out <dir>]
+                  [--ledger <file> | --no-ledger] [--dry-run] [--json]
+
+hearth self history [--ledger <file>] [--all] [--json]
+
+hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
+                  [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
+                  [--exclude-self] [--exclude-session <id>] [--json]
+
+hearth self habit --evolve [--sessions <dir>] [--days <n>] [--limit <n>]
+                  [--out <dir>] [--friction <id>]
+                  [--model <id>] [--verify <command> | --no-verify]
+                  [--apply] [--recheck] [--ledger <file> | --no-ledger]
+                  [--no-tag] [--dry-run] [--json]
+
 hearth self --help
 hearth self repair --help
+hearth self cycle --help
+hearth self evolve --help
+hearth self grow --help
+hearth self skill --help
+hearth self history --help
+hearth self habit --help
 ```
 
 `<brief-dir>` 可以是一份 Markdown 简报，也可以是一个目录。目录按 `index.md` 加上其余
@@ -2589,10 +2663,12 @@ hearth self repair --help
    `powershell -File`，其余走 `powershell -Command`。
 7. 如果给了 `--task <id>`，或者能从简报的 `[G6 attempt 1]` 链接里唯一推断出一张卡，
    就在工作树里复测：
-   `cargo run -q -p hearth-cli -- eval --general --live --task <id> --model <id>
-   --keep`。这会编译工作树源码，而不是跑主 checkout 的旧二进制。简报里出现两张不同的
-   卡时不推断。工作树里没有 `crates/cli/Cargo.toml` 时跳过卡片复测并给出原因，而不是让
-   整次修复失败：复测是 Hearth 自己的 eval，不是通用测试运行器。
+   `cargo run --target-dir <run-root>/eval-target -q -p hearth-cli -- eval --general
+   --live --task <id> --model <id> --keep`。独立的 target 目录避免复测覆盖正在运行的
+   `hearth` 可执行文件（Windows 上不能替换运行中的 exe），也确保编译的是工作树源码，
+   而不是主 checkout 的旧二进制。简报里出现两张不同的卡时不推断。工作树里没有
+   `crates/cli/Cargo.toml` 时跳过卡片复测并给出原因，而不是让整次修复失败：复测是
+   Hearth 自己的 eval，不是通用测试运行器。
 8. 只有修复回合退出 0、工作树确有改动、并且每一个实际跑过的检查都通过，才报告 `ok`。
    被跳过的检查是 `SKIP`，永远不是 `OK`。
 
@@ -2667,13 +2743,237 @@ self repair: ok
 
 被跳过的检查 `"ran": false`，原因在 `tail` 里。没有改动时 `patch` 不出现。
 
+### `hearth self cycle`
+
+`hearth self cycle --task <id>` 是这条闭环的编排半段：跑一张 live 卡，把失败写成简报，
+调用 `self repair`，并在验证过的修复被合并后可选地再来一轮。没有简报就不修复；第一轮
+已经通过时也不会硬造一个失败。
+
+命令从 checkout 的源码跑卡，不跑旧二进制：
+
+```text
+cargo run --target-dir <out>\eval-target -q -p hearth-cli -- eval --general --live --task <id> --brief <out>\round-NN --keep --json
+```
+
+不在 Hearth checkout 里时，退回用当前可执行文件跑同样的 `eval` 参数。独立的 target
+目录避免评测覆盖正在运行的 `hearth` 可执行文件（Windows 上不能替换运行中的 exe），
+并且跨轮复用。
+
+`eval` 退出 0，循环以 `passed` 结束，不再启动修复回合。非 0 退出时，轮次目录下必须有一份
+`index.md`（通常是带时间戳的子目录）。最新的那个目录会交给 `self repair`，并带上
+`--task <id> --json`，以及请求的 `--verify`/`--no-verify` 和 `--apply`。修复成功但没有
+`--apply` 时以 `proposal` 结束：验证过的补丁留在工作树里，命令退出 0。带 `--apply` 时，
+下一轮会从合并后的 checkout 重跑这张卡；遇到第一次通过或达到 `--rounds`（1–5）就停。
+
+每一轮在 `<out>\round-NN` 下写 `eval.json`、`eval.log` 和生成的简报。修复工作树会保留
+供检查。评测失败却没有简报、修复失败，或报告不可读，循环以退出码 1 结束；最后一轮的
+日志就是证据。
+
+```json
+{
+  "ok": true,
+  "dryRun": false,
+  "task": "G6",
+  "model": "auto/hy4flash-free",
+  "maxRounds": 1,
+  "result": "proposal",
+  "applied": false,
+  "runRoot": "…\\hearth-cycle\\…",
+  "rounds": [
+    {
+      "round": 1,
+      "evalExit": 1,
+      "evalPassed": false,
+      "brief": "…\\round-01\\2026-12-05T04-20-00Z-1234-000",
+      "evalLog": "…\\round-01\\eval.log",
+      "repairExit": 0,
+      "repair": {"ok": true, "applied": false}
+    }
+  ]
+}
+```
+
+完整的 repair 对象嵌在 `rounds[].repair` 下，所以循环报告带着和单次命令一样的补丁、
+验证与评测证据。
+
+### `hearth self evolve`
+
+`hearth self evolve` 是全量版循环：带着 baseline 跑完所有 general-live 卡，从 JSON
+报告里取第一张失败卡，调用 `self repair`，然后在修复工作树里**重跑全部卡**。不是单卡
+过了就合并；必须整套卡和 baseline gate 都过。
+
+`--baseline` 可以省略。省略时使用按仓库分键的
+`<data-dir>/evolve/baselines/<repo>-<hash8>.json`。如果这个文件不存在，先跑一次全量
+live 并记录到那里；没有通过的全量运行永远不会被接受为 baseline，所以结果是
+`baseline-failed`。报告里的 `baselineRecorded` 表示这次是否新记了 baseline，
+`baselineLog` 保存那次记录运行的日志。
+
+```text
+cargo run --target-dir <target> -q -p hearth-cli -- eval --general --live --baseline <file> --gate --history <out>\round-NN\history --brief <out>\round-NN --keep --json
+```
+
+首轮必须留下 `eval.json`；`tasks[].id` 里第一张 `passed=false` 的卡就是交给 repair 的卡。
+baseline 不存在、gate 失败但没有失败卡、或简报缺失，都是 `eval-failed`，不改任何文件。
+修复后的全量评测从工作树跑，不从主 checkout 跑，并且要求卡总数相同、`passed` 严格增加。
+`not-stronger` 和 `regressed` 都不会合并，工作树保留。
+
+不带 `--apply` 时，验证过的修复以 `proposal` 结束；带 `--apply` 时，只有修复后的全量
+评测通过才会 fast-forward 合并。`--rounds` 从合并后的 checkout 再来一轮，遇到第一次
+通过或达到上限（1–5）就停。嵌套的 `post` 目录保存全量证据；每次评测还会在自己的
+`history/` 下写一份历史 JSON。
+
+每次运行都会往 `<data-dir>/evolve/ledger.jsonl` 追加一行；`--no-ledger` 关闭，
+`--ledger` 换文件。条目按仓库路径、baseline 路径、模型和卡总数分键。只有 `applied`
+条目会抬高下限：同一仓库的下一次运行不能从低于该分数的状态开始，修复后的分数也必须
+严格更高，所以上一次的 `proposal` 不算已合并的提升。`ledger-regressed` 表示当前
+checkout 已经低于最佳已合并分数；`ledger-failed` 表示运行完成但条目写不进去。账本损坏
+时在调用模型之前就拒绝，不会跳过坏行。
+
+`--restore` 是给“当前 checkout 低于最佳已合并分数”留的受控例外：允许 repair 运行，
+但修复后的分数必须达到最佳分数，**并且**严格高于修复前分数。刚好落在最佳分数时结果是
+`restored`，超过则是 `evolved`。当前 checkout 已经在最佳分数时，`--restore` 不会放松
+“必须严格增加”的规则。
+
+带 `--apply` 的成功合并会创建一个本地 lightweight 标签 `evolve/gen-NNNN`（按账本里该
+仓库已应用的代数计数），`--no-tag` 关闭。标签让
+`git diff evolve/gen-0001..evolve/gen-0002` 直接显示一代改了什么；`generation` 和
+`tag` 也会写进报告与账本条目。合并已经成功但标签创建失败时结果是 `tag-failed`，退出 1，
+不会被误认为一次干净的代际提升。
+
+`hearth self history` 读取同一份账本，按当前仓库过滤（`--all` 读全文件），每行打印一次
+运行：时间、结果、修复前后分数、代数、标签、是否已合并。`--json` 输出带 `repo`、
+`ledger` 和筛选后的 `entries` 的对象，方便工具消费。
+
+### `hearth self habit`
+
+`habit` 读的是 Agent 自己真的写下的日志，不是评测卡。它统计工具调用、基础设施错误、
+验证结果（`verify_failed`、`browser_check_failed`）、策略拒绝（`no_approver`、
+`denied`、`outside_workspace`）、长回合、压缩、审批，以及同一个回合内重复失败的相同
+调用；然后按证据写出 `H1`…`H5` 的摩擦清单和一份给主人的功能简报。
+
+- 默认读取 `<data-dir>/sessions`、最近 14 天、最多 200 个会话文件。`--days` 按会话文件的
+  修改时间筛选；`--days 0` 读全部；`--limit` 至少为 1。
+- `--brief` 额外写 `brief.md`，可以直接交给 `hearth self repair` 当实现简报。
+  `--friction H1`…`H5` 选择这份简报写哪一条摩擦；不写就取第一条。这个参数必须和
+  `--brief` 一起用，因为它选的是简报，不是报告。
+- `--exclude-self` 把全部 `s_self_*` 修复会话从报告里去掉；`--exclude-session <id>`
+  按文件 stem 去掉一个会话，可重复。报告会写明排除了几个会话；排除是记账，不是静默丢弃。
+- `--ruler <n>` 复现一把冻结的尺子。当前是 2；`--ruler 1` 复现旧规则，也就是把
+  `s_self_*` 在内的所有长回合都算进去。它只用于在同一批日志上对比两把尺子，不是改旧分数。
+  `tests/ruler/` 的冻结语料固定了每版的输出：只改规则、不加版本，测试会失败。
+- 尺子有版本（`metricVersion: 2`）。H1 只统计用户会话里的长回合：`s_self_*` 修复回合
+  不是用户摩擦，不能把它正在修的 H1 抬高。其他摩擦仍看修复会话，除非传
+  `--exclude-self`。
+- 输出到 `<data-dir>/habit/habit-<run-id>/`，除非 `--out` 指定了别的根目录。
+  `report.md` 给人看，`report.json` 给工具看。
+- 解析不了的行会被计数，不会被信任；`v` 不是 1 的事件记为跳过的版本。报告会打印这两个
+  计数。
+- 一个可读会话都没有是退出 1，不是空成功。参数错误是退出 2。
+- 没有摩擦越过阈值时，命令不会凭空造功能；空的摩擦列表是合法结果。
+
+### `hearth self habit --evolve`
+
+`habit --evolve` 把复盘和修复引擎接起来。它先跑 `habit --brief --json`，选第一条摩擦
+（或 `--friction <id>` 指定的那条），再调用
+`self repair <brief-dir> --from-habit`。修复 prompt 要求实现简报里的 proposed feature
+并加一个 focused test，不再按评测卡语义修失败，因此 `repair` 不会从简报里推断卡 id。
+工作树、门禁和合并规则不变：不带 `--apply` 只是 proposal；`--apply` 与 `--no-verify`
+不能同时用。
+
+`preScore` 是摩擦的原始计数（`H1=用户长回合数`、`H3=拒绝数` 等），不是分数。带
+`--apply` 时会创建下一个 `evolve/gen-NNNN` 标签（除非 `--no-tag`），并追加一条
+`baseline` 为 `habit/v2:<id>`、带 `friction` 字段的账本记录；这样这些记录不会进入
+评测分数的比较。`--recheck` 在合并后用同一个 habit 窗口再跑一次，把同一条摩擦的计数写成
+`postScore`；不写就是 `not-rechecked`。recheck 会按名字排除刚刚跑完的修复会话，那个会话
+不能抬高自己的 `postScore`。对同一批历史日志复跑通常会得到同一个计数，所以相等不是提升的
+证明，只是一次测量。H1 已经忽略 `s_self_*`；其他摩擦仍会看到旧修复会话，除非给底层
+habit 传 `--exclude-self`。改计数规则必须提升 `metricVersion`；v1 和 v2 的计数不能当成
+同一把尺子比较。
+
+稳定结果值：`dry-run`、`no-friction`、`proposal`、`repair-failed`、`apply-failed`、
+`tag-failed`、`ledger-failed`、`evolved`。退出码：dry run、诚实的空复盘、proposal 或
+通过门禁的合并是 0；修复或记账失败是 1；参数错误是 2。
+
+### `hearth self grow`
+
+`grow` 不是修旧卡，而是造新卡。它在隔离工作树里让模型基于 `--from <card>` 写一张更难的
+变体卡，先证明这张卡在当前 checkout 上确实失败，再把失败交给 `self repair`。修复前后
+都要求旧卡集完整通过；只有 `旧卡 + 新卡` 全绿才允许合并。新卡如果直接通过，结果是
+`already-capable`，不合并——所以“模型写了一张卡”本身不算提升。
+
+作者回合只允许新增 `tests/golden/general/` 下的一个卡文件。运行会检查 JSON id、离线
+fixture、live 失败、修复前 `old_total/(old_total+1)` 且首个失败是新卡、修复结果，以及
+最终 `(old_total+1)/(old_total+1)`。稳定结果值：`already-capable`、`pre-regressed`、
+`repair-failed`、`regressed`、`apply-failed`、`tag-failed`、`grown`、`proposal`。
+
+`--card <file>` 回放调用方给的 JSON 卡，而不是让模型出卡。文件必须恰好解析成一张通用卡；
+格式坏是 `invalid-card`，发生在任何模型调用之前。命令把它复制成
+`tests/golden/general/<id 小写>-harder.json`，先证明它在当前 checkout 失败，再走同样的
+修复、全量、标签与账本门禁。`--from` 仍然是报告里的名义来源，必须给；真正要从失败变通过的
+是回放卡。回放不放宽任何门禁：新卡如果已经通过，结果仍然是 `already-capable`。
+
+### `hearth self skill`
+
+`skill` 把一张已验证的卡固化成可复用的 `SKILL.md`。作者回合只允许写
+`skills/<name>/SKILL.md`，frontmatter 必须有 `name` 和 `description`，正文必须有
+`## When to use`、`## Procedure`、`## Verification`、`## Pitfalls`。命令先用
+`hearth skill install --force` 装到临时 root，再跑仓库门禁；给了 `--smoke-card` 时还会在
+临时 `HEARTH_HOME` 下复测该卡，且其 `skills.roots` 指向新技能。`--apply` 会提交技能、
+创建下一个 `evolve/gen-NNNN` 标签，并追加一条 `baseline="skill"`、结果 `codified` 的
+账本。安装、门禁或 smoke 任一失败都不合并。
+
+```text
+$ hearth self skill --from G9 --name xlsx-two-sheets --smoke-card G9 --apply
+self skill: ok
+  result:   codified
+  skill:    skills/xlsx-two-sheets/SKILL.md
+  install:  PASS
+  verify:   PASS
+  smoke:    PASS G9
+  tag:      evolve/gen-0002
+```
+
+```json
+{
+  "ok": true,
+  "dryRun": false,
+  "baseline": "…\\baseline.json",
+  "baselineRecorded": false,
+  "model": "auto/hy4flash-free",
+  "maxRounds": 1,
+  "result": "evolved",
+  "applied": true,
+  "runRoot": "…\\hearth-evolve\\…",
+  "ledger": "…\\.hearth\\evolve\\ledger.jsonl",
+  "bestBefore": "6/8",
+  "generation": 2,
+  "tag": "evolve/gen-0002",
+  "rounds": [
+    {
+      "round": 1,
+      "evalExit": 1,
+      "evalPassed": false,
+      "score": "7/8",
+      "failedTask": "G2",
+      "repairExit": 0,
+      "postEvalExit": 0,
+      "postEvalPassed": true,
+      "postScore": "8/8",
+      "generation": 2,
+      "tag": "evolve/gen-0002",
+      "applied": true
+    }
+  ]
+}
+```
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | 修复改动了工作树，并且每个跑过的检查都通过（或 `--dry-run` 校验了计划）。 |
-| `1` | 简报、仓库、工作树、模型回合、验证、卡片复测或 apply 失败，或者回合没有改动。 |
-| `2` | 用法错误：未知 flag、缺简报、给了两个简报，或 `--verify` 与 `--no-verify` 同时使用。 |
+| `0` | 修复改动了工作树，并且每个跑过的检查都通过（或 `--dry-run` 校验了计划）；对 `cycle` 来说，是卡片通过或已有验证过的提案；对 `evolve` 来说，是全量通过或已有验证过的提案。 |
+| `1` | 简报、仓库、工作树、模型回合、验证、卡片复测、全量复测、baseline 记录、apply、代际标签、循环或进化失败，或者回合没有改动。 |
+| `2` | 用法错误：未知 flag、缺简报、给了两个简报、`--verify` 与 `--no-verify` 同时使用，或 `--ledger` 与 `--no-ledger` 同时使用。 |
 
 ### Example
 

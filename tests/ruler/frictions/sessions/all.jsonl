@@ -1,0 +1,19 @@
+{"v":1,"type":"turn/start","ts":1000,"turn":1,"payload":{}}
+{"v":1,"type":"tool/call","ts":1100,"turn":1,"payload":{"tool":"shell","callId":"c1","args":{"command":"cargo test"}}}
+{"v":1,"type":"tool/result","ts":1200,"turn":1,"payload":{"tool":"shell","callId":"c1","ok":false,"code":"io_error","meta":{"durationMs":100}}}
+{"v":1,"type":"tool/call","ts":1300,"turn":1,"payload":{"tool":"shell","callId":"c2","args":{"command":"cargo test"}}}
+{"v":1,"type":"tool/result","ts":1400,"turn":1,"payload":{"tool":"shell","callId":"c2","ok":false,"code":"io_error","meta":{"durationMs":100}}}
+{"v":1,"type":"tool/call","ts":1500,"turn":1,"payload":{"tool":"shell","callId":"c3","args":{"command":"cargo test"}}}
+{"v":1,"type":"tool/result","ts":1600,"turn":1,"payload":{"tool":"shell","callId":"c3","ok":false,"code":"io_error","meta":{"durationMs":100}}}
+{"v":1,"type":"tool/call","ts":1700,"turn":1,"payload":{"tool":"verify","callId":"v1","args":{"require":["test"]}}}
+{"v":1,"type":"tool/result","ts":1800,"turn":1,"payload":{"tool":"verify","callId":"v1","ok":false,"code":"verify_failed","meta":{"durationMs":50}}}
+{"v":1,"type":"tool/call","ts":1900,"turn":1,"payload":{"tool":"fs_write","callId":"w1","args":{"path":"a"}}}
+{"v":1,"type":"tool/result","ts":2000,"turn":1,"payload":{"tool":"fs_write","callId":"w1","ok":false,"code":"no_approver","meta":{"durationMs":1}}}
+{"v":1,"type":"tool/call","ts":2100,"turn":1,"payload":{"tool":"fs_write","callId":"w2","args":{"path":"a"}}}
+{"v":1,"type":"tool/result","ts":2200,"turn":1,"payload":{"tool":"fs_write","callId":"w2","ok":false,"code":"no_approver","meta":{"durationMs":1}}}
+{"v":1,"type":"tool/call","ts":2300,"turn":1,"payload":{"tool":"fs_write","callId":"w3","args":{"path":"a"}}}
+{"v":1,"type":"tool/result","ts":2400,"turn":1,"payload":{"tool":"fs_write","callId":"w3","ok":false,"code":"no_approver","meta":{"durationMs":1}}}
+{"v":1,"type":"compaction/start","ts":2500,"turn":1,"payload":{}}
+{"v":1,"type":"compaction/end","ts":2600,"turn":1,"payload":{}}
+{"v":1,"type":"error","ts":2700,"turn":1,"payload":{"message":"old","code":"max_steps","retryable":false}}
+{"v":1,"type":"turn/end","ts":2800,"turn":1,"payload":{"reason":"error"}}

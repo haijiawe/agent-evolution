@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "frictions": [
+    {
+      "id": "H1",
+      "category": "long-turns",
+      "count": 1
+    }
+  ]
+}

@@ -209,14 +209,22 @@ The stdout/stderr split is contract:
   diagnostics, not answers.
 - **stderr** carries every diagnostic, one line each, all prefixed
   `hearth chat: `. When `--ssh` is given, `remote shell on <target> at <workspace>; the fs.* tools still use the local workspace` comes first (with `--ssh-fs` the sentence ends `fs_* tools operate on that host`). In order: `model={id} sandbox={mode} tools={n} approve={mode}`,
-  `session=`, `log=`, then
-  `turn={n} steps={n} reason={r} usage in={n} out={n} total={n}`, then a one-line
-  failure diagnosis when the turn failed, then — only when a tool call was
-  refused because `--approve=never` left nobody to ask — one hint line naming
-  `--approve=always` and `--approve=prompt`. The summary line is printed for
-  every turn that started, including failures and Ctrl+C. Approvals asked and
-  answered under `--approve=prompt` also go to stderr, each followed by
-  `hearth chat: approval: allow` or `hearth chat: approval: deny`.
+  `session=`, `log=`, then — only when stderr is a terminal and `--json` is absent —
+  `budget: elapsed every 15s, checkpoint at 60s, landing at 120s (advisory; nothing is cancelled)`,
+  then `turn={n} steps={n} reason={r} usage in={n} out={n} total={n}`, then a one-line
+  failure diagnosis when the turn failed, then an `error category=… code=… retryable=… next=…`
+  line for each runtime `error` event of the turn, then — only when a tool call was
+  refused because `--approve=never` left nobody to ask — one hint line naming the tool
+  and target and pointing at `--approve=prompt` / `--approve=always`. The summary line is printed for
+  every turn that started, including failures and Ctrl+C. A long interactive turn also
+  prints `hearth chat: elapsed=15s turn=… step=… tool=…` every 15 seconds,
+  `hearth chat: CHECKPOINT elapsed=60s …` once, and `hearth chat: LANDING elapsed=120s …`
+  once; the checkpoint and the landing notice are advisory and never cancel a call. The
+  final line reports both:
+  `hearth chat: elapsed=…s total checkpoint=yes|no landing=yes|no`. Approvals asked and
+  answered under `--approve=prompt` also go to stderr,
+  each followed by `hearth chat: approval: allow`, `hearth chat: approval: allow (session)`,
+  or `hearth chat: approval: deny`.
 - `hearth chat "q" > answer.txt` therefore captures only the answer, and
   `2> err.txt` captures only the diagnostics (plus any tool or approval text).
 
@@ -654,7 +662,7 @@ on `--approve`:
 | --- | --- | --- |
 | `never` (default) | none | The ask is refused without asking anybody. `tool/result` has `ok=false`, `code="no_approver"`, and **no** `approval/request` or `approval/decision` is recorded — nobody was asked, so there is nothing to record. One stderr hint line (`--approve=always` / `--approve=prompt`) is printed after the summary line. |
 | `always` | allows everything | `approval/request` then `approval/decision` with `decidedBy="flag:--approve=always"` and `decision="allow"`. |
-| `prompt` | the human | One question per ask on stderr, `hearth chat: approve tool={name} in {workspace}? args=… [y/N] `, then one line is read from stdin: `y` or `yes` (case-insensitive) allows, anything else — including EOF — denies. `decidedBy="user"`. A refusal is `code="denied_refused"`. |
+| `prompt` | the human | One block per ask on stderr: `hearth chat: approval needed`, then `tool:`, `target:`, `workspace:`, `reason:`, then `answer [y] once, [a] this target for the session, [N] deny: `. One line is read from stdin: `y` or `yes` allows once, `a` or `always` allows that tool+target for the rest of this process, anything else — including EOF — denies and prints a concrete substitute. `decidedBy="user"`. A refusal is `code="denied_refused"`. |
 
 `--approve=prompt` requires a terminal on stdin. Under a pipe, a redirection, or
 `go test` it is a usage error: exit `2`, stderr carries
@@ -704,12 +712,25 @@ One JSON object on stdout, compact (no indentation), followed by one `\n`:
 | `approvals` | array of object | Approvals decided during this turn, in event order; `[]` when none, never `null`. |
 | `approvals[].callId` | string | The `tool/call` id the approval answered. |
 | `approvals[].tool` | string | Tool name, e.g. `shell`. |
+| `approvals[].target` | string | The concrete target the decision covered: path, command, pattern, or a clipped JSON fallback (at most 160 characters). |
 | `approvals[].decision` | string enum | `allow` or `deny`, as recorded in `approval/decision`. |
+| `noApprover` | object or `null` | The first ask of the turn refused for lack of an approver (`--approve=never`): `{callId, tool, target}`. `null` when nobody was left unanswered. |
+| `errors` | array of object | Runtime `error` events of this turn in order; `[]` when none, never `null`. |
+| `errors[].code` | string | The error code from `events-v1` §4, or `error` when absent. |
+| `errors[].category` | string enum | `retryable`, `configuration`, or `terminal`. |
+| `errors[].retryable` | boolean | Whether the same call could succeed unchanged. |
+| `errors[].message` | string | The diagnostic text. |
+| `errors[].nextAction` | string | One concrete next step for the operator. |
 
 `tools` is what was *advertised*, not what ran; a model may use none of them.
 `approvals` lists only decisions taken in this turn — an ask refused for lack of
 an approver (`--approve=never`) is not one, because nobody was asked. The
 deciding party (`decidedBy`) stays in the event log; it is not repeated here.
+`noApprover` is the one ask nobody answered: it names the same target the prompt
+would have shown, so a script can tell "refused by policy" from "nobody there".
+`errors` carries the classification from the durable `error` events; a new
+event records `category` and `nextAction`, and the report falls back to the
+code's class for old logs.
 
 The object is written on **every** path that started a turn — including
 `reason` `error` and `cancelled` — and it is the only thing on stdout in this
@@ -1235,12 +1256,12 @@ follow the same config: `web_fetch` appears when the net client builds, and
 `web_search` only when `search` is configured. Scoring is a local normalized
 exact match, not the official leaderboard scorer.
 
-`--general` selects the G1–G8 general-task cards in `tests/golden/general/`.
-Without `--live`, it writes each card's `seeds` and `fixture` into a temporary
-workspace and runs the card's checks against them. **No model is called**, so
-the report says `agent=not-run`; a `PASS` proves the card, its fixture, and its
-checker agree, not that an agent can do the task. Checks marked `liveOnly` are
-skipped and counted.
+`--general` selects the general-task cards: the embedded G1–G8 plus any extra
+JSON card in `tests/golden/general/`. Without `--live`, it writes each card's
+`seeds` and `fixture` into a temporary workspace and runs the card's checks
+against them. **No model is called**, so the report says `agent=not-run`; a
+`PASS` proves the card, its fixture, and its checker agree, not that an agent
+can do the task. Checks marked `liveOnly` are skipped and counted.
 
 With `--live`, `--general` loads the configured provider and runs the same cards
 through the real agent, session store and tool executor. Only `seeds` are
@@ -1253,6 +1274,22 @@ tool budget is shared across turns. This mode spends tokens and may run real
 programs in the temporary workspace; a live `PASS` is evidence about one model
 on one machine, not a benchmark. `--general` cannot be combined with `--gaia`
 or `--live-task`.
+
+A card can include a `command` check to prove a CLI capability rather than a
+file shape:
+
+```json
+{"kind":"command","path":"office read --sheet Budget",
+ "argv":["office","read","budget.xlsx","--sheet","Budget","--json"],
+ "expectExit":0,"stdoutContains":["Budget","Hosting","Domain"],
+ "stderrContains":[],"liveOnly":true}
+```
+
+The runner starts this Hearth executable with `current_dir` set to the card
+workspace, then checks the exit code and the requested substrings. `path` is a
+report label, not a file path. A command check is normally `liveOnly: true`,
+because it proves the live binary did the work; an offline fixture run skips it.
+There is no timeout: a command that hangs hangs the eval.
 
 `--repeat <n>` runs every selected card `n` times (`1..=10`) and reports each
 attempt separately. The exit code still reflects all attempts: one failed
@@ -1308,9 +1345,9 @@ hearth eval [flags]
 | Flag | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `--json` | bool | `false` | One JSON object on stdout instead of the human report. |
-| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--general`, list the G1–G8 cards. With `--live`, list the live tasks. |
+| `--list` | bool | `false` | List the task names and descriptions; run nothing. With `--general`, list the loaded cards (embedded G1–G8 plus extras). With `--live`, list the live tasks. |
 | `--task <name>` | string | all tasks | Run only this task; `--task=<name>` is accepted too. With `--general`, a card id such as `G2` (case-insensitive). |
-| `--general` | bool | `false` | Run the G1–G8 general-task cards. Offline fixture checks by default; with `--live`, a real-model run with narrowed tools and the card budget. Cannot be combined with `--gaia` or `--live-task`. |
+| `--general` | bool | `false` | Run the loaded general-task cards (embedded G1–G8 plus extras). Offline fixture checks by default; with `--live`, a real-model run with narrowed tools and the card budget. Cannot be combined with `--gaia` or `--live-task`. |
 | `--live` | bool | `false` | Use the configured real provider instead of the scripted one. |
 | `--model <id>` | string | config `model` | Model override for `--live` or `--gaia`. Requires `--live` or `--gaia`. |
 | `--live-task <n>` | string | all live tasks | Run only this live task: `read_file`, `write_file`, or `answer`. Requires `--live`. |
@@ -2024,7 +2061,7 @@ Reads and writes OOXML packages natively. It does not invoke Python,
 LibreOffice, or an Office installation, and it does not shell out to one.
 
 ```text
-hearth office read <path> [--json]
+hearth office read <path> [--sheet <name>] [--json]
 hearth office write <path> --spec <file|-> [--json]
 ```
 
@@ -2052,6 +2089,11 @@ object with `path`, `format` and `bytes` always present, plus the non-empty
 subset of `paragraphs` (strings), `tables` (an array of tables, each an array
 of rows, each an array of cell strings), `sheets` (`name`, `rows`) and `slides`
 (`index`, `text`).
+
+With `--sheet <name>`, `read` returns only that XLSX sheet. The name must exist;
+an unknown name is a usage error (exit `2`), and `--sheet` on a non-XLSX file is
+refused. The flag filters sheets; it does not evaluate formulas, which are still
+returned as strings beginning with `=`.
 
 `write` requires `--spec`. The spec is one JSON object:
 
@@ -2981,8 +3023,45 @@ hearth self repair <brief-dir> [--model <id>] [--task <id>]
                    [--verify <command> | --no-verify]
                    [--apply] [--dry-run] [--json]
 
+hearth self cycle --task <id> [--model <id>] [--rounds <n>]
+                   [--verify <command> | --no-verify]
+                   [--apply] [--out <dir>] [--dry-run] [--json]
+
+hearth self evolve [--baseline <file>] [--model <id>] [--rounds <n>]
+                   [--verify <command> | --no-verify]
+                   [--apply] [--restore] [--no-tag] [--out <dir>]
+                   [--ledger <file> | --no-ledger] [--dry-run] [--json]
+
+hearth self grow --from <card> [--card <file>] [--model <id>]
+                [--verify <command> | --no-verify]
+                [--apply] [--no-tag] [--out <dir>]
+                [--ledger <file> | --no-ledger] [--dry-run] [--json]
+
+hearth self skill --from <card> --name <slug> [--model <id>]
+                  [--smoke-card <card>] [--verify <command> | --no-verify]
+                  [--apply] [--no-tag] [--out <dir>]
+                  [--ledger <file> | --no-ledger] [--dry-run] [--json]
+
+hearth self history [--ledger <file>] [--all] [--json]
+
+hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
+                  [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
+                  [--exclude-self] [--exclude-session <id>] [--json]
+
+hearth self habit --evolve [--sessions <dir>] [--days <n>] [--limit <n>]
+                  [--out <dir>] [--friction <id>]
+                  [--model <id>] [--verify <command> | --no-verify]
+                  [--apply] [--recheck] [--ledger <file> | --no-ledger]
+                  [--no-tag] [--dry-run] [--json]
+
 hearth self --help
 hearth self repair --help
+hearth self cycle --help
+hearth self evolve --help
+hearth self grow --help
+hearth self skill --help
+hearth self history --help
+hearth self habit --help
 ```
 
 `<brief-dir>` is either one Markdown brief or a directory. A directory is read
@@ -3020,8 +3099,10 @@ the repository is touched.
    -File`; everything else runs through `powershell -Command`.
 7. If `--task <id>` was given, or exactly one card can be inferred from the
    brief's `[G6 attempt 1]` links, reruns that card in the worktree with
-   `cargo run -q -p hearth-cli -- eval --general --live --task <id> --model
-   <id> --keep`. This builds the worktree source; it does not run the stale
+   `cargo run --target-dir <run-root>/eval-target -q -p hearth-cli -- eval
+   --general --live --task <id> --model <id> --keep`. The separate target
+   directory keeps the retest from replacing the running `hearth` executable on
+   Windows; it also builds the worktree source instead of running the stale
    binary from the main checkout. Ambiguous briefs with two different card ids
    infer no task. A worktree without `crates/cli/Cargo.toml` skips the card
    retest with a reason instead of failing the repair: the retest is Hearth's
@@ -3107,13 +3188,280 @@ One object:
 A skipped check has `"ran": false` and a reason in `tail`. `patch` is absent
 when nothing changed.
 
+### `hearth self cycle`
+
+`hearth self cycle --task <id>` is the orchestration half of the loop: run one
+live card, turn a failure into a brief, call `self repair`, and optionally
+repeat after a verified repair is merged. It never repairs without a brief and
+never invents a second failure when the first round already passed.
+
+The command runs the card from the checkout's source, not from a stale binary:
+
+```text
+cargo run --target-dir <out>\eval-target -q -p hearth-cli -- eval --general --live --task <id> --brief <out>\round-NN --keep --json
+```
+
+Outside a Hearth checkout it falls back to this executable with the same `eval`
+arguments. The separate target directory keeps the eval from replacing the
+running `hearth` executable on Windows and is reused across rounds.
+
+An `eval` exit of 0 ends the cycle as `passed`; no repair turn is started. A
+non-zero exit must leave an `index.md` somewhere under the round directory (normally a
+timestamped run subdirectory). The newest such directory is handed to
+`self repair` with `--task <id> --json`, plus `--verify`/`--no-verify` and
+`--apply` when requested. A repair that succeeded without `--apply` ends as
+`proposal`: the verified patch is left in its worktree and the command exits 0.
+With `--apply`, the next round reruns the card from the merged checkout; rounds
+stop at the first pass or at `--rounds` (1–5).
+
+Every round writes `eval.json`, `eval.log`, and the generated brief under
+`<out>\round-NN`. Repair worktrees are kept for inspection. An eval failure
+without a brief, a repair failure, or an unreadable report ends the cycle with
+exit 1; the last round's log is the evidence.
+
+```json
+{
+  "ok": true,
+  "dryRun": false,
+  "task": "G6",
+  "model": "auto/hy4flash-free",
+  "maxRounds": 1,
+  "result": "proposal",
+  "applied": false,
+  "runRoot": "…\\hearth-cycle\\…",
+  "rounds": [
+    {
+      "round": 1,
+      "evalExit": 1,
+      "evalPassed": false,
+      "brief": "…\\round-01\\2026-12-05T04-20-00Z-1234-000",
+      "evalLog": "…\\round-01\\eval.log",
+      "repairExit": 0,
+      "repair": {"ok": true, "applied": false}
+    }
+  ]
+}
+```
+
+The full repair object is embedded under `rounds[].repair`, so a cycle report
+contains the same patch, verify, and eval evidence as the standalone command.
+
+### `hearth self evolve`
+
+`hearth self evolve` is the full-set version of the loop. It runs every
+general-live card against a baseline, takes the first failed card from the JSON
+report, calls `self repair` for that card, and then reruns **all** the cards in
+the repair worktree. A repair is not merged just because its own card passed;
+the whole set and the baseline gate must pass.
+
+`--baseline` is optional. Without it the per-repository path
+`<data-dir>/evolve/baselines/<repo>-<hash8>.json` is used. If that file does not
+exist, one full live run is recorded there first; a run that did not pass is
+never accepted as a baseline, so the result is `baseline-failed` instead. The
+report sets `baselineRecorded` and keeps the recording run's log in
+`baselineLog`.
+
+```text
+cargo run --target-dir <target> -q -p hearth-cli -- eval --general --live --baseline <file> --gate --history <out>\round-NN\history --brief <out>\round-NN --keep --json
+```
+
+The initial run must leave `eval.json`; the first failed `tasks[].id` is the
+card handed to repair. A missing baseline, a gate failure with no failed card,
+or a missing brief is `eval-failed`; nothing is edited. The post-repair run is
+run from the worktree, not the main checkout, and must have the same total card
+count with a strictly larger `passed` count. `not-stronger` and `regressed`
+both leave the worktree unmerged.
+
+Without `--apply`, the verified repair ends as `proposal`; with `--apply`, it
+is fast-forwarded only after the post-repair run is green. `--rounds` repeats
+from the merged checkout, stopping at the first pass or at the limit (1–5).
+The nested `post` directory holds the full-set evidence; each eval also writes
+a history JSON under its own `history/` directory.
+
+Every run appends one JSON line to `<data-dir>/evolve/ledger.jsonl` unless
+`--no-ledger` is given; `--ledger` selects another file. Entries are keyed by
+repository path, baseline path, model, and card total. Only an `applied` entry
+raises the bar: the next run in the same repo may not start below that score,
+and its post-repair score must be strictly higher, so a proposal from an earlier
+run never counts as a merged improvement. `ledger-regressed` means the current
+checkout is already below the best merged score; `ledger-failed` means the run
+finished but its entry could not be appended. A corrupt ledger is refused before
+any model call rather than skipped.
+
+`--restore` is the controlled exception for a checkout that is below the best
+merged score: repair may run, but the post-repair score must reach the best
+score **and** stay strictly above the pre score. If it lands exactly on the
+best score the result is `restored`; above it, `evolved`. When the checkout is
+already at the best score, `--restore` does not relax the strict-increase rule.
+
+A successful `--apply` creates a lightweight local tag `evolve/gen-NNNN`
+(counting applied generations for this repository in the ledger) unless
+`--no-tag` is given. The tag lets `git diff evolve/gen-0001..evolve/gen-0002`
+show exactly what one generation changed; `generation` and `tag` are also in
+the report and ledger entry. A tag failure after a successful merge is
+`tag-failed`, with exit 1, so it cannot be mistaken for a clean generation.
+
+`hearth self history` reads the same ledger for the current repository (or the
+whole file with `--all`) and prints one row per run: time, result, pre → post
+score, generation, tag, and whether it was applied. `--json` prints an object
+with `repo`, `ledger`, and the selected `entries` for tooling.
+
+### `hearth self habit`
+
+`habit` reads the logs the agent actually wrote, not a benchmark set. It counts
+tool calls, infrastructure errors, validation outcomes (`verify_failed`,
+`browser_check_failed`), policy refusals (`no_approver`, `denied`,
+`outside_workspace`), long turns, compaction, approvals, and identical calls
+that failed inside one turn. It then writes a ranked `H1`…`H5` friction list and
+one feature brief for the owner.
+
+- Defaults: `<data-dir>/sessions`, the last 14 days, at most 200 session files.
+  `--days` filters by session-file modification time; `--days 0` reads every
+  session; `--limit` must be at least 1.
+- `--brief` additionally writes `brief.md`, which can be handed to
+  `hearth self repair` as an implementation brief. `--friction H1`…`H5` selects
+  which friction the brief describes; without it the first one is used. The
+  flag requires `--brief`, because it selects the brief rather than the report.
+- `--exclude-self` drops every `s_self_*` repair session from the whole report.
+  `--exclude-session <id>` drops one session by file stem and is repeatable. The
+  report says how many sessions were excluded; an exclusion is counted, not
+  silently dropped.
+- `--ruler <n>` replays one frozen ruler. The current ruler is 2; `--ruler 1`
+  replays the old rule that counted every long turn, including `s_self_*`. This
+  exists to compare both rulers on the same logs, not to rewrite an old score.
+  The frozen corpus in `tests/ruler/` pins the output of each version: changing
+  a rule without adding a version fails the test.
+- The ruler is versioned (`metricVersion: 2`). H1 counts long turns in user
+  sessions only; a `s_self_*` repair turn is not user friction and cannot raise
+  the H1 it is trying to lower. Other frictions still see repair sessions unless
+  `--exclude-self` is passed.
+- Output goes to `<data-dir>/habit/habit-<run-id>/` unless `--out` names another
+  root. `report.md` is the human view; `report.json` is the tool view.
+- A malformed line is counted, not trusted. An event whose `v` is not 1 is a
+  skipped version. The report prints both counts.
+- No readable session file is exit 1, not an empty success. Bad flags are exit 2.
+- The command never invents a feature when no friction crosses the threshold;
+  an empty friction list is a valid result.
+
+### `hearth self habit --evolve`
+
+`habit --evolve` closes the loop between the review and the repair engine. It
+runs `habit --brief --json`, selects the first friction (or `--friction <id>`),
+and calls `self repair <brief-dir> --from-habit`. The repair prompt asks for the
+proposed feature plus a focused test; it is not an evaluation-card repair, so
+`repair` does not infer a card id from the brief. The worktree, gate, and merge
+rules are unchanged: a repair is a proposal unless `--apply` is passed, and
+`--apply` is refused with `--no-verify`.
+
+`preScore` is the raw friction count (`H1=<user long turns>`, `H3=<denials>`,
+and so on), not a score. With `--apply`, the command creates the next
+`evolve/gen-NNNN` tag (unless `--no-tag`) and appends one ledger entry whose
+`baseline` is `habit/v2:<id>` and whose `friction` is the id; that keeps these
+entries out of the eval-score comparison. `--recheck` runs the same habit window
+again after the merge and records the same friction's count as `postScore`;
+without it the entry says `not-rechecked`. The recheck also excludes the repair
+session it just ran by name, so that session cannot raise its own postScore. A
+recheck over the same historical logs is expected to report the same count, so
+equality is not evidence of growth; it is only a measurement. H1 already ignores
+`s_self_*` turns; other frictions still see older repair sessions unless
+`--exclude-self` is passed to the underlying habit review. A change to what the
+ruler counts must bump `metricVersion`; never compare a v1 count and a v2 count
+as if they were the same measurement.
+
+Result values are stable: `dry-run`, `no-friction`, `proposal`,
+`repair-failed`, `apply-failed`, `tag-failed`, `ledger-failed`, and `evolved`.
+Exit is 0 for a dry run, an honest empty review, a proposal, or a verified
+merge; 1 for a failed repair or bookkeeping step; 2 for bad flags.
+
+### `hearth self grow`
+
+`grow` adds a new card instead of repairing an existing one. It authors a harder
+variant of `--from <card>` in an isolated worktree, proves the variant fails on
+the current checkout, then hands that failure to `self repair`. The old cards
+must still pass before and after the repair; only a full `old + new` green set
+is merged. A card that already passes is reported as `already-capable` and is
+not merged, so "the model wrote a card" never counts as growth by itself.
+
+The authoring turn may only add one card file under `tests/golden/general/`.
+The run checks the JSON id, the offline fixture, the live failure, the
+`old_total/(old_total+1)` pre score with the new card as the first failure, the
+repair result, and the final `(old_total+1)/(old_total+1)` post score. The
+result values are stable: `already-capable`, `pre-regressed`, `repair-failed`,
+`regressed`, `apply-failed`, `tag-failed`, `grown`, and `proposal`.
+
+`--card <file>` replays a caller-supplied JSON card instead of asking the model
+to author one. The file must parse as exactly one general card; a malformed card
+is `invalid-card` before any model call. The command copies it to
+`tests/golden/general/<id lowercase>-harder.json`, proves it fails on the current
+checkout, then runs the same repair, full-set, tag, and ledger gates. `--from`
+is still required as the nominal provenance for the report; the replay card is
+the one that must go from failing to passing. Replay does not relax any gate:
+if the new card already passes, the result is still `already-capable`.
+
+### `hearth self skill`
+
+`skill` codifies a proven card into a reusable `SKILL.md`. The authoring turn
+may only write `skills/<name>/SKILL.md`, which must have `name` and
+`description` frontmatter plus `## When to use`, `## Procedure`,
+`## Verification`, and `## Pitfalls`. The command installs the directory into a
+temporary root with `hearth skill install --force`, runs the repository gate,
+and optionally reruns `--smoke-card` under a temporary `HEARTH_HOME` whose
+`skills.roots` points at the new skill. `--apply` commits the skill, creates
+the next `evolve/gen-NNNN` tag, and appends a `baseline="skill"` ledger entry
+with result `codified`. A failed install, gate, or smoke run is not merged.
+
+```text
+$ hearth self skill --from G9 --name xlsx-two-sheets --smoke-card G9 --apply
+self skill: ok
+  result:   codified
+  skill:    skills/xlsx-two-sheets/SKILL.md
+  install:  PASS
+  verify:   PASS
+  smoke:    PASS G9
+  tag:      evolve/gen-0002
+```
+
+```json
+{
+  "ok": true,
+  "dryRun": false,
+  "baseline": "…\\baseline.json",
+  "baselineRecorded": false,
+  "model": "auto/hy4flash-free",
+  "maxRounds": 1,
+  "result": "evolved",
+  "applied": true,
+  "runRoot": "…\\hearth-evolve\\…",
+  "ledger": "…\\.hearth\\evolve\\ledger.jsonl",
+  "bestBefore": "6/8",
+  "generation": 2,
+  "tag": "evolve/gen-0002",
+  "rounds": [
+    {
+      "round": 1,
+      "evalExit": 1,
+      "evalPassed": false,
+      "score": "7/8",
+      "failedTask": "G2",
+      "repairExit": 0,
+      "postEvalExit": 0,
+      "postEvalPassed": true,
+      "postScore": "8/8",
+      "generation": 2,
+      "tag": "evolve/gen-0002",
+      "applied": true
+    }
+  ]
+}
+```
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The repair changed the worktree and every check that ran passed (or `--dry-run` validated the plan). |
-| `1` | The brief, repository, worktree, model turn, verification, card retest, or apply failed, or the turn changed nothing. |
-| `2` | Usage error: unknown flag, missing brief, two briefs, or `--verify` combined with `--no-verify`. |
+| `0` | The repair changed the worktree and every check that ran passed (or `--dry-run` validated the plan); for `cycle`, the card passed or a verified proposal is ready; for `evolve`, the full set passed or a verified proposal is ready. |
+| `1` | The brief, repository, worktree, model turn, verification, card retest, full-set retest, baseline recording, apply, generation tag, or cycle/evolve failed, or the turn changed nothing. |
+| `2` | Usage error: unknown flag, missing brief, two briefs, `--verify` combined with `--no-verify`, or `--ledger` combined with `--no-ledger`. |
 
 ### Example
 

@@ -29,13 +29,15 @@ Hearth 内置 `hearth office`，直接生成和解析 OOXML 包。创建和读�
 ## 2. 读文档
 
     hearth office read in.docx --json
+    hearth office read in.xlsx --sheet Summary --json
 
 `--json` 输出一个对象。`path`、`format`、`bytes` 始终存在；其余字段只在非空时出现：
 
 - `paragraphs`：段落文本数组（DOCX）。
 - `tables`：表格数组；每个表格是行数组，每行是单元格字符串数组（DOCX）。
 - `sheets`：`[{"name":"Summary","rows":[["region","total"]]}]`（XLSX）。公式读回为
-  以 `=` 开头的字符串，不重算。
+  以 `=` 开头的字符串，不重算。加 `--sheet <name>` 只返回这个工作表；名字不存在退出
+  `2`，对非 XLSX 文件使用会被拒绝。它只筛选工作表，不做公式求值。
 - `slides`：`[{"index":1,"text":["标题","要点"]}]`（PPTX，按 `p:sldIdLst` 的演示
   顺序；包内没有 presentation 关系时退回按 `slideN.xml` 编号）。
 

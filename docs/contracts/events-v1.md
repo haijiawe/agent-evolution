@@ -185,7 +185,7 @@ The v1 type catalogue is **open**. These forty types have producers in `hearth` 
 | `approval/request` | a tool needs consent | `approvalId`, `callId`, `tool`, `args`, `reason`, optional `timeoutMs`, optional `kind` (`question` when the tool is `ask_user` and the answer is the decision's `note`) |
 | `approval/decision` | the user answered | `approvalId`, `callId`, `decision` (`allow` \| `deny`), `decidedBy`, optional `note` |
 | `compaction/summary` | history is compacted | `summary`, `replaces` (`{from,to}` seq range) |
-| `error` | the harness failed a step | `message`, optional `code`, `retryable` |
+| `error` | the harness failed a step | `message`, optional `code`, `retryable`, `category` (`retryable` \| `configuration` \| `terminal`), `nextAction` |
 | `goal/created` | a goal begins: keep working until it is done or blocked | `goalId`, `text`, `maxRounds`, optional `revision` (u64) |
 | `goal/continued` | a continuation round is opened by the harness, not by a person | `goalId`, `round`, optional `revision` (u64) |
 | `goal/ended` | the goal stops | `goalId`, `reason` (`complete` | `blocked` | `cancelled` | `exhausted`), optional `note`, optional `revision` (u64) |
@@ -208,6 +208,11 @@ The v1 type catalogue is **open**. These forty types have producers in `hearth` 
 | `workbench/switch` | the session changed which capability pack it runs (§4.0.14) | `workbench` (slug now in force), optional `from` (the slug before it) |
 | `command/run` | a slash command of the surface was accepted and recorded (§4.0.16) | `command` (canonical text), `name` (bare command name), `outcome` (`handled`) |
 | `progress/update` | the model reported how far a long task has got (§4.0.19) | `text` (one line, at most 512 bytes), optional `percent` (0–100) |
+
+An `error` written by this build carries `category` and `nextAction`; a reader of
+old logs derives the class from `code` and `retryable` (the CLI does) instead of
+refusing the row. `category` never reverses `retryable`: a retryable error can
+still need a narrower action, and a terminal one must not be retried unchanged.
 
 The optional `revision` on the three `goal/*` payloads is the version a
 multi writer continuation uses to decide, *before it writes*, whether it is still

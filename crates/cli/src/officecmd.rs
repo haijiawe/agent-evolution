@@ -14,12 +14,13 @@ const USAGE: &str = "\
 usage: hearth office <command> [flags]
 
 commands:
-  read <path>                 summarize a .docx, .xlsx or .pptx
+  read <path> [--sheet <name>]  summarize a .docx, .xlsx or .pptx
   write <path> --spec <file>  write a .docx, .xlsx or .pptx from a JSON spec
 
 flags:
   --json                      machine-readable output
   --spec <file|->             JSON write specification; - reads stdin
+  --sheet <name>              read only the named XLSX sheet
 ";
 
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
@@ -45,9 +46,21 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
 fn read(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let mut path = None;
     let mut json = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut sheet = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
             "--json" => json = true,
+            "--sheet" => {
+                let Some(value) = args.get(index + 1) else {
+                    return usage_error(stderr, "--sheet needs a sheet name");
+                };
+                if value.starts_with('-') {
+                    return usage_error(stderr, "--sheet needs a sheet name");
+                }
+                sheet = Some(value.clone());
+                index += 1;
+            }
             "-h" | "-help" | "--help" => {
                 let _ = stdout.write_all(USAGE.as_bytes());
                 return 0;
@@ -62,12 +75,31 @@ fn read(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
                 path = Some(value);
             }
         }
+        index += 1;
     }
     let Some(path) = path else {
         return usage_error(stderr, "read needs a .docx, .xlsx or .pptx path");
     };
     match officefmt::read(Path::new(path)) {
-        Ok(summary) => {
+        Ok(mut summary) => {
+            if let Some(name) = sheet {
+                if summary.sheets.is_empty() {
+                    return usage_error(stderr, &format!("{path} has no sheets to select"));
+                }
+                let available = summary
+                    .sheets
+                    .iter()
+                    .map(|candidate| candidate.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                summary.sheets.retain(|candidate| candidate.name == name);
+                if summary.sheets.is_empty() {
+                    return usage_error(
+                        stderr,
+                        &format!("no sheet named {name:?} in {path}; available: {available}"),
+                    );
+                }
+            }
             if json {
                 print_json(stdout, stderr, &summary)
             } else {
@@ -206,4 +238,102 @@ fn usage_error(stderr: &mut dyn Write, message: &str) -> i32 {
 fn report_error(stderr: &mut dyn Write, error: &OfficeError) -> i32 {
     let _ = writeln!(stderr, "hearth office: {}: {error}", error.code());
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_xlsx() -> std::path::PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("hearth-office-cmd-{stamp}.xlsx"))
+    }
+
+    const SPEC: &str = r#"{"format":"xlsx","sheets":[
+      {"name":"Budget","rows":[["Item","Cost"],["Hosting",120],["Domain",15],["Total","=SUM(B2:B3)"]]},
+      {"name":"Notes","rows":[["Owner","Ada"]]}
+    ]}"#;
+
+    fn write_fixture(path: &str, spec_path: &str) {
+        fs::write(spec_path, SPEC).expect("write spec");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &[
+                "write".into(),
+                path.into(),
+                "--spec".into(),
+                spec_path.into(),
+            ],
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "write failed: {}", String::from_utf8_lossy(&err));
+    }
+
+    #[test]
+    fn read_sheet_selects_only_the_named_sheet_as_json() {
+        let xlsx = temp_xlsx();
+        let spec = xlsx.with_extension("json");
+        let path = xlsx.to_string_lossy().into_owned();
+        let spec_path = spec.to_string_lossy().into_owned();
+        write_fixture(&path, &spec_path);
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &[
+                "read".into(),
+                path.clone(),
+                "--sheet".into(),
+                "Budget".into(),
+                "--json".into(),
+            ],
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "read failed: {}", String::from_utf8_lossy(&err));
+        let text = String::from_utf8_lossy(&out);
+        let report: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        let sheets = report["sheets"].as_array().expect("sheets array");
+        assert_eq!(sheets.len(), 1, "only one sheet should be selected");
+        assert_eq!(sheets[0]["name"], "Budget");
+        assert_eq!(sheets[0]["rows"].as_array().map(Vec::len), Some(4));
+
+        let _ = fs::remove_file(&xlsx);
+        let _ = fs::remove_file(&spec);
+    }
+
+    #[test]
+    fn read_sheet_rejects_an_unknown_name_as_a_usage_error() {
+        let xlsx = temp_xlsx();
+        let spec = xlsx.with_extension("json");
+        let path = xlsx.to_string_lossy().into_owned();
+        let spec_path = spec.to_string_lossy().into_owned();
+        write_fixture(&path, &spec_path);
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &[
+                "read".into(),
+                path,
+                "--sheet".into(),
+                "Missing".into(),
+                "--json".into(),
+            ],
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 2);
+        let message = String::from_utf8_lossy(&err);
+        assert!(message.contains("no sheet named"), "{message}");
+
+        let _ = fs::remove_file(&xlsx);
+        let _ = fs::remove_file(&spec);
+    }
 }

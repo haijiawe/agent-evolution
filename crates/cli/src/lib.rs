@@ -43,6 +43,7 @@ pub mod githubcmd;
 pub mod goalcmd;
 pub mod goalfence;
 pub mod grants;
+pub mod habit;
 pub mod importcmd;
 /// The `GET /api/index` and `POST /api/index/rebuild` adapter: the same totals
 /// `hearth index --json` prints.

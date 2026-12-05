@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Call;
 
@@ -52,6 +53,58 @@ pub trait Policy: Send + Sync {
 pub struct ApprovalRequest {
     pub call: Call,
     pub reason: String,
+}
+
+/// The one argument a person needs to see before consenting: the file, the
+/// command, or the search root. Falling back to compact JSON keeps an unknown
+/// tool honest instead of pretending it has no target. Long values are clipped
+/// by characters, so a multi-byte path cannot be cut inside one.
+pub fn call_target(call: &Call) -> String {
+    let Value::Object(args) = &call.args else {
+        return "—".to_string();
+    };
+    for key in ["path", "file_path", "command", "cmd", "pattern"] {
+        if let Some(Value::String(text)) = args.get(key) {
+            if !text.trim().is_empty() {
+                return clip(text, 160);
+            }
+        }
+        if let Some(Value::Array(items)) = args.get(key) {
+            let joined = items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !joined.trim().is_empty() {
+                return clip(&joined, 160);
+            }
+        }
+    }
+    if let Some(Value::Array(items)) = args.get("paths") {
+        let joined = items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !joined.trim().is_empty() {
+            return clip(&joined, 160);
+        }
+    }
+    serde_json::to_string(args)
+        .map(|text| clip(&text, 160))
+        .unwrap_or_else(|_| "—".to_string())
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (index, ch) in text.chars().enumerate() {
+        if index == max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Asks a human. `None` in the executor means no human is available, so every
@@ -104,5 +157,29 @@ mod tests {
             AllowAll.decide(&call),
             (Decision::Allow, "no policy".into())
         );
+    }
+
+    #[test]
+    fn call_target_names_the_file_before_the_rest_of_the_arguments() {
+        let call = Call::new(
+            "c",
+            "fs_edit",
+            serde_json::json!({"path": "src/main.rs", "old": "a", "new": "b"}),
+            "/ws",
+        );
+        assert_eq!(call_target(&call), "src/main.rs");
+    }
+
+    #[test]
+    fn call_target_clips_a_long_command_at_a_character_boundary() {
+        let command = "x".repeat(200);
+        let call = Call::new("c", "shell", serde_json::json!({"command": command}), "/ws");
+        let target = call_target(&call);
+        assert_eq!(
+            target.chars().count(),
+            161,
+            "160 characters plus the ellipsis"
+        );
+        assert!(target.ends_with('…'));
     }
 }
