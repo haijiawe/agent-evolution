@@ -379,6 +379,7 @@ pub struct LiveOptions<'a> {
     pub repeat: usize,
     pub baseline: Option<&'a Path>,
     pub history: Option<&'a Path>,
+    pub brief: Option<&'a Path>,
     pub gate: bool,
 }
 
@@ -392,6 +393,7 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         repeat,
         baseline,
         history,
+        brief,
         gate,
     } = options;
     if gate {
@@ -477,9 +479,9 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
             Err(message) => {
                 // The cards did run. If a baseline refuses this run (for
                 // example it would have to record a failing run), keep the
-                // history archive instead of losing the evidence with the
-                // error path.
-                if let Some(dir) = history {
+                // history archive and improvement brief instead of losing the
+                // evidence with the error path.
+                if history.is_some() || brief.is_some() {
                     let doc = LiveRunReport {
                         mode: "general-live",
                         agent_ran: true,
@@ -492,9 +494,17 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
                         baseline: None,
                         gate: None,
                     };
-                    if let Err(history_message) = write_history(dir, &doc) {
-                        let _ = writeln!(stderr, "hearth eval: history: {history_message}");
-                        return EXIT_FAILURE;
+                    if let Some(dir) = history {
+                        if let Err(history_message) = write_history(dir, &doc) {
+                            let _ = writeln!(stderr, "hearth eval: history: {history_message}");
+                            return EXIT_FAILURE;
+                        }
+                    }
+                    if let Some(brief_dir) = brief {
+                        if let Err(brief_message) = write_briefs(brief_dir, &doc) {
+                            let _ = writeln!(stderr, "hearth eval: brief: {brief_message}");
+                            return EXIT_FAILURE;
+                        }
                     }
                 }
                 let _ = writeln!(stderr, "hearth eval: baseline: {message}");
@@ -532,6 +542,12 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
                 let _ = writeln!(stderr, "hearth eval: baseline: {message}");
                 return EXIT_FAILURE;
             }
+        }
+    }
+    if let Some(dir) = brief {
+        if let Err(message) = write_briefs(dir, &doc) {
+            let _ = writeln!(stderr, "hearth eval: brief: {message}");
+            return EXIT_FAILURE;
         }
     }
     if json {
@@ -626,6 +642,175 @@ fn write_history(dir: &Path, doc: &LiveRunReport<'_>) -> Result<PathBuf, String>
         .map_err(|err| format!("encode {}: {err}", path.display()))?;
     fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
     Ok(path)
+}
+
+/// Turn one live run into a self-contained improvement brief.
+///
+/// A failed check is otherwise a line in a terminal that scrolls away. The
+/// brief keeps the failure, the model's final answer, the repro command and
+/// the evidence path together, so a later turn can act on it without the
+/// original terminal. It deliberately does not edit code or the task card:
+/// the brief is evidence, not a verdict.
+fn write_briefs(dir: &Path, doc: &LiveRunReport<'_>) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    let stamp = doc
+        .recorded_at
+        .as_deref()
+        .unwrap_or("unknown")
+        .replace(':', "-");
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let run_dir = dir.join(format!("{stamp}-{}-{sequence:03}", std::process::id()));
+    fs::create_dir_all(&run_dir).map_err(|err| format!("create {}: {err}", run_dir.display()))?;
+
+    let failed: Vec<&LiveTaskReport> = doc.tasks.iter().filter(|task| !task.passed).collect();
+    let mut index = String::new();
+    index.push_str("# Hearth improvement brief\n\n");
+    index.push_str(&format!("- Run: `{}`\n", doc.mode));
+    index.push_str(&format!("- Model: `{}`\n", doc.model));
+    index.push_str(&format!(
+        "- Recorded: `{}`\n",
+        doc.recorded_at.as_deref().unwrap_or("unknown")
+    ));
+    index.push_str(&format!("- Repeat: {}\n", doc.repeat));
+    index.push_str(&format!("- Result: {}/{}\n", doc.passed, doc.total));
+    let gate_state = match &doc.gate {
+        Some(gate) if gate.failed => "failed",
+        Some(_) => "passed",
+        None => "not requested",
+    };
+    index.push_str(&format!("- Gate: {gate_state}\n\n"));
+
+    if failed.is_empty() {
+        index.push_str("No failed tasks. Nothing to improve from this run.\n");
+    } else {
+        index.push_str("## Failed tasks\n\n");
+        for (position, task) in failed.iter().enumerate() {
+            let name = format!(
+                "{:02}-{}-a{}.md",
+                position + 1,
+                sanitize_component(&task.id),
+                task.attempt
+            );
+            index.push_str(&format!(
+                "- [{} attempt {}]({}) — {} failure(s)\n",
+                task.id,
+                task.attempt,
+                name,
+                task.failures.len()
+            ));
+            write_task_brief(&run_dir.join(&name), doc, task)?;
+        }
+    }
+
+    if let Some(gate) = &doc.gate {
+        if !gate.regressions.is_empty() {
+            index.push_str("\n## Gate regressions\n\n");
+            for card in &gate.regressions {
+                index.push_str(&format!(
+                    "- {}: {}/{} -> {}/{}\n",
+                    card.id,
+                    card.baseline_passed,
+                    card.baseline_total,
+                    card.current_passed,
+                    card.current_total
+                ));
+            }
+            index.push_str(
+                "\nA gate regression with no failed card is a signal to check for flakiness \
+                 or a reporting bug before changing the task.\n",
+            );
+        }
+    }
+
+    let index_path = run_dir.join("index.md");
+    fs::write(&index_path, index)
+        .map_err(|err| format!("write {}: {err}", index_path.display()))?;
+    Ok(run_dir)
+}
+
+fn write_task_brief(
+    path: &Path,
+    doc: &LiveRunReport<'_>,
+    task: &LiveTaskReport,
+) -> Result<(), String> {
+    let mut body = String::new();
+    body.push_str(&format!("# {} — attempt {}\n\n", task.id, task.attempt));
+    body.push_str(&format!("- Title: {}\n", task.title));
+    body.push_str(&format!("- Task: `{}`\n", task.id));
+    body.push_str(&format!("- Checks: {}\n", task.checks));
+    body.push_str(&format!("- Steps: {}\n", task.steps));
+    body.push_str(&format!("- Tool calls: {}\n", task.tool_calls));
+    body.push_str(&format!("- Tool errors: {}\n", task.tool_errors));
+    body.push_str(&format!(
+        "- Tokens: {} input / {} output\n",
+        task.input_tokens, task.output_tokens
+    ));
+    body.push_str(&format!("- Elapsed: {} ms\n", task.elapsed_ms));
+    body.push_str(&format!(
+        "- Kept workspace: {}\n\n",
+        task.kept_dir
+            .as_deref()
+            .unwrap_or("not kept (`--keep` was not set)")
+    ));
+
+    body.push_str("## What failed\n\n");
+    if task.failures.is_empty() {
+        body.push_str("- The task did not pass, but the runner recorded no failure line.\n");
+    } else {
+        for failure in &task.failures {
+            body.push_str(&format!("- {failure}\n"));
+        }
+    }
+    if let Some(error) = &task.error {
+        body.push_str(&format!("\nRunner error: `{error}`\n"));
+    }
+
+    body.push_str("\n## Final answer\n\n");
+    body.push_str(&indent_block(&task.final_text));
+
+    body.push_str("\n## Reproduce\n\n```\n");
+    body.push_str(&format!(
+        "hearth eval --general --live --task {} --model {} --keep\n",
+        task.id, doc.model
+    ));
+    body.push_str("```\n\n");
+    body.push_str(
+        "If the repro passes, run it a few times with `--repeat 3` before treating this as a \
+         product bug; a flaky card needs a flake fix, not a stricter check.\n",
+    );
+
+    body.push_str("\n## Next actions\n\n");
+    body.push_str(
+        "1. Reproduce with `--keep` and read the retained workspace under the kept path.\n\
+         2. Compare the failing check with the task card and its fixture; change the smallest \
+         thing that explains the failure.\n\
+         3. Add or tighten a regression check for the bug you found.\n\
+         4. Rerun this card, then the full `hearth eval --general --live --gate` run.\n\
+         5. Never edit an expected value just to turn a red run green; if the expectation was \
+         wrong, say why and record a new baseline.\n",
+    );
+
+    fs::write(path, body).map_err(|err| format!("write {}: {err}", path.display()))
+}
+
+fn indent_block(text: &str) -> String {
+    const LIMIT: usize = 6000;
+    let clipped: String = text.chars().take(LIMIT).collect();
+    let truncated = clipped.len() < text.len();
+    let mut out = String::new();
+    if clipped.is_empty() {
+        out.push_str("    (empty)\n");
+    } else {
+        for line in clipped.lines() {
+            out.push_str("    ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if truncated {
+        out.push_str("\n    ... (truncated)\n");
+    }
+    out
 }
 
 fn sanitize_component(text: &str) -> String {
@@ -1681,6 +1866,110 @@ mod tests {
             failures: Vec::new(),
             kept_dir: None,
         }
+    }
+
+    #[test]
+    fn an_improvement_brief_keeps_the_failure_answer_and_repro() {
+        let base = unique_base();
+        let mut failed = fake_live_report("G6", 1, false);
+        failed.checks = 4;
+        failed.steps = 7;
+        failed.tool_calls = 3;
+        failed.tool_errors = 1;
+        failed.final_text = "I wrote 41 instead of 42".to_string();
+        failed.failures = vec!["C5: expected 42, got 41".to_string()];
+        failed.kept_dir = Some("C:/tmp/kept-g6".to_string());
+        let reports = vec![fake_live_report("G1", 1, true), failed];
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "auto/test",
+            recorded_at: Some("2026-12-05T10:00:00Z".to_string()),
+            repeat: 1,
+            passed: 1,
+            total: 2,
+            tasks: &reports,
+            baseline: None,
+            gate: None,
+        };
+
+        let run = write_briefs(&base, &doc).expect("briefs");
+        let index = fs::read_to_string(run.join("index.md")).expect("index");
+        assert!(index.contains("- Result: 1/2"), "{index}");
+        assert!(index.contains("G6 attempt 1"), "{index}");
+
+        let task = fs::read_to_string(run.join("01-G6-a1.md")).expect("task brief");
+        assert!(task.contains("C5: expected 42, got 41"), "{task}");
+        assert!(task.contains("I wrote 41 instead of 42"), "{task}");
+        assert!(task.contains("C:/tmp/kept-g6"), "{task}");
+        assert!(
+            task.contains("hearth eval --general --live --task G6 --model auto/test --keep"),
+            "{task}"
+        );
+        assert!(task.contains("Never edit an expected value"), "{task}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn an_improvement_brief_without_failures_says_so() {
+        let base = unique_base();
+        let reports = vec![fake_live_report("G1", 1, true)];
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "auto/test",
+            recorded_at: None,
+            repeat: 1,
+            passed: 1,
+            total: 1,
+            tasks: &reports,
+            baseline: None,
+            gate: None,
+        };
+
+        let run = write_briefs(&base, &doc).expect("briefs");
+        let index = fs::read_to_string(run.join("index.md")).expect("index");
+        assert!(index.contains("No failed tasks"), "{index}");
+        assert_eq!(
+            fs::read_dir(&run).expect("read dir").count(),
+            1,
+            "only index.md is written when nothing failed"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_gate_regression_is_called_out_even_without_a_failed_card() {
+        let base = unique_base();
+        let reports = vec![fake_live_report("G1", 1, true)];
+        let doc = LiveRunReport {
+            mode: "general-live",
+            agent_ran: true,
+            model: "auto/test",
+            recorded_at: None,
+            repeat: 2,
+            passed: 2,
+            total: 2,
+            tasks: &reports,
+            baseline: None,
+            gate: Some(GateReport {
+                failed: true,
+                regressions: vec![GateRegression {
+                    id: "G1".to_string(),
+                    baseline_passed: 2,
+                    baseline_total: 2,
+                    current_passed: 1,
+                    current_total: 2,
+                }],
+            }),
+        };
+
+        let run = write_briefs(&base, &doc).expect("briefs");
+        let index = fs::read_to_string(run.join("index.md")).expect("index");
+        assert!(index.contains("Gate regressions"), "{index}");
+        assert!(index.contains("G1: 2/2 -> 1/2"), "{index}");
+        assert!(index.contains("check for flakiness"), "{index}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

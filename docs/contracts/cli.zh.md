@@ -1076,6 +1076,13 @@ baseline 路径；模型不一致是用法错误，而不是跨模型静默比�
 gate 结果。文件名用 UTC 时间、进程 id、进程内序号和净化后的模型名；时间也写在报告的
 `recordedAt` 里。`--history` 不归档离线 fixture 运行，因为那是卡检查，不是模型证据。
 
+`--brief <dir>` 为每次失败的尝试写一份自足的改进简报。一次运行独占
+`<dir>/<时间戳>-<进程 id>-<序号>/` 目录，里面有 `index.md` 和每张失败卡一份 Markdown。
+卡简报含失败检查、最终答复、token 与工具计数、带 `--keep` 时保留的工作区、复现命令，
+以及“不要为了让运行变绿而改期望值”的约束。即使没有失败，也写 `index.md`，让空结果
+同样留痕。`--brief` 必须与 `--general --live` 同用，不能与 `--list` 同用；它不改变
+运行本身，也不改变退出码。
+
 `--trend` 是历史目录的只读视图。它需要 `--general` 与 `--history`，不加载 provider；
 它按从旧到新打印最新十次运行，含模型、repeat 次数和 `passed/total`。`--trend --json`
 用同一个对象返回这些数据。解析失败的历史文件会被计为 skipped 并写 stderr；目录里有文件
@@ -1105,6 +1112,7 @@ hearth eval [flags]
 | `--repeat <n>` | integer | `1` | 每张通用卡跑这么多次（`1..=10`）。必须与 `--general --live` 同用。 |
 | `--baseline <file>` | string | — | 记录一次通过的 general-live 运行，或与同模型的已保存运行比较。必须与 `--general --live` 同用，不能与 `--list` 同用。 |
 | `--history <dir>` | string | — | 把每次 general-live 运行归档成 JSON。必须与 `--general --live` 或 `--general --trend` 同用，不能与 `--list` 同用。 |
+| `--brief <dir>` | string | — | 为每次失败的 general-live 尝试写改进简报，一次命令一个运行目录。必须与 `--general --live` 同用，不能与 `--list` 同用。 |
 | `--trend` | bool | `false` | 打印 `--history` 里最新十次运行；不运行任务，也不加载 provider。必须与 `--general --history` 同用，不能与运行旗标同用。 |
 | `--gate` | bool | `false` | 任一张卡的通过率低于 `--baseline` 时退出 `1`。必须与 `--general --live --baseline` 同用，且 baseline 必须已经录制；不能与 `--list` 同用。 |
 | `--keep` | bool | `false` | 保留每个任务的临时工作区与数据目录。 |
@@ -1240,7 +1248,8 @@ gate: FAIL
   `--gaia-limit` 未与 `--gaia` 同用、`--general` 与 `--gaia`/`--live-task` 同用、
   `--general --list` 与 `--task` 同用、`--repeat` 或 `--baseline` 未与
   `--general --live` 同用、`--repeat` 超出 `1..=10`、`--baseline` 与 `--list` 同用、
-  baseline 是为另一个模型记录的、`--history` 未与 live 或 `--trend` 同用、`--trend`
+  baseline 是为另一个模型记录的、`--history` 未与 live 或 `--trend` 同用、`--brief`
+  未与 `--general --live` 同用或与 `--list` 同用、`--trend`
   未与 `--general --history` 同用或与运行旗标同用、`--gate` 未与
   `--general --live --baseline` 同用或 baseline 文件不存在，或者 `--list` 与 `--task`
   同用）。

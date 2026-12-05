@@ -1278,6 +1278,16 @@ and the sanitized model name; the timestamp is also inside the report as
 `recordedAt`. `--history` does not archive offline fixture runs, because those
 are card checks rather than model evidence.
 
+`--brief <dir>` writes a self-contained improvement brief for each failed
+attempt. One run gets its own `<dir>/<timestamp>-<pid>-<sequence>/` directory
+with `index.md` and one Markdown file per failed card. A card brief carries the
+failing checks, the final answer, token and tool counts, the retained workspace
+when `--keep` was set, a repro command, and the rule against editing an
+expectation just to turn a run green. The index is written even when nothing
+failed, so an empty result is still recorded. `--brief` needs `--general
+--live` and cannot be combined with `--list`; it does not change the run itself
+or its exit code.
+
 `--trend` is the read-only view of a history directory. It needs `--general` and
 `--history` but no provider; it prints the newest ten runs, oldest first, with
 model, repeat count, and `passed/total`. `--trend --json` returns the same data
@@ -1310,6 +1320,7 @@ hearth eval [flags]
 | `--repeat <n>` | integer | `1` | Run each general card this many times (`1..=10`). Requires `--general --live`. |
 | `--baseline <file>` | string | — | Record a passing general-live run, or compare against a saved one for the same model. Requires `--general --live` and cannot be combined with `--list`. |
 | `--history <dir>` | string | — | Archive every general-live run as JSON in this directory. Requires `--general --live`, or `--general --trend`. Cannot be combined with `--list`. |
+| `--brief <dir>` | string | — | Write an improvement brief for each failed general-live attempt, one run directory per command. Requires `--general --live`; cannot be combined with `--list`. |
 | `--trend` | bool | `false` | Print the newest ten runs from `--history`; runs nothing and loads no provider. Requires `--general --history`. Cannot be combined with run flags. |
 | `--gate` | bool | `false` | Exit `1` when any card's pass rate is below `--baseline`. Requires `--general --live --baseline` and an already recorded baseline; cannot be combined with `--list`. |
 | `--keep` | bool | `false` | Keep each task's temporary workspace and data directory. |
@@ -1464,7 +1475,8 @@ the web client could not be built).
   `--gaia`, `--general` with `--gaia`/`--live-task`, `--general --list` with
   `--task`, `--repeat` or `--baseline` without `--general --live`, `--repeat`
   outside `1..=10`, `--baseline` with `--list`, a baseline recorded for a
-  different model, `--history` without a live run or `--trend`, `--trend`
+  different model, `--history` without a live run or `--trend`, `--brief`
+  without `--general --live` or with `--list`, `--trend`
   without `--general --history` or with run flags, `--gate` without
   `--general --live --baseline` or with a baseline file that does not exist, or
   `--list` together with `--task`).

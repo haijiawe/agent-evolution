@@ -2,7 +2,8 @@
 
 **状态：Wave 0 已落地（2026-12-04）：离线 G1–G8 fixture 卡、`hearth eval --general`
 离线自检、`--general --live` 真实模型运行、`--repeat`/`--baseline` 稳定性与基线比较、
-`--history`/`--trend` 归档与趋势、`--gate` 回归门禁、`hearth doctor` 的通用能力段都已
+`--history`/`--trend` 归档与趋势、`--gate` 回归门禁、`--brief` 失败改进简报、
+`hearth doctor` 的通用能力段都已
 落地。8 卡单轮是 8/8，`--repeat 3` 是 23/24（G6 抖动），所以卡与 runner 算落地，稳定性
 还不算通过。Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余
 未开工。**
@@ -156,8 +157,11 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
   时要求同模型，并逐卡打印 `旧 passed/total -> 新 passed/total`，只供比较，不改变退出码。
 - `--history <dir>` 把每次 general-live 运行（包括失败）归档成一份 JSON；`--trend` 只读
   打印最新十次运行，不调用模型。`--gate` 把 baseline 比较变成回归门禁：任一张卡的通过率
-  低于 baseline 就退 `1`，没有 `--gate` 时比较仍只供阅读。`check.ps1 -EvalGate` 与
-  `make eval-gate` 是 opt-in 入口，不在默认门禁里，因为要真实模型和 token。
+  低于 baseline 就退 `1`，没有 `--gate` 时比较仍只供阅读。`--brief <dir>` 把每个失败
+  尝试写成一份自足的改进简报（失败检查、最终答复、token/工具计数、保留工作区、复现命令
+  和“不许改期望值”的约束），一次运行一个目录；没有失败也写索引，空结果同样留痕。
+  `check.ps1 -EvalGate` 与 `make eval-gate` 是 opt-in 入口，不在默认门禁里，因为要真实
+  模型和 token。
 - `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
   `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
   缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。

@@ -996,6 +996,20 @@ fn eval_repeat_and_baseline_are_gated_on_general_live() {
         "{stderr}"
     );
 
+    let (code, stdout, stderr) = run_cli(&["eval", "--brief", "briefs"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--brief requires --general and --live"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["eval", "--general", "--brief", "briefs"]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("--brief requires --general and --live"),
+        "{stderr}"
+    );
+
     let (code, stdout, stderr) = run_cli(&["eval", "--trend"]);
     assert_eq!(code, 2, "{stdout}\n{stderr}");
     assert!(

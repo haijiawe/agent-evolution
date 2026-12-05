@@ -52,6 +52,7 @@ Flags:
   --repeat <n>      run each general card n times (1-10); requires --general --live
   --baseline <file> record/compare a passing general-live run; requires --general --live
   --history <dir>   archive each general-live run as JSON
+  --brief <dir>     write an improvement brief for each failed card
   --trend           read recent runs from --history; requires --general --history
   --gate            fail when a card is below --baseline; requires --general --live
   --keep            keep each task's temporary workspace and data dir
@@ -80,6 +81,7 @@ struct Options {
     repeat: usize,
     baseline: Option<PathBuf>,
     history: Option<PathBuf>,
+    brief: Option<PathBuf>,
     trend: bool,
     gate: bool,
 }
@@ -100,6 +102,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     let mut repeat_given = false;
     let mut baseline: Option<PathBuf> = None;
     let mut history: Option<PathBuf> = None;
+    let mut brief: Option<PathBuf> = None;
     let mut trend = false;
     let mut gate = false;
     let mut index = 0;
@@ -244,6 +247,18 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                     return Err(EXIT_USAGE);
                 }
                 history = Some(PathBuf::from(value));
+                index += 1;
+            }
+            "--brief" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(stderr, "hearth eval: --brief needs a directory\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                };
+                if value.trim().is_empty() {
+                    let _ = writeln!(stderr, "hearth eval: --brief needs a directory\n\n{USAGE}");
+                    return Err(EXIT_USAGE);
+                }
+                brief = Some(PathBuf::from(value));
                 index += 1;
             }
             "--trend" => trend = true,
@@ -429,6 +444,20 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         );
         return Err(EXIT_USAGE);
     }
+    if brief.is_some() && !(general && live) {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --brief requires --general and --live\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
+    if brief.is_some() && list {
+        let _ = writeln!(
+            stderr,
+            "hearth eval: --brief cannot be combined with --list\n\n{USAGE}"
+        );
+        return Err(EXIT_USAGE);
+    }
     if gate && !(general && live) {
         let _ = writeln!(
             stderr,
@@ -465,6 +494,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         repeat,
         baseline,
         history,
+        brief,
         trend,
         gate,
     })
@@ -498,6 +528,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
                     repeat: options.repeat,
                     baseline: options.baseline.as_deref(),
                     history: options.history.as_deref(),
+                    brief: options.brief.as_deref(),
                     gate: options.gate,
                 },
                 stdout,

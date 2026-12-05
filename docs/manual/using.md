@@ -283,6 +283,10 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 
 技能与插件都是**数据不是代码**：技能不许 import 任何 crate；插件不启动就不跑它的代码。
 
+仓库自带 `skills/office` 和 `skills/self-improvement`。后者把“评测失败 → `--brief`
+简报 → 复现 → 最小修复 → 单卡与全量复测 → 把重复两次的流程固化成新技能”写成可执行
+步骤；它只描述流程，不会自动改代码，也不会凭空授予工具。
+
 - **MCP 变更通知**：服务器声明 `resources.subscribe` 或任一 `listChanged` 时，会多一个
   `mcp__<server>__changes` 工具。`action=poll` 取走本进程排队的通知；`subscribe` /
   `unsubscribe` 只在 `resources.subscribe` 已声明时发出请求，否则是带 `resources.subscribe`
