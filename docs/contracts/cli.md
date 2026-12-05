@@ -88,6 +88,7 @@ a bug, not contract. `hearth` does not use exit code `1` for "unknown command".
 | `hearth github <command>` | — | credential status, or a saved/removed confirmation on stdout; the token itself is never printed | `0`, `1` or `2` |
 | `hearth import <old-dir> [flags]` | — | plan or result on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `hearth index [flags]` | — | stats, hits or JSON on stdout | `0`, `1` or `2` |
+| `hearth memory <command>` | — | live entries, a forget row, or a compact plan/report on stdout | `0`, `1` or `2` |
 | `hearth goal <command>` | — | the goal id, a status block, or JSON on stdout | `0`, `1` or `2` |
 | `hearth schedule <command>` | — | a task id, a table, occurrences or JSON on stdout | `0`, `1` or `2` |
 | `hearth job daemon [flags]` | — | a daemon startup line or JSON on stdout; request logs go to stderr | `0`, `1` or `2` |
@@ -154,6 +155,7 @@ usage:
   hearth github <command>       save or remove the GitHub token for PR publish
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
+  hearth memory <command>       list, forget, or compact the memory notebook
   hearth goal <command>         record, inspect or close a goal
   hearth schedule <command>     record recurring prompts and run the ones due
   hearth job daemon [flags]     run the background-job host for a workspace
@@ -2124,6 +2126,50 @@ after the environment variables and the credentials file (§2.12).
   or failed, the token failed validation, or stdin was empty. **`2`**: unknown
   command/flag, `save` without `--token-stdin`, or `--token-stdin` outside
   `save`.
+
+### 2.18 `hearth memory <command>`
+
+The operator's door to the same `<dataDir>/memory/memory.jsonl` the model-facing
+`memory` tool writes. It never rewrites a row and never deletes a byte; every
+change is a new append.
+
+```text
+hearth memory list [--scope global|project] [--workspace <path>] [--json]
+hearth memory forget <id> [--json]
+hearth memory compact [--scope global|project] [--workspace <path>] [--dry-run] [--json]
+```
+
+`list` folds the live entries on one side. `forget` appends one forget row; an
+unknown id is exit `1` and writes nothing.
+
+`compact` clusters the live entries in one scope/workspace with the same lexical
+rules as `remember`: equal after normalization, a longer entry containing a
+shorter one, high overlap, or one changed value in the same frame. One entry per
+cluster stays. The newest entry normally wins, but a newer short version does
+not evict a more detailed older entry. Every other entry gets one forget row, so
+the result is explainable from the log. `--dry-run` prints the plan, writes no
+row, and creates neither the memory directory nor the lock directory. A run with
+no near-duplicates writes nothing.
+
+`--scope` defaults to `global`. `--scope project` without a non-empty
+`--workspace` is a usage error and writes nothing. `--dry-run` is only accepted
+by `compact`.
+
+- **stdout**: a path plus one line per entry (`list`), one `forgot <id> (#seq)`
+  line (`forget`), or the compact summary: one line per retired entry naming the
+  kept `#seq`, then `dry run: no rows written` when applicable. After `--json`,
+  `list` returns the `MemoryList` object (`entries`, `path`), `forget` returns
+  the `MemoryForgetRow`, and `compact` returns `{dryRun, considered, kept,
+  forgotten, path}`; each forgotten item is `{id, seq, text, keptId, keptSeq,
+  keptText}`.
+- **stderr**: `hearth memory <command>: <message>`; a usage mistake also prints
+  this command's usage.
+- **Exit `0`**: the read, forget, or compact completed (including a dry run and
+  a compact with nothing to do). **`1`**: unknown id, or an I/O/corrupt/encode
+  failure; a compact interrupted after a forget row was appended leaves an
+  append-only log that a later run continues, and the failure is not reported as
+  success. **`2`**: unknown command/flag, missing
+  flag value, unexpected positional, or a project scope without a workspace.
 
 ---
 

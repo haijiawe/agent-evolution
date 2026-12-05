@@ -58,6 +58,7 @@ pub mod memory_extract;
 pub mod memory_prompt;
 pub mod memory_retriever;
 pub mod memory_tool;
+pub mod memorycmd;
 pub mod oauth;
 pub mod office;
 pub mod officecmd;
@@ -267,6 +268,7 @@ usage:
   hearth github <command>       save or remove the GitHub token for PR publish
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
+  hearth memory <command>       list, forget, or compact the memory notebook
   hearth goal <command>         record, inspect or close a goal
   hearth schedule <command>     record recurring prompts and run the ones due
   hearth job daemon [flags]     run the background-job host for a workspace
@@ -350,6 +352,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "chat" => chat::run(&args[1..], stdout, stderr),
         "web" => web::run(&args[1..], stdout, stderr),
         "index" => indexcmd::run(&args[1..], stdout, stderr),
+        "memory" => memorycmd::run(&args[1..], stdout, stderr),
         "goal" => goalcmd::run(&args[1..], stdout, stderr),
         "schedule" => schedulecmd::run(&args[1..], stdout, stderr),
         "job" => jobcmd::run(&args[1..], stdout, stderr),

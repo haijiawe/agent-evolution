@@ -82,6 +82,7 @@ hearth <command> [flags]
 | `hearth github <command>` | — | stdout 上的凭据状态，或保存/删除确认；令牌本身永远不打印 | `0`、`1` 或 `2` |
 | `hearth import <old-dir> [flags]` | — | stdout 上的计划或结果，诊断输出到 stderr | `0`、`1` 或 `2` |
 | `hearth index [flags]` | — | stdout 上的统计、命中或 JSON | `0`、`1` 或 `2` |
+| `hearth memory <command>` | — | stdout 上的活条目、一行 forget，或一份 compact 计划/报告 | `0`、`1` 或 `2` |
 | `hearth goal <command>` | — | stdout 上的目标 id、状态块或 JSON | `0`、`1` 或 `2` |
 | `hearth schedule <command>` | — | stdout 上的任务 id、表格、发生时刻或 JSON | `0`、`1` 或 `2` |
 | `hearth job daemon [flags]` | — | stdout 上的守护进程启动行或 JSON；请求日志输出到 stderr | `0`、`1` 或 `2` |
@@ -144,6 +145,7 @@ usage:
   hearth github <command>       save or remove the GitHub token for PR publish
   hearth import <old-dir>       import a session tree from the old harness
   hearth index [flags]          rebuild or query the search index
+  hearth memory <command>       list, forget, or compact the memory notebook
   hearth goal <command>         record, inspect or close a goal
   hearth schedule <command>     record recurring prompts and run the ones due
   hearth job daemon [flags]     run the background-job host for a workspace
@@ -1792,6 +1794,40 @@ hearth github remove [--json]
 - **退出 `0`**：状态已读、令牌已保存，或 remove 完成（包括“本来就没有”）。
   **`1`**：凭据存储不可用或失败、令牌校验失败，或 stdin 为空。**`2`**：未知命令/flag、`save`
   缺少 `--token-stdin`，或 `--token-stdin` 出现在 `save` 之外。
+
+### 2.18 `hearth memory <command>`
+
+操作者进入 `<dataDir>/memory/memory.jsonl` 的门；模型侧的 `memory` 工具写的是
+同一份文件。它从不改写一行，也从不删除一个字节；每一次变化都是新的追加。
+
+```text
+hearth memory list [--scope global|project] [--workspace <path>] [--json]
+hearth memory forget <id> [--json]
+hearth memory compact [--scope global|project] [--workspace <path>] [--dry-run] [--json]
+```
+
+`list` 折出一边的活条目。`forget` 追加一行 forget；未知 id 退出 `1`，且一行不写。
+
+`compact` 用一个 scope/workspace 内的活条目做聚类，词法规则和 `remember` 相同：
+归一化后相等、长条目包含短条目、高重叠，或同一句式只换一个值。每一簇只留一条。
+默认留最新的；但如果新条目只是旧条目的短版本，更详细的旧条目不会被赶走。其余
+条目各追加一行 forget，所以结果能从日志解释。`--dry-run` 只打印计划，不写行，
+也不创建记忆目录或锁目录。没有近义重复时，真实运行也一行不写。
+
+`--scope` 默认 `global`。`--scope project` 没给非空 `--workspace` 是用法错误，
+一行不写。`--dry-run` 只被 `compact` 接受。
+
+- **stdout**：`list` 是路径加每条一行；`forget` 是一行 `forgot <id> (#seq)`；
+  `compact` 是摘要：每个退场条目一行并点名留下的 `#seq`，dry run 时最后再加
+  `dry run: no rows written`。`--json` 下，`list` 返回 `MemoryList` 对象
+  （`entries`、`path`），`forget` 返回 `MemoryForgetRow`，`compact` 返回
+  `{dryRun, considered, kept, forgotten, path}`；每个 forgotten 项是
+  `{id, seq, text, keptId, keptSeq, keptText}`。
+- **stderr**：`hearth memory <command>: <message>`；用法错误还会打印本命令的用法。
+- **退出 `0`**：读取、忘记或整理完成（包括 dry run 和没有重复可整理）。**`1`**：
+  未知 id，或 I/O/损坏/编码失败；整理在追加了一行 forget 后中断时，日志仍是只追加的，
+  下一次运行会接着整理，而这次失败不会被报告成成功。**`2`**：未知命令/flag、缺
+  flag 值、多余位置参数，或 project scope 没给 workspace。
 
 ---
 

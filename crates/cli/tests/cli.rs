@@ -18,7 +18,7 @@ use hearth_cli::{reorder_flags, run, USAGE};
 use hearth_core::{Event, EventType};
 use hearth_session::{Options as StoreOptions, Store as SessionStore};
 
-const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth github <command>       save or remove the GitHub token for PR publish\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth office <command>       read or write Office documents natively\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
+const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth github <command>       save or remove the GitHub token for PR publish\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth memory <command>       list, forget, or compact the memory notebook\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth office <command>       read or write Office documents natively\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -614,6 +614,47 @@ fn write_child_session(dir: &TempDir, id: &str, workspace: &Path) -> PathBuf {
     let path = sessions.join(format!("{id}.jsonl"));
     fs::write(&path, text).expect("child session log");
     path
+}
+
+#[test]
+fn memory_compact_previews_then_forgets_an_older_duplicate() {
+    let dir = TempDir::new("memory-compact");
+    let _home = HearthHome::set(&dir);
+    let memory = dir.path.join("memory");
+    fs::create_dir_all(&memory).expect("memory dir");
+    let file = memory.join("memory.jsonl");
+    fs::write(
+        &file,
+        concat!(
+            r#"{"v":1,"seq":1,"id":"old","ts":1,"scope":"global","workspace":"","text":"报告固定四段"}"#,
+            "\n",
+            r#"{"v":1,"seq":2,"id":"new","ts":2,"scope":"global","workspace":"","text":"报告固定四段"}"#,
+            "\n"
+        ),
+    )
+    .expect("seed memory");
+    let before = fs::read(&file).expect("before");
+
+    let (code, stdout, stderr) = run_cli(&["memory", "compact", "--dry-run"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("would forget 1 of 2 (1 kept)"), "{stdout}");
+    assert!(stdout.contains("dry run: no rows written"), "{stdout}");
+    assert_eq!(fs::read(&file).expect("after dry run"), before);
+    assert!(
+        !dir.path.join("locks").exists(),
+        "a dry run must not create the lock directory"
+    );
+
+    let (code, stdout, stderr) = run_cli(&["memory", "compact"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("forgot 1 of 2 (1 kept)"), "{stdout}");
+    let rows = fs::read_to_string(&file).expect("after compact");
+    assert_eq!(rows.lines().count(), 3, "{rows}");
+
+    let (code, stdout, stderr) = run_cli(&["memory", "list"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("1 live memory"), "{stdout}");
+    assert!(stdout.contains("#2 global"), "{stdout}");
 }
 
 #[test]

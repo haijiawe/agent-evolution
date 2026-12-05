@@ -142,8 +142,46 @@ pub fn report(data_dir: &Path, scope: &str, workspace: &str) -> Result<MemoryLis
     })
 }
 
+/// 一条被整理掉的旧记忆，以及它让位给谁。给预览和 CLI 用，不是存储行。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgottenMemory {
+    pub id: String,
+    pub seq: u64,
+    pub text: String,
+    pub kept_id: String,
+    pub kept_seq: u64,
+    pub kept_text: String,
+}
+
+/// `compact` 的结果。`dryRun` 为真时 `forgotten` 只是将要忘记的东西，
+/// 文件一行都没有动；为假时那些 forget 行已经落盘。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactReport {
+    pub dry_run: bool,
+    pub considered: usize,
+    pub kept: usize,
+    pub forgotten: Vec<ForgottenMemory>,
+    pub path: String,
+}
+
+/// global 没有工作区；project 必须有，且存比较键。`remember` 与 `compact`
+/// 共用这一个入口，两个写路径才不会对「同一个项目」有两种理解。
+fn normalized_workspace(scope: &str, workspace: &str) -> Result<String, Problem> {
+    if scope == memory_scope::GLOBAL {
+        return Ok(String::new());
+    }
+    let trimmed = workspace.trim();
+    if trimmed.is_empty() {
+        return Err(Problem::Invalid(
+            "a project-scoped memory needs a workspace".to_string(),
+        ));
+    }
+    Ok(workspace_key(trimmed))
+}
+
 /// 追加一条 entry；同一 scope/workspace 里已有相同正文的活条目时返回它，不追加第二行。
-///
 /// 近义归并也发生在这里：归一化后相同、或旧条目包含新条目，视为同一条，直接返回旧条目；
 /// 新条目更具体、或只是替换了一个值（例如同一个路径、不同的值），则写入新条目、追加
 /// 一行 forget 旧条目，并在新行上留下 `supersedes`。这样「新事实覆盖旧事实」是一个
@@ -163,19 +201,7 @@ pub fn remember(
         return Err(Problem::Invalid("text is required".to_string()));
     }
     // global 作用域没有工作区：强行留一个 workspace 会让折叠出两个「同一个 global」。
-    let workspace = if scope == memory_scope::GLOBAL {
-        String::new()
-    } else {
-        let trimmed = workspace.trim();
-        if trimmed.is_empty() {
-            return Err(Problem::Invalid(
-                "a project-scoped memory needs a workspace".to_string(),
-            ));
-        }
-        // 存归一化后的写法：读路径按同一个键比较，写进来的两种写法才不会各自成堆。
-        // 显示用的原样路径仍然在返回体里（那是调用方给的），只有比较键被归一。
-        workspace_key(trimmed)
-    };
+    let workspace = normalized_workspace(scope, workspace)?;
     let file = path(data_dir);
     let _lock = lock_for_write(data_dir)?;
     let (rows, last_seq) = read_rows(&file)?;
@@ -255,6 +281,160 @@ pub fn remember(
         }
     }
     Ok(entry_from_row(&row))
+}
+
+/// 只留下这个 scope/workspace 的活条目。compact 的作用域边界必须和
+/// `report` 一样，不能整理到另一个项目或另一边去。
+fn live_in_scope(live: Vec<Row>, scope: &str, workspace: &str) -> Vec<Row> {
+    live.into_iter()
+        .filter(|row| {
+            row.scope == scope
+                && (scope == memory_scope::GLOBAL || workspace_key(&row.workspace) == workspace)
+        })
+        .collect()
+}
+
+/// 两条活记忆是否在说同一件事。这是写入时近义规则的**对称**版本：
+/// 短版本、长版本、高重叠改写、同框架换值都算同一簇；只共享一个
+/// 常见词（read AGENTS.md / read README.md）不算。
+fn same_fact(left: &str, right: &str) -> bool {
+    let left = comparison_key(left);
+    let right = comparison_key(right);
+    if left == right {
+        return true;
+    }
+    if left.chars().count() < 2 || right.chars().count() < 2 {
+        return false;
+    }
+    if left.contains(&right) || right.contains(&left) {
+        return true;
+    }
+    replacement_score(&left, &right).is_some() || replacement_score(&right, &left).is_some()
+}
+
+/// 一簇里留哪一条：默认留最新的（新值赢）；但如果更新的一条只是旧条目的
+/// 短版本，旧条目的细节不能被擦掉。这个规则和 `remember` 的“短版本不覆盖
+/// 详细版本”一致，整理才不会把用户刚写下的更正误删。
+fn pick_winner(cluster: &[Row]) -> usize {
+    let mut newest = 0;
+    for (index, row) in cluster.iter().enumerate() {
+        if row.seq > cluster[newest].seq {
+            newest = index;
+        }
+    }
+    let mut winner = newest;
+    let mut winner_key = comparison_key(cluster[newest].text.as_deref().unwrap_or(""));
+    for (index, row) in cluster.iter().enumerate() {
+        if row.seq >= cluster[newest].seq {
+            continue;
+        }
+        let key = comparison_key(row.text.as_deref().unwrap_or(""));
+        if key.chars().count() > winner_key.chars().count() && key.contains(&winner_key) {
+            winner = index;
+            winner_key = key;
+        }
+    }
+    winner
+}
+
+fn compact_plan(live: Vec<Row>) -> (Vec<Row>, Vec<ForgottenMemory>) {
+    let mut clusters: Vec<Vec<Row>> = Vec::new();
+    for row in live {
+        let text = row.text.as_deref().unwrap_or("");
+        match clusters.iter_mut().find(|cluster| {
+            cluster
+                .iter()
+                .any(|member| same_fact(member.text.as_deref().unwrap_or(""), text))
+        }) {
+            Some(cluster) => cluster.push(row),
+            None => clusters.push(vec![row]),
+        }
+    }
+
+    let mut kept = Vec::with_capacity(clusters.len());
+    let mut forgotten = Vec::new();
+    for cluster in clusters {
+        let winner = pick_winner(&cluster);
+        let kept_row = &cluster[winner];
+        let kept_text = kept_row.text.clone().unwrap_or_default();
+        for (index, row) in cluster.iter().enumerate() {
+            if index == winner {
+                continue;
+            }
+            forgotten.push(ForgottenMemory {
+                id: row.id.clone(),
+                seq: row.seq,
+                text: row.text.clone().unwrap_or_default(),
+                kept_id: kept_row.id.clone(),
+                kept_seq: kept_row.seq,
+                kept_text: kept_text.clone(),
+            });
+        }
+        kept.push(kept_row.clone());
+    }
+    kept.sort_by_key(|row| row.seq);
+    forgotten.sort_by_key(|row| row.seq);
+    (kept, forgotten)
+}
+
+/// 整理历史重复：同一 scope/workspace 里，同一件事只留一条活条目，其余追加
+/// forget 行。它是只追加的：不重写旧行、不删除任何字节；`dry_run` 时连锁文件
+/// 和目录都不创建，只回答“会忘记哪些”。
+///
+/// 整理不是 `remember` 的自动行为：它一次可能让多条历史记忆退场，所以必须由
+/// 用户显式触发，并且先能看见预览。
+pub fn compact(
+    data_dir: &Path,
+    scope: &str,
+    workspace: &str,
+    dry_run: bool,
+    now_ms: i64,
+) -> Result<CompactReport, Problem> {
+    let scope = check_scope(scope)?;
+    let workspace = normalized_workspace(scope, workspace)?;
+    let file = path(data_dir);
+    let (rows, _) = read_rows(&file)?;
+    let live = live_in_scope(fold(rows), scope, &workspace);
+    let (kept, forgotten) = compact_plan(live.clone());
+    let preview = CompactReport {
+        dry_run,
+        considered: live.len(),
+        kept: kept.len(),
+        forgotten,
+        path: file.display().to_string(),
+    };
+    if dry_run || preview.forgotten.is_empty() {
+        return Ok(preview);
+    }
+
+    // 预览和落盘之间可能有人写了新记忆；锁内重新读一遍，按同一份活条目重算。
+    // 只追加 forget 行，所以中途崩溃最多留下还没整理完的重复，下一次再整理。
+    let _lock = lock_for_write(data_dir)?;
+    let (rows, last_seq) = read_rows(&file)?;
+    let live = live_in_scope(fold(rows), scope, &workspace);
+    let (kept, forgotten) = compact_plan(live.clone());
+    for (offset, item) in forgotten.iter().enumerate() {
+        let target = live.iter().find(|row| row.id == item.id).ok_or_else(|| {
+            Problem::Corrupt(format!(
+                "compact planned to forget {}, but it is not live",
+                item.id
+            ))
+        })?;
+        append_forget(
+            &file,
+            last_seq + 1 + offset as u64,
+            target,
+            &item.id,
+            now_ms,
+        )?;
+    }
+    Ok(CompactReport {
+        dry_run: false,
+        considered: live.len(),
+        kept: kept.len(),
+        forgotten,
+        path: file.display().to_string(),
+    })
 }
 
 /// Pending supersedes are settled on the next identical remember. This is what
@@ -894,6 +1074,176 @@ mod tests {
         assert_eq!(listed.entries.len(), 1);
         assert_eq!(listed.entries[0].text, "build uses GNU");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_previews_then_forgets_only_the_older_copies() {
+        let dir = scratch("compact");
+        seed(&dir, 1, memory_scope::GLOBAL, "", "报告固定四段");
+        seed(&dir, 2, memory_scope::GLOBAL, "", "报告固定四段");
+        seed(&dir, 3, memory_scope::GLOBAL, "", "构建使用 MSVC");
+        seed(&dir, 4, memory_scope::GLOBAL, "", "构建使用 MSVC");
+
+        let preview = compact(&dir, memory_scope::GLOBAL, "", true, 10).expect("preview");
+        assert!(preview.dry_run);
+        assert_eq!(preview.considered, 4);
+        assert_eq!(preview.kept, 2);
+        assert_eq!(preview.forgotten.len(), 2);
+        assert_eq!(
+            preview
+                .forgotten
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id-1", "id-3"]
+        );
+        assert_eq!(read_rows(&path(&dir)).expect("rows").0.len(), 4);
+        assert!(
+            !dir.join("locks").exists(),
+            "a dry run must not create the lock directory"
+        );
+
+        let applied = compact(&dir, memory_scope::GLOBAL, "", false, 11).expect("compact");
+        assert!(!applied.dry_run);
+        assert_eq!(applied.considered, 4);
+        assert_eq!(applied.kept, 2);
+        assert_eq!(applied.forgotten.len(), 2);
+        let (rows, _) = read_rows(&path(&dir)).expect("rows after");
+        assert_eq!(rows.len(), 6, "four entries plus two forget rows");
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(
+            listed
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id-2", "id-4"]
+        );
+
+        let again = compact(&dir, memory_scope::GLOBAL, "", false, 12).expect("second compact");
+        assert_eq!(again.considered, 2);
+        assert!(again.forgotten.is_empty());
+        assert_eq!(
+            read_rows(&path(&dir)).expect("rows after second").0.len(),
+            6,
+            "a clean log must not gain another forget row"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_keeps_a_detailed_older_version() {
+        let dir = scratch("compact-detail");
+        seed(
+            &dir,
+            1,
+            memory_scope::GLOBAL,
+            "",
+            "构建使用 MSVC，并且必须离线。",
+        );
+        seed(&dir, 2, memory_scope::GLOBAL, "", "构建使用 MSVC。");
+        let applied = compact(&dir, memory_scope::GLOBAL, "", false, 3).expect("compact");
+        assert_eq!(applied.forgotten.len(), 1);
+        assert_eq!(applied.forgotten[0].id, "id-2");
+        assert_eq!(applied.forgotten[0].kept_id, "id-1");
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].text, "构建使用 MSVC，并且必须离线。");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_keeps_the_newest_value_in_one_frame() {
+        let dir = scratch("compact-value");
+        seed(&dir, 1, memory_scope::GLOBAL, "", "build uses MSVC");
+        seed(&dir, 2, memory_scope::GLOBAL, "", "build uses GNU");
+        let applied = compact(&dir, memory_scope::GLOBAL, "", false, 3).expect("compact");
+        assert_eq!(applied.forgotten.len(), 1);
+        assert_eq!(applied.forgotten[0].id, "id-1");
+        let listed = report(&dir, memory_scope::GLOBAL, "").expect("report");
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].text, "build uses GNU");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_does_not_cross_workspaces_or_merge_different_files() {
+        let dir = scratch("compact-scope");
+        seed(
+            &dir,
+            1,
+            memory_scope::PROJECT,
+            "/tmp/a",
+            "测试日志写到 E:\\one",
+        );
+        seed(
+            &dir,
+            2,
+            memory_scope::PROJECT,
+            "/tmp/b",
+            "测试日志写到 E:\\one",
+        );
+        seed(
+            &dir,
+            3,
+            memory_scope::PROJECT,
+            "/tmp/a",
+            "测试日志写到 E:\\one",
+        );
+        let applied = compact(&dir, memory_scope::PROJECT, "/tmp/a", false, 4).expect("compact");
+        assert_eq!(applied.forgotten.len(), 1);
+        assert_eq!(applied.forgotten[0].id, "id-1");
+        assert_eq!(
+            report(&dir, memory_scope::PROJECT, "/tmp/a")
+                .expect("a")
+                .entries
+                .len(),
+            1
+        );
+        assert_eq!(
+            report(&dir, memory_scope::PROJECT, "/tmp/b")
+                .expect("b")
+                .entries
+                .len(),
+            1,
+            "another workspace must keep its own entry"
+        );
+
+        seed(&dir, 5, memory_scope::GLOBAL, "", "read AGENTS.md");
+        seed(&dir, 6, memory_scope::GLOBAL, "", "read README.md");
+        let applied = compact(&dir, memory_scope::GLOBAL, "", false, 5).expect("compact files");
+        assert!(
+            applied.forgotten.is_empty(),
+            "a shared verb must not merge two different files"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_rejects_a_project_without_a_workspace_and_writes_nothing() {
+        let dir = scratch("compact-invalid");
+        seed(&dir, 1, memory_scope::GLOBAL, "", "one");
+        seed(&dir, 2, memory_scope::GLOBAL, "", "one");
+        let before = fs::read(path(&dir)).expect("before");
+        let failure = compact(&dir, memory_scope::PROJECT, "", false, 3).expect_err("must fail");
+        assert!(matches!(failure, Problem::Invalid(_)));
+        assert_eq!(fs::read(path(&dir)).expect("after"), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn seed(dir: &Path, seq: u64, scope: &str, workspace: &str, text: &str) {
+        let row = Row {
+            v: VERSION,
+            seq,
+            id: format!("id-{seq}"),
+            ts: seq as i64,
+            scope: scope.to_string(),
+            workspace: workspace.to_string(),
+            text: Some(text.to_string()),
+            supersedes: None,
+            forget: None,
+        };
+        append_row(&path(dir), &row).expect("seed row");
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {

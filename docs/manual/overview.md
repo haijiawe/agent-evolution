@@ -208,6 +208,11 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   条目；新文本更具体、高重叠或只换了一个值时，先追加带 `supersedes` 的新条目，再
   追加 forget 旧条目。面板会把新条目标成“已合并旧记忆”。比较不调用 embedding，没
   有共享词的两个事实仍可能并存。
+- 历史重复不会在读取时消失，但可以显式整理：
+  `hearth memory compact --dry-run` 先看会忘记哪些；去掉 `--dry-run` 才追加 forget
+  行，原条目一个字节都不改。它默认整理 `global`，项目记忆要带
+  `--scope project --workspace <path>`；`hearth memory list` 看当前活条目，
+  `hearth memory forget <id>` 手动忘一条。`compact` 只在没有近义重复时什么都不写。
 - `oauth`：`preset` 可选订阅目录里的任意 id；OAuth 预置会填入该订阅登录的公开端点
   与厂商公开客户端 ID，API-key 预置只记录线路名与 base，不发起 OAuth。也可以不用预设，自己填
   `clientId`、`tokenUrl`、`authorizeUrl`（回环授权码 + PKCE）或
