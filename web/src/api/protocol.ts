@@ -449,6 +449,36 @@ export interface MemoryList {
   path: string;
 }
 
+/** One entry that compact is about to retire, and the entry it leaves behind. */
+export interface ForgottenMemory {
+  id: string;
+  seq: number;
+  text: string;
+  keptId: string;
+  keptSeq: number;
+  keptText: string;
+}
+
+/**
+ * MemoryCompactReport is POST /api/memory/compact.
+ *
+ * `dryRun: true` means `forgotten` is a plan and the file was not touched.
+ */
+export interface MemoryCompactReport {
+  dryRun: boolean;
+  considered: number;
+  kept: number;
+  forgotten: ForgottenMemory[];
+  path: string;
+}
+
+/** MemoryCompactRequest is POST /api/memory/compact. */
+export interface MemoryCompactRequest {
+  scope: string;
+  workspace?: string;
+  dryRun?: boolean;
+}
+
 /** MemoryRememberRequest is POST /api/memory. */
 export interface MemoryRememberRequest {
   scope: string;

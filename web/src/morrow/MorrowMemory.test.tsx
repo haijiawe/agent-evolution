@@ -26,6 +26,13 @@ function memoryApi(entries: ReturnType<typeof entry>[], path = 'D:/data/memory/m
     memory: vi.fn(async () => ({ entries, path })),
     remember: vi.fn(async () => entry('new', '')),
     forget: vi.fn(async () => ({ v: 1, seq: 9, id: 'row', ts: 0, scope: 'global', workspace: '', forget: 'x' })),
+    compact: vi.fn(async (_scope, _workspace, dryRun) => ({
+      dryRun,
+      considered: entries.length,
+      kept: entries.length,
+      forgotten: [],
+      path,
+    })),
   };
 }
 
@@ -261,6 +268,48 @@ describe('MorrowMemory', () => {
     await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
     expect(api.forget).not.toHaveBeenCalled();
     expect(view.container.querySelector('.mo-mem-action-error')).toBeNull();
+    view.unmount();
+  });
+
+  it('previews a compaction before it appends any forget row', async () => {
+    const api = memoryApi([entry('old', '报告固定四段', 'global', 1), entry('new', '报告固定四段', 'global', 2)]);
+    const plan = {
+      dryRun: true,
+      considered: 2,
+      kept: 1,
+      forgotten: [
+        {
+          id: 'old',
+          seq: 1,
+          text: '报告固定四段',
+          keptId: 'new',
+          keptSeq: 2,
+          keptText: '报告固定四段',
+        },
+      ],
+      path: 'D:/data/memory/memory.jsonl',
+    };
+    const compact = vi
+      .fn()
+      .mockResolvedValueOnce(plan)
+      .mockResolvedValueOnce({ ...plan, dryRun: false, forgotten: [] });
+    api.compact = compact;
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const tidy = view.container.querySelector<HTMLButtonElement>('.mo-mem-compact-btn');
+    if (tidy === null) throw new Error('missing compact button');
+    interact(() => tidy.click());
+    await waitFor(() => view.container.querySelector('.mo-mem-compact-plan') !== null);
+    expect(compact).toHaveBeenNthCalledWith(1, 'global', '', true);
+    expect(view.container.textContent ?? '').toContain('会整理掉 1 条');
+
+    const confirm = view.container.querySelector<HTMLButtonElement>('.mo-mem-compact-plan .mo-mem-confirm');
+    if (confirm === null) throw new Error('missing compact confirm');
+    interact(() => confirm.click());
+    await waitFor(() => compact.mock.calls.length === 2);
+    expect(compact).toHaveBeenNthCalledWith(2, 'global', '', false);
+    await waitFor(() => view.container.querySelector('.mo-mem-compact-plan') === null);
     view.unmount();
   });
 

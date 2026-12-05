@@ -707,6 +707,47 @@ pub struct MemoryForgetRequest {
     pub id: String,
 }
 
+/// One entry that `POST /api/memory/compact` retires, and the entry left behind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgottenMemory {
+    pub id: String,
+    pub seq: u64,
+    pub text: String,
+    pub kept_id: String,
+    pub kept_seq: u64,
+    pub kept_text: String,
+}
+
+/// `POST /api/memory/compact` 的答案。
+///
+/// `dryRun` 为真时 `forgotten` 只是将要忘记的东西，文件一行都没有动；为假时那些
+/// forget 行已经落盘。`considered` 是作用域里的活条目数，`kept` 是整理后剩下的条数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCompactReport {
+    pub dry_run: bool,
+    pub considered: usize,
+    pub kept: usize,
+    pub forgotten: Vec<ForgottenMemory>,
+    pub path: String,
+}
+
+/// \`POST /api/memory/compact\` 的请求体。
+///
+/// \`dryRun\` 为真时只回答会忘记哪些、保留哪些，不追加任何行。作用域语义与
+/// \`GET /api/memory\` 一致：缺省的 \`workspace\` 对 global 无意义，对 project
+/// 必须非空。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCompactRequest {
+    pub scope: String,
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
 /// `GET /api/search` 的答案：所有会话日志里含查询文本的消息行。
 ///
 /// `sessions` 是**真的读过**多少个会话文件，不是这台机器上有多少个会话。没有它，

@@ -32,7 +32,7 @@ macro_rules! check {
 }
 
 #[test]
-fn all_57_wire_shapes_round_trip() {
+fn all_60_wire_shapes_round_trip() {
     let mut checked = 0usize;
 
     check!(
@@ -486,6 +486,41 @@ fn all_57_wire_shapes_round_trip() {
     check!(checked, MemoryForgetRequest, json!({"id": "m1"}));
     check!(
         checked,
+        MemoryCompactRequest,
+        json!({"scope": "project", "workspace": "/w", "dryRun": true})
+    );
+    check!(
+        checked,
+        ForgottenMemory,
+        json!({
+            "id": "m1",
+            "seq": 1,
+            "text": "old",
+            "keptId": "m2",
+            "keptSeq": 2,
+            "keptText": "new"
+        })
+    );
+    check!(
+        checked,
+        MemoryCompactReport,
+        json!({
+            "dryRun": true,
+            "considered": 2,
+            "kept": 1,
+            "forgotten": [{
+                "id": "m1",
+                "seq": 1,
+                "text": "old",
+                "keptId": "m2",
+                "keptSeq": 2,
+                "keptText": "new"
+            }],
+            "path": "/data/memory/memory.jsonl"
+        })
+    );
+    check!(
+        checked,
         SearchReport,
         json!({
             "query": "needle",
@@ -551,7 +586,7 @@ fn all_57_wire_shapes_round_trip() {
     );
 
     assert_eq!(
-        checked, 57,
+        checked, 60,
         "the wire surface grew or shrank; update this test and docs/contracts"
     );
 }

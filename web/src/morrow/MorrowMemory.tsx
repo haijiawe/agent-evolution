@@ -20,7 +20,7 @@
 //      token 现建一个客户端，测试直接给一个假的。
 import { useCallback, useEffect, useState } from 'react';
 import type { JSX } from 'react';
-import { captureToken, HearthClient, type MemoryEntry, type MemoryList, type MemoryScope } from '../api/client';
+import { captureToken, HearthClient, type MemoryCompactReport, type MemoryEntry, type MemoryList, type MemoryScope } from '../api/client';
 import { t as ui } from '../i18n';
 import './morrow-memory.css';
 
@@ -38,6 +38,11 @@ export interface MemoryApi {
   remember(scope: MemoryScope, text: string, workspace?: string): Promise<MemoryEntry>;
   /** 忘记一条：服务端追加一行 forget，不是重写文件。 */
   forget(id: string): Promise<unknown>;
+  /**
+   * 预览或执行历史重复整理。`dryRun` 为真时只回答计划，一行都不写。
+   * 老测试替身可以没有这个方法；没有时面板不画整理入口。
+   */
+  compact?(scope: MemoryScope, workspace: string, dryRun: boolean): Promise<MemoryCompactReport>;
 }
 
 export interface MorrowMemoryProps {
@@ -104,6 +109,8 @@ export function MorrowMemory({
   /** 正在改写的那一行，以及它的草稿。改写不是原地覆盖，见 saveEdit。 */
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  /** 预览到的整理计划；非 null 时画确认块，绝不直接落盘。 */
+  const [compactPlan, setCompactPlan] = useState<MemoryCompactReport | null>(null);
   /** 重读的计数器：写完不加一条对应关系，直接让服务端把折叠后的结果再说一遍。 */
   const [nonce, setNonce] = useState(0);
 
@@ -112,10 +119,15 @@ export function MorrowMemory({
   const blocked = scope === 'project' && workspace.trim() === '';
 
   useEffect(() => {
-    if (blocked) return;
+    if (blocked) {
+      // 作用域被切到一个没有工作区的项目：旧计划属于另一个查询，不能再留着。
+      setCompactPlan(null);
+      return;
+    }
     let live = true;
     const api = source ?? defaultSource();
     setError(null);
+    setCompactPlan(null);
     api.memory(scope, scope === 'project' ? workspace : '').then(
       (list) => {
         if (!live) return;
@@ -142,6 +154,7 @@ export function MorrowMemory({
       setReport(null);
       setPendingId(null);
       setEditingId(null);
+      setCompactPlan(null);
       setActionError(null);
     },
     [scope],
@@ -229,6 +242,40 @@ export function MorrowMemory({
     [editDraft, saving, scope, source, workspace],
   );
 
+  const previewCompact = useCallback(async () => {
+    const api = source ?? defaultSource();
+    if (blocked || saving || api.compact === undefined) return;
+    setSaving(true);
+    setActionError(null);
+    setCompactPlan(null);
+    try {
+      // 先预览。整理可能让多条旧记忆退场，不能点一下就落盘。
+      const plan = await api.compact(scope, scope === 'project' ? workspace : '', true);
+      setCompactPlan(plan);
+    } catch (failure: unknown) {
+      setActionError(reason(failure));
+    } finally {
+      setSaving(false);
+    }
+  }, [blocked, saving, scope, source, workspace]);
+
+  const applyCompact = useCallback(async () => {
+    const api = source ?? defaultSource();
+    if (saving || api.compact === undefined) return;
+    setSaving(true);
+    setActionError(null);
+    try {
+      await api.compact(scope, scope === 'project' ? workspace : '', false);
+      setCompactPlan(null);
+      // 重读，不在这里猜哪些条目被折叠掉了。
+      setNonce((n) => n + 1);
+    } catch (failure: unknown) {
+      setActionError(reason(failure));
+    } finally {
+      setSaving(false);
+    }
+  }, [saving, scope, source, workspace]);
+
   const entries = report === null ? [] : report.entries;
 
   return (
@@ -273,6 +320,70 @@ export function MorrowMemory({
             {ui('morrow.memory.workspace', { v1: workspace })}
           </p>
         ) : null}
+
+        {/* 整理入口只对能读到的列表开放。它先 dry-run，确认块里再决定是否落盘；
+            没有 compact 方法的老替身不画入口，免得点出一个不存在的请求。 */}
+        {!blocked && (source ?? defaultSource()).compact !== undefined ? (
+          <div className="mo-mem-compact">
+            <button
+              type="button"
+              className="mo-mem-compact-btn"
+              disabled={saving || report === null}
+              onClick={() => {
+                void previewCompact();
+              }}
+            >
+              {ui('morrow.memory.compact')}
+            </button>
+          </div>
+        ) : null}
+
+        {compactPlan === null ? null : (
+          <div className="mo-mem-ask mo-mem-compact-plan" role="group" aria-label={ui('morrow.memory.compactGroup')}>
+            {compactPlan.forgotten.length === 0 ? (
+              <p className="mo-mem-ask-text">
+                {ui('morrow.memory.compactNone', { v1: String(compactPlan.considered) })}
+              </p>
+            ) : (
+              <>
+                <p className="mo-mem-ask-text">
+                  {ui('morrow.memory.compactPlan', {
+                    v1: String(compactPlan.forgotten.length),
+                    v2: String(compactPlan.kept),
+                  })}
+                </p>
+                <ul className="mo-mem-compact-list">
+                  {compactPlan.forgotten.map((item) => (
+                    <li key={item.id}>
+                      #{item.seq} {item.text} → #{item.keptSeq} {item.keptText}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <div className="mo-mem-ask-actions">
+              {compactPlan.forgotten.length === 0 ? null : (
+                <button
+                  type="button"
+                  className="mo-mem-confirm"
+                  disabled={saving}
+                  onClick={() => {
+                    void applyCompact();
+                  }}
+                >
+                  {ui('morrow.memory.compactConfirm')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="mo-mem-cancel"
+                onClick={() => setCompactPlan(null)}
+              >
+                {ui('morrow.memory.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {blocked ? (
           <p className="mo-mem-note">{ui('morrow.memory.blockedNote')}</p>

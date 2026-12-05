@@ -459,6 +459,11 @@ pub const ROUTES: &[Route] = &[
         path: "/api/memory/forget",
         purpose: "忘记一条记忆：追加一行 forget，不重写任何既有行",
     },
+    Route {
+        method: "POST",
+        path: "/api/memory/compact",
+        purpose: "整理历史近义重复：dryRun 只预览，实际运行只追加 forget 行",
+    },
 ];
 
 impl Route {

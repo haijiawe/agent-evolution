@@ -161,54 +161,55 @@ the Rust signatures live in the crates' README.md files.
 | 32 | `GET` | `/api/memory` | 某一个作用域下的跨会话记忆 | `200` |
 | 33 | `POST` | `/api/memory` | 追加一条记忆 | `201` |
 | 34 | `POST` | `/api/memory/forget` | 追加一行忘记某条记忆 | `200` |
-| 35 | `GET` | `/api/sessions/{id}/todos` | 这个会话当前正在走的计划 | `200` |
-| 36 | `GET` | `/api/sessions/{id}/activity` | 每个工具调用，以及日志给出的结论；`?limit=` | `200` |
-| 37 | `GET` | `/api/search` | 在**所有**会话日志里找提到 `?q=` 的消息 | `200` |
-| 38 | `POST` | `/api/sessions/{id}/goal` | 记录这个会话要持续追的目标 | `201` |
-| 39 | `POST` | `/api/sessions/{id}/goal/end` | 用操作者给的 reason 结束当前目标 | `200` |
-| 40 | `POST` | `/api/schedules` | 先解析规则，再新增一条定时任务 | `201` |
-| 41 | `DELETE` | `/api/schedules/{id}` | 删掉一条定时任务 | `200` |
-| 42 | `POST` | `/api/providers/select` | 切换到一条已有凭据的内置线路 | `200` |
-| 43 | `POST` | `/api/providers/key` | 为一条线路写入 API key 并切过去 | `200` |
-| 44 | `POST` | `/api/providers/oauth` | 启动浏览器登录，返回轮询句柄 | `202` |
-| 45 | `GET` | `/api/providers/oauth/{id}` | 读取登录地址、用户码与状态 | `200` |
-| 46 | `GET` | `/api/providers` | 本进程启动时使用的模型线路；只读快照 | `200` |
-| 47 | `GET` | `/api/sessions/{id}/worktrees` | 会话工作区与 harness 根下的工作树 | `200` |
-| 48 | `POST` | `/api/sessions/{id}/worktrees` | 创建、删除、合并或回收一个工作树 | `200` |
-| 49 | `GET` | `/api/sessions/{id}/checkpoints` | 工作区下的文件级恢复点 | `200` |
-| 50 | `POST` | `/api/sessions/{id}/checkpoints/{checkpointId}/restore` | 把捕获的文件放回去 | `200` |
-| 51 | `DELETE` | `/api/sessions/{id}/checkpoints/{checkpointId}` | 丢弃一个恢复点 | `200` |
-| 52 | `PATCH` | `/api/schedules/{id}` | 修改一条定时任务的规则、提示词、起始时刻或暂停状态 | `200` |
-| 53 | `POST` | `/api/schedules/{id}/run` | 为下一条 tick 排队一次手工运行 | `200` |
-| 54 | `POST` | `/api/sessions/{id}/inbox/move` | 在同一条队列里移动一条待处理消息 | `200` |
-| 55 | `POST` | `/api/sessions/{id}/inbox/pause` | 暂停或恢复两条队列的投递 | `200` |
-| 56 | `GET` | `/api/sessions/{id}/delivery` | CLI 最近为这个会话记录的 verify 与 PR 报告 | `200` |
-| 57 | `POST` | `/api/teams` | 用名册里的一支队伍开一块新板并派工 | `202` |
-| 58 | `POST` | `/api/teams/{board}/stop` | 停止这个服务进程启动的团队 | `200` |
-| 59 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | 给可续的子代理追加一轮 | `202` |
-| 60 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | 写子代理轮询的取消标记 | `200` |
-| 61 | `GET` | `/api/teams/roster` | CLI 名册里的团队，供派工下拉选择 | `200` |
-| 62 | `GET` | `/api/teams/{board}/log` | 一次团队派工的后台日志，有读取上限 | `200` |
-| 63 | `POST` | `/api/providers/probe` | 向一条线路发一次最小的真实请求，报告状态与延迟 | `200` |
-| 64 | `POST` | `/api/teams/{board}/retry` | 把同一支名册队伍重跑进已有板 | `202` |
-| 65 | `GET` | `/api/sessions/{id}/usage` | 从上游真正回报的用量里折出 token 总量与上下文大小 | `200` |
-| 66 | `POST` | `/api/sessions/{id}/pr/publish` | 启动 PR 写入进程，令牌走 stdin | `202` |
-| 67 | `POST` | `/api/sessions/{id}/subagents` | 启动一个纯对话子代理并记下目录行 | `202` |
-| 68 | `GET` | `/api/providers/models` | 这个工作区真正用过的模型，从会话日志头部计数 | `200` |
-| 69 | `GET` | `/api/skills` | 已配置根下启用与停用的技能 | `200` |
-| 70 | `POST` | `/api/skills/install` | 把一个本地技能目录复制进第一个根 | `201` |
-| 71 | `POST` | `/api/skills/{name}/enable` `/disable` | 双向改名 `SKILL.md` | `200` |
-| 72 | `GET` | `/api/mcp` | 已配置的 MCP 服务器，含停用条目 | `200` |
-| 73 | `POST` | `/api/mcp/install` | 往 `config.json` 加一条 MCP 服务器 | `201` |
-| 74 | `POST` | `/api/mcp/{name}/enable` `/disable` | 改一条的 `disabled` 标志 | `200` |
-| 75 | `POST` | `/api/mcp/{name}/remove` | 删除一条 MCP 服务器 | `200` |
-| 76 | `GET` | `/api/github/credential` | 是否已保存 GitHub 令牌；永远不回传令牌本身 | `200` |
-| 77 | `POST` | `/api/github/credential` | 把一个 GitHub 令牌写进系统凭据存储 | `200` |
-| 78 | `DELETE` | `/api/github/credential` | 删除已保存的 GitHub 令牌 | `200` |
-| 79 | `GET` | `/api/doctor` | 与 `hearth doctor` 相同的只读环境检查 | `200` |
-| 80 | `GET` | `/api/index` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
-| 81 | `POST` | `/api/index/rebuild` | 从会话日志丢弃并重建索引 | `200` |
-| 82 | `POST` | `/api/sessions/{id}/retry` | 把最后一条失败的回合作为新尝试重跑 | `202` |
+| 35 | `POST` | `/api/memory/compact` | 整理历史近义重复；`dryRun` 只预览 | `200` |
+| 36 | `GET` | `/api/sessions/{id}/todos` | 这个会话当前正在走的计划 | `200` |
+| 37 | `GET` | `/api/sessions/{id}/activity` | 每个工具调用，以及日志给出的结论；`?limit=` | `200` |
+| 38 | `GET` | `/api/search` | 在**所有**会话日志里找提到 `?q=` 的消息 | `200` |
+| 39 | `POST` | `/api/sessions/{id}/goal` | 记录这个会话要持续追的目标 | `201` |
+| 40 | `POST` | `/api/sessions/{id}/goal/end` | 用操作者给的 reason 结束当前目标 | `200` |
+| 41 | `POST` | `/api/schedules` | 先解析规则，再新增一条定时任务 | `201` |
+| 42 | `DELETE` | `/api/schedules/{id}` | 删掉一条定时任务 | `200` |
+| 43 | `POST` | `/api/providers/select` | 切换到一条已有凭据的内置线路 | `200` |
+| 44 | `POST` | `/api/providers/key` | 为一条线路写入 API key 并切过去 | `200` |
+| 45 | `POST` | `/api/providers/oauth` | 启动浏览器登录，返回轮询句柄 | `202` |
+| 46 | `GET` | `/api/providers/oauth/{id}` | 读取登录地址、用户码与状态 | `200` |
+| 47 | `GET` | `/api/providers` | 本进程启动时使用的模型线路；只读快照 | `200` |
+| 48 | `GET` | `/api/sessions/{id}/worktrees` | 会话工作区与 harness 根下的工作树 | `200` |
+| 49 | `POST` | `/api/sessions/{id}/worktrees` | 创建、删除、合并或回收一个工作树 | `200` |
+| 50 | `GET` | `/api/sessions/{id}/checkpoints` | 工作区下的文件级恢复点 | `200` |
+| 51 | `POST` | `/api/sessions/{id}/checkpoints/{checkpointId}/restore` | 把捕获的文件放回去 | `200` |
+| 52 | `DELETE` | `/api/sessions/{id}/checkpoints/{checkpointId}` | 丢弃一个恢复点 | `200` |
+| 53 | `PATCH` | `/api/schedules/{id}` | 修改一条定时任务的规则、提示词、起始时刻或暂停状态 | `200` |
+| 54 | `POST` | `/api/schedules/{id}/run` | 为下一条 tick 排队一次手工运行 | `200` |
+| 55 | `POST` | `/api/sessions/{id}/inbox/move` | 在同一条队列里移动一条待处理消息 | `200` |
+| 56 | `POST` | `/api/sessions/{id}/inbox/pause` | 暂停或恢复两条队列的投递 | `200` |
+| 57 | `GET` | `/api/sessions/{id}/delivery` | CLI 最近为这个会话记录的 verify 与 PR 报告 | `200` |
+| 58 | `POST` | `/api/teams` | 用名册里的一支队伍开一块新板并派工 | `202` |
+| 59 | `POST` | `/api/teams/{board}/stop` | 停止这个服务进程启动的团队 | `200` |
+| 60 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | 给可续的子代理追加一轮 | `202` |
+| 61 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | 写子代理轮询的取消标记 | `200` |
+| 62 | `GET` | `/api/teams/roster` | CLI 名册里的团队，供派工下拉选择 | `200` |
+| 63 | `GET` | `/api/teams/{board}/log` | 一次团队派工的后台日志，有读取上限 | `200` |
+| 64 | `POST` | `/api/providers/probe` | 向一条线路发一次最小的真实请求，报告状态与延迟 | `200` |
+| 65 | `POST` | `/api/teams/{board}/retry` | 把同一支名册队伍重跑进已有板 | `202` |
+| 66 | `GET` | `/api/sessions/{id}/usage` | 从上游真正回报的用量里折出 token 总量与上下文大小 | `200` |
+| 67 | `POST` | `/api/sessions/{id}/pr/publish` | 启动 PR 写入进程，令牌走 stdin | `202` |
+| 68 | `POST` | `/api/sessions/{id}/subagents` | 启动一个纯对话子代理并记下目录行 | `202` |
+| 69 | `GET` | `/api/providers/models` | 这个工作区真正用过的模型，从会话日志头部计数 | `200` |
+| 70 | `GET` | `/api/skills` | 已配置根下启用与停用的技能 | `200` |
+| 71 | `POST` | `/api/skills/install` | 把一个本地技能目录复制进第一个根 | `201` |
+| 72 | `POST` | `/api/skills/{name}/enable` `/disable` | 双向改名 `SKILL.md` | `200` |
+| 73 | `GET` | `/api/mcp` | 已配置的 MCP 服务器，含停用条目 | `200` |
+| 74 | `POST` | `/api/mcp/install` | 往 `config.json` 加一条 MCP 服务器 | `201` |
+| 75 | `POST` | `/api/mcp/{name}/enable` `/disable` | 改一条的 `disabled` 标志 | `200` |
+| 76 | `POST` | `/api/mcp/{name}/remove` | 删除一条 MCP 服务器 | `200` |
+| 77 | `GET` | `/api/github/credential` | 是否已保存 GitHub 令牌；永远不回传令牌本身 | `200` |
+| 78 | `POST` | `/api/github/credential` | 把一个 GitHub 令牌写进系统凭据存储 | `200` |
+| 79 | `DELETE` | `/api/github/credential` | 删除已保存的 GitHub 令牌 | `200` |
+| 80 | `GET` | `/api/doctor` | 与 `hearth doctor` 相同的只读环境检查 | `200` |
+| 81 | `GET` | `/api/index` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
+| 82 | `POST` | `/api/index/rebuild` | 从会话日志丢弃并重建索引 | `200` |
+| 83 | `POST` | `/api/sessions/{id}/retry` | 把最后一条失败的回合作为新尝试重跑 | `202` |
 
 ### 4.1 `GET /healthz`
 
@@ -1397,7 +1398,27 @@ upsert，不追加任何行。新文本更具体、是高重叠的近义改写�
 
 追加成功是 `200`。id 不在活着的集合里是 `404`——忘一件不存在的事是调用方的错误，不是
 一个值得藏起来的空操作。
-### 4.35 `GET /api/sessions/{id}/todos`
+
+### 4.35 `POST /api/memory/compact`
+
+折叠一个作用域里的活条目，为每一条与其他条目重复的记忆追加一行 `forget`。它**不重写
+任何一行**：原来的行还在，只是折叠不再返回它们。
+
+请求：`{"scope": "global", "workspace": "", "dryRun": false}`。这里的 `scope` 是必填的
+（读路由默认 `global`），因为一次没有作用域的写没有诚实的目标。`scope=project` 时必须
+给 `workspace`，缺了是 `422`，且**什么都不写**。`dryRun` 默认 `false`；为 `true` 时只
+返回计划，文件一个字节都不改。
+
+```json
+{"dryRun": false, "considered": 3, "kept": 2, "forgotten": [{"id": "old", "seq": 1, "text": "…", "keptId": "new", "keptSeq": 2, "keptText": "…"}], "path": "…/memory/memory.jsonl"}
+```
+
+最新的活条目胜出；但如果新条目只是旧条目的短版本，则保留更详细的旧条目，退掉这条更短的
+新条目。不同作用域或不同工作区的条目永远不互相比较。`considered` 是作用域里的活条目数，
+`kept` 是整理后剩下的条数；`forgotten` 按 `seq` 排序。成功整理过一遍之后再跑一次，不会
+再找到重复，也不会追加任何行。
+
+### 4.36 `GET /api/sessions/{id}/todos`
 
 这个会话正在走的计划，从它自己的日志里折出来。`todo_write` 是**无状态的**：它
 自己不写任何东西，完整列表在调用的参数里，每次调用替换上一次。所以**最新一次带可读
@@ -1432,7 +1453,7 @@ upsert，不追加任何行。新文本更具体、是高重叠的近义改写�
   （events-v1 法则 2）。而一条 `v` 本版本读不懂的记录会让整份文件被拒绝，答
   `500 log_read_failed`。
 
-### 4.36 `GET /api/sessions/{id}/activity`
+### 4.37 `GET /api/sessions/{id}/activity`
 
 会话日志里的每一个工具调用，以及日志给出的结论。`tool/call` 与 `tool/result`
 按 `callId` 配对；正是这一对让一次调用的结果可知，配不上的调用保持原样。
@@ -1457,7 +1478,7 @@ upsert，不追加任何行。新文本更具体、是高重叠的近义改写�
   那个无法区分。
 - 配不上任何 `tool/call` 的 `tool/result` 被忽略，而不是被变成一次调用：
   result 说的是「某件事」的结论，凭空造出那件事，比少一行更糟。
-### 4.37 `GET /api/search`
+### 4.38 `GET /api/search`
 
 在这台机器的**每一条**会话日志里，找提到某个子串的消息。
 
@@ -1501,7 +1522,7 @@ GET /api/search?q=login&limit=50
 - 它不是去掉会话 id 的 §4.22：§4.22 搜的是一条会话工作区里的**文件**，这里搜的是这台机器上每条会话的
   **转录**。两者谁都回答不了对方的问题。
 
-### 4.38 `POST /api/sessions/{id}/goal`
+### 4.39 `POST /api/sessions/{id}/goal`
 
 在会话日志末尾记录一个目标，写成 `goal/created`，并返回 `201` 和追加之后 §4.14 会折出的结果。
 
@@ -1523,7 +1544,7 @@ GET /api/search?q=login&limit=50
 - 未知会话是 `404 not_found`；日志读不了是 `500 log_read_failed`；追加失败是
   `500 internal`。`405 method_not_allowed` 的 `Allow` 是 `GET, POST`。
 
-### 4.39 `POST /api/sessions/{id}/goal/end`
+### 4.40 `POST /api/sessions/{id}/goal/end`
 
 结束当前目标，写成 `goal/ended`，并返回 `200` 和追加之后折出的结果。目标不再是
 active，也不带 `nextRound`。
@@ -1540,7 +1561,7 @@ active，也不带 `nextRound`。
 - 未知会话是 `404 not_found`；读失败是 `500 log_read_failed`，追加失败是
   `500 internal`。`405 method_not_allowed` 的 `Allow` 是 `POST`。
 
-### 4.40 `POST /api/schedules`
+### 4.41 `POST /api/schedules`
 
 新增一条任务，返回 `201` 和写入后 §4.31 会给出的完整报告。
 
@@ -1557,13 +1578,13 @@ active，也不带 `nextRound`。
   `500 internal`。两者都不会被报告成空列表。
 - 它只写注册表，不触发任务。触发仍归 `hearth schedule run` 或外部定时器。
 
-### 4.41 `DELETE /api/schedules/{id}`
+### 4.42 `DELETE /api/schedules/{id}`
 
 按 id 删掉一条任务，返回 `200` 和删除后的报告。未知或空白的 id 是
 `404 not_found`：一个过期的标签页不能被告诉它的删除成功了。注册表读写失败是
 `500 internal`。`405 method_not_allowed` 的 `Allow` 是 `DELETE, PATCH`。
 
-### 4.42 `GET /api/sessions/{id}/inbox`
+### 4.43 `GET /api/sessions/{id}/inbox`
 
 一个会话的两条持久输入队列，由它的 `agent/inbox` 行折叠而成，用的就是轮次循环
 自己那份折叠。排队的消息已经在日志里；这条路由不启动轮次，也不写任何行。
@@ -1588,7 +1609,7 @@ active，也不带 `nextRound`。
 - 日志不存在是 `404 not_found`；日志字节或版本读不懂是 `500 log_read_failed`，
   绝不是空队列。
 
-### 4.43 `POST /api/sessions/{id}/inbox/cancel`
+### 4.44 `POST /api/sessions/{id}/inbox/cancel`
 
 按 id 撤掉一条还没被领取的消息。请求正文：
 
@@ -1610,7 +1631,7 @@ active，也不带 `nextRound`。
 - 折叠与追加在同一把会话写锁下，所以两个并发撤回不会都按同一份 splice 前索引
   去删。
 
-### 4.44 `GET /api/providers`
+### 4.45 `GET /api/providers`
 
 本进程**启动时**使用的模型线路，加上凭据来源与内置线路目录。它是进程事实，不是
 会话事实，而且是一份快照：之后改 `config.json` 不会反映在这里，直到进程重启。
@@ -1682,7 +1703,7 @@ active，也不带 `nextRound`。
 - 非 `GET` 是 `405`，`Allow` 为 `GET`。答案由 CLI 从 `config.json`、订阅目录和令牌
   文件组装；HTTP crate 不读其中任何一个。
 
-### 4.45 `POST /api/providers/select`
+### 4.46 `POST /api/providers/select`
 
 把 `config.json` 切到一条**已经有凭据**的内置线路。凭据检查是路由的一部分：令牌文件
 记着另一条 preset 的线路会被拒绝，而不是把旧 bearer 交给新线路。
@@ -1722,7 +1743,7 @@ active，也不带 `nextRound`。
 - `restartRequired` 永远是 `true`：正在跑的客户端是启动时建好的。
 - 非 `POST` 是 `405`，`Allow` 为 `POST`；没有正文是 `422`。
 
-### 4.46 `POST /api/providers/key`
+### 4.47 `POST /api/providers/key`
 
 为一条 API-key 线路保存 key 并切过去。key 只存在于请求里。
 
@@ -1731,8 +1752,8 @@ active，也不带 `nextRound`。
 ```
 
 - `account` 可以缺省或为空，表示默认账号。形状规则以及与 `oauth.tokenFile` 的互斥
-  与 §4.45 相同。
-- 成功时 `200`，形状与 §4.45 相同，包含账号。响应绝不含 key、key 的前缀或令牌路径。
+  与 §4.46 相同。
+- 成功时 `200`，形状与 §4.46 相同，包含账号。响应绝不含 key、key 的前缀或令牌路径。
 - `provider` 必须是 API-key 线路；OAuth 线路是 `409 conflict`。空 key、超过 16 KiB 的
   key，或含控制字符的 key 是 `400 bad_request`。
 - key 带着线路的 `preset` 写进受保护的令牌文件，然后才 patch `config.json`。如果
@@ -1742,7 +1763,7 @@ active，也不带 `nextRound`。
   不享有按账号分离。
 - 非 `POST` 是 `405`，`Allow` 为 `POST`。
 
-### 4.47 `POST /api/providers/oauth`
+### 4.48 `POST /api/providers/oauth`
 
 在后台线程启动浏览器登录，返回可轮询的句柄。请求是
 `{"provider": "anthropic", "account": "work"}`；`account` 可以缺省或为空，表示默认
@@ -1760,7 +1781,7 @@ active，也不带 `nextRound`。
 - 如果操作者在完成前切了线路或账号，迟到的 token 会被拒绝，而不是悄悄改回配置。
 - 进程在等待授权时退出，句柄就消失了；重新启动一次登录。待完成的登录不会写进会话日志。
 
-### 4.48 `GET /api/providers/oauth/{id}`
+### 4.49 `GET /api/providers/oauth/{id}`
 
 返回轮询状态；绝不含 token。
 
@@ -1789,7 +1810,7 @@ active，也不带 `nextRound`。
 存在时，每次写都要经过与其他 POST 路由相同的回环 `Origin`、`Authorization`、
 `X-Hearth-Protocol` 与 `Content-Type: application/json` 检查。
 
-### 4.49 `GET` / `POST` `/api/sessions/{id}/worktrees`
+### 4.50 `GET` / `POST` `/api/sessions/{id}/worktrees`
 
 `GET` 列出以会话工作区为根的 git 工作树，外加 harness 自己的根
 `<dataDir>/worktrees`：
@@ -1815,7 +1836,7 @@ argv 元素，不是 shell 文本。
 - 非 `GET`/`POST` 是 `405`，`Allow` 为 `GET, POST`。
 - 读路由不会为了回答而创建 `.hearth/worktrees`；根不存在就是空列表。
 
-### 4.50 `GET /api/sessions/{id}/checkpoints`
+### 4.51 `GET /api/sessions/{id}/checkpoints`
 
 列出 `<workspace>/.hearth/checkpoints` 下的文件级快照，最新的在前：
 
@@ -1832,7 +1853,7 @@ argv 元素，不是 shell 文本。
 恢复点目录不存在是空列表。目录存在但读不了是诊断，因为「没有快照」和「有快照但我
 看不见」是不同的事实。
 
-### 4.51 `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`
+### 4.52 `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`
 
 恢复每个被捕获的文件，并删除捕获时还不存在的文件。响应是工具的报告，不是「整个恢复
 都成功了」的声明：
@@ -1850,12 +1871,12 @@ argv 元素，不是 shell 文本。
 `partial: true` 表示至少一个路径失败；`failed` 指出是哪个。这个路由与其他写路由一样，
 要经过权限、回环 `Origin`、协议与 JSON `Content-Type` 检查。
 
-### 4.52 `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`
+### 4.53 `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`
 
 丢弃快照，并用与 `GET /checkpoints` 相同的形状返回剩余列表。id 是路径段，不是文件
 系统路径；未知 id 是 `404 not_found`。非 `DELETE` 是 `405`，`Allow` 为 `DELETE`。
 
-### 4.53 `PATCH /api/schedules/{id}`
+### 4.54 `PATCH /api/schedules/{id}`
 
 修改一条已存任务，返回 `200` 和写入后 §4.31 会给出的完整报告。
 
@@ -1872,14 +1893,14 @@ argv 元素，不是 shell 文本。
 - 未知或空白的 id 是 `404 not_found`。非 `PATCH` 是 `405`，`/api/schedules/{id}`
   的 `Allow` 为 `DELETE, PATCH`。
 
-### 4.54 `POST /api/schedules/{id}/run`
+### 4.55 `POST /api/schedules/{id}/run`
 
 排队一次手工投递，返回 `200` 和完整报告。这条路由**不**开启回合：它把
 `runRequestedMs` 写到任务上，下一次 `hearth schedule run` tick 会投递，即使规则
 还没到点或任务已暂停。`mark_run` 会清掉请求并累加 `runs`；计划本身不被改写。
 未知 id 是 `404 not_found`。
 
-### 4.55 `POST /api/sessions/{id}/inbox/move`
+### 4.56 `POST /api/sessions/{id}/inbox/move`
 
 把一条还没被领取的消息移到**它自己那条队列**里的另一个位置。请求正文：
 
@@ -1903,7 +1924,7 @@ argv 元素，不是 shell 文本。
 - 折叠、目标索引检查与追加在同一把会话写锁下，所以并发领取不会让 splice 指向
   错误的位置。
 
-### 4.56 `POST /api/sessions/{id}/inbox/pause`
+### 4.57 `POST /api/sessions/{id}/inbox/pause`
 
 暂停或恢复**两条**队列的投递。请求正文：
 
@@ -1930,7 +1951,7 @@ argv 元素，不是 shell 文本。
 - 折叠、状态检查与追加在同一把会话写锁下，两个客户端同时切换也不会针对同一个
   观察到的状态写出两行互相矛盾的控制行。
 
-### 4.57 `GET /api/sessions/{id}/delivery`
+### 4.58 `GET /api/sessions/{id}/delivery`
 
 CLI 最近为这个会话记录的验证报告与 PR 报告。`hearth verify --session <id>` 写
 `<dataDir>/reports/sessions/<id>/verify.json`；`hearth pr --session <id>` 在同一目录写
@@ -1941,7 +1962,7 @@ CLI 最近为这个会话记录的验证报告与 PR 报告。`hearth verify --s
 会话日志不存在是 `404`。包装层版本不认识，或文件不是 JSON，是 `500 log_read_failed`，
 消息里带上版本号——绝不能把它显示成一个空面板。
 
-### 4.58 `POST /api/teams`
+### 4.59 `POST /api/teams`
 
 用名册里的一支队伍开一块新板派工。请求体：
 `{"team":"<slug>","maxParallel":2}`；`maxParallel` 可省略，给定时至少为 1。CLI 进程启动后
@@ -1952,14 +1973,14 @@ slug 是单个路径段，只含小写字母、数字、`-` 与 `_`；空、含�
 `422`。没有进程运行器的服务回答 `501 not_implemented`。服务不会先建板再启动进程：回执里
 的板名承诺的是进程已启动，不是某个 worker 已成功。
 
-### 4.59 `POST /api/teams/{board}/stop`
+### 4.60 `POST /api/teams/{board}/stop`
 
 停止这个服务进程启动的团队。`200` 回答 `{"board":…,"stopped":true}`。`404` 表示板名不是
 单个路径段。`409` 表示板已经结束，或者不是这个进程启动的——从目录名猜 pid 可能杀掉一个
 无关进程。`501` 表示服务没有进程运行器。这条路由终止 CLI 进程；worker 记录与
 `board.json` 留在磁盘上，作为这次运行的记录。
 
-### 4.60 `POST /api/sessions/{id}/subagents/{child}/prompt`
+### 4.61 `POST /api/sessions/{id}/subagents/{child}/prompt`
 
 给一个已存在的、**可续**的子代理追加一轮。请求体：`{"text":"…"}`，去除首尾空白后不得为
 空，最多 16 KiB。`hearth subagent prompt` 启动后 `202` 回答
@@ -1970,13 +1991,13 @@ slug 是单个路径段，只含小写字母、数字、`-` 与 `_`；空、含�
 `422` 表示文本缺失、为空或过长。`501` 表示服务没有进程运行器。第二次派工是另一个进程；
 这条路由不会把 HTTP 请求一直挂着，结果出现在子代理日志里，而不在这个响应里。
 
-### 4.61 `POST /api/sessions/{id}/subagents/{child}/interrupt`
+### 4.62 `POST /api/sessions/{id}/subagents/{child}/interrupt`
 
 写 `<dataDir>/sessions/<child>.cancel`，即运行器在下一次取消检查时轮询的标记。`200` 回答
 `{"child":…,"requested":true}`。先按父会话的目录行检查关系；无关 id 是 `404`。标记只是
 传输，不是策略：操作者可以中断任意后代，这条路由不会杀服务或父会话。写失败是 `500`。
 
-### 4.62 `GET /api/teams/roster`
+### 4.63 `GET /api/teams/roster`
 
 CLI 读取的名册：`{"roots":[…],"teams":[{"slug","name","description","members"}]}`。
 `roots` 只用于显示，是名册扫描目录；浏览器不会解析它们，也不会经由它们写入。这条路由
@@ -1984,7 +2005,7 @@ CLI 读取的名册：`{"roots":[…],"teams":[{"slug","name","description","mem
 `500 internal`，而不是空列表，因为「读不到名册」和「名册是空的」是两件不同的事。
 `teams` 为空是合法答案。
 
-### 4.63 `GET /api/teams/{board}/log`
+### 4.64 `GET /api/teams/{board}/log`
 
 读取一次 `hearth team run` 的 stdout/stderr，路径是
 `<dataDir>/reports/teams/<board>.log`。`200` 回答
@@ -1992,7 +2013,7 @@ CLI 读取的名册：`{"roots":[…],"teams":[{"slug","name","description","mem
 `truncated:true`。`404` 表示板名不是一个路径段，或这个板没有日志。日志是进程自己的记录，
 不是板上的任务表：日志可能已经存在而板从未出现，界面必须如实显示，不能据此推断成功。
 
-### 4.64 `POST /api/providers/probe`
+### 4.65 `POST /api/providers/probe`
 
 在一条线路上发一次最小的模型请求，并回答发生了什么。正文可选：
 `{"provider":…,"account":…,"model":…}`，每个字段分别默认当前线路、该线路的当前账号
@@ -2006,7 +2027,7 @@ CLI 读取的名册：`{"roots":[…],"teams":[{"slug","name","description","mem
 `{"ok","provider","account","model","status","latencyMs","message"}`，永远不含 token、
 key、端点凭据或上游响应正文。没有 CLI admin 的服务回答 `501 not_implemented`。
 
-### 4.65 `POST /api/teams/{board}/retry`
+### 4.66 `POST /api/teams/{board}/retry`
 
 把同一支名册队伍重跑进**已有**的板。请求体：
 `{"team":"<slug>","maxParallel":2}`，`maxParallel` 可省。CLI 进程启动后
@@ -2018,7 +2039,7 @@ worker 被跳过，`pending` 或 `failed` 的行重新认领。往 worker 收件
 `maxParallel` 非法。`501` 表示服务端没有进程运行器。重跑进行中再发一次不会被
 这条路由串行化；挡住两个 worker 抢同一行的是 CLI 的认领。
 
-### 4.66 `GET /api/sessions/{id}/usage`
+### 4.67 `GET /api/sessions/{id}/usage`
 
 折出上游真正回报过的 token 计数。`200` 回
 `{"session","model","turns","reportedMessages","inputTokens","outputTokens",
@@ -2031,7 +2052,7 @@ worker 被跳过，`pending` 或 `failed` 的行重新认领。往 worker 收件
 为零时所有 token 字段都是零，因为没有任何回报；界面必须说“不可知”，不能说
 “$0”。`404` 表示会话日志不存在；读坏是 `500`。
 
-### 4.67 `POST /api/sessions/{id}/pr/publish`
+### 4.68 `POST /api/sessions/{id}/pr/publish`
 
 为一个会话启动 `hearth pr --publish`。请求体：
 `{"repo":"owner/name","base":"main","token":"…","title":"…","draft":false}`。
@@ -2043,7 +2064,7 @@ worker 被跳过，`pending` 或 `failed` 的行重新认领。往 worker 收件
 spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必填字段为空，
 `501` 表示服务端没有进程运行器。
 
-### 4.68 `POST /api/sessions/{id}/subagents`
+### 4.69 `POST /api/sessions/{id}/subagents`
 
 启动一个对话子代理并写进父会话目录。请求体：`{"prompt":"…","label":"…"}`；
 `prompt` 必填，`label` 可省。`202` 回
@@ -2056,7 +2077,7 @@ spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必�
 目录行可以先于 child 自己的日志存在；树会显示该行但 timing 为空，不会假装
 子代理已经完成。
 
-### 4.69 `GET /api/providers/models`
+### 4.70 `GET /api/providers/models`
 
 这个**工作区**真正用过的模型，不是厂商目录。`200` 回
 `{"configured","models":[{"model","sessions"}],"scanned","unreadable",
@@ -2068,7 +2089,7 @@ spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必�
 预算。`models` 按会话数降序。没有任何会话的机器回空列表加一条说明——这是事实，
 不是错误。路由不联网，也从不声称列的是供应商可用模型。
 
-### 4.70 `GET /api/skills`
+### 4.71 `GET /api/skills`
 
 CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 `{"roots":[…],"skills":[{"name","description","root","dir","path","enabled"}]}`。
@@ -2076,7 +2097,7 @@ CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 为空，因为在重新启用前不读正文。`roots` 只用于展示。没有 CLI 的服务端回
 `501 not_implemented`；扫描失败是 `500`，不是空名册。
 
-### 4.71 `POST /api/skills/install`
+### 4.72 `POST /api/skills/install`
 
 把一个本地目录复制进**第一个**已配置技能根。请求体：
 `{"from":"D:\\skills\\mine","rename":"mine","force":false}`；`from` 必填，
@@ -2087,21 +2108,21 @@ CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 含路径分隔符。`422` 表示源不存在、没有 `SKILL.md` 或名字非法；`409` 表示目标
 已存在；`501` 表示没有 CLI。
 
-### 4.72 `POST /api/skills/{name}/enable` 与 `POST /api/skills/{name}/disable`
+### 4.73 `POST /api/skills/{name}/enable` 与 `POST /api/skills/{name}/disable`
 
 把 `SKILL.md` 改名为 `SKILL.md.disabled`（停用）或改回（启用）。`200` 回
 `{"name","enabled","message"}`。不删除任何文件，也从不覆盖已存在的目标文件：
 那种情况是 `409`。`404` 表示没有该名字的启用技能（停用）或停用副本（启用）。
 变化对**新**会话可见；运行中的会话保留它启动时的工具列表。
 
-### 4.73 `GET /api/mcp`
+### 4.74 `GET /api/mcp`
 
 已配置的 MCP 服务器，含停用条目。`200` 回
 `{"servers":[{"name","transport","command","url","enabled","complete",
 "problem"}]}`。`complete` 与 `problem` 来自配置校验器；停用条目仍作为数据被
 校验，但不会报成启动问题。没有 CLI 的服务端回 `501`；配置读不了是 `500`。
 
-### 4.74 `POST /api/mcp/install`
+### 4.75 `POST /api/mcp/install`
 
 往 `config.json` 加一条服务器。请求体：
 `{"name":"fetch","transport":"stdio","command":["npx","-y","fetch"],
@@ -2111,20 +2132,20 @@ CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 写入由 `config.json.lock` 串行化，替换前校验整份配置，并保留 `.json.bak`。
 重名是 `409`；条目不完整是 `422`。失败时旧文件留在原处。
 
-### 4.75 `POST /api/mcp/{name}/enable` 与 `POST /api/mcp/{name}/disable`
+### 4.76 `POST /api/mcp/{name}/enable` 与 `POST /api/mcp/{name}/disable`
 
 改一条的 `disabled`。`200` 回 `{"name","enabled","message"}`。条目其他内容
 不变，不启动也不杀死任何进程：运行中的会话保留启动时连上的服务器。`404` 表示
 没有该条目；`501` 表示没有 CLI。写入路径与安装同一套加锁加校验。
 
-### 4.76 `POST /api/mcp/{name}/remove`
+### 4.77 `POST /api/mcp/{name}/remove`
 
 从 `config.json` 删除一条服务器。`200` 回
 `{"name","enabled":false,"message"}`。这改的是配置，不是供应商的数据；不卸载
 软件包，也不删除令牌文件。`404` 表示没有该条目；`501` 表示没有 CLI。校验失败
 时旧文件留在原处。
 
-### 4.77 `GET /api/github/credential`
+### 4.78 `GET /api/github/credential`
 
 报告是否已保存一个 GitHub 令牌，但绝不回传它。`200` 回答
 `{"available":true,"saved":true,"backend":"windows-credential-manager","note":"…"}`。
@@ -2133,22 +2154,22 @@ CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 `hearth:github:token` 这一条。没有 CLI 的服务器回答 `501`；读取失败是 `500`，不是
 `saved:false`。
 
-### 4.78 `POST /api/github/credential`
+### 4.79 `POST /api/github/credential`
 
 保存或替换令牌。请求体：`{"token":"ghp_…"}`。令牌必须是 20–4096 个可打印 ASCII
-字符，不含空白或控制字符；否则 `422`，旧令牌保持不动。`200` 回答与 §4.77 相同的
+字符，不含空白或控制字符；否则 `422`，旧令牌保持不动。`200` 回答与 §4.78 相同的
 状态形状，其中 `saved:true`。
 
 令牌写进操作系统的凭据存储（本构建里是当前 Windows 账户下的 Windows Credential
 Manager），永远不写 `config.json`、argv 或日志。响应里永远没有它。`501` 表示没有 CLI。
 
-### 4.79 `DELETE /api/github/credential`
+### 4.80 `DELETE /api/github/credential`
 
 删除已保存的令牌。和其它改变状态的请求一样，请求必须携带 `Origin`（§2）。`200`
 回答删除后的状态；本来就没有保存时也是 `200` 且 `saved:false`。`501` 表示没有
 CLI；存储失败是 `500`。
 
-### 4.80 `GET /api/doctor`
+### 4.81 `GET /api/doctor`
 
 与 `hearth doctor --json` 相同的只读环境报告。检查不由服务器实现：CLI 在启动时装入一个
 句柄，这条路由只负责把它的回答序列化。
@@ -2178,7 +2199,7 @@ CLI；存储失败是 `500`。
 }
 ```
 
-### 4.81 `GET /api/index`
+### 4.82 `GET /api/index`
 
 派生 SQLite 索引的总数，通过与 `hearth index` 相同的 CLI 句柄读取。服务器自己从不打开
 数据库。
@@ -2198,14 +2219,14 @@ CLI；存储失败是 `500`。
 }
 ```
 
-### 4.82 `POST /api/index/rebuild`
+### 4.83 `POST /api/index/rebuild`
 
 丢弃索引并从 `<dataDir>/sessions/*.jsonl` 重新推导，行为和
 `hearth index --rebuild --json` 完全一致。会话日志是只读输入；`sessions/` 下的文件不会被
 改写。
 
 - 和其它 `POST` 一样要求 `Origin`；请求体被忽略，可以为空。
-- 成功是 `200`，形状与 §4.81 相同，`mode:"rebuilt"`，总数在重建之后测量。
+- 成功是 `200`，形状与 §4.82 相同，`mode:"rebuilt"`，总数在重建之后测量。
 - 重建失败是 `500`；`GET` 是 `405`；没有 CLI 句柄是 `501`。
 
 ```json

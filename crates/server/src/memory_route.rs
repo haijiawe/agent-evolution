@@ -143,28 +143,13 @@ pub fn report(data_dir: &Path, scope: &str, workspace: &str) -> Result<MemoryLis
 }
 
 /// 一条被整理掉的旧记忆，以及它让位给谁。给预览和 CLI 用，不是存储行。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForgottenMemory {
-    pub id: String,
-    pub seq: u64,
-    pub text: String,
-    pub kept_id: String,
-    pub kept_seq: u64,
-    pub kept_text: String,
-}
+pub use hearth_protocol::ForgottenMemory;
 
 /// `compact` 的结果。`dryRun` 为真时 `forgotten` 只是将要忘记的东西，
 /// 文件一行都没有动；为假时那些 forget 行已经落盘。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompactReport {
-    pub dry_run: bool,
-    pub considered: usize,
-    pub kept: usize,
-    pub forgotten: Vec<ForgottenMemory>,
-    pub path: String,
-}
+///
+/// 形状由 `hearth-protocol` 持有，HTTP 与 CLI 才不会对同一个答案有两种拼法。
+pub use hearth_protocol::MemoryCompactReport as CompactReport;
 
 /// global 没有工作区；project 必须有，且存比较键。`remember` 与 `compact`
 /// 共用这一个入口，两个写路径才不会对「同一个项目」有两种理解。

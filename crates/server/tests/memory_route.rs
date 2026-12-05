@@ -184,6 +184,68 @@ fn a_project_entry_without_a_workspace_is_422() {
 }
 
 #[test]
+fn compact_previews_then_appends_only_forget_rows() {
+    let fixture = Fixture::start("hearth-memory-route", "compact", "memory-route-test");
+    let file = fixture.memory_path();
+    fs::create_dir_all(file.parent().expect("parent")).expect("memory dir");
+    // Seed a historical duplicate directly: `remember` would have collapsed it,
+    // so this is exactly the state compact exists for.
+    fs::write(
+        &file,
+        concat!(
+            r#"{"v":1,"seq":1,"id":"old","ts":1,"scope":"global","workspace":"","text":"报告固定四段"}"#,
+            "\n",
+            r#"{"v":1,"seq":2,"id":"new","ts":2,"scope":"global","workspace":"","text":"报告固定四段"}"#,
+            "\n"
+        ),
+    )
+    .expect("seed memory");
+    let before = fixture.store_bytes();
+
+    let (status, body) = fixture.compact("global", "", true);
+    assert_eq!(status, 200, "{body}");
+    let preview: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(preview["dryRun"], true, "{body}");
+    assert_eq!(preview["considered"], 2, "{body}");
+    assert_eq!(preview["kept"], 1, "{body}");
+    assert_eq!(preview["forgotten"][0]["seq"], 1, "{body}");
+    assert_eq!(preview["forgotten"][0]["keptSeq"], 2, "{body}");
+    assert_eq!(fixture.store_bytes(), before, "a dry run must not write");
+
+    let (status, body) = fixture.compact("global", "", false);
+    assert_eq!(status, 200, "{body}");
+    let applied: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(applied["dryRun"], false, "{body}");
+    assert_eq!(fixture.store_lines(), 3, "one append-only forget row");
+
+    let (status, body) = fixture.list("scope=global");
+    assert_eq!(status, 200, "{body}");
+    let rows = entries(&body);
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["id"], "new", "{body}");
+}
+
+#[test]
+fn compact_rejects_a_project_without_a_workspace_and_writes_nothing() {
+    let fixture = Fixture::start(
+        "hearth-memory-route",
+        "compact-project",
+        "memory-route-test",
+    );
+    let (status, body) = fixture.remember("global", "", "one");
+    assert_eq!(status, 201, "{body}");
+    let before = fixture.store_bytes();
+
+    let (status, body) = fixture.compact("project", "", true);
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        fixture.store_bytes(),
+        before,
+        "a refused compact must not append a byte"
+    );
+}
+
+#[test]
 fn two_entries_survive_a_restart() {
     let fixture = Fixture::start("hearth-memory-route", "restart", "memory-route-test");
     let (status, body) = fixture.remember("global", "", "第一条：只追加");

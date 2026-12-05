@@ -181,54 +181,55 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 32 | `GET` | `/api/memory` | Cross-session memory for one scope | `200` |
 | 33 | `POST` | `/api/memory` | Append one memory entry | `201` |
 | 34 | `POST` | `/api/memory/forget` | Forget one entry by appending a row | `200` |
-| 35 | `GET` | `/api/sessions/{id}/todos` | The plan the session is currently working to | `200` |
-| 36 | `GET` | `/api/sessions/{id}/activity` | Every tool call and what the log says it did; `?limit=` | `200` |
-| 37 | `GET` | `/api/search` | Messages mentioning `?q=` in **every** session log | `200` |
-| 38 | `POST` | `/api/sessions/{id}/goal` | Record the goal this session should pursue | `201` |
-| 39 | `POST` | `/api/sessions/{id}/goal/end` | End the active goal with an operator reason | `200` |
-| 40 | `POST` | `/api/schedules` | Add one scheduled task after parsing its rule | `201` |
-| 41 | `DELETE` | `/api/schedules/{id}` | Remove one scheduled task | `200` |
-| 42 | `POST` | `/api/providers/select` | Switch to a built-in line that already has a credential | `200` |
-| 43 | `POST` | `/api/providers/key` | Store an API key for one line and switch to it | `200` |
-| 44 | `POST` | `/api/providers/oauth` | Start a browser login and return a poll handle | `202` |
-| 45 | `GET` | `/api/providers/oauth/{id}` | Read the login URL, user code and state | `200` |
-| 46 | `GET` | `/api/providers` | The model line this process started with; a read-only snapshot | `200` |
-| 47 | `GET` | `/api/sessions/{id}/worktrees` | The worktrees of the session's workspace and the harness root | `200` |
-| 48 | `POST` | `/api/sessions/{id}/worktrees` | Create, remove, merge or reclaim one worktree | `200` |
-| 49 | `GET` | `/api/sessions/{id}/checkpoints` | File-level restore points under the workspace | `200` |
-| 50 | `POST` | `/api/sessions/{id}/checkpoints/{checkpointId}/restore` | Put the captured files back | `200` |
-| 51 | `DELETE` | `/api/sessions/{id}/checkpoints/{checkpointId}` | Discard one restore point | `200` |
-| 52 | `PATCH` | `/api/schedules/{id}` | Change one scheduled task's rule, prompt, start or paused state | `200` |
-| 53 | `POST` | `/api/schedules/{id}/run` | Queue one manual delivery for the next tick | `200` |
-| 54 | `POST` | `/api/sessions/{id}/inbox/move` | Move one pending message inside its own queue | `200` |
-| 55 | `POST` | `/api/sessions/{id}/inbox/pause` | Pause or resume delivery for both queues | `200` |
-| 56 | `GET` | `/api/sessions/{id}/delivery` | The last verify and pull-request reports the CLI recorded | `200` |
-| 57 | `POST` | `/api/teams` | Dispatch one roster team on a fresh board | `202` |
-| 58 | `POST` | `/api/teams/{board}/stop` | Stop a team this server started | `200` |
-| 59 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | Append one turn to a continuable child | `202` |
-| 60 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | Write the cancel marker a child polls | `200` |
-| 61 | `GET` | `/api/teams/roster` | The CLI-owned team roster, for the dispatch picker | `200` |
-| 62 | `GET` | `/api/teams/{board}/log` | The background log of one team dispatch, bounded | `200` |
-| 63 | `POST` | `/api/providers/probe` | Send one minimal real request to a line and report status and latency | `200` |
-| 64 | `POST` | `/api/teams/{board}/retry` | Run the same roster team into an existing board | `202` |
-| 65 | `GET` | `/api/sessions/{id}/usage` | Token totals and context size from what the upstream reported | `200` |
-| 66 | `POST` | `/api/sessions/{id}/pr/publish` | Start the PR writer, with the token on stdin | `202` |
-| 67 | `POST` | `/api/sessions/{id}/subagents` | Start one conversational child and record its catalog row | `202` |
-| 68 | `GET` | `/api/providers/models` | Models this workspace has actually used, counted from session heads | `200` |
-| 69 | `GET` | `/api/skills` | Enabled and disabled skills under the configured roots | `200` |
-| 70 | `POST` | `/api/skills/install` | Copy one local skill directory into the first root | `201` |
-| 71 | `POST` | `/api/skills/{name}/enable` `/disable` | Rename `SKILL.md` in either direction | `200` |
-| 72 | `GET` | `/api/mcp` | Configured MCP servers, disabled ones included | `200` |
-| 73 | `POST` | `/api/mcp/install` | Add one MCP server entry to `config.json` | `201` |
-| 74 | `POST` | `/api/mcp/{name}/enable` `/disable` | Set one entry's `disabled` flag | `200` |
-| 75 | `POST` | `/api/mcp/{name}/remove` | Delete one MCP server entry | `200` |
-| 76 | `GET` | `/api/github/credential` | Whether a GitHub token is saved; never the token | `200` |
-| 77 | `POST` | `/api/github/credential` | Save one GitHub token in the OS credential store | `200` |
-| 78 | `DELETE` | `/api/github/credential` | Delete the saved GitHub token | `200` |
-| 79 | `GET` | `/api/doctor` | The same read-only environment checks as `hearth doctor` | `200` |
-| 80 | `GET` | `/api/index` | The totals of the derived session index, or `available:false` | `200` |
-| 81 | `POST` | `/api/index/rebuild` | Drop and re-derive the index from the session logs | `200` |
-| 82 | `POST` | `/api/sessions/{id}/retry` | Re-run the last failed turn as a new attempt | `202` |
+| 35 | `POST` | `/api/memory/compact` | Retire historical near-duplicates; `dryRun` previews | `200` |
+| 36 | `GET` | `/api/sessions/{id}/todos` | The plan the session is currently working to | `200` |
+| 37 | `GET` | `/api/sessions/{id}/activity` | Every tool call and what the log says it did; `?limit=` | `200` |
+| 38 | `GET` | `/api/search` | Messages mentioning `?q=` in **every** session log | `200` |
+| 39 | `POST` | `/api/sessions/{id}/goal` | Record the goal this session should pursue | `201` |
+| 40 | `POST` | `/api/sessions/{id}/goal/end` | End the active goal with an operator reason | `200` |
+| 41 | `POST` | `/api/schedules` | Add one scheduled task after parsing its rule | `201` |
+| 42 | `DELETE` | `/api/schedules/{id}` | Remove one scheduled task | `200` |
+| 43 | `POST` | `/api/providers/select` | Switch to a built-in line that already has a credential | `200` |
+| 44 | `POST` | `/api/providers/key` | Store an API key for one line and switch to it | `200` |
+| 45 | `POST` | `/api/providers/oauth` | Start a browser login and return a poll handle | `202` |
+| 46 | `GET` | `/api/providers/oauth/{id}` | Read the login URL, user code and state | `200` |
+| 47 | `GET` | `/api/providers` | The model line this process started with; a read-only snapshot | `200` |
+| 48 | `GET` | `/api/sessions/{id}/worktrees` | The worktrees of the session's workspace and the harness root | `200` |
+| 49 | `POST` | `/api/sessions/{id}/worktrees` | Create, remove, merge or reclaim one worktree | `200` |
+| 50 | `GET` | `/api/sessions/{id}/checkpoints` | File-level restore points under the workspace | `200` |
+| 51 | `POST` | `/api/sessions/{id}/checkpoints/{checkpointId}/restore` | Put the captured files back | `200` |
+| 52 | `DELETE` | `/api/sessions/{id}/checkpoints/{checkpointId}` | Discard one restore point | `200` |
+| 53 | `PATCH` | `/api/schedules/{id}` | Change one scheduled task's rule, prompt, start or paused state | `200` |
+| 54 | `POST` | `/api/schedules/{id}/run` | Queue one manual delivery for the next tick | `200` |
+| 55 | `POST` | `/api/sessions/{id}/inbox/move` | Move one pending message inside its own queue | `200` |
+| 56 | `POST` | `/api/sessions/{id}/inbox/pause` | Pause or resume delivery for both queues | `200` |
+| 57 | `GET` | `/api/sessions/{id}/delivery` | The last verify and pull-request reports the CLI recorded | `200` |
+| 58 | `POST` | `/api/teams` | Dispatch one roster team on a fresh board | `202` |
+| 59 | `POST` | `/api/teams/{board}/stop` | Stop a team this server started | `200` |
+| 60 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | Append one turn to a continuable child | `202` |
+| 61 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | Write the cancel marker a child polls | `200` |
+| 62 | `GET` | `/api/teams/roster` | The CLI-owned team roster, for the dispatch picker | `200` |
+| 63 | `GET` | `/api/teams/{board}/log` | The background log of one team dispatch, bounded | `200` |
+| 64 | `POST` | `/api/providers/probe` | Send one minimal real request to a line and report status and latency | `200` |
+| 65 | `POST` | `/api/teams/{board}/retry` | Run the same roster team into an existing board | `202` |
+| 66 | `GET` | `/api/sessions/{id}/usage` | Token totals and context size from what the upstream reported | `200` |
+| 67 | `POST` | `/api/sessions/{id}/pr/publish` | Start the PR writer, with the token on stdin | `202` |
+| 68 | `POST` | `/api/sessions/{id}/subagents` | Start one conversational child and record its catalog row | `202` |
+| 69 | `GET` | `/api/providers/models` | Models this workspace has actually used, counted from session heads | `200` |
+| 70 | `GET` | `/api/skills` | Enabled and disabled skills under the configured roots | `200` |
+| 71 | `POST` | `/api/skills/install` | Copy one local skill directory into the first root | `201` |
+| 72 | `POST` | `/api/skills/{name}/enable` `/disable` | Rename `SKILL.md` in either direction | `200` |
+| 73 | `GET` | `/api/mcp` | Configured MCP servers, disabled ones included | `200` |
+| 74 | `POST` | `/api/mcp/install` | Add one MCP server entry to `config.json` | `201` |
+| 75 | `POST` | `/api/mcp/{name}/enable` `/disable` | Set one entry's `disabled` flag | `200` |
+| 76 | `POST` | `/api/mcp/{name}/remove` | Delete one MCP server entry | `200` |
+| 77 | `GET` | `/api/github/credential` | Whether a GitHub token is saved; never the token | `200` |
+| 78 | `POST` | `/api/github/credential` | Save one GitHub token in the OS credential store | `200` |
+| 79 | `DELETE` | `/api/github/credential` | Delete the saved GitHub token | `200` |
+| 80 | `GET` | `/api/doctor` | The same read-only environment checks as `hearth doctor` | `200` |
+| 81 | `GET` | `/api/index` | The totals of the derived session index, or `available:false` | `200` |
+| 82 | `POST` | `/api/index/rebuild` | Drop and re-derive the index from the session logs | `200` |
+| 83 | `POST` | `/api/sessions/{id}/retry` | Re-run the last failed turn as a new attempt | `202` |
 
 ### 4.1 `GET /healthz`
 
@@ -1633,7 +1634,29 @@ would make "what was line N" unanswerable.
 `200` when the row was appended. `404` for an id that is not live — forgetting something
 that is not there is a caller mistake, not a no-op worth hiding.
 
-### 4.35 `GET /api/sessions/{id}/todos`
+### 4.35 `POST /api/memory/compact`
+
+Folds the live entries in one scope and appends a `forget` row for each entry that
+duplicates a newer or more detailed entry. It never rewrites a line: the original rows
+stay, and the fold simply stops returning them.
+
+Request: `{"scope": "global", "workspace": "", "dryRun": false}`. `scope` is required
+here, unlike the read route whose default is `global`, because a write with no scope has
+no honest target. `workspace` is required when `scope=project`; a missing one is `422`
+and **nothing is written**. `dryRun` defaults to `false`; `true` returns the plan and
+leaves the file byte-for-byte unchanged.
+
+```json
+{"dryRun": false, "considered": 3, "kept": 2, "forgotten": [{"id": "old", "seq": 1, "text": "…", "keptId": "new", "keptSeq": 2, "keptText": "…"}], "path": "…/memory/memory.jsonl"}
+```
+
+The newest live entry wins, except when it is a shorter version of an older entry: the
+more detailed older entry is kept and the terse newer one is retired. Entries in different
+scopes or workspaces are never compared. `considered` counts live entries in scope;
+`kept` counts what remains after the plan; `forgotten` is ordered by `seq`. Running it
+again after a successful pass finds no duplicates and appends nothing.
+
+### 4.36 `GET /api/sessions/{id}/todos`
 
 The plan the session is working to, folded from its own log. `todo_write` is
 **stateless**: it writes nothing of its own, the complete list travels in the call's
@@ -1671,7 +1694,7 @@ A session with a plan:
   type is data that is skipped (events-v1 rule 2). A record whose `v` this build does
   not read refuses the whole file and answers `500 log_read_failed`.
 
-### 4.36 `GET /api/sessions/{id}/activity`
+### 4.37 `GET /api/sessions/{id}/activity`
 
 Every tool call in the session's log, with the outcome the log records. A
 `tool/call` pairs with a `tool/result` by `callId`; the pair is what
@@ -1700,7 +1723,7 @@ makes a call's outcome knowable, and a call without one is left as it is.
   turned into a call: a result names an outcome for something, and inventing the
   something is worse than leaving the line out.
 
-### 4.37 `GET /api/search`
+### 4.38 `GET /api/search`
 
 Find the messages mentioning a substring in **every** session log on this machine.
 
@@ -1757,7 +1780,7 @@ GET /api/search?q=login&limit=50
   session's workspace, this searches the **transcripts** of every session on the
   machine. Neither can answer the other's question.
 
-### 4.38 `POST /api/sessions/{id}/goal`
+### 4.39 `POST /api/sessions/{id}/goal`
 
 Record a goal at the end of the session log, as `goal/created`, and answer
 `201` with the fold §4.14 would return after the append.
@@ -1785,7 +1808,7 @@ Record a goal at the end of the session log, as `goal/created`, and answer
   cannot be read, `500 internal` when the append fails. `405
   method_not_allowed` carries `Allow: GET, POST` on this path.
 
-### 4.39 `POST /api/sessions/{id}/goal/end`
+### 4.40 `POST /api/sessions/{id}/goal/end`
 
 Close the active goal, as `goal/ended`, and answer `200` with the fold after
 the append. The goal is no longer active and carries no `nextRound`.
@@ -1805,7 +1828,7 @@ the append. The goal is no longer active and carries no `nextRound`.
   `500 internal` for read and append failures. `405 method_not_allowed` with
   `Allow: POST`.
 
-### 4.40 `POST /api/schedules`
+### 4.41 `POST /api/schedules`
 
 Add one task and answer `201` with the same full report §4.31 produces after
 the write.
@@ -1827,14 +1850,14 @@ the write.
 - This writes the registry; it does not fire the task. Firing still belongs to
   `hearth schedule run` or an external timer.
 
-### 4.41 `DELETE /api/schedules/{id}`
+### 4.42 `DELETE /api/schedules/{id}`
 
 Remove one task by id and answer `200` with the report after the removal. An
 unknown or blank id is `404 not_found`: a stale tab must not be told its
 removal worked. A registry that cannot be read or written is `500 internal`.
 `405 method_not_allowed` carries `Allow: DELETE, PATCH`.
 
-### 4.42 `GET /api/sessions/{id}/inbox`
+### 4.43 `GET /api/sessions/{id}/inbox`
 
 The two durable input queues of one session, folded from its `agent/inbox`
 rows by the same fold the turn loop uses. A queued message is already in the
@@ -1863,7 +1886,7 @@ log; this route never starts a turn and never writes a row.
 - A missing log is `404 not_found`; a log whose bytes or version cannot be read
   is `500 log_read_failed`, never an empty queue.
 
-### 4.43 `POST /api/sessions/{id}/inbox/cancel`
+### 4.44 `POST /api/sessions/{id}/inbox/cancel`
 
 Remove one still-pending message by id. The request body:
 
@@ -1888,7 +1911,7 @@ row, then answers `200`:
 - The fold and the append run under the session write lock, so two concurrent
   cancels cannot both address the same pre-splice index.
 
-### 4.44 `GET /api/providers`
+### 4.45 `GET /api/providers`
 
 The model line this process **started with**, plus the credential source and the
 built-in catalogue. It is a process fact, not a session fact, and it is a
@@ -1971,7 +1994,7 @@ restarted.
   `config.json`, the subscription catalogue and the token file; the HTTP crate
   never reads any of them.
 
-### 4.45 `POST /api/providers/select`
+### 4.46 `POST /api/providers/select`
 
 Switches `config.json` to a built-in line that **already has a credential**. The
 credential check is part of the route: a line whose token file records another
@@ -2017,7 +2040,7 @@ empty value keeps the configured model. A successful `200` is:
 - `restartRequired` is always `true`: the running client was built at startup.
 - A non-`POST` is `405` with `Allow: POST`; a missing body is `422`.
 
-### 4.46 `POST /api/providers/key`
+### 4.47 `POST /api/providers/key`
 
 Stores an API key for one API-key line and switches to it. The key is
 request-only.
@@ -2027,8 +2050,8 @@ request-only.
 ```
 
 - `account` may be absent or empty for the default account. The shape rules and
-  the mutual exclusion with `oauth.tokenFile` are the same as §4.45.
-- A successful `200` has the same shape as §4.45, including the account. The
+  the mutual exclusion with `oauth.tokenFile` are the same as §4.46.
+- A successful `200` has the same shape as §4.46, including the account. The
   response never contains the key, a prefix of it, or the token path.
 - `provider` must be an API-key line; an OAuth line is `409 conflict`. An empty
   key, a key longer than 16 KiB, or a key containing control characters is
@@ -2042,7 +2065,7 @@ request-only.
   does not get this per-account separation.
 - A non-`POST` is `405` with `Allow: POST`.
 
-### 4.47 `POST /api/providers/oauth`
+### 4.48 `POST /api/providers/oauth`
 
 Starts a browser login on a background thread and returns a handle to poll. The
 request is `{"provider": "anthropic", "account": "work"}`; `account` may be absent
@@ -2063,7 +2086,7 @@ or empty for the default account. A successful start is `202`:
 - If the process exits while a login is waiting, the handle is gone; start a new
   login. Nothing about the pending login is written to the session log.
 
-### 4.48 `GET /api/providers/oauth/{id}`
+### 4.49 `GET /api/providers/oauth/{id}`
 
 Returns the polled state; never a token.
 
@@ -2097,7 +2120,7 @@ the owner is present, every write requires the same loopback `Origin`,
 `Authorization`, `X-Hearth-Protocol` and `Content-Type: application/json` checks
 as the other POST routes.
 
-### 4.49 `GET` / `POST` `/api/sessions/{id}/worktrees`
+### 4.50 `GET` / `POST` `/api/sessions/{id}/worktrees`
 
 `GET` lists the git worktrees rooted at the session's workspace plus the
 harness-owned root `<dataDir>/worktrees`:
@@ -2124,7 +2147,7 @@ cannot name another directory. `name` is one argv element, not shell text.
 - The route never creates `.hearth/worktrees` just to answer a read. A missing
   root is an empty list.
 
-### 4.50 `GET /api/sessions/{id}/checkpoints`
+### 4.51 `GET /api/sessions/{id}/checkpoints`
 
 Lists the file-level snapshots under `<workspace>/.hearth/checkpoints`, newest
 first:
@@ -2143,7 +2166,7 @@ A missing checkpoint directory is an empty list. A directory that exists but
 cannot be read is a diagnostic, because "no snapshots" and "snapshots I cannot
 see" are different facts.
 
-### 4.51 `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`
+### 4.52 `POST /api/sessions/{id}/checkpoints/{checkpointId}/restore`
 
 Restores every captured file and removes files that did not exist when the
 checkpoint was taken. The response is the tool's report, not a claim that the
@@ -2163,13 +2186,13 @@ whole restore worked:
 obeys the same permission, loopback `Origin`, protocol and JSON `Content-Type`
 checks as the other write routes.
 
-### 4.52 `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`
+### 4.53 `DELETE /api/sessions/{id}/checkpoints/{checkpointId}`
 
 Discards the snapshot and returns the remaining list in the same shape as
 `GET /checkpoints`. The id is a path segment, never a filesystem path; an
 unknown id is `404 not_found`. A non-`DELETE` is `405` with `Allow: DELETE`.
 
-### 4.53 `PATCH /api/schedules/{id}`
+### 4.54 `PATCH /api/schedules/{id}`
 
 Change one stored task and answer `200` with the same full report §4.31
 produces after the write.
@@ -2190,7 +2213,7 @@ produces after the write.
 - An unknown or blank id is `404 not_found`. A non-`PATCH` is `405` with
   `Allow: DELETE, PATCH` on `/api/schedules/{id}`.
 
-### 4.54 `POST /api/schedules/{id}/run`
+### 4.55 `POST /api/schedules/{id}/run`
 
 Queue one manual delivery and answer `200` with the full report. The route does
 **not** open a turn: it writes `runRequestedMs` on the task, and the next
@@ -2198,7 +2221,7 @@ Queue one manual delivery and answer `200` with the full report. The route does
 is paused. `mark_run` clears the request and increments `runs`; the schedule
 itself is not otherwise rewritten. An unknown id is `404 not_found`.
 
-### 4.55 `POST /api/sessions/{id}/inbox/move`
+### 4.56 `POST /api/sessions/{id}/inbox/move`
 
 Move one still-pending message to another position **inside its own queue**. The
 request body:
@@ -2226,7 +2249,7 @@ answers `200`:
 - The fold, the destination check and the append run under the session write
   lock, so a concurrent claim cannot make the splice address the wrong index.
 
-### 4.56 `POST /api/sessions/{id}/inbox/pause`
+### 4.57 `POST /api/sessions/{id}/inbox/pause`
 
 Pause or resume delivery for **both** queues. The request body:
 
@@ -2257,7 +2280,7 @@ A successful change appends exactly one `agent/inbox` control row and answers
   two clients toggling at once cannot write two contradictory rows for one
   observed state.
 
-### 4.57 `GET /api/sessions/{id}/delivery`
+### 4.58 `GET /api/sessions/{id}/delivery`
 
 The last verification and pull-request reports the CLI recorded for this
 session. `hearth verify --session <id>` writes
@@ -2272,7 +2295,7 @@ missing session log is `404`. A wrapper at a version this build does not know,
 or a file that is not JSON, is `500 log_read_failed` with the version in the
 message — never an empty panel.
 
-### 4.58 `POST /api/teams`
+### 4.59 `POST /api/teams`
 
 Dispatch one roster team on a fresh board. Body:
 `{"team":"<slug>","maxParallel":2}`; `maxParallel` is optional and must be at
@@ -2286,7 +2309,7 @@ process runner answers `501 not_implemented`. It never creates the board before
 the process does: a name in the answer is a promise that the process was
 started, not that a worker succeeded.
 
-### 4.59 `POST /api/teams/{board}/stop`
+### 4.60 `POST /api/teams/{board}/stop`
 
 Stop a team this server process started. `200` answers
 `{"board":…,"stopped":true}`. `404` means the board name is not one segment.
@@ -2295,7 +2318,7 @@ guessing a pid from a directory name could kill a stranger. `501` means the
 server has no process runner. The route kills the CLI process; the worker
 transcripts and `board.json` stay on disk as the record of what ran.
 
-### 4.60 `POST /api/sessions/{id}/subagents/{child}/prompt`
+### 4.61 `POST /api/sessions/{id}/subagents/{child}/prompt`
 
 Append one turn to an existing **continuable** child. Body: `{"text":"…"}`, at
 most 16 KiB after trimming and not empty. `202` answers
@@ -2310,7 +2333,7 @@ means the server has no process runner. A second prompt is another process; the
 route does not hold the HTTP request open, and its outcome appears in the child
 log rather than in this response.
 
-### 4.61 `POST /api/sessions/{id}/subagents/{child}/interrupt`
+### 4.62 `POST /api/sessions/{id}/subagents/{child}/interrupt`
 
 Write `<dataDir>/sessions/<child>.cancel`, the marker the runner polls at its
 next cancel check. `200` answers `{"child":…,"requested":true}`. The relation is
@@ -2318,7 +2341,7 @@ checked against the parent's catalog first; an unrelated id is `404`. The marker
 is transport, not policy: an operator may interrupt any descendant, and the
 route never kills the server or the parent. A write failure is `500`.
 
-### 4.62 `GET /api/teams/roster`
+### 4.63 `GET /api/teams/roster`
 
 The roster the CLI reads: `{"roots":[…],"teams":[{"slug","name","description","members"}]}`.
 `roots` are display-only scan directories; the browser never resolves them or
@@ -2328,7 +2351,7 @@ server with no CLI answers `501 not_implemented`; a roster scan that fails is
 roster" and "the roster is empty" are different facts. An empty `teams` list is
 a valid answer.
 
-### 4.63 `GET /api/teams/{board}/log`
+### 4.64 `GET /api/teams/{board}/log`
 
 The stdout/stderr of one `hearth team run`, read from
 `<dataDir>/reports/teams/<board>.log`. `200` answers
@@ -2338,7 +2361,7 @@ board name is not one path segment or no log exists for it. The log is the
 process's own record, not the board's task table: a log can exist while the
 board never appeared, and the UI must show that rather than infer success.
 
-### 4.64 `POST /api/providers/probe`
+### 4.65 `POST /api/providers/probe`
 
 Requests one minimal model call on a line and answers with what happened. The
 body is optional: `{"provider":…,"account":…,"model":…}`, each field defaulting
@@ -2356,7 +2379,7 @@ useful. The reply is `{"ok","provider","account","model","status","latencyMs",
 upstream response body. A server with no CLI admin answers `501
 not_implemented`.
 
-### 4.65 `POST /api/teams/{board}/retry`
+### 4.66 `POST /api/teams/{board}/retry`
 
 Run the same roster team into an **existing** board. Body:
 `{"team":"<slug>","maxParallel":2}`; `maxParallel` is optional. `202` answers
@@ -2371,7 +2394,7 @@ server has no process runner. A second retry while one is running is not
 serialised by this route; the CLI's claim is what prevents two workers from
 owning the same row.
 
-### 4.66 `GET /api/sessions/{id}/usage`
+### 4.67 `GET /api/sessions/{id}/usage`
 
 Folds the token counters the upstream actually reported.
 `200` answers `{"session","model","turns","reportedMessages","inputTokens",
@@ -2387,7 +2410,7 @@ not invent a dollar figure. When `reportedMessages` is zero every token field is
 zero because nothing was reported, and the UI must say "unknown", not "$0".
 `404` means the session log does not exist; an unreadable log is `500`.
 
-### 4.67 `POST /api/sessions/{id}/pr/publish`
+### 4.68 `POST /api/sessions/{id}/pr/publish`
 
 Start `hearth pr --publish` for one session. Body:
 `{"repo":"owner/name","base":"main","token":"…","title":"…","draft":false}`.
@@ -2401,7 +2424,7 @@ variable, the log or the reply. The route does not echo it, and a failure after
 spawn belongs to the log. `404` means the session is unknown, `422` means a
 required field is empty, `501` means the server has no process runner.
 
-### 4.68 `POST /api/sessions/{id}/subagents`
+### 4.69 `POST /api/sessions/{id}/subagents`
 
 Start one conversational child and record it in the parent's catalog. Body:
 `{"prompt":"…","label":"…"}`; `prompt` is required, `label` is optional. `202`
@@ -2416,7 +2439,7 @@ is a conversation branch, not a second agent with the parent's authority.
 child's own log does; the tree shows the row with empty timing rather than
 pretending the child finished.
 
-### 4.69 `GET /api/providers/models`
+### 4.70 `GET /api/providers/models`
 
 The models this **workspace** has actually used, not a vendor catalog.
 `200` answers `{"configured","models":[{"model","sessions"}],"scanned",
@@ -2431,7 +2454,7 @@ descending. A machine with no sessions answers an empty list with a note — tha
 is a fact, not an error. The route makes no network call and never claims to
 list what a provider offers.
 
-### 4.70 `GET /api/skills`
+### 4.71 `GET /api/skills`
 
 The skills the CLI scanner and the disabled-file scan can see.
 `200` answers `{"roots":[…],"skills":[{"name","description","root","dir",
@@ -2440,7 +2463,7 @@ is `SKILL.md.disabled`, and `description` is empty because the body is not read
 until the skill is enabled. `roots` are display-only. A server with no CLI
 answers `501 not_implemented`; a scanner failure is `500`, not an empty roster.
 
-### 4.71 `POST /api/skills/install`
+### 4.72 `POST /api/skills/install`
 
 Copy one local directory into the **first** configured skill root. Body:
 `{"from":"D:\\skills\\mine","rename":"mine","force":false}`; `from` is required,
@@ -2452,7 +2475,7 @@ the new directory is removed and the route fails. The name may not contain a
 path separator. `422` means the source is missing, has no `SKILL.md`, or the
 name is invalid; `409` means the target exists; `501` means no CLI.
 
-### 4.72 `POST /api/skills/{name}/enable` and `POST /api/skills/{name}/disable`
+### 4.73 `POST /api/skills/{name}/enable` and `POST /api/skills/{name}/disable`
 
 Rename `SKILL.md` to `SKILL.md.disabled` (disable) or back (enable). `200`
 answers `{"name","enabled","message"}`. Nothing is deleted, and an existing
@@ -2461,7 +2484,7 @@ enabled skill (disable) or no disabled copy (enable) has that name. The change
 is visible to **new** sessions; a running session keeps the tool list it
 started with.
 
-### 4.73 `GET /api/mcp`
+### 4.74 `GET /api/mcp`
 
 The configured MCP servers, disabled ones included. `200` answers
 `{"servers":[{"name","transport","command","url","enabled","complete",
@@ -2469,7 +2492,7 @@ The configured MCP servers, disabled ones included. `200` answers
 disabled entry is still validated as data and is not reported as a startup
 problem. A server with no CLI answers `501`; an unreadable config is `500`.
 
-### 4.74 `POST /api/mcp/install`
+### 4.75 `POST /api/mcp/install`
 
 Add one server entry to `config.json`. Body:
 `{"name":"fetch","transport":"stdio","command":["npx","-y","fetch"],
@@ -2480,7 +2503,7 @@ The write is serialised by `config.json.lock`, validates the whole config before
 replacing it, and keeps a `.json.bak`. A duplicate name is `409`; an incomplete
 entry is `422`. A failure leaves the old file in place.
 
-### 4.75 `POST /api/mcp/{name}/enable` and `POST /api/mcp/{name}/disable`
+### 4.76 `POST /api/mcp/{name}/enable` and `POST /api/mcp/{name}/disable`
 
 Set `disabled` on one entry. `200` answers `{"name","enabled","message"}`.
 Nothing else in the entry changes, and no process is started or killed: a
@@ -2488,7 +2511,7 @@ running session keeps the servers it connected to at start. `404` means no such
 entry; `501` means no CLI. The write path is the same lock-and-validate as
 install.
 
-### 4.76 `POST /api/mcp/{name}/remove`
+### 4.77 `POST /api/mcp/{name}/remove`
 
 Delete one server entry from `config.json`. `200` answers
 `{"name","enabled":false,"message"}`. This edits configuration, not the
@@ -2496,7 +2519,7 @@ provider's data; it does not uninstall a package or delete a token file.
 `404` means no such entry; `501` means no CLI. A failed validation leaves the
 old file in place.
 
-### 4.77 `GET /api/github/credential`
+### 4.78 `GET /api/github/credential`
 
 Whether one GitHub token is saved, without returning it. `200` answers
 `{"available":true,"saved":true,"backend":"windows-credential-manager","note":"…"}`.
@@ -2505,25 +2528,25 @@ today) and `note` says so; it is not an empty token. `saved:false` means the
 store exists and holds no `hearth:github:token` entry. A server with no CLI
 answers `501`; a read failure is `500`, not `saved:false`.
 
-### 4.78 `POST /api/github/credential`
+### 4.79 `POST /api/github/credential`
 
 Save or replace the token. Body: `{"token":"ghp_…"}`. A token is 20–4096
 printable ASCII characters with no whitespace or control characters; anything
 else is `422` and leaves the old token untouched. `200` answers the same status
-shape as §4.77 with `saved:true`.
+shape as §4.78 with `saved:true`.
 
 The token is written to the operating system's credential store (Windows
 Credential Manager under the current Windows account in this build), never to
 `config.json`, argv or a log. The response never contains it. `501` means no CLI.
 
-### 4.79 `DELETE /api/github/credential`
+### 4.80 `DELETE /api/github/credential`
 
 Delete the saved token. The request carries `Origin` like any state-changing
 request (§2). `200` answers the status after deletion; deleting when nothing was
 saved is also `200` with `saved:false`. `501` means no CLI; a store failure is
 `500`.
 
-### 4.80 `GET /api/doctor`
+### 4.81 `GET /api/doctor`
 
 The same read-only environment report as `hearth doctor --json`. The server does
 not own the checks; the CLI installs a handle at startup and this route only
@@ -2555,7 +2578,7 @@ serialises its answer.
 }
 ```
 
-### 4.81 `GET /api/index`
+### 4.82 `GET /api/index`
 
 The totals of the derived SQLite index, read through the same CLI handle that
 implements `hearth index`. The server never opens the database itself.
@@ -2577,7 +2600,7 @@ implements `hearth index`. The server never opens the database itself.
 }
 ```
 
-### 4.82 `POST /api/index/rebuild`
+### 4.83 `POST /api/index/rebuild`
 
 Drops the index and re-derives it from `<dataDir>/sessions/*.jsonl`, exactly as
 `hearth index --rebuild --json` does. The session logs are read-only inputs;
@@ -2585,7 +2608,7 @@ nothing under `sessions/` is rewritten.
 
 - Requires `Origin` like every other `POST`; the body is ignored and may be
   empty.
-- Success is `200` with the same shape as §4.81 and `mode:"rebuilt"`, measured
+- Success is `200` with the same shape as §4.82 and `mode:"rebuilt"`, measured
   after the rebuild.
 - A failed rebuild is `500`; `GET` is `405`; no CLI handle is `501`.
 

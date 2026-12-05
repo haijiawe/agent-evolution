@@ -653,6 +653,26 @@ impl Server {
                         .map(|row| Response::json(200, &row))
                         .map_err(memory_failure)
                 }
+                (2, "POST") if segments[1] == "compact" => {
+                    self.prepare_post(request)?;
+                    let body: MemoryCompactRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "a compact request needs a scope",
+                            )
+                        })?;
+                    crate::memory_route::compact(
+                        &data_dir,
+                        &body.scope,
+                        &body.workspace,
+                        body.dry_run,
+                        now_millis(),
+                    )
+                    .map(|report| Response::json(200, &report))
+                    .map_err(memory_failure)
+                }
                 (1, _) => Err(method_not_allowed("GET, POST")),
                 (2, _) => Err(method_not_allowed("POST")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),

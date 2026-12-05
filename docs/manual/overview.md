@@ -212,7 +212,9 @@ hearth web --workspace D:\proj --model <name> --sandbox workspace-write --approv
   `hearth memory compact --dry-run` 先看会忘记哪些；去掉 `--dry-run` 才追加 forget
   行，原条目一个字节都不改。它默认整理 `global`，项目记忆要带
   `--scope project --workspace <path>`；`hearth memory list` 看当前活条目，
-  `hearth memory forget <id>` 手动忘一条。`compact` 只在没有近义重复时什么都不写。
+  `hearth memory forget <id>` 手动忘一条。Web 记忆面板的“整理重复”也先 dry-run
+  列出“旧 #seq → 保留 #seq”，确认后才追加 forget 行。`compact` 只在没有近义重复时
+  什么都不写。
 - `oauth`：`preset` 可选订阅目录里的任意 id；OAuth 预置会填入该订阅登录的公开端点
   与厂商公开客户端 ID，API-key 预置只记录线路名与 base，不发起 OAuth。也可以不用预设，自己填
   `clientId`、`tokenUrl`、`authorizeUrl`（回环授权码 + PKCE）或

@@ -126,9 +126,12 @@ import type {
   MemoryEntry,
   MemoryForgetRow,
   MemoryList,
+  MemoryCompactReport,
+  MemoryCompactRequest,
   Plan,
   SearchReport,
-} from './types';import { t as tx } from '../i18n';
+} from './types';
+import { t as tx } from '../i18n';
 
 // The wire views moved to protocol.ts. Morrow imports them from this facade,
 // so keep the historical path working rather than touching every panel.
@@ -138,6 +141,7 @@ export type {
   MemoryEntry,
   MemoryForgetRow,
   MemoryList,
+  MemoryCompactReport,
   Plan,
   PlanItem,
   SearchHit,
@@ -312,6 +316,7 @@ function memoryEntry(value: unknown): MemoryEntry | null {
   const row = value as Record<string, unknown>;
   const id = memoryText(row.id);
   if (id === '') return null;
+  const supersedes = memoryText(row.supersedes);
   return {
     v: memoryNumber(row.v),
     seq: memoryNumber(row.seq),
@@ -320,6 +325,7 @@ function memoryEntry(value: unknown): MemoryEntry | null {
     scope: memoryText(row.scope),
     workspace: memoryText(row.workspace),
     text: memoryText(row.text),
+    ...(supersedes === '' ? {} : { supersedes }),
   };
 }
 
@@ -593,6 +599,13 @@ export interface HearthApi {
   remember(scope: MemoryScope, text: string, workspace?: string): Promise<MemoryEntry>;
   /** 忘记一条记忆。服务端为它追加一行 forget，不是重写文件。 */
   forget(id: string): Promise<MemoryForgetRow>;
+  /**
+   * 预览或执行历史重复整理。`dryRun` 为真时只回答计划，一行都不写。
+   *
+   * Optional so a test fake written before this route existed still satisfies
+   * the interface; the panel hides the control when it is absent.
+   */
+  compact?(scope: MemoryScope, workspace: string, dryRun: boolean): Promise<MemoryCompactReport>;
   /**
    * Start a session. No Idempotency-Key: unlike a message or a switch, the
    * server does not require one here (api.md §4.3), and sending one would
@@ -1379,6 +1392,14 @@ export class HearthClient implements HearthApi {
     return this.request<MemoryForgetRow>('/api/memory/forget', {
       method: 'POST',
       body: JSON.stringify({ id }),
+    });
+  }
+
+  compact(scope: MemoryScope, workspace = '', dryRun = false): Promise<MemoryCompactReport> {
+    const body: MemoryCompactRequest = { scope, workspace, dryRun };
+    return this.request<MemoryCompactReport>('/api/memory/compact', {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   }
 

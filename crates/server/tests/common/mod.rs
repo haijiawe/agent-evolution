@@ -148,6 +148,20 @@ impl Fixture {
         self.call("GET", &format!("/api/memory?{query}"), None)
     }
 
+    /// `POST /api/memory/compact`: preview with `dry_run=true`, or append the
+    /// forget rows with `dry_run=false`.
+    pub fn compact(&self, scope: &str, workspace: &str, dry_run: bool) -> (u16, String) {
+        self.call(
+            "POST",
+            "/api/memory/compact",
+            Some(&serde_json::json!({
+                "scope": scope,
+                "workspace": workspace,
+                "dryRun": dry_run,
+            })),
+        )
+    }
+
     /// One raw HTTP/1.1 request on one connection, with the protocol, Origin
     /// and bearer headers the server requires. Returns `(status, body)`.
     pub fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, String) {

@@ -59,6 +59,42 @@
   overflow-wrap: anywhere;
 }
 
+/* 整理入口：只有预览和确认，点一下不会落盘 */
+.morrow-root .mo-mem-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.morrow-root .mo-mem-compact-btn {
+  padding: 2px 10px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+}
+
+.morrow-root .mo-mem-compact-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.morrow-root .mo-mem-compact-btn:disabled {
+  opacity: 0.45;
+}
+
+/* 预览块里的清单：一行一条“旧 → 保留”，序号和正文都不可省 */
+.morrow-root .mo-mem-compact-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
 /* 记忆文件的路径：操作者要能去盘上找它 */
 .morrow-root .mo-mem-path {
   margin: 0 0 10px;
