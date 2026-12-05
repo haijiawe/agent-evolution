@@ -3,6 +3,7 @@
 **状态：Wave 0 已落地（2026-12-04）：离线 G1–G8 fixture 卡、`hearth eval --general`
 离线自检、`--general --live` 真实模型运行、`--repeat`/`--baseline` 稳定性与基线比较、
 `--history`/`--trend` 归档与趋势、`--gate` 回归门禁、`--brief` 失败改进简报、
+`hearth self repair` 的隔离工作树修复循环、
 `hearth doctor` 的通用能力段都已
 落地。8 卡单轮是 8/8，`--repeat 3` 是 23/24（G6 抖动），所以卡与 runner 算落地，稳定性
 还不算通过。Wave 2 的 Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，其余
@@ -162,6 +163,10 @@ OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Offic
   和“不许改期望值”的约束），一次运行一个目录；没有失败也写索引，空结果同样留痕。
   `check.ps1 -EvalGate` 与 `make eval-gate` 是 opt-in 入口，不在默认门禁里，因为要真实
   模型和 token。
+- `hearth self repair <brief>` 接上简报的下一半：从 `HEAD` 开临时 git 工作树，让一个
+  `hearth chat` 回合只改工作树，写 `repair.patch`、跑 `--verify`、按 `--task` 复测卡，
+  全部通过且显式 `--apply` 才 fast-forward。失败保留工作树；没有检查跑过的修复不能被
+  `--apply`。它不替人决定“要不要合”，只把“改了什么、凭什么说改对了”摆出来。
 - `hearth doctor` 增加了六行通用能力：`general.office`、`general.browser`、
   `general.search`、`general.asr`、`general.ocr`、`general.data`。缺失一律 `SKIP` 并写清
   缺什么；它们都不影响退出码，因为“这台机器没配搜索”不是 harness 故障。

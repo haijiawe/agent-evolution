@@ -287,6 +287,12 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 简报 → 复现 → 最小修复 → 单卡与全量复测 → 把重复两次的流程固化成新技能”写成可执行
 步骤；它只描述流程，不会自动改代码，也不会凭空授予工具。
 
+`hearth self repair <brief-dir>` 是这条流程的机器执行半段：它从当前 `HEAD` 开一个临时
+git 工作树，在工作树里跑一个 `hearth chat` 修复回合，写出 `repair.patch` 与检查日志，
+并在工作树里重跑 `--task` 指定的卡和仓库门禁。主 checkout 在 `--apply` 之前不会被改动，
+而 `--apply` 只有在修复回合确实改了东西、且每个实际跑过的检查都通过后才会 fast-forward。
+工作树无论成败都会保留，路径在报告里。
+
 - **MCP 变更通知**：服务器声明 `resources.subscribe` 或任一 `listChanged` 时，会多一个
   `mcp__<server>__changes` 工具。`action=poll` 取走本进程排队的通知；`subscribe` /
   `unsubscribe` 只在 `resources.subscribe` 已声明时发出请求，否则是带 `resources.subscribe`

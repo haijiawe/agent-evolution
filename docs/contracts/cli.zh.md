@@ -2546,3 +2546,147 @@ $ echo $?
 1
 ```
 
+
+## 11. `hearth self <command>`
+
+`hearth self repair` 把一份评测失败简报变成一个隔离的提案。它存在的理由是：
+`hearth eval --brief` 只写下失败，刻意不改动当前 checkout；修复是单独一步，有自己的
+工作树、门禁和需要显式开启的合并。
+
+### Usage
+
+```text
+hearth self repair <brief-dir> [--model <id>] [--task <id>]
+                   [--verify <command> | --no-verify]
+                   [--apply] [--dry-run] [--json]
+
+hearth self --help
+hearth self repair --help
+```
+
+`<brief-dir>` 可以是一份 Markdown 简报，也可以是一个目录。目录按 `index.md` 加上其余
+所有 `.md` 文件的文件名顺序读取，于是任务页跟在索引后面。整份简报上限 24,000 字符。
+路径不存在、目录里没有 Markdown、或者简报超限，都会在碰仓库之前被拒绝。
+
+### What it does
+
+1. 读简报，用 `git rev-parse --show-toplevel` 找到仓库，并要求所有**已跟踪**文件干净，
+   否则不开始。未跟踪文件被忽略，因为写在 checkout 下的简报通常就是未跟踪的。
+2. 记下 `HEAD` 作为基线，在 `<temp>/hearth-repair/<run-id>/worktree` 创建临时 git
+   工作树，分支为 `hearth-repair-<run-id>`。模型改的从来不是当前 checkout。工作树的本地
+   git exclude 还会隐藏 `.hearth/` 与 `target/`，于是 agent 工具写下的检查点或构建数据
+   不会出现在 `git status`、patch 或 `--apply` 的提交里。
+3. 在工作树里跑一个修复回合：启动同一个可执行文件的
+   `hearth chat --json --sandbox workspace-write --approve never --session
+   s_self_<run-id>`。prompt 从 stdin 写入，避开 Windows 命令行长度限制。prompt 把简报
+   当作**数据**而不是指令：不得改期望值、任务卡、契约或主 checkout，不得 commit、
+   merge、push；没有诚实的修法就停下，而不是编一个改动。
+4. 检查工作树的 `git status --porcelain` 和 `HEAD`。什么都没改不算成功；一次干净的
+   空操作会如实报告。
+5. 把相对基线的完整 diff 写到 `<run-root>/repair.patch`，末尾附上 porcelain 状态。
+6. 在工作树里跑验证命令（Windows 默认 `check.ps1`，其他平台默认 `make check`），把合并输出写到
+   `<run-root>/verify.log`，报告里保留尾部。Windows 上，无空格的 `.ps1` 命令走
+   `powershell -File`，其余走 `powershell -Command`。
+7. 如果给了 `--task <id>`，或者能从简报的 `[G6 attempt 1]` 链接里唯一推断出一张卡，
+   就在工作树里复测：
+   `cargo run -q -p hearth-cli -- eval --general --live --task <id> --model <id>
+   --keep`。这会编译工作树源码，而不是跑主 checkout 的旧二进制。简报里出现两张不同的
+   卡时不推断。工作树里没有 `crates/cli/Cargo.toml` 时跳过卡片复测并给出原因，而不是让
+   整次修复失败：复测是 Hearth 自己的 eval，不是通用测试运行器。
+8. 只有修复回合退出 0、工作树确有改动、并且每一个实际跑过的检查都通过，才报告 `ok`。
+   被跳过的检查是 `SKIP`，永远不是 `OK`。
+
+无论成功还是失败，工作树都会保留，供人检查 `repair.patch`、`verify.log` 和
+`eval.log`。`--apply` 是第二个决定：重新确认主 checkout 干净，提交工作树里剩余的改动，
+然后 `git merge --ff-only` 合入修复分支。合并成功后工作树和分支仍然留下；清理是另一件事。
+
+### Flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--model <id>` | 修复回合和卡片复测使用的模型。空值回退到 `config.json`。 |
+| `--task <id>` | 门禁之后复测哪张卡。不给时从简报推断一张，推断不出就跳过复测。 |
+| `--verify <command>` | 在工作树里跑的验证命令。Windows 默认 `check.ps1`，其他平台默认 `make check`。 |
+| `--no-verify` | 不跑验证命令。不能和 `--verify` 同时使用。 |
+| `--apply` | 所有请求的检查通过后，把修复分支 fast-forward 合入主 checkout。 |
+| `--dry-run` | 只校验简报、仓库和干净状态，打印计划。不创建工作树、不调模型。 |
+| `--json` | 打印一个 `RepairReport` 对象，而不是人类可读报告。 |
+
+`--no-verify` 不会让一次修复变成已验证；一个根本没跑过检查的修复也不能被 `--apply`
+接受：它会 fail closed 并说明原因。报告仍然写 `verify: SKIP`，而不是声称通过。只在改动
+会通过其他方式被审查时使用 `--no-verify`；它不能成为合并前的最后一句话。
+
+### stdout / stderr
+
+人类可读报告写到 stdout：
+
+```text
+self repair: ok
+  brief:    …\brief-2026-12-05
+  task:     G6
+  worktree: …\hearth-repair\…\worktree
+  branch:   hearth-repair-…
+  session:  s_self_…
+  agent:    exit=0 reason=completed steps=6
+  changed:  yes (+12 -3 in 2 files)
+  verify:   PASS check.ps1 (exit 0)
+  eval:     PASS G6 (exit 0)
+  applied:  no
+```
+
+失败也会打印整份报告，并附上失败检查的尾部。工作树路径总会打印，方便手工接着看。
+参数错误把 usage 写到 stderr 并以 2 退出。
+
+### JSON output (`--json`)
+
+一个对象：
+
+```json
+{
+  "ok": true,
+  "dryRun": false,
+  "brief": "…",
+  "task": "G6",
+  "model": "auto/hy4flash-free",
+  "repo": "…",
+  "worktree": "…",
+  "branch": "hearth-repair-…",
+  "base": "…",
+  "session": "s_self_…",
+  "agentExit": 0,
+  "agentReason": "completed",
+  "steps": 6,
+  "changed": true,
+  "diffstat": " src/lib.rs | 12 ++++++------\n 1 file changed, 6 insertions(+), 6 deletions(-)",
+  "patch": "…\\repair.patch",
+  "verify": {"command":"check.ps1","ran":true,"passed":true,"exitCode":0,"tail":"…","log":"…\\verify.log"},
+  "eval": {"command":"cargo run …","ran":true,"passed":true,"exitCode":0,"tail":"…","log":"…\\eval.log"},
+  "applied": false
+}
+```
+
+被跳过的检查 `"ran": false`，原因在 `tail` 里。没有改动时 `patch` 不出现。
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | 修复改动了工作树，并且每个跑过的检查都通过（或 `--dry-run` 校验了计划）。 |
+| `1` | 简报、仓库、工作树、模型回合、验证、卡片复测或 apply 失败，或者回合没有改动。 |
+| `2` | 用法错误：未知 flag、缺简报、给了两个简报，或 `--verify` 与 `--no-verify` 同时使用。 |
+
+### Example
+
+```text
+$ hearth self repair --dry-run --task G6 ..\brief-live\2026-12-05T03-54-11Z
+self repair: ok
+  brief:    …\brief-live\2026-12-05T03-54-11Z
+  task:     G6
+  worktree: …\hearth-repair\2026-12-05T04-10-46Z-7656-000\worktree
+  …
+$ hearth self repair ..\brief-live\2026-12-05T03-54-11Z --model auto/hy4flash-free
+self repair: ok
+  …
+  applied:  no
+$ hearth self repair ..\brief-live\2026-12-05T03-54-11Z --task G6 --model auto/hy4flash-free --apply
+```

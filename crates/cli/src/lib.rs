@@ -73,6 +73,7 @@ pub mod remote_workspace;
 pub mod resident;
 pub mod runtime_host;
 pub mod schedulecmd;
+pub mod selfcmd;
 pub mod sessioncmd;
 pub mod skillcmd;
 pub mod subagentcmd;
@@ -276,6 +277,7 @@ usage:
   hearth plugin <command>       inspect the installed plugin set
   hearth expert <command>       list or show the expert roster
   hearth skill <command>        list or show the skills the model was offered
+  hearth self <command>         repair an eval failure in an isolated worktree
   hearth subagent <command>     list, walk, resume, stop, or run a child
   hearth team <command>         list teams, or run one over a shared board
   hearth market <command>       install or remove plugin bundles
@@ -359,6 +361,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "plugin" => plugincmd::run(&args[1..], stdout, stderr),
         "expert" => expertcmd::run(&args[1..], stdout, stderr),
         "skill" => skillcmd::run(&args[1..], stdout, stderr),
+        "self" => selfcmd::run(&args[1..], stdout, stderr),
         "subagent" => subagentcmd::run(&args[1..], stdout, stderr),
         "team" => teamcmd::run(&args[1..], stdout, stderr),
         "market" => marketcmd::run(&args[1..], stdout, stderr),

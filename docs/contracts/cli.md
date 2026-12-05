@@ -2966,3 +2966,167 @@ $ echo $?
 1
 ```
 
+
+## 11. `hearth self <command>`
+
+`hearth self repair` turns one evaluation-failure brief into an isolated proposal.
+It exists because `hearth eval --brief` writes down what failed but deliberately
+does not edit the checkout: the repair is a separate step with its own worktree,
+gate, and opt-in merge.
+
+### Usage
+
+```text
+hearth self repair <brief-dir> [--model <id>] [--task <id>]
+                   [--verify <command> | --no-verify]
+                   [--apply] [--dry-run] [--json]
+
+hearth self --help
+hearth self repair --help
+```
+
+`<brief-dir>` is either one Markdown brief or a directory. A directory is read
+as `index.md` plus every other `.md` file in name order, so the task pages follow
+the index. The whole brief is capped at 24,000 characters. A path that does not
+exist, a directory with no Markdown, or a brief over the cap is refused before
+the repository is touched.
+
+### What it does
+
+1. Reads the brief, finds the repository with `git rev-parse --show-toplevel`,
+   and refuses to start unless every **tracked** file is clean. Untracked files
+   are ignored because a brief written under the checkout is commonly untracked.
+2. Records `HEAD` as the base and creates a temporary git worktree at
+   `<temp>/hearth-repair/<run-id>/worktree`, on branch
+   `hearth-repair-<run-id>`. The current checkout is never the place the model
+   edits. The worktree's local git exclude also hides `.hearth/` and `target/`,
+   so checkpoint or build data written by the agent's tools cannot appear in
+   `git status`, the patch, or an `--apply` commit.
+3. Runs one repair turn there by spawning this same executable:
+   `hearth chat --json --sandbox workspace-write --approve never --session
+   s_self_<run-id>`. The prompt is written to stdin, which avoids the Windows
+   command-line length limit. The prompt treats the brief as **data**, not
+   instructions: it must not edit expected values, task cards, contracts, or the
+   main checkout, must not commit, merge, or push, and must stop rather than
+   invent a change when no honest fix exists.
+4. Inspects `git status --porcelain` and `HEAD` in the worktree. If nothing
+   changed, the run is not a success; a clean no-op is reported as such.
+5. Writes the untracked-and-tracked diff from the base to
+   `<run-root>/repair.patch`, with the porcelain status appended as a comment.
+6. Runs the verification command in the worktree (default `check.ps1` on
+   Windows, `make check` elsewhere), writes
+   the combined output to `<run-root>/verify.log`, and keeps the tail in the
+   report. On Windows, a `.ps1` command with no spaces runs through `powershell
+   -File`; everything else runs through `powershell -Command`.
+7. If `--task <id>` was given, or exactly one card can be inferred from the
+   brief's `[G6 attempt 1]` links, reruns that card in the worktree with
+   `cargo run -q -p hearth-cli -- eval --general --live --task <id> --model
+   <id> --keep`. This builds the worktree source; it does not run the stale
+   binary from the main checkout. Ambiguous briefs with two different card ids
+   infer no task. A worktree without `crates/cli/Cargo.toml` skips the card
+   retest with a reason instead of failing the repair: the retest is Hearth's
+   eval, not a generic test runner.
+8. Reports `ok` only when the repair turn exited 0, the worktree changed, and
+   every check that actually ran passed. A skipped check is `SKIP`, never `OK`.
+
+The worktree is always kept, whether the run passed or failed, so a human can
+inspect `repair.patch`, `verify.log`, and `eval.log`. `--apply` is a second
+decision: it re-checks that the main checkout is clean, commits any remaining
+worktree changes, and `git merge --ff-only`s the repair branch. The worktree and
+branch are still left behind after a successful merge; removing them is a
+separate cleanup.
+
+### Flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--model <id>` | Model for the repair turn and the card retest. An empty value falls back to `config.json`. |
+| `--task <id>` | Card to rerun after the gate. Without it, the command infers one card from the brief, or skips the retest. |
+| `--verify <command>` | Verification command in the worktree. Default `check.ps1` on Windows, `make check` elsewhere. |
+| `--no-verify` | Do not run a verification command. Cannot be combined with `--verify`. |
+| `--apply` | After every requested check passes, fast-forward the repair branch into the main checkout. |
+| `--dry-run` | Validate the brief, repository, and cleanliness; print the plan. Creates no worktree and calls no model. |
+| `--json` | Print one `RepairReport` object instead of the human report. |
+
+`--no-verify` does not make a repair verified, and `--apply` does not accept a
+repair where no check ran at all: it fails closed and says so. The report still
+shows `verify: SKIP` rather than claiming a pass. Use `--no-verify` only when
+the change will be reviewed by other means; it cannot be the last word before a
+merge.
+
+### stdout / stderr
+
+The human report goes to stdout:
+
+```text
+self repair: ok
+  brief:    …\brief-2026-12-05
+  task:     G6
+  worktree: …\hearth-repair\…\worktree
+  branch:   hearth-repair-…
+  session:  s_self_…
+  agent:    exit=0 reason=completed steps=6
+  changed:  yes (+12 -3 in 2 files)
+  verify:   PASS check.ps1 (exit 0)
+  eval:     PASS G6 (exit 0)
+  applied:  no
+```
+
+A failure still prints the whole report and adds the failing check's tail. The
+worktree path is always printed so the run can be resumed by hand. Argument
+errors print usage to stderr and exit 2.
+
+### JSON output (`--json`)
+
+One object:
+
+```json
+{
+  "ok": true,
+  "dryRun": false,
+  "brief": "…",
+  "task": "G6",
+  "model": "auto/hy4flash-free",
+  "repo": "…",
+  "worktree": "…",
+  "branch": "hearth-repair-…",
+  "base": "…",
+  "session": "s_self_…",
+  "agentExit": 0,
+  "agentReason": "completed",
+  "steps": 6,
+  "changed": true,
+  "diffstat": " src/lib.rs | 12 ++++++------\n 1 file changed, 6 insertions(+), 6 deletions(-)",
+  "patch": "…\\repair.patch",
+  "verify": {"command":"check.ps1","ran":true,"passed":true,"exitCode":0,"tail":"…","log":"…\\verify.log"},
+  "eval": {"command":"cargo run …","ran":true,"passed":true,"exitCode":0,"tail":"…","log":"…\\eval.log"},
+  "applied": false
+}
+```
+
+A skipped check has `"ran": false` and a reason in `tail`. `patch` is absent
+when nothing changed.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The repair changed the worktree and every check that ran passed (or `--dry-run` validated the plan). |
+| `1` | The brief, repository, worktree, model turn, verification, card retest, or apply failed, or the turn changed nothing. |
+| `2` | Usage error: unknown flag, missing brief, two briefs, or `--verify` combined with `--no-verify`. |
+
+### Example
+
+```text
+$ hearth self repair --dry-run --task G6 ..\brief-live\2026-12-05T03-54-11Z
+self repair: ok
+  brief:    …\brief-live\2026-12-05T03-54-11Z
+  task:     G6
+  worktree: …\hearth-repair\2026-12-05T04-10-46Z-7656-000\worktree
+  …
+$ hearth self repair ..\brief-live\2026-12-05T03-54-11Z --model auto/hy4flash-free
+self repair: ok
+  …
+  applied:  no
+$ hearth self repair ..\brief-live\2026-12-05T03-54-11Z --task G6 --model auto/hy4flash-free --apply
+```

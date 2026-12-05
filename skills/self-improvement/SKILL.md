@@ -64,6 +64,21 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 
 ## 4. 修完必须复测
 
+如果想让机器把“读简报 → 在工作树里改 → 跑门禁 → 复测同一张卡”走完，先用
+`hearth self repair`：
+
+    hearth self repair <brief-dir> --dry-run
+    hearth self repair <brief-dir> --model <model-id> --task <id>
+
+它从当前 `HEAD` 开一个临时工作树，模型只改工作树；`repair.patch`、`verify.log` 和
+`eval.log` 都留在运行目录。默认不合并，先人工读 patch 和日志；确认后才加 `--apply`。
+没有检查真正跑过的修复不能被 `--apply`，所以不要用 `--no-verify` 绕过复测。
+
+自动修复不替代判据：`eval: PASS` 才是同一张卡复测通过，`verify: PASS` 才是仓库门禁通过。
+两者都绿之前，仍然只能叫“尝试”。
+
+手工路径仍然是：
+
 先单卡：
 
     hearth eval --general --live --task <id> --model <model-id> --keep
