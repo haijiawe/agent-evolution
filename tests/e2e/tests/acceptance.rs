@@ -1483,7 +1483,10 @@ fn http_surface_matches_oracle_protocol_and_event_contract() {
     let health_json = health.json();
     assert_eq!(str_field(&health_json, "status"), "ok");
     assert_eq!(health_json["protocol"].as_u64(), Some(1));
-    assert_eq!(str_field(&health_json, "version"), "0.0.0-dev");
+    assert_eq!(
+        str_field(&health_json, "version"),
+        env!("CARGO_PKG_VERSION")
+    );
 
     let list_headers = auth_headers(token);
     let list = http(

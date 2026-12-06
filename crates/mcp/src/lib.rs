@@ -44,7 +44,7 @@ pub const ErrProtocolVersion: &str = ERR_PROTOCOL_VERSION;
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MAX_TOOL_PAGES: usize = 100;
 const CLIENT_NAME: &str = "hearth";
-const CLIENT_VERSION: &str = "0.0.0-dev";
+const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Sink for child stderr and protocol diagnostics. Defined here so this crate
 /// has no dependency on any hearth-internal logger type.

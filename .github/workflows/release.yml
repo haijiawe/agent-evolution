@@ -149,19 +149,21 @@ jobs:
       #   1. it RUNS and prints the expected --version shape (OS/arch as built);
       #   2. its bytes contain the hashed asset marker, proving build.rs embedded
       #      the real UI and not the placeholder page.
-      # VERSION/COMMIT are frozen constants ("0.0.0-dev"/"unknown") in
-      # crates/cli/src/lib.rs; only the rustc version is injected at build time.
-      # The release tag is deliberately NOT compiled into the binary.
+      # VERSION is env!("CARGO_PKG_VERSION"), so it is the workspace package
+      # version. COMMIT is "unknown" for a working-tree build; only the rustc
+      # version is injected at build time. The publish job also refuses a tag
+      # whose number differs from the workspace version.
       # ---------------------------------------------------------------------
       - name: Verify binary (Unix)
         if: runner.os != 'Windows'
         run: |
           set -euo pipefail
+          pkg_version="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
           bin="target/release/${{ matrix.artifact }}"
           got="$("${bin}" --version)"
           echo "${got}"
           case "${got}" in
-            "hearth 0.0.0-dev (unknown) ${{ matrix.os }}/${{ matrix.arch }} rustc "*) ;;
+            "hearth ${pkg_version} (unknown) ${{ matrix.os }}/${{ matrix.arch }} rustc "*) ;;
             *) echo "::error::unexpected --version output: ${got}"; exit 1 ;;
           esac
           if ! grep -aq 'assets/index-' "${bin}"; then
@@ -174,10 +176,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches[0].Groups[1].Value
           $bin = "target/release/${{ matrix.artifact }}"
           $got = & $bin --version
           Write-Output $got
-          $expected = "hearth 0.0.0-dev (unknown) ${{ matrix.os }}/${{ matrix.arch }} rustc "
+          $expected = "hearth $version (unknown) ${{ matrix.os }}/${{ matrix.arch }} rustc "
           if (-not $got.StartsWith($expected)) {
             Write-Error "unexpected --version output: $got"
             exit 1
@@ -211,6 +215,8 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download all binaries
         uses: actions/download-artifact@v4
         with:
@@ -249,6 +255,11 @@ jobs:
             v[0-9]*) ;;
             *) echo "::error::release tags must look like v1.2.3, got '${version}'"; exit 1 ;;
           esac
+          pkg_version="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
+          test "${version#v}" = "${pkg_version}" || {
+            echo "::error::tag ${version} does not match workspace version ${pkg_version}"
+            exit 1
+          }
           cd dist
           gh release create "${version}" \
             --repo "${GITHUB_REPOSITORY}" \

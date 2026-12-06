@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "archcheck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
 ]
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-context",
  "hearth-core",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-agent",
  "hearth-core",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ctrlc",
  "getrandom 0.3.4",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "serde",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-context"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "serde_json",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -272,14 +272,14 @@ dependencies = [
 
 [[package]]
 name = "hearth-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "hearth-exec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "windows-sys 0.52.0",
@@ -287,11 +287,11 @@ dependencies = [
 
 [[package]]
 name = "hearth-experts"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "hearth-goal"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "serde_json",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-import"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "hearth-session",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-llm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "rustls",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-market"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "hearth-net",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustls",
  "rustls-pki-types",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "rustls",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-mcp",
  "serde",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-agent",
  "hearth-config",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-sandbox"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "serde",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-schedule"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "serde",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "hearth-agent",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-session"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "serde",
@@ -435,11 +435,11 @@ dependencies = [
 
 [[package]]
 name = "hearth-skill"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "hearth-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "hearth-protocol",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-subagent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-agent",
  "hearth-core",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-team"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "hearth-exec",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-tool"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "hearth-core",
@@ -488,11 +488,11 @@ dependencies = [
 
 [[package]]
 name = "hearth-workbench"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "hearth-ws"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hearth-core",
  "hearth-server",

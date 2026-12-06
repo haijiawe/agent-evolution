@@ -25,8 +25,8 @@ the Rust signatures live in the crates' README.md files.
 > `crates/cli/tests/cli.rs` 的 `usage_is_byte_equal_to_the_frozen_contract` 会逐字节比对它；
 > ② 本文对应的那一节。只改代码不改本文，或者只改本文不改代码，都会红。
 
-Status: **normative for the commands that exist today**, as implemented by
-`cmd/forge` at version `0.0.0-dev`. Anything not in [§2](#2-commands-that-exist-today)
+Status: **normative for the commands that exist today**, as implemented by the
+Rust binary at version `0.1.1`. Anything not in [§2](#2-commands-that-exist-today)
 is not part of the CLI.
 
 Everything below was verified by running the built binary; the exact byte
@@ -55,8 +55,9 @@ hearth <command> [flags]
   `hearth chat --approve=prompt`, which reads one line per tool approval
   (§2.3, "Tools and approvals").
   Every other command ignores stdin and never blocks waiting for input.
-- Version string: `0.0.0-dev` (injected at build time via `-ldflags`). Commit:
-  `unknown`. Both are printed; neither is stable across builds.
+- Version string: `0.1.1` (from the workspace package version). Commit:
+  `unknown` for a working-tree build. Both are printed; the version follows the
+  source tree, the commit is not stamped.
 
 ### Exit codes
 
@@ -122,7 +123,7 @@ directory, the workspace or the network, so it works in a broken environment.
 stdout, exactly one line:
 
 ```text
-hearth 0.0.0-dev (unknown) windows/amd64 go1.27.0
+hearth 0.1.1 (unknown) windows/amd64 go1.27.0
 ```
 
 Format: `hearth {version} ({commit}) {goos}/{goarch} {goVersion}` followed by
@@ -788,7 +789,7 @@ the exit code**; `warn` and `skip` do not.
 #### Text output
 
 ```text
-hearth 0.0.0-dev (unknown)  windows/amd64  go1.27.0
+hearth 0.1.1 (unknown)  windows/amd64  go1.27.0
 config     C:\Users\Administrator\.hearth\config.json
 workspace  D:\魔改版Agent框架\hearth
 
@@ -850,7 +851,7 @@ A single JSON object, 2-space indented (Go `json.Encoder` with
 
 ```json
 {
-  "version": "0.0.0-dev (unknown)",
+  "version": "0.1.1 (unknown)",
   "os": "windows",
   "arch": "amd64",
   "goVersion": "go1.27.0",
@@ -879,7 +880,7 @@ Schema:
 
 | Member | Type | Presence | Meaning |
 | --- | --- | --- | --- |
-| `version` | string | always | `Version` composed with the commit, exactly `"0.0.0-dev (unknown)"` for this build. Note this is the whole version line's first group, not the bare `0.0.0-dev` that `--version` prints in front of it. |
+| `version` | string | always | `Version` composed with the commit, exactly `"0.1.1 (unknown)"` for this build. Note this is the whole version line's first group, not the bare `0.1.1` that `--version` prints in front of it. |
 | `os` | string | always | `runtime.GOOS`. |
 | `arch` | string | always | `runtime.GOARCH`. |
 | `goVersion` | string | always | Build toolchain version. |

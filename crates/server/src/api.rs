@@ -236,7 +236,7 @@ impl Default for Options {
         Self {
             addr: "127.0.0.1:0".into(),
             data_dir: PathBuf::new(),
-            version: "0.0.0-dev".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
             token: String::new(),
             new_runner: None,
             new_terminal: None,

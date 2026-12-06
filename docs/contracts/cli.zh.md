@@ -26,7 +26,7 @@ the Rust signatures live in the crates' README.md files.
 > `crates/cli/tests/cli.rs` 的 `usage_is_byte_equal_to_the_frozen_contract` 会逐字节比对它；
 > ② 本文对应的那一节。只改代码不改本文，或者只改本文不改代码，都会红。
 
-状态：**对今天存在的命令具有规范性**，由 `cmd/forge` 在版本 `0.0.0-dev` 下实现。
+状态：**对今天存在的命令具有规范性**，由当前 Rust 二进制在版本 `0.1.1` 下实现。
 凡不在 [§2](#2-commands-that-exist-today) 里的内容，都不属于 CLI 的一部分。
 
 下文的一切都是通过运行构建出的二进制验证的；那些确切的字节序列就是从那一次运行里复现的。
@@ -49,8 +49,8 @@ hearth <command> [flags]
 - `hearth` 从不主动索要输入。只有两种调用会读 stdin：不带 prompt 参数的 `hearth chat`，它读到
   EOF（§2.3）；以及 `hearth chat --approve=prompt`，它每次工具审批读一行（§2.3“工具与审批”）。
   其他所有命令都忽略 stdin，绝不阻塞等待输入。
-- 版本字符串：`0.0.0-dev`（构建时通过 `-ldflags` 注入）。commit：`unknown`。两者都会被打印；
-  两者在构建之间都不稳定。
+- 版本字符串：`0.1.1`（来自 workspace 包版本）。commit：`unknown`（工作区构建）。两者都会被打印；
+  版本跟随源码树，commit 不写入。
 
 ### 退出码
 
@@ -114,7 +114,7 @@ hearth <command> [flags]
 stdout，恰好一行：
 
 ```text
-hearth 0.0.0-dev (unknown) windows/amd64 go1.27.0
+hearth 0.1.1 (unknown) windows/amd64 go1.27.0
 ```
 
 格式：`hearth {version} ({commit}) {goos}/{goarch} {goVersion}`，后面跟一个 `\n`。`{goVersion}`
@@ -667,7 +667,7 @@ flag：
 #### 文本输出
 
 ```text
-hearth 0.0.0-dev (unknown)  windows/amd64  go1.27.0
+hearth 0.1.1 (unknown)  windows/amd64  go1.27.0
 config     C:\Users\Administrator\.hearth\config.json
 workspace  D:\魔改版Agent框架\hearth
 
@@ -723,7 +723,7 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 
 ```json
 {
-  "version": "0.0.0-dev (unknown)",
+  "version": "0.1.1 (unknown)",
   "os": "windows",
   "arch": "amd64",
   "goVersion": "go1.27.0",
@@ -752,7 +752,7 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 
 | 成员 | 类型 | 出现 | 含义 |
 | --- | --- | --- | --- |
-| `version` | string | 总有 | `Version` 与 commit 组合，对这个构建恰好是 `"0.0.0-dev (unknown)"`。注意这是整条版本行里的第一组，不是 `--version` 打在它前面的那个裸 `0.0.0-dev`。 |
+| `version` | string | 总有 | `Version` 与 commit 组合，对这个构建恰好是 `"0.1.1 (unknown)"`。注意这是整条版本行里的第一组，不是 `--version` 打在它前面的那个裸 `0.1.1`。 |
 | `os` | string | 总有 | `runtime.GOOS`。 |
 | `arch` | string | 总有 | `runtime.GOARCH`。 |
 | `goVersion` | string | 总有 | 构建工具链版本。 |

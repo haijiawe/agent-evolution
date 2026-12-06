@@ -245,9 +245,9 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (y + i64::from(m <= 2), m, d)
 }
 
-/// Build identity, injected at build time by the Go build (and kept here so
-/// the version line stays stable across the port).
-pub const VERSION: &str = "0.0.0-dev";
+/// Build identity: the workspace package version is the source of truth, so
+/// the release tag and `--version` cannot drift apart silently.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Commit hash; `unknown` for a working-tree build.
 pub const COMMIT: &str = "unknown";
 

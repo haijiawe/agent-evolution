@@ -216,7 +216,7 @@ the Rust signatures live in the crates' README.md files.
 无认证，无 `X-Hearth-Protocol`，无请求体。`200`，内容为：
 
 ```json
-{"status":"ok","protocol":1,"version":"0.0.0-dev","uptimeMs":123456}
+{"status":"ok","protocol":1,"version":"0.1.1","uptimeMs":123456}
 ```
 
 供守护进程使用。它不得触碰文件系统或日志，并且必须在 100 ms 内回答。它对模型提供方什么
@@ -2320,7 +2320,7 @@ CLI；存储失败是 `500`。
   `X-Hearth-Protocol: 2`，以及一个有文档记载的重叠窗口，在窗口里服务器同时接受两个头值。
 - 响应可以随时增加成员；客户端必须忽略未知成员。客户端不得因为未知的事件 `type` 而失败
   （它是透传的）。
-- `/healthz` 里的 `version` 字段是构建版本（`0.0.0-dev` 那种）而**不是**协议版本；不要用
+- `/healthz` 里的 `version` 字段是构建版本（`0.1.1` 那种）而**不是**协议版本；不要用
   它来开关特性。
 - 规范在它明确的地方是权威，但最终的实现加上它的一致性测试才是真相（`AGENTS.md`）：当
   它们不一致时，在修代码的同一次改动里修这份文档。

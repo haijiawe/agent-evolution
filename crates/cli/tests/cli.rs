@@ -1669,10 +1669,8 @@ fn version_is_a_fast_path_that_does_not_read_a_broken_config() {
         let (code, stdout, stderr) = run_cli(&[flag]);
         assert_eq!(code, 0, "{flag}");
         assert!(stderr.is_empty(), "{flag} wrote stderr: {stderr}");
-        assert!(
-            stdout.starts_with("hearth 0.0.0-dev (unknown) "),
-            "{flag}: {stdout}"
-        );
+        let expected = format!("hearth {} (unknown) ", env!("CARGO_PKG_VERSION"));
+        assert!(stdout.starts_with(&expected), "{flag}: {stdout}");
         assert!(stdout.ends_with('\n'));
         assert_eq!(stdout.lines().count(), 1);
     }

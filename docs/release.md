@@ -26,7 +26,7 @@
 **不主张**（别从产物里读出比这更多的东西）：
 
 - **不发别的平台。** 特别地，**没有** `windows-arm64`、**没有** `linux-arm64`、**没有** `darwin-amd64`（Intel Mac）二进制。交叉编译目标（`x86_64-unknown-linux-gnu`、`aarch64-apple-darwin`）在开发机上只作为本地的**编译检查**存在（见 Makefile 的 `release` 目标）；两者都没有可用的目标链接器，而 `ring` 需要目标平台的 C 编译器，所以**不主张**有一个能跑起来的交叉链接二进制。`macos-latest` 是 Apple 芯片的 runner，因此只有 `darwin/arm64`。
-- **标签没有烘进二进制。** `VERSION` 和 `COMMIT` 是 `crates/cli/src/lib.rs` 里的冻结常量（`"0.0.0-dev"` / `"unknown"`）。构建时只有 rustc 版本被 `crates/cli/build.rs` 注入。发布标签命名的是 release 和产物，它不改变 `--version`。
+- **标签本身没有编译进二进制，但版本号来自 workspace package。** `VERSION` 是 `env!("CARGO_PKG_VERSION")`，`COMMIT` 仍是 `"unknown"`；发布工作流会拒绝 tag 与 workspace 版本不一致的发布，避免 `v0.1.1` 的包自称别的版本。
 - **没有安装器、没有包管理源、没有自更新**子命令。升级就是下载一个新二进制。
 - **没有代码签名，没有公证。** macOS 二进制未签名（见 §7）。
 - **CI 里没有运行时/沙箱/性能认证。** 发布作业不跑 provider、工具、沙箱或长会话；那些和打包是两回事。
@@ -40,7 +40,7 @@
 hearth <VERSION> (<COMMIT>) <os>/<arch> <rustc>
 ```
 
-对已发布的二进制，字面前缀永远是 `hearth 0.0.0-dev (unknown) `（打包时那些常量不会被覆盖）。`<os>/<arch>` 反映二进制**为哪个平台构建**（`windows/amd64`、`linux/amd64`、`darwin/arm64`），`<rustc>` 是 `crates/cli/build.rs` 捕获的编译器版本。CI 的版本检查断言这个形状和预期的 OS/arch；它从不假定会出现一个带标签的版本号。
+对已发布的二进制，`VERSION` 来自 `[workspace.package] version`；v0.1.1 的字面前缀是 `hearth 0.1.1 (unknown) `。`<os>/<arch>` 反映二进制**为哪个平台构建**（`windows/amd64`、`linux/amd64`、`darwin/arm64`），`<rustc>` 是 `crates/cli/build.rs` 捕获的编译器版本。CI 会断言这个形状、预期的 OS/arch 和版本号，并在发布时核对 tag 与 workspace 版本一致。
 
 ## 4. 本地构建
 
