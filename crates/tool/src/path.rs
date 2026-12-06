@@ -225,9 +225,14 @@ fn clean(path: &Path) -> PathBuf {
 /// Windows treats as the same file still compare equal without rewriting the
 /// one that is reported.
 fn canonical_text(path: &Path) -> Option<String> {
-    let resolved = match std::fs::canonicalize(path) {
+    let absolute_path = absolute(path).ok()?;
+    let resolved = match std::fs::canonicalize(&absolute_path) {
         Ok(path) => path,
-        Err(_) => absolute(path).ok()?,
+        // A path that does not exist yet still has to be compared against a
+        // workspace that may be reached through an 8.3 short name. Resolve the
+        // longest existing ancestor and append the caller's spelling, instead
+        // of comparing a canonical workspace with a raw candidate.
+        Err(_) => resolve_existing(&absolute_path).unwrap_or(absolute_path),
     };
     let mut text = resolved.to_string_lossy().replace('\\', "/");
     // `canonicalize` may hand back a verbatim path (`//?/C:/...`) while a path

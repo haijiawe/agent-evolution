@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(result.meta.get("outsideWorkspace").unwrap(), &json!(true));
         assert_eq!(
             result.meta.get("imagePath").unwrap(),
-            &json!(path.replace('\\', "/"))
+            &json!(crate::path::absolute_display(&outside))
         );
 
         let _ = fs::remove_dir_all(&root);
