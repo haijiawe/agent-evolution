@@ -11,6 +11,10 @@ const nodeEnv = (globalThis as { process?: { env?: Record<string, string | undef
 // AGENT_EVOLUTION_DEV_API, e.g. AGENT_EVOLUTION_DEV_API=http://127.0.0.1:9000).
 const devApiTarget = nodeEnv?.['AGENT_EVOLUTION_DEV_API'] ?? 'http://127.0.0.1:8848';
 
+// Test files that swap a module with `vi.mock`. A mocked module cannot be
+// shared with the next file in the same worker, so these run isolated.
+const MODULE_MOCK_TESTS = ['src/components/ide/EditorPane*.test.tsx'];
+
 export default defineConfig({
   base: '/',
   plugins: [react()],
@@ -30,7 +34,6 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}'],
     globals: false,
     restoreMocks: true,
     // The OS sandbox blocks `fork()` (vitest's default "forks" pool dies with
@@ -38,5 +41,23 @@ export default defineConfig({
     // constraint, not a test-design choice; the suite passes either way.
     pool: 'threads',
     fileParallelism: false,
+    // A fresh worker per file cost ~1.5s of jsdom startup each, 71% of a 283s
+    // run. Only the EditorPane files replace modules with `vi.mock` (Monaco);
+    // those keep their own worker, every other file shares one environment.
+    projects: [
+      {
+        extends: true,
+        test: { name: 'isolated', include: [...MODULE_MOCK_TESTS], isolate: true },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'shared',
+          include: ['src/**/*.test.{ts,tsx}'],
+          exclude: [...MODULE_MOCK_TESTS],
+          isolate: false,
+        },
+      },
+    ],
   },
 });
