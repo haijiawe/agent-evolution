@@ -236,7 +236,7 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 No auth, no `X-Agent-Evolution-Protocol`, no body. `200` with:
 
 ```json
-{"status":"ok","protocol":1,"version":"0.2.0","uptimeMs":123456}
+{"status":"ok","protocol":1,"version":"0.2.1","uptimeMs":123456}
 ```
 
 Used by a supervisor process. It must not touch the filesystem or the log, and
@@ -2715,7 +2715,7 @@ added; unknown codes must be handled as their HTTP status category.
   accepts both header values.
 - Responses may add members at any time; clients MUST ignore unknown members.
   Clients MUST NOT fail on an unknown event `type` (it is passed through).
-- The `version` field in `/healthz` is the build version (`0.2.0` style) and
+- The `version` field in `/healthz` is the build version (`0.2.1` style) and
   is **not** the protocol version; do not gate features on it.
 - The spec is authoritative where it is explicit, but the eventual implementation
   plus its conformance tests are the truth (`AGENTS.md`): when they disagree, fix

@@ -34,7 +34,7 @@
 它不是某个模型的聊天壳，也不是把 IDE 插件换一层皮。它是一个**本地优先的 Agent 宿主**：
 模型线路、会话存储、工具执行、沙箱、审批、界面和自我进化都在同一个可执行文件里。
 
-产品名是 **Agent Evolution**；可执行文件是 `agent-evolution`，数据目录默认 `~/.agent-evolution`。旧 `~/.hearth` 会在首次启动时迁移一次。
+产品名是 **Agent Evolution**；可执行文件是 `agent-evolution`，数据目录默认 `~/.agent-evolution`。0.2.0 是彻底改名，不再保留旧命令或旧目录兼容层。
 
 ## 功能
 

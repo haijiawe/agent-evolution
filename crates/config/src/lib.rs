@@ -2130,26 +2130,15 @@ pub fn load(path: &Path) -> Result<Config> {
 
 /// `$AGENT_EVOLUTION_HOME` when set, else `~/.agent-evolution`.
 ///
-/// An installation from before the rename may still use `HEARTH_HOME` or
-/// `~/.hearth`. Those are accepted once, and the old data directory is moved
-/// into the new name so sessions and credentials survive the upgrade. If the
-/// move fails, keep using the old directory rather than starting empty.
+/// There is no fallback to the retired name: 0.2.0 is a rename, not a
+/// compatibility layer. Existing local sessions are test data, not a migration
+/// obligation.
 pub fn home_dir() -> Result<PathBuf> {
     if let Some(value) = nonempty_var("AGENT_EVOLUTION_HOME") {
         return Ok(PathBuf::from(value));
     }
-    if let Some(value) = nonempty_var("HEARTH_HOME") {
-        return Ok(PathBuf::from(value));
-    }
     match user_home_dir() {
-        Some(home) => {
-            let current = home.join(".agent-evolution");
-            let legacy = home.join(".hearth");
-            if !current.exists() && legacy.exists() && fs::rename(&legacy, &current).is_err() {
-                return Ok(legacy);
-            }
-            Ok(current)
-        }
+        Some(home) => Ok(home.join(".agent-evolution")),
         None => Err(Error::new(
             ErrorKind::NotFound,
             "config: locate home directory: no home directory in the environment",
