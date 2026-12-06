@@ -110,7 +110,7 @@ unknowns:  真实浏览器视觉验收是否通过；全量 check.ps1 是否受�
 
 ### 2026-12-02 本机验收
 
-> 下表是那次交付的门禁快照，不是当前读数。当前计数是 26 crates / 33 docs / 437 relative links / 975 backticked paths；当前首屏是 804280 raw / 246248 gzip。看现状用 [manual/verification.md](manual/verification.md) 与 `check.ps1`。
+> 下表是那次交付的门禁快照，不是当前读数。当前计数是 26 crates / 33 docs / 440 relative links / 977 backticked paths；当前首屏是 804280 raw / 246248 gzip。看现状用 [manual/verification.md](manual/verification.md) 与 `check.ps1`。
 
 | 门禁 | 命令 | 结果 |
 | --- | --- | --- |

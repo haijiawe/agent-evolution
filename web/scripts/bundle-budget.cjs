@@ -17,22 +17,15 @@
 //
 // First, a measured fact that decides what "the number a reader pays" means:
 //
-//   **The server does not compress.** `Accept-Encoding: gzip, deflate, br` against
-//   `GET /assets/index-*.js` answers with no `Content-Encoding` at all, and the
-//   bytes on the wire equal the bytes on disk (measured 2026-11-26: 573080
-//   transferred, 573080 on disk; gzip would have been 168508). Nothing in this
-//   workspace links a compression crate, and the build is `--offline`, so adding
-//   one is a decision, not a line to slip in.
+//   **The server compresses static assets.** `crates/server/src/server/static_assets.rs`
+//   negotiates `Accept-Encoding: gzip` for `/assets/*` and `index.html`, sends
+//   `Content-Encoding: gzip` when the client accepts it, and always sends
+//   `Vary: Accept-Encoding`. Gzip is therefore the bytes a browser actually
+//   receives; raw is the embedded/on-disk size and still matters because it
+//   catches bundle growth before compression hides it.
 //
-//   So **raw is the honest transfer number**, not a proxy: gzip measures an
-//   encoding nobody receives. That is the opposite of what an earlier version of
-//   this comment claimed, and it is why `eagerRaw` is the line to watch.
-//
-//   eagerGzip 600 KiB  — a promise. The UI design holds the first-screen gzip
-//                        size to this. It is kept because it is the number that
-//                        would apply the moment the server learns to compress;
-//                        today it is the looser of the two gates.
-//                        Measured 2026-12-06: 246168 of 614400, i.e. 40%.
+//   eagerGzip 600 KiB  — the promise. Measured 2026-12-07: 246248 of 614400,
+//                        i.e. 40%.
 //   eagerRaw  2006851  — **derived, not chosen** (re-derived 2026-12-06 after
 //                        the Monaco entry stopped pulling every language). The
 //                        old value was 700000, written down when the bundle
@@ -49,10 +42,10 @@
 //                        number is therefore editing the promise, which is the
 //                        honest way to change it if the promise itself changes.
 //
-//                        Measured 2026-12-06: 804073 of 2006851, i.e. 40%.
+//                        Measured 2026-12-07: 804280 of 2006851, i.e. 40%.
 //   totalGzip  1600 KiB — the lazy set (Monaco and its grammars, fetched only
 //                        when a file is opened).
-//                        Measured 2026-12-06: 1369943 of 1638400, i.e. 84%,
+//                        Measured 2026-12-07: 1370023 of 1638400, i.e. 84%,
 //                        16% headroom.
 //
 // What this gate is for: it caught the 752225 regression when the English table

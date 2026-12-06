@@ -55,8 +55,8 @@
 | [14 终端 ADR](14-adr-terminal.md) | 为什么终端是一条行式命令通路而不是 shell 复用器、为什么不逐命令审批、它的非目标是什么——面板与服务器作者 | 已交付 (ADR-0005) |
 | [15 工作台](15-workbenches.md) | 能力包是什么形状、工具怎么被收窄、会话跑在哪个包下为什么由日志决定、哪些声明还没生效——crate 与前端作者 | 部分交付（后端与前端阶段一/二已进：停靠 chrome、三个包声明页、跨包计划页、停靠状态持久化与左栏版本号已接；仍未做中列对话完整 DSH 重写与词条收编，见该文 §8） |
 | [16 DSH 界面移植](16-chat-ui-port.md) | 从 DSH 搬了哪些布局规则与令牌、刻意没搬什么、归属与许可、与 DSH 的行为差异——界面作者 | 已交付（三列外壳、令牌与亮暗主题、左栏、新建页、头部切换器、外观、右栏停靠 chrome、文件/终端/手稿页、计划页、改动双区、结构化附件、长会话分页、分叉与压缩摘要卡等；明确未搬项见 §7） |
-| [17 Morrow 壳移植](17-morrow-shell-port.md) | 把 Morrow 的视觉壳装进 Agent Evolution、保留 React/Vite/Rust、不引入 Electron/Zustand，以及分波实现与验收——界面作者 | 预览壳已接入 `web/src/morrow`（84 文件；默认生产壳仍是 `#/morrow` 预览路由，未提升为生产壳） |
-| [18 Morrow 执行单](18-morrow-shell-execution.md) | 源码已固定到哪个提交、七个波次各改哪些文件、每波的命令与停止条件——实现者开工前读 | 部分执行：19 个模块完成、terminal 部分完成；未移植模块见执行单 §「对照」 |
+| [17 Morrow 壳移植](17-morrow-shell-port.md) | 把 Morrow 的视觉壳装进 Agent Evolution、保留 React/Vite/Rust、不引入 Electron/Zustand，以及分波实现与验收——界面作者 | 预览壳已接入 `web/src/morrow`（85 文件；默认生产壳仍是 `#/morrow` 预览路由，未提升为生产壳） |
+| [18 Morrow 执行单](18-morrow-shell-execution.md) | 源码已固定到哪个提交、七个波次各改哪些文件、每波的命令与停止条件——实现者开工前读 | 部分执行：85 文件预览壳已接，真实会话已接、画布仍为空态；生产壳未替换，未移植模块见执行单 §「对照」 |
 | [19 远端工作区](19-adr-remote-workspace.md) | 默认 `--ssh` 为什么只跑在一棵双方可写的活的共享树上、怎么接这棵树、只读远端树为什么被明确拒绝——远端模式操作者与后续实现者 | 已接受 (ADR-0006；共享树探测 `4ff8bd3` 已交付) |
 | [20 远端文件系统](20-adr-remote-filesystem.md) | `chat --ssh-fs`/`web --ssh-fs` 为什么把文件工具与浏览器文件面整体换成远端后端、哪些工具在远端模式缺席、路径边界与它不是什么——远端模式操作者与后续实现者 | 已接受 (ADR-0007；代码、库级 live test、真实 chat 回合与真实 web 文件面/终端/模型工具回合已交付) |
 | [22 agent PTY](22-adr-agent-pty.md) | PTY 为什么是 `agent-evolution-exec` 的会话原语、为什么只在 Windows `full-access` 注册、Unix 与受限模式缺什么——后续实现者与运维 | 已接受 (ADR-0008；ConPTY 与真实 PowerShell 会话已交付；Unix typed unsupported) |
@@ -70,7 +70,7 @@
 | [10 agent 对齐](10-agent-parity.md) | 补齐 agent 缺口的波浪计划：范围、契约改动、每波的验收 | 已交付 (W1–W6、S1–S5、A–E、G1–G8、H1–H7) |
 | [12 子代理移植](12-subagent-port.md) | 深度子代理移植 (S1–S5) 交付了什么，含进程外 worker | 已交付 (S1–S5) |
 | [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | DSH 对标项已交付；编码 Agent 后端已补 environment/escalation/hooks/trace/eval/verify/pr 草稿与 PR 发布，并落地真实浏览器门禁（`tests/browser`）与本地/远端 `browser_check`（含显式 `allowRemote`）；远端 shell（SSH）、`chat --ssh-fs` 的远端文件工具与 `web --ssh-fs` 的远端文件面/终端/交付面板已落地，远端 `read_image`/`environment`/`present`/`worktree`/`browser_check` 与 opt-in `--ssh-sandbox` 也已补齐；P1 的 `checkpoint`、`repo_map`、`lsp`、`browser_session`、`pty` 已落地；仍欠 Firefox/Safari（§K） |
-| [13 交接](13-handover.md) | 树现在站在哪、什么刻意没造、哪些坑已经吃掉过几个小时——给下一个接手的人 | 历史交接（状态截至 2026-11-21；顶部有 2026-12-06 当前状态指针） |
+| [13 交接](13-handover.md) | 树现在站在哪、什么刻意没造、哪些坑已经吃掉过几个小时——给下一个接手的人 | 历史交接（状态截至 2026-11-21；顶部有 2026-12-07 当前状态指针） |
 | [25 Agent 控制台](25-agent-console.md) | 浏览器的任务组合、命令面、审批风险卡、交付验收台与上下文账各做什么，哪些依赖后端而刻意不做——界面与后端作者 | 已实现（2026-12-02） |
 | [26 控制台管理面](26-agent-console-admin.md) | P0 之后还缺哪些管理能力、为什么先做目标与定时任务、Provider/PR/worktree/checkpoint 各卡在哪——下一批实现者 | 第一批与后续管理面已实现（2026-12-03）：队列、Provider 读写与探测、工作树/恢复点、工作台过滤、定时任务、PR/verify、GitHub 凭据、Team、子代理、成本/上下文、模型目录、Skills/MCP 安装与启停；剩余边界见该文 |
 | [apps/desktop](../apps/desktop/README.md) | 包住 Web UI 的 Tauri 2 窗口：怎么启动服务、为什么是独立 workspace、为两个窗口创建缺陷付了多少代价——桌面壳负责人 | 已交付 |

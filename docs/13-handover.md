@@ -6,7 +6,7 @@
 
 **读法：** 这是交接那一刻的切片，数字与「没接 / 未做」都会过期；本文各节按时间追加，后面的结论盖住前面的。当前状态看 [README.md](README.md) 的索引与各 ADR，不要拿这份当现状。
 
-> **当前状态（2026-12-06）**：HEAD `a2b6f09`，26 个 crate，CI run `47667758108` 全绿（Windows、Ubuntu、lint、browser gate 全过；文档与网页作业按分类跳过）。下面的 `f4ccae4`、24/25 个 crate、旧二进制与旧门禁数字都是交接快照，不是现状；当前索引用 [README.md](README.md)，当前验证用 [manual/verification.md](manual/verification.md)。
+> **当前状态（2026-12-07 审计）：** 审计时 HEAD `5a7ac14`（只改文档），26 个 crate；HEAD 以 `git log -1` 为准。最近一次全量 CI 是 run `47667758108` 在 head `a2b6f09` 上全绿（Windows、Ubuntu、lint、browser gate 全过；文档与网页作业按分类跳过）。下面的 `f4ccae4`、24/25 个 crate、旧二进制与旧门禁数字都是交接快照，不是现状；当前索引用 [README.md](README.md)，当前验证用 [manual/verification.md](manual/verification.md)。
 
 ## 这是什么
 

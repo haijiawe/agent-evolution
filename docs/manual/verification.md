@@ -3,7 +3,7 @@
 > 本页保留本机与 hosted runner 上实际跑过的证据，以及这个构建明确不声称的能力。
 > 返回 [手册总览](../manual.md)｜构建与发布步骤见 [参考与运维](reference.md)
 
-**当前（2026-12-06）：** CI run `47667758108` 在 head `a2b6f09` 上全绿，包含 `browser gate (windows)`；`markdown links`、`sandbox macos-latest`、`web bundle` 因最终提交只改测试文件而按分类跳过。下文的数字按各自日期读，不是同一天的读数。
+**当前（2026-12-07 审计）：** 审计时仓库 HEAD 是 `5a7ac14`（只改文档，未重跑全量 CI），HEAD 以 `git log -1` 为准；最近一次全绿仍是 CI run `47667758108` 在 head `a2b6f09` 上，包含 `browser gate (windows)`；`markdown links`、`sandbox macos-latest`、`web bundle` 因最终提交只改测试文件而按分类跳过。下文的数字按各自日期读，不是同一天的读数。
 
 ## 在本机验证过的，以及方法
 

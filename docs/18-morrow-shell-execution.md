@@ -1,8 +1,7 @@
 # 18 —— Morrow 壳移植执行单
 
-**状态：** 可开工，尚未改业务代码
-
-> **现状核对：上面这行已经过时，保留作记录。** 现在 `web/src/morrow/` 里有 17 个 .tsx/.ts、6 个 CSS 分片加一个 `morrow.css` 汇总、12 个测试和一份 `LICENSE`，共 37 个文件；`#/morrow` 能开，生产 `AppFrame` 没有替换。下面各节的「现状」都是按磁盘核对的。
+**状态：** 部分执行（2026-12-07）：`#/morrow` 预览壳已接（85 个文件；真实会话已接、画布仍为空态）；生产 `AppFrame` 未替换。
+**早期状态（保留作记录）：** 可开工，尚未改业务代码。
 **执行对象：** Agent Evolution 的 `web/` 前端，不碰 Rust crate、Tauri 宿主和事件协议
 **源码基线：** `youyuwangzi0001/Morrow@1cc508d`（`release: Morrow v0.2.0`，MIT）
 **本地参考树：** `E:\GitHub\Morrow-src`，68 个文件，约 5.28 MB（含 renderer 源码、品牌图与 LICENSE）
@@ -134,7 +133,7 @@ web/src/morrow/
 ### 磁盘现状（据 `web/src/morrow/` 实际列目录）
 
 ```text
-web/src/morrow/            # 据实际列目录：17 个 .tsx/.ts + 7 个 .css + 12 个 *.test.ts(x) + LICENSE，共 37 个文件
+web/src/morrow/            # 据实际列目录（2026-12-07）：55 个 .tsx + 8 个 .ts + 21 个 .css + LICENSE，共 85 个文件；其中 29 个 *.test.ts(x)
   MorrowPreviewPage.tsx    # #/morrow 入口；demo / agent-evolution 两路数据（App.tsx 懒加载它）
   MorrowShell.tsx          # 三栏 grid + 标题栏 + 画布轨道
   MorrowTitlebar.tsx       # 44px；工作区、标题、状态、画布开关
@@ -390,9 +389,9 @@ sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的�
 - **标题栏**补三处有数据支撑的结构：工作区文件夹图标、无活动会话时的品牌字、
   状态点的 `role="status"` 可读名。窗口控制 / 目标徽记 / 浏览器与终端开关 / 临时对话徽记 /
   创作台入口一律没加，测试钉住它们为 `null`。
-- **CSS 只有 Morrow 的 15%（186 / 1243 规则）是刻意的**：剩下那 85% 属于未接通的子模块
+- **CSS 当时只有 Morrow 的 15%（186 / 1243 规则），这是刻意的**：剩下那 85% 属于当时未接通的子模块
   （PDF/Office 预览、版本历史、文件树、命令面板、Studio 侧栏、终端），搬进来是死代码。
-  想再涨必须先有对应 JSX。
+  想再涨必须先有对应 JSX；后续补面板时 CSS 已继续增加，当前分片数见顶部磁盘清单。
 
 **这条要求写错了，以磁盘源码为准（2026-11-24 实测）。** Morrow 在宽视口下用的是
 > `maxCanvasWidthForViewport`（`store.ts:349-353`）：`viewport - sidebar - CANVAS_CHAT_MIN`，
@@ -809,7 +808,9 @@ GBK 字节，而文件前面是 UTF-8。结果：`morrow-shell.css` 在 75 字�
 四次。最后一批是四条只读路由：`/api/teams`（空列表、未知看板 404）、`/api/presents`、
 `/api/workbenches`、`/api/capabilities`（钉住 `events` 与 `routes` 两组永远非空）。
 
-### 12.8 参考实现对比：还差多少（2026-11-26）
+### 12.8 参考实现对比：2026-11-26 的缺口（历史）
+
+> **2026-12-07 注：** 这张表是 2026-11-26 的缺口快照；`checkpoints`、`memory`、`skills`、`superagent`、`terminal` 等后来已经补上面板，当前文件清单以 `web/src/morrow/` 与顶部状态为准，不要拿这张表当待办。
 
 不是凭印象，是按「Morrow 的每个功能模块 → Agent Evolution 有没有对应」逐个数行数。参考实现在
 `E:/GitHub/Morrow-src`（MIT），29 个 `features/*.tsx` 合计 44,421 行。
@@ -878,15 +879,16 @@ Accept-Encoding: gzip 请求那个 505 KB 的 JS
   （如果压了会是 199058）
 ```
 
-服务器确实不压。所以 **raw 才是浏览器真实下载的字节，它是最诚实的那个数**；gzip 反而是
-没人收到的编码。旧注释由此推出「raw 是替代量」，方向错了。
+服务器当时确实不压。所以 **raw 才是当时浏览器真实下载的字节，它是最诚实的那个数**；gzip 反而是
+没人收到的编码。旧注释由此推出「raw 是替代量」，方向错了。下面的第 1 条把 gzip 协商补上后，
+情况反过来：现在 gzip 是浏览器实际收到的传输量，raw 是磁盘/内嵌体积。
 
 **两件事都做了**：
 
 1. **加 `flate2`（纯 Rust 后端）压静态资源**。只压 `/assets/*` 与 `index.html`，不压 API——
    JSON 小、调试要可读。三条约束：只在 `Accept-Encoding` 明确含 `gzip` 时压（`gzip;q=0` 算拒绝）、
    压不小于原文就发原文、两条路径都带 `Vary: Accept-Encoding`。真机量到 **61% 的字节省下来**。
-2. **raw 上限从 700000 改成 2019227**。这不是调大：新值 = gzip 承诺 614400 ÷ 实测压缩比 0.3043。
+2. **raw 上限从 700000 改成 2019227（当时值；当前上限 2006851，见 `web/README.md`）**。这不是调大：新值 = gzip 承诺 614400 ÷ 实测压缩比 0.3043。
    改它等于改承诺，而且 `--print-ratio` 可以随时重算。
 
 **顺带修掉一个静默缺陷**：`handle_fork` 用的是 `new_id()` 而不是 `new_session_id()`，

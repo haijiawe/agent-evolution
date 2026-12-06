@@ -4,9 +4,11 @@
 > 这份是**路线图**（怎么补、什么顺序、用什么语言、每波的验收线在哪）。两者互补：
 > 前者回答"差多少"，后者回答"下一步干什么"。
 >
-> **状态（2026-11-20 更新）**：路线图已基本执行完——W1/W3/W4/W5/W6 已交付并各有 commit（见
-> 下）；W2 经核对判定「冻结契约已满足，无需新代码」。仍刻意不做：A 常驻 phase 机、D attempt
-> 记账。子代理的深移植（S1–S5）另见 [12-subagent-port.md](12-subagent-port.md)。
+> **状态（2026-12-07 更新）**：路线图已执行完——W1/W3/W4/W5/W6 已交付并各有 commit（见
+> 下）；W2 经核对判定「冻结契约已满足，无需新代码」。原先刻意不做的 A 常驻 phase 机与
+> D attempt 级流记账，后来分别以 G3/G4（`49ab189`）与 G1（`09c255e`）交付；子代理的
+> 深移植（S1–S5）另见 [12-subagent-port.md](12-subagent-port.md)，后续 G/H 波见
+> [agent-gaps.md](agent-gaps.md)。
 >
 > **口径**：缺口清单 `agent-gaps.md` 的事实全部来自源码（DSH `deepseek-harness-master/`
 > 0.2.2-rc.5，agent-evolution 以仓库当前状态为准）；路线图里的顺序与验收是**建议**，由用户拍板。
@@ -274,8 +276,8 @@ mailbox + permits，但缺依赖图校验与 journal。
 | 项 | 归类 | 说明 |
 |---|---|---|
 | W5 waterfall | **已交付** | ADR-0004 记录了这次定位变更：`pre-step`/`request`/`post-tool` 三个改写相位、`request-error` 一个"是否重试"的决定相位，以及工具生命周期的 `pre-tool` 否决（D 波 `01fd95b`；工具两相 2026-11-28）；见 [11-adr-agent-hooks.md](11-adr-agent-hooks.md) |
-| 常驻 phase 机（A 节） | 刻意不做 | 代价：回合间无维护通道；续跑/定时另起 `run()` |
-| attempt 级流记账（D 节） | 刻意不做 | 代价：拿不到 attempt 级重放；换来日志更小更确定 |
+| 常驻 phase 机（A 节） | **已交付** | G3/G4 `49ab189`：`phase`/`kick`/`when_idle`/`run_maintenance` 与双持久队列 `agent/inbox`；见 [agent-gaps.md](agent-gaps.md) |
+| attempt 级流记账（D 节） | **已交付** | G1 `09c255e`：`request/header` + `assistant/attempt`；见 [agent-gaps.md](agent-gaps.md) |
 | 三事件锁孤儿检测（H 节） | **已交付** | C 波 `e5c0b98`：start/summary/end 事务 + `summary-error` + `open_compaction()` 孤儿检测 |
 | Windows 完整性标签 | 用户已说"留着" | 不在本路线图内 |
 | 工期 | 不给 | 只给顺序与验收；不承诺"DSP 完全等价" |

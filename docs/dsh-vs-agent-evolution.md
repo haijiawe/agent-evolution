@@ -1,9 +1,13 @@
 # DSH 0.2.2-rc.5 vs agent-evolution：一次逐层对比
 
+> **2026-12-07 现状注：** 下文的 24 个 crate、HEAD `f4ccae4`、88 个提交是写作时的快照；
+> 当前树是 26 个 crate；2026-12-07 审计时 HEAD 是 `5a7ac14`，HEAD 以 `git log` 为准。新增 crate 不改变下文的层间判断，但引用计数时
+> 不要拿 24/88 当现状。
+
 这份对比读的是源码，不是安装包的表面行为。
 
 - 原版：`D:\reference\deepseek-harness-master\`，根包 `@deepseek-ai/dsh-root` **0.2.2-rc.5**，MIT，Node ≥ 24.9.0，pnpm 11.28.5。目录里没有 `.git`，所以无法给出 commit。
-- 重构版：`D:\agent-evolution\`，24 个 Rust crate，MIT，rustc 1.100.1（MSRV 1.100.1）；交接时 HEAD 是 `f4ccae4`（88 个提交），当前值以 `git log` 为准。
+- 重构版：`D:\agent-evolution\`，24 个 Rust crate（写作时；当前 26），MIT，rustc 1.100.1（MSRV 1.100.1）；交接时 HEAD 是 `f4ccae4`（88 个提交），当前值以 `git log` 为准。
 - 性能数字取自 `docs/dsh-comparison.md`，那次实测用的是本机安装的 **0.2.2-rc.1** npm 包，不是这份 rc.5 源码。版本差一个 rc，数字只作量级参考。
 
 一个容易混淆的点：DSH 自己有个叫 **agent-evolution** 的子系统（`packages/experimental/agent-evolution*`），它是 GitHub/GitLab 的 PR/MR 集成，跟本项目 `agent-evolution` 没有任何关系。下文说"agent-evolution"均指 `agent-evolution`。
@@ -12,7 +16,7 @@
 
 DSH 是一个**可重配置的插件操作系统**，agent-evolution 是一个**固定内核的确定性运行时**。
 
-前者把"一切皆可替换"做到极致——连 agent loop 本身都是插件，代价是 155 万行 TypeScript、Node 启动链和 4.9 GB 的桌面进程组；后者把边界焊死在编译期——24 个 crate、9 条依赖预算、单二进制 8.8 MB、冷启动毫秒级，代价是扩展只能沿预留的几条缝（MCP、stdio 插件、名册、技能）进行，不能替换内核。
+前者把"一切皆可替换"做到极致——连 agent loop 本身都是插件，代价是 155 万行 TypeScript、Node 启动链和 4.9 GB 的桌面进程组；后者把边界焊死在编译期——24 个 crate（写作时；当前 26）、9 条依赖预算、单二进制 8.8 MB、冷启动毫秒级，代价是扩展只能沿预留的几条缝（MCP、stdio 插件、名册、技能）进行，不能替换内核。
 
 这不是"谁更完整"的问题，是两种工程赌注：DSH 赌的是生态与可塑性，agent-evolution 赌的是可控与可验证。
 
@@ -24,7 +28,7 @@ DSH 是一个**可重配置的插件操作系统**，agent-evolution 是一个**
 | Rust | 0 | 237 文件，源约 67,300 行 + 测试约 19,200 行 |
 | Web 前端 | 62 个 `ui-*` 包 | 56 个文件，约 10,900 行 |
 | Python | 84 文件，17,000 行（SDK + runtime） | — |
-| workspace 包 | **393** 个 `package.json` | 24 个 crate + 2 个工具 + 2 个测试 crate |
+| workspace 包 | **393** 个 `package.json` | 24 个 crate + 2 个工具 + 2 个测试 crate（写作时；当前 26 个 crate） |
 | 根依赖 | 0 runtime / 91 dev（依赖下沉到子包） | 9 条外部依赖 + windows-sys |
 | 发布形态 | Electron exe 246 MB + asar 209 MB；CLI 走 Node | 单 exe **8,767,488 B** |
 | 启动 `--version` | 冷 1,470 ms / 热 160 ms（rc.1 安装包） | **约 5 ms** |
@@ -54,7 +58,7 @@ DSH 仓库的 `docs/architecture.md` 开篇：
 
 ### agent-evolution：边界在编译期
 
-`architecture.yaml` 把 24 个 crate 分成 L0–L3：
+`architecture.yaml` 把 24 个 crate 分成 L0–L3（写作时；当前 26）：
 
 | 层 | crate |
 | --- | --- |

@@ -122,7 +122,7 @@
 ### 8.4 契约与语料
 
 冻结的东西在 [contracts/](../contracts/README.md)：v1 事件格式、CLI 文本、HTTP/WS 协议、
-M4–M6 的 crate 接口面。守约的证明是 `tests/` 下的语料：39 个事件用例、55 个 HTTP 用例、
+M4–M6 的 crate 接口面。守约的证明是 `tests/` 下的语料：39 个事件用例、57 个 HTTP 用例、
 8 个 WS 用例、5 份 fixture 日志、3 个 golden，全部语言中立。
 
 ## 9. 安全模型

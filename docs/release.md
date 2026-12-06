@@ -180,7 +180,7 @@ chmod +x ./agent-evolution-darwin-arm64
 
 **2026-11-20 端到端演练过**，用的是一次 `workflow_dispatch` 运行
 （[44588872748](https://github.com/haijiawe/agent-evolution/actions/runs/44588872748)），
-那正是工作流文档里写的干跑模式：它构建、校验、上传，但因为 ref 不是标签而跳过 `gh release create`。三个原生作业全部成功。那次演练的产物名还是 `agent-evolution-*`；2026-12-06 起工作流改用 `agent-evolution-*`，二进制内部命令仍是 `agent-evolution`。
+那正是工作流文档里写的干跑模式：它构建、校验、上传，但因为 ref 不是标签而跳过 `gh release create`。三个原生作业全部成功；二进制内部命令是 `agent-evolution`。
 
 | 产物 | 字节数 | sha256（前 16 位） |
 | --- | --- | --- |

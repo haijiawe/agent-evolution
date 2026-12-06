@@ -1,6 +1,6 @@
 # 17 —— Morrow 工作台壳移植执行文档
 
-**状态：** 源码已到位，待开工
+**状态：** 预览壳已接入（2026-12-07）：`web/src/morrow` 当前 85 个文件，`#/morrow` 可打开，真实会话已接、画布仍为空态；生产 `AppFrame` 未替换。下面的分波计划保留为执行记录。
 **执行单：** [18 Morrow 壳移植执行单](18-morrow-shell-execution.md)
 **目标：** 把 Morrow 的深色工作台外壳移植进 Agent Evolution，保留 Agent Evolution 的 React/Vite + Rust 服务 + Tauri 2 技术栈，不引入 Morrow 的 Electron、Zustand 和 `window.morrow` 运行时。
 **依据：** 已从 GitHub 拉取 `youyuwangzi0001/Morrow` 的 `src/renderer` 全量源码与许可证（68 个文件，约 5.28 MB）到 `E:\GitHub\Morrow-src`，并逐个核对行数与导入；下表的行数是当前磁盘实测值，替换了上一轮记忆中的旧值。参考截图仍未回迁。
