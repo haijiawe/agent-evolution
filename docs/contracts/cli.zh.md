@@ -2618,7 +2618,7 @@ hearth self skill --from <card> --name <slug> [--model <id>]
 
 hearth self history [--ledger <file>] [--all] [--json]
 
-hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--json]
+hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--lang <zh|en>] [--json]
 
 hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
                   [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
@@ -2876,6 +2876,9 @@ checkout 已经低于最佳已合并分数；`ledger-failed` 表示运行完成�
 数是越高越好，所以 `H3=14 -> H3=15` 是 `worse`，不是“进化了”。`--json` 用
 `commits`、`stat`、`files`、`categories`、`generations` 输出同一份数据；账本缺失或损坏
 是 diff 旁边的警告，不是隐藏 diff 的理由。这个命令从不 checkout、跑门禁、合并或打标签。
+
+人类可读输出默认中文。`HEARTH_LANG` 可以改默认值，`--lang <zh|en>` 只管这一次运行；
+`--help` 也按同一个选择显示。`--json` 的键保持英文，工具不依赖显示语言。
 
 ### `hearth self habit`
 

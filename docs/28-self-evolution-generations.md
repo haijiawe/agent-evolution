@@ -417,24 +417,27 @@ v2 之后新写的条目会用 `habit/v2:H1`，旧条目不改写。`habit::` �
 
 ```text
 （节选：完整输出还包含每代 result / change / files 和 ledger 路径）
-self review: evolve/gen-0001..evolve/gen-0002
-  commits: 5 (1a919001f1f8..3b2c7d0e9fff)
+self review（只读审核）: evolve/gen-0001..evolve/gen-0002
+  提交: 5 (1a919001f1f8..3b2c7d0e9fff)
     3b2c7d0  hearth self repair: apply verified worktree change
     5e8e0e8  fix(session): keep messages outside a compaction range
     f32c4f7  ci: drop needless return in non-Windows detach
     237e4ef  ci: fix linux-only clippy failures
     4f7ac87  ruler: split collection, judgment and rendering; freeze v1/v2
-  diff:    29 files, +2522 -1375
-    code     11 files  +1905 -1322
-    tests    11 files  +413 -1
-    docs      5 files  +186 -49
-    skills    2 files  +18 -3
-  from: evolve/gen-0001 @ 1a919001f1f8
-    score:  H1=14 -> H1=15  worse (raw friction count; lower is better)
-  to: evolve/gen-0002 @ 3b2c7d0e9fff
-    score:  H3=2 -> H3=2  flat (raw friction count; lower is better)
-  verdict: 0 better, 1 worse, 1 flat, 0 unknown
+  差异: 29 个文件, +2522 -1375
+    代码     11 个文件  +1905 -1322
+    测试     11 个文件  +413 -1
+    文档      5 个文件  +186 -49
+    技能      2 个文件  +18 -3
+  起点: evolve/gen-0001 @ 1a919001f1f8
+    分数:  H1=14 -> H1=15  变差 (原始摩擦计数，越低越好)
+  终点: evolve/gen-0002 @ 3b2c7d0e9fff
+    分数:  H3=2 -> H3=2  持平 (原始摩擦计数，越低越好)
+  判定: 0 变好，1 变差，1 持平，0 未知
 ```
+
+这是默认的中文输出；`--lang en` 或 `HEARTH_LANG=en` 会切回英文帮助和英文报告，`--json`
+的键不受影响。
 
 这组结果说明两件事，不能混着说：
 

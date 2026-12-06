@@ -219,11 +219,33 @@ flags:
   --to <ref>           newer ref (default: the latest generation tag; when
                        --from is given alone, HEAD)
   --ledger <file>      ledger to read (default: <data-dir>/evolve/ledger.jsonl)
+  --lang <zh|en>       human output language (default: HEARTH_LANG, else zh)
   --json               print one JSON object instead of the human report
   -h, --help           print this message
 
 exit: 0 the diff and ledger were read, 1 a ref or git command failed,
 2 usage error
+";
+
+const REVIEW_USAGE_ZH: &str = "usage: hearth self review [flags]
+
+读取两个 git ref，用 `git log` 和 `git diff --numstat` 打印提交、文件、行数和分类，
+并把两侧对到进化账本，让记录的分数移动和修复自己写的变更说明与 diff 放在一起。
+
+不带参数时比较上一代与最新的 `evolve/gen-NNNN` 标签。只给 `--from` 时比较该 ref 与
+`HEAD`；只给 `--to` 时取它前面那个标签，目标是 `HEAD` 时取最新标签。审核只读：不
+checkout、不跑门禁、不合并、不打标签。分数按指标方向报 `better` / `worse` / `flat`：
+习惯摩擦计数越低越好，评测通过数越高越好。记录下来的分数仍然不是提升的证明。
+
+flags:
+  --from <ref>         较旧的 ref（默认：--to 前面的标签，或上一代标签）
+  --to <ref>           较新的 ref（默认：最新的代际标签；只给 --from 时是 HEAD）
+  --ledger <file>      要读的账本（默认：<data-dir>/evolve/ledger.jsonl）
+  --lang <zh|en>       人类可读输出的语言（默认：HEARTH_LANG，否则 zh）
+  --json               输出一个 JSON 对象，不打印人类报告
+  -h, --help           打印这条帮助
+
+exit: 0 diff 和账本都读到了，1 ref 或 git 命令失败，2 用法错误
 ";
 
 const GROW_USAGE: &str = "usage: hearth self grow --from <card> [flags]
@@ -590,7 +612,14 @@ struct ReviewOptions {
     from: Option<String>,
     to: Option<String>,
     ledger: Option<PathBuf>,
+    lang: ReviewLang,
     json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewLang {
+    Zh,
+    En,
 }
 
 struct EvolveOptions {
@@ -3031,13 +3060,18 @@ fn history(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
 
 fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        let _ = stdout.write_all(REVIEW_USAGE.as_bytes());
+        let usage = match review_help_lang(args) {
+            ReviewLang::Zh => REVIEW_USAGE_ZH,
+            ReviewLang::En => REVIEW_USAGE,
+        };
+        let _ = stdout.write_all(usage.as_bytes());
         return EXIT_OK;
     }
     let options = match parse_review(args, stderr) {
         Ok(options) => options,
         Err(code) => return code,
     };
+    let lang = options.lang;
     let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
         Ok(path) => path,
         Err(message) => {
@@ -3142,7 +3176,7 @@ fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
             }
         };
     }
-    render_review(&report, stdout);
+    render_review(&report, stdout, lang);
     EXIT_OK
 }
 
@@ -3151,6 +3185,7 @@ fn parse_review(args: &[String], stderr: &mut dyn Write) -> Result<ReviewOptions
         from: None,
         to: None,
         ledger: None,
+        lang: review_default_lang(),
         json: false,
     };
     let mut index = 0;
@@ -3199,6 +3234,25 @@ fn parse_review(args: &[String], stderr: &mut dyn Write) -> Result<ReviewOptions
                 options.ledger = Some(PathBuf::from(value));
                 index += 1;
             }
+            "--lang" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth self review: --lang needs zh or en\n\n{REVIEW_USAGE}"
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                let Some(lang) = review_lang(value) else {
+                    let _ = writeln!(
+                        stderr,
+                        "hearth self review: --lang expects zh or en, got {:?}\n\n{REVIEW_USAGE}",
+                        one_line(value)
+                    );
+                    return Err(EXIT_USAGE);
+                };
+                options.lang = lang;
+                index += 1;
+            }
             "--json" => options.json = true,
             other if other.starts_with('-') => {
                 let _ = writeln!(
@@ -3218,6 +3272,40 @@ fn parse_review(args: &[String], stderr: &mut dyn Write) -> Result<ReviewOptions
         }
     }
     Ok(options)
+}
+
+fn review_lang(value: &str) -> Option<ReviewLang> {
+    let value = value.trim().to_ascii_lowercase();
+    if value == "zh" || value.starts_with("zh-") {
+        Some(ReviewLang::Zh)
+    } else if value == "en" || value.starts_with("en-") {
+        Some(ReviewLang::En)
+    } else {
+        None
+    }
+}
+
+fn review_default_lang() -> ReviewLang {
+    std::env::var("HEARTH_LANG")
+        .ok()
+        .as_deref()
+        .and_then(review_lang)
+        .unwrap_or(ReviewLang::Zh)
+}
+
+fn review_help_lang(args: &[String]) -> ReviewLang {
+    let mut lang = review_default_lang();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--lang" {
+            if let Some(value) = args.get(index + 1).and_then(|value| review_lang(value)) {
+                lang = value;
+            }
+            index += 1;
+        }
+        index += 1;
+    }
+    lang
 }
 
 fn valid_review_ref(value: &str) -> bool {
@@ -3487,12 +3575,29 @@ fn eval_fraction(score: &str) -> Option<(u64, u64)> {
     Some((passed.trim().parse().ok()?, total.trim().parse().ok()?))
 }
 
-fn render_review(report: &ReviewReport, stdout: &mut dyn Write) {
-    let _ = writeln!(stdout, "self review: {}..{}", report.from, report.to);
-    let _ = writeln!(stdout, "  repo:    {}", report.repo);
+fn render_review(report: &ReviewReport, stdout: &mut dyn Write, lang: ReviewLang) {
+    let zh = lang == ReviewLang::Zh;
+    let t = |zh_text: &'static str, en_text: &'static str| {
+        if zh {
+            zh_text
+        } else {
+            en_text
+        }
+    };
+    if zh {
+        let _ = writeln!(
+            stdout,
+            "self review（只读审核）: {}..{}",
+            report.from, report.to
+        );
+    } else {
+        let _ = writeln!(stdout, "self review: {}..{}", report.from, report.to);
+    }
+    let _ = writeln!(stdout, "  {}: {}", t("仓库", "repo"), report.repo);
     let _ = writeln!(
         stdout,
-        "  commits: {} ({}..{})",
+        "  {}: {} ({}..{})",
+        t("提交", "commits"),
         report.commits.len(),
         &report.from_commit[..report.from_commit.len().min(12)],
         &report.to_commit[..report.to_commit.len().min(12)]
@@ -3504,31 +3609,55 @@ fn render_review(report: &ReviewReport, stdout: &mut dyn Write) {
     let deletions: u64 = report.files.iter().filter_map(|file| file.deletions).sum();
     let _ = writeln!(
         stdout,
-        "  diff:    {} files, +{} -{}",
+        "  {}: {} {}, +{} -{}",
+        t("差异", "diff"),
         report.files.len(),
+        t("个文件", "files"),
         additions,
         deletions
     );
     for category in &report.categories {
+        let category_name: String = match category.name.as_str() {
+            "code" => t("代码", "code").to_string(),
+            "tests" => t("测试", "tests").to_string(),
+            "docs" => t("文档", "docs").to_string(),
+            "web" => t("前端", "web").to_string(),
+            "skills" => t("技能", "skills").to_string(),
+            other => other.to_string(),
+        };
         let _ = writeln!(
             stdout,
-            "    {:<6} {:>4} files  +{} -{}",
-            category.name, category.files, category.additions, category.deletions
+            "    {:<6} {:>4} {}  +{} -{}",
+            category_name,
+            category.files,
+            t("个文件", "files"),
+            category.additions,
+            category.deletions
         );
     }
     for generation in &report.generations {
+        let label: String = match generation.label.as_str() {
+            "from" => t("起点", "from").to_string(),
+            "to" => t("终点", "to").to_string(),
+            other => other.to_string(),
+        };
         let _ = writeln!(
             stdout,
             "  {}: {} @ {}",
-            generation.label,
+            label,
             generation.ref_name,
             &generation.commit[..generation.commit.len().min(12)]
         );
         if generation.verdict == "unrecorded" {
             let _ = writeln!(
                 stdout,
-                "    ledger: no entry tagged {}",
-                generation.ref_name
+                "    {}: {}",
+                t("账本", "ledger"),
+                if zh {
+                    format!("没有标记为 {} 的条目", generation.ref_name)
+                } else {
+                    format!("no entry tagged {}", generation.ref_name)
+                }
             );
             continue;
         }
@@ -3539,41 +3668,61 @@ fn render_review(report: &ReviewReport, stdout: &mut dyn Write) {
                 post
             ),
             None => format!(
-                "{} -> (not rechecked)",
-                generation.pre_score.as_deref().unwrap_or("-")
+                "{} -> {}",
+                generation.pre_score.as_deref().unwrap_or("-"),
+                t("(未复测)", "(not rechecked)")
             ),
         };
+        let verdict: String = match generation.verdict.as_str() {
+            "better" => t("变好", "better").to_string(),
+            "worse" => t("变差", "worse").to_string(),
+            "flat" => t("持平", "flat").to_string(),
+            "unrecorded" => t("未记账", "unrecorded").to_string(),
+            other => other.to_string(),
+        };
         let direction = match generation.direction.as_str() {
-            "lower-is-better" => "raw friction count; lower is better",
-            "higher-is-better" => "passed/total; higher is better",
-            _ => "direction unknown",
+            "lower-is-better" => t(
+                "原始摩擦计数，越低越好",
+                "raw friction count; lower is better",
+            ),
+            "higher-is-better" => t("通过数/总数，越高越好", "passed/total; higher is better"),
+            _ => t("方向未知", "direction unknown"),
         };
         let _ = writeln!(
             stdout,
-            "    score:  {}  {} ({})",
-            score, generation.verdict, direction
+            "    {}:  {}  {} ({})",
+            t("分数", "score"),
+            score,
+            verdict,
+            direction
         );
         if let Some(result) = &generation.result {
             let _ = writeln!(
                 stdout,
-                "    result: {}{}",
+                "    {}: {}{}",
+                t("结果", "result"),
                 result,
                 if generation.applied.unwrap_or(false) {
-                    "  applied"
+                    t("  已应用", "  applied")
                 } else {
                     ""
                 }
             );
         }
         if let Some(summary) = &generation.agent_summary {
-            let _ = writeln!(stdout, "    change:");
+            let _ = writeln!(stdout, "    {}:", t("变更", "change"));
             for line in summary.lines() {
                 let _ = writeln!(stdout, "      {line}");
             }
         } else {
             let _ = writeln!(
                 stdout,
-                "    change: no summary.md recorded for this generation"
+                "    {}: {}",
+                t("变更", "change"),
+                t(
+                    "这一代没有记录 summary.md",
+                    "no summary.md recorded for this generation"
+                )
             );
         }
     }
@@ -3597,22 +3746,35 @@ fn render_review(report: &ReviewReport, stdout: &mut dyn Write) {
         .iter()
         .filter(|generation| generation.verdict == "unknown" || generation.verdict == "unrecorded")
         .count();
-    let _ = writeln!(
-        stdout,
-        "  verdict: {} better, {} worse, {} flat, {} unknown",
-        better, worse, flat, unknown
-    );
+    if zh {
+        let _ = writeln!(
+            stdout,
+            "  判定: {} 变好，{} 变差，{} 持平，{} 未知",
+            better, worse, flat, unknown
+        );
+    } else {
+        let _ = writeln!(
+            stdout,
+            "  verdict: {} better, {} worse, {} flat, {} unknown",
+            better, worse, flat, unknown
+        );
+    }
     if !report.stat.is_empty() {
-        let _ = writeln!(stdout, "  files:");
+        let _ = writeln!(stdout, "  {}:", t("文件", "files"));
         for line in report.stat.lines() {
             let _ = writeln!(stdout, "    {}", line.trim_start());
         }
     }
     if let Some(ledger) = &report.ledger {
-        let _ = writeln!(stdout, "  ledger:  {ledger}");
+        let _ = writeln!(stdout, "  {}:  {ledger}", t("账本", "ledger"));
     }
     if let Some(error) = &report.ledger_error {
-        let _ = writeln!(stdout, "  warning: ledger: {error}");
+        let _ = writeln!(
+            stdout,
+            "  {}: {}: {error}",
+            t("警告", "warning"),
+            t("账本", "ledger")
+        );
     }
 }
 
@@ -7655,6 +7817,54 @@ mod tests {
             Some("Change: one thing")
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn review_help_and_human_report_default_to_chinese() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            review(&args(&["--help", "--lang", "zh"]), &mut out, &mut err),
+            EXIT_OK
+        );
+        let help = String::from_utf8_lossy(&out);
+        assert!(help.contains("审核只读"), "{help}");
+        assert!(help.contains("--lang <zh|en>"), "{help}");
+
+        let mut out = Vec::new();
+        assert_eq!(
+            review(&args(&["--help", "--lang", "en"]), &mut out, &mut err),
+            EXIT_OK
+        );
+        let help = String::from_utf8_lossy(&out);
+        assert!(help.contains("read-only"), "{help}");
+        assert!(help.contains("--lang <zh|en>"), "{help}");
+
+        let report = ReviewReport {
+            ok: true,
+            repo: "repo".to_string(),
+            from: "from".to_string(),
+            to: "to".to_string(),
+            from_commit: "aaaaaaaaaaaaaaaa".to_string(),
+            to_commit: "bbbbbbbbbbbbbbbb".to_string(),
+            commits: Vec::new(),
+            stat: String::new(),
+            files: Vec::new(),
+            categories: Vec::new(),
+            generations: vec![review_generation("from", "HEAD", "cccccccccccccccc", None)],
+            ledger: None,
+            ledger_error: None,
+        };
+        let mut out = Vec::new();
+        render_review(&report, &mut out, ReviewLang::Zh);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("判定"), "{text}");
+        assert!(text.contains("没有标记为"), "{text}");
+        let mut out = Vec::new();
+        render_review(&report, &mut out, ReviewLang::En);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("verdict"), "{text}");
+        assert!(text.contains("no entry tagged"), "{text}");
     }
 
     #[test]

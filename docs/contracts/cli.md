@@ -3044,7 +3044,7 @@ hearth self skill --from <card> --name <slug> [--model <id>]
 
 hearth self history [--ledger <file>] [--all] [--json]
 
-hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--json]
+hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--lang <zh|en>] [--json]
 
 hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
                   [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
@@ -3345,6 +3345,10 @@ are higher-is-better, so `H3=14 -> H3=15` is `worse`, not "evolved". `--json`
 returns the same data with `commits`, `stat`, `files`, `categories`, and
 `generations`; a missing or corrupt ledger is a warning next to the diff, not a
 reason to hide the diff. The command never checks out, gates, merges, or tags.
+
+Human output defaults to Chinese. `HEARTH_LANG` overrides the default, and
+`--lang <zh|en>` selects it for one run; `--help` follows the same choice. The
+JSON keys stay English so tooling does not depend on the display language.
 
 ### `hearth self habit`
 
