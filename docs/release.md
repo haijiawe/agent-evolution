@@ -8,9 +8,9 @@
 
 | 产物 | Runner（宿主三元组） | CI 里构建并执行过？ | 内嵌 UI？ |
 | --- | --- | --- | --- |
-| `hearth-windows-amd64.exe` | `windows-latest`（`x86_64-pc-windows-msvc`） | 是 | 是，按字节标记校验过 |
-| `hearth-linux-amd64` | `ubuntu-latest`（`x86_64-unknown-linux-gnu`） | 是 | 是，按字节标记校验过 |
-| `hearth-darwin-arm64` | `macos-latest`（`aarch64-apple-darwin`） | 是 | 是，按字节标记校验过 |
+| `agent-evolution-windows-amd64.exe` | `windows-latest`（`x86_64-pc-windows-msvc`） | 是 | 是，按字节标记校验过 |
+| `agent-evolution-linux-amd64` | `ubuntu-latest`（`x86_64-unknown-linux-gnu`） | 是 | 是，按字节标记校验过 |
+| `agent-evolution-darwin-arm64` | `macos-latest`（`aarch64-apple-darwin`） | 是 | 是，按字节标记校验过 |
 
 `SHA256SUMS` 文件就是由这三个磁盘上的产物生成的，在 CI 里校验，然后挂在同一个 release 上。打标签时用 `gh release create --verify-tag` 创建 release；`workflow_dispatch` 运行只构建、校验并上传产物（它从不发布）。
 
@@ -98,7 +98,7 @@ grep -aq 'assets/index-' target/release/hearth   # 退出 0 == 真 UI 已内嵌
 
 ## 5. 校验下载（SHA256SUMS）
 
-从同一个 release 下载二进制**和** `SHA256SUMS`，然后跑你这平台上的检查。`SHA256SUMS` 是在 Linux runner 上用 `LC_ALL=C sha256sum hearth-*` 对上传的产物名生成的。
+从同一个 release 下载二进制**和** `SHA256SUMS`，然后跑你这平台上的检查。`SHA256SUMS` 是在 Linux runner 上用 `LC_ALL=C sha256sum agent-evolution-*` 对上传的产物名生成的。
 
 **Linux**
 
@@ -139,8 +139,8 @@ Get-Content .\SHA256SUMS | ForEach-Object {
 没有安装器，也没有 `self-update` 命令。下载你平台的产物、校验它（§5）、放进 `PATH`，然后（在 Unix 上）给它可执行权限：
 
 ```sh
-chmod +x hearth-linux-amd64     # 或者 hearth-darwin-arm64
-mv hearth-linux-amd64 hearth
+chmod +x agent-evolution-linux-amd64     # 或者 agent-evolution-darwin-arm64
+mv agent-evolution-linux-amd64 hearth
 ./hearth --version
 ```
 
@@ -158,14 +158,14 @@ hearth chat     # 交互式会话
 
 ## 7. macOS：未签名二进制
 
-`hearth-darwin-arm64` 产物**没有代码签名、没有公证**。macOS Gatekeeper 可能会隔离从浏览器下载的二进制，报出"无法打开，因为无法验证开发者"。两种办法：
+`agent-evolution-darwin-arm64` 产物**没有代码签名、没有公证**。macOS Gatekeeper 可能会隔离从浏览器下载的二进制，报出"无法打开，因为无法验证开发者"。两种办法：
 
 - 右键点文件 → **打开** → 在对话框里确认 **打开**（一次性），或者
 - 在终端里去掉隔离属性：
 
 ```sh
-xattr -d com.apple.quarantine ./hearth-darwin-arm64
-chmod +x ./hearth-darwin-arm64
+xattr -d com.apple.quarantine ./agent-evolution-darwin-arm64
+chmod +x ./agent-evolution-darwin-arm64
 ```
 
 只在校验完校验和（§5）之后才这么做。
@@ -179,8 +179,8 @@ chmod +x ./hearth-darwin-arm64
 ## 9. CI 验过什么，以及本地从没验过什么
 
 **2026-11-20 端到端演练过**，用的是一次 `workflow_dispatch` 运行
-（[44588872748](https://github.com/haijiawe/hearth/actions/runs/44588872748)），
-那正是工作流文档里写的干跑模式：它构建、校验、上传，但因为 ref 不是标签而跳过 `gh release create`。三个原生作业全部成功：
+（[44588872748](https://github.com/haijiawe/agent-evolution/actions/runs/44588872748)），
+那正是工作流文档里写的干跑模式：它构建、校验、上传，但因为 ref 不是标签而跳过 `gh release create`。三个原生作业全部成功。那次演练的产物名还是 `hearth-*`；2026-12-06 起工作流改用 `agent-evolution-*`，二进制内部命令仍是 `hearth`。
 
 | 产物 | 字节数 | sha256（前 16 位） |
 | --- | --- | --- |
