@@ -220,7 +220,7 @@
   padding: 0 10px;
   gap: 6px;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
 }
@@ -263,7 +263,7 @@
 }
 
 .nav-session-time {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.01em;
 }
 
@@ -291,7 +291,7 @@
 }
 
 .nav-version {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.02em;
 }
 
@@ -315,7 +315,7 @@
 }
 
 .hs-status {
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.03em;
 }
 
@@ -325,7 +325,7 @@
 }
 
 .hs-model {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
@@ -503,7 +503,7 @@
   gap: 10px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.01em;
 }
 
@@ -514,7 +514,7 @@
 .goal-pill {
   border-radius: 3px;
   background: transparent;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .goal-pill-text {
@@ -525,7 +525,7 @@
   border: 1px solid var(--border);
   border-radius: 3px;
   background: transparent;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
@@ -683,19 +683,19 @@ form.composer .composer-toolbar-right .button {
 
 form.composer .composer-plan {
   border-radius: 3px;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 17px;
   letter-spacing: 0.02em;
 }
 
 form.composer .composer-hint {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
 footer.status-bar {
   padding: 2px 18px 7px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
@@ -705,7 +705,7 @@ section.capabilities {
 }
 
 .capability-disclosure > summary.capability-summary {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.03em;
   color: var(--text-muted);
 }
@@ -726,7 +726,7 @@ section.capabilities {
 }
 
 .tool-caret {
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .tool-label {
@@ -740,23 +740,23 @@ section.capabilities {
 .tool-name {
   flex: none;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   color: var(--text-muted);
   opacity: 0.8;
 }
 
 .tool-call-id {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .tool-hint {
-  font-size: 10px;
+  font-size: 11px;
   max-width: 40ch;
 }
 
 .tool-card-toggle > .pill {
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 14px;
   padding: 0 5px;
   border-radius: 3px;
@@ -780,7 +780,7 @@ section.capabilities {
 }
 
 .truncated-marker {
-  font-size: 9.5px;
+  font-size: 11px;
 }
 
 /* -------------------------------------------------------------------------
@@ -826,7 +826,7 @@ section.capabilities {
 }
 
 .dock-tab-glyph {
-  font-size: 10px;
+  font-size: 11px;
   opacity: 0.5;
 }
 
@@ -951,7 +951,7 @@ section.capabilities {
 
 .wb-view-label {
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.07em;
 }
 
@@ -968,7 +968,7 @@ section.capabilities {
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 11px;
   pointer-events: none;
 }
 
@@ -1029,7 +1029,7 @@ section.capabilities {
 
 .wb-dock .wb-pane-head {
   padding: 8px 10px 6px;
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.07em;
   color: var(--text-muted);
 }
@@ -1075,14 +1075,14 @@ section.capabilities {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .cv-kicker {
   flex: none;
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1093,7 +1093,7 @@ section.capabilities {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1105,7 +1105,7 @@ section.capabilities {
   gap: 4px;
   margin-left: auto;
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.03em;
   white-space: nowrap;
 }
@@ -1136,7 +1136,7 @@ section.capabilities {
   gap: 9px;
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.5;
 }
 
@@ -1148,7 +1148,7 @@ section.capabilities {
 .cv-metrics-label {
   color: var(--text-faint);
   font-family: var(--sans);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -1183,12 +1183,12 @@ section.capabilities {
 }
 
 .wb-dock .wb-empty-more summary {
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .wb-dock .wb-diff-head {
   padding: 9px 12px;
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.07em;
 }
 
@@ -1204,7 +1204,7 @@ section.capabilities {
 
 .wb-dock .wb-diff-status,
 .wb-dock .wb-diff-counts {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .wb-dock .wb-turn {
@@ -1234,7 +1234,7 @@ section.capabilities {
 }
 
 .wb-dock .wb-turn-number {
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.06em;
 }
 
@@ -1247,16 +1247,16 @@ section.capabilities {
 }
 
 .wb-dock .wb-turn-change {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .wb-dock .wb-turn-range {
   border-radius: 2px;
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .wb-dock .wb-diff-text {
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 /* 改动双区：上面是 diff / 本轮改动，下面是同一会话终端。两块都从这一栏的
@@ -1294,7 +1294,7 @@ section.capabilities {
 .wb-dock .wb-term-dock .wb-term-log {
   padding: 6px 12px;
   border-top: 1px solid var(--border-subtle);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .wb-dock .wb-term-dock .wb-term-form {
@@ -1304,11 +1304,11 @@ section.capabilities {
 .wb-dock .wb-term-dock .wb-term-actions .button,
 .wb-dock .wb-term-dock .wb-term-form .button {
   padding: 1px 7px;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .wb-dock .wb-term-title {
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.07em;
 }
 
@@ -1360,7 +1360,7 @@ section.capabilities {
 .nav-new-kicker {
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -1386,7 +1386,7 @@ section.capabilities {
 .nav-pack-group legend {
   margin-bottom: 9px;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
 }
@@ -1515,12 +1515,12 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
 
 .nav-card-badge {
   border-radius: 2px;
-  font-size: 9px;
+  font-size: 11px;
   line-height: 14px;
 }
 
 .nav-card-slug {
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .nav-card-desc {
@@ -1549,7 +1549,7 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
 }
 
 .nav-field-label {
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.03em;
 }
 
@@ -1603,7 +1603,7 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
 }
 
 .nav-form-hint {
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .nav-create-error {
