@@ -125,6 +125,23 @@ describe('AppFrame', () => {
     view.unmount();
   });
 
+  // The grip is absolutely positioned inside .frame and measured from its right
+  // edge, so it has to sit rightTrack px in, straddling the border by 3px. It
+  // used to be placed at viewport - rightTrack, i.e. 229px inside the chat
+  // column on a 1440 window.
+  it('puts the grip on the border between the centre and the right column', () => {
+    const view = mount(
+      <AppFrame sidebar={<nav />} right={<aside />} rightWidth={605}>
+        <main />
+      </AppFrame>,
+    );
+    const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
+    expect(frame.style.gridTemplateColumns).toBe('248px minmax(400px, 1fr) minmax(0px, 605px)');
+    const grip = view.container.querySelector('[data-testid="frame-grip-right"]') as HTMLElement;
+    expect(grip.style.right).toBe('602px');
+    view.unmount();
+  });
+
   // A closed drawer used to keep painting over the centre at z-index 71 with no
   // mask and no visible control: below 768px the app was unusable with a mouse.
   it('a closed drawer hides itself and leaves a visible way back in', () => {

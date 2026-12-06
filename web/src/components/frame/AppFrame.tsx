@@ -380,7 +380,9 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
           aria-label={ui('ui.ef28072894')}
           aria-orientation="vertical"
           tabIndex={0}
-          style={{ right: viewport - rightTrack - HANDLE_EDGE }}
+          // `right` is measured from the frame's right edge, and the right
+          // column is exactly rightTrack wide there.
+          style={{ right: rightTrack - HANDLE_EDGE }}
           onPointerDown={onHandlePointerDown}
           onKeyDown={onHandleKeyDown}
         />
