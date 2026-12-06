@@ -2146,6 +2146,15 @@ async function assertPhone(cdp, timeoutMs) {
     timeoutMs,
     'the phone right slide-over',
   );
+  // The panel moves focus in an effect after the open state lands. A fast
+  // desktop browser wins that race; a slower hosted runner does not, so wait
+  // for the contract instead of sampling `activeElement` once.
+  await waitForExpression(
+    cdp,
+    `document.activeElement?.getAttribute('data-testid') === 'dock-close'`,
+    timeoutMs,
+    'focus to move into the phone right slide-over',
+  );
   const dock = await cdp.evaluate(`(() => {
     const panel = document.querySelector('[data-testid="dock-panel"]');
     const tabs = [...document.querySelectorAll('[data-testid^="dock-tab-"]')];
