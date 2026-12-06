@@ -306,7 +306,11 @@ impl FakeLlm {
                 ));
                 response.push_str("data: [DONE]\n\n");
                 let _ = stream.write_all(response.as_bytes());
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+                // Send FIN without tearing down the read half. `Shutdown::Both`
+                // here can turn the close into an RST on Windows if the client
+                // has not drained the response yet, which surfaces as a flaky
+                // os error 10053 in the turn rather than a server bug.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
         FakeLlm {
