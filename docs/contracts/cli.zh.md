@@ -49,8 +49,9 @@ hearth <command> [flags]
 - `hearth` 从不主动索要输入。只有两种调用会读 stdin：不带 prompt 参数的 `hearth chat`，它读到
   EOF（§2.3）；以及 `hearth chat --approve=prompt`，它每次工具审批读一行（§2.3“工具与审批”）。
   其他所有命令都忽略 stdin，绝不阻塞等待输入。
-- 版本字符串：`0.1.1`（来自 workspace 包版本）。commit：`unknown`（工作区构建）。两者都会被打印；
-  版本跟随源码树，commit 不写入。
+- 版本字符串：`0.1.1`（来自 workspace 包版本）。commit：发布构建注入的短 git SHA
+  （`HEARTH_BUILD_COMMIT`），工作区构建则为 `unknown`。两者都会被打印；版本跟随源码树，
+  发布 commit 在构建时写入。
 
 ### 退出码
 

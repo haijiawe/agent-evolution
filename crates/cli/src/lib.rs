@@ -248,8 +248,12 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// Build identity: the workspace package version is the source of truth, so
 /// the release tag and `--version` cannot drift apart silently.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Commit hash; `unknown` for a working-tree build.
-pub const COMMIT: &str = "unknown";
+/// Commit hash injected by the release workflow; `unknown` for a working-tree
+/// build. `build.rs` shortens a full SHA to twelve hex characters.
+pub const COMMIT: &str = match option_env!("HEARTH_BUILD_COMMIT") {
+    Some(commit) => commit,
+    None => "unknown",
+};
 
 /// The frozen `hearth help` text from `docs/contracts/cli.md` §2.2.
 pub const USAGE: &str = "hearth — an agent harness

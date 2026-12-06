@@ -55,9 +55,10 @@ hearth <command> [flags]
   `hearth chat --approve=prompt`, which reads one line per tool approval
   (§2.3, "Tools and approvals").
   Every other command ignores stdin and never blocks waiting for input.
-- Version string: `0.1.1` (from the workspace package version). Commit:
+- Version string: `0.1.1` (from the workspace package version). Commit: the
+  short git SHA injected by the release build (`HEARTH_BUILD_COMMIT`), or
   `unknown` for a working-tree build. Both are printed; the version follows the
-  source tree, the commit is not stamped.
+  source tree, the release commit is stamped at build time.
 
 ### Exit codes
 

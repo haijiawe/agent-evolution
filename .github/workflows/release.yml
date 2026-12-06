@@ -133,6 +133,10 @@ jobs:
         # keeps the dependency set reproducible without needing the private
         # local mirror. Building the workspace also builds the `hearth` binary
         # in crates/cli, and runs crates/server/build.rs against web/dist.
+        # HEARTH_BUILD_COMMIT is the one build input that cannot come from the
+        # source tree: it is the commit this tag actually points at.
+        env:
+          HEARTH_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --locked
 
       - name: Stage artifact under its release name
@@ -150,27 +154,29 @@ jobs:
       #   2. its bytes contain the hashed asset marker, proving build.rs embedded
       #      the real UI and not the placeholder page.
       # VERSION is env!("CARGO_PKG_VERSION"), so it is the workspace package
-      # version. COMMIT is "unknown" for a working-tree build; only the rustc
-      # version is injected at build time. The publish job also refuses a tag
-      # whose number differs from the workspace version.
+      # version. COMMIT comes from HEARTH_BUILD_COMMIT, which the build step
+      # sets to the tag's commit; a working-tree build leaves it `unknown`.
+      # The publish job also refuses a tag whose number differs from the
+      # workspace version.
       # ---------------------------------------------------------------------
       - name: Verify binary (Unix)
         if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           pkg_version="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
+          commit="${GITHUB_SHA:0:12}"
           bin="target/release/${{ matrix.artifact }}"
           got="$("${bin}" --version)"
           echo "${got}"
           case "${got}" in
-            "hearth ${pkg_version} (unknown) ${{ matrix.os }}/${{ matrix.arch }} rustc "*) ;;
+            "hearth ${pkg_version} (${commit}) ${{ matrix.os }}/${{ matrix.arch }} rustc "*) ;;
             *) echo "::error::unexpected --version output: ${got}"; exit 1 ;;
           esac
           if ! grep -aq 'assets/index-' "${bin}"; then
             echo "::error::${{ matrix.artifact }} lacks the embedded UI marker; it would serve the placeholder page"
             exit 1
           fi
-          echo "OK: --version shape and embedded 'assets/index-' marker verified"
+          echo "OK: --version shape, commit ${commit} and embedded 'assets/index-' marker verified"
 
       - name: Verify binary (Windows)
         if: runner.os == 'Windows'
@@ -178,10 +184,11 @@ jobs:
         run: |
           $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
           $version = $versionLine.Matches[0].Groups[1].Value
+          $commit = $env:GITHUB_SHA.Substring(0, 12)
           $bin = "target/release/${{ matrix.artifact }}"
           $got = & $bin --version
           Write-Output $got
-          $expected = "hearth $version (unknown) ${{ matrix.os }}/${{ matrix.arch }} rustc "
+          $expected = "hearth $version ($commit) ${{ matrix.os }}/${{ matrix.arch }} rustc "
           if (-not $got.StartsWith($expected)) {
             Write-Error "unexpected --version output: $got"
             exit 1
@@ -193,7 +200,7 @@ jobs:
             Write-Error "${{ matrix.artifact }} lacks the embedded UI marker; it would serve the placeholder page"
             exit 1
           }
-          Write-Output "OK: --version shape and embedded 'assets/index-' marker verified"
+          Write-Output "OK: --version shape, commit $commit and embedded 'assets/index-' marker verified"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
