@@ -9,7 +9,8 @@
 // 它也是 MAX_LINE = 2 加一个可展开的栈。只抄骨架——外壳仍是我们自己的 .banner，
 // 因为这里的样式是手写 CSS，没有 Tailwind。
 import { useState } from 'react';
-import type { ReactElement } from 'react';import { t as tx } from '../i18n';
+import type { ReactElement } from 'react';
+import { t as tx } from '../i18n';
 
 
 /** How many lines a reader sees before asking for the rest. */

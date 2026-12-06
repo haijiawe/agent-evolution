@@ -15,7 +15,8 @@ import { UserMessageNodeView } from '../vendor/chat/chat/MessageItem';
 import {
   loadImage, renderFactorySlot, t, useDisclosure, useGroupAction, usePresentation,
 } from './chatSeats';
-import '../styles/chat-user-images.css';import { t as tx } from '../i18n';
+import '../styles/chat-user-images.css';
+import { t as tx } from '../i18n';
 
 
 /** 附件不再只剩标签：图片有 blob id 时走真的图片块，其余仍画文件卡。 */

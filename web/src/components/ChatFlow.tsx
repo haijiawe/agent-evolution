@@ -12,7 +12,8 @@ import type { ProcessDetail } from '../state/preferences';
 import { TranscriptRow } from './TranscriptRow';
 import { ChatProcessGroup } from './ChatProcessGroup';
 import { ChatTurnTail } from './ChatTurnTail';
-import { ChatTurnChange } from './ChatTurnChange';import { replyText, t as tx } from '../i18n';
+import { ChatTurnChange } from './ChatTurnChange';
+import { replyText, t as tx } from '../i18n';
 
 
 export function formatDuration(ms: number): string {

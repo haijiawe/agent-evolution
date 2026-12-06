@@ -12,7 +12,8 @@
 //   * a round is promised only when the server promised it. `nextRound` is
 //     absent when the budget is spent, so nothing here derives a round from
 //     `rounds` to fill the gap.
-import { currentRound, describeGoal, goalStatusLabel, type Goal } from '../api/goal';import { t as tx } from '../i18n';
+import { currentRound, describeGoal, goalStatusLabel, type Goal } from '../api/goal';
+import { t as tx } from '../i18n';
 
 
 export interface GoalPillProps {

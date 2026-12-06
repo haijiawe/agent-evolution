@@ -19,7 +19,8 @@
 // Nothing here touches the DOM: the input type is the structural
 // PickableFile, which `File` satisfies, so the tests build plain objects.
 import type { AttachmentKind } from '../api/types';
-import type { OutgoingAttachment } from '../api/client';import { t as tx } from '../i18n';
+import type { OutgoingAttachment } from '../api/client';
+import { t as tx } from '../i18n';
 
 
 /** The largest file one attachment may carry, in bytes. */

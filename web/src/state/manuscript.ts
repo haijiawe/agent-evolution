@@ -14,7 +14,8 @@
 
 import { ApiError, isTransientFailure } from '../api/client';
 import { listDir, readFile, writeFile } from '../api/workbench';
-import type { DirListing, FileEntry, FileText, SaveResult } from '../api/workbench';import { t as tx } from '../i18n';
+import type { DirListing, FileEntry, FileText, SaveResult } from '../api/workbench';
+import { t as tx } from '../i18n';
 
 
 /**

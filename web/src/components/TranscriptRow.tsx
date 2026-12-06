@@ -33,7 +33,8 @@ import { SystemPromptRow } from '../vendor/chat/chat/SystemPromptRow';
 import type { CommandNode } from '../vendor/chat/contract/conversation';
 import { ChatAssistantMessage } from './ChatAssistantMessage';
 import { t } from './chatSeats';
-import { ChatUserMessage } from './ChatUserMessage';import { t as tx } from '../i18n';
+import { ChatUserMessage } from './ChatUserMessage';
+import { t as tx } from '../i18n';
 
 
 function formatTime(ts: number): string {

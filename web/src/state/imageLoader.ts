@@ -7,7 +7,8 @@
 //
 import type { ImageAttachment } from '../vendor/chat/contract/nodes';
 import type { LoadImage } from '../vendor/chat/contract/slots';
-import { HeaderVersion } from '../api/protocol';import { t as tx } from '../i18n';
+import { HeaderVersion } from '../api/protocol';
+import { t as tx } from '../i18n';
 
 
 export interface ImageLoaderSource {

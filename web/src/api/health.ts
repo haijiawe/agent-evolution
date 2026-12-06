@@ -2,7 +2,8 @@
 // at. It is unauthenticated and the version is a build version, not the wire
 // protocol; callers must not use it to gate features.
 import { HeaderVersion } from './protocol';
-import type { Health } from './types';import { t as tx } from '../i18n';
+import type { Health } from './types';
+import { t as tx } from '../i18n';
 
 
 function trimTrailingSlash(baseUrl: string): string {

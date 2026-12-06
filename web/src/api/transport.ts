@@ -9,7 +9,8 @@
 // also ignores seq <= lastSeq, belt and braces).
 
 import { PING_FRAME, parseFrame, streamUrl, WS_SUBPROTOCOL } from './client';
-import type { ClientFrame, ServerFrame } from './types';import { t as tx } from '../i18n';
+import type { ClientFrame, ServerFrame } from './types';
+import { t as tx } from '../i18n';
 
 
 export type StreamEvent =

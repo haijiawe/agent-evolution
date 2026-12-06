@@ -13,7 +13,8 @@
 // healed. That is why this store keeps no cursor and never retries.
 import { WS_SUBPROTOCOL, terminalUrl } from '../api/client';
 import { decodeTerminalFrame } from '../api/protocol';
-import type { TerminalClientFrame, TerminalServerFrame } from '../api/types';import { t as tx } from '../i18n';
+import type { TerminalClientFrame, TerminalServerFrame } from '../api/types';
+import { t as tx } from '../i18n';
 
 
 /**
