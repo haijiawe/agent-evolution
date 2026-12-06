@@ -1,9 +1,0 @@
-browser-check: binary=C:\hearth-target\hearth\debug\hearth.exe
-browser-check: browser=C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
-PASS cookie hearth_token HttpOnly SameSite=Strict path=/
-PASS websocket 101 subprotocol=hearth.v1
-PASS ui title="未命名会话" status="在线"
-PASS screenshot 1440x900 E:\GitHub\我的项目\hearth-master\audit\browser-gate\browser-gate-2026-11-28_02-50-57-740-1440.png (103183 bytes)
-PASS narrow 700px drawer button visible
-PASS screenshot 700x900 E:\GitHub\我的项目\hearth-master\audit\browser-gate\browser-gate-2026-11-28_02-50-57-740-700.png (37126 bytes)
-browser-check: ok (6 checks)

@@ -1,9 +1,0 @@
-browser_check: ok title="Browser Check" url="file:///C:/Users/MSUser/AppData/Local/Temp/hearth-browser-example-11156/page.html"
-visible: #ok
-visible: #go
-text: "Ready"
-action: click
-action: type
-action: wait
-screenshot: browser-check.png (8084 bytes)
-consoleErrors: 0

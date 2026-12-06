@@ -1,7 +1,0 @@
-
-> hearth-web@0.0.0 budget
-> node scripts/bundle-budget.cjs
-
-eager    8 file(s)     633456 raw    197848 gzip  (cap 614400 gzip, 2019227 raw)
-total  104 file(s)    5307807 raw   1454503 gzip  (cap 1638400 gzip)
-lazy    96 file(s)    4674351 raw   1256655 gzip  (dynamic imports: Monaco and its grammars, fetched when a file is opened)

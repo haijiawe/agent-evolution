@@ -1,4 +1,0 @@
-LISTENING http://127.0.0.1:8899/v1
-TOOL_RESULT "[ssh] this command ran on hearth-test at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.\n[exit code 0]\n\nremote-chat:/workspace\n"
-TOOL_RESULT "[ssh] this command ran on hearth-test at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.\n[exit code 0]\n\nremote-chat:/workspace\n"
-TOOL_RESULT "[ssh] this command ran on hearth-test at /workspace; the fs.* tools still read the local workspace, so both sides must share the same tree.\n[exit code 0]\n\nremote-chat:/workspace\n"

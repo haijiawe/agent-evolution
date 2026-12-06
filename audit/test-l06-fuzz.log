@@ -1,9 +1,0 @@
-   Compiling hearth-server v0.1.0 (E:\GitHub\我的项目\hearth-master\crates\server)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.17s
-     Running tests\parser_fuzz.rs (D:\hearth-target\hearth\debug\build\hearth-server/40b61fe1d1eeef25\out\parser_fuzz-40b61fe1d1eeef25.exe)
-
-running 1 test
-test malformed_http_requests_do_not_take_the_server_down ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
-

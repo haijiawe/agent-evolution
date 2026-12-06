@@ -1,3 +1,0 @@
-hearth web: serving http://127.0.0.1:8422
-hearth web: session=s_ws4h24g6kc4vvq8va1kpfyesn8 model=deepseek-v4.1-flash-1017 workspace=E:\GitHub\我的项目\hearth-master\audit\live-agent sandbox=workspace-write approve=web workbench=general
-hearth web: open http://127.0.0.1:8422/?token=YQ8CfVeC53Iyx-d3Mc87KjtXf6IExANLzHj5CcblUXg#/s/s_ws4h24g6kc4vvq8va1kpfyesn8

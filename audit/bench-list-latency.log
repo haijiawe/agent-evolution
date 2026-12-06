@@ -1,9 +1,0 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
-     Running tests\list_latency.rs (D:\hearth-target\hearth\debug\build\hearth-server/ca6f575f5d0d9cd9\out\list_latency-ca6f575f5d0d9cd9.exe)
-
-running 1 test
-list_sessions_100 p50=9.8271ms p95=10.5409ms
-test listing_one_hundred_sessions_stays_under_100ms_p95 ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.19s
-

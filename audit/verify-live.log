@@ -1,5 +1,0 @@
-FAIL  [lint] exit 3 (exit 3, 96ms)
-  output:
-    [exit code 3]
-verify: 0/1 passed (sandbox=workspace-write)
-exit=1

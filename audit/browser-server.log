@@ -1,4 +1,0 @@
-hearth web: serving http://127.0.0.1:8421
-hearth web: session=s_ccq52b1qz71c1mhjam95een9n8 model=local-dev workspace=\\?\E:\GitHub\我的项目\hearth-master sandbox=workspace-write approve=web workbench=general
-hearth web: open http://127.0.0.1:8421/?token=<redacted>#/s/s_ccq52b1qz71c1mhjam95een9n8
-

@@ -1,4 +1,0 @@
-hearth web: remote shell on hearth-test at /workspace; the fs.* tools and the browser terminal still use the local workspace
-hearth web: serving http://127.0.0.1:8898
-hearth web: session=s_j093t12cz3fp835vfx3d6yfkkm model=ssh-acceptance workspace=C:\hearth-ssh-ws sandbox=full-access approve=never workbench=general
-hearth web: open http://127.0.0.1:8898/?token=<redacted>#/s/s_j093t12cz3fp835vfx3d6yfkkm
