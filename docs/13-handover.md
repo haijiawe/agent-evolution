@@ -31,7 +31,7 @@
 ## 东西都在哪
 
 ```
-D:\hearth            这棵树（git repo，remote 为 haijiawe/hearth）
+D:\hearth            这棵树（git repo，remote 为 haijiawe/agent-evolution）
 D:\reference         只读资料：DSH rc.5 源码、品牌素材、工具
 D:\_agent-scratch    更早会话归档的日志（可以安全删掉）
 ```

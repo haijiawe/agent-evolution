@@ -1,28 +1,28 @@
 <div align="center">
 
-# Hearth
+# Agent Evolution
 
-**一个日志是唯一真相的本地编程 Agent 宿主。**
+**智能体进化 · 一个日志是唯一真相的本地编程 Agent 宿主。**
 
 单二进制 · 可审计 · 可恢复 · 有边界的自我进化
 
-[![ci](https://github.com/haijiawe/hearth/actions/workflows/ci.yml/badge.svg)](https://github.com/haijiawe/hearth/actions/workflows/ci.yml)
+[![ci](https://github.com/haijiawe/agent-evolution/actions/workflows/ci.yml/badge.svg)](https://github.com/haijiawe/agent-evolution/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-2021%20%7C%20MSRV%201.100.1-orange.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](docs/manual/overview.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](AGENTS.md)
 
-[快速开始](#快速开始) · [为什么是-hearth](#为什么是-hearth) · [自我进化](#自我进化) · [架构](#架构) · [文档](#文档)
+[快速开始](#快速开始) · [为什么是-agent-evolution](#为什么是-agent-evolution) · [自我进化](#自我进化) · [架构](#架构) · [文档](#文档)
 
 </div>
 
-![Hearth 会话界面](docs/assets/hearth-session.png)
+![Agent Evolution 会话界面](docs/assets/hearth-session.png)
 
 <p align="center"><sub>真实两轮会话：会话日志、上下文占用、缓存命中与每轮成本都在同一页可见。</sub></p>
 
-## 为什么是 Hearth
+## 为什么是 Agent Evolution
 
-大多数 Agent 把“它做过什么”留在内存、终端滚动条或某个不可复现的调用链里。Hearth 把这件事
+大多数 Agent 把“它做过什么”留在内存、终端滚动条或某个不可复现的调用链里。Agent Evolution 把这件事
 反过来：**一个会话的每个事实都是一行按顺序追加的 JSONL**。重启、分叉、压缩、导入、检索、
 审计，都从这行日志重新长出来。
 
@@ -33,6 +33,8 @@
 
 它不是某个模型的聊天壳，也不是把 IDE 插件换一层皮。它是一个**本地优先的 Agent 宿主**：
 模型线路、会话存储、工具执行、沙箱、审批、界面和自我进化都在同一个可执行文件里。
+
+产品名是 **Agent Evolution**；可执行文件仍叫 `hearth`，旧数据目录 `~/.hearth` 保持不变。
 
 ## 功能
 
@@ -49,7 +51,7 @@
 
 右栏把工具调用、子代理、交付检查、成本和团队放在同一个会话上下文里：
 
-![Hearth 右栏详情](docs/assets/hearth-details.png)
+![Agent Evolution 右栏详情](docs/assets/hearth-details.png)
 
 ## 快速开始
 
@@ -64,8 +66,8 @@
 `CARGO_TARGET_DIR` 指到一个 ASCII 目录。
 
 ```powershell
-git clone https://github.com/haijiawe/hearth.git
-cd hearth
+git clone https://github.com/haijiawe/agent-evolution.git
+cd agent-evolution
 
 # 路径含非 ASCII 时执行；纯 ASCII 路径可以跳过
 $env:CARGO_TARGET_DIR = "C:\hearth-build"
@@ -102,7 +104,7 @@ pwsh -File check.ps1
 
 ## 自我进化
 
-Hearth 的自我进化不是“模型说自己变强了”，而是一条有证据、可拒绝的流水线：
+Agent Evolution 的自我进化不是“模型说自己变强了”，而是一条有证据、可拒绝的流水线：
 
 ```powershell
 # 先看会选哪条摩擦、会写什么简报，不跑模型

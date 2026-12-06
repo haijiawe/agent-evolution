@@ -33,7 +33,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..');
-const SLUG = process.env.HEARTH_REPO || 'haijiawe/hearth';
+const SLUG = process.env.HEARTH_REPO || 'haijiawe/agent-evolution';
 const GIT = process.env.HEARTH_GIT || 'git';
 const API = `https://api.github.com/repos/${SLUG}`;
 const OFFSETS = ['+0000', '+0800', '-0700'];
