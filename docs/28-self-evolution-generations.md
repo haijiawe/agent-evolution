@@ -446,7 +446,7 @@ self review（只读审核）: evolve/gen-0001..evolve/gen-0002
 `已进化`。新版审核不会再把两者混在一起：变差的一代显示 `已应用（复测变差）`，
 只有 `better` 才显示 `已进化`。
 
-这是默认的中文输出；`--lang en` 或 `HEARTH_LANG=en` 会切回英文帮助和英文报告，`--json`
+旧版默认就是中文输出；当前版本仍默认中文，`--lang en` 或 `HEARTH_LANG=en` 会切回英文帮助和英文报告，`--json`
 的键不受影响。需要把审核当门禁时用 `self review --fail-on-worse`：报告照常打印，只要有一侧
 是 `worse` 就以 1 退出。审核还要求 `--from` 是 `--to` 的祖先，并只把 `HEAD` 历史里的
 `evolve/gen-*` 当作主线代际。
