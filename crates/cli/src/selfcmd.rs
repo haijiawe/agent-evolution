@@ -3697,11 +3697,18 @@ fn render_review(report: &ReviewReport, stdout: &mut dyn Write, lang: ReviewLang
             direction
         );
         if let Some(result) = &generation.result {
+            let result_text: String = match result.as_str() {
+                "evolved" => t("已进化", "evolved").to_string(),
+                "repair-failed" => t("修复失败", "repair-failed").to_string(),
+                "dry-run" => t("试运行", "dry-run").to_string(),
+                "already-capable" => t("已具备", "already-capable").to_string(),
+                other => other.to_string(),
+            };
             let _ = writeln!(
                 stdout,
                 "    {}: {}{}",
                 t("结果", "result"),
-                result,
+                result_text,
                 if generation.applied.unwrap_or(false) {
                     t("  已应用", "  applied")
                 } else {
