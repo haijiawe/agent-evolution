@@ -227,17 +227,17 @@ exit: 0 the diff and ledger were read, 1 a ref or git command failed,
 2 usage error
 ";
 
-const REVIEW_USAGE_ZH: &str = "usage: hearth self review [flags]
+const REVIEW_USAGE_ZH: &str = "用法: hearth self review [flags]
 
 读取两个 git ref，用 `git log` 和 `git diff --numstat` 打印提交、文件、行数和分类，
 并把两侧对到进化账本，让记录的分数移动和修复自己写的变更说明与 diff 放在一起。
 
 不带参数时比较上一代与最新的 `evolve/gen-NNNN` 标签。只给 `--from` 时比较该 ref 与
 `HEAD`；只给 `--to` 时取它前面那个标签，目标是 `HEAD` 时取最新标签。审核只读：不
-checkout、不跑门禁、不合并、不打标签。分数按指标方向报 `better` / `worse` / `flat`：
+checkout、不跑门禁、不合并、不打标签。分数按指标方向报“变好”/“变差”/“持平”：
 习惯摩擦计数越低越好，评测通过数越高越好。记录下来的分数仍然不是提升的证明。
 
-flags:
+参数:
   --from <ref>         较旧的 ref（默认：--to 前面的标签，或上一代标签）
   --to <ref>           较新的 ref（默认：最新的代际标签；只给 --from 时是 HEAD）
   --ledger <file>      要读的账本（默认：<data-dir>/evolve/ledger.jsonl）
@@ -245,7 +245,7 @@ flags:
   --json               输出一个 JSON 对象，不打印人类报告
   -h, --help           打印这条帮助
 
-exit: 0 diff 和账本都读到了，1 ref 或 git 命令失败，2 用法错误
+退出码: 0 diff 和账本都读到了，1 ref 或 git 命令失败，2 用法错误
 ";
 
 const GROW_USAGE: &str = "usage: hearth self grow --from <card> [flags]
