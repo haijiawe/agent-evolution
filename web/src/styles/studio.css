@@ -329,11 +329,11 @@
   color: var(--text-muted);
 }
 
-/* Below 700px the header cannot keep six tool labels, the title and the
- * workbench picker on one row. Give the tools their own row instead of letting
- * the picker collapse into its neighbour; the 560px rules below still remove
- * the title and model when the column gets narrower. */
-@container chat-column (max-width: 700px) {
+/* The tool rail alone is ~350px; with return, status, picker, model and the
+ * right toggle beside it, a one-row header left the title 64px at a 776px
+ * column and clipped the model to 5px. Below 960px the tools take a row of
+ * their own and the model (repeated in the status bar) leaves the header. */
+@container chat-column (max-width: 960px) {
   .screen-session .hs-head {
     flex-wrap: wrap;
     height: auto;
@@ -384,7 +384,9 @@
   .screen-session .hs-tool {
     padding: 2px 7px;
   }
+}
 
+@container chat-column (max-width: 700px) {
   /* The session utilities (delivery, usage, teams) are siblings of the chat
    * host. When one of them is expanded on a phone, the sum of their
    * min-content heights exceeds the viewport and the host — flex-basis 0 —
@@ -407,11 +409,12 @@
 }
 
 /* A 400px chat column still carries the full header: return, status, title,
- * workbench, model, three tools, right toggle. Media queries see 1440 here, so
- * the query is against the chat column itself. The two paddings and the gaps
- * give first; every control stays reachable. `.screen-session` in the selector
- * is deliberate: it outranks the base `.hs-head` rules above regardless of
- * stylesheet order. */
+ * workbench, the tool row and the right toggle. The title stays visible: the
+ * task bar below shows the goal, not the session name. Media queries see 1440
+ * here, so the query is against the chat column itself. The two paddings and
+ * the gaps give first; every control stays reachable. `.screen-session` in the
+ * selector is deliberate: it outranks the base `.hs-head` rules above
+ * regardless of stylesheet order. */
 @container chat-column (max-width: 560px) {
   .screen-session .hs-head {
     gap: 6px;
@@ -428,21 +431,6 @@
 
   .screen-session .hs-model {
     display: none;
-  }
-
-  /* The task bar immediately below owns the headline; at 400px a second
-   * one-line title only produces "未…" and steals width from the controls.
-   * Keep the h1 for assistive tech, but out of the visual race. */
-  .screen-session .hs-title {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-    border: 0;
   }
 
   .screen-session .hs-rename {
