@@ -19,14 +19,10 @@
   --content-font-size: 13.5px;
   --content-font-size-secondary: 12.5px;
   --ui-specific-input-major: 13px;
-  /* 没有右栏时，阅读列可以宽一点；有右栏时由下面的 :has 收窄到 460。 */
+  /* 阅读列上限。右栏开着时中列轨道本身已经让位（columns.ts），这里不再
+     另外收窄：以前固定收到 460px，1440 宽时中列 587px 里两边各空 63px，
+     滑出层模式下还会把被遮住的对话也挤窄并打乱滚动位置。 */
   --chat-content-width: 760px;
-}
-
-/* 右栏真正开着时，对话列让位给画布。只看 data-right-open，不看路由：
-   收起轨道就是 0px，画布不占宽度，这条规则自然失效。 */
-.frame:has(.frame-right[data-right-open='true']) {
-  --chat-content-width: 460px;
 }
 
 .frame {
