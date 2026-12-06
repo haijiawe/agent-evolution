@@ -163,7 +163,9 @@ describe('App', () => {
   it('routes #/morrow to the Morrow preview shell', async () => {
     window.location.hash = '#/morrow';
     const view = mount(<App baseUrl="" />);
-    await waitFor(() => view.container.querySelector('.morrow-root') !== null);
+    // The first visit pays Vite's cold transform of the whole lazy preview
+    // chunk; under a loaded machine that alone took over the 2s default.
+    await waitFor(() => view.container.querySelector('.morrow-root') !== null, 10_000);
     // 预览壳自绘整页：它不能被 AppFrame 的三栏再包一层。
     expect(view.container.querySelector('[data-testid="frame-sidebar"]')).toBeNull();
     const root = view.container.querySelector('.morrow-root');
