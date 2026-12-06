@@ -49,10 +49,11 @@ node tests/browser/check.mjs --browser "C:\Program Files\Google\Chrome\Applicati
 
 ## 证据
 
-默认把两张 PNG 写到 `audit/browser-gate/`，文件名带时间戳：
+默认把三张 PNG 写到 `target/browser-gate/`，文件名带时间戳：
 
 - `browser-gate-<stamp>-1440.png`：宽屏三列布局、真实回合和 `fs_write` 工具卡；
-- `browser-gate-<stamp>-700.png`：窄窗、抽屉按钮、同一回合。
+- `browser-gate-<stamp>-700.png`：窄窗、抽屉按钮、同一回合；
+- `browser-gate-<stamp>-320.png`：手机宽度、七个工具、右侧栏标签与子代理窗口。
 
 `--json` 输出机器可读的结果；`--keep` 保留临时 home/workspace/profile 供排查。
 
@@ -62,7 +63,7 @@ node tests/browser/check.mjs --browser "C:\Program Files\Google\Chrome\Applicati
 helper 是同目录的 `browser_helper.mjs`）。它默认只接受 loopback `http(s)` 或工作区内
 `file://` URL，`allowRemote:true` 时才接受普通 `http(s)` 站点；支持 selector/文本核对、
 `wait`/`click`/`type`/`press`、工作区内截图和控制台错误；每次调用都是新的无头 profile。
-Node 22 与 Edge/Chrome/Chromium 缺一不可，所以工具只在两者都在时出现在工具清单里。
+Node 22+ 与 Edge/Chrome/Chromium 缺一不可，所以工具只在两者都在时出现在工具清单里。
 `check.ps1 -Browser` 会在上面的界面门禁之后自动跑：
 
 ```powershell
@@ -82,7 +83,7 @@ cargo run -q -p agent-evolution-tool --offline --example browser_check
 - `browser_check` 与门禁共用同样的 Chromium 边界；默认只接受 loopback/工作区 `file://`，
   `allowRemote:true` 才接受普通 `http(s)`，且最终重定向仍必须是无 userinfo 的 `http(s)`。
   它不是持久浏览器会话，也不提供 DOM dump 或任意 JS 求值。
-- 连接 CDP 用的是 Node 22 自带的全局 `WebSocket`，不引入 Playwright/Puppeteer；因此没有
+- 连接 CDP 用的是 Node 22+ 自带的全局 `WebSocket`，不引入 Playwright/Puppeteer；因此没有
   第二套浏览器下载与 npm 依赖。
 - React StrictMode 会先挂载一次会话 socket 再拆掉；Chromium 会把这次拆掉记成
   `ERR_CONNECTION_ABORTED` 网络错误。门禁只忽略这一种，并且必须先看到一次成功的 `101`。

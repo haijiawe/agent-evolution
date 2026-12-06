@@ -84,6 +84,7 @@ Step 'links' { node scripts/check-links.cjs }
 Step 'doc-counts' { node scripts/check-doc-counts.cjs }
 Step 'protocol' { node scripts/check-protocol.cjs }
 Step 'translations' { node scripts/check-translations.cjs }
+Step 'browser-syntax' { node --check tests/browser/check.mjs }
 Step 'arch' { cargo run -q -p archcheck --offline -- }
 Step 'test' { cargo test --workspace --offline }
 Step 'eval' { cargo run -q -p agent-evolution-cli --offline -- eval }

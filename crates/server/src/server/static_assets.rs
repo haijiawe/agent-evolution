@@ -133,8 +133,20 @@ pub(super) fn static_response(name: &str, body: Vec<u8>, head_only: bool) -> Res
     } else {
         "application/octet-stream"
     };
-    Response::new(200, if head_only { Vec::new() } else { body })
+    let response = Response::new(200, if head_only { Vec::new() } else { body })
         .header("Content-Type", content_type)
+        .header("X-Content-Type-Options", "nosniff");
+    if content_type.starts_with("text/html") {
+        // The shell is never embedded; the CSP directives here do not constrain
+        // scripts or styles, so they cannot break the SPA, but they close the
+        // clickjacking and plugin/base-URL holes that X-Frame-Options alone
+        // does not cover on newer browsers.
+        return response.header("X-Frame-Options", "DENY").header(
+            "Content-Security-Policy",
+            "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+        );
+    }
+    response
 }
 
 #[cfg(test)]
@@ -149,6 +161,36 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch");
         root
+    }
+
+    #[test]
+    fn the_shell_refuses_to_be_framed_and_sniffs_nothing() {
+        let response = static_response("index.html", b"<!doctype html>".to_vec(), false);
+        let header = |name: &str| {
+            response
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(header("X-Frame-Options"), Some("DENY"));
+        assert_eq!(header("X-Content-Type-Options"), Some("nosniff"));
+        assert!(header("Content-Security-Policy")
+            .is_some_and(|value| value.contains("frame-ancestors 'none'")));
+    }
+
+    #[test]
+    fn an_asset_gets_nosniff_without_a_frame_policy() {
+        let response = static_response("app.js", b"export {}".to_vec(), false);
+        let header = |name: &str| {
+            response
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(header("X-Content-Type-Options"), Some("nosniff"));
+        assert_eq!(header("X-Frame-Options"), None);
     }
 
     #[test]

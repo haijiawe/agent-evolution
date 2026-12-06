@@ -68,7 +68,7 @@ because fs_* tools still write through the local tree; a read-only remote tree i
 
 ## 6. 证据
 
-- 真实 Docker + SSH：共享 `/workspace` 的 `verify` 通过 `1/1`、exit `0`；故意分离的 `/tmp/other` exit `1`；同一分离树加 `--dry-run` exit `0` 且不连接；从共享树跑真实 `chat` 回合 exit `0`。记录在 `audit/ssh-workspace-preflight.log`。
-- `verify --remote-check` 的真实 Docker 复跑：共享 bind mount 的 JSON 与人类可读形态都 exit `0`；同一本地树配 `/tmp` exit `1`，错误是共享树失败而不是连接失败；工作区没有 environment 清单也仍能检查。记录在 `audit/ssh-remote-check.log`。
+- 真实 Docker + SSH：共享 `/workspace` 的 `verify` 通过 `1/1`、exit `0`；故意分离的 `/tmp/other` exit `1`；同一分离树加 `--dry-run` exit `0` 且不连接；从共享树跑真实 `chat` 回合 exit `0`。记录在当时的审计日志中（归档已移除）。
+- `verify --remote-check` 的真实 Docker 复跑：共享 bind mount 的 JSON 与人类可读形态都 exit `0`；同一本地树配 `/tmp` exit `1`，错误是共享树失败而不是连接失败；工作区没有 environment 清单也仍能检查。记录在当时的审计日志中（归档已移除）。
 - 只读远端分支由 `crates/cli/src/remote.rs` 的 `a_read_only_remote_tree_is_refused_explicitly` 单测覆盖（模拟 write exit `7` + `read-only file system`）；没有在真实只读挂载上重跑。
 - 全量门禁 `check.ps1 -Browser` 在 `4ff8bd3` 上为 `check: ok`（Rust 1913、Web 1070/112、浏览器 8 项）。

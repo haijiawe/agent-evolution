@@ -124,13 +124,13 @@ directory, the workspace or the network, so it works in a broken environment.
 stdout, exactly one line:
 
 ```text
-agent-evolution 0.2.1 (unknown) windows/amd64 go1.27.0
+agent-evolution 0.2.1 (unknown) windows/amd64 rustc 1.100.1 (20ddd0171 2026-11-25)
 ```
 
-Format: `agent-evolution {version} ({commit}) {goos}/{goarch} {goVersion}` followed by
-`\n`. `{goVersion}` is the Go runtime version the binary was built with
-(`runtime.Version()`); a non-Go reimplementation should print its own runtime
-version in that slot, or `unknown` if it has none. Nothing is written to stderr.
+Format: `agent-evolution {version} ({commit}) {os}/{arch} {rustVersion}` followed by
+`\n`. `{rustVersion}` is the Rust compiler version the binary was built with;
+a reimplementation should print its own runtime version in that slot, or
+`unknown` if it has none. Nothing is written to stderr.
 Exit `0`.
 
 ### 2.2 `agent-evolution help`
@@ -822,7 +822,7 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 
 Structure, line by line:
 
-1. `agent-evolution {version} ({commit})  {goos}/{goarch}  {goVersion}` — two spaces
+1. `agent-evolution {version} ({commit})  {os}/{arch}  {rustVersion}` — two spaces
    between the three groups.
 2. `config     {configPath}` — the label is left-justified in an 11-column field,
    then the path. When no config file exists the path is the one that *would* be
@@ -847,15 +847,14 @@ else `0`.
 
 #### JSON output (`--json`)
 
-A single JSON object, 2-space indented (Go `json.Encoder` with
-`SetIndent("", "  ")`), followed by one `\n`:
+A single JSON object, 2-space indented, followed by one `\n`:
 
 ```json
 {
   "version": "0.2.1 (unknown)",
   "os": "windows",
   "arch": "amd64",
-  "goVersion": "go1.27.0",
+  "rustVersion": "rustc 1.100.1 (20ddd0171 2026-11-25)",
   "configPath": "C:\\Users\\Administrator\\.agent-evolution\\config.json",
   "workspace": "D:\\魔改版Agent框架\\agent-evolution",
   "durationMs": 16,
@@ -882,9 +881,9 @@ Schema:
 | Member | Type | Presence | Meaning |
 | --- | --- | --- | --- |
 | `version` | string | always | `Version` composed with the commit, exactly `"0.2.1 (unknown)"` for this build. Note this is the whole version line's first group, not the bare `0.2.1` that `--version` prints in front of it. |
-| `os` | string | always | `runtime.GOOS`. |
-| `arch` | string | always | `runtime.GOARCH`. |
-| `goVersion` | string | always | Build toolchain version. |
+| `os` | string | always | Target operating system (`std::env::consts::OS`). |
+| `arch` | string | always | Target CPU architecture (`std::env::consts::ARCH`). |
+| `rustVersion` | string | always | Rust compiler version used to build the binary. |
 | `configPath` | string | always | Config file path used (existing or default). |
 | `workspace` | string | always | Workspace directory that was checked. |
 | `durationMs` | integer | always | Elapsed milliseconds; not stable. |

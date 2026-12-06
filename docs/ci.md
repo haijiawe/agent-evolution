@@ -13,6 +13,7 @@
 | `sandbox-macos` | macos-latest | 在真实内核上跑 `crates/sandbox/tests/macos.rs`：模式矩阵、写范围、`read-only`、`extra_write`、网络两个方向 |
 | `lint` | ubuntu-latest | 在当前 stable 上跑 `cargo fmt --check` 和 `cargo clippy --workspace --all-targets -- -D warnings` |
 | `web` | ubuntu-latest | Node 26.14.0：`npm ci`、`tsc --noEmit`、`vitest run`、`vite build`，以及 `web/scripts/bundle-budget.cjs` 的三条上限（首屏 600 KiB gzip / 700,000 字节 raw，懒加载那一组 1600 KiB gzip） |
+| `browser` | windows-latest | Node 26.14.0 构建 `web/dist`，Rust 1.100.1 构建 CLI，再跑真实 Chrome 的 `tests/browser/check.mjs`；只在 `web/` 或 Rust 改动时开 |
 
 那三条上限里只有 gzip 那条是承诺，另外两条不是同一类数字——脚本头部逐条写明了它们的来历（raw 那条写下时首屏是 403,076 字节，此后没有人重新反推过）。2026-11-24 在这台机器上实测：把英文表拆成独立 chunk 之后首屏是 **698,275 raw / 213,633 gzip，三条都过**；拆分之前是 752,225 raw，raw 那条超。数字与来历记在 [web/README.md](../web/README.md)。余量只剩 1,725 字节，所以两条根子上的出路（给静态资源发 gzip，或者重新反推 raw 这条线）仍然没做。
 
@@ -33,6 +34,8 @@
 `sandbox-macos` 是这一切存在的原因。按 Linux 十倍的费率，它比另外四个作业加起来还贵，而它只可能在它测的那两个 crate 内部失败。`release.yml` 没动：打标签照样构建一切。
 
 仓库现在是公开的，成本问题因此彻底消失：标准 GitHub 托管 runner 对公开仓库免费，所以那 2,000 分钟的池子不再限制 CI 能做什么。上面两处削减照样留着。一次文档提交去买五个操作系统，是无意义地烧算力，不管是不是别人付钱；而 `sandbox-macos` 对它测的那两个 crate 之外的改动，本来也没什么可说的。计费的历史留着，因为它解释了门禁为什么长成现在这样。
+
+`browser` 是 2026-12-06 新增的作业：详情面板改版后旧选择器全部失配，而当时的浏览器门禁只在本机 opt-in，CI 看不到。本地 Windows + Chrome 已经跑通这条门禁；托管 `windows-latest` 的首次运行要等下一次推送才会发生，本文不把它写成已验证。
 
 失败的方向是刻意的。`changes` 作业跑在 `set -eu` 下，所以那里出错会让整次运行失败，而不是悄悄跳过门禁；当它找不到基线提交时——新分支、强推、手动触发——它会退回 `git ls-files`，于是每个作业都开。一个被跳过的作业，只有在 diff 证明它对这个改动无话可说时才可接受。
 

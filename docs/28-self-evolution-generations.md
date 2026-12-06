@@ -177,7 +177,7 @@ gen-0004 让 `self habit` 能提出 H1–H4，也让 `self repair` 能在隔离�
 
 - **`crates/cli/src/habit/mod.rs`**（当时还是单文件 `habit.rs`）：`Friction` 增加 `count`（长回合数、拒绝数、未分类错误
   数等原始计数）；`--friction H1…H5` 可以选择 brief 写哪一条，且必须与 `--brief` 同用。
-- **`crates/cli/src/selfcmd.rs`**：新增 `habit_evolve` 与 `HABIT_EVOLVE_USAGE`。它复用
+- **`crates/cli/src/selfcmd/`**：新增 `habit_evolve` 与 `HABIT_EVOLVE_USAGE`。它复用
   `habit::run` 生成 `report.json` / `brief.md`，解析 JSON 选摩擦，再拼
   `self repair <brief> --from-habit --json`。`--dry-run` 只选摩擦、写 brief，不调模型。
 - **`repair --from-habit`**：修复 prompt 从“修 failed check”改成“实现 brief 里的

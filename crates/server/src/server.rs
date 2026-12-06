@@ -548,6 +548,7 @@ fn load_or_create_token(data_dir: &Path) -> Result<String> {
     file.sync_all()?;
     drop(file);
     fs::rename(&temp, &path)?;
+    restrict_token_permissions(&path);
     Ok(token)
 }
 
@@ -558,7 +559,36 @@ fn restrict_token_permissions(path: &Path) {
 }
 
 #[cfg(not(unix))]
-fn restrict_token_permissions(_path: &Path) {}
+fn restrict_token_permissions(path: &Path) {
+    // Windows has no mode bits. The file lives under the user's profile (so it
+    // normally inherits a user-only DACL), but an explicitly moved or shared
+    // data directory could inherit wider access. Replace inheritance with one
+    // full-control ACE for the current account. `icacls` is present on every
+    // supported Windows host; a failure leaves the inherited DACL in place and
+    // is not fatal to starting the server.
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() {
+        return;
+    }
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let identity = if domain.is_empty() {
+        user
+    } else {
+        format!("{domain}\\{user}")
+    };
+    let _ = Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{identity}:F"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
 
 // ---------------------------------------------------------------------------
 // Session state, re-derived from the log on every request. There is no cache:

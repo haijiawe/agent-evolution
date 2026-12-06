@@ -29,6 +29,8 @@ export interface DeliveryPanelProps {
   publish?: (session: string, request: PublishRequest) => Promise<PublishAccepted>;
   /** Omitted on a mount that must not touch the credential store. */
   credential?: CredentialApi;
+  /** 右栏详情页里这是当前分面，默认展开；对话底部那条旧卡片保持收起。 */
+  defaultOpen?: boolean;
 }
 
 function when(millis: number): string {
@@ -375,7 +377,8 @@ function CredentialBox({
   );
 }
 
-export function DeliveryPanel({ report, error, sessionId, publish, credential }: DeliveryPanelProps) {
+export function DeliveryPanel({ report, error, sessionId, publish, credential, defaultOpen = false }: DeliveryPanelProps) {
+  const [open, setOpen] = useState(defaultOpen);
   const [accepted, setAccepted] = useState<PublishAccepted | null>(null);
   const [credentialStatus, setCredentialStatus] = useState<GithubCredentialStatus | null>(null);
   const [credentialError, setCredentialError] = useState<string | null>(null);
@@ -405,8 +408,14 @@ export function DeliveryPanel({ report, error, sessionId, publish, credential }:
   const hasPr = report?.pullRequest !== undefined;
   const hasSavedToken = credentialStatus?.saved === true;
   return (
-    <details className="delivery" data-testid="delivery-panel">
-      <summary className="delivery-summary">
+    <details className="delivery" data-testid="delivery-panel" open={open}>
+      <summary
+        className="delivery-summary"
+        onClick={(event) => {
+          event.preventDefault();
+          setOpen((previous) => !previous);
+        }}
+      >
         {ui('交付检查')}
         {hasVerify || hasPr ? (
           <span className="delivery-badge">

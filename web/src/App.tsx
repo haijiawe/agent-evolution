@@ -428,6 +428,7 @@ export function App({ baseUrl }: AppProps) {
   const [filesSlot, setFilesSlot] = useState<HTMLElement | null>(null);
   const [planSlot, setPlanSlot] = useState<HTMLElement | null>(null);
   const [planSummarySlot, setPlanSummarySlot] = useState<HTMLElement | null>(null);
+  const [detailsSlot, setDetailsSlot] = useState<HTMLElement | null>(null);
   const wide = useWideLayout();
 
   // Auto-collapse is applied when the window crosses the breakpoint, not on
@@ -574,6 +575,23 @@ export function App({ baseUrl }: AppProps) {
     }, 0);
   }, [docks, sessionId, wide]);
 
+  // 会话头「详情」是这组面板的新入口：它不再蹲在对话底部，而是右栏的一页。
+  // 窄屏走滑出层，宽屏就展开轨道；焦点落在页签上，不丢在 body。
+  const openDetailsPanel = useCallback(() => {
+    if (sessionId === '') return;
+    dockTouched.current.add(sessionId);
+    if (wide) {
+      docks.setOpen(sessionId, true);
+    } else {
+      setDockMounted(true);
+      setCompactDockOpen(true);
+    }
+    docks.setActive(sessionId, 'details');
+    window.setTimeout(() => {
+      document.getElementById('dock-tab-details')?.focus();
+    }, 0);
+  }, [docks, sessionId, wide]);
+
   const openChangesPanel = useCallback(() => {
     if (sessionId === '') return;
     // The reader asked for the per-turn list from the chat footer: open the
@@ -694,6 +712,7 @@ export function App({ baseUrl }: AppProps) {
                     }}
                   />
                 }
+                details={<div className="dock-details-slot" ref={setDetailsSlot} />}
                 planSummary={<div className="dock-plan-summary-slot" ref={setPlanSummarySlot} />}
                 // 两个都按会话 id 加 key：它们各自持有 WS 连接与 store，换会话必须重挂载，
                 // 否则新会话会接着用上一个会话的终端和手稿目录。
@@ -726,6 +745,8 @@ export function App({ baseUrl }: AppProps) {
               {...(terminalStore === null ? {} : { terminalStore })}
               planSlot={planSlot}
               planSummarySlot={planSummarySlot}
+              detailsSlot={detailsSlot}
+              onOpenDetails={openDetailsPanel}
               onOpenPlan={openPlanPanel}
               onOpenChanges={openChangesPanel}
               onWorkbenchKnown={onWorkbenchKnown}

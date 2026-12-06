@@ -151,24 +151,24 @@
   text-align: center;
 }
 
-/* A 320px slide-over cannot fit five full-size labelled tabs beside the close
- * button. Tighten the type and padding instead of dropping the labels: five
- * glyphs alone leave a sighted user guessing which panel "▤" means. At 10px
- * the five Chinese labels plus glyphs still measure under 270px, which the
- * browser gate checks at 320. */
+/* A 320px slide-over cannot fit six full-size labelled tabs beside the close
+ * button. Tighten the type and padding; once the labels plus glyphs no longer
+ * fit, drop the glyph rather than the label: a sighted user can read "详情",
+ * but cannot guess which panel "◎" means. The browser gate checks that every
+ * tab stays inside the 320px viewport. */
 @container work-surface (max-width: 520px) {
-  .dock-header {
+  .dock-panel .dock-header {
     gap: 4px;
     padding: 6px;
   }
 
-  .dock-tab {
-    gap: 3px;
-    padding: 7px 5px;
+  .dock-panel .dock-header .dock-tab {
+    gap: 0;
+    padding: 7px 4px;
     font-size: 10px;
   }
 
-  .dock-tab-glyph {
-    font-size: 13px;
+  .dock-panel .dock-header .dock-tab-glyph {
+    display: none;
   }
 }

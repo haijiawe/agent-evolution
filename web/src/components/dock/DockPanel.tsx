@@ -28,6 +28,7 @@ export interface DockPanelProps {
   manuscript?: ReactNode;
   plan?: ReactNode;
   presents?: ReactNode;
+  details?: ReactNode;
   browser?: ReactNode;
   /**
    * A compact, always-on strip above the panel stage. The plan summary belongs
@@ -51,6 +52,7 @@ const META: Record<DockTab, TabMeta> = {
   manuscript: { label: 'dyn.3c35e03be7', glyph: '✎' },
   plan: { label: 'ui.c17bb5de3f', glyph: '☑' },
   presents: { label: 'ui.presents.tab', glyph: '◈' },
+  details: { label: 'ui.sessionDetails', glyph: '◎' },
   browser: { label: 'dyn.88d650dd4f', glyph: '◫' },
 };
 
@@ -71,6 +73,7 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
     manuscript,
     plan,
     presents,
+    details,
     browser,
     planSummary,
     overlay = false,
@@ -143,6 +146,8 @@ export function DockPanel(props: DockPanelProps): React.JSX.Element {
         return plan;
       case 'presents':
         return presents;
+      case 'details':
+        return details;
       case 'browser':
         return browser;
     }

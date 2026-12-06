@@ -58,6 +58,6 @@ node tests/browser/check.mjs
 7. 浏览器控制台没有未捕获异常；React StrictMode 拆掉第一根 socket 造成的 `ERR_CONNECTION_ABORTED` 是唯一被忽略的网络错误，而且必须先看到一次成功的 `101`；
 8. 设置页的可访问性审计、环境诊断入口与搜索索引重建各走一遍。
 
-两张 PNG 默认写到 `audit/browser-gate/`，文件名带时间戳。退出码 `0` 全过、`1` 失败或找不到浏览器、`2` 用法错误；**找不到浏览器按失败处理，不按跳过处理**。`make browser-check` 与 `pwsh -File check.ps1 -Browser` 是同一门禁的两个入口；前者未在本机实测（本机没有 `make`），后者在本机实测。默认的 `check` 不跑它，因为 CI 镜像不保证有 Chromium。`check.ps1 -Browser` 现在先把 Edge 跑一遍，再把 Chrome 跑一遍（两步各自计失败）；之后还会跑 `cargo run -q -p agent-evolution-tool --offline --example browser_check`，这条示例走内置 `browser_check` 工具，证明 Agent 也能打开页面、点按、输入、截图并读控制台。
+两张 PNG 默认写到 `target/browser-gate/`，文件名带时间戳。退出码 `0` 全过、`1` 失败或找不到浏览器、`2` 用法错误；**找不到浏览器按失败处理，不按跳过处理**。`make browser-check` 与 `pwsh -File check.ps1 -Browser` 是同一门禁的两个入口；前者未在本机实测（本机没有 `make`），后者在本机实测。默认的 `check` 不跑它，因为 CI 镜像不保证有 Chromium。`check.ps1 -Browser` 现在先把 Edge 跑一遍，再把 Chrome 跑一遍（两步各自计失败）；之后还会跑 `cargo run -q -p agent-evolution-tool --offline --example browser_check`，这条示例走内置 `browser_check` 工具，证明 Agent 也能打开页面、点按、输入、截图并读控制台。
 
 边界照旧：只在本机 Windows 上跑过 Edge 与 Chrome，没有 Firefox/Safari 矩阵。回合与审批由门禁自带的脚本化 OpenAI 兼容 provider 驱动，只证明浏览器到真实服务、日志和工具执行的路径，不评价模型质量；审批只覆盖一个 `fs_write` 外路径分支，不是所有工具。`browser_check` 也不是通用浏览器：默认只接受 loopback/工作区 `file://`，显式 `allowRemote:true` 才接受普通 `http(s)`（最终重定向仍必须是无 userinfo 的 `http(s)`），持久会话与任意 JS 求值都不在工具里。详细说明与临时目录排查见 [../tests/browser/README.md](../tests/browser/README.md)。

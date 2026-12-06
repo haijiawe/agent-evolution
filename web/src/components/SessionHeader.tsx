@@ -59,6 +59,8 @@ export interface SessionHeaderProps {
   onRename?(title: string): void;
   /** The Morrow panels promoted into the production shell. */
   onOpenSearch?(): void;
+  /** 打开右栏的「详情」页：工具、子代理、交付、成本和团队。 */
+  onOpenDetails?(): void;
   onOpenMemory?(): void;
   onOpenSchedules?(): void;
   onOpenGoal?(): void;
@@ -82,6 +84,7 @@ export function SessionHeader({
   onSwitch,
   onRename,
   onOpenSearch,
+  onOpenDetails,
   onOpenMemory,
   onOpenSchedules,
   onOpenGoal,
@@ -175,6 +178,7 @@ export function SessionHeader({
       </span>
 
       {(onOpenSearch !== undefined ||
+        onOpenDetails !== undefined ||
         onOpenMemory !== undefined ||
         onOpenSchedules !== undefined ||
         onOpenGoal !== undefined ||
@@ -191,6 +195,18 @@ export function SessionHeader({
               onClick={onOpenSearch}
             >
               {ui('搜索')}
+            </button>
+          )}
+          {onOpenDetails !== undefined && (
+            <button
+              type="button"
+              className="button button-ghost hs-tool"
+              data-testid="session-open-details"
+              title={ui('ui.sessionDetails.title')}
+              aria-label={ui('ui.sessionDetails.title')}
+              onClick={onOpenDetails}
+            >
+              {ui('ui.sessionDetails')}
             </button>
           )}
           {onOpenMemory !== undefined && (

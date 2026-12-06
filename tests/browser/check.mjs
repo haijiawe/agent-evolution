@@ -46,7 +46,7 @@ it in a real headless Chromium browser, and checks the browser-only contracts.
 Flags:
   --binary <path>        agent-evolution executable (default: $AGENT_EVOLUTION_BIN, then cargo target)
   --browser <path>       Chromium executable (default: Edge or Chrome on this host)
-  --screenshot-dir <dir> where PNG evidence is written (default: audit/browser-gate)
+  --screenshot-dir <dir> where PNG evidence is written (default: target/browser-gate)
   --timeout-ms <n>       per-step timeout, 1000..120000 (default: 15000)
   --keep                 keep the temporary home, workspace and browser profile
   --json                 print one JSON object on success instead of the human report
@@ -96,7 +96,7 @@ function parseArgs(argv) {
   const opts = {
     binary: process.env.AGENT_EVOLUTION_BIN || '',
     browser: process.env.AGENT_EVOLUTION_BROWSER || '',
-    screenshotDir: path.join(ROOT, 'audit', 'browser-gate'),
+    screenshotDir: path.join(ROOT, 'target', 'browser-gate'),
     timeoutMs: 15_000,
     keep: false,
     json: false,
@@ -145,7 +145,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function agent-evolutionBinary(explicit) {
+function agentEvolutionBinary(explicit) {
   if (explicit) {
     if (!fs.existsSync(explicit)) fail(`browser-check: binary not found: ${explicit}`);
     return path.resolve(explicit);
@@ -864,6 +864,28 @@ async function assertUi(cdp, timeoutMs) {
   return `ui title=${JSON.stringify(title)} status=${JSON.stringify(status)} dock=${openWidth}px`;
 }
 
+async function assertEditorLoads(cdp, timeoutMs) {
+  const path = await cdp.evaluate(`(() => {
+    const row = document.querySelector('.wb-row-file');
+    if (!row) return '';
+    const label = row.getAttribute('title') || row.textContent || '';
+    row.click();
+    return label;
+  })()`);
+  if (!path) fail('browser-check: the workbench file tree has no file to open');
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.monaco-editor') !== null`,
+    timeoutMs,
+    'the Monaco editor after opening a file',
+  );
+  const text = await cdp.evaluate(
+    `(document.querySelector('.monaco-editor')?.innerText || '').trim()`,
+  );
+  if (!text) fail('browser-check: the Monaco editor mounted but rendered no text');
+  return `editor file=${JSON.stringify(path)} text=${text.length} chars`;
+}
+
 async function waitForExpression(cdp, expression, timeoutMs, label) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -1460,60 +1482,78 @@ async function assertPresentPreview(cdp, timeoutMs) {
   return `present preview ${PRESENT_FILE} markdown`;
 }
 
-async function assertDeliveryAndTeams(cdp, timeoutMs) {
-  // The footer used to be four siblings with four paddings: the tools strip sat
-  // outside the card, subagents had 14px of its own, and the three disclosures
-  // were native rows. They are one card now; pin containment and the shared row
-  // geometry here because jsdom cannot measure either.
-  const footer = await cdp.evaluate(`(() => {
-    const card = document.querySelector('.session-details');
-    if (!card) return { ok: false, why: 'no .session-details card' };
-    const parts = {
-      tools: '.capabilities',
-      subagents: '.subagents',
-      delivery: '.delivery',
-      usage: '.session-usage',
-      teams: '.session-teams',
-    };
-    const missing = Object.entries(parts)
-      .filter(([, selector]) => card.querySelector(selector) === null)
-      .map(([name]) => name);
-    const rows = [
-      card.querySelector('.capability-summary'),
-      card.querySelector('.subagents-head'),
-      card.querySelector('.delivery-summary'),
-      card.querySelector('.session-usage-summary'),
-      card.querySelector('.session-teams-summary'),
-    ].filter((el) => el !== null);
-    const rects = rows.map((el) => {
-      const r = el.getBoundingClientRect();
-      return { left: Math.round(r.left), height: Math.round(r.height) };
-    });
-    return {
-      ok: missing.length === 0 && rows.length === 5,
-      why: missing.length === 0 ? '' : 'missing inside card: ' + missing.join(', '),
-      missing,
-      rows: rects,
-    };
+/**
+ * The five detail panels live in the right dock now, behind one tab. Open the
+ * dock page first; every assertion below starts from this shared entry so a
+ * closed dock is not mistaken for a missing control.
+ */
+async function openSessionDetails(cdp, timeoutMs) {
+  const opened = await cdp.evaluate(`(() => {
+    const button = document.querySelector('[data-testid="session-open-details"]');
+    if (!button) return false;
+    button.click();
+    return true;
   })()`);
-  if (!footer.ok) {
-    fail(`browser-check: session footer is not one card: ${JSON.stringify(footer)}`);
+  if (!opened) fail('browser-check: the session details button is missing');
+  await waitSelector(cdp, '[data-testid="session-details-tab-tools"]', timeoutMs, 'session details tabs');
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.session-details-page') !== null`,
+    timeoutMs,
+    'the session details page',
+  );
+}
+
+async function openDetailSection(cdp, section, timeoutMs) {
+  const selector = `[data-testid="session-details-tab-${section}"]`;
+  await waitSelector(cdp, selector, timeoutMs, `the ${section} details tab`);
+  const selected = await cdp.evaluate(
+    `document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-selected') === 'true'`,
+  );
+  if (!selected) {
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`);
   }
-  const left = footer.rows[0].left;
-  const uneven = footer.rows.filter((row) => Math.abs(row.left - left) > 1 || Math.abs(row.height - 34) > 1);
-  if (uneven.length > 0) {
-    fail(`browser-check: footer rows do not share a left edge and 34px height: ${JSON.stringify(footer.rows)}`);
+  await waitForExpression(
+    cdp,
+    `document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-selected') === 'true'`,
+    timeoutMs,
+    `the ${section} details tab to be selected`,
+  );
+  const panel = `[data-testid="session-details-panel-${section}"]`;
+  await waitSelector(cdp, panel, timeoutMs, `the ${section} details panel`);
+  await waitVisible(cdp, panel, timeoutMs, `the ${section} details panel`);
+}
+
+async function assertDeliveryAndTeams(cdp, timeoutMs) {
+  await openSessionDetails(cdp, timeoutMs);
+  const tabs = await cdp.evaluate(`(() => {
+    const list = document.querySelector('.session-details-page [role="tablist"]');
+    if (!list) return { ok: false, why: 'no details tablist' };
+    const names = Array.from(list.querySelectorAll('[role="tab"]')).map((node) =>
+      (node.textContent || '').trim(),
+    );
+    const selected = list.querySelector('[role="tab"][aria-selected="true"]');
+    return { ok: names.length === 5 && selected !== null, names };
+  })()`);
+  if (!tabs.ok) {
+    fail(`browser-check: session details tabs: ${JSON.stringify(tabs)}`);
   }
 
+  await openDetailSection(cdp, 'delivery', timeoutMs);
   const delivery = '[data-testid="delivery-panel"]';
   await waitSelector(cdp, delivery, timeoutMs, 'delivery panel');
-  const summary = await cdp.evaluate(
-    `(document.querySelector(${JSON.stringify(delivery)} + ' > summary')?.innerText || '').trim()`,
+  const opened = await cdp.evaluate(
+    `document.querySelector(${JSON.stringify(delivery)})?.hasAttribute('open') === true`,
   );
-  if (!summary.includes('交付检查')) {
-    fail(`browser-check: delivery panel summary is ${JSON.stringify(summary)}`);
+  if (!opened) {
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(delivery)} + ' > summary').click(); true`);
   }
-  await cdp.evaluate(`document.querySelector(${JSON.stringify(delivery)} + ' > summary').click(); true`);
+  await waitForExpression(
+    cdp,
+    `document.querySelector(${JSON.stringify(delivery)})?.hasAttribute('open') === true`,
+    timeoutMs,
+    'the delivery panel to be open',
+  );
   await waitForExpression(
     cdp,
     `(document.querySelector(${JSON.stringify(delivery)})?.innerText || '').includes('还没有记录')`,
@@ -1534,6 +1574,12 @@ async function assertDeliveryAndTeams(cdp, timeoutMs) {
       fail(`browser-check: delivery panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(deliveryText.slice(0, 300))}`);
     }
   }
+  await waitForExpression(
+    cdp,
+    `/^(已保存|未保存) · windows-credential-manager$/.test((document.querySelector('[data-testid="github-credential-status"]')?.innerText || '').trim())`,
+    timeoutMs,
+    'the credential status',
+  );
   const credentialStatus = await cdp.evaluate(
     `(document.querySelector('[data-testid="github-credential-status"]')?.innerText || '').trim()`,
   );
@@ -1547,14 +1593,12 @@ async function assertDeliveryAndTeams(cdp, timeoutMs) {
     fail('browser-check: the saved-credential input is not rendered beside the PR form');
   }
 
-  const teams = '.session-teams';
-  await waitSelector(cdp, `${teams} > summary`, timeoutMs, 'team boards summary');
-  await cdp.evaluate(`document.querySelector(${JSON.stringify(`${teams} > summary`)}).click(); true`);
+  await openDetailSection(cdp, 'teams', timeoutMs);
   await waitSelector(cdp, '.teams-dispatch', timeoutMs, 'team dispatch form');
   const teamsText = await cdp.evaluate(
-    `(document.querySelector(${JSON.stringify(teams)})?.innerText || '').trim()`,
+    `(document.querySelector('.teams')?.innerText || '').trim()`,
   );
-  for (const expected of ['团队工作板', '队伍', '派工']) {
+  for (const expected of ['团队任务板', '队伍', '派工']) {
     if (!teamsText.includes(expected)) {
       fail(`browser-check: team boards did not show ${JSON.stringify(expected)}: ${JSON.stringify(teamsText.slice(0, 300))}`);
     }
@@ -1566,17 +1610,19 @@ async function assertDeliveryAndTeams(cdp, timeoutMs) {
   if (!rosterWired) {
     fail('browser-check: the team dispatch input is not wired to the roster datalist');
   }
-  return 'delivery empty read-only panel; team boards roster datalist and dispatch form';
+  return `details tabs ${tabs.names.join(' / ')}; delivery empty read-only panel; team boards roster datalist and dispatch form`;
 }
 
 /**
  * The subagent window is the one surface where the browser must read a second
  * session log without replacing the first. Create a real child through the
- * footer form, open its transcript from the row, and pin both facts: the child
+ * details panel, open its transcript from the row, and pin both facts: the child
  * prompt is visible in the window, and the parent transcript still has width
  * behind it. jsdom can prove neither the second log read nor the geometry.
  */
 async function assertSubagentWindow(cdp, timeoutMs, screenshotDir) {
+  await openSessionDetails(cdp, timeoutMs);
+  await openDetailSection(cdp, 'subagents', timeoutMs);
   const spawn = await cdp.evaluate(`(() => {
     const button = Array.from(document.querySelectorAll('.subagents button'))
       .find((node) => (node.textContent || '').trim() === '新建子代理');
@@ -1963,7 +2009,7 @@ async function assertNarrow(cdp, timeoutMs) {
   return 'narrow 700px drawer button visible; right slide-over opens and closes; forms fit';
 }
 
-/// A phone-width chat column is where the six session tools stop fitting on one
+/// A phone-width chat column is where the session tools stop fitting on one
 /// row and the reading-mode segment used to squeeze "Detailed" out of its own
 /// overflow box. Both are layout contracts, not cosmetic preferences: every
 /// control must stay inside the viewport and every reading mode must be whole.
@@ -2032,12 +2078,12 @@ async function assertPhone(cdp, timeoutMs) {
           const s = getComputedStyle(el);
           return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height), flex: s.flex, minH: s.minHeight };
         };
-        return { task: one('.task-bar'), detail: one('.transcript-detail-bar'), host: one('.chatview-host') };
+        return { task: one('.task-bar'), detail: one('.transcript-detail-bar'), host: one('.chatview-host'), status: one('.status-bar') };
       })(),
     };
   })()`);
-  if (layout.tools !== 6) {
-    fail(`browser-check: phone header rendered ${layout.tools} of 6 session tools: ${JSON.stringify(layout)}`);
+  if (layout.tools !== 7) {
+    fail(`browser-check: phone header rendered ${layout.tools} of 7 session tools: ${JSON.stringify(layout)}`);
   }
   if (layout.toolsClipped.length > 0) {
     fail(`browser-check: phone header clips session tools: ${JSON.stringify(layout)}`);
@@ -2064,12 +2110,24 @@ async function assertPhone(cdp, timeoutMs) {
   if (layout.composer.top < layout.head.bottom - 1) {
     fail(`browser-check: phone composer covers the session header: ${JSON.stringify(layout)}`);
   }
-  if (layout.composer.bottom > layout.viewportHeight + 1 || layout.composer.bottom < layout.viewportHeight - 2) {
-    fail(`browser-check: phone composer is not sitting on the viewport edge: ${JSON.stringify(layout)}`);
+  if (layout.composer.bottom > layout.viewportHeight + 1) {
+    fail(`browser-check: phone composer overflows the viewport: ${JSON.stringify(layout)}`);
+  }
+  if (bars.status === null) {
+    fail(`browser-check: phone status bar is missing: ${JSON.stringify(layout)}`);
+  } else {
+    if (bars.status.bottom < layout.viewportHeight - 2 || bars.status.bottom > layout.viewportHeight + 1) {
+      fail(`browser-check: phone status bar is not sitting on the viewport edge: ${JSON.stringify(layout)}`);
+    }
+    // The composer card keeps a small breathing gap above the status bar; it
+    // must not float halfway up the page nor overlap the bar.
+    if (layout.composer.bottom > bars.status.top + 1 || layout.composer.bottom < bars.status.top - 16) {
+      fail(`browser-check: phone composer is not sitting on the status bar: ${JSON.stringify(layout)}`);
+    }
   }
   // The phone header keeps one visible entry to the slide-over; inside it the
-  // five tabs lose their labels, so each tab must still carry an accessible
-  // name and the close button must return focus to the toggle.
+  // six tabs lose their glyphs, so each tab must still carry a readable label
+  // and an accessible name, and the close button must return focus to the toggle.
   await waitVisible(cdp, '[data-testid="session-right-toggle"]', timeoutMs, 'phone right toggle');
   await cdp.evaluate(`(() => {
     const el = document.querySelector('[data-testid="session-right-toggle"]');
@@ -2101,9 +2159,13 @@ async function assertPhone(cdp, timeoutMs) {
       }).length,
       close: close !== null && close.getBoundingClientRect().width > 0,
       focus: document.activeElement?.getAttribute('data-testid') || '',
+      rects: tabs.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { testid: el.getAttribute('data-testid'), label: (el.getAttribute('aria-label') || '').trim(), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) };
+      }),
     };
   })()`);
-  if (dock.tabs !== 5 || dock.unnamed > 0 || dock.clipped > 0 || !dock.close) {
+  if (dock.tabs !== 6 || dock.unnamed > 0 || dock.clipped > 0 || !dock.close) {
     fail(`browser-check: the phone right slide-over is not usable: ${JSON.stringify(dock)}`);
   }
   if (dock.focus !== 'dock-close') {
@@ -2121,7 +2183,7 @@ async function assertPhone(cdp, timeoutMs) {
     timeoutMs,
     'the phone right slide-over to close and return focus',
   );
-  return 'phone 320px header wraps all six tools; right slide-over opens and closes; composer holds the floor';
+  return 'phone 320px header wraps all seven tools; right slide-over opens and closes; composer holds the floor';
 }
 
 /**
@@ -2130,6 +2192,8 @@ async function assertPhone(cdp, timeoutMs) {
  * that clips its close button on a phone is not a window, it is a trap.
  */
 async function assertSubagentWindowPhone(cdp, timeoutMs, screenshotDir) {
+  await openSessionDetails(cdp, timeoutMs);
+  await openDetailSection(cdp, 'subagents', timeoutMs);
   const opened = await cdp.evaluate(`(() => {
     const button = document.querySelector('.subagent-open');
     if (!button) return false;
@@ -2235,7 +2299,7 @@ async function main() {
     fail('browser-check: Node 22+ is required (global WebSocket is missing)');
   }
 
-  const binary = agent-evolutionBinary(opts.binary);
+  const binary = agentEvolutionBinary(opts.binary);
   const browser = browserBinary(opts.browser);
   const temp = temporaryRoot();
   const workspace = path.join(temp, 'workspace');
@@ -2294,6 +2358,7 @@ async function main() {
     checks.push(await assertCookie(cdp, opts.timeoutMs));
     checks.push(await assertWebSocket(cdp, opts.timeoutMs));
     checks.push(await assertUi(cdp, opts.timeoutMs));
+    checks.push(await assertEditorLoads(cdp, opts.timeoutMs));
     checks.push(await assertSubagentWindow(cdp, opts.timeoutMs, evidenceDir));
     checks.push(await assertAccessibility(cdp));
     checks.push(await assertDiagnostics(cdp, opts.timeoutMs));

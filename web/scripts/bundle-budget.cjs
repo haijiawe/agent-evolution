@@ -5,8 +5,8 @@
 // it statically imports, and it is held to the documented 600 KiB gzip.
 //
 // Monaco is different: it is a dynamic `import()`, so it is not fetched until
-// somebody opens a file, and its 90-odd chunks are grammar definitions loaded
-// per language. Counting it against the eager budget would either delete the
+// somebody opens a file, and its grammar chunks are loaded per language.
+// Counting it against the eager budget would either delete the
 // budget or forbid the editor; both are worse than naming the second number.
 // So the lazy set gets its own ceiling, printed on every run, and the eager
 // number stays the one the design document promises.
@@ -32,8 +32,9 @@
 //                        size to this. It is kept because it is the number that
 //                        would apply the moment the server learns to compress;
 //                        today it is the looser of the two gates.
-//                        Measured 2026-11-26: 208480 of 614400, i.e. 34%.
-//   eagerRaw  2019227  — **derived, not chosen** (re-derived 2026-11-26). The
+//                        Measured 2026-12-06: 246168 of 614400, i.e. 40%.
+//   eagerRaw  2006851  — **derived, not chosen** (re-derived 2026-12-06 after
+//                        the Monaco entry stopped pulling every language). The
 //                        old value was 700000, written down when the bundle
 //                        measured 403076 and never revisited; it was 3x stricter
 //                        than the gzip promise sitting next to it, and it forced
@@ -42,15 +43,17 @@
 //
 //                        This value is the gzip promise divided by the measured
 //                        compression ratio of the current eager set: 614400 /
-//                        0.3043 = 2019227. The ratio is computed, not guessed —
+//                        0.3062 = 2006851. The ratio is computed, not guessed —
 //                        see `--print-ratio`. It says: hold the same bytes this
 //                        build already gzips to under 600 KiB. Editing this
 //                        number is therefore editing the promise, which is the
 //                        honest way to change it if the promise itself changes.
 //
-//                        Measured 2026-11-26: 685170 of 2019227, i.e. 34%.
+//                        Measured 2026-12-06: 804073 of 2006851, i.e. 40%.
 //   totalGzip  1600 KiB — the lazy set (Monaco and its grammars, fetched only
 //                        when a file is opened).
+//                        Measured 2026-12-06: 1369943 of 1638400, i.e. 84%,
+//                        16% headroom.
 //
 // What this gate is for: it caught the 752225 regression when the English table
 // was still eager, and that fix — moving 54 KB into a dynamic chunk — is exactly
@@ -73,7 +76,7 @@ const KIB = 1024;
 const LIMITS = {
   eagerGzip: 600 * KIB,
   // Derived from the gzip promise and the measured ratio; see the header.
-  eagerRaw: 2019227,
+  eagerRaw: 2006851,
   totalGzip: 1600 * KIB,
 };
 

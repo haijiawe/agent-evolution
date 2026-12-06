@@ -115,12 +115,12 @@ agent-evolution <command> [flags]
 stdout，恰好一行：
 
 ```text
-agent-evolution 0.2.1 (unknown) windows/amd64 go1.27.0
+agent-evolution 0.2.1 (unknown) windows/amd64 rustc 1.100.1 (20ddd0171 2026-11-25)
 ```
 
-格式：`agent-evolution {version} ({commit}) {goos}/{goarch} {goVersion}`，后面跟一个 `\n`。`{goVersion}`
-是构建这个二进制时所用的 Go 运行时版本（`runtime.Version()`）；非 Go 的重新实现应当在自己的
-运行时版本处打印它，若没有运行时版本就打印 `unknown`。不会往 stderr 写任何东西。退出码 `0`。
+格式：`agent-evolution {version} ({commit}) {os}/{arch} {rustVersion}`，后面跟一个 `\n`。`{rustVersion}`
+是构建这个二进制时所用的 Rust 编译器版本；重新实现应当在自己的运行时版本处打印它，若没有
+运行时版本就打印 `unknown`。不会往 stderr 写任何东西。退出码 `0`。
 
 ### 2.2 `agent-evolution help`
 
@@ -700,7 +700,7 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 
 逐行看结构：
 
-1. `agent-evolution {version} ({commit})  {goos}/{goarch}  {goVersion}`——三组之间是两个空格。
+1. `agent-evolution {version} ({commit})  {os}/{arch}  {rustVersion}`——三组之间是两个空格。
 2. `config     {configPath}`——标签在一个 11 列的字段里左对齐，然后是路径。没有配置文件时，
    路径是那个*本来会*被用到的路径，不是空。
 3. `workspace  {workspacePath}`——同样的 11 列标签字段。
@@ -719,15 +719,14 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 
 #### JSON 输出（`--json`）
 
-一个 JSON 对象，2 空格缩进（Go 的 `json.Encoder` 配 `SetIndent("", "  ")`），后面跟一个
-`\n`：
+一个 JSON 对象，2 空格缩进，后面跟一个 `\n`：
 
 ```json
 {
   "version": "0.2.1 (unknown)",
   "os": "windows",
   "arch": "amd64",
-  "goVersion": "go1.27.0",
+  "rustVersion": "rustc 1.100.1 (20ddd0171 2026-11-25)",
   "configPath": "C:\\Users\\Administrator\\.agent-evolution\\config.json",
   "workspace": "D:\\魔改版Agent框架\\agent-evolution",
   "durationMs": 16,
@@ -754,9 +753,9 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 | 成员 | 类型 | 出现 | 含义 |
 | --- | --- | --- | --- |
 | `version` | string | 总有 | `Version` 与 commit 组合，对这个构建恰好是 `"0.2.1 (unknown)"`。注意这是整条版本行里的第一组，不是 `--version` 打在它前面的那个裸 `0.2.1`。 |
-| `os` | string | 总有 | `runtime.GOOS`。 |
-| `arch` | string | 总有 | `runtime.GOARCH`。 |
-| `goVersion` | string | 总有 | 构建工具链版本。 |
+| `os` | string | 总有 | 目标操作系统（`std::env::consts::OS`）。 |
+| `arch` | string | 总有 | 目标 CPU 架构（`std::env::consts::ARCH`）。 |
+| `rustVersion` | string | 总有 | 构建二进制时使用的 Rust 编译器版本。 |
 | `configPath` | string | 总有 | 所使用的配置文件路径（已存在的或默认的）。 |
 | `workspace` | string | 总有 | 被检查的工作区目录。 |
 | `durationMs` | integer | 总有 | 耗时的毫秒数；不稳定。 |

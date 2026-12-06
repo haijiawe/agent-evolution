@@ -136,6 +136,24 @@ jobs:
             echo "markdown=$markdown"
           } >> "$GITHUB_OUTPUT"
 
+  # The browser gate is opt-in, but its script still has to parse. This job is
+  # deliberately tiny: a rename once produced `function agent-evolutionBinary`,
+  # which no Rust/Web test could see because the gate never ran.
+  browser-syntax:
+    name: browser gate syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+
+      - name: Parse the browser gate
+        run: node --check tests/browser/check.mjs
+
   # Markdown-only changes now cost a job, so it has to be a cheap one: no
   # toolchain, no npm, no cache to restore. `check-links.cjs` reads the index
   # with `git ls-files`, so nothing but a checkout is needed.
@@ -186,6 +204,55 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace
+
+  # The real-browser gate used to be opt-in on a developer machine, which let
+  # the details-panel rewrite break every selector without turning CI red. This
+  # job builds the same binary and the same dist the gate expects, then runs the
+  # gate against the Chrome that windows-latest already ships. It is separate
+  # from `test` so a browser-only failure names the browser, not the workspace.
+  browser:
+    name: browser gate (windows)
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install the minimum supported Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: install Node 26.14.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-browser-1.100.1-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: build web
+        working-directory: web
+        run: npm run build
+
+      - name: build the CLI
+        run: cargo build -p agent-evolution-cli
+
+      - name: run the browser gate
+        run: node tests/browser/check.mjs --binary target\debug\agent-evolution.exe
 
   # Runtime evidence for the macOS enforcer, kept out of the `test` matrix so a
   # failure names sandbox-exec instead of an unrelated workspace test. The crate

@@ -102,7 +102,7 @@ pwsh -File check.ps1 -Browser         # 全量门禁后再跑界面门禁（Edge
 它启动真实 `agent-evolution web` 二进制，用 Edge/Chrome headless + CDP 断言 cookie、WebSocket
 `101`/`agent-evolution.v1`、三列外壳与窄窗抽屉；还会从输入框发一条消息到本地脚本化 provider，
 并触发一次工作区外 `fs_write` 审批，核对 tool card、审批框和 tool result 回到模型。它把
-1440×900 与 700×900 两张 PNG 落到 `audit/browser-gate/`。`browser_check` 示例再用内置
+1440×900 与 700×900 两张 PNG 落到 `target/browser-gate/`。`browser_check` 示例再用内置
 工具打开一张临时 `file://` 页面，核对 selector/文本/click/type、截图与控制台，证明 Rust
 包装、Node helper 和本机浏览器在同一条 `Pipe` 路径上工作。找不到浏览器按失败退出，不按
 跳过。细节见 [web-ui.md](../web-ui.md) 与 [../tests/browser/README.md](../../tests/browser/README.md)。

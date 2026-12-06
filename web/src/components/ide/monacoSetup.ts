@@ -3,11 +3,13 @@
 //
 // Three decisions, each forced by something measured or by the product:
 //
-//   * The full `monaco-editor` ESM entry, not `editor.api`. `editor.api` ships
-//     the editor with none of its contributions — no find widget, no bracket
-//     matching, no context menu — and rebuilding that list by hand means hard-
-//     coding internal module paths that move between releases. The pane is an
-//     IDE's editor, so it gets the whole thing.
+//   * `edcore.main`, not the package's `monaco-editor` entry. The package entry
+//     also side-effect imports every basic language and the CSS/HTML/JSON/TS
+//     language services; the curated list below then cannot control the bundle.
+//     `edcore.main` carries all editor contributions (find, bracket matching,
+//     context menu, hover, suggest) and exports the same API, but not the
+//     language pack. It is an internal path, so the version is pinned and the
+//     bundle budget is the alarm if an upgrade moves it.
 //
 //   * Workers by Vite's `?worker` import, never the CDN. Monaco's default loader
 //     fetches its worker from a public URL; the desktop shell has no network
@@ -28,7 +30,7 @@
 // with an extension outside it is shown as plain text — visible, just not
 // coloured.
 
-import * as monaco from 'monaco-editor';
+import * as monaco from 'monaco-editor/esm/vs/editor/edcore.main';
 
 // Grammars. Each import registers one language with the same mechanism the
 // bundle would have used.

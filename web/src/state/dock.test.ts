@@ -67,11 +67,12 @@ describe('defaultDockForPack', () => {
 });
 
 describe('withGlobalDockTabs', () => {
-  it('puts the plan after the first page, presents next, and the browser last', () => {
+  it('puts the plan after the first page, presents and details next, and the browser last', () => {
     expect(withGlobalDockTabs(['files', 'terminal'])).toEqual([
       'files',
       'plan',
       'presents',
+      'details',
       'terminal',
       'browser',
     ]);
@@ -79,6 +80,7 @@ describe('withGlobalDockTabs', () => {
       'manuscript',
       'plan',
       'presents',
+      'details',
       'files',
       'browser',
     ]);
@@ -87,6 +89,7 @@ describe('withGlobalDockTabs', () => {
       'browser',
       'plan',
       'presents',
+      'details',
       'terminal',
     ]);
   });

@@ -1,11 +1,10 @@
 /*
- * The session footer: subagents, delivery, usage and team boards.
+ * 会话详情：工具、子代理、交付、成本与团队。
  *
- * These four are facts about the conversation, not conversation. They form one
- * card so the left edge, row height and disclosure affordance are identical;
- * before this file they were siblings with four different paddings, and the
- * delivery/usage rules lived in a lazy Morrow stylesheet that never loaded on
- * the production session screen.
+ * 这五块以前是对话底部的一张五行卡片。它们说的是「这个会话发生了什么」，
+ * 不是对话本身；放在正文下面会把输入框一路往下推。现在它们只占右栏的一页，
+ * 页内用一行小页签分面，纵向不再叠五行。下面这些规则同时服务旧卡片里的
+ * 折叠行与新的右栏页面，选择器保留 .session-details 作为共同祖先。
  */
 
 .session-details {
@@ -19,14 +18,106 @@
   overflow: clip;
 }
 
-.session-details > * {
+/* 右栏里的详情页：铺满 dock，不再是一张居中卡片。 */
+.dock-details-slot {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.session-details-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+.session-details-page > * {
+  border: 0;
+  background: transparent;
+}
+
+.session-details-page > * + * {
+  border-top: 0;
+}
+
+.session-details-nav {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border) !important;
+  background: var(--bg-sunken) !important;
+  scrollbar-width: thin;
+}
+
+.session-details-tab {
+  appearance: none;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.session-details-tab:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.session-details-tab[aria-selected='true'] {
+  border-color: var(--border);
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.session-details-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.session-details-panes {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.session-details-pane {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 2px 0 16px;
+}
+
+.session-details-pane[hidden] {
+  display: none;
+}
+
+.session-details:not(.session-details-page) > * {
   margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 
-.session-details > * + * {
+.session-details:not(.session-details-page) > * + * {
   border-top: 1px solid var(--border);
 }
 

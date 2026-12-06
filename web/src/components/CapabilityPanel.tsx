@@ -29,6 +29,8 @@ export interface CapabilityPanelProps {
   report?: CapabilityReport | null;
   /** Why the configured set is missing, when it is. */
   reportError?: string | null;
+  /** 右栏详情页里这是当前分面，默认展开；对话底部那条旧卡片保持收起。 */
+  defaultOpen?: boolean;
 }
 
 function PlatformNote({ sections }: { sections: readonly CapabilitySection[] }) {
@@ -99,7 +101,7 @@ function Configured({ report, error }: { report: CapabilityReport | null; error:
   );
 }
 
-export function CapabilityPanel({ names, report = null, reportError = null }: CapabilityPanelProps) {
+export function CapabilityPanel({ names, report = null, reportError = null, defaultOpen = false }: CapabilityPanelProps) {
   // 默认收起成一行摘要：读者扫一眼「工具 · N 个」就够了，清单与长解释点开
   // 才看。解释本身一句不删——它说的是真的，只是不该常驻在会话底部。
   //
@@ -107,7 +109,7 @@ export function CapabilityPanel({ names, report = null, reportError = null }: Ca
   // summary 的点击激活行为，受控写法让测试和浏览器走同一条路径；浏览器里
   // preventDefault 取消原生 toggle，状态说了算，键盘 Enter/Space 触发的
   // click 走的是同一个处理器。
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const sections: CapabilitySection[] = sectionsFor(names);
   const total = sections.reduce((count, section) => count + section.tools.length, 0);
 

@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::server::valid_session_id;
+
 /// The only wrapper version this build understands.
 const VERSION: u64 = 1;
 /// A report is a cache; one bigger than this is not a report worth reading.
@@ -63,18 +65,9 @@ pub fn read(data_dir: &Path, session: &str) -> Result<Report, Unreadable> {
     })
 }
 
-/// A session id is one path segment: the same rule the server applies before
-/// it opens `<dataDir>/sessions/<id>.jsonl`.
-fn valid_session_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 128 || id.starts_with('.') {
-        return false;
-    }
-    if id.contains('/') || id.contains('\\') || id.contains(':') {
-        return false;
-    }
-    id.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-}
+// A session id is one path segment: the same rule the server applies before
+// it opens `<dataDir>/sessions/<id>.jsonl`. The implementation lives in
+// `server.rs` so delivery, usage and the HTTP routes cannot drift apart.
 
 fn read_one(path: &PathBuf, label: &str) -> Result<Option<Value>, Unreadable> {
     let metadata = match fs::metadata(path) {

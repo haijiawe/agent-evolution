@@ -566,14 +566,8 @@
   max-width: var(--chat-content-width);
 }
 
-/* 对话下方的辅助块（子代理、交付、成本、团队）站在同一条阅读列上。
-   它们以前是四个各自带 padding 的兄弟，左缘各差十几像素；现在收进一张
-   .session-details 卡片，宽度与正文一致，边框和折叠三角只有一份。 */
-.screen-session > .session-details {
-  width: 100%;
-  max-width: var(--chat-content-width);
-  margin-inline: auto;
-}
+/* 会话详情不再站在对话下方的阅读列里：它已经搬进右栏的「详情」页。
+   这里保留这段注释是为了让下一个读到旧选择器的人知道它为什么消失。 */
 
 /* 用户消息是一张右侧的纸片：浅底、细边、右下角收一点，像被夹进稿纸里。 */
 [data-message-bubble] {

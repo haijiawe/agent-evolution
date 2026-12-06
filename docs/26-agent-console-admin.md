@@ -21,7 +21,8 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 | 定时任务创建 / 修改 / 删 / 暂停 / 排队运行 | `GET /api/schedules` 只读；`agent-evolution schedule add/remove` 能写注册表；面板已能创建、编辑、暂停/恢复、删除、为下一 tick 排队一次运行 | **已做** | 注册表仍是 `agent-evolution-schedule` 的 `tasks.json`；浏览器只排队，不自己开回合，触发仍归 `agent-evolution schedule run` |
 | Provider / 模型账号管理 | CLI 有登录、密钥、OAuth；`GET /api/providers` 读快照；设置页可切换已有线路/账号、写 API key、启动浏览器登录；`POST /api/providers/probe` 发一次最小真实请求 | **读写与探测都已做** | 写路径复用按线路与账号的受保护令牌文件与 `agent-evolution auth` 的 OAuth 流程；切换前核对 token 的 `preset`，请求时再核对一次，避免把上一条线路的 bearer 发给新 host；探测只打当前或内置线路，失败仍是 200，只回状态与固定说明 |
 | Provider 已见模型 | `GET /api/providers/models` 扫会话日志头部，按模型数不同会话 | **已做（工作区口径）** | `agent_evolution_llm` 没有 `/models` 列表 API，内置线路目录也没有模型字段；因此只报告本机真正用过的模型，不联网、不冒充供应商目录 |
-| 成本 / 上下文视图 | `GET /api/sessions/{id}/usage` 折出上游回报的 token 与最后一次上下文；会话页“成本与上下文”面板 | **已做（只报已知）** | 没有价格表就不算钱；`reportedMessages` 为零时明确显示“不可知”，不是 0 元 |
+| 成本 / 上下文视图 | `GET /api/sessions/{id}/usage` 折出上游回报的 token 与最后一次上下文；会话头「详情」打开右栏后，在「成本」分面查看 | **已做（只报已知）** | 没有价格表就不算钱；`reportedMessages` 为零时明确显示“不可知”，不是 0 元 |
+| 会话详情右栏 | 工具、子代理、交付、成本、团队五个分面收进右栏「详情」页；页内一行小页签，只有访问过的分面挂载 | **已做** | 不再占对话底部五行；交付表单和成本刷新在切页签后仍保留；没有计划或团队时各自说“没有”，不画空板 |
 | Skills / MCP 安装与启停 | `GET /api/skills`、`GET /api/mcp`；技能改名为 `SKILL.md.disabled`，MCP 写 `config.json` 的 `disabled`；安装复制本地技能目录或写 MCP 条目 | **已做（最小真实）** | 没有市场协议就不假装有：技能安装只接受本地目录，复制后必须被扫描器接受；MCP 写入加 `config.json.lock`、整份校验、`.json.bak`；不下载、不解析版本、不做签名 |
 | 工作台 `skills:` / `experts:` | 包字段早已解析并上报，但装配层不过滤 | **已做** | 装配层按非空列表裁剪 `skill` / `expert` 工具；空列表表示不限制；缺失 slug 进启动诊断；团队只在全员保留时留下 |
 | PR / CI / review queue | CLI 的 `agent-evolution pr`/`verify` 把结果写进 `<dataDir>/reports/sessions/<id>/`；`GET …/delivery` 只读；会话页有结果面板与创建 PR 表单；`POST …/pr/publish` 启动写入进程，令牌可随请求走 stdin，也可用系统凭据 | **已做** | 令牌不进 argv、环境变量、日志或回执；spawn 后的结果归 `reports/pull-requests/<session>.log`。`GET/POST/DELETE /api/github/credential` 把**一个**令牌存进 Windows Credential Manager（`agent-evolution:github:token`），状态路由只回 `available/saved/backend/note`，永不回 token；没有内置 GitHub App，也没有仓库级审批队列 |
@@ -263,7 +264,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 | 前端类型与构建 | `npm run typecheck`、`npm run build`、`npm run audit:i18n` | 通过；eager 682819 raw / 213105 gzip，未超预算 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target-p1\debug\agent-evolution.exe` | 13/13 PASS，含 `goal panel open close` |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-02_05-10-24-975-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`；门禁在关闭目标面板之后截图，所以截图证明的是外壳与窄屏，
 目标面板本身由 `PASS goal panel open close` 的文本断言证明。
 
@@ -279,7 +280,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 | 文档计数 | `node scripts/check-doc-counts.cjs` | `26 crates, 32 docs, 40 event types, 39/57/8 conformance files` |
 | 文档链接与译文 | `node scripts/check-links.cjs`、`node scripts/check-translations.cjs` | 425 条相对链接、1160 条反引号路径、3 对译文结构全部通过 |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-02_09-59-31-194-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`；门禁在关闭队列面板后截图，队列面板本身由
 `PASS inbox panel open close` 的文本断言证明（`输入队列`、`下一轮`、`下一步`、
 `没有待处理的消息`、`已被领取的消息不在这里`）。
@@ -298,7 +299,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 | 文档计数 | `node scripts/check-doc-counts.cjs` | `26 crates, 32 docs, 40 event types, 39/57/8 conformance files` |
 | 文档链接与译文 | `node scripts/check-links.cjs`、`node scripts/check-translations.cjs` | 425 条相对链接、1160 条反引号路径、3 对译文结构全部通过 |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-02_10-36-07-107-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`；门禁在关闭设置页后截图，Provider 面板本身由
 `PASS provider panel open close` 的文本断言证明（`当前进程`、`fake`、
 `由环境或令牌决定`、`环境变量`、`这一页只读`），并验证了关闭设置页后回到原会话。
@@ -329,7 +330,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 - `CredentialProbe` 现在读取 token 的 `preset` 后才报告 `token-file`；别的线路留下的
   文件、空文件、读不出的文件都报告 `missing`。只读快照仍不返回 token 值。
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-02_11-59-08-067-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`；门禁在关闭设置页后截图，Provider 写路径由
 `PASS provider panel open key write close` 的行为断言证明。该门禁只验证了
 API-key 写入与页面状态；真实外部 OAuth 授权（Anthropic/Codex/WorkBuddy 的
@@ -349,7 +350,7 @@ API-key 写入与页面状态；真实外部 OAuth 授权（Anthropic/Codex/Work
 | 格式与静态检查 | `cargo fmt --all --check`、`cargo run --offline -q -p archcheck --`、`cargo clippy --offline --workspace --all-targets -- -D warnings` | 通过；构建仍出现 `os error 145` 的增量目录清理警告，不是 lint 失败 |
 | 文档门禁 | `node scripts/check-links.cjs`、`node scripts/check-translations.cjs`、`node scripts/check-doc-counts.cjs`、`node scripts/check-protocol.cjs` | 425 条相对链接、1160 条反引号路径、3 对译文结构、57 个协议形状全部通过 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target\debug\agent-evolution.exe` | 第二次 15/15 PASS；第一次在等待审批对话框时超时，未改代码，重跑通过 |
-| 浏览器证据 | `audit/browser-gate/browser-gate-2026-12-02_12-48-41-708-1440.png` 与 `...-700.png` | 15 项全过；Provider 面板真实提交临时 key，看到“已写入”并确认输入框清空 |
+| 浏览器证据 | 旧审计归档已移除；当时还截了 `...-700.png` | 15 项全过；Provider 面板真实提交临时 key，看到“已写入”并确认输入框清空 |
 
 **这一轮验证了什么。** `oauth::tests` 覆盖：每条内置线路默认写自己的
 `<dataDir>/oauth/<canonical-line>.json`；旧 `<dataDir>/oauth.json` 只对同 `preset`
@@ -382,7 +383,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 | 前端类型与构建 | `npm run typecheck`、`npm run build`、`npm run budget` | 通过；eager 693341 raw / 215383 gzip，total 1487568 gzip，未超预算 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target\debug\agent-evolution.exe` | 15/15 PASS；`inbox panel open close` 内包含暂停、横幅、恢复三段断言 |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-03_01-47-17-941-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`。
 
 **这一轮补了什么。**
@@ -422,7 +423,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 | 前端 | `cd web; npx vitest run` | 122 个文件、1165 条测试全绿；`InboxPanel.test.tsx` 5 条 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target\debug\agent-evolution.exe` | 15/15 PASS |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-03_01-59-55-274-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`。
 
 ### 2026-12-03 PR/verify 只读结果、Team 与子代理控制
@@ -454,7 +455,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 | 前端 | `cd web; npm test` | 124 个文件、1180 条测试全绿 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target\debug\agent-evolution.exe` | 16/16 PASS；新增交付空面板与团队派工表单断言 |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-03_02-53-56-441-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`。
 
 ### 2026-12-03 名册与日志、真实子代理回合、Provider 探测、Team runner 取消
@@ -503,7 +504,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 | 前端 | `cd web; npm test` | 124 个文件、1188 条测试全绿 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target\debug\agent-evolution.exe` | 16/16 PASS；新增名册 datalist 与真实探测断言 |
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-03_03-44-03-141-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`。
 
 ### 2026-12-03 系统 GitHub 凭据
@@ -539,6 +540,6 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 以及 PR 发布在空令牌时会读取它（Admin fake 与 CLI 代码路径）。非 Windows 只有单元测试
 里的诚实 stub，尚未在 Linux CI 上编译验证。
 
-浏览器证据：`audit/browser-gate/browser-gate-2026-12-03_05-17-34-739-1440.png`
+浏览器证据已随旧审计归档移除
 与 `...-700.png`；16 项全过，交付面板的凭据状态来自真实
 `GET /api/github/credential`，输入框存在，门禁未提交任何令牌。

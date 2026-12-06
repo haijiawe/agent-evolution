@@ -30,6 +30,7 @@ import { workspaceName } from './nav/format';
 import { StatusBar } from './StatusBar';
 import { SubagentPanel } from './SubagentPanel';
 import { SubagentWindow } from './SubagentWindow';
+import { SessionDetails, type SessionDetailSection } from './SessionDetails';
 import { TeamBoards } from './TeamBoards';
 import { UsagePanel } from './UsagePanel';
 import { DeliveryPanel } from './DeliveryPanel';
@@ -121,6 +122,10 @@ export interface SessionViewProps {
   planSlot: HTMLElement | null;
   /** 停靠套件里计划摘要条的容器；它在工作区/终端页上方常驻。 */
   planSummarySlot: HTMLElement | null;
+  /** 停靠套件里「会话详情」页的容器；工具、子代理、交付、成本、团队都从这里进右栏。 */
+  detailsSlot?: HTMLElement | null;
+  /** 点会话头「详情」时由 App 打开右栏并切到详情页。 */
+  onOpenDetails?: () => void;
   /** 点计划摘要条时打开整页计划；由 App 改停靠页签并回收焦点。 */
   onOpenPlan(): void;
   /** 点回合尾的「本轮改动」时打开右栏的逐文件改动；由 App 改停靠页签。 */
@@ -154,6 +159,8 @@ export function SessionView({
   terminalStore,
   planSlot,
   planSummarySlot,
+  detailsSlot,
+  onOpenDetails,
   onOpenPlan,
   onOpenChanges,
   onForked,
@@ -289,6 +296,8 @@ export function SessionView({
   // let a page reload be the only retry.
   const [delivery, setDelivery] = useState<DeliveryReport | null>(null);
   const [deliveryError, setDeliveryError] = useState<string | null>(null);
+  // 右栏详情页内当前分面。默认工具：那里最先回答「这个会话能做什么」。
+  const [detailsSection, setDetailsSection] = useState<SessionDetailSection>('tools');
   useEffect(() => {
     if (settled === null) return;
     let live = true;
@@ -659,53 +668,6 @@ export function SessionView({
         </>
       )}
 
-      <div className="session-details">
-        <CapabilityPanel names={state.toolNames} report={report} reportError={reportError} />
-
-        <SubagentPanel
-          tree={subagents}
-          error={subagentError}
-          onPrompt={async (child, text) => {
-            await api.promptSubagent(sessionId, child, text);
-            setSubagentAttempt((previous) => previous + 1);
-          }}
-          onInterrupt={async (child) => {
-            await api.interruptSubagent(sessionId, child);
-            setSubagentAttempt((previous) => previous + 1);
-          }}
-          onSpawn={async (prompt) => {
-            await api.spawnSubagent(sessionId, { prompt });
-            setSubagentAttempt((previous) => previous + 1);
-          }}
-          onOpen={openSubagentWindow}
-        />
-
-        <DeliveryPanel
-          report={delivery}
-          error={deliveryError}
-          sessionId={sessionId}
-          publish={(id, request) => api.publishPr(id, request)}
-          credential={credentialApi}
-        />
-
-        <details className="session-usage">
-          <summary className="session-usage-summary">{ui('成本与上下文')}</summary>
-          <UsagePanel session={sessionId} load={(id) => api.usage(id)} />
-        </details>
-
-        <details className="session-teams">
-          <summary className="session-teams-summary">{ui('团队工作板')}</summary>
-          <TeamBoards
-            load={() => api.teams()}
-            roster={() => api.teamRoster()}
-            dispatch={(team, maxParallel) => api.dispatchTeam(team, maxParallel)}
-            log={(board) => api.teamLog(board)}
-            stop={(board) => api.stopTeam(board)}
-            retry={(board, team) => api.retryTeam(board, team)}
-          />
-        </details>
-      </div>
-
       {state.pendingApproval !== null && (
         <ApprovalDialog pending={state.pendingApproval} onDecide={decide} />
       )}
@@ -815,6 +777,64 @@ export function SessionView({
       ? createPortal(<PlanStrip plan={plan} onOpen={onOpenPlan} />, planSummarySlot)
       : null;
 
+  // 会话详情页。它和计划页一样 portal 进 App 持有的槽位：切页签或收起右栏
+  // 都不重挂载，交付表单里的草稿和成本面板刚读到的数字都还在。五个分面在
+  // SessionDetails 内按访问懒挂载，打开「工具」不会顺手发五个请求。
+  const detailSections: Record<SessionDetailSection, React.ReactNode> = {
+    tools: <CapabilityPanel names={state.toolNames} report={report} reportError={reportError} defaultOpen />,
+    subagents: (
+      <SubagentPanel
+        tree={subagents}
+        error={subagentError}
+        onPrompt={async (child, text) => {
+          await api.promptSubagent(sessionId, child, text);
+          setSubagentAttempt((previous) => previous + 1);
+        }}
+        onInterrupt={async (child) => {
+          await api.interruptSubagent(sessionId, child);
+          setSubagentAttempt((previous) => previous + 1);
+        }}
+        onSpawn={async (prompt) => {
+          await api.spawnSubagent(sessionId, { prompt });
+          setSubagentAttempt((previous) => previous + 1);
+        }}
+        onOpen={openSubagentWindow}
+      />
+    ),
+    delivery: (
+      <DeliveryPanel
+        report={delivery}
+        error={deliveryError}
+        sessionId={sessionId}
+        publish={(id, request) => api.publishPr(id, request)}
+        credential={credentialApi}
+        defaultOpen
+      />
+    ),
+    usage: <UsagePanel session={sessionId} load={(id) => api.usage(id)} />,
+    teams: (
+      <TeamBoards
+        load={() => api.teams()}
+        roster={() => api.teamRoster()}
+        dispatch={(team, maxParallel) => api.dispatchTeam(team, maxParallel)}
+        log={(board) => api.teamLog(board)}
+        stop={(board) => api.stopTeam(board)}
+        retry={(board, team) => api.retryTeam(board, team)}
+      />
+    ),
+  };
+  const detailsDock =
+    detailsSlot !== null && detailsSlot !== undefined
+      ? createPortal(
+          <SessionDetails
+            section={detailsSection}
+            onSection={setDetailsSection}
+            sections={detailSections}
+          />,
+          detailsSlot,
+        )
+      : null;
+
   // The child transcript is a window over the right dock, not a replacement
   // for the parent. It portals to <body> so the dock's overflow and width
   // cannot clip it; the parent column underneath is untouched.
@@ -850,6 +870,7 @@ export function SessionView({
         onSwitch={switchPack}
         onRename={(title) => void store.rename(title)}
         onOpenSearch={() => setUtility('search')}
+        onOpenDetails={onOpenDetails}
         onOpenMemory={
           state.session === null ? undefined : () => setUtility('memory')
         }
@@ -888,6 +909,7 @@ export function SessionView({
       {dock}
       {planSummary}
       {planDock}
+      {detailsDock}
       {subagentWindow}
       {utility !== null && (
         <Suspense fallback={null}>

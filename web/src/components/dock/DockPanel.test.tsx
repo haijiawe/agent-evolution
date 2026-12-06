@@ -18,6 +18,8 @@ interface HarnessProps {
   terminal?: ReactNode;
   manuscript?: ReactNode;
   plan?: ReactNode;
+  presents?: ReactNode;
+  details?: ReactNode;
   browser?: ReactNode;
   planSummary?: ReactNode;
   onClose?: () => void;
@@ -51,6 +53,8 @@ function Harness(props: HarnessProps) {
       terminal={props.terminal}
       manuscript={props.manuscript}
       plan={props.plan}
+      presents={props.presents}
+      details={props.details}
       browser={props.browser}
       planSummary={props.planSummary}
     />
@@ -129,6 +133,27 @@ describe('DockPanel', () => {
       'true',
     );
     expect(container.querySelector('[data-testid="browser-body"]')).not.toBeNull();
+  });
+
+  it('carries a details tab for session facts next to the delivery page', () => {
+    live = mount(
+      <Harness
+        tabs={['files', 'plan', 'presents', 'details', 'browser']}
+        initialActive="files"
+        files={<div>工作区</div>}
+        details={<div data-testid="details-body">会话详情</div>}
+      />,
+    );
+    const container = live.container;
+    expect(container.querySelector('[data-testid="dock-tab-details"] .dock-tab-label')?.textContent).toBe(
+      '详情',
+    );
+
+    interact(() => (container.querySelector('[data-testid="dock-tab-details"]') as HTMLElement).click());
+    expect(container.querySelector('[data-testid="dock-tab-details"]')?.getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    expect(container.querySelector('[data-testid="details-body"]')).not.toBeNull();
   });
 
   it('carries a plan summary above the other tabs and yields it to the full plan page', () => {

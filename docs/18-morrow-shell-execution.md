@@ -619,7 +619,7 @@ raw 这条线）仍然没做。
 
 **2026-11-27 复审补充：** 生产壳在批次 3–5 后补了会话重命名（`SessionHeader` 直接走 `AgentEvolutionClient.renameSession`，`web/src/api/rename.ts` 已删除）。**2026-11-28：跨会话搜索、记忆、定时任务三个面板已在生产会话壳里有入口**——`SessionHeader` 的三个文字按钮打开 `SessionUtilities` 抽屉，抽屉用一次懒加载把 `MorrowSearch` / `MorrowMemory` / `MorrowSchedules` 接上真实 `AgentEvolutionApi`：搜索按当前 `sessionId` 搜工作区，记忆默认 `project` 作用域并用当前会话 `workspace`，定时任务读 `GET /api/schedules` 并把 registry 级 `diagnostics` 放在列表上方而不是抄进每一行。整页 Morrow 仍只在 `#/morrow` 预览里，**没有把 Morrow 整页提升成默认路由**；这一条与「替换生产壳」是两件事。
 
-**2026-11-28 真实浏览器复验补充：** 在 629px 窄视口下，`morrow-canvas.css` 的 `@media (max-width:1279px)` 会隐藏 `.mo-canvas-track`，导致生产抽屉只剩暗色底板。`session-utilities.css` 已用 `.morrow-root.hs-utility .mo-canvas-track { display:flex; }` 覆盖，三个抽屉在窄屏真实浏览器里均可见；详见 `audit/2026-11-27-fix-log.md` §20。抽屉仍是 Morrow 暗色 token，浅色主题下的强对比是已知视觉边界，不是遮挡缺陷。
+**2026-11-28 真实浏览器复验补充：** 在 629px 窄视口下，`morrow-canvas.css` 的 `@media (max-width:1279px)` 会隐藏 `.mo-canvas-track`，导致生产抽屉只剩暗色底板。`session-utilities.css` 已用 `.morrow-root.hs-utility .mo-canvas-track { display:flex; }` 覆盖，三个抽屉在窄屏真实浏览器里均可见；详见当时的修复日志 §20（归档已移除）。抽屉仍是 Morrow 暗色 token，浅色主题下的强对比是已知视觉边界，不是遮挡缺陷。
 
 ## 11. 完成定义
 

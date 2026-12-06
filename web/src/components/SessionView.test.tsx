@@ -314,7 +314,7 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
   return { ...base, ...overrides };
 }
 
-function mountView(api: AgentEvolutionApi) {
+function mountView(api: AgentEvolutionApi, options: { detailsSlot?: HTMLElement | null } = {}) {
   // A fresh catalog store that is never started: these tests are about turn
   // controls, so the picker stays on 未记录 and no catalog request is made.
   // filesSlot null is the narrow-window case — no dock, no portal.
@@ -330,6 +330,7 @@ function mountView(api: AgentEvolutionApi) {
       filesSlot={null}
       planSlot={null}
       planSummarySlot={null}
+      detailsSlot={options.detailsSlot ?? null}
       onOpenPlan={() => undefined}
     />,
   );
@@ -720,15 +721,27 @@ describe('SessionView turn controls', () => {
   });
 });
 
-describe('SessionView footer', () => {
-  it('keeps tools, subagents, delivery, usage and teams in one details card', async () => {
-    const view = mountView(fakeApi());
-    await waitFor(() => view.container.querySelector('.session-details') !== null);
-    const card = view.container.querySelector('.session-details');
-    expect(card).not.toBeNull();
-    for (const part of ['.capabilities', '.subagents', '.delivery', '.session-usage', '.session-teams']) {
-      expect(card?.querySelector(part), part).not.toBeNull();
-    }
+describe('SessionView details', () => {
+  it('portals tools, subagents, delivery, usage and teams into the right dock, not the chat footer', async () => {
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const view = mountView(fakeApi(), { detailsSlot: slot });
+
+    await waitFor(() => slot.querySelector('.session-details-page') !== null);
+    // The centre column no longer carries the five-row card.
+    expect(view.container.querySelector('.session-details')).toBeNull();
+
+    const page = slot.querySelector('.session-details-page');
+    expect(page).not.toBeNull();
+    const tabs = [...(page?.querySelectorAll('[role="tab"]') ?? [])];
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['工具', '子代理', '交付', '成本', '团队']);
+    // Only the active face is mounted; switching is the reader's request, not
+    // five background reads when the page opens.
+    expect(page?.querySelector('[data-testid="session-details-panel-tools"] .capabilities')).not.toBeNull();
+    expect(page?.querySelector('[data-testid="session-details-panel-delivery"]')).toBeNull();
+
+    slot.remove();
+    view.unmount();
   });
 });
 
@@ -938,10 +951,16 @@ describe('SessionView 子代理窗口', () => {
         id === 'child-a' ? childPage : eventsPage(['session/start']),
       ),
     });
-    const view = mountView(api);
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const view = mountView(api, { detailsSlot: slot });
 
-    await waitFor(() => (view.container.textContent ?? '').includes('agent-1'));
-    const open = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+    await waitFor(() => slot.querySelector('[data-testid="session-details-tab-subagents"]') !== null);
+    interact(() => {
+      (slot.querySelector('[data-testid="session-details-tab-subagents"]') as HTMLElement).click();
+    });
+    await waitFor(() => (slot.textContent ?? '').includes('agent-1'));
+    const open = [...slot.querySelectorAll<HTMLButtonElement>('button')].find(
       (button) => button.textContent === '对话',
     );
     if (open === undefined) throw new Error('no 对话 button');
@@ -969,6 +988,7 @@ describe('SessionView 子代理窗口', () => {
     ).not.toBeNull();
 
     view.unmount();
+    slot.remove();
   });
 });
 

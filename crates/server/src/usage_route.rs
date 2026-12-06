@@ -17,6 +17,8 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::server::valid_session_id;
+
 /// One session's usage, as the log can prove it.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -116,16 +118,7 @@ fn number(value: Option<&Value>) -> u64 {
 
 /// A session id is one path segment: the same rule the server applies before
 /// it opens `<dataDir>/sessions/<id>.jsonl`.
-fn valid_session_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 128 || id.starts_with('.') {
-        return false;
-    }
-    if id.contains('/') || id.contains('\\') || id.contains(':') {
-        return false;
-    }
-    id.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-}
+// The session-id rule is shared with the HTTP routes; see `server.rs`.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SummaryError {
