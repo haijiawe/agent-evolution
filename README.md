@@ -16,7 +16,7 @@
 
 </div>
 
-![Agent Evolution 会话界面](docs/assets/hearth-session.png)
+![Agent Evolution 会话界面](docs/assets/agent-evolution-session.png)
 
 <p align="center"><sub>真实两轮会话：会话日志、上下文占用、缓存命中与每轮成本都在同一页可见。</sub></p>
 
@@ -51,7 +51,7 @@
 
 右栏把工具调用、子代理、交付检查、成本和团队放在同一个会话上下文里：
 
-![Agent Evolution 右栏详情](docs/assets/hearth-details.png)
+![Agent Evolution 右栏详情](docs/assets/agent-evolution-details.png)
 
 ## 快速开始
 
