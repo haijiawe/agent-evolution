@@ -2588,7 +2588,9 @@ $ echo $?
 
 `hearth self repair` 把一份评测失败简报变成一个隔离的提案。它存在的理由是：
 `hearth eval --brief` 只写下失败，刻意不改动当前 checkout；修复是单独一步，有自己的
-工作树、门禁和需要显式开启的合并。
+工作树、门禁和需要显式开启的合并。每个 `self` 命令都通过 `git --git-common-dir` 解析
+主工作树根目录，所以即使从链接的修复工作树里运行，读账本、打标签和合并仍然落在主
+checkout 上；代际标签不会再被留在旁支分支上。
 
 ### Usage
 
@@ -2618,7 +2620,8 @@ hearth self skill --from <card> --name <slug> [--model <id>]
 
 hearth self history [--ledger <file>] [--all] [--json]
 
-hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--lang <zh|en>] [--json]
+hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--lang <zh|en>]
+                   [--fail-on-worse] [--json]
 
 hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
                   [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
@@ -2863,9 +2866,11 @@ checkout 已经低于最佳已合并分数；`ledger-failed` 表示运行完成�
 
 ### `hearth self review`
 
-`self review` 是两代之间的只读审核。不带 ref 时比较上一代与最新的
-`evolve/gen-NNNN` 标签。只给 `--from` 时比较该 ref 与 `HEAD`；只给 `--to` 时取它前面
-那个标签，目标是 `HEAD` 时取最新标签。
+`self review` 是两代之间的只读审核。不带 ref 时比较 `HEAD` 历史里最新的两个
+`evolve/gen-NNNN` 标签，所以留在旁支修复工作树上的标签不会被误当成主线代际。只给
+`--from` 时比较该 ref 与 `HEAD`；只给 `--to` 时，如果它本身就是标签就取前一个标签，
+否则取真正位于它历史中的最新代际标签。两个 ref 必须有祖先关系：`--from` 必须在
+`--to` 的历史里，反向或无关的一对会直接报错，而不是给出一份误导性的 diff。
 
 它跑 `git log` 和 `git diff --numstat`，报告提交、文件、行数，以及分类
 （`code`、`tests`、`docs`、`web`、`skills`、`other`）。每一侧按标签或提交对到账本条目，
@@ -2874,8 +2879,13 @@ checkout 已经低于最佳已合并分数；`ledger-failed` 表示运行完成�
 
 账本上的分数不是提升的证明。审核按指标的真实方向比较：习惯摩擦计数是越低越好，评测通过
 数是越高越好，所以 `H3=14 -> H3=15` 是 `worse`，不是“进化了”。`--json` 用
-`commits`、`stat`、`files`、`categories`、`generations` 输出同一份数据；账本缺失或损坏
-是 diff 旁边的警告，不是隐藏 diff 的理由。这个命令从不 checkout、跑门禁、合并或打标签。
+`commits`、`stat`、`files`、`categories`、`generations` 输出同一份数据，并带 `ok`、
+`worse`、`failOnWorse`；账本缺失或损坏是 diff 旁边的警告，不是隐藏 diff 的理由。这个
+命令从不 checkout、跑门禁、合并或打标签。
+
+`--fail-on-worse` 是可选门禁：报告仍然打印，但任意一侧是 `worse` 就以 1 退出。不带这个
+flag 时审核只提供信息，退出 0。门禁开启时，人类报告会写 `门禁: 失败` 或
+`gate: failed`；没有变差则写通过。
 
 人类可读输出默认中文。`HEARTH_LANG` 可以改默认值，`--lang <zh|en>` 只管这一次运行；
 `--help` 也按同一个选择显示。`--json` 的键保持英文，工具不依赖显示语言。
@@ -2913,22 +2923,27 @@ checkout 已经低于最佳已合并分数；`ledger-failed` 表示运行完成�
 （或 `--friction <id>` 指定的那条），再调用
 `self repair <brief-dir> --from-habit`。修复 prompt 要求实现简报里的 proposed feature
 并加一个 focused test，不再按评测卡语义修失败，因此 `repair` 不会从简报里推断卡 id。
-工作树、门禁和合并规则不变：不带 `--apply` 只是 proposal；`--apply` 与 `--no-verify`
-不能同时用。
+工作树和仓库门禁不变：不带 `--apply` 只是 proposal；`--apply` 与 `--no-verify`
+不能同时用。带 `--apply --recheck` 时，复测发生在合并之前：只有 `better` 或 `flat`
+才允许合并；`worse` 或无法读出计数是 `rejected`，不合并、不打代际标签、保留工作树，
+账本写 `applied: false`。
 
 `preScore` 是摩擦的原始计数（`H1=用户长回合数`、`H3=拒绝数` 等），不是分数。带
 `--apply` 时会创建下一个 `evolve/gen-NNNN` 标签（除非 `--no-tag`），并追加一条
 `baseline` 为 `habit/v2:<id>`、带 `friction` 字段的账本记录；这样这些记录不会进入
-评测分数的比较。`--recheck` 在合并后用同一个 habit 窗口再跑一次，把同一条摩擦的计数写成
-`postScore`；不写就是 `not-rechecked`。recheck 会按名字排除刚刚跑完的修复会话，那个会话
-不能抬高自己的 `postScore`。对同一批历史日志复跑通常会得到同一个计数，所以相等不是提升的
-证明，只是一次测量。H1 已经忽略 `s_self_*`；其他摩擦仍会看到旧修复会话，除非给底层
-habit 传 `--exclude-self`。改计数规则必须提升 `metricVersion`；v1 和 v2 的计数不能当成
-同一把尺子比较。
+评测分数的比较。`--recheck` 在合并前用同一个 habit 窗口再跑一次，把同一条摩擦的计数
+写成 `postScore`；不写就是 `not-rechecked`。recheck 会按名字排除刚刚跑完的修复会话，
+那个会话不能抬高自己的 `postScore`。对同一批历史日志复跑通常会得到同一个计数，所以
+相等不是提升的证明，只是一次测量。H1 已经忽略 `s_self_*`；其他摩擦仍会看到旧修复会话，
+除非给底层 habit 传 `--exclude-self`。改计数规则必须提升 `metricVersion`；v1 和 v2
+的计数不能当成同一把尺子比较。
 
 稳定结果值：`dry-run`、`no-friction`、`proposal`、`repair-failed`、`apply-failed`、
-`tag-failed`、`ledger-failed`、`evolved`。退出码：dry run、诚实的空复盘、proposal 或
-通过门禁的合并是 0；修复或记账失败是 1；参数错误是 2。
+`apply-pending`、`tag-failed`、`ledger-failed`、`evolved`、`evolved-flat`、
+`applied-unverified`、`rejected`、`recheck-unknown`。`better` 是 `evolved`；相等是
+`evolved-flat`，不构成提升证据；没有 `--recheck` 的已应用代是 `applied-unverified`。
+退出码：dry run、诚实的空复盘、proposal 或通过门禁的合并是 0；修复失败、拒绝的
+generation 或记账失败是 1；参数错误是 2。
 
 ### `hearth self grow`
 

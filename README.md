@@ -1,66 +1,161 @@
-# hearth
+<div align="center">
 
-`hearth` 是一个本地编程 Agent 宿主：一个可执行文件、一条只追加的事件日志、一个只监听
-loopback 的 HTTP/WebSocket 服务，以及一层可选的桌面外壳。工具跑在沙箱里，每个动作先过策略、
-需要时过审批；会话可以中断、恢复、分叉、压缩、导入和检索，也可以派生子代理。
+# Hearth
 
-它是一个已退役 Go 实现（`forge-go`）的 Rust 重写。那棵 Go 树已于 **2026-11-17 删除**；行为判据
-冻结在 `docs/contracts/` 与 `tests/` 里，构建和测试期间不读旧树。
+**一个日志是唯一真相的本地编程 Agent 宿主。**
 
-## 这是什么
+单二进制 · 可审计 · 可恢复 · 有边界的自我进化
 
-- **单机优先**：默认只监听 loopback，不需要外部数据库或消息队列。
-- **日志是唯一真相**：每个会话的事实都按顺序追加到 `<dataDir>/sessions/<id>.jsonl`，永不重写。
-- **边界是 crate**：二十六个产品 crate 分四层，`architecture.yaml` 与 `tools/archcheck` 守住依赖方向。
-- **失败要大声**：约束不住的沙箱拒绝启动，跑不了的检查报 `SKIP`，没做完的工作不标成完成。
+[![ci](https://github.com/haijiawe/hearth/actions/workflows/ci.yml/badge.svg)](https://github.com/haijiawe/hearth/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/rust-2021%20%7C%20MSRV%201.100.1-orange.svg)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](docs/manual/overview.md)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](AGENTS.md)
+
+[快速开始](#快速开始) · [为什么是-hearth](#为什么是-hearth) · [自我进化](#自我进化) · [架构](#架构) · [文档](#文档)
+
+</div>
+
+![Hearth 会话界面](docs/assets/hearth-session.png)
+
+<p align="center"><sub>真实两轮会话：会话日志、上下文占用、缓存命中与每轮成本都在同一页可见。</sub></p>
+
+## 为什么是 Hearth
+
+大多数 Agent 把“它做过什么”留在内存、终端滚动条或某个不可复现的调用链里。Hearth 把这件事
+反过来：**一个会话的每个事实都是一行按顺序追加的 JSONL**。重启、分叉、压缩、导入、检索、
+审计，都从这行日志重新长出来。
+
+- **状态不是黑箱。** 日志永不重写；未知事件类型可以跳过并计数，未知版本拒绝读取。
+- **动作有边界。** 工具先过策略，需要时过审批；沙箱约束不足时拒绝启动，而不是安静放行。
+- **长任务能收尾。** 回合有预算、检查点和恢复路径，不靠“再试一次”把失败盖过去。
+- **进化要有证据。** 修复必须过仓库门禁；分数变差就拒绝合并；审核读 git diff 和账本，不读口号。
+
+它不是某个模型的聊天壳，也不是把 IDE 插件换一层皮。它是一个**本地优先的 Agent 宿主**：
+模型线路、会话存储、工具执行、沙箱、审批、界面和自我进化都在同一个可执行文件里。
+
+## 功能
+
+| 能力 | 它解决什么 |
+| --- | --- |
+| **单二进制** | CLI、HTTP/WebSocket 服务、Web UI 和静态资源一起发布；默认只监听 `127.0.0.1` |
+| **只追加日志** | 每个会话一份 `<dataDir>/sessions/<id>.jsonl`；恢复、分叉、压缩和审计共用同一份真相 |
+| **沙箱与审批** | Windows Job Object/AppContainer、Linux Landlock、macOS `sandbox-exec`；约束不了就 fail closed |
+| **会话生命周期** | 中断恢复、继续、分叉、压缩、导入、SQLite FTS5 检索 |
+| **多模型线路** | OpenAI-compatible、Anthropic、Gemini、Responses；共用 SSE、取消和用量记录 |
+| **工具与扩展** | 内置工具、MCP、Skills、工作台、专家名册、插件市场 |
+| **子代理与团队** | 子代理目录、并行 worker、共享任务板；长任务可以拆开跑 |
+| **自我进化** | 从真实日志发现摩擦 → 隔离修复 → 门禁 → 复测 → 代际标签 → 只读审核 |
+
+右栏把工具调用、子代理、交付检查、成本和团队放在同一个会话上下文里：
+
+![Hearth 右栏详情](docs/assets/hearth-details.png)
 
 ## 快速开始
 
-在新开的 PowerShell 里：
+### 环境
+
+- Windows 10/11 + MSVC（当前主开发平台）
+- Rust 2021，MSRV **1.100.1**
+- Node.js **26.14.0**（构建 Web UI）
+- Git
+
+构建路径必须是 ASCII，且必须使用 MSVC 与 `--offline`。如果 checkout 路径含中文，先把
+`CARGO_TARGET_DIR` 指到一个 ASCII 目录。
 
 ```powershell
+git clone https://github.com/haijiawe/hearth.git
+cd hearth
+
+# 路径含非 ASCII 时执行；纯 ASCII 路径可以跳过
+$env:CARGO_TARGET_DIR = "C:\hearth-build"
+
 cargo build --release -p hearth-cli --offline
-cargo test --offline
-cargo run -q -p archcheck --offline
+.\target\release\hearth.exe --help
+```
+
+设置过 `CARGO_TARGET_DIR` 时，二进制在 `$env:CARGO_TARGET_DIR\release\hearth.exe`。
+
+### 跑一轮
+
+```powershell
+# 一轮对话，答案流式写到终端
+.\target\release\hearth.exe "解释这个仓库的入口，并指出一个真实的边界"
+
+# 浏览器界面，默认 http://127.0.0.1:8420
+.\target\release\hearth.exe web
+```
+
+首次使用需要配置模型线路；最短路径见
+[概述与快速开始](docs/manual/overview.md#2-快速开始)，完整命令见
+[参考与运维](docs/manual/reference.md)。
+
+### 跑门禁
+
+```powershell
 pwsh -File check.ps1
 ```
 
-三条硬约束：构建路径必须是 ASCII；只能用 MSVC；必须带 `--offline`。如果 checkout 路径含中文，
-先把 `$env:CARGO_TARGET_DIR` 指到一个 ASCII 目录。完整说明见
-[概述与快速开始](docs/manual/overview.md#2-快速开始)。
+它会跑 `fmt`、`clippy -D warnings`、`archcheck`、Rust 测试、文档链接与契约译文检查，
+以及前端的 typecheck、vitest、build 和 bundle budget。`make check` 只在装了 GNU make
+的机器上可用；没有 make 时直接跑 `check.ps1`，不要声称 `make check` 通过。
 
-构建出的二进制在 `target/release/hearth.exe`。`bin/hearth.exe` 是手工重建的发布件，不是
-Cargo 产物。
+## 自我进化
 
-## 技术栈
+Hearth 的自我进化不是“模型说自己变强了”，而是一条有证据、可拒绝的流水线：
 
-| 层 | 选型 | 为什么 |
-| --- | --- | --- |
-| 核心 | Rust 2021、MSVC、同步阻塞 | 单机、可离线构建、不引入 async runtime |
-| 服务端 | 内置 HTTP/1.1 + WebSocket | 每连接一个线程，只监听 loopback |
-| 数据 | 只追加 JSONL + 可重建 SQLite FTS5 索引 | 日志是真相，索引删了能重建 |
-| 模型 | OpenAI-compatible、Anthropic、Gemini、Responses | 共用一套 SSE 传输、取消与日志字段 |
-| 界面 | React + TypeScript + Vite | 不引入 UI/CSS 框架，构建产物嵌进二进制 |
-| 桌面 | Tauri 2 | 独立 workspace，不进入默认门禁 |
-| 沙箱 | Windows Job Object/AppContainer、Linux Landlock、macOS `sandbox-exec` | 约束不足时 fail closed |
+```powershell
+# 先看会选哪条摩擦、会写什么简报，不跑模型
+.\target\release\hearth.exe self habit --evolve --dry-run
 
-精确版本（Rust、Node、React、Vite 等）只在
-[技术栈与版本基线](docs/manual/overview.md#11-技术栈与版本基线) 维护，不在多处重复。
+# 从真实会话日志找摩擦，隔离修复，跑门禁，复测通过后合并
+.\target\release\hearth.exe self habit --evolve --apply --recheck
 
-## 仓库结构
+# 只读审核两代：git 改了什么、账本分数怎么动
+.\target\release\hearth.exe self review --fail-on-worse
+```
 
-| 路径 | 放什么 |
+流程是：
+
+1. `habit` 读取 agent 真正写下的会话日志，排出 `H1`…`H5` 摩擦。
+2. 选一条摩擦写简报，交给隔离 worktree 里的修复引擎；修复默认只是 proposal。
+3. 仓库门禁全绿后，`--apply --recheck` 先复测再合并。
+4. 只有 `better` 或 `flat` 才允许合并；`worse` 或读不出计数是 `rejected`，不合并、不打标签、
+   保留 worktree。
+5. 合并后代际标签 `evolve/gen-NNNN` 和账本条目一起写入。
+6. `self review` 用 `git log`、`git diff --numstat` 和账本对账，`--fail-on-worse` 可以当门禁。
+
+结果值刻意不统一叫“进化了”：
+
+| 结果 | 含义 |
 | --- | --- |
-| `crates/` | 二十六个产品 crate，按 L0–L3 分层；每个 crate 一份边界 README |
-| `tests/` | 语言中立的判据：一致性用例、fixture、golden、e2e、WebSocket 语料 |
-| `docs/` | 手册、决策、执行记录、对比、运维与冻结契约 |
-| `web/` | React 界面，`web/dist` 在编译期嵌入二进制 |
-| `apps/desktop/` | Tauri 2 桌面壳，独立 Cargo workspace |
-| `skills/`、`workbenches/`、`examples/` | 技能、工作台与可运行样例，都是数据或独立扩展入口 |
-| `tools/` | `archcheck`、`bench` 两个构建期门禁 |
-| `scripts/` | `sync.cjs`、安装与文档检查脚本 |
+| `evolved` | 复测计数变好，已合并并打标签 |
+| `evolved-flat` | 已合并，但复测持平；持平不是提升证据 |
+| `applied-unverified` | 已合并，但没有复测 |
+| `rejected` | 复测变差或读不出计数；没有合并，没有标签 |
 
-更细的 crate 职责与“新东西该放哪”的表在
+审核还会检查两个 ref 的祖先关系，并只把 `HEAD` 历史里的 `evolve/gen-*` 当作主线代际；
+留在旁支修复工作树上的标签不会被误读成一条代际。完整设计见
+[自我进化的代际](docs/28-self-evolution-generations.md)。
+
+## 架构
+
+二十六个产品 crate，四层，依赖方向由 `architecture.yaml` 和 `tools/archcheck` 守住：
+
+| 层 | 代表 crate | 责任 |
+| --- | --- | --- |
+| L0 | `core`、`config` | 事件信封、id、规范 JSON、错误种类、配置与校验 |
+| L1 | `exec`、`sandbox`、`mcp`、`skill`、`net` | 进程、沙箱、MCP、技能发现、HTTP/TLS |
+| L2 | `session`、`llm`、`tool`、`agent`、`store` | 日志存储、模型契约、工具执行、回合循环、索引 |
+| L3 | `server`、`runtime`、`cli` | HTTP/WebSocket、可复用装配层、`hearth` 二进制 |
+
+三条不谈判的规则：
+
+- **事件日志是唯一真相。** 行为不在日志里，重启就会丢。
+- **读者要能读懂没见过的日志。** 未知类型是数据，未知版本是错误。
+- **该 fail closed 就 fail closed。** 一个跑不了的检查是 `SKIP`，永远不是 `OK`。
+
+更细的边界和“新东西该放哪”见
 [架构与安全](docs/manual/architecture.md#81-26-个产品-crate四层) 与
 [crates/README.md](crates/README.md)。
 
@@ -70,44 +165,40 @@ Cargo 产物。
 | --- | --- |
 | [docs/manual.md](docs/manual.md) | 手册总览：按目标选择分册 |
 | [概述与快速开始](docs/manual/overview.md) | 第一次构建、配置、跑一轮 |
-| [使用与能力](docs/manual/using.md) | 查工具、沙箱、技能、子代理、界面 |
-| [架构与安全](docs/manual/architecture.md) | 理解事件日志、执行流程、crate 分层 |
+| [使用与能力](docs/manual/using.md) | 工具、沙箱、技能、子代理、界面 |
+| [架构与安全](docs/manual/architecture.md) | 事件日志、执行流程、crate 分层 |
 | [参考与运维](docs/manual/reference.md) | CLI、HTTP/WS、构建、发布、边界 |
 | [验证记录与限制](docs/manual/verification.md) | 本机实测证据与明确不声称的能力 |
+| [自我进化的代际](docs/28-self-evolution-generations.md) | 两代记录、审核输出与门禁语义 |
 | [AGENTS.md](AGENTS.md) | 写代码之前必须遵守的规则 |
-| [docs/README.md](docs/README.md) | `docs/` 全部文档的索引 |
 | [docs/contracts/README.md](docs/contracts/README.md) | 冻结的事件、CLI、HTTP/WS 与 crate 表面 |
 
-## 构建与验证
+## 状态与边界
 
-Windows 上的完整门禁：
+- 项目仍在早期开发，版本与接口会变；以 `docs/contracts/` 的冻结契约为准。
+- Windows 是主开发平台；Linux 与 macOS 由 CI 覆盖，但本机未逐一验证。
+- Web 终端是“一次一条命令”的行式通路，不提供交互式 ConPTY；独立 `pty` 工具只在
+  Windows + `full-access` 注册。
+- 交叉目标 release 构建只做编译检查，不链接；真正的原生产物由对应 CI runner 产出。
+- `https://` 与自定义 CA 路径已对着脚本化服务器验证；四种 provider 的真实回合走过 loopback
+  网关，但没有对每家厂商的 TLS 端点逐一验证。
+
+还缺什么、优先级与代价在 [docs/agent-gaps.md](docs/agent-gaps.md)；完整的验证证据与限制见
+[验证记录与限制](docs/manual/verification.md)。
+
+## 贡献
+
+欢迎 issue 和 PR。开始之前先读 [AGENTS.md](AGENTS.md)：它写着构建命令、分层规则、事件类型
+要同步的五处位置，以及“不要为了让 reader 通过去改用例”这类硬约束。
+
+提交前跑完整门禁：
 
 ```powershell
 pwsh -File check.ps1
 ```
 
-它依次跑 `fmt`、`clippy -D warnings`、`archcheck`、`cargo test`、文档链接与计数检查、
-契约译文检查，以及前端的 typecheck、vitest、build 与 bundle budget。CI 在 Windows 与
-Ubuntu 上跑同一套 Rust 测试，另有一个 macOS job 验证 `sandbox-exec`。细节见
-[docs/ci.md](docs/ci.md)。
-
-`make check` 只在装了 GNU make 的机器上可用；没有 make 时直接跑 `check.ps1`，不要声称
-`make check` 通过。
-
-## 边界
-
-这些是产物的性质，不是隐藏的待办：
-
-- Web 终端是“一次一条命令”的行式通路，不提供交互式 ConPTY；独立 `pty` 工具只在 Windows +
-  `full-access` 注册。
-- 交叉目标 release 构建只做编译检查，不链接；真正的原生产物由 CI 的对应 runner 产出。
-- `https://` 与自定义 CA 路径已经对着脚本化服务器验证；四种 provider 的真实回合走过 loopback
-  网关，但没有对每家厂商的 TLS 端点逐一验证。
-- 还缺什么、优先级与代价在 [docs/agent-gaps.md](docs/agent-gaps.md)。
-
-完整的验证证据与限制见
-[验证记录与限制](docs/manual/verification.md)；接口与命令的边界见
-[参考与运维](docs/manual/reference.md)。
+新增依赖、事件类型、wire 类型或平台集成都有固定落点；不确定时先开 issue，不要先写一层
+临时代码。
 
 ## License
 

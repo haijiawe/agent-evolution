@@ -147,8 +147,9 @@ const HABIT_EVOLVE_USAGE: &str = "usage: hearth self habit --evolve [flags]
 Runs the habit review over real sessions, chooses the first friction (or the one
 named by --friction), writes its brief, and hands that brief to the isolated
 repair engine with --from-habit. A repair is a proposal unless --apply is given;
---apply requires a green repository gate, merges the repair, appends one ledger
-entry, and creates the local tag evolve/gen-NNNN.
+--apply requires a green repository gate and, when --recheck is given, a recheck
+that is not worse. Only then does it merge, append one ledger entry, and create
+the local tag evolve/gen-NNNN.
 
 habit flags:
   --sessions <dir>     session log directory (default: <data-dir>/sessions)
@@ -165,9 +166,11 @@ evolve flags:
   --verify <command>   gate command inside the repair worktree
                        (default: check.ps1 on Windows, make check elsewhere)
   --no-verify          skip the repository gate; --apply is then refused
-  --apply              merge only after the gate is green
-  --recheck            run the habit review again after apply and record the
-                       same friction's raw count as postScore
+  --apply              merge only after the gate is green and, with --recheck,
+                       the same friction is not worse
+  --recheck            run the habit review before merge and record the same
+                       friction's raw count as postScore; worse or unreadable
+                       means `rejected`, no tag, and the worktree is kept
   --ledger <file>      append-only run ledger (default: <data-dir>/evolve/
                        ledger.jsonl)
   --no-ledger          do not read or write the run ledger
@@ -179,9 +182,11 @@ evolve flags:
 The ledger entry uses `habit/v<version>:<Hx>` as its baseline, so a ruler change
 is visible and never enters the eval-score comparison. preScore and postScore
 are raw friction counts, not a score; without --recheck the postScore is
-`not-rechecked`. A recheck excludes the repair session it just ran, so that
-session cannot raise its own postScore. A habit entry is evidence that one
-friction was repaired, not proof that the agent got stronger.
+`not-rechecked` and an applied run is `applied-unverified`, not `evolved`. A
+recheck excludes the repair session it just ran, so that session cannot raise
+its own postScore. A better count is `evolved`; an equal count is `evolved-flat`
+and is not evidence of improvement. A worse or unreadable count is `rejected`:
+nothing is merged or tagged, and the ledger records `applied: false`.
 ";
 
 const HISTORY_USAGE: &str = "usage: hearth self history [flags]
@@ -220,11 +225,16 @@ flags:
                        --from is given alone, HEAD)
   --ledger <file>      ledger to read (default: <data-dir>/evolve/ledger.jsonl)
   --lang <zh|en>       human output language (default: HEARTH_LANG, else zh)
+  --fail-on-worse      exit 1 after printing the report when any side is worse
   --json               print one JSON object instead of the human report
   -h, --help           print this message
 
-exit: 0 the diff and ledger were read, 1 a ref or git command failed,
-2 usage error
+The pair must be ancestral: `--from` has to be in `--to`'s history. A non-tag
+`--to` uses the newest evolve/gen-* tag that is actually its ancestor, not the
+newest tag in the repository.
+
+exit: 0 the diff and ledger were read, 1 a ref or git command failed or
+--fail-on-worse saw a worse generation, 2 usage error
 ";
 
 const REVIEW_USAGE_ZH: &str = "用法: hearth self review [flags]
@@ -242,10 +252,15 @@ checkout、不跑门禁、不合并、不打标签。分数按指标方向报“
   --to <ref>           较新的 ref（默认：最新的代际标签；只给 --from 时是 HEAD）
   --ledger <file>      要读的账本（默认：<data-dir>/evolve/ledger.jsonl）
   --lang <zh|en>       人类可读输出的语言（默认：HEARTH_LANG，否则 zh）
+  --fail-on-worse      打印报告后，只要有一代变差就以 1 退出
   --json               输出一个 JSON 对象，不打印人类报告
   -h, --help           打印这条帮助
 
-退出码: 0 diff 和账本都读到了，1 ref 或 git 命令失败，2 用法错误
+两个 ref 必须有祖先关系：`--from` 必须在 `--to` 的历史里。`--to` 不是标签时，
+基线取真正位于它历史中的最新 `evolve/gen-*` 标签，而不是仓库里最新的标签。
+
+退出码: 0 diff 和账本都读到了，1 ref 或 git 命令失败，或 --fail-on-worse 看到变差，
+2 用法错误
 ";
 
 const GROW_USAGE: &str = "usage: hearth self grow --from <card> [flags]
@@ -592,6 +607,8 @@ struct ReviewGeneration {
 #[serde(rename_all = "camelCase")]
 struct ReviewReport {
     ok: bool,
+    worse: usize,
+    fail_on_worse: bool,
     repo: String,
     from: String,
     to: String,
@@ -613,6 +630,7 @@ struct ReviewOptions {
     to: Option<String>,
     ledger: Option<PathBuf>,
     lang: ReviewLang,
+    fail_on_worse: bool,
     json: bool,
 }
 
@@ -1636,8 +1654,8 @@ fn evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
         .out
         .clone()
         .unwrap_or_else(|| std::env::temp_dir().join("hearth-evolve").join(run_id()));
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path),
+    let repo = match primary_repo_root() {
+        Ok(path) => path,
         Err(message) => {
             let _ = writeln!(stderr, "hearth self: repository: {message}");
             return EXIT_FAILURE;
@@ -2117,8 +2135,8 @@ fn grow(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
     } else {
         options.model.trim().to_string()
     };
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path),
+    let repo = match primary_repo_root() {
+        Ok(path) => path,
         Err(message) => {
             let _ = writeln!(stderr, "hearth self: repository: {message}");
             return EXIT_FAILURE;
@@ -2601,8 +2619,8 @@ fn codify(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
     } else {
         options.model.trim().to_string()
     };
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path),
+    let repo = match primary_repo_root() {
+        Ok(path) => path,
         Err(message) => {
             let _ = writeln!(stderr, "hearth self: repository: {message}");
             return EXIT_FAILURE;
@@ -2980,8 +2998,8 @@ fn history(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     let repo = if all {
         None
     } else {
-        match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-            Ok(path) => Some(path),
+        match primary_repo_root() {
+            Ok(path) => Some(path.display().to_string()),
             Err(message) => {
                 let _ = writeln!(
                     stderr,
@@ -3072,8 +3090,8 @@ fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
         Err(code) => return code,
     };
     let lang = options.lang;
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => path,
+    let repo = match primary_repo_root() {
+        Ok(path) => path.display().to_string(),
         Err(message) => {
             let _ = writeln!(stderr, "hearth self review: repository: {message}");
             return EXIT_FAILURE;
@@ -3101,6 +3119,20 @@ fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
             return EXIT_FAILURE;
         }
     };
+    match git_is_ancestor(repo_path, &from_commit, &to_commit) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = writeln!(
+                stderr,
+                "hearth self review: {from} ({from_commit}) is not an ancestor of {to} ({to_commit}); the review cannot read a reversed or unrelated pair"
+            );
+            return EXIT_FAILURE;
+        }
+        Err(message) => {
+            let _ = writeln!(stderr, "hearth self review: {message}");
+            return EXIT_FAILURE;
+        }
+    }
     let range = format!("{from}..{to}");
     let commits = match review_commits(repo_path, &range) {
         Ok(commits) => commits,
@@ -3149,8 +3181,12 @@ fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
         review_generation("from", &from, &from_commit, from_entry),
         review_generation("to", &to, &to_commit, to_entry),
     ];
+    let worse = review_worse_count(&generations);
+    let gate_failed = options.fail_on_worse && worse > 0;
     let report = ReviewReport {
-        ok: true,
+        ok: !gate_failed,
+        worse,
+        fail_on_worse: options.fail_on_worse,
         repo: repo.clone(),
         from,
         to,
@@ -3168,7 +3204,11 @@ fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
         return match serde_json::to_string_pretty(&report) {
             Ok(text) => {
                 let _ = writeln!(stdout, "{text}");
-                EXIT_OK
+                if gate_failed {
+                    EXIT_FAILURE
+                } else {
+                    EXIT_OK
+                }
             }
             Err(err) => {
                 let _ = writeln!(stderr, "hearth self review: json: {err}");
@@ -3177,7 +3217,11 @@ fn review(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
         };
     }
     render_review(&report, stdout, lang);
-    EXIT_OK
+    if gate_failed {
+        EXIT_FAILURE
+    } else {
+        EXIT_OK
+    }
 }
 
 fn parse_review(args: &[String], stderr: &mut dyn Write) -> Result<ReviewOptions, i32> {
@@ -3186,6 +3230,7 @@ fn parse_review(args: &[String], stderr: &mut dyn Write) -> Result<ReviewOptions
         to: None,
         ledger: None,
         lang: review_default_lang(),
+        fail_on_worse: false,
         json: false,
     };
     let mut index = 0;
@@ -3253,6 +3298,7 @@ fn parse_review(args: &[String], stderr: &mut dyn Write) -> Result<ReviewOptions
                 options.lang = lang;
                 index += 1;
             }
+            "--fail-on-worse" => options.fail_on_worse = true,
             "--json" => options.json = true,
             other if other.starts_with('-') => {
                 let _ = writeln!(
@@ -3339,14 +3385,12 @@ fn review_refs(
         (Some(from), Some(to)) => Ok((from.to_string(), to.to_string())),
         (Some(from), None) => Ok((from.to_string(), "HEAD".to_string())),
         (None, Some(to)) => {
-            let from = if to == "HEAD" {
-                tags.last().cloned()
-            } else if let Some(index) = tags.iter().position(|tag| tag == to) {
+            let from = if let Some(index) = tags.iter().position(|tag| tag == to) {
                 index
                     .checked_sub(1)
                     .and_then(|previous| tags.get(previous).cloned())
             } else {
-                tags.last().cloned()
+                latest_ancestor_tag(repo, &tags, to)?
             };
             let Some(from) = from else {
                 return Err(format!(
@@ -3359,15 +3403,41 @@ fn review_refs(
             Ok((from, to.to_string()))
         }
         (None, None) => {
-            if tags.len() < 2 {
+            let mut ancestors = Vec::new();
+            for tag in tags.iter().rev() {
+                if git_is_ancestor(repo, tag, "HEAD")? {
+                    ancestors.push(tag.clone());
+                    if ancestors.len() == 2 {
+                        break;
+                    }
+                }
+            }
+            if ancestors.len() < 2 {
                 return Err(format!(
-                    "need at least two evolve/gen-* tags, found {}; pass --from and --to",
-                    tags.len()
+                    "need at least two evolve/gen-* tags on HEAD's history, found {}; pass --from and --to",
+                    ancestors.len()
                 ));
             }
-            Ok((tags[tags.len() - 2].clone(), tags[tags.len() - 1].clone()))
+            ancestors.reverse();
+            Ok((ancestors[0].clone(), ancestors[1].clone()))
         }
     }
+}
+
+fn latest_ancestor_tag(
+    repo: &Path,
+    tags: &[String],
+    reference: &str,
+) -> Result<Option<String>, String> {
+    // A non-tag --to may be a branch or a bare commit. Pick the newest
+    // generation tag that is actually in its history instead of assuming the
+    // newest tag in the repository is its parent.
+    for tag in tags.iter().rev() {
+        if git_is_ancestor(repo, tag, reference)? {
+            return Ok(Some(tag.clone()));
+        }
+    }
+    Ok(None)
 }
 
 fn review_commit(repo: &Path, reference: &str) -> Result<String, String> {
@@ -3534,6 +3604,13 @@ fn review_summary(run_root: &Path) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+fn review_worse_count(generations: &[ReviewGeneration]) -> usize {
+    generations
+        .iter()
+        .filter(|generation| generation.verdict == "worse")
+        .count()
+}
+
 fn review_verdict(entry: &EvolveLedgerEntry) -> (String, String) {
     let Some(post) = entry.post_score.as_deref() else {
         return ("unknown".to_string(), "unknown".to_string());
@@ -3697,12 +3774,23 @@ fn render_review(report: &ReviewReport, stdout: &mut dyn Write, lang: ReviewLang
             direction
         );
         if let Some(result) = &generation.result {
-            let result_text: String = match result.as_str() {
-                "evolved" => t("已进化", "evolved").to_string(),
-                "repair-failed" => t("修复失败", "repair-failed").to_string(),
-                "dry-run" => t("试运行", "dry-run").to_string(),
-                "already-capable" => t("已具备", "already-capable").to_string(),
-                other => other.to_string(),
+            let result_text: String = if result == "evolved" && generation.verdict == "worse" {
+                // Old ledger entries used `evolved` for any applied repair. Do
+                // not keep calling it evolution when the recorded score moved
+                // the wrong way; the verdict is the stronger fact.
+                t("已应用（复测变差）", "applied (recheck worse)").to_string()
+            } else {
+                match result.as_str() {
+                    "evolved" => t("已进化", "evolved").to_string(),
+                    "evolved-flat" => t("已应用（持平）", "evolved-flat").to_string(),
+                    "applied-unverified" => t("已应用（未复测）", "applied-unverified").to_string(),
+                    "rejected" => t("已拒绝", "rejected").to_string(),
+                    "recheck-unknown" => t("复测无法判定", "recheck-unknown").to_string(),
+                    "repair-failed" => t("修复失败", "repair-failed").to_string(),
+                    "dry-run" => t("试运行", "dry-run").to_string(),
+                    "already-capable" => t("已具备", "already-capable").to_string(),
+                    other => other.to_string(),
+                }
             };
             let _ = writeln!(
                 stdout,
@@ -3766,6 +3854,19 @@ fn render_review(report: &ReviewReport, stdout: &mut dyn Write, lang: ReviewLang
             better, worse, flat, unknown
         );
     }
+    if report.fail_on_worse {
+        if report.worse > 0 {
+            if zh {
+                let _ = writeln!(stdout, "  门禁: 失败（{} 代变差）", report.worse);
+            } else {
+                let _ = writeln!(stdout, "  gate: failed ({} worse)", report.worse);
+            }
+        } else if zh {
+            let _ = writeln!(stdout, "  门禁: 通过（没有变差）");
+        } else {
+            let _ = writeln!(stdout, "  gate: passed (no worse generation)");
+        }
+    }
     if !report.stat.is_empty() {
         let _ = writeln!(stdout, "  {}:", t("文件", "files"));
         for line in report.stat.lines() {
@@ -3804,8 +3905,8 @@ fn cycle(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32
         .clone()
         .unwrap_or_else(|| std::env::temp_dir().join("hearth-cycle").join(run_id()));
 
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path),
+    let repo = match primary_repo_root() {
+        Ok(path) => path,
         Err(message) => {
             let _ = writeln!(stderr, "hearth self: repository: {message}");
             return EXIT_FAILURE;
@@ -5297,8 +5398,11 @@ struct HabitEvolveOptions {
 struct HabitEvolveReport {
     ok: bool,
     result: String,
+    applied: bool,
     metric_version: u32,
     dry_run: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     friction: Option<Value>,
     habit_report: String,
@@ -5532,8 +5636,10 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
         let report = HabitEvolveReport {
             ok: true,
             result: "no-friction".to_string(),
+            applied: false,
             metric_version: crate::habit::METRIC_VERSION,
             dry_run: options.dry_run,
+            gate: None,
             friction: None,
             habit_report,
             brief,
@@ -5555,8 +5661,10 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
         let report = HabitEvolveReport {
             ok: true,
             result: "dry-run".to_string(),
+            applied: false,
             metric_version: crate::habit::METRIC_VERSION,
             dry_run: true,
+            gate: None,
             friction: Some(friction),
             habit_report,
             brief,
@@ -5579,8 +5687,8 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
         );
         return EXIT_FAILURE;
     };
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path),
+    let repo = match primary_repo_root() {
+        Ok(path) => path,
         Err(message) => {
             let _ = writeln!(
                 stderr,
@@ -5643,12 +5751,12 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
     if options.no_verify {
         repair_args.push("--no-verify".to_string());
     }
-    if options.apply {
-        repair_args.push("--apply".to_string());
-    }
+    // Never let the child merge. The recheck gate below has to see the
+    // proposal before this command decides whether the generation is allowed
+    // to become a tag.
     let mut repair_stdout = Vec::new();
     let repair_exit = repair(&repair_args, &mut repair_stdout, stderr);
-    let repair_json: Value = serde_json::from_slice(&repair_stdout).unwrap_or_else(|_| {
+    let mut repair_json: Value = serde_json::from_slice(&repair_stdout).unwrap_or_else(|_| {
         json!({
             "ok": false,
             "result": if repair_exit == EXIT_OK { "unreadable" } else { "failed" },
@@ -5657,13 +5765,19 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
         })
     });
     let repair_ok = repair_exit == EXIT_OK && repair_json["ok"].as_bool() == Some(true);
-    let applied = repair_ok && repair_json["applied"].as_bool() == Some(true);
+    let model = if options.model.trim().is_empty() {
+        configured_model().unwrap_or_else(|_| "configured".to_string())
+    } else {
+        options.model.clone()
+    };
+    let mut applied = false;
+    let mut gate: Option<String> = None;
 
     let mut report = HabitEvolveReport {
         ok: repair_ok,
         result: if repair_ok {
             if options.apply {
-                "apply-failed"
+                "apply-pending"
             } else {
                 "proposal"
             }
@@ -5671,8 +5785,10 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
             "repair-failed"
         }
         .to_string(),
+        applied: false,
         metric_version: crate::habit::METRIC_VERSION,
         dry_run: false,
+        gate: None,
         friction: Some(friction),
         habit_report,
         brief: brief.clone(),
@@ -5686,9 +5802,107 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
         post_error: None,
     };
 
+    if !repair_ok {
+        return render_habit_evolve(options.json, &report, stdout, stderr);
+    }
+
+    if options.apply {
+        if options.recheck {
+            let (post_metric, post_report, post_error) =
+                habit_recheck(&options, &repair_json, &friction_id, stderr);
+            report.post_metric = post_metric;
+            report.post_report = post_report;
+            report.post_error = post_error;
+            gate = Some(
+                habit_gate(
+                    report.pre_metric.as_deref().unwrap_or(""),
+                    report.post_metric.as_deref().unwrap_or(""),
+                )
+                .to_string(),
+            );
+            report.gate = gate.clone();
+            // A worse or unreadable recheck is a refused generation, not a
+            // merge that later gets an apologetic review entry. Leave the
+            // worktree intact so the operator can inspect the rejected patch.
+            if gate.as_deref() != Some("better") && gate.as_deref() != Some("flat") {
+                report.ok = false;
+                report.result = if gate.as_deref() == Some("worse") {
+                    "rejected".to_string()
+                } else {
+                    "recheck-unknown".to_string()
+                };
+                if let Some(path) = &ledger {
+                    let commit = repair_json["base"].as_str().unwrap_or_default();
+                    if let Err(message) = write_habit_ledger(
+                        path,
+                        &repo_key,
+                        &baseline_key,
+                        &model,
+                        commit,
+                        &report,
+                        &friction_id,
+                    ) {
+                        let _ = writeln!(stderr, "hearth self habit --evolve: ledger: {message}");
+                        report.result = "ledger-failed".to_string();
+                    }
+                }
+                return render_habit_evolve(options.json, &report, stdout, stderr);
+            }
+        }
+
+        let Some(worktree) = repair_json["worktree"].as_str() else {
+            report.ok = false;
+            report.result = "apply-failed".to_string();
+            let _ = writeln!(
+                stderr,
+                "hearth self habit --evolve: repair reported no worktree"
+            );
+            return render_habit_evolve(options.json, &report, stdout, stderr);
+        };
+        let Some(branch) = repair_json["branch"].as_str() else {
+            report.ok = false;
+            report.result = "apply-failed".to_string();
+            let _ = writeln!(
+                stderr,
+                "hearth self habit --evolve: repair reported no branch"
+            );
+            return render_habit_evolve(options.json, &report, stdout, stderr);
+        };
+        let Some(base) = repair_json["base"].as_str() else {
+            report.ok = false;
+            report.result = "apply-failed".to_string();
+            let _ = writeln!(
+                stderr,
+                "hearth self habit --evolve: repair reported no base"
+            );
+            return render_habit_evolve(options.json, &report, stdout, stderr);
+        };
+        match apply_repair(&repo, Path::new(worktree), branch, base) {
+            Ok(()) => {
+                applied = true;
+                report.applied = true;
+                repair_json["applied"] = json!(true);
+                repair_json["result"] = json!("applied");
+                report.repair = Some(repair_json.clone());
+                report.result = match gate.as_deref() {
+                    Some("better") => "evolved",
+                    Some("flat") => "evolved-flat",
+                    _ => "applied-unverified",
+                }
+                .to_string();
+                report.ok = true;
+            }
+            Err(message) => {
+                report.ok = false;
+                report.result = "apply-failed".to_string();
+                report.repair = Some(repair_json.clone());
+                let _ = writeln!(stderr, "hearth self: apply: {message}");
+                return render_habit_evolve(options.json, &report, stdout, stderr);
+            }
+        }
+    }
+
     if applied {
-        report.ok = true;
-        report.result = "evolved".to_string();
         if ledger.is_some() {
             let generation = next_generation(&ledger_entries, &repo_key);
             report.generation = Some(generation);
@@ -5703,85 +5917,17 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
                 }
             }
         }
-        if options.recheck {
-            let mut recheck_args: Vec<String> = Vec::new();
-            if let Some(sessions) = &options.sessions {
-                recheck_args.push("--sessions".to_string());
-                recheck_args.push(sessions.display().to_string());
-            }
-            if let Some(days) = options.days {
-                recheck_args.push("--days".to_string());
-                recheck_args.push(days.to_string());
-            }
-            if let Some(limit) = options.limit {
-                recheck_args.push("--limit".to_string());
-                recheck_args.push(limit.to_string());
-            }
-            if let Some(out) = &options.out {
-                recheck_args.push("--out".to_string());
-                recheck_args.push(out.display().to_string());
-            }
-            if let Some(session) = repair_json["session"].as_str().filter(|id| !id.is_empty()) {
-                recheck_args.push("--exclude-session".to_string());
-                recheck_args.push(session.to_string());
-            }
-            recheck_args.push("--json".to_string());
-            let mut recheck_stdout = Vec::new();
-            let recheck_exit = crate::habit::run(&recheck_args, &mut recheck_stdout, stderr);
-            match serde_json::from_slice::<Value>(&recheck_stdout) {
-                Ok(recheck) if recheck_exit == EXIT_OK => {
-                    report.post_report = recheck["report"]
-                        .as_str()
-                        .filter(|path| !path.is_empty())
-                        .map(str::to_string);
-                    match recheck["frictions"].as_array().and_then(|items| {
-                        items
-                            .iter()
-                            .find(|item| item["id"].as_str() == Some(friction_id.as_str()))
-                    }) {
-                        Some(item) => report.post_metric = Some(friction_metric(item)),
-                        None => {
-                            report.post_error =
-                                Some(format!("{friction_id} is absent from the recheck report"));
-                        }
-                    }
-                }
-                Ok(_) | Err(_) => {
-                    report.post_error = Some("the recheck run failed or wrote no JSON".to_string());
-                }
-            }
-        }
         if let Some(path) = &ledger {
             let commit = git_text(&repo, &["rev-parse", "HEAD"]).unwrap_or_default();
-            let model = if options.model.trim().is_empty() {
-                configured_model().unwrap_or_else(|_| "configured".to_string())
-            } else {
-                options.model.clone()
-            };
-            let entry = EvolveLedgerEntry {
-                recorded_at: hearth_market::store::now_rfc3339(),
-                repo: repo_key.clone(),
-                baseline: baseline_key.clone(),
-                model,
-                commit,
-                pre_score: report.pre_metric.clone().unwrap_or_default(),
-                post_score: report
-                    .post_metric
-                    .clone()
-                    .or_else(|| Some("not-rechecked".to_string())),
-                result: report.result.clone(),
-                applied: true,
-                failed_task: None,
-                friction: Some(friction_id.clone()),
-                generation: report.generation,
-                tag: report.tag.clone(),
-                run_root: repair_json["runRoot"]
-                    .as_str()
-                    .filter(|path| !path.is_empty())
-                    .unwrap_or(&report.habit_report)
-                    .to_string(),
-            };
-            if let Err(message) = append_ledger(path, &entry) {
+            if let Err(message) = write_habit_ledger(
+                path,
+                &repo_key,
+                &baseline_key,
+                &model,
+                &commit,
+                &report,
+                &friction_id,
+            ) {
                 let _ = writeln!(stderr, "hearth self habit --evolve: ledger: {message}");
                 report.ok = false;
                 report.result = "ledger-failed".to_string();
@@ -5790,6 +5936,117 @@ fn habit_evolve(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
     }
 
     render_habit_evolve(options.json, &report, stdout, stderr)
+}
+
+fn habit_recheck(
+    options: &HabitEvolveOptions,
+    repair_json: &Value,
+    friction_id: &str,
+    stderr: &mut dyn Write,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut recheck_args: Vec<String> = Vec::new();
+    if let Some(sessions) = &options.sessions {
+        recheck_args.push("--sessions".to_string());
+        recheck_args.push(sessions.display().to_string());
+    }
+    if let Some(days) = options.days {
+        recheck_args.push("--days".to_string());
+        recheck_args.push(days.to_string());
+    }
+    if let Some(limit) = options.limit {
+        recheck_args.push("--limit".to_string());
+        recheck_args.push(limit.to_string());
+    }
+    if let Some(out) = &options.out {
+        recheck_args.push("--out".to_string());
+        recheck_args.push(out.display().to_string());
+    }
+    if let Some(session) = repair_json["session"].as_str().filter(|id| !id.is_empty()) {
+        recheck_args.push("--exclude-session".to_string());
+        recheck_args.push(session.to_string());
+    }
+    recheck_args.push("--json".to_string());
+    let mut recheck_stdout = Vec::new();
+    let recheck_exit = crate::habit::run(&recheck_args, &mut recheck_stdout, stderr);
+    if recheck_exit != EXIT_OK {
+        return (
+            None,
+            None,
+            Some("the recheck run failed or wrote no JSON".to_string()),
+        );
+    }
+    let recheck: Value = match serde_json::from_slice(&recheck_stdout) {
+        Ok(value) => value,
+        Err(_) => {
+            return (
+                None,
+                None,
+                Some("the recheck run failed or wrote no JSON".to_string()),
+            );
+        }
+    };
+    let post_report = recheck["report"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
+    match recheck["frictions"].as_array().and_then(|items| {
+        items
+            .iter()
+            .find(|item| item["id"].as_str() == Some(friction_id))
+    }) {
+        Some(item) => (Some(friction_metric(item)), post_report, None),
+        None => (
+            None,
+            post_report,
+            Some(format!("{friction_id} is absent from the recheck report")),
+        ),
+    }
+}
+
+fn habit_gate(pre: &str, post: &str) -> &'static str {
+    match (habit_count(pre), habit_count(post)) {
+        (Some(pre), Some(post)) if post < pre => "better",
+        (Some(pre), Some(post)) if post == pre => "flat",
+        (Some(_), Some(_)) => "worse",
+        _ => "unknown",
+    }
+}
+
+fn write_habit_ledger(
+    path: &Path,
+    repo_key: &str,
+    baseline_key: &str,
+    model: &str,
+    commit: &str,
+    report: &HabitEvolveReport,
+    friction_id: &str,
+) -> Result<(), String> {
+    let run_root = report
+        .repair
+        .as_ref()
+        .and_then(|repair| repair["runRoot"].as_str())
+        .filter(|path| !path.is_empty())
+        .unwrap_or(&report.habit_report);
+    let entry = EvolveLedgerEntry {
+        recorded_at: hearth_market::store::now_rfc3339(),
+        repo: repo_key.to_string(),
+        baseline: baseline_key.to_string(),
+        model: model.to_string(),
+        commit: commit.to_string(),
+        pre_score: report.pre_metric.clone().unwrap_or_default(),
+        post_score: report
+            .post_metric
+            .clone()
+            .or_else(|| Some("not-rechecked".to_string())),
+        result: report.result.clone(),
+        applied: report.applied,
+        failed_task: None,
+        friction: Some(friction_id.to_string()),
+        generation: report.generation,
+        tag: report.tag.clone(),
+        run_root: run_root.to_string(),
+    };
+    append_ledger(path, &entry)
 }
 
 fn friction_metric(friction: &Value) -> String {
@@ -5817,6 +6074,13 @@ fn render_habit_evolve(
     } else {
         let mut text = String::new();
         text.push_str(&format!("self habit --evolve: {}\n", report.result));
+        text.push_str(&format!(
+            "  applied:  {}\n",
+            if report.applied { "yes" } else { "no" }
+        ));
+        if let Some(gate) = &report.gate {
+            text.push_str(&format!("  gate:     {gate}\n"));
+        }
         if let Some(friction) = &report.friction {
             text.push_str(&format!(
                 "  friction: {} — {}\n",
@@ -5864,7 +6128,7 @@ fn render_habit_evolve(
                 "  count:    {} (post, same window)\n",
                 report.post_metric.as_deref().unwrap_or("?")
             ));
-        } else if report.result == "evolved" {
+        } else if report.applied && report.post_metric.is_none() {
             text.push_str("  count:    not-rechecked (pass --recheck to compare)\n");
         }
         if let Some(err) = &report.post_error {
@@ -5895,8 +6159,8 @@ fn repair(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
             return EXIT_FAILURE;
         }
     };
-    let repo = match git_text(Path::new("."), &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path),
+    let repo = match primary_repo_root() {
+        Ok(path) => path,
         Err(message) => {
             let _ = writeln!(stderr, "hearth self: repository: {message}");
             return EXIT_FAILURE;
@@ -6396,6 +6660,44 @@ fn git_text(cwd: &Path, args: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn git_is_ancestor(cwd: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
+    let output = Command::new("git")
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .current_dir(cwd)
+        .output()
+        .map_err(|err| format!("git merge-base --is-ancestor: {err}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(format!(
+                "git merge-base --is-ancestor {ancestor} {descendant}: {}",
+                one_line(stderr.trim())
+            ))
+        }
+    }
+}
+
+fn primary_repo_root() -> Result<PathBuf, String> {
+    primary_repo_root_at(Path::new("."))
+}
+
+fn primary_repo_root_at(cwd: &Path) -> Result<PathBuf, String> {
+    // `--show-toplevel` answers for the linked worktree the shell happens to
+    // be in. A self-evolution apply has to land on the main checkout, or a tag
+    // can be created on a repair branch and never become an ancestor of master.
+    let common = git_text(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = PathBuf::from(common);
+    common
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("git common dir has no parent: {}", common.display()))
 }
 
 fn require_clean(repo: &Path) -> Result<(), String> {
@@ -7775,6 +8077,96 @@ mod tests {
     }
 
     #[test]
+    fn review_refs_uses_an_ancestor_tag_not_the_newest_tag() {
+        let root = temp_dir("review-ancestor");
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .expect("git");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "review@example.test"]);
+        git(&["config", "user.name", "Hearth Review Test"]);
+        fs::write(root.join("a.txt"), "a\n").expect("a");
+        git(&["add", "a.txt"]);
+        git(&["commit", "-m", "base"]);
+        git(&["tag", "evolve/gen-0001"]);
+        fs::write(root.join("a.txt"), "a2\n").expect("a2");
+        git(&["commit", "-am", "second"]);
+        git(&["tag", "evolve/gen-0002"]);
+        let main = git_text(&root, &["rev-parse", "--abbrev-ref", "HEAD"]).expect("branch");
+        git(&["checkout", "-b", "side", "evolve/gen-0001"]);
+        fs::write(root.join("side.txt"), "side\n").expect("side");
+        git(&["add", "side.txt"]);
+        git(&["commit", "-m", "side"]);
+        git(&["tag", "evolve/gen-0003"]);
+        git(&["checkout", &main]);
+        fs::write(root.join("a.txt"), "a3\n").expect("a3");
+        git(&["commit", "-am", "third"]);
+
+        assert!(
+            !git_is_ancestor(&root, "evolve/gen-0003", "HEAD").expect("ancestor"),
+            "the newest tag is on another branch"
+        );
+        assert_eq!(
+            review_refs(&root, None, Some("HEAD")).expect("refs"),
+            ("evolve/gen-0002".to_string(), "HEAD".to_string())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn primary_repo_root_ignores_a_linked_worktree() {
+        let root = temp_dir("primary-root");
+        let worktree = temp_dir("primary-root-worktree");
+        let _ = fs::remove_dir_all(&worktree);
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .expect("git");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "root@example.test"]);
+        git(&["config", "user.name", "Hearth Root Test"]);
+        fs::write(root.join("a.txt"), "a\n").expect("a");
+        git(&["add", "a.txt"]);
+        git(&["commit", "-m", "base"]);
+        let worktree_arg = worktree.to_string_lossy().into_owned();
+        git(&["worktree", "add", &worktree_arg, "-b", "side"]);
+
+        let expected = fs::canonicalize(&root).expect("root");
+        let actual =
+            fs::canonicalize(primary_repo_root_at(&worktree).expect("primary")).expect("actual");
+        assert_eq!(actual, expected);
+        git(&["worktree", "remove", "--force", &worktree_arg]);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(worktree);
+    }
+
+    #[test]
+    fn review_gate_counts_only_worse_generations() {
+        let mut worse = review_generation("from", "a", "aaaaaaaaaaaaaaaa", None);
+        worse.verdict = "worse".to_string();
+        let mut flat = review_generation("to", "b", "bbbbbbbbbbbbbbbb", None);
+        flat.verdict = "flat".to_string();
+        assert_eq!(review_worse_count(&[worse, flat]), 1);
+    }
+
+    #[test]
     fn review_verdict_respects_metric_direction() {
         let habit = |pre: &str, post: &str| EvolveLedgerEntry {
             recorded_at: "2026-01-01T00:00:00Z".to_string(),
@@ -7846,9 +8238,14 @@ mod tests {
         let help = String::from_utf8_lossy(&out);
         assert!(help.contains("read-only"), "{help}");
         assert!(help.contains("--lang <zh|en>"), "{help}");
+        assert!(help.contains("--fail-on-worse"), "{help}");
+        let options = parse_review(&args(&["--fail-on-worse"]), &mut err).expect("parse");
+        assert!(options.fail_on_worse);
 
-        let report = ReviewReport {
+        let mut report = ReviewReport {
             ok: true,
+            worse: 0,
+            fail_on_worse: false,
             repo: "repo".to_string(),
             from: "from".to_string(),
             to: "to".to_string(),
@@ -7872,6 +8269,53 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("verdict"), "{text}");
         assert!(text.contains("no entry tagged"), "{text}");
+
+        report.fail_on_worse = true;
+        report.worse = 1;
+        let mut out = Vec::new();
+        render_review(&report, &mut out, ReviewLang::Zh);
+        assert!(
+            String::from_utf8_lossy(&out).contains("门禁: 失败（1 代变差）"),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
+        let mut out = Vec::new();
+        render_review(&report, &mut out, ReviewLang::En);
+        assert!(
+            String::from_utf8_lossy(&out).contains("gate: failed (1 worse)"),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
+    }
+
+    #[test]
+    fn review_does_not_call_a_worse_generation_evolved() {
+        let mut generation = review_generation("to", "HEAD", "aaaaaaaaaaaaaaaa", None);
+        generation.verdict = "worse".to_string();
+        generation.result = Some("evolved".to_string());
+        generation.applied = Some(true);
+        let report = ReviewReport {
+            ok: true,
+            worse: 1,
+            fail_on_worse: false,
+            repo: "repo".to_string(),
+            from: "from".to_string(),
+            to: "to".to_string(),
+            from_commit: "bbbbbbbbbbbbbbbb".to_string(),
+            to_commit: "aaaaaaaaaaaaaaaa".to_string(),
+            commits: Vec::new(),
+            stat: String::new(),
+            files: Vec::new(),
+            categories: Vec::new(),
+            generations: vec![generation],
+            ledger: None,
+            ledger_error: None,
+        };
+        let mut out = Vec::new();
+        render_review(&report, &mut out, ReviewLang::Zh);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("已应用（复测变差）"), "{text}");
+        assert!(!text.contains("结果: 已进化"), "{text}");
     }
 
     #[test]
@@ -7924,6 +8368,15 @@ mod tests {
     fn friction_metric_keeps_the_raw_count() {
         let friction = json!({"id": "H1", "count": 11, "title": "long turns"});
         assert_eq!(friction_metric(&friction), "H1=11");
+    }
+
+    #[test]
+    fn habit_gate_never_lets_a_worse_or_unknown_count_through() {
+        assert_eq!(habit_gate("H1=14", "H1=15"), "worse");
+        assert_eq!(habit_gate("H1=14", "H1=14"), "flat");
+        assert_eq!(habit_gate("H1=14", "H1=9"), "better");
+        assert_eq!(habit_gate("H1=14", ""), "unknown");
+        assert_eq!(habit_gate("not-a-count", "H1=9"), "unknown");
     }
 
     #[test]

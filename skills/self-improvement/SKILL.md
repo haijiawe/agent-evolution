@@ -47,11 +47,13 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
     hearth self habit --evolve --model <model-id> --recheck
     hearth self habit --evolve --model <model-id> --apply --recheck
 
-不带 `--apply` 是 proposal，补丁留在工作树；`--apply` 只在门禁全绿后合并，并创建
-`evolve/gen-NNNN`、追加一条 `baseline` 为 `habit/v2:<id>` 的账本记录。`preScore` 是摩擦的
-原始计数，不是分数；`--recheck` 用同一个窗口复跑并记录同一条摩擦的计数。对同一批历史
-日志复跑通常得到相同计数，所以相等不是提升的证据，只是测量。`--no-verify` 不能与
-`--apply` 同时用。
+不带 `--apply` 是 proposal，补丁留在工作树；带 `--apply --recheck` 时，复测发生在
+合并之前：只有 `better` 或 `flat` 才合并并创建 `evolve/gen-NNNN`、追加一条 `baseline`
+为 `habit/v2:<id>` 的账本记录。`worse` 或读不出计数是 `rejected`，不合并、不打标签、
+保留工作树，账本写 `applied: false`。`preScore` 是摩擦的原始计数，不是分数；对同一批
+历史日志复跑通常得到相同计数，所以相等不是提升的证据，只是测量。`--no-verify` 不能与
+`--apply` 同时用。没有 `--recheck` 的已应用代记为 `applied-unverified`，不要把它当成
+`evolved`。
 
 尺子有版本（`metricVersion: 2`）。v2 的 H1 只数用户会话里的长回合，`--recheck` 还会
 排除刚跑完的修复会话，所以 `--apply` 自己不会抬高 H1。要排除整份报告里的修复会话，用

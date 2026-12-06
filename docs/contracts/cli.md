@@ -3014,7 +3014,10 @@ $ echo $?
 `hearth self repair` turns one evaluation-failure brief into an isolated proposal.
 It exists because `hearth eval --brief` writes down what failed but deliberately
 does not edit the checkout: the repair is a separate step with its own worktree,
-gate, and opt-in merge.
+gate, and opt-in merge. Every `self` command resolves the primary worktree root
+through `git --git-common-dir`, so running one from a linked repair worktree
+still reads, tags, and applies against the main checkout; a generation tag cannot
+be stranded on a side branch.
 
 ### Usage
 
@@ -3044,7 +3047,8 @@ hearth self skill --from <card> --name <slug> [--model <id>]
 
 hearth self history [--ledger <file>] [--all] [--json]
 
-hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--lang <zh|en>] [--json]
+hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--lang <zh|en>]
+                   [--fail-on-worse] [--json]
 
 hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
                   [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
@@ -3329,9 +3333,13 @@ with `repo`, `ledger`, and the selected `entries` for tooling.
 ### `hearth self review`
 
 `self review` is the read-only audit between two generations. With no refs it
-compares the previous and latest `evolve/gen-NNNN` tag. `--from` alone compares
-that ref to `HEAD`; `--to` alone uses the tag before it, or the latest tag when
-the target is `HEAD`.
+compares the two newest `evolve/gen-NNNN` tags that are ancestors of `HEAD`, so
+a tag left on a side repair branch is never mistaken for a mainline generation.
+`--from` alone compares that ref to `HEAD`; `--to` alone uses the tag before it
+when `--to` is itself a tag, otherwise the newest generation tag that is actually
+an ancestor of the target. The pair must be ancestral: `--from` has to be in
+`--to`'s history, so a reversed or unrelated pair is an error instead of a
+misleading diff.
 
 It runs `git log` and `git diff --numstat`, then reports commits, files, line
 counts, and categories (`code`, `tests`, `docs`, `web`, `skills`, `other`). Each
@@ -3343,8 +3351,14 @@ A recorded score is not proof of improvement. The review compares the metric in
 its real direction: habit friction counts are lower-is-better, eval pass counts
 are higher-is-better, so `H3=14 -> H3=15` is `worse`, not "evolved". `--json`
 returns the same data with `commits`, `stat`, `files`, `categories`, and
-`generations`; a missing or corrupt ledger is a warning next to the diff, not a
-reason to hide the diff. The command never checks out, gates, merges, or tags.
+`generations`, plus `ok`, `worse`, and `failOnWorse`. A missing or corrupt ledger
+is a warning next to the diff, not a reason to hide the diff. The command never
+checks out, gates, merges, or tags.
+
+`--fail-on-worse` is opt-in: the report is still printed, but any `worse` side
+makes the exit code 1. Without the flag the audit remains informational and
+exits 0. When the gate is active, the human report says `门禁: 失败` or
+`gate: failed`; a clean pair says it passed.
 
 Human output defaults to Chinese. `HEARTH_LANG` overrides the default, and
 `--lang <zh|en>` selects it for one run; `--help` follows the same choice. The
@@ -3393,29 +3407,36 @@ one feature brief for the owner.
 runs `habit --brief --json`, selects the first friction (or `--friction <id>`),
 and calls `self repair <brief-dir> --from-habit`. The repair prompt asks for the
 proposed feature plus a focused test; it is not an evaluation-card repair, so
-`repair` does not infer a card id from the brief. The worktree, gate, and merge
-rules are unchanged: a repair is a proposal unless `--apply` is passed, and
-`--apply` is refused with `--no-verify`.
+`repair` does not infer a card id from the brief. The worktree and repository
+gate are unchanged: a repair is a proposal unless `--apply` is passed, and
+`--apply` is refused with `--no-verify`. With `--apply --recheck`, the recheck
+runs before any merge. Only a `better` or `flat` count is merged. A `worse` or
+unreadable count is `rejected`: nothing is merged, no generation tag is created,
+the worktree is kept for inspection, and the ledger entry has `applied: false`.
 
 `preScore` is the raw friction count (`H1=<user long turns>`, `H3=<denials>`,
 and so on), not a score. With `--apply`, the command creates the next
 `evolve/gen-NNNN` tag (unless `--no-tag`) and appends one ledger entry whose
 `baseline` is `habit/v2:<id>` and whose `friction` is the id; that keeps these
 entries out of the eval-score comparison. `--recheck` runs the same habit window
-again after the merge and records the same friction's count as `postScore`;
-without it the entry says `not-rechecked`. The recheck also excludes the repair
-session it just ran by name, so that session cannot raise its own postScore. A
-recheck over the same historical logs is expected to report the same count, so
-equality is not evidence of growth; it is only a measurement. H1 already ignores
+before the merge and records the same friction's count as `postScore`; without
+it the entry says `not-rechecked`. The recheck also excludes the repair session
+it just ran by name, so that session cannot raise its own postScore. A recheck
+over the same historical logs is expected to report the same count, so equality
+is not evidence of growth; it is only a measurement. H1 already ignores
 `s_self_*` turns; other frictions still see older repair sessions unless
 `--exclude-self` is passed to the underlying habit review. A change to what the
 ruler counts must bump `metricVersion`; never compare a v1 count and a v2 count
 as if they were the same measurement.
 
-Result values are stable: `dry-run`, `no-friction`, `proposal`,
-`repair-failed`, `apply-failed`, `tag-failed`, `ledger-failed`, and `evolved`.
+Result values are stable: `dry-run`, `no-friction`, `proposal`, `repair-failed`,
+`apply-failed`, `apply-pending`, `tag-failed`, `ledger-failed`, `evolved`,
+`evolved-flat`, `applied-unverified`, `rejected`, and `recheck-unknown`. A
+`better` count is `evolved`; an equal count is `evolved-flat` and is not evidence
+of improvement; an applied run without `--recheck` is `applied-unverified`.
 Exit is 0 for a dry run, an honest empty review, a proposal, or a verified
-merge; 1 for a failed repair or bookkeeping step; 2 for bad flags.
+merge; 1 for a failed repair, a rejected generation, or a bookkeeping step; 2
+for bad flags.
 
 ### `hearth self grow`
 
