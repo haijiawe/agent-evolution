@@ -2673,6 +2673,8 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
 
     let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
+    let web_stderr = home.path.join("web-stderr.log");
+    let stderr = fs::File::create(&web_stderr).expect("create web stderr log");
     let child = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
         .args([
             "web",
@@ -2689,8 +2691,9 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
         .env("AGENT_EVOLUTION_HOME", &home.path)
         .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
         .env("AGENT_EVOLUTION_API_KEY", "test-key")
+        .env("AGENT_EVOLUTION_PROBE_DEBUG", "1")
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr))
         .spawn()
         .expect("spawn agent-evolution web");
     let _child = WebChild(child);
@@ -2718,6 +2721,15 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
         thread::sleep(Duration::from_millis(50));
     }
 
+    let (status, providers) = web_request(port, "GET", "/api/providers", &token, "", "");
+    assert_eq!(status, 200, "{providers}");
+    let report: serde_json::Value = serde_json::from_str(&providers).expect("providers json");
+    assert_eq!(
+        report["endpoint"],
+        fake.host(),
+        "the running web process must point at the fixture: {providers}"
+    );
+
     let (status, body) = web_request(
         port,
         "POST",
@@ -2728,7 +2740,17 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
     );
     assert_eq!(status, 200, "{body}");
     let value: serde_json::Value = serde_json::from_str(&body).expect("probe json");
-    assert_eq!(value["ok"], true, "{body}");
+    let web_debug = fs::read_to_string(&web_stderr).unwrap_or_default();
+    let probe_debug = web_debug
+        .lines()
+        .find(|line| line.contains("provider probe failed"))
+        .unwrap_or("(no probe debug line)");
+    assert_eq!(
+        value["ok"],
+        true,
+        "{body} (fixture requests: {}; {probe_debug})",
+        fake.count()
+    );
     assert_eq!(value["provider"], "openai");
     assert_eq!(value["model"], "fake");
     assert_eq!(value["status"], 200);

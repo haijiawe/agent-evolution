@@ -491,6 +491,16 @@ fn probe_failure(
     model: String,
     started: std::time::Instant,
 ) -> ProbeReply {
+    // The public reply stays one line: a provider body can echo a prompt or a
+    // key fragment. A maintainer chasing a transport failure on a hosted runner
+    // can ask for the underlying error on stderr without changing the API.
+    if std::env::var_os("AGENT_EVOLUTION_PROBE_DEBUG").is_some() {
+        eprintln!(
+            "provider probe failed: provider={provider} model={model} kind={:?} message={}",
+            error.kind(),
+            first_line(error.message())
+        );
+    }
     let status = agent_evolution_llm::provider_error(&error)
         .map(|provider| provider.status)
         .unwrap_or(0);

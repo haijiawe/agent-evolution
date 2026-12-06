@@ -895,6 +895,36 @@ async function waitForExpression(cdp, expression, timeoutMs, label) {
   fail(`browser-check: timed out waiting for ${label}`);
 }
 
+/// Wait for the phone slide-over to take focus, and name every fact a failure
+/// needs. A bare timeout cannot tell a hidden panel from a panel the browser
+/// refused to focus in a headless session.
+async function waitForDockFocus(cdp, timeoutMs) {
+  const expression = `document.activeElement?.getAttribute('data-testid') === 'dock-close'`;
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (await cdp.evaluate(expression)) return;
+    await sleep(100);
+  }
+  const state = await cdp.evaluate(`(() => {
+    const right = document.querySelector('[data-testid="frame-right"]');
+    const close = document.querySelector('[data-testid="dock-close"]');
+    const active = document.activeElement;
+    const rect = close ? close.getBoundingClientRect() : null;
+    return {
+      active: active?.getAttribute('data-testid') || active?.tagName || '',
+      hasFocus: document.hasFocus(),
+      rightOpen: right?.getAttribute('data-right-open') || '',
+      rightVisibility: right ? getComputedStyle(right).visibility : '',
+      close: close !== null,
+      closeVisibility: close ? getComputedStyle(close).visibility : '',
+      closeDisplay: close ? getComputedStyle(close).display : '',
+      closeDisabled: close ? close.disabled : null,
+      closeRect: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null,
+    };
+  })()`);
+  fail(`browser-check: timed out waiting for focus to move into the phone right slide-over: ${JSON.stringify(state)}`);
+}
+
 async function submitComposer(cdp, text, timeoutMs) {
   const input = '.composer-input';
   await waitSelector(cdp, input, timeoutMs, 'composer input');
@@ -2146,15 +2176,11 @@ async function assertPhone(cdp, timeoutMs) {
     timeoutMs,
     'the phone right slide-over',
   );
-  // The panel moves focus in an effect after the open state lands. A fast
-  // desktop browser wins that race; a slower hosted runner does not, so wait
-  // for the contract instead of sampling `activeElement` once.
-  await waitForExpression(
-    cdp,
-    `document.activeElement?.getAttribute('data-testid') === 'dock-close'`,
-    timeoutMs,
-    'focus to move into the phone right slide-over',
-  );
+  // The panel moves focus after the open state lands. A fast desktop browser
+  // wins that race; the retry loop in AppFrame is what makes a slower hosted
+  // runner reach the same state, and the wait below reports the DOM if it does
+  // not.
+  await waitForDockFocus(cdp, timeoutMs);
   const dock = await cdp.evaluate(`(() => {
     const panel = document.querySelector('[data-testid="dock-panel"]');
     const tabs = [...document.querySelectorAll('[data-testid^="dock-tab-"]')];

@@ -109,6 +109,8 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
   const [dragging, setDragging] = useState(false);
   const rightRef = useRef<HTMLDivElement | null>(null);
   const overlayReturnFocus = useRef<HTMLElement | null>(null);
+  const onRightOverlayCloseRef = useRef(onRightOverlayClose);
+  onRightOverlayCloseRef.current = onRightOverlayClose;
 
   // Track the window width (the real frame is the window in this milestone).
   useEffect(() => {
@@ -237,12 +239,29 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
     if (!overlayOpen) return;
     overlayReturnFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    rightRef.current?.querySelector<HTMLElement>('[data-testid="dock-close"]')?.focus();
+    // The panel is mounted but its open styles and the browser's focusability
+    // settle on the next paint. Focusing synchronously loses the race on a
+    // slower runner: `focus()` on a still-hidden node is a no-op. Retry across
+    // a few frames, stopping as soon as the browser accepted the focus.
+    let frame = 0;
+    let attempts = 0;
+    const focusClose = (): void => {
+      const target =
+        rightRef.current?.querySelector<HTMLElement>('[data-testid="dock-close"]');
+      if (target !== null && target !== undefined) {
+        target.focus();
+        if (document.activeElement === target) return;
+      }
+      if (attempts >= 60) return;
+      attempts += 1;
+      frame = window.requestAnimationFrame(focusClose);
+    };
+    frame = window.requestAnimationFrame(focusClose);
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onRightOverlayClose?.();
+        onRightOverlayCloseRef.current?.();
         return;
       }
       if (event.key !== 'Tab' || rightRef.current === null) return;
@@ -264,10 +283,11 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
+      window.cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown, true);
       overlayReturnFocus.current?.focus();
     };
-  }, [overlayOpen, onRightOverlayClose]);
+  }, [overlayOpen]);
 
   // ---- grid style ---------------------------------------------------------
   const frameStyle: CSSProperties = useMemo(() => ({
