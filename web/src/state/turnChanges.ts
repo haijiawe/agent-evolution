@@ -17,7 +17,8 @@
 //    write count is kept so the row does not look like a single edit.
 
 import { eventAs } from '../api/events';
-import type { Event, JsonValue } from '../api/events';import { t as tx } from '../i18n';
+import type { Event, JsonValue } from '../api/events';
+import { t as tx } from '../i18n';
 
 
 /** One run of changed lines in the file as it stands: 1-based, closed. */

@@ -29,7 +29,8 @@
 // nothing at all, which leaves the HttpOnly cookie to authenticate, exactly as
 // the shell's own client does); tests point it at a fake fetch.
 
-import { captureToken, AgentEvolutionClient } from './client';import { t as tx } from '../i18n';
+import { captureToken, AgentEvolutionClient } from './client';
+import { t as tx } from '../i18n';
 
 
 export interface FileEntry {

@@ -30,7 +30,8 @@ import type {
   SearchAnswer,
 } from '../api/workbench';
 import { parseChanged } from './changed';
-import type { ChangedLines } from './changed';import { t as tx } from '../i18n';
+import type { ChangedLines } from './changed';
+import { t as tx } from '../i18n';
 
 
 /** The reads and the one write the workbench performs, faked whole in tests. */

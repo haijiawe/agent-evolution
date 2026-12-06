@@ -34,7 +34,8 @@ import { emptyStateOf } from './Transcript';
 import { loadImage, renderFactorySlot, t, useGroupAction, usePresentation } from './chatSeats';
 import { Markdown, setFileLinkOpener } from './Markdown';
 import '../styles/transcript.css';
-import '../styles/chat.css';import { collapsedProcessText, t as tx } from '../i18n';
+import '../styles/chat.css';
+import { collapsedProcessText, t as tx } from '../i18n';
 
 
 const DETAIL_LABEL: Record<ProcessDetail, string> = {

@@ -35,7 +35,8 @@ import type { TurnChangeTurn } from '../state/turnChanges';
 import { t } from './chatSeats';
 import { TurnNavigator } from '../vendor/chat/chat/TurnNavigator';
 import type { TurnRailItem } from '../vendor/chat/chat/turn-rail-items';
-import '../styles/transcript.css';import { collapsedProcessText, t as tx } from '../i18n';
+import '../styles/transcript.css';
+import { collapsedProcessText, t as tx } from '../i18n';
 
 
 export interface TranscriptProps {
