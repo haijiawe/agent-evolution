@@ -266,10 +266,10 @@ agent-evolution 自己的六项 bench（`bench -strict` 三平台全绿）记录
 
 **选 agent-evolution**：需要单文件分发、毫秒启动、可预测的内存、编译期可验证的边界、契约驱动的行为一致性（同一份 conformance 语料锁住事件与 HTTP 形状）、或者要把 harness 嵌进别的系统里当库用。
 
-agent-evolution 刻意不买的东西写在 `docs/09-platform-tier.md` §6：桌面壳、xterm 终端、ACP agent 协议、Office 渲染、图片生成模型——这些是 DSH 的**表面**，不是能力。纯 Rust docx/xlsx 写入器也刻意延后，只有"必须单文件安装"时才值得写；Office 目前是 skill + 程序探测（本机 `docx=python 3.14 xlsx=python 3.14 pptx=python 3.14 convert=missing`）。
+agent-evolution 刻意不买的东西写在 `docs/09-platform-tier.md` §6：桌面壳、xterm 终端、ACP agent 协议、Office 渲染、图片生成模型——这些是 DSH 的**表面**，不是能力。Office 已改成原生 Rust CLI（DOCX/XLSX 读写、PPTX 标题/要点；图片、模板、备注、PDF 转换仍明确拒绝），不再是 Python skill + 程序探测。
 
 ## 12. 证据索引
 
 - DSH：`deepseek-harness-master/docs/architecture.md`、`docs/subsystems/*.md`（60+ 主题中英双语）、`packages/bundle/base/cordis.patch.yml`（101 行插件）、`package.json`（rc.5 / 393 包）、`SAFETY.md`。
-- agent-evolution：`docs/09-platform-tier.md`（ADR-0003，P1–P5）、`docs/08-rust-port.md`（ADR-0002，24 crate 表）、`docs/contracts/`（7 份冻结契约）、`docs/dsh-comparison.md`（rc.1 实测）、`docs/bench.md`（三平台基线）、`docs/ci.md`（22 次 run、11 个真实缺陷）。
+- agent-evolution：`docs/09-platform-tier.md`（ADR-0003，P1–P4）、`docs/08-rust-port.md`（ADR-0002，24 crate 表；接受时数字，当前 26）、`docs/contracts/`（7 份冻结契约）、`docs/dsh-comparison.md`（rc.1 实测）、`docs/bench.md`（三平台基线）、`docs/ci.md`（22 次运行、11 个真实缺陷，另有 2026-12-06 的收尾运行）。
 - 所有 agent-evolution 侧数字都来自本会话的磁盘实测与 CI 记录；DSH 侧数字来自源码统计，性能数字来自 rc.1 安装包实测，已在开头标注版本差。

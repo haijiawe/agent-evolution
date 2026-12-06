@@ -3,6 +3,8 @@
 > 本页保留本机与 hosted runner 上实际跑过的证据，以及这个构建明确不声称的能力。
 > 返回 [手册总览](../manual.md)｜构建与发布步骤见 [参考与运维](reference.md)
 
+**当前（2026-12-06）：** CI run `47667758108` 在 head `a2b6f09` 上全绿，包含 `browser gate (windows)`；`markdown links`、`sandbox macos-latest`、`web bundle` 因最终提交只改测试文件而按分类跳过。下文的数字按各自日期读，不是同一天的读数。
+
 ## 在本机验证过的，以及方法
 
 下面每一条都由本机或 hosted runner 上的某条命令产出，段落里点名的那份文档写着数字与取数方式。
@@ -29,11 +31,12 @@
 - 语言中立的 HTTP、事件与 WebSocket 黄金语料与 Go 判据共享，在两棵树里都跑。
   WS 抓到过三个真的 Rust 服务端缺陷（增量 seq、控制 ping 的成帧、关闭码 1000），已修。
 
-- Linux 的遏制（Landlock）每次推送都在运行时验证：Ubuntu 的 CI job 跑
-  `crates/sandbox/tests/linux.rs`，它在工作区内写成功、在外被拒、在 `read-only` 下写被拒、
+- Linux 的遏制（Landlock）在 Ubuntu CI job 上按改动触发验证：它跑
+  `crates/sandbox/tests/linux.rs`，在工作区内写成功、在外被拒、在 `read-only` 下写被拒、
   按名字授权的 `extra_write` 路径可用、`allow_net = false` 时被内核拒绝（`allow_net = true` 时 `connected`）。
-  macOS 的 `sandbox-exec` 受同样待遇：`sandbox macos-latest` job 跑 `crates/sandbox/tests/macos.rs`，
-  在真 macOS 内核上断言模式矩阵、工作区写范围、`read-only`、`extra_write` 与两个方向的网络。
+  macOS 的 `sandbox-exec` 受同样待遇：`sandbox macos-latest` job 在 `crates/{sandbox,exec}/**`
+  或依赖解析改动时跑 `crates/sandbox/tests/macos.rs`，在真 macOS 内核上断言模式矩阵、工作区
+  写范围、`read-only`、`extra_write` 与两个方向的网络。
 
 - **在 Windows 上遏制是两个环，第二个环真的收窄了工具能做的事。** Job Object 给进程树、
   单进程/整作业内存与进程数封顶；AppContainer 决定子进程能碰哪些文件与网络
@@ -103,9 +106,9 @@
   那些是评审与 `Cargo.toml` 的事。
 
 - `make check` 在作者机器上跑不了，因为没装 GNU make。它的分步命令被直接跑过，并且就是上面那些
-  预期输出的来源；`check.ps1` 在 Windows 上跑同样的十三步（fmt/lint/links/doc-counts/protocol/
-  translations/arch/test/eval，加 web 的 typecheck / vitest / build / bundle-budget）。CI 仍把
-  `web` 四步放在单独的 job 里，但本地这道门与它同义。
+  预期输出的来源；`check.ps1` 在 Windows 上跑同样的十四步（fmt/lint/links/doc-counts/protocol/
+  translations/browser-syntax/arch/test/eval，加 web 的 typecheck / vitest / build / bundle-budget）。
+  浏览器门禁是 opt-in，不在默认十四步里。CI 仍把 `web` 四步放在单独的 job 里，但本地这道门与它同义。
 
 ## 关于参照文档的说明
 

@@ -9,13 +9,15 @@
 | 作业 | Runner | 证明什么 |
 | --- | --- | --- |
 | `changes` | ubuntu-latest | 对 diff 分类，好让下面的作业只在改动可能触达它们时才开（见*每个作业什么时候跑*） |
+| `browser-syntax` | ubuntu-latest | `node --check tests/browser/check.mjs`：门禁脚本本身先过语法，重命名/拼写错误不再等到可选的浏览器作业才发现 |
+| `markdown` | ubuntu-latest | 只跑 `check-links.cjs` 与 `check-translations.cjs`，让纯文档改动也能用最小代价验证链接和译文结构 |
 | `test` | ubuntu-latest、windows-latest | 在最低支持的 rustc（1.100.1；依赖树旧下限是 1.89）上构建并跑全部测试 |
 | `sandbox-macos` | macos-latest | 在真实内核上跑 `crates/sandbox/tests/macos.rs`：模式矩阵、写范围、`read-only`、`extra_write`、网络两个方向 |
 | `lint` | ubuntu-latest | 在当前 stable 上跑 `cargo fmt --check` 和 `cargo clippy --workspace --all-targets -- -D warnings` |
-| `web` | ubuntu-latest | Node 26.14.0：`npm ci`、`tsc --noEmit`、`vitest run`、`vite build`，以及 `web/scripts/bundle-budget.cjs` 的三条上限（首屏 600 KiB gzip / 700,000 字节 raw，懒加载那一组 1600 KiB gzip） |
+| `web` | ubuntu-latest | Node 26.14.0：`npm ci`、`tsc --noEmit`、`vitest run`、`vite build`，以及 `web/scripts/bundle-budget.cjs` 的三条上限（首屏 600 KiB gzip / 2,006,851 字节 raw，懒加载那一组 1600 KiB gzip） |
 | `browser` | windows-latest | Node 26.14.0 构建 `web/dist`，Rust 1.100.1 构建 CLI，再跑真实 Chrome 的 `tests/browser/check.mjs`；只在 `web/` 或 Rust 改动时开 |
 
-那三条上限里只有 gzip 那条是承诺，另外两条不是同一类数字——脚本头部逐条写明了它们的来历（raw 那条写下时首屏是 403,076 字节，此后没有人重新反推过）。2026-11-24 在这台机器上实测：把英文表拆成独立 chunk 之后首屏是 **698,275 raw / 213,633 gzip，三条都过**；拆分之前是 752,225 raw，raw 那条超。数字与来历记在 [web/README.md](../web/README.md)。余量只剩 1,725 字节，所以两条根子上的出路（给静态资源发 gzip，或者重新反推 raw 这条线）仍然没做。
+那三条上限里只有 gzip 那条是承诺，另外两条不是同一类数字——脚本头部逐条写明了它们的来历。**当前（2026-12-06）实测：首屏 804,280 raw / 246,248 gzip，总量 5,116,672 raw / 1,370,023 gzip；上限是 600 KiB gzip（614,400）、2,006,851 raw、1600 KiB gzip（1,638,400）。** `eagerRaw` 不再是 2026-11-24 那条 700,000 的观测，而是按 614,400 / 0.3062 从承诺反推出来的派生值；旧的 698,275 / 213,633 只是英文表拆分那次的读数，不是现状。当前余量、历史读数与来历记在 [web/README.md](../web/README.md)；两条根子上的出路（给静态资源发 gzip，或者重新定义承诺）仍然没做。
 
 刻意把下限和当前 stable 分开：`test` 证明下限，`lint` 在开发者干活的地方跑。今天两者都是 1.100.1；stable 前进后才会分叉。
 
@@ -31,11 +33,11 @@
 | 对 `**/*.md`、`docs/**`、`LICENSE` 加 `paths-ignore` | 纯文档提交什么都不跑。它能弄坏的源码文件一个都没变。 |
 | 一个 `changes` 作业给 diff 分类，其余作业据此开启 | `test` 和 `lint` 需要 Rust 改动；`web` 需要 `web/` 改动；`sandbox-macos` 只需要 `crates/{sandbox,exec}/**` 或 `Cargo.*` |
 
-`sandbox-macos` 是这一切存在的原因。按 Linux 十倍的费率，它比另外四个作业加起来还贵，而它只可能在它测的那两个 crate 内部失败。`release.yml` 没动：打标签照样构建一切。
+`sandbox-macos` 是这一切存在的原因。按 Linux 十倍的费率，它比其他常规作业加起来还贵，而它只可能在它测的那两个 crate 内部失败。`release.yml` 没动：打标签照样构建一切。
 
 仓库现在是公开的，成本问题因此彻底消失：标准 GitHub 托管 runner 对公开仓库免费，所以那 2,000 分钟的池子不再限制 CI 能做什么。上面两处削减照样留着。一次文档提交去买五个操作系统，是无意义地烧算力，不管是不是别人付钱；而 `sandbox-macos` 对它测的那两个 crate 之外的改动，本来也没什么可说的。计费的历史留着，因为它解释了门禁为什么长成现在这样。
 
-`browser` 是 2026-12-06 新增的作业：详情面板改版后旧选择器全部失配，而当时的浏览器门禁只在本机 opt-in，CI 看不到。本地 Windows + Chrome 已经跑通这条门禁；托管 `windows-latest` 的首次运行要等下一次推送才会发生，本文不把它写成已验证。
+`browser` 是 2026-12-06 新增的作业：详情面板改版后旧选择器全部失配，而当时的浏览器门禁只在本机 opt-in，CI 看不到。**这条门禁已经在托管 runner 上闭环**：run `47667758108`（head `a2b6f09`）的 `browser gate (windows)` 成功，和 `test windows-latest`、`test ubuntu-latest`、`lint (stable)` 一起全绿；同一轮 `markdown links`、`sandbox macos-latest`、`web bundle` 因为最终提交只改测试文件而按分类跳过。本文不再把托管首次运行写成“待验证”。
 
 失败的方向是刻意的。`changes` 作业跑在 `set -eu` 下，所以那里出错会让整次运行失败，而不是悄悄跳过门禁；当它找不到基线提交时——新分支、强推、手动触发——它会退回 `git ls-files`，于是每个作业都开。一个被跳过的作业，只有在 diff 证明它对这个改动无话可说时才可接受。
 
@@ -69,6 +71,7 @@
 | 44676607395 | `1924819` | ✓ | ✓ | ✓ | ✓ | —（DSH rc.5 源码对比；一个重复触发被并发取消了） |
 | 44767162264 | `4a18fe5` | ✓ | ✓ | ✓ | ✓ | —（`sandbox macos-latest` ✓：分类门禁的第一次运行，走手动触发，所以 `changes` 按设计退回"全都跑"） |
 | 44769558010 | `295035b` | ✓ | skip | ✓ | ✓ | —（第一次分类的*推送*：只有 `.github/**` 和 `docs/**`，所以 `sandbox-macos` 和 `web` 被跳过，三个 Rust 作业跑了） |
+| 47667758108 | `a2b6f09` | ✓ | skip | ✓ | ✓ | —（2026-12-06 收尾：`browser gate (windows)` 随整轮全绿；该门禁在前一轮 `47667012653` 已首次成功，但那一轮 Windows 测试失败。最终提交只改测试文件，`markdown`/`web`/`sandbox-macos` 按分类跳过） |
 
 那十一个缺陷，按出现的顺序：
 

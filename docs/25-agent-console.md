@@ -65,7 +65,8 @@
    二进制与超限文件不预览，只给工作台入口。
 7. **不加 npm 依赖。** 命令面、风险分类、预览全部用现有 React、Markdown 解析器
    和 CSS 完成。
-8. **首屏预算不抬高。** 现有承诺是 600 KiB gzip、eager raw 观测线 700000 字节；
+8. **首屏预算不抬高。** 现有承诺是 600 KiB gzip；raw 上限是从它反推的派生值
+   （当前 2,006,851，见 [web/README.md](../web/README.md)），不是另一条承诺；
    如果新增代码越线，先拆懒加载，不改尺子。
 
 ## 4. 交互骨架
@@ -109,6 +110,8 @@ unknowns:  真实浏览器视觉验收是否通过；全量 check.ps1 是否受�
 
 ### 2026-12-02 本机验收
 
+> 下表是那次交付的门禁快照，不是当前读数。当前计数是 26 crates / 33 docs / 437 relative links / 975 backticked paths；当前首屏是 804280 raw / 246248 gzip。看现状用 [manual/verification.md](manual/verification.md) 与 `check.ps1`。
+
 | 门禁 | 命令 | 结果 |
 | --- | --- | --- |
 | Rust 编译与契约 | `$env:CARGO_TARGET_DIR='D:\agent-evolution-target'; cargo test --offline -p agent-evolution-agent` | 52 unit + 44 integration + batch/compact/history/parallel/plan/repeat/summarizer/tool-hooks/untrusted 集成全绿；`the_request_context_row_names_what_went_out` 断言 `contextWindow` 只在配置时出现 |
@@ -140,7 +143,8 @@ PR/CI、durable queue 的 worker 生命周期、文件级 rewind、skills/MCP �
 
 ### 风险
 
-- eager raw 距 700000 观测线约 17.6 KiB；下一次大组件进首屏前先看预算。
+- 首屏预算的可读现状见 [web/README.md](../web/README.md) 的 2026-12-06 表；本文 §7
+  的 682005 / 212946 与旧 700000 观测线都是 2026-12-02 快照，不再用于当前余量判断。
 - `request/context.contextWindow` 是操作者声明的窗口，不是供应商能力；上下文卡不按
   模型名推断，缺省时只写「—」。
 - 当 `inputTokens` 与缓存桶同时出现时，前端保留原值但不计算 `promptTokens`；这是

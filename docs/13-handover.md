@@ -6,11 +6,13 @@
 
 **读法：** 这是交接那一刻的切片，数字与「没接 / 未做」都会过期；本文各节按时间追加，后面的结论盖住前面的。当前状态看 [README.md](README.md) 的索引与各 ADR，不要拿这份当现状。
 
+> **当前状态（2026-12-06）**：HEAD `a2b6f09`，26 个 crate，CI run `47667758108` 全绿（Windows、Ubuntu、lint、browser gate 全过；文档与网页作业按分类跳过）。下面的 `f4ccae4`、24/25 个 crate、旧二进制与旧门禁数字都是交接快照，不是现状；当前索引用 [README.md](README.md)，当前验证用 [manual/verification.md](manual/verification.md)。
+
 ## 这是什么
 
 `agent-evolution` 是一个本地优先的编码 agent harness：一个 Rust 二进制，在一条只追加的事件日志上驱动模型，外加由同一个二进制提供的本地 Web UI。关于一个会话的每一个事实都是 `<dataDir>/sessions/<id>.jsonl` 里的一行，按顺序，永不重写——见 [../AGENTS.md](../AGENTS.md) 里的三条法则。
 
-二十四个 crate 分四层，由 [../architecture.yaml](../architecture.yaml) 与 [../tools/archcheck](../tools/archcheck) 强制。冻结的接口面是 [contracts/](contracts/README.md)；[../tests](../tests) 下的语料则是证明各读取器守得住它们的东西。
+交接时二十四个 crate（当前二十六个，见顶部横幅）分四层，由 [../architecture.yaml](../architecture.yaml) 与 [../tools/archcheck](../tools/archcheck) 强制。冻结的接口面是 [contracts/](contracts/README.md)；[../tests](../tests) 下的语料则是证明各读取器守得住它们的东西。
 
 ## 交接提交时的状态
 
@@ -18,7 +20,7 @@
 | --- | --- |
 | HEAD | `f4ccae4`，与 `origin/master` 一致，工作区干净（这张表是那次交接的快照；此后的变化见下面各节） |
 | 提交数 | `master` 上 88 个（这棵树丢过一次历史又找回来一次——见坑） |
-| crate 数 | 25 个（`crates/*`，含 `workbench`），外加 `tools/archcheck` 与 `tools/bench` |
+| crate 数 | 25 个（交接快照，含 `workbench`；正文另一处写 24，都是历史；当前 26，见顶部横幅），外加 `tools/archcheck` 与 `tools/bench` |
 | Rust | 279 个被跟踪的 `.rs`，含测试约 109k 行 |
 | 测试 | 整个 workspace 1633 通过、0 失败、118 套（`cargo test --workspace --offline`） |
 | 二进制 | `bin/agent-evolution.exe`，14,598,656 B，SHA-256 `267E322A329C3A047B7835C800133A2390EC5A84119DCD0354FEB007E1576F73`，`agent-evolution 0.0.0-dev (unknown) windows/amd64 rustc 1.96.0` |
@@ -82,7 +84,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 | 波次 | 加了什么 | 记录 |
 | --- | --- | --- |
 | M0–M7 | 移植本身：信封、日志、投影、工具、沙箱、服务端、CLI、发布流水线 | [08-rust-port.md](08-rust-port.md) |
-| P1–P5 | `agent-evolution-net`、`web_fetch`/`web_search`/`worktree`/`present`/`read_image`、把附件移出日志、capabilities 端点、插件、市场、专家名册、团队 | [09-platform-tier.md](09-platform-tier.md) |
+| P1–P4 | `agent-evolution-net`、`web_fetch`/`web_search`/`worktree`/`present`/`read_image`、把附件移出日志、capabilities 端点、插件、市场、专家名册、团队 | [09-platform-tier.md](09-platform-tier.md) |
 | W1–W6 | 结构化子代理输出、goal 修订/CAS、压缩 `surfaceOp` + 剪枝器、两个重写缝、团队任务图 | [10-agent-parity.md](10-agent-parity.md) |
 | A–E | header 级委派深度、每步 goal 栅栏、压缩事务、`request-error` 缝、跨进程 `interrupt` | [10-agent-parity.md](10-agent-parity.md) |
 | S1–S5 | 子代理标识（`catalog`/`descriptor`）、有界池、冷恢复、settled 通知、进程外 worker 后端 | [12-subagent-port.md](12-subagent-port.md) |
@@ -130,7 +132,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 - **两个入口都接了**：`agent-evolution chat --workbench <slug>` 与 `agent-evolution web --workbench <slug>`，默认 general。每一轮都从日志重新折叠当前 slug，所以重启之后切换仍然成立；日志记着的包赢过命令行。未知 slug 是退出码 2 **且不留任何会话文件**——这条是 e2e 抓出来的，校验原本排在创建日志目录之后。
 - **服务端三条改动**：`GET /api/workbenches` 交目录（**不含提示词正文**，那是作者写给模型的话，不是给浏览器的）、`POST /api/sessions` 接受可选 workbench、`POST /api/sessions/{id}/workbench` 换包（要幂等键；有一轮在跑时 409，因为那一轮已经拿着旧工具集与旧提示词；重放读回那一行记录的 body，而不是按今天的状态重算）。契约见 [api.md](contracts/api.md) §4.24/§4.25，双语。
 - **一个行为变化要说清**：默认包接上之后，每轮第一条模型消息是 system。旧的 cli 契约写着 `--system` 不记进日志，那与实现不符，两处都已改正；两条 e2e 断言因此加强成核对角色序列与包标记，而不是数消息个数。
-- **前端阶段一已进**：界面换成 DSH 式三列外壳（左栏导航 / 中列对话 / 右栏停靠），左栏取代了原来的会话列表页，新增新建会话页（按能力包建会话）、会话头部的工作台切换器（日志没记录时显示「未记录」，不猜成 general）、外观设置页（亮/暗/跟随系统）。原来的 IDE 三列壳加了 `dock` 模式变成右栏的文件页，由 portal 常驻挂载，所以关闭右栏不丢标签与草稿。判据：web 63 文件 / 702 测试通过、tsc 与 bundle budget 干净；真机探针（Edge headless + CDP）外壳 58 条、停靠与手稿 31 条、设置页与过程三档 22 条，全过，第一轮抓出四个真缺陷（侧栏没有可见开关、窄屏抽屉关不掉还压住中列、抽屉模式中列被隐式轨道挤歪、导航列写死 232px 露出 48px 底色并画双边框），都已修并补了会在旧代码上失败的单测。复跑又判明两个瞬时失败，顺带修掉一个真缺口：工作台 store 的六条读路径原本一次都不重试（服务器每个响应都 `Connection: close`，浏览器挑到已关的 socket 就留下一块死面板），现在接上与会话 store 同形的重试阶梯；头部在详情读回来之前写「读取中…」，而不是过早断言「未记录」。**停靠 chrome 已接**：右栏 tab 条、全屏、每会话状态都由包声明的 `dock` 与 `tabs` 驱动（none 不开、files、terminal、manuscript），手动开合/切页/全屏不会被包改回去；文件、终端、手稿三页已接，DSH 的浏览器页没有搬。停靠状态只在内存里，刷新即重置（与 DSH 一致）。设置页六节（外观、过程、工作台、能力、沙箱、关于）已接，字号真的改像素（覆盖正文、代码、终端与工具输出，侧栏等次要标签仍固定），过程可见性三档默认「标准」，沙箱节**没有任何可用控件**——界面上能放宽沙箱的开关就是后门。仍然只解析不强制的是包里的 `skills` 与 `experts`；界面文字也还没有 i18n（仍是写死的中文）。用户指着截图说「UI 做的不对」之后又修了六处（左栏会话标题、空态分成三句事实、composer 上下两段、工具面板与右栏空态折叠、中列 748px 去分隔线按 4/12/16 分级行距），并把 WS 快照的 session 冻成八键 `StreamSession`——title 只进 HTTP 面，冻结语料零改动，客户端合并快照而非替换；真机探针 19 条全过。之后又把 DSH 的聊天呈现组件真搬了一个切片进来（`web/src/vendor/chat/`，MIT 随目录）：AssistantMarkdown/ReasoningRow/UserContent 逐字搬、框架缝重写成本地 shim、容器层与虚拟化不搬，代码块工具条（复制/换行）真机验过剪贴板内容；reasoning 与附件卡因日志投影暂无挂点只单测覆盖。第二批（消息动作条、压缩标记、运行时钟与蓝鲸尾）照同样办法搬了，运行时钟真机验过位置/时长/断开暂停；压缩标记与「从这里分支」暂无真机挂点，清单与限制见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.6/§4.7/§6.2/§6.3。第三批把聊天列的结构也搬了（按轮分组、过程折叠、回合尾用量，`web/src/state/chatEntries.ts` 与 `web/src/components/ChatFlow.tsx`），真机 23 条断言抓出三处真缺陷并修掉（直播中的会话一行不画、过程头露出 `fs_write`、空正文的工具步骤被算成一条回复），清单、A/B 读数与未搬部分见同文档 §4.8/§6.4 与 §7。第四批把过程组换成 DSH 原件——用户问「你是直接把组件搬过来的还是自己重构写的？搬过来呀」，于是从 `app.asar` 解出 `dsh-client-ui-chat` 的 TypeScript 源，`ChatGroupSeat`/`ChatNodeSeat` 与 `use-disclosure`/`use-process-scroll`/`step-process`/`render-entry`/`chat-nodes`/`group-tree`/`turn-process`/`store` 逐字搬进 `web/src/vendor/chat/`，只改 import；设计系统（`dsh-client-ui-primitives` 不在 asar 里）仍是本地 shim，适配层 `web/src/components/ChatProcessGroup.tsx` 只做三件事：把行包成过程组、喂四个钩子替身、叶子回落到本树的 `TranscriptRow`。收起状态用一条 CSS `:has()` 替 `flow-motion` 的高度动画（代价：收起的 body 仍在 DOM 里，所以测试判可见性要顺 `aria-expanded`），详细档改成 DSH 的 flat、不折，整回合折叠刻意不接。过程头措辞换成 DSH 的 `processTitle`，只报活动不报次数。真机 23 条断言全过；未搬的（`MessageItem`、回合尾 `TurnTailNodeView`、`TurnUsagePanel`、DSH 的工具卡、`use-chat-viewport` 等）见同文档 §7。取舍与判据见 [15-workbenches.md](15-workbenches.md)，搬了什么与 MIT 归属见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.5/§6.1 与 API 侧 §4.24/§4.25。
+- **前端阶段一已进**：界面换成 DSH 式三列外壳（左栏导航 / 中列对话 / 右栏停靠），左栏取代了原来的会话列表页，新增新建会话页（按能力包建会话）、会话头部的工作台切换器（日志没记录时显示「未记录」，不猜成 general）、外观设置页（亮/暗/跟随系统）。原来的 IDE 三列壳加了 `dock` 模式变成右栏的文件页，由 portal 常驻挂载，所以关闭右栏不丢标签与草稿。判据：web 63 文件 / 702 测试通过、tsc 与 bundle budget 干净；真机探针（Edge headless + CDP）外壳 58 条、停靠与手稿 31 条、设置页与过程三档 22 条，全过，第一轮抓出四个真缺陷（侧栏没有可见开关、窄屏抽屉关不掉还压住中列、抽屉模式中列被隐式轨道挤歪、导航列写死 232px 露出 48px 底色并画双边框），都已修并补了会在旧代码上失败的单测。复跑又判明两个瞬时失败，顺带修掉一个真缺口：工作台 store 的六条读路径原本一次都不重试（服务器每个响应都 `Connection: close`，浏览器挑到已关的 socket 就留下一块死面板），现在接上与会话 store 同形的重试阶梯；头部在详情读回来之前写「读取中…」，而不是过早断言「未记录」。**停靠 chrome 已接**：右栏 tab 条、全屏、每会话状态都由包声明的 `dock` 与 `tabs` 驱动（none 不开、files、terminal、manuscript），手动开合/切页/全屏不会被包改回去；文件、终端、手稿三页已接，DSH 的浏览器页没有搬。停靠状态只在内存里，刷新即重置（与 DSH 一致）。设置页六节（外观、过程、工作台、能力、沙箱、关于）已接，字号真的改像素（覆盖正文、代码、终端与工具输出，侧栏等次要标签仍固定），过程可见性三档默认「标准」，沙箱节**没有任何可用控件**——界面上能放宽沙箱的开关就是后门。当时仍然只解析不强制的是包里的 `skills` 与 `experts`（后来已生效，见 [15-workbenches.md](15-workbenches.md) §8）；界面文字也还没有 i18n（仍是写死的中文）。用户指着截图说「UI 做的不对」之后又修了六处（左栏会话标题、空态分成三句事实、composer 上下两段、工具面板与右栏空态折叠、中列 748px 去分隔线按 4/12/16 分级行距），并把 WS 快照的 session 冻成八键 `StreamSession`——title 只进 HTTP 面，冻结语料零改动，客户端合并快照而非替换；真机探针 19 条全过。之后又把 DSH 的聊天呈现组件真搬了一个切片进来（`web/src/vendor/chat/`，MIT 随目录）：AssistantMarkdown/ReasoningRow/UserContent 逐字搬、框架缝重写成本地 shim、容器层与虚拟化不搬，代码块工具条（复制/换行）真机验过剪贴板内容；reasoning 与附件卡因日志投影暂无挂点只单测覆盖。第二批（消息动作条、压缩标记、运行时钟与蓝鲸尾）照同样办法搬了，运行时钟真机验过位置/时长/断开暂停；压缩标记与「从这里分支」暂无真机挂点，清单与限制见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.6/§4.7/§6.2/§6.3。第三批把聊天列的结构也搬了（按轮分组、过程折叠、回合尾用量，`web/src/state/chatEntries.ts` 与 `web/src/components/ChatFlow.tsx`），真机 23 条断言抓出三处真缺陷并修掉（直播中的会话一行不画、过程头露出 `fs_write`、空正文的工具步骤被算成一条回复），清单、A/B 读数与未搬部分见同文档 §4.8/§6.4 与 §7。第四批把过程组换成 DSH 原件——用户问「你是直接把组件搬过来的还是自己重构写的？搬过来呀」，于是从 `app.asar` 解出 `dsh-client-ui-chat` 的 TypeScript 源，`ChatGroupSeat`/`ChatNodeSeat` 与 `use-disclosure`/`use-process-scroll`/`step-process`/`render-entry`/`chat-nodes`/`group-tree`/`turn-process`/`store` 逐字搬进 `web/src/vendor/chat/`，只改 import；设计系统（`dsh-client-ui-primitives` 不在 asar 里）仍是本地 shim，适配层 `web/src/components/ChatProcessGroup.tsx` 只做三件事：把行包成过程组、喂四个钩子替身、叶子回落到本树的 `TranscriptRow`。收起状态用一条 CSS `:has()` 替 `flow-motion` 的高度动画（代价：收起的 body 仍在 DOM 里，所以测试判可见性要顺 `aria-expanded`），详细档改成 DSH 的 flat、不折，整回合折叠刻意不接。过程头措辞换成 DSH 的 `processTitle`，只报活动不报次数。真机 23 条断言全过；未搬的（`MessageItem`、回合尾 `TurnTailNodeView`、`TurnUsagePanel`、DSH 的工具卡、`use-chat-viewport` 等）见同文档 §7。取舍与判据见 [15-workbenches.md](15-workbenches.md)，搬了什么与 MIT 归属见 [16-chat-ui-port.md](16-chat-ui-port.md) §4.5/§6.1 与 API 侧 §4.24/§4.25。
 
 ### 回合导航轨（2026-11-23）
 
