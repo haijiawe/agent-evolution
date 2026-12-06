@@ -49,7 +49,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | L2 | `crates/context` | 压缩块、裁剪、账本 |
 | L3 | `crates/server` | HTTP/1.1 + WebSocket，全部路由 |
 | L3 | `crates/runtime` | 可复用 agent 装配层：桥、上下文工具与 tool wiring |
-| L3 | `crates/cli` | `hearth` 二进制与它的子命令 |
+| L3 | `crates/cli` | `agent-evolution` 二进制与它的子命令 |
 
 不是 crate、但同样是这张地图一部分的东西：
 
@@ -132,7 +132,7 @@ node scripts/sync.cjs --dry "信息"                   # 说会发生什么，�
 的时区偏移），并且除非重建出来的对象哈希等于 GitHub 报的那个 SHA，否则拒绝移动分支。
 它跑完之后，`git status` 会显示 `master...origin/master`，前不领先、后不落后。
 
-token 来自 `$GITHUB_PAT`，或者 `$HEARTH_CREDENTIALS`（默认
+token 来自 `$GITHUB_PAT`，或者 `$AGENT_EVOLUTION_CREDENTIALS`（默认
 `D:\dsh\.credentials.yaml`）里的 `GITHUB_PAT:`。它永远不会被打印出来。
 
 ## 任务卡
@@ -151,7 +151,7 @@ unknowns:  哪些东西你会如实报告而不是编出来
 | 改动 | 完成的含义 |
 | --- | --- |
 | 新 crate | 带 frontmatter 与四个小节的 README；`make arch` 绿 |
-| 新事件类型 | 上面「我要加东西」表里那五处都改到；`cargo test -p hearth-core --test contract` 会核对表格与计数 |
+| 新事件类型 | 上面「我要加东西」表里那五处都改到；`cargo test -p agent-evolution-core --test contract` 会核对表格与计数 |
 | 修 bug | 一个在旧代码上失败、在新代码上通过的测试 |
 | 性能声明 | 这台机器上测出来的数字，以及产生它的那条命令 |
 | 平台声明 | 要么在这台机器上测过，要么标成 `本机未验证` |

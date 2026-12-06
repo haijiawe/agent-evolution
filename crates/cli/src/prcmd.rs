@@ -1,4 +1,4 @@
-//! `hearth pr` — render, and on request publish, a pull-request draft from one
+//! `agent-evolution pr` — render, and on request publish, a pull-request draft from one
 //! session.
 //!
 //! Without `--publish` this is deliberately a **draft** command: it reads one
@@ -11,14 +11,14 @@
 //! HEAD (creating it first when `--branch` names one), then asks the GitHub REST
 //! API to open the pull request. It never commits and never forces a push.
 //!
-//! The session log is read through the same strict reader as `hearth trace`;
+//! The session log is read through the same strict reader as `agent-evolution trace`;
 //! the log is not opened for writing, so a torn tail is reported and ignored
 //! rather than repaired. Git is asked for read-only facts with
 //! `--no-optional-locks`, so a draft does not refresh the index behind the
 //! operator's back.
 //!
 //! `--verify` is the only flag that starts local processes. Without it the
-//! command is read-only; with it the commands are exactly the ones `hearth
+//! command is read-only; with it the commands are exactly the ones `agent-evolution
 //! verify` would have run, through the same sandbox and danger check.
 
 use std::fmt::Write as _;
@@ -28,18 +28,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use hearth_core::truncate_utf8;
-use hearth_goal::Goal;
-use hearth_net::{Client, ClientOptions, Url};
-use hearth_sandbox::mode_from_str;
-use hearth_session::{Projection, SessionView, Snapshot};
-use hearth_tool::{truncate, Limits};
+use agent_evolution_core::truncate_utf8;
+use agent_evolution_goal::Goal;
+use agent_evolution_net::{Client, ClientOptions, Url};
+use agent_evolution_sandbox::mode_from_str;
+use agent_evolution_session::{Projection, SessionView, Snapshot};
+use agent_evolution_tool::{truncate, Limits};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::{one_line, write_json, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 
-pub const USAGE: &str = "usage: hearth pr --session <id> [flags]
+pub const USAGE: &str = "usage: agent-evolution pr --session <id> [flags]
 
 Render a pull-request draft from one session log, the workspace diff and, with
 --verify, the repository's declared verification commands. The draft is
@@ -284,7 +284,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         let Some(raw) = arg.strip_prefix("--") else {
             let _ = writeln!(
                 stderr,
-                "hearth pr: unexpected argument {:?}\n\n{USAGE}",
+                "agent-evolution pr: unexpected argument {:?}\n\n{USAGE}",
                 one_line(arg)
             );
             return Err(EXIT_USAGE);
@@ -297,7 +297,10 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         match name {
             "verify" | "diff" | "json" | "publish" | "as-draft" | "token-stdin" => {
                 if inline.is_some() {
-                    let _ = writeln!(stderr, "hearth pr: --{name} takes no value\n\n{USAGE}");
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution pr: --{name} takes no value\n\n{USAGE}"
+                    );
                     return Err(EXIT_USAGE);
                 }
                 match name {
@@ -328,7 +331,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if raw.starts_with('-') {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --base must name a ref, not an option\n\n{USAGE}"
+                        "agent-evolution pr: --base must name a ref, not an option\n\n{USAGE}"
                     );
                     return Err(EXIT_USAGE);
                 }
@@ -340,7 +343,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if !valid_repo(&raw) {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --repo must be owner/name, not {:?}\n\n{USAGE}",
+                        "agent-evolution pr: --repo must be owner/name, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     return Err(EXIT_USAGE);
@@ -353,7 +356,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if raw.starts_with('-') || raw.chars().any(char::is_whitespace) {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --remote must name a git remote, not {:?}\n\n{USAGE}",
+                        "agent-evolution pr: --remote must name a git remote, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     return Err(EXIT_USAGE);
@@ -366,7 +369,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if raw.starts_with('-') || raw == "HEAD" {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --branch must name a branch, not {:?}\n\n{USAGE}",
+                        "agent-evolution pr: --branch must name a branch, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     return Err(EXIT_USAGE);
@@ -377,7 +380,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             "api" => {
                 let raw = value(name, inline, args, &mut index, stderr)?;
                 api = normalize_api(&raw).map_err(|message| {
-                    let _ = writeln!(stderr, "hearth pr: --api {message}\n\n{USAGE}");
+                    let _ = writeln!(stderr, "agent-evolution pr: --api {message}\n\n{USAGE}");
                     EXIT_USAGE
                 })?;
                 publish_only = true;
@@ -387,7 +390,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if mode_from_str(&raw).is_none() {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --sandbox must be read-only, workspace-write or full-access, not {:?}\n\n{USAGE}",
+                        "agent-evolution pr: --sandbox must be read-only, workspace-write or full-access, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     return Err(EXIT_USAGE);
@@ -400,7 +403,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             "ssh-port" => {
                 let raw = value(name, inline, args, &mut index, stderr)?;
                 ssh_port = Some(crate::remote::parse_port(&raw).map_err(|err| {
-                    let _ = writeln!(stderr, "hearth pr: {err}\n\n{USAGE}");
+                    let _ = writeln!(stderr, "agent-evolution pr: {err}\n\n{USAGE}");
                     EXIT_USAGE
                 })?);
             }
@@ -409,7 +412,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 let parsed: i64 = raw.parse().map_err(|_| {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --timeout-ms must be an integer, not {:?}\n\n{USAGE}",
+                        "agent-evolution pr: --timeout-ms must be an integer, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     EXIT_USAGE
@@ -417,31 +420,37 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if !(1..=600_000).contains(&parsed) {
                     let _ = writeln!(
                         stderr,
-                        "hearth pr: --timeout-ms must be 1..600000, not {parsed}\n\n{USAGE}"
+                        "agent-evolution pr: --timeout-ms must be 1..600000, not {parsed}\n\n{USAGE}"
                     );
                     return Err(EXIT_USAGE);
                 }
                 timeout_ms = Some(parsed);
             }
             "help" => {
-                let _ = writeln!(stderr, "hearth pr: use --help for usage");
+                let _ = writeln!(stderr, "agent-evolution pr: use --help for usage");
                 return Err(EXIT_USAGE);
             }
             other => {
-                let _ = writeln!(stderr, "hearth pr: unknown flag --{other}\n\n{USAGE}");
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution pr: unknown flag --{other}\n\n{USAGE}"
+                );
                 return Err(EXIT_USAGE);
             }
         }
     }
 
     if session.is_empty() {
-        let _ = writeln!(stderr, "hearth pr: --session is required\n\n{USAGE}");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution pr: --session is required\n\n{USAGE}"
+        );
         return Err(EXIT_USAGE);
     }
     if session == "." || session == ".." || session.contains('/') || session.contains('\\') {
         let _ = writeln!(
             stderr,
-            "hearth pr: invalid session id {:?}\n\n{USAGE}",
+            "agent-evolution pr: invalid session id {:?}\n\n{USAGE}",
             one_line(&session)
         );
         return Err(EXIT_USAGE);
@@ -449,7 +458,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     if publish_only && !publish {
         let _ = writeln!(
             stderr,
-            "hearth pr: --repo, --remote, --branch, --api, --token-stdin and --as-draft require --publish\n\n{USAGE}"
+            "agent-evolution pr: --repo, --remote, --branch, --api, --token-stdin and --as-draft require --publish\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
@@ -460,28 +469,28 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     if ssh_given && !verify {
         let _ = writeln!(
             stderr,
-            "hearth pr: --ssh, --ssh-workspace, --ssh-port and --ssh-identity only apply with --verify\n\n{USAGE}"
+            "agent-evolution pr: --ssh, --ssh-workspace, --ssh-port and --ssh-identity only apply with --verify\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
     if ssh.trim().is_empty() != ssh_workspace.trim().is_empty() {
         let _ = writeln!(
             stderr,
-            "hearth pr: --ssh and --ssh-workspace must be given together\n\n{USAGE}"
+            "agent-evolution pr: --ssh and --ssh-workspace must be given together\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
     if (ssh_port.is_some() || !ssh_identity.trim().is_empty()) && ssh.trim().is_empty() {
         let _ = writeln!(
             stderr,
-            "hearth pr: --ssh-port and --ssh-identity require --ssh and --ssh-workspace\n\n{USAGE}"
+            "agent-evolution pr: --ssh-port and --ssh-identity require --ssh and --ssh-workspace\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
     if publish && base == "HEAD" {
         let _ = writeln!(
             stderr,
-            "hearth pr: --publish requires --base <branch>; HEAD is the current commit, not a base branch\n\n{USAGE}"
+            "agent-evolution pr: --publish requires --base <branch>; HEAD is the current commit, not a base branch\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
@@ -564,7 +573,7 @@ fn value(
         if value.is_empty() {
             let _ = writeln!(
                 stderr,
-                "hearth pr: --{name} needs a non-empty value\n\n{USAGE}"
+                "agent-evolution pr: --{name} needs a non-empty value\n\n{USAGE}"
             );
             return Err(EXIT_USAGE);
         }
@@ -578,12 +587,15 @@ fn value(
         Some(_) => {
             let _ = writeln!(
                 stderr,
-                "hearth pr: --{name} needs a non-empty value\n\n{USAGE}"
+                "agent-evolution pr: --{name} needs a non-empty value\n\n{USAGE}"
             );
             Err(EXIT_USAGE)
         }
         None => {
-            let _ = writeln!(stderr, "hearth pr: --{name} needs a value\n\n{USAGE}");
+            let _ = writeln!(
+                stderr,
+                "agent-evolution pr: --{name} needs a value\n\n{USAGE}"
+            );
             Err(EXIT_USAGE)
         }
     }
@@ -743,10 +755,14 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     let _ = stdout.write_all(report.markdown.as_bytes());
     if let Some(info) = report.publish.as_ref() {
         if let Some(pull) = info.pull_request.as_ref() {
-            let _ = writeln!(stderr, "hearth pr: published #{} {}", pull.number, pull.url);
+            let _ = writeln!(
+                stderr,
+                "agent-evolution pr: published #{} {}",
+                pull.number, pull.url
+            );
         }
         if let Some(error) = info.error.as_deref() {
-            let _ = writeln!(stderr, "hearth pr: publish: {error}");
+            let _ = writeln!(stderr, "agent-evolution pr: publish: {error}");
         }
     }
     if failed {
@@ -764,7 +780,7 @@ fn record_report(options: &Options, report: &PrReport, stderr: &mut dyn Write) {
             Err(error) => {
                 let _ = writeln!(
                     stderr,
-                    "hearth pr: report not recorded: {}",
+                    "agent-evolution pr: report not recorded: {}",
                     one_line(error.message())
                 );
                 return;
@@ -772,7 +788,7 @@ fn record_report(options: &Options, report: &PrReport, stderr: &mut dyn Write) {
         },
     };
     if let Err(error) = crate::delivery::record(&dir, &options.session, "pr", report) {
-        let _ = writeln!(stderr, "hearth pr: report not recorded: {error}");
+        let _ = writeln!(stderr, "agent-evolution pr: report not recorded: {error}");
     }
 }
 
@@ -805,7 +821,7 @@ fn fail(
             write
         };
     }
-    let _ = writeln!(stderr, "hearth pr: {message}");
+    let _ = writeln!(stderr, "agent-evolution pr: {message}");
     EXIT_FAILURE
 }
 
@@ -882,7 +898,7 @@ fn publish_attempt(
 fn prepare_context(options: &Options, git: &GitInfo) -> Result<PublishContext, String> {
     if !git.clean {
         return Err(
-            "working tree is not clean; commit or stash before --publish (hearth pr never commits)"
+            "working tree is not clean; commit or stash before --publish (agent-evolution pr never commits)"
                 .to_string(),
         );
     }
@@ -1152,7 +1168,7 @@ fn create_pull(
     })
 }
 
-fn github_error(response: &hearth_net::Response) -> String {
+fn github_error(response: &agent_evolution_net::Response) -> String {
     let body = response.text();
     let message = serde_json::from_str::<Value>(&body)
         .ok()
@@ -1176,7 +1192,7 @@ fn stored_github_token() -> Result<String, String> {
     match crate::github_credential::load() {
         Ok(Some(token)) => crate::github_credential::validate(&token).map(str::to_string),
         Ok(None) => Err(
-            "no GitHub token; run `hearth github save --token-stdin`, set GITHUB_PAT, GITHUB_TOKEN or GH_TOKEN, or point HEARTH_CREDENTIALS at a credentials file"
+            "no GitHub token; run `agent-evolution github save --token-stdin`, set GITHUB_PAT, GITHUB_TOKEN or GH_TOKEN, or point AGENT_EVOLUTION_CREDENTIALS at a credentials file"
                 .to_string(),
         ),
         Err(error) => Err(error),
@@ -1210,7 +1226,7 @@ fn github_token(from_stdin: bool) -> Result<String, String> {
         }
         return Ok(value.to_string());
     }
-    let Ok(path) = std::env::var("HEARTH_CREDENTIALS") else {
+    let Ok(path) = std::env::var("AGENT_EVOLUTION_CREDENTIALS") else {
         // Last resort: the one token saved in the OS credential store. An
         // explicit environment variable or credentials file still wins, so a
         // script that sets a token for one run is not silently overridden.
@@ -1259,7 +1275,7 @@ fn repo_from_remote(remote: &str) -> Option<String> {
 fn read_session(path: &Path, expected_session: &str) -> Result<SessionData, String> {
     let mut stream = crate::tracecmd::RecordStream::open(path, expected_session)?;
     let mut projection = Projection::new();
-    let mut goal = hearth_goal::GoalFold::new();
+    let mut goal = agent_evolution_goal::GoalFold::new();
     let mut count = 0usize;
     let mut first_seq = None;
     let mut last_seq = None;
@@ -1274,7 +1290,7 @@ fn read_session(path: &Path, expected_session: &str) -> Result<SessionData, Stri
         last_seq = Some(event.seq);
         last_ts = event.ts;
         count += 1;
-        archived |= event.typ == hearth_core::EventType::SESSION_ARCHIVED.as_str();
+        archived |= event.typ == agent_evolution_core::EventType::SESSION_ARCHIVED.as_str();
         projection
             .apply(&event)
             .map_err(|err| one_line(err.message()))?;
@@ -1298,7 +1314,7 @@ fn read_session(path: &Path, expected_session: &str) -> Result<SessionData, Stri
         }
     }
     if title.is_empty() {
-        title = format!("Hearth session {expected_session}");
+        title = format!("Agent Evolution session {expected_session}");
     }
 
     let info = SessionInfo {
@@ -1337,7 +1353,7 @@ fn first_user_text(snapshot: &Snapshot) -> String {
     snapshot
         .messages
         .iter()
-        .find(|message| message.kind == hearth_session::projection::MESSAGE_USER)
+        .find(|message| message.kind == agent_evolution_session::projection::MESSAGE_USER)
         .map(|message| clip_chars(&message.text, SESSION_TEXT_CHARS))
         .unwrap_or_default()
 }
@@ -1348,7 +1364,7 @@ fn last_assistant_text(snapshot: &Snapshot) -> String {
         .iter()
         .rev()
         .find(|message| {
-            message.kind == hearth_session::projection::MESSAGE_ASSISTANT
+            message.kind == agent_evolution_session::projection::MESSAGE_ASSISTANT
                 && !message.text.trim().is_empty()
         })
         .map(|message| clip_chars(&message.text, SESSION_TEXT_CHARS))
@@ -1365,7 +1381,7 @@ fn choose_title(override_title: Option<&str>, session: &SessionInfo) -> String {
     if !session.title.trim().is_empty() {
         return clip_chars(&one_line(&session.title), TITLE_CHARS);
     }
-    format!("Hearth session {}", session.id)
+    format!("Agent Evolution session {}", session.id)
 }
 
 fn resolve_workspace(raw: Option<&str>, session_workspace: &str) -> Result<String, String> {
@@ -1699,7 +1715,7 @@ fn render_markdown(
         None => {
             let _ = writeln!(
                 out,
-                "Verification was not run. Use `hearth pr --session {} --verify` to execute the repository's declared commands.",
+                "Verification was not run. Use `agent-evolution pr --session {} --verify` to execute the repository's declared commands.",
                 session.id
             );
         }
@@ -1773,16 +1789,16 @@ fn render_markdown(
     out.push_str("\n## Notes\n\n");
     if publish {
         out.push_str(
-            "This is the body `hearth pr --publish` sends to GitHub after pushing the branch at HEAD. It never commits and never force-pushes; the working tree must be clean before publishing. The diff is read at generation time.\n",
+            "This is the body `agent-evolution pr --publish` sends to GitHub after pushing the branch at HEAD. It never commits and never force-pushes; the working tree must be clean before publishing. The diff is read at generation time.\n",
         );
     } else {
         out.push_str(
-            "Draft only: `hearth pr` did not create a branch, commit or pull request. The diff is read from the workspace at generation time. Use `--publish` to push and open a pull request.\n",
+            "Draft only: `agent-evolution pr` did not create a branch, commit or pull request. The diff is read from the workspace at generation time. Use `--publish` to push and open a pull request.\n",
         );
     }
     if verify.is_some() {
         out.push_str(
-            "Verification commands were executed because `--verify` was given; they went through the same shell sandbox and danger check as `hearth verify`.\n",
+            "Verification commands were executed because `--verify` was given; they went through the same shell sandbox and danger check as `agent-evolution verify`.\n",
         );
     } else {
         out.push_str("No verification commands were executed.\n");

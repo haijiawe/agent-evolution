@@ -1,4 +1,4 @@
-//! `hearth chat` — run one agent turn and stream the answer to stdout.
+//! `agent-evolution chat` — run one agent turn and stream the answer to stdout.
 //!
 //! Layer L3. Ported from `forge-go/cmd/forge/chat.go`. The event log is the only
 //! truth: every fact is appended before it is reported, so a restart never loses
@@ -13,16 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hearth_agent::{
+use agent_evolution_agent::{
     Agent, EventLog, Options as AgentOptions, ProviderSummarizer, ToolResult as AgentToolResult,
 };
-use hearth_config::Config;
-use hearth_core::{Event, EventType, Result};
-use hearth_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
-use hearth_session::{Projection, Store};
-use hearth_tool::executor::Executor;
-use hearth_tool::truncate::DefaultLimits;
-use hearth_tool::{ApprovalRequest, Approver, Call as ToolCall};
+use agent_evolution_config::Config;
+use agent_evolution_core::{Event, EventType, Result};
+use agent_evolution_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
+use agent_evolution_session::{Projection, Store};
+use agent_evolution_tool::executor::Executor;
+use agent_evolution_tool::truncate::DefaultLimits;
+use agent_evolution_tool::{ApprovalRequest, Approver, Call as ToolCall};
 use serde_json::{json, Value};
 
 use crate::reorder_flags;
@@ -40,8 +40,8 @@ const EXIT_INTERRUPTED: i32 = 130;
 /// floor the Go original uses.
 const COMPACT_MESSAGE_EVENTS: u64 = 200;
 
-const CHAT_USAGE: &str = "usage: hearth chat [flags] [prompt]\n\n\
-Run one agent turn and stream the answer to stdout. With no prompt argument the prompt is read from stdin until EOF, so `echo hi | hearth chat` works.\n\n\
+const CHAT_USAGE: &str = "usage: agent-evolution chat [flags] [prompt]\n\n\
+Run one agent turn and stream the answer to stdout. With no prompt argument the prompt is read from stdin until EOF, so `echo hi | agent-evolution chat` works.\n\n\
   --model <name>     model to use (otherwise config.json's \"model\")\n\
   --session <id>     session id to use (generated if absent)\n\
   --resume <id>      resume an existing session, adopting its open turn\n\
@@ -70,7 +70,7 @@ exit: 0 turn completed, 1 error, 2 usage error, 130 cancelled\n";
 
 const CHAT_STDIN_HINT: &str =
     "reading prompt from stdin; end with Ctrl+Z then Enter (Windows) or Ctrl+D\n";
-const NO_APPROVER_HINT: &str = "hearth chat: a tool call was denied because --approve=never: rerun with --approve=always to allow every call, or --approve=prompt to answer each one (the turn itself succeeded)\n";
+const NO_APPROVER_HINT: &str = "agent-evolution chat: a tool call was denied because --approve=never: rerun with --approve=always to allow every call, or --approve=prompt to answer each one (the turn itself succeeded)\n";
 
 const CHAT_VALUE_FLAGS: &[&str] = &[
     "model",
@@ -90,7 +90,7 @@ const CHAT_VALUE_FLAGS: &[&str] = &[
     "max-steps",
 ];
 
-/// Whether bare `hearth` arguments are a prompt (contract §2.5).
+/// Whether bare `agent-evolution` arguments are a prompt (contract §2.5).
 pub fn is_prompt_invocation(args: &[String]) -> bool {
     let Some(first) = args.first() else {
         return false;
@@ -209,7 +209,7 @@ fn parse_chat_flags(
                 let val = value.ok_or_else(|| {
                     usage_error(
                         stderr,
-                        &format!("hearth chat: flag needs an argument: -{name}\n"),
+                        &format!("agent-evolution chat: flag needs an argument: -{name}\n"),
                     )
                 })?;
                 match name {
@@ -224,10 +224,9 @@ fn parse_chat_flags(
                     "ssh" => opts.ssh = val,
                     "ssh-workspace" => opts.ssh_workspace = val,
                     "ssh-port" => {
-                        opts.ssh_port =
-                            Some(crate::remote::parse_port(&val).map_err(|err| {
-                                usage_error(stderr, &format!("hearth chat: {err}\n"))
-                            })?)
+                        opts.ssh_port = Some(crate::remote::parse_port(&val).map_err(|err| {
+                            usage_error(stderr, &format!("agent-evolution chat: {err}\n"))
+                        })?)
                     }
                     "ssh-identity" => opts.ssh_identity = val,
                     "goal" => opts.goal = val,
@@ -247,7 +246,7 @@ fn parse_chat_flags(
             _ => {
                 return Err(usage_error(
                     stderr,
-                    &format!("hearth chat: unknown flag -{name}\n"),
+                    &format!("agent-evolution chat: unknown flag -{name}\n"),
                 ));
             }
         }
@@ -290,19 +289,19 @@ fn resolve_model(flag: &str, cfg: &Config) -> std::result::Result<String, i32> {
 }
 
 fn runtime_error_msg(message: &str) -> i32 {
-    eprintln!("hearth chat: {message}");
+    eprintln!("agent-evolution chat: {message}");
     EXIT_FAILURE
 }
 
 fn load_config() -> std::result::Result<Config, i32> {
-    let path =
-        hearth_config::default_path().map_err(|e| runtime_error_msg(&format!("config: {e}")))?;
+    let path = agent_evolution_config::default_path()
+        .map_err(|e| runtime_error_msg(&format!("config: {e}")))?;
     let cfg = Config::load(&path).map_err(|e| runtime_error_msg(&format!("config: {e}")))?;
     if let Err(err) = cfg.validate() {
         if !err.message().contains("mcp") {
             return Err(runtime_error_msg(&format!("config: {err}")));
         }
-        eprintln!("hearth: {err} (continuing without those servers)");
+        eprintln!("agent-evolution: {err} (continuing without those servers)");
     }
     crate::adopt_store_policy(&cfg);
     Ok(cfg)
@@ -322,7 +321,7 @@ fn resolve_sandbox(flag: &str, cfg: &Config) -> std::result::Result<SandboxMode,
 }
 
 fn usage_error_msg(message: &str) -> i32 {
-    eprintln!("hearth chat: {message}");
+    eprintln!("agent-evolution chat: {message}");
     let _ = std::io::stderr().write_all(CHAT_USAGE.as_bytes());
     EXIT_USAGE
 }
@@ -349,7 +348,7 @@ enum ApproveMode {
     Prompt,
 }
 
-/// Run `hearth chat`. Kept as a thin wrapper so the whole surface is testable.
+/// Run `agent-evolution chat`. Kept as a thin wrapper so the whole surface is testable.
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     match run_inner(args, stdout, stderr) {
         Ok(code) => code,
@@ -418,7 +417,7 @@ fn run_inner(
     }
     let approve = approval_mode(&opts.approve)?;
     if approve == ApproveMode::Prompt && !std::io::stdin().is_terminal() {
-        return Err(runtime_error_str(stderr, "--approve=prompt needs a terminal on stdin: use --approve=always to allow every tool call, or run hearth chat in a terminal"));
+        return Err(runtime_error_str(stderr, "--approve=prompt needs a terminal on stdin: use --approve=always to allow every tool call, or run agent-evolution chat in a terminal"));
     }
     opts.max_steps_cap = parse_max_steps(&opts.max_steps)?;
 
@@ -450,7 +449,7 @@ fn run_inner(
     ) {
         Ok(remote) => remote,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth chat: {err}");
+            let _ = writeln!(stderr, "agent-evolution chat: {err}");
             return Err(EXIT_USAGE);
         }
     };
@@ -480,13 +479,13 @@ fn run_inner(
                 opts.resume = id.clone();
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: cache: continuing session {id} (newest in this workspace)"
+                    "agent-evolution chat: cache: continuing session {id} (newest in this workspace)"
                 );
             }
             None => {
                 return Err(runtime_error_str(
                     stderr,
-                    "hearth chat: --continue found no session in this workspace",
+                    "agent-evolution chat: --continue found no session in this workspace",
                 ));
             }
         }
@@ -501,8 +500,8 @@ fn run_inner(
     } else {
         new_session_id().map_err(|e| runtime_error_str(stderr, &format!("{e}")))?
     };
-    // `hearth chat` is a resident host too: it can append turns, recover an open
-    // one, and pursue a goal. Claim the same lease `hearth web` claims so two
+    // `agent-evolution chat` is a resident host too: it can append turns, recover an open
+    // one, and pursue a goal. Claim the same lease `agent-evolution web` claims so two
     // processes cannot advance one session at the same time. The guard lives
     // until this command returns, not merely until the first turn ends.
     let _lease = match SessionLease::acquire(std::path::Path::new(&cfg.data_dir), &session_id) {
@@ -550,7 +549,7 @@ fn run_inner(
             &workspace_str,
             approve,
             false,
-            hearth_agent::Cancel::default(),
+            agent_evolution_agent::Cancel::default(),
             None,
             turn_attempt,
             retry_of,
@@ -573,13 +572,13 @@ fn run_inner(
     )
 }
 
-/// `--max-rounds` as a budget. Absent means `hearth_goal::DEFAULT_MAX_ROUNDS`;
+/// `--max-rounds` as a budget. Absent means `agent_evolution_goal::DEFAULT_MAX_ROUNDS`;
 /// zero would be a goal that can never run a turn, so it is refused rather than
 /// silently treated as "one".
 fn parse_max_rounds(raw: &str) -> std::result::Result<u32, i32> {
     let text = raw.trim();
     if text.is_empty() {
-        return Ok(hearth_goal::DEFAULT_MAX_ROUNDS);
+        return Ok(agent_evolution_goal::DEFAULT_MAX_ROUNDS);
     }
     match text.parse::<u32>() {
         Ok(0) => Err(usage_error_msg("--max-rounds must be at least 1")),
@@ -634,14 +633,14 @@ fn execute_goal(
             if goal.text != opts.goal.trim() {
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: session {session_id} already pursues {:?}; end it with `hearth goal end` before starting another",
+                    "agent-evolution chat: session {session_id} already pursues {:?}; end it with `agent-evolution goal end` before starting another",
                     goal.text
                 );
                 return Ok(EXIT_FAILURE);
             }
             let _ = writeln!(
                 stderr,
-                "hearth chat: continuing goal {} round {}/{max_rounds}",
+                "agent-evolution chat: continuing goal {} round {}/{max_rounds}",
                 goal.id,
                 goal.rounds + 1
             );
@@ -650,7 +649,7 @@ fn execute_goal(
         Some(goal) => {
             let _ = writeln!(
                 stderr,
-                "hearth chat: session {session_id} already finished its goal ({}); start a new session or `hearth goal start`",
+                "agent-evolution chat: session {session_id} already finished its goal ({}); start a new session or `agent-evolution goal start`",
                 goal.status.as_str()
             );
             return Ok(EXIT_FAILURE);
@@ -662,7 +661,7 @@ fn execute_goal(
                 })?;
             let _ = writeln!(
                 stderr,
-                "hearth chat: goal {} recorded in session {session_id}",
+                "agent-evolution chat: goal {} recorded in session {session_id}",
                 started.id
             );
             started
@@ -675,10 +674,10 @@ fn execute_goal(
     // the next round starts. `ctrlc` may already be installed by another caller
     // (or a second goal in one process); if so we keep the first handler, which
     // is the one this run's token is not, so a failed install is not fatal.
-    let pause = hearth_agent::Cancel::default();
+    let pause = agent_evolution_agent::Cancel::default();
     {
         let pause = pause.clone();
-        let _ = ctrlc::set_handler(move || pause.cancel_with(hearth_agent::Cause::User));
+        let _ = ctrlc::set_handler(move || pause.cancel_with(agent_evolution_agent::Cause::User));
     }
     loop {
         // Before a round begins, honour a pause that arrived during the last one.
@@ -691,19 +690,19 @@ fn execute_goal(
             )?;
             let _ = writeln!(
                 stderr,
-                "hearth chat: goal {} paused; ended as cancelled",
+                "agent-evolution chat: goal {} paused; ended as cancelled",
                 goal.id
             );
             return Ok(EXIT_INTERRUPTED);
         }
         let before_offset = if log.exists() {
-            Store::open(&log, hearth_session::store::configured())
+            Store::open(&log, agent_evolution_session::store::configured())
                 .and_then(|store| store.tail_offset())
                 .unwrap_or(0)
         } else {
             0
         };
-        let reservation = hearth_goal::Reservation {
+        let reservation = agent_evolution_goal::Reservation {
             goal_id: goal.id.clone(),
             revision: goal.revision,
             round: goal.rounds,
@@ -741,7 +740,7 @@ fn execute_goal(
                 )?;
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: goal {} paused; ended as cancelled",
+                    "agent-evolution chat: goal {} paused; ended as cancelled",
                     goal.id
                 );
             }
@@ -749,11 +748,12 @@ fn execute_goal(
         }
 
         let mut this_round = Vec::new();
-        let mut folded = hearth_goal::GoalFold::from_goal(goal.clone());
+        let mut folded = agent_evolution_goal::GoalFold::from_goal(goal.clone());
         if log.exists() {
-            let store = Store::open(&log, hearth_session::store::configured()).map_err(|e| {
-                runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
-            })?;
+            let store =
+                Store::open(&log, agent_evolution_session::store::configured()).map_err(|e| {
+                    runtime_error_str(stderr, &format!("read goal: {}", one_line(e.message())))
+                })?;
             // A repaired or truncated log is not the prefix the cursor came
             // from; read it whole once rather than silently skipping events.
             let start = if store.tail_offset().map_err(|e| {
@@ -766,7 +766,7 @@ fn execute_goal(
             };
             if start == 0 {
                 this_round.clear();
-                folded = hearth_goal::GoalFold::new();
+                folded = agent_evolution_goal::GoalFold::new();
             }
             store
                 .read_after(start, |event| {
@@ -788,7 +788,7 @@ fn execute_goal(
             })?;
             let _ = writeln!(
                 stderr,
-                "hearth chat: goal {} ended as {} after {} round(s)",
+                "agent-evolution chat: goal {} ended as {} after {} round(s)",
                 goal.id,
                 reason.as_str(),
                 goal.rounds + 1
@@ -797,29 +797,29 @@ fn execute_goal(
         }
 
         match goal.next_action() {
-            hearth_goal::Action::Continue { round } => {
+            agent_evolution_goal::Action::Continue { round } => {
                 // Open the round only if no other entry advanced this goal since
-                // we folded it. Two `hearth chat --goal` processes on one session
+                // we folded it. Two `agent-evolution chat --goal` processes on one session
                 // both reach here with the same revision; the loser must not run
                 // a second turn for work the winner is already doing.
                 match goalcmd::append_continued_at(&log, session_id, &goal, round) {
-                    Ok(hearth_goal::CasOutcome::Written(revision)) => {
+                    Ok(agent_evolution_goal::CasOutcome::Written(revision)) => {
                         goal.revision = revision;
                         goal.rounds = round;
                         let _ = writeln!(
                             stderr,
-                            "hearth chat: goal {} round {}/{max_rounds}",
+                            "agent-evolution chat: goal {} round {}/{max_rounds}",
                             goal.id,
                             round + 1
                         );
-                        round_prompt = hearth_goal::continuation_prompt(&goal);
+                        round_prompt = agent_evolution_goal::continuation_prompt(&goal);
                     }
-                    Ok(hearth_goal::CasOutcome::Stale { expected, found }) => {
+                    Ok(agent_evolution_goal::CasOutcome::Stale { expected, found }) => {
                         // Another entry already opened this round. We stop here
                         // rather than double-run; it owns the goal now.
                         let _ = writeln!(
                             stderr,
-                            "hearth chat: goal {} was advanced by another entry (expected revision {expected}, found {found}); not opening round {}",
+                            "agent-evolution chat: goal {} was advanced by another entry (expected revision {expected}, found {found}); not opening round {}",
                             goal.id,
                             round + 1
                         );
@@ -833,13 +833,13 @@ fn execute_goal(
                     }
                 }
             }
-            hearth_goal::Action::Stop { reason } => {
+            agent_evolution_goal::Action::Stop { reason } => {
                 goalcmd::end_goal(&log, session_id, &goal, reason, None).map_err(|e| {
                     runtime_error_str(stderr, &format!("record goal: {}", one_line(e.message())))
                 })?;
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: goal {} ended as {} after {} round(s)",
+                    "agent-evolution chat: goal {} ended as {} after {} round(s)",
                     goal.id,
                     reason.as_str(),
                     goal.rounds + 1
@@ -880,7 +880,7 @@ fn retry_last_turn(
             &format!("--retry-last: no session log at {}", path.display()),
         ));
     }
-    let store = Store::open(&path, hearth_session::store::configured())
+    let store = Store::open(&path, agent_evolution_session::store::configured())
         .map_err(|e| runtime_error_str(stderr, &format!("read session: {}", e.message())))?;
     let snapshot = Projection::from_store(&store)
         .map_err(|e| runtime_error_str(stderr, &format!("read session: {}", e.message())))?;
@@ -927,7 +927,7 @@ fn retry_last_turn(
     };
     let _ = writeln!(
         stderr,
-        "hearth chat: retrying turn {} as attempt {} (new turn)",
+        "agent-evolution chat: retrying turn {} as attempt {} (new turn)",
         last.number, attempt
     );
     Ok((text, attempt, last.number))
@@ -1058,19 +1058,19 @@ fn last_request_context(path: &std::path::Path) -> Option<(String, String)> {
 fn report_cache_prefix(
     log_path: &std::path::Path,
     system: &str,
-    specs: &[hearth_llm::ToolSpec],
+    specs: &[agent_evolution_llm::ToolSpec],
     stderr: &mut dyn Write,
 ) {
-    let system_fingerprint = hearth_core::fingerprint(system.as_bytes());
+    let system_fingerprint = agent_evolution_core::fingerprint(system.as_bytes());
     let tools_fingerprint = if specs.is_empty() {
         String::new()
     } else {
-        hearth_llm::tools_fingerprint(specs)
+        agent_evolution_llm::tools_fingerprint(specs)
     };
     let Some((previous_system, previous_tools)) = last_request_context(log_path) else {
         let _ = writeln!(
             stderr,
-            "hearth chat: cache: no prior request in this session; this request builds the prefix"
+            "agent-evolution chat: cache: no prior request in this session; this request builds the prefix"
         );
         return;
     };
@@ -1099,24 +1099,24 @@ fn report_cache_prefix(
         };
         let _ = writeln!(
             stderr,
-            "hearth chat: cache: prefix unchanged (system {system_fingerprint}, tools {tools})"
+            "agent-evolution chat: cache: prefix unchanged (system {system_fingerprint}, tools {tools})"
         );
     } else {
         let _ = writeln!(
             stderr,
-            "hearth chat: cache: prefix drift: {}; the next request rebuilds from the first moved byte",
+            "agent-evolution chat: cache: prefix drift: {}; the next request rebuilds from the first moved byte",
             moved.join("; ")
         );
     }
 }
 
 fn runtime_error_str(stderr: &mut dyn Write, message: &str) -> i32 {
-    let _ = writeln!(stderr, "hearth chat: {message}");
+    let _ = writeln!(stderr, "agent-evolution chat: {message}");
     EXIT_FAILURE
 }
 
 fn usage_error_str(stderr: &mut dyn Write, message: &str) -> i32 {
-    let _ = writeln!(stderr, "hearth chat: {message}");
+    let _ = writeln!(stderr, "agent-evolution chat: {message}");
     let _ = stderr.write_all(CHAT_USAGE.as_bytes());
     EXIT_USAGE
 }
@@ -1153,7 +1153,7 @@ pub(crate) struct RecordingApprover {
     inner: Arc<dyn Approver>,
     name: String,
     /// When true a successful answer is recorded by somebody else (the HTTP
-    /// handler in `hearth web`), so only the failure path is written here.
+    /// handler in `agent-evolution web`), so only the failure path is written here.
     inner_records_decision: bool,
     calls: CallLocator,
 }
@@ -1178,10 +1178,10 @@ impl RecordingApprover {
     }
 }
 
-/// `hearth_core::new_id` is 16 random bytes (32 hex); the contract asks for a
+/// `agent_evolution_core::new_id` is 16 random bytes (32 hex); the contract asks for a
 /// fresh opaque id with exactly that shape.
 pub(crate) fn approval_id() -> std::result::Result<String, String> {
-    hearth_core::new_id().map_err(|e| e.message().to_string())
+    agent_evolution_core::new_id().map_err(|e| e.message().to_string())
 }
 
 /// Classify a failed ask. The three values are different audit facts and must
@@ -1340,7 +1340,7 @@ impl Approver for RecordingApprover {
                 "callId": req.call.id,
                 "tool": req.call.name,
                 "args": args,
-                "target": hearth_tool::call_target(&req.call),
+                "target": agent_evolution_tool::call_target(&req.call),
                 "reason": req.reason,
             }),
         );
@@ -1434,8 +1434,11 @@ impl StdinAsker {
     }
 }
 
-impl hearth_tool::Asker for StdinAsker {
-    fn ask(&self, request: hearth_tool::AskRequest) -> std::result::Result<String, String> {
+impl agent_evolution_tool::Asker for StdinAsker {
+    fn ask(
+        &self,
+        request: agent_evolution_tool::AskRequest,
+    ) -> std::result::Result<String, String> {
         let id = approval_id()?;
         let (turn, step) = self.calls.locate(&request.call.id);
         let args = if request.call.args.is_null() {
@@ -1465,7 +1468,7 @@ impl hearth_tool::Asker for StdinAsker {
             let mut stderr = std::io::stderr().lock();
             let _ = write!(
                 stderr,
-                "hearth chat: the agent asks: {}\nanswer (empty line skips): ",
+                "agent-evolution chat: the agent asks: {}\nanswer (empty line skips): ",
                 request.question
             );
         }
@@ -1538,7 +1541,7 @@ impl PromptApprover {
         format!(
             "{}\u{0}{}",
             request.call.name,
-            hearth_tool::call_target(&request.call)
+            agent_evolution_tool::call_target(&request.call)
         )
     }
 
@@ -1573,18 +1576,18 @@ fn denial_substitute(request: &ApprovalRequest, target: &str) -> String {
 
 impl Approver for PromptApprover {
     fn approve(&self, request: ApprovalRequest) -> std::result::Result<bool, String> {
-        let target = hearth_tool::call_target(&request.call);
+        let target = agent_evolution_tool::call_target(&request.call);
         let key = Self::key(&request);
         let mut stderr = std::io::stderr().lock();
         if self.remembered(&key) {
             let _ = writeln!(
                 stderr,
-                "hearth chat: approval: allow (session) {} {}",
+                "agent-evolution chat: approval: allow (session) {} {}",
                 request.call.name, target
             );
             return Ok(true);
         }
-        let _ = writeln!(stderr, "hearth chat: approval needed");
+        let _ = writeln!(stderr, "agent-evolution chat: approval needed");
         let _ = writeln!(stderr, "  tool: {}", request.call.name);
         let _ = writeln!(stderr, "  target: {target}");
         let _ = writeln!(stderr, "  workspace: {}", request.call.workspace);
@@ -1615,7 +1618,7 @@ impl Approver for PromptApprover {
         }
         let _ = writeln!(
             stderr,
-            "hearth chat: approval: {}",
+            "agent-evolution chat: approval: {}",
             match answer {
                 ApprovalAnswer::Once => "allow",
                 ApprovalAnswer::Session => "allow (session)",
@@ -1625,7 +1628,7 @@ impl Approver for PromptApprover {
         if answer == ApprovalAnswer::Deny {
             let _ = writeln!(
                 stderr,
-                "hearth chat: denied: {}",
+                "agent-evolution chat: denied: {}",
                 denial_substitute(&request, &target)
             );
             return Ok(false);
@@ -1645,8 +1648,8 @@ fn is_edit_tool(name: &str) -> bool {
     matches!(name, "fs_write" | "fs_edit" | "fs_apply_patch")
 }
 
-impl hearth_agent::ToolRunner for ToolRunnerAdapter {
-    fn specs(&self) -> Vec<hearth_llm::ToolSpec> {
+impl agent_evolution_agent::ToolRunner for ToolRunnerAdapter {
+    fn specs(&self) -> Vec<agent_evolution_llm::ToolSpec> {
         self.executor.specs()
     }
 
@@ -1654,7 +1657,7 @@ impl hearth_agent::ToolRunner for ToolRunnerAdapter {
         self.executor.parallel_safe(name)
     }
 
-    fn run(&self, call: hearth_llm::ToolCall) -> Result<AgentToolResult> {
+    fn run(&self, call: agent_evolution_llm::ToolCall) -> Result<AgentToolResult> {
         let tool_name = call.name.clone();
         let call_id = call.id.clone();
         let call = ToolCall::from_tool_call(&call, self.executor.workspace());
@@ -1713,7 +1716,7 @@ struct DeltaState {
 }
 
 /// The JSON shape the chat surface has always reported. The fold itself lives
-/// in `hearth_agent`; this type only names its fields for the wire.
+/// in `agent_evolution_agent`; this type only names its fields for the wire.
 #[derive(serde::Serialize)]
 struct ChatApproval {
     #[serde(rename = "callId")]
@@ -1724,8 +1727,8 @@ struct ChatApproval {
     reason: String,
 }
 
-impl From<hearth_agent::TurnApproval> for ChatApproval {
-    fn from(value: hearth_agent::TurnApproval) -> Self {
+impl From<agent_evolution_agent::TurnApproval> for ChatApproval {
+    fn from(value: agent_evolution_agent::TurnApproval) -> Self {
         Self {
             call_id: value.call_id,
             tool: value.tool,
@@ -1742,7 +1745,7 @@ impl From<hearth_agent::TurnApproval> for ChatApproval {
 /// kills a write is worse than a turn that runs long.
 const TURN_HEARTBEAT_MS: u64 = 15_000;
 const TURN_CHECKPOINT_MS: u64 = 60_000;
-/// The same two minutes `hearth habit` counts as a long turn. The checkpoint
+/// The same two minutes `agent-evolution habit` counts as a long turn. The checkpoint
 /// asks for a decision; this one says the review will see the turn as long, so
 /// the operator hears the threshold during the turn instead of in the next
 /// habit brief.
@@ -1777,7 +1780,7 @@ impl TurnBudget {
         }
     }
 
-    fn observe(&mut self, view: &hearth_agent::EventView<'_>) {
+    fn observe(&mut self, view: &agent_evolution_agent::EventView<'_>) {
         if view.turn > 0 {
             self.turn = view.turn;
         }
@@ -1824,7 +1827,7 @@ impl TurnBudget {
             (true, _) => (
                 BudgetNotice::Landing,
                 format!(
-                    "hearth chat: LANDING elapsed={seconds}s turn={} step={} tool={tool}: this turn already counts as a long turn (>= {}s); stop starting new steps and report, or end the turn now (no deadline will cancel it)",
+                    "agent-evolution chat: LANDING elapsed={seconds}s turn={} step={} tool={tool}: this turn already counts as a long turn (>= {}s); stop starting new steps and report, or end the turn now (no deadline will cancel it)",
                     self.turn,
                     self.step,
                     TURN_LANDING_MS / 1000
@@ -1833,14 +1836,14 @@ impl TurnBudget {
             (false, true) => (
                 BudgetNotice::Checkpoint,
                 format!(
-                    "hearth chat: CHECKPOINT elapsed={seconds}s turn={} step={} tool={tool}: land the work before starting another step (no deadline will cancel the turn)",
+                    "agent-evolution chat: CHECKPOINT elapsed={seconds}s turn={} step={} tool={tool}: land the work before starting another step (no deadline will cancel the turn)",
                     self.turn, self.step
                 ),
             ),
             (false, false) => (
                 BudgetNotice::Heartbeat,
                 format!(
-                    "hearth chat: elapsed={seconds}s turn={} step={} tool={tool} (checkpoint at {}s)",
+                    "agent-evolution chat: elapsed={seconds}s turn={} step={} tool={tool} (checkpoint at {}s)",
                     self.turn,
                     self.step,
                     TURN_CHECKPOINT_MS / 1000
@@ -1916,15 +1919,17 @@ impl TurnWatch {
         self.enabled
     }
 
-    fn listener(&self) -> Option<hearth_agent::dispatch::Listener> {
+    fn listener(&self) -> Option<agent_evolution_agent::dispatch::Listener> {
         if !self.enabled {
             return None;
         }
         let state = Arc::clone(&self.state);
-        Some(Arc::new(move |view: &hearth_agent::EventView<'_>| {
-            let mut budget = state.lock().unwrap_or_else(|e| e.into_inner());
-            budget.observe(view);
-        }))
+        Some(Arc::new(
+            move |view: &agent_evolution_agent::EventView<'_>| {
+                let mut budget = state.lock().unwrap_or_else(|e| e.into_inner());
+                budget.observe(view);
+            },
+        ))
     }
 
     /// Stop the reporter and print the final elapsed time. The join is what
@@ -1943,7 +1948,7 @@ impl TurnWatch {
         };
         let _ = writeln!(
             std::io::stderr(),
-            "hearth chat: elapsed={}s total checkpoint={} landing={}",
+            "agent-evolution chat: elapsed={}s total checkpoint={} landing={}",
             self.started.elapsed().as_secs(),
             if checkpointed { "yes" } else { "no" },
             if landed { "yes" } else { "no" }
@@ -1966,14 +1971,14 @@ fn execute_turn(
     approve: ApproveMode,
     goal_open: bool,
     // The operator's pause switch for this turn. The non-goal path has nobody to
-    // pause it, so it passes `hearth_agent::Cancel::default()`; a goal run passes
+    // pause it, so it passes `agent_evolution_agent::Cancel::default()`; a goal run passes
     // the token its Ctrl-C handler flips, so a pause stops the round in flight
     // and the loop can then end the goal before the next one begins.
-    cancel: hearth_agent::Cancel,
+    cancel: agent_evolution_agent::Cancel,
     // When this turn is a goal round, the reservation the loop opened it with.
     // A `pre-step` hook re-checks it against the log before every model call, so
     // a superseded or ended goal stops the round instead of spending more calls.
-    fence: Option<hearth_goal::Reservation>,
+    fence: Option<agent_evolution_goal::Reservation>,
     // Retry identity: the attempt this turn records and the earlier turn it
     // retries. Zero on both is a first attempt and leaves both fields out.
     turn_attempt: u32,
@@ -1987,7 +1992,7 @@ fn execute_turn(
     // known, because a pack recorded there wins over the flag.
     let packs = crate::workbenches::load(cfg);
     for note in &packs.notes {
-        let _ = writeln!(stderr, "hearth chat: {note}");
+        let _ = writeln!(stderr, "agent-evolution chat: {note}");
     }
     let asked = opts.workbench.trim();
     if !asked.is_empty() && packs.set.get(asked).is_none() {
@@ -1999,7 +2004,7 @@ fn execute_turn(
             .collect();
         let _ = writeln!(
             stderr,
-            "hearth chat: unknown --workbench {asked:?}: this build offers {}",
+            "agent-evolution chat: unknown --workbench {asked:?}: this build offers {}",
             known.join(", ")
         );
         return Err(EXIT_USAGE);
@@ -2021,14 +2026,14 @@ fn execute_turn(
     ) {
         Ok(remote) => remote,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth chat: {err}");
+            let _ = writeln!(stderr, "agent-evolution chat: {err}");
             return Err(EXIT_USAGE);
         }
     };
     if let Some(remote) = &remote {
         let _ = writeln!(
             stderr,
-            "hearth chat: remote shell on {} at {}; {}",
+            "agent-evolution chat: remote shell on {} at {}; {}",
             remote.target(),
             remote.workspace(),
             if opts.ssh_fs {
@@ -2042,17 +2047,17 @@ fn execute_turn(
         remote.as_ref().map(|remote| {
             let sandbox = remote.probe_sandbox();
             match &sandbox {
-                hearth_tool::RemoteSandbox::Bubblewrap { .. } => {
+                agent_evolution_tool::RemoteSandbox::Bubblewrap { .. } => {
                     let _ = writeln!(
                         stderr,
-                        "hearth chat: remote sandbox on {}: bubblewrap, workspace-write",
+                        "agent-evolution chat: remote sandbox on {}: bubblewrap, workspace-write",
                         remote.target()
                     );
                 }
-                hearth_tool::RemoteSandbox::Unavailable { reason } => {
+                agent_evolution_tool::RemoteSandbox::Unavailable { reason } => {
                     let _ = writeln!(
                         stderr,
-                        "hearth chat: remote sandbox unavailable on {}: {reason}; shell will refuse to run",
+                        "agent-evolution chat: remote sandbox unavailable on {}: {reason}; shell will refuse to run",
                         remote.target()
                     );
                 }
@@ -2079,8 +2084,8 @@ fn execute_turn(
     // handed to the tool set below as well, so every child process the `shell`
     // tool starts is submitted to it — without that, `--sandbox` only decided
     // which calls were asked about.
-    let enforcer: Arc<dyn hearth_sandbox::Enforcer> = Arc::from(
-        hearth_sandbox::new(spec, None)
+    let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> = Arc::from(
+        agent_evolution_sandbox::new(spec, None)
             .map_err(|e| runtime_error_str(stderr, &format!("sandbox: {}", e.message())))?,
     );
 
@@ -2105,17 +2110,17 @@ fn execute_turn(
                 &format!("no such session {:?}: there is nothing to fork", opts.fork),
             ));
         }
-        let fork_opts = hearth_session::fork::ForkOptions {
+        let fork_opts = agent_evolution_session::fork::ForkOptions {
             parent_path: parent,
             target_path: log_path.clone(),
             target_id: session_id.to_string(),
             at: 0,
         };
-        match hearth_session::fork::fork(fork_opts) {
+        match agent_evolution_session::fork::fork(fork_opts) {
             Ok(result) => {
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: forked {} at seq {} into session {} ({} events)",
+                    "agent-evolution chat: forked {} at seq {} into session {} ({} events)",
                     opts.fork, result.forked_at_seq, session_id, result.events
                 );
             }
@@ -2137,7 +2142,7 @@ fn execute_turn(
     }
 
     let store = Arc::new(
-        Store::open(&log_path, hearth_session::store::configured())
+        Store::open(&log_path, agent_evolution_session::store::configured())
             .map_err(|e| runtime_error_str(stderr, &format!("open session: {}", e.message())))?,
     );
 
@@ -2148,7 +2153,7 @@ fn execute_turn(
             return Err(runtime_error_str(
                 stderr,
                 &format!(
-                    "session {:?} is waiting for approval {:?}: answer it in `hearth web`, or continue from a copy with `hearth chat --fork {}`",
+                    "session {:?} is waiting for approval {:?}: answer it in `agent-evolution web`, or continue from a copy with `agent-evolution chat --fork {}`",
                     session_id, pending.id, session_id
                 ),
             ));
@@ -2161,7 +2166,7 @@ fn execute_turn(
                     0,
                     EventType::TURN_END,
                     json!({
-                        "reason": hearth_agent::TURN_INTERRUPTED,
+                        "reason": agent_evolution_agent::TURN_INTERRUPTED,
                         "steps": last.steps,
                     }),
                 );
@@ -2170,7 +2175,7 @@ fn execute_turn(
                 })?;
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: recovered session {}: closed turn {}, which a dead process left open",
+                    "agent-evolution chat: recovered session {}: closed turn {}, which a dead process left open",
                     session_id, last.number
                 );
             }
@@ -2182,18 +2187,22 @@ fn execute_turn(
     // reported and the turn continues: the log is already correct either way.
     if !opts.no_compact && !opts.cache_friendly {
         let summarizer = ProviderSummarizer::new(Some(Arc::clone(&provider)), model);
-        match hearth_session::compact_log(&store, &summarizer, 0, COMPACT_MESSAGE_EVENTS) {
+        match agent_evolution_session::compact_log(&store, &summarizer, 0, COMPACT_MESSAGE_EVENTS) {
             Ok(true) => {
-                if let Some((from, to)) = hearth_session::last_compacted_span(&store) {
+                if let Some((from, to)) = agent_evolution_session::last_compacted_span(&store) {
                     let _ = writeln!(
                         stderr,
-                        "hearth chat: compacted seq {from}..{to} into a summary"
+                        "agent-evolution chat: compacted seq {from}..{to} into a summary"
                     );
                 }
             }
             Ok(false) => {}
             Err(e) => {
-                let _ = writeln!(stderr, "hearth chat: compaction skipped: {}", e.message());
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution chat: compaction skipped: {}",
+                    e.message()
+                );
             }
         }
     }
@@ -2222,7 +2231,7 @@ fn execute_turn(
     // A question needs a person on the other end of stdin. When stdin is a pipe,
     // the ask_user tool is not registered at all: a question nobody can answer
     // must be a missing tool, not a failing one.
-    let asker: Option<Arc<dyn hearth_tool::Asker>> = if std::io::stdin().is_terminal() {
+    let asker: Option<Arc<dyn agent_evolution_tool::Asker>> = if std::io::stdin().is_terminal() {
         Some(Arc::new(StdinAsker::new(
             Arc::clone(&store_log),
             session_id.to_string(),
@@ -2253,7 +2262,7 @@ fn execute_turn(
     );
 
     // The registry, the policy and the external bridges (MCP servers, skills,
-    // subagent) are assembled in one place so `hearth chat` and `hearth web` cannot
+    // subagent) are assembled in one place so `agent-evolution chat` and `agent-evolution web` cannot
     // drift about which tools exist or which of them ask first.
     let wired = crate::wiring::build(crate::wiring::BuildOptions {
         cfg,
@@ -2282,7 +2291,7 @@ fn execute_turn(
     })
     .map_err(|e| runtime_error_str(stderr, &format!("wiring: {}", e.message())))?;
     for note in &wired.notes {
-        let _ = writeln!(stderr, "hearth chat: {note}");
+        let _ = writeln!(stderr, "agent-evolution chat: {note}");
     }
     let tool_names = if opts.no_tools {
         Vec::new()
@@ -2296,7 +2305,7 @@ fn execute_turn(
             .iter()
             .any(|spec| spec.name == "verify"))
     .then(|| cfg.verify.only.clone());
-    let tools: Option<Arc<dyn hearth_agent::ToolRunner>> = if opts.no_tools {
+    let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> = if opts.no_tools {
         None
     } else {
         Some(Arc::new(ToolRunnerAdapter {
@@ -2315,7 +2324,7 @@ fn execute_turn(
 
     let _ = writeln!(
         stderr,
-        "hearth chat: model={model} sandbox={} tools={} approve={}",
+        "agent-evolution chat: model={model} sandbox={} tools={} approve={}",
         sandbox.as_str(),
         tool_names.len(),
         match approve {
@@ -2324,14 +2333,14 @@ fn execute_turn(
             ApproveMode::Prompt => "prompt",
         }
     );
-    let _ = writeln!(stderr, "hearth chat: session={session_id}");
-    let _ = writeln!(stderr, "hearth chat: log={}", log_path.display());
+    let _ = writeln!(stderr, "agent-evolution chat: session={session_id}");
+    let _ = writeln!(stderr, "agent-evolution chat: log={}", log_path.display());
 
     let watch = TurnWatch::start(!opts.json && std::io::stderr().is_terminal());
     if watch.enabled() {
         let _ = writeln!(
             stderr,
-            "hearth chat: budget: elapsed every {}s, checkpoint at {}s, landing at {}s (advisory; nothing is cancelled)",
+            "agent-evolution chat: budget: elapsed every {}s, checkpoint at {}s, landing at {}s (advisory; nothing is cancelled)",
             TURN_HEARTBEAT_MS / 1000,
             TURN_CHECKPOINT_MS / 1000,
             TURN_LANDING_MS / 1000
@@ -2343,7 +2352,7 @@ fn execute_turn(
         wrote: false,
         last_step: 0,
     }));
-    let on_delta: hearth_agent::DeltaHook = {
+    let on_delta: agent_evolution_agent::DeltaHook = {
         let delta = Arc::clone(&delta);
         Arc::new(move |_turn, step, text| {
             let mut state = delta.lock().unwrap_or_else(|e| e.into_inner());
@@ -2390,7 +2399,7 @@ fn execute_turn(
         if opts.ssh_fs {
             remote
                 .clone()
-                .map(hearth_tool::builtin::remote_fs::RemoteFs::new)
+                .map(agent_evolution_tool::builtin::remote_fs::RemoteFs::new)
         } else {
             None
         },
@@ -2428,25 +2437,25 @@ fn execute_turn(
     let (result, run_err) = agent.run(prompt);
     watch.finish();
 
-    let hearth_agent::TurnFacts {
+    let agent_evolution_agent::TurnFacts {
         usage,
         approvals,
         ask_denied,
         no_approver,
         errors,
-    } = hearth_agent::turn_facts(
+    } = agent_evolution_agent::turn_facts(
         store.as_ref(),
         result.turn,
-        hearth_tool::executor::CODE_NO_APPROVER,
+        agent_evolution_tool::executor::CODE_NO_APPROVER,
     );
     let approvals: Vec<ChatApproval> = approvals.into_iter().map(Into::into).collect();
     let appended = store.last_seq().saturating_sub(before_seq);
     let cancelled = run_err
         .as_ref()
-        .map(hearth_agent::is_cancelled)
+        .map(agent_evolution_agent::is_cancelled)
         .unwrap_or(false)
-        || result.reason == hearth_agent::TURN_CANCELLED
-        || result.reason == hearth_agent::STOP_CANCELLED;
+        || result.reason == agent_evolution_agent::TURN_CANCELLED
+        || result.reason == agent_evolution_agent::STOP_CANCELLED;
 
     if opts.json {
         let mut usage_json = json!({
@@ -2507,7 +2516,7 @@ fn execute_turn(
 
     let _ = writeln!(
         stderr,
-        "hearth chat: turn={} steps={} reason={} usage in={} out={} total={}",
+        "agent-evolution chat: turn={} steps={} reason={} usage in={} out={} total={}",
         result.turn,
         result.steps,
         result.reason,
@@ -2520,7 +2529,7 @@ fn execute_turn(
             Some(denied) => {
                 let _ = writeln!(
                     stderr,
-                    "hearth chat: {} needed approval for {} but --approve=never refused it: rerun with --approve=prompt to answer it, or --approve=always to allow every call (the turn itself succeeded)",
+                    "agent-evolution chat: {} needed approval for {} but --approve=never refused it: rerun with --approve=prompt to answer it, or --approve=always to allow every call (the turn itself succeeded)",
                     denied.tool, denied.target
                 );
             }
@@ -2532,7 +2541,7 @@ fn execute_turn(
     for error in &errors {
         let _ = writeln!(
             stderr,
-            "hearth chat: error category={} code={} retryable={} next={}",
+            "agent-evolution chat: error category={} code={} retryable={} next={}",
             error.category,
             if error.code.is_empty() {
                 "-"
@@ -2548,7 +2557,7 @@ fn execute_turn(
     // does not. This second, tool-free call is the safety net that makes
     // memory independent of the model remembering to use memory. It runs only
     // after a completed turn, and a failure is a note, never a failed turn.
-    if !cancelled && run_err.is_none() && result.reason == hearth_agent::TURN_COMPLETED {
+    if !cancelled && run_err.is_none() && result.reason == agent_evolution_agent::TURN_COMPLETED {
         if let Some(extractor) = crate::memory_extract::MemoryExtractor::from_config(
             Arc::clone(&provider),
             model.to_string(),
@@ -2564,7 +2573,7 @@ fn execute_turn(
                 Ok(entries) if !entries.is_empty() => {
                     let _ = writeln!(
                         stderr,
-                        "hearth chat: memory auto-extract stored {} entr{}",
+                        "agent-evolution chat: memory auto-extract stored {} entr{}",
                         entries.len(),
                         if entries.len() == 1 { "y" } else { "ies" }
                     );
@@ -2573,7 +2582,7 @@ fn execute_turn(
                 Err(error) => {
                     let _ = writeln!(
                         stderr,
-                        "hearth chat: memory auto-extract skipped: {}",
+                        "agent-evolution chat: memory auto-extract skipped: {}",
                         error.message()
                     );
                 }
@@ -2586,7 +2595,7 @@ fn execute_turn(
         return Ok(EXIT_INTERRUPTED);
     }
     if let Some(err) = run_err {
-        let _ = writeln!(stderr, "hearth chat: {}", err.message());
+        let _ = writeln!(stderr, "agent-evolution chat: {}", err.message());
         return Ok(EXIT_FAILURE);
     }
     Ok(EXIT_OK)
@@ -2603,10 +2612,11 @@ mod tests {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "hearth-chat-test-{nanos}-{}.jsonl",
+            "agent-evolution-chat-test-{nanos}-{}.jsonl",
             std::process::id()
         ));
-        let store = Arc::new(Store::open(&path, hearth_session::Options::default()).unwrap());
+        let store =
+            Arc::new(Store::open(&path, agent_evolution_session::Options::default()).unwrap());
         (store, path)
     }
 
@@ -2640,7 +2650,8 @@ mod tests {
     #[test]
     fn turn_budget_names_the_step_tool_and_the_sixty_second_checkpoint() {
         let payload = json!({"tool": "fs_edit"});
-        let view = hearth_agent::EventView::new(&EventType::TOOL_CALL, 3, 2, Some(&payload));
+        let view =
+            agent_evolution_agent::EventView::new(&EventType::TOOL_CALL, 3, 2, Some(&payload));
         let mut budget = TurnBudget::new();
         budget.observe(&view);
 
@@ -2662,7 +2673,8 @@ mod tests {
         // A result clears the tool; the next heartbeat must not pretend the
         // edit is still running.
         let result = json!({"tool": "fs_edit"});
-        let view = hearth_agent::EventView::new(&EventType::TOOL_RESULT, 3, 2, Some(&result));
+        let view =
+            agent_evolution_agent::EventView::new(&EventType::TOOL_RESULT, 3, 2, Some(&result));
         budget.observe(&view);
         let (_, line) = budget
             .poll(75_000)
@@ -2771,8 +2783,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base =
-            std::env::temp_dir().join(format!("hearth-retry-test-{nanos}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "agent-evolution-retry-test-{nanos}-{}",
+            std::process::id()
+        ));
         let sessions = base.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         let cfg = Config {
@@ -2780,7 +2794,7 @@ mod tests {
             ..Config::default()
         };
         let path = session_log_path(&cfg, "s1");
-        let store = Store::open(&path, hearth_session::Options::default()).unwrap();
+        let store = Store::open(&path, agent_evolution_session::Options::default()).unwrap();
         for event in [
             step_event(
                 "s1",
@@ -2825,7 +2839,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let base = std::env::temp_dir().join(format!(
-            "hearth-retry-interrupted-{nanos}-{}",
+            "agent-evolution-retry-interrupted-{nanos}-{}",
             std::process::id()
         ));
         let sessions = base.join("sessions");
@@ -2835,7 +2849,7 @@ mod tests {
             ..Config::default()
         };
         let path = session_log_path(&cfg, "s1");
-        let store = Store::open(&path, hearth_session::Options::default()).unwrap();
+        let store = Store::open(&path, agent_evolution_session::Options::default()).unwrap();
         for event in [
             step_event(
                 "s1",
@@ -2878,7 +2892,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let base = std::env::temp_dir().join(format!(
-            "hearth-continue-test-{nanos}-{}",
+            "agent-evolution-continue-test-{nanos}-{}",
             std::process::id()
         ));
         let sessions = base.join("sessions");
@@ -2924,7 +2938,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "hearth-cache-context-{nanos}-{}.jsonl",
+            "agent-evolution-cache-context-{nanos}-{}.jsonl",
             std::process::id()
         ));
         let first = json!({
@@ -3125,7 +3139,7 @@ mod tests {
                 1,
                 1,
                 EventType::TOOL_RESULT,
-                json!({"callId": "c1", "ok": false, "code": hearth_tool::executor::CODE_NO_APPROVER}),
+                json!({"callId": "c1", "ok": false, "code": agent_evolution_tool::executor::CODE_NO_APPROVER}),
             ))
             .unwrap();
         store
@@ -3154,8 +3168,11 @@ mod tests {
             ))
             .unwrap();
 
-        let facts =
-            hearth_agent::turn_facts(store.as_ref(), 1, hearth_tool::executor::CODE_NO_APPROVER);
+        let facts = agent_evolution_agent::turn_facts(
+            store.as_ref(),
+            1,
+            agent_evolution_tool::executor::CODE_NO_APPROVER,
+        );
         assert_eq!(facts.usage.input_tokens, 3);
         assert_eq!(facts.usage.output_tokens, 4);
         assert_eq!(facts.approvals.len(), 1);
@@ -3347,14 +3364,16 @@ mod tests {
 
     #[test]
     fn an_edit_runs_the_configured_verify_group_and_says_so() {
-        use hearth_tool::builtin::verify::VerifyTool;
-        use hearth_tool::{Call, Executor, ExecutorOptions, Limits, Registry, Result, Tool};
+        use agent_evolution_tool::builtin::verify::VerifyTool;
+        use agent_evolution_tool::{
+            Call, Executor, ExecutorOptions, Limits, Registry, Result, Tool,
+        };
         use serde_json::json;
 
         struct FakeWrite;
         impl Tool for FakeWrite {
-            fn spec(&self) -> hearth_llm::ToolSpec {
-                hearth_llm::ToolSpec {
+            fn spec(&self) -> agent_evolution_llm::ToolSpec {
+                agent_evolution_llm::ToolSpec {
                     name: "fs_write".to_string(),
                     description: "test double".to_string(),
                     schema: json!({"type": "object"}),
@@ -3369,11 +3388,13 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("hearth-auto-verify-{nanos}-{}", std::process::id()));
-        std::fs::create_dir_all(root.join(".hearth")).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "agent-evolution-auto-verify-{nanos}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join(".agent-evolution")).unwrap();
         std::fs::write(
-            root.join(".hearth/environment.json"),
+            root.join(".agent-evolution/environment.json"),
             r#"{"version":1,"verify":{"test":["echo auto-verify-ran"]}}"#,
         )
         .unwrap();
@@ -3392,9 +3413,9 @@ mod tests {
             ),
             auto_verify: Some("test".to_string()),
         };
-        let result = hearth_agent::ToolRunner::run(
+        let result = agent_evolution_agent::ToolRunner::run(
             &adapter,
-            hearth_llm::ToolCall {
+            agent_evolution_llm::ToolCall {
                 id: "call-1".to_string(),
                 name: "fs_write".to_string(),
                 args: json!({}),
@@ -3417,10 +3438,10 @@ mod tests {
             Some(&json!(true))
         );
 
-        std::fs::remove_file(root.join(".hearth/environment.json")).unwrap();
-        let without_manifest = hearth_agent::ToolRunner::run(
+        std::fs::remove_file(root.join(".agent-evolution/environment.json")).unwrap();
+        let without_manifest = agent_evolution_agent::ToolRunner::run(
             &adapter,
-            hearth_llm::ToolCall {
+            agent_evolution_llm::ToolCall {
                 id: "call-2".to_string(),
                 name: "fs_write".to_string(),
                 args: json!({}),

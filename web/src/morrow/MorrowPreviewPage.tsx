@@ -2,7 +2,7 @@
 //
 // #/morrow 预览入口。两种数据源，同一个 MorrowShellModel：
 //   #/morrow                        → demo.ts 的静态 fixture（默认）
-//   #/morrow?source=hearth&session=<id> → hearthAdapter.ts，读真实 SessionStore
+//   #/morrow?source=agent-evolution&session=<id> → agent-evolutionAdapter.ts，读真实 SessionStore
 //
 // 预览页不写任何真实日志：demo 路由连 store 都不建；真实路由只读，发送走既有
 // SessionStore.sendMessage，审批仍由 SessionView 的 ApprovalDialog 负责。
@@ -11,21 +11,21 @@ import type { JSX } from 'react';
 import { MorrowShell } from './MorrowShell';
 import { DEMO_PRIMARY_ID, demoModel } from './demo';
 import { CANVAS_DEFAULT, canvasLimits, clampCanvasWidth } from './canvasWidth';
-import { useHearthModel } from './hearthAdapter';
+import { useAgentEvolutionModel } from './agent-evolutionAdapter';
 import type { MorrowShellModel } from './types';
 // 预览壳自己的样式与字体，只在 #/morrow 这个懒加载块里付。
 import './morrow.css';
 import './fonts';
 
 export interface MorrowPreviewPageProps {
-  /** 离开预览，回到 Hearth 的 #/ 新会话路由。 */
+  /** 离开预览，回到 Agent Evolution 的 #/ 新会话路由。 */
   onLeave: () => void;
   /** 打开设置 overlay；由 App 注入，复用现有 SettingsPage，不另写一套。 */
   onOpenSettings: () => void;
 }
 
 export interface MorrowQuery {
-  source: 'demo' | 'hearth';
+  source: 'demo' | 'agent-evolution';
   session: string | null;
   demo: string | null;
 }
@@ -37,7 +37,7 @@ function readQuery(): MorrowQuery {
   const session = params.get('session');
   const demo = params.get('s');
   return {
-    source: params.get('source') === 'hearth' && session !== null && session !== '' ? 'hearth' : 'demo',
+    source: params.get('source') === 'agent-evolution' && session !== null && session !== '' ? 'agent-evolution' : 'demo',
     session: session === '' ? null : session,
     demo: demo === '' ? null : demo,
   };
@@ -88,7 +88,7 @@ export function MorrowPreviewPage({ onLeave, onOpenSettings }: MorrowPreviewPage
 
   // demo 是纯函数；真实路由由 hook 建 SessionStore 并订阅。两条路径产出同一个模型。
   const demo = useMemo(() => demoModel(query.demo ?? DEMO_PRIMARY_ID), [query.demo]);
-  const live = useHearthModel(query.source === 'hearth' ? query.session : null);
+  const live = useAgentEvolutionModel(query.source === 'agent-evolution' ? query.session : null);
   const base = live ?? demo;
   // demo 的本地改名叠加在 fixture 之上：不写任何日志，刷新即回原样。
   const model: MorrowShellModel =
@@ -126,7 +126,7 @@ export function MorrowPreviewPage({ onLeave, onOpenSettings }: MorrowPreviewPage
 
   const onSend = useCallback(
     async (text: string): Promise<boolean> => {
-      if (query.source !== 'hearth') {
+      if (query.source !== 'agent-evolution') {
         // demo 路由没有后端也不写日志：受理这次输入，但不假装发送成功——
         // 模型里那条用户消息来自 fixture，不是这次输入。
         setDraft('');

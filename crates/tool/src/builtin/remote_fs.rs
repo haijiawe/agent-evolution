@@ -40,7 +40,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 
-use hearth_exec::{Pipe, Result as ExecResult, Runner};
+use agent_evolution_exec::{Pipe, Result as ExecResult, Runner};
 
 use crate::builtin::fs::{
     glob_match, normalize_pattern, validate_glob, CODE_AMBIGUOUS, CODE_BINARY,
@@ -177,7 +177,7 @@ esac
 
     fn marker() -> String {
         let n = NONCE.fetch_add(1, Ordering::Relaxed);
-        format!("__HEARTH_FS_{}_{}__", std::process::id(), n)
+        format!("__AGENT_EVOLUTION_FS_{}_{}__", std::process::id(), n)
     }
 
     fn execute(
@@ -535,7 +535,7 @@ fi
         let marker = Self::marker();
         let n = NONCE.fetch_add(1, Ordering::Relaxed);
         let script = format!(
-            "{}\ntmp=\"$target.hearth-{}-{}.tmp\"\ncat > \"$tmp\" || {{ rm -f \"$tmp\"; exit 7; }}\nmv -f \"$tmp\" \"$target\" || {{ rm -f \"$tmp\"; exit 7; }}\nprintf '%s\\n' {}\n",
+            "{}\ntmp=\"$target.agent-evolution-{}-{}.tmp\"\ncat > \"$tmp\" || {{ rm -f \"$tmp\"; exit 7; }}\nmv -f \"$tmp\" \"$target\" || {{ rm -f \"$tmp\"; exit 7; }}\nprintf '%s\\n' {}\n",
             self.write_prelude(&rel),
             std::process::id(),
             n,
@@ -1017,7 +1017,7 @@ fn preview_line(line: &str) -> String {
     }
     format!(
         "{}…",
-        hearth_core::text::truncate_utf8(trimmed, SEARCH_LINE_BYTES)
+        agent_evolution_core::text::truncate_utf8(trimmed, SEARCH_LINE_BYTES)
     )
 }
 
@@ -1155,8 +1155,8 @@ impl Tool for RemoteFsRead {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_read".into(),
             description: "Read a text file from the REMOTE workspace (the SSH host, not the local checkout) and return its raw contents. offset and limit are 1-based inclusive line numbers. Binary files are refused. Example: {\"path\":\"src/main.rs\",\"offset\":200,\"limit\":60}".into(),
             schema: json!({
@@ -1266,8 +1266,8 @@ impl Tool for RemoteFsReadImage {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "read_image".into(),
             description: format!(
                 "Read an image file from the REMOTE workspace (the SSH host, not the local checkout) so you can see it. \
@@ -1351,7 +1351,9 @@ impl Tool for RemoteFsReadImage {
         .with_meta("bytes", json!(data.len() as u64))
         .with_meta("remoteTarget", json!(self.fs.target()))
         .with_meta("remoteWorkspace", json!(self.fs.workspace()))
-        .with_parts(vec![hearth_llm::ContentPart::image(media_type, data)])
+        .with_parts(vec![agent_evolution_llm::ContentPart::image(
+            media_type, data,
+        )])
     }
 }
 
@@ -1365,8 +1367,8 @@ impl RemoteFsWrite {
     }
 }
 impl Tool for RemoteFsWrite {
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_write".into(),
             description: "Create or overwrite a file in the REMOTE workspace with exactly the content given. Parent directories are created. Use fs_edit for a small change. Example: {\"path\":\"notes/todo.md\",\"content\":\"# TODO\\n\"}".into(),
             schema: json!({
@@ -1463,7 +1465,7 @@ impl RemoteFsEdit {
 }
 
 impl Tool for RemoteFsEdit {
-    fn spec(&self) -> hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
         let idempotency_line = if self.receipts.is_some() {
             "\n\nIdempotency: for an edit whose crash-retry must not apply twice, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key, path and texts returns the recorded result instead of editing again. If a previous call claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — read the file before using a new key. Do not reuse a key for a different edit."
         } else {
@@ -1491,7 +1493,7 @@ impl Tool for RemoteFsEdit {
                 );
             }
         }
-        hearth_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_edit".into(),
             description,
             schema,
@@ -1662,8 +1664,8 @@ impl Tool for RemoteFsGlob {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_glob".into(),
             description: "Find files in the REMOTE workspace by name or path pattern. A pattern with no slash matches base names at any depth; ** crosses directories. Sorted, at most 500 matches. Example: {\"pattern\":\"**/*_test.go\",\"path\":\"src\"}".into(),
             schema: json!({
@@ -1764,8 +1766,8 @@ impl Tool for RemoteFsGrep {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_grep".into(),
             description: "Search file contents in the REMOTE workspace line by line and return matches as path:line: text. The expression is first checked as RE2 and then sent to the remote POSIX `grep -E`; binary files and files over 2 MB are skipped. Example: {\"pattern\":\"func Test\",\"include\":\"*_test.go\"}".into(),
             schema: json!({
@@ -1905,7 +1907,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use hearth_exec::{Command as ExecCommand, Result as ExecResult, Runner};
+    use agent_evolution_exec::{Command as ExecCommand, Result as ExecResult, Runner};
 
     /// Answers each SSH script with one queued body, keeping the generated
     /// nonce marker so `strip_marker` sees the same protocol a real host does.
@@ -1922,9 +1924,9 @@ mod tests {
     }
 
     impl Runner for ScriptedRunner {
-        fn run(&self, command: ExecCommand) -> hearth_core::Result<ExecResult> {
+        fn run(&self, command: ExecCommand) -> agent_evolution_core::Result<ExecResult> {
             let joined = command.args.join(" ");
-            let marker = Regex::new(r"__HEARTH_FS_[0-9]+_[0-9]+__")
+            let marker = Regex::new(r"__AGENT_EVOLUTION_FS_[0-9]+_[0-9]+__")
                 .expect("marker regex")
                 .find(&joined)
                 .expect("script carries a marker")
@@ -1989,7 +1991,7 @@ mod tests {
         );
         assert_eq!(result.parts.len(), 1);
         match &result.parts[0] {
-            hearth_llm::ContentPart::Image { media_type, data } => {
+            agent_evolution_llm::ContentPart::Image { media_type, data } => {
                 assert_eq!(media_type, "image/png");
                 assert_eq!(data.as_slice(), PNG);
             }
@@ -2059,8 +2061,10 @@ mod tests {
 
     #[test]
     fn a_keyed_remote_edit_replays_without_touching_the_file_again() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-remote-edit-receipt-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-remote-edit-receipt-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let shell = RemoteShell::new("host", "/srv/repo").expect("shell");
@@ -2100,8 +2104,10 @@ mod tests {
             "{}",
             without.schema
         );
-        let dir =
-            std::env::temp_dir().join(format!("hearth-remote-edit-spec-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-remote-edit-spec-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let with = RemoteFsEdit::new(RemoteFs::new(shell))

@@ -38,8 +38,8 @@ impl AskUserTool {
 }
 
 impl Tool for AskUserTool {
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "ask_user".into(),
             description: [
                 "Ask the person you are working for one question and wait for their answer.",

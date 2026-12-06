@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 #[cfg(any(windows, test))]
 use std::time::Duration;
 
-use hearth_core::Result;
+use agent_evolution_core::Result;
 
 use crate::error::{
     conflict_with, invalid_with, not_found_with, refuse_with, ERR_EMPTY_BUNDLE, ERR_EXTRA_FILES,
@@ -495,7 +495,7 @@ mod tests {
 
     fn scratch(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "hearth-market-install-{}-{label}",
+            "agent-evolution-market-install-{}-{label}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
@@ -789,7 +789,7 @@ mod tests {
             err.to_string().starts_with(crate::error::ERR_NOT_INSTALLED),
             "{err}"
         );
-        assert_eq!(err.kind(), hearth_core::ErrorKind::NotFound);
+        assert_eq!(err.kind(), agent_evolution_core::ErrorKind::NotFound);
         let _ = fs::remove_dir_all(&root);
     }
 

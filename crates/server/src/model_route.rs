@@ -131,9 +131,9 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-models-{name}-{}-{}",
+            "agent-evolution-models-{name}-{}-{}",
             std::process::id(),
-            hearth_core::new_id().unwrap_or_default()
+            agent_evolution_core::new_id().unwrap_or_default()
         ));
         fs::create_dir_all(dir.join("sessions")).expect("create");
         dir

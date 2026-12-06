@@ -1,10 +1,10 @@
-// 过程组：DSH 的 ChatGroupSeat/ChatNodeSeat 原件在这里被喂上 hearth 的行投影。
+// 过程组：DSH 的 ChatGroupSeat/ChatNodeSeat 原件在这里被喂上 agent-evolution 的行投影。
 //
 // DSH 原本由 cordis 注入一组服务（会话快照 store、过程折叠引擎、插槽渲染器）。
-// hearth 没有那套快照引擎，所以这个文件只做三件事：
+// agent-evolution 没有那套快照引擎，所以这个文件只做三件事：
 //   1. 把一轮里的工具/事件行包成 DSH 认识的 group（members + ProcessGroupData）；
 //   2. 提供 ChatGroupSeat 需要的钩子（稳定的 no-op 或只读常量），让它的折叠判定全部走「不折外层」分支——
-//      整回合折叠是 DSH 的另一个能力，hearth 的档位在 rows.ts 里做，两层不要打架；
+//      整回合折叠是 DSH 的另一个能力，agent-evolution 的档位在 rows.ts 里做，两层不要打架；
 //   3. renderSlot('conversation.chat.node') 回落到本树的 TranscriptRow，叶子行的样子仍由我们决定。
 //
 // 头部的展开/收起是 ChatGroupSeat 自己的 useDisclosure。动效本由 flow-motion 驱动，
@@ -38,7 +38,7 @@ import type { ProcessDetail } from '../state/preferences';
 import { TranscriptRow } from './TranscriptRow';
 import { loadImage, renderFactorySlot, t, useGroupAction, usePresentation } from './chatSeats';
 
-/** 工具名 → DSH 的过程分类。表在本地维护：名字由 hearth 的工具注册表决定。 */
+/** 工具名 → DSH 的过程分类。表在本地维护：名字由 agent-evolution 的工具注册表决定。 */
 const TOOL_ACTIVITY: Record<string, ProcessActivity> = {
   read: 'read', read_file: 'read', fs_read: 'read', session_trace: 'read', repo_map: 'read',
   read_image: 'readImage',
@@ -97,7 +97,7 @@ const USE_STORE: UseStore = (selector) => selector(EMPTY_STORE);
 const ACTIONS: ChatActions = { setTurnProcessOpen: () => {} };
 
 /**
- * 整回合折叠是 DSH 的另一个能力；hearth 的档位在行投影层做，这里永远没有结论。
+ * 整回合折叠是 DSH 的另一个能力；agent-evolution 的档位在行投影层做，这里永远没有结论。
  * 但 SessionSnapshot 的字段是必需的——少一个就会让「重试/继续加载」分支走错，
  * 所以这里必须把「没有历史、没有待提交、没有打开错误」逐条写出来，而不是只写 running。
  */

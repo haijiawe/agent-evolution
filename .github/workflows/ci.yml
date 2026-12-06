@@ -220,7 +220,7 @@ jobs:
           key: ${{ runner.os }}-cargo-1.100.1-${{ hashFiles('**/Cargo.lock') }}
 
       - name: cargo test (sandbox-exec evidence)
-        run: cargo test -p hearth-sandbox --test macos --lib
+        run: cargo test -p agent-evolution-sandbox --test macos --lib
 
   lint:
     name: lint (stable)

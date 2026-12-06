@@ -143,7 +143,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "hearth-static-assets-{name}-{}",
+            "agent-evolution-static-assets-{name}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);

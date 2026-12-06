@@ -1,9 +1,9 @@
-//! `hearth subagent`: inspect, resume, and (in worker mode) run a child.
+//! `agent-evolution subagent`: inspect, resume, and (in worker mode) run a child.
 //!
 //! The catalog lives in the parent's own log: every `subagent/catalog` row the
 //! loop appended when it started a child. `list` only reads that log. `prompt`
 //! appends a turn to a continuable child in the place it ran. `worker` is the
-//! other end of [`hearth_subagent::ProcessBackend`]: it reads one request line on
+//! other end of [`agent_evolution_subagent::ProcessBackend`]: it reads one request line on
 //! stdin, runs that child here, and writes one response line on stdout. Worker
 //! is what makes "out of process" real — a second copy of *our own binary* with
 //! its own memory and crash domain, not a call to any external service.
@@ -15,7 +15,7 @@ const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
-pub const USAGE: &str = "usage: hearth subagent <command> [flags]
+pub const USAGE: &str = "usage: agent-evolution subagent <command> [flags]
 
 Inspect the children a session started, walk the tree below one, resume or stop a
 child, or run a child in worker mode. The listings read `subagent/catalog` events
@@ -44,7 +44,7 @@ flags:
   --text <prompt>      the prompt for `prompt` or `start`
   --model <name>       override the model for `prompt`
   --as <id|user>       who is asking, for `interrupt` (default: user)
-  --data-dir <dir>     data directory (default: the hearth home's configured dataDir)
+  --data-dir <dir>     data directory (default: the agent-evolution home's configured dataDir)
   -h, --help           this message
 
 stdout: the listing, the tree, the resolved id, the timing, or the child's answer.
@@ -99,7 +99,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         other => {
             let _ = writeln!(
                 stderr,
-                "hearth subagent: unknown command {other:?}\n\n{USAGE}"
+                "agent-evolution subagent: unknown command {other:?}\n\n{USAGE}"
             );
             EXIT_USAGE
         }
@@ -130,7 +130,10 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
                     match args.get(*index) {
                         Some(value) => Ok(value.clone()),
                         None => {
-                            let _ = writeln!(stderr, "hearth subagent: --{name} needs a value");
+                            let _ = writeln!(
+                                stderr,
+                                "agent-evolution subagent: --{name} needs a value"
+                            );
                             Err(EXIT_USAGE)
                         }
                     }
@@ -147,7 +150,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
             "child" => opt.child = take(&mut i)?,
             "name" => opt.name = take(&mut i)?,
             other => {
-                let _ = writeln!(stderr, "hearth subagent: unknown flag --{other}");
+                let _ = writeln!(stderr, "agent-evolution subagent: unknown flag --{other}");
                 return Err(EXIT_USAGE);
             }
         }
@@ -165,9 +168,9 @@ fn resolve_data_dir(opt: &Options) -> std::result::Result<PathBuf, i32> {
 
 /// Best-effort config; a missing or broken config is not fatal for these
 /// commands because the data dir and model can be given on the command line.
-fn load_config() -> Option<hearth_config::Config> {
-    let path = hearth_config::default_path().ok()?;
-    let cfg = hearth_config::Config::load(&path).ok()?;
+fn load_config() -> Option<agent_evolution_config::Config> {
+    let path = agent_evolution_config::default_path().ok()?;
+    let cfg = agent_evolution_config::Config::load(&path).ok()?;
     crate::adopt_store_policy(&cfg);
     Some(cfg)
 }
@@ -266,7 +269,10 @@ fn which(program: &str) -> Option<PathBuf> {
 
 fn list(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     if opt.session.is_empty() {
-        let _ = writeln!(stderr, "hearth subagent: list needs --session <id>");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: list needs --session <id>"
+        );
         return EXIT_USAGE;
     }
     let data_dir = match resolve_data_dir(opt) {
@@ -280,15 +286,19 @@ fn list(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
         // A missing log is not "no children": it means there is no such session.
         let _ = writeln!(
             stderr,
-            "hearth subagent: no such session log: {}",
+            "agent-evolution subagent: no such session log: {}",
             path.display()
         );
         return EXIT_FAILURE;
     }
-    let entries = match hearth_subagent::list::children_in_log(&path) {
+    let entries = match agent_evolution_subagent::list::children_in_log(&path) {
         Ok(entries) => entries,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth subagent: {}: {err}", path.display());
+            let _ = writeln!(
+                stderr,
+                "agent-evolution subagent: {}: {err}",
+                path.display()
+            );
             return EXIT_FAILURE;
         }
     };
@@ -298,14 +308,17 @@ fn list(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
             .unwrap_or_else(|_| "[]".to_string());
         let _ = writeln!(stdout, "{text}");
     } else {
-        let _ = stdout.write_all(hearth_subagent::list::render(&entries).as_bytes());
+        let _ = stdout.write_all(agent_evolution_subagent::list::render(&entries).as_bytes());
     }
     EXIT_OK
 }
 
 fn tree(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let Some(root) = rest.first() else {
-        let _ = writeln!(stderr, "hearth subagent: tree needs a root session id");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: tree needs a root session id"
+        );
         return EXIT_USAGE;
     };
     let data_dir = match resolve_data_dir(opt) {
@@ -319,15 +332,19 @@ fn tree(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if !log.is_file() {
         let _ = writeln!(
             stderr,
-            "hearth subagent: no such session log: {}",
+            "agent-evolution subagent: no such session log: {}",
             log.display()
         );
         return EXIT_FAILURE;
     }
-    let nodes = match hearth_subagent::list::descendants(&data_dir, root) {
+    let nodes = match agent_evolution_subagent::list::descendants(&data_dir, root) {
         Ok(nodes) => nodes,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth subagent: {root}: {}", err.message());
+            let _ = writeln!(
+                stderr,
+                "agent-evolution subagent: {root}: {}",
+                err.message()
+            );
             return EXIT_FAILURE;
         }
     };
@@ -338,12 +355,12 @@ fn tree(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         let _ = writeln!(stdout, "{text}");
         return EXIT_OK;
     }
-    let rendered = hearth_subagent::list::render_tree(&nodes);
+    let rendered = agent_evolution_subagent::list::render_tree(&nodes);
     let _ = stdout.write_all(rendered.as_bytes());
     EXIT_OK
 }
 
-fn node_json(node: &hearth_subagent::list::Node) -> serde_json::Value {
+fn node_json(node: &agent_evolution_subagent::list::Node) -> serde_json::Value {
     let children: Vec<serde_json::Value> = node.children.iter().map(node_json).collect();
     let mut row = node.entry.to_payload();
     if let Some(object) = row.as_object_mut() {
@@ -367,7 +384,7 @@ fn resolve(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut 
     let (Some(root), Some(name)) = (rest.first(), rest.get(1)) else {
         let _ = writeln!(
             stderr,
-            "hearth subagent: resolve needs a root session id and a name"
+            "agent-evolution subagent: resolve needs a root session id and a name"
         );
         return EXIT_USAGE;
     };
@@ -375,7 +392,7 @@ fn resolve(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut 
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    match hearth_subagent::list::resolve_name(&data_dir, root, name) {
+    match agent_evolution_subagent::list::resolve_name(&data_dir, root, name) {
         Ok(session_id) => {
             if opt.json {
                 let row = serde_json::json!({
@@ -391,7 +408,11 @@ fn resolve(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut 
             EXIT_OK
         }
         Err(err) => {
-            let _ = writeln!(stderr, "hearth subagent: {name}: {}", err.message());
+            let _ = writeln!(
+                stderr,
+                "agent-evolution subagent: {name}: {}",
+                err.message()
+            );
             EXIT_FAILURE
         }
     }
@@ -403,7 +424,7 @@ fn timing(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
         Err(code) => return code,
     };
     if let Some(child) = rest.first() {
-        return match hearth_subagent::timing::of_child(&data_dir, child) {
+        return match agent_evolution_subagent::timing::of_child(&data_dir, child) {
             Ok(timing) => {
                 if opt.json {
                     let text = serde_json::to_string_pretty(&timing_json(&timing))
@@ -415,13 +436,17 @@ fn timing(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
                 EXIT_OK
             }
             Err(err) => {
-                let _ = writeln!(stderr, "hearth subagent: {child}: {}", err.message());
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution subagent: {child}: {}",
+                    err.message()
+                );
                 EXIT_FAILURE
             }
         };
     }
     if !opt.session.is_empty() {
-        return match hearth_subagent::timing::children(&data_dir, &opt.session) {
+        return match agent_evolution_subagent::timing::children(&data_dir, &opt.session) {
             Ok(all) => {
                 if opt.json {
                     let rows: Vec<serde_json::Value> = all.iter().map(timing_json).collect();
@@ -429,7 +454,11 @@ fn timing(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
                         .unwrap_or_else(|_| "[]".to_string());
                     let _ = writeln!(stdout, "{text}");
                 } else if all.is_empty() {
-                    let _ = writeln!(stdout, "hearth subagent: {} has no children", opt.session);
+                    let _ = writeln!(
+                        stdout,
+                        "agent-evolution subagent: {} has no children",
+                        opt.session
+                    );
                 } else {
                     for timing in &all {
                         let _ = writeln!(stdout, "{}", timing_line(timing));
@@ -440,7 +469,7 @@ fn timing(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
             Err(err) => {
                 let _ = writeln!(
                     stderr,
-                    "hearth subagent: {}: {}",
+                    "agent-evolution subagent: {}: {}",
                     opt.session,
                     err.message()
                 );
@@ -450,12 +479,12 @@ fn timing(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
     }
     let _ = writeln!(
         stderr,
-        "hearth subagent: timing needs a child id or --session <id>"
+        "agent-evolution subagent: timing needs a child id or --session <id>"
     );
     EXIT_USAGE
 }
 
-fn timing_json(timing: &hearth_subagent::Timing) -> serde_json::Value {
+fn timing_json(timing: &agent_evolution_subagent::Timing) -> serde_json::Value {
     serde_json::json!({
         "sessionId": timing.child_id,
         "settledMs": timing.settled_ms,
@@ -465,7 +494,7 @@ fn timing_json(timing: &hearth_subagent::Timing) -> serde_json::Value {
     })
 }
 
-fn timing_line(timing: &hearth_subagent::Timing) -> String {
+fn timing_line(timing: &agent_evolution_subagent::Timing) -> String {
     let state = if timing.active { "active" } else { "idle" };
     let closed = match timing.last_turn_completed {
         Some(ts) => format!("last closed at {ts}"),
@@ -481,25 +510,32 @@ fn build_runner(
     opt: &Options,
     workspace: &str,
     model: &str,
-) -> std::result::Result<hearth_subagent::Runner, String> {
+) -> std::result::Result<agent_evolution_subagent::Runner, String> {
     let cfg = load_config().unwrap_or_default();
     let (provider, _label) =
         crate::build_provider(&cfg).map_err(|e| format!("no LLM provider: {}", e.message()))?;
     let data_dir =
         resolve_data_dir(opt).map_err(|_| "cannot resolve the data directory".to_string())?;
-    let mut sub =
-        hearth_subagent::Options::new(provider, data_dir, workspace.to_string(), model.to_string());
+    let mut sub = agent_evolution_subagent::Options::new(
+        provider,
+        data_dir,
+        workspace.to_string(),
+        model.to_string(),
+    );
     sub.system = String::new();
-    hearth_subagent::Runner::new(sub).map_err(|e| e.message().to_string())
+    agent_evolution_subagent::Runner::new(sub).map_err(|e| e.message().to_string())
 }
 
 fn prompt(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let Some(child) = rest.first() else {
-        let _ = writeln!(stderr, "hearth subagent: prompt needs a child id");
+        let _ = writeln!(stderr, "agent-evolution subagent: prompt needs a child id");
         return EXIT_USAGE;
     };
     if opt.text.trim().is_empty() {
-        let _ = writeln!(stderr, "hearth subagent: prompt needs --text <prompt>");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: prompt needs --text <prompt>"
+        );
         return EXIT_USAGE;
     }
     let cfg = load_config();
@@ -514,7 +550,7 @@ fn prompt(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
     let runner = match build_runner(opt, &workspace, &model) {
         Ok(runner) => runner,
         Err(message) => {
-            let _ = writeln!(stderr, "hearth subagent: {message}");
+            let _ = writeln!(stderr, "agent-evolution subagent: {message}");
             return EXIT_FAILURE;
         }
     };
@@ -524,7 +560,7 @@ fn prompt(opt: &Options, rest: &[String], stdout: &mut dyn Write, stderr: &mut d
             EXIT_OK
         }
         Err(err) => {
-            let _ = writeln!(stderr, "hearth subagent: {}", err.message());
+            let _ = writeln!(stderr, "agent-evolution subagent: {}", err.message());
             EXIT_FAILURE
         }
     }
@@ -540,14 +576,18 @@ fn build_start_runner(
     opt: &Options,
     workspace: &str,
     model: &str,
-) -> std::result::Result<hearth_subagent::Runner, String> {
+) -> std::result::Result<agent_evolution_subagent::Runner, String> {
     let cfg = load_config().unwrap_or_default();
     let (provider, _label) =
         crate::build_provider(&cfg).map_err(|e| format!("no LLM provider: {}", e.message()))?;
     let data_dir =
         resolve_data_dir(opt).map_err(|_| "cannot resolve the data directory".to_string())?;
-    let mut sub =
-        hearth_subagent::Options::new(provider, data_dir, workspace.to_string(), model.to_string());
+    let mut sub = agent_evolution_subagent::Options::new(
+        provider,
+        data_dir,
+        workspace.to_string(),
+        model.to_string(),
+    );
     sub.system = String::new();
     sub.parent_session_id = opt.session.trim().to_string();
     sub.child_id = opt.child.trim().to_string();
@@ -555,20 +595,29 @@ fn build_start_runner(
     // this process try to reserve a second name and append a second row it is
     // not allowed to write.
     sub.parent_log = None;
-    hearth_subagent::Runner::new(sub).map_err(|e| e.message().to_string())
+    agent_evolution_subagent::Runner::new(sub).map_err(|e| e.message().to_string())
 }
 
 fn start(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     if opt.session.trim().is_empty() {
-        let _ = writeln!(stderr, "hearth subagent: start needs --session <parent>");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: start needs --session <parent>"
+        );
         return EXIT_USAGE;
     }
-    if !hearth_subagent::is_child_id(opt.child.trim()) {
-        let _ = writeln!(stderr, "hearth subagent: start needs a valid --child <id>");
+    if !agent_evolution_subagent::is_child_id(opt.child.trim()) {
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: start needs a valid --child <id>"
+        );
         return EXIT_USAGE;
     }
     if opt.text.trim().is_empty() {
-        let _ = writeln!(stderr, "hearth subagent: start needs --text <prompt>");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: start needs --text <prompt>"
+        );
         return EXIT_USAGE;
     }
     let cfg = load_config();
@@ -583,7 +632,7 @@ fn start(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let runner = match build_start_runner(opt, &workspace, &model) {
         Ok(runner) => runner,
         Err(message) => {
-            let _ = writeln!(stderr, "hearth subagent: {message}");
+            let _ = writeln!(stderr, "agent-evolution subagent: {message}");
             return EXIT_FAILURE;
         }
     };
@@ -593,12 +642,12 @@ fn start(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
         Some(opt.name.trim())
     };
     match runner.run_child(
-        &hearth_subagent::CallContext::default(),
+        &agent_evolution_subagent::CallContext::default(),
         &opt.text,
         "",
         "",
         None,
-        hearth_subagent::Mode::OneShot,
+        agent_evolution_subagent::Mode::OneShot,
         label,
     ) {
         Ok(run) => {
@@ -606,7 +655,7 @@ fn start(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
             EXIT_OK
         }
         Err(err) => {
-            let _ = writeln!(stderr, "hearth subagent: {}", err.message());
+            let _ = writeln!(stderr, "agent-evolution subagent: {}", err.message());
             EXIT_FAILURE
         }
     }
@@ -619,7 +668,10 @@ fn interrupt(
     stderr: &mut dyn Write,
 ) -> i32 {
     let Some(child) = rest.first() else {
-        let _ = writeln!(stderr, "hearth subagent: interrupt needs a child id");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution subagent: interrupt needs a child id"
+        );
         return EXIT_USAGE;
     };
     let data_dir = match resolve_data_dir(opt) {
@@ -631,27 +683,27 @@ fn interrupt(
     // marker file is just transport; this check is the policy. Default is the
     // operator, because a person typing this command is one.
     let caller = if opt.actor.is_empty() || opt.actor == "user" {
-        hearth_subagent::authority::Caller::User
+        agent_evolution_subagent::authority::Caller::User
     } else {
-        hearth_subagent::authority::Caller::Session(opt.actor.clone())
+        agent_evolution_subagent::authority::Caller::Session(opt.actor.clone())
     };
-    if let hearth_subagent::authority::Verdict::Deny(reason) =
-        hearth_subagent::authority::check(&data_dir, &caller, child)
+    if let agent_evolution_subagent::authority::Verdict::Deny(reason) =
+        agent_evolution_subagent::authority::check(&data_dir, &caller, child)
     {
-        let _ = writeln!(stderr, "hearth subagent: {reason}");
+        let _ = writeln!(stderr, "agent-evolution subagent: {reason}");
         return EXIT_FAILURE;
     }
-    match hearth_subagent::cancel_file::request(&data_dir, child) {
+    match agent_evolution_subagent::cancel_file::request(&data_dir, child) {
         Ok(path) => {
             let _ = writeln!(
                 stdout,
-                "hearth subagent: interrupt requested for {child} (marker: {})",
+                "agent-evolution subagent: interrupt requested for {child} (marker: {})",
                 path.display()
             );
             EXIT_OK
         }
         Err(err) => {
-            let _ = writeln!(stderr, "hearth subagent: {}", err.message());
+            let _ = writeln!(stderr, "agent-evolution subagent: {}", err.message());
             EXIT_FAILURE
         }
     }
@@ -663,8 +715,10 @@ fn interrupt(
 fn worker(stdout: &mut dyn Write) -> i32 {
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
-        let line =
-            hearth_subagent::BackendOutcome::failure("io", "cannot read the request from stdin");
+        let line = agent_evolution_subagent::BackendOutcome::failure(
+            "io",
+            "cannot read the request from stdin",
+        );
         let _ = writeln!(
             stdout,
             "{}",
@@ -673,7 +727,7 @@ fn worker(stdout: &mut dyn Write) -> i32 {
         return EXIT_FAILURE;
     }
     let Some(first) = input.lines().next() else {
-        let line = hearth_subagent::BackendOutcome::failure("usage", "empty request");
+        let line = agent_evolution_subagent::BackendOutcome::failure("usage", "empty request");
         let _ = writeln!(
             stdout,
             "{}",
@@ -681,10 +735,11 @@ fn worker(stdout: &mut dyn Write) -> i32 {
         );
         return EXIT_USAGE;
     };
-    let request: hearth_subagent::BackendRequest = match serde_json::from_str(first) {
+    let request: agent_evolution_subagent::BackendRequest = match serde_json::from_str(first) {
         Ok(request) => request,
         Err(err) => {
-            let line = hearth_subagent::BackendOutcome::failure("bad_request", format!("{err}"));
+            let line =
+                agent_evolution_subagent::BackendOutcome::failure("bad_request", format!("{err}"));
             let _ = writeln!(
                 stdout,
                 "{}",
@@ -703,7 +758,9 @@ fn worker(stdout: &mut dyn Write) -> i32 {
     EXIT_OK
 }
 
-fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::BackendOutcome {
+fn run_worker(
+    request: &agent_evolution_subagent::BackendRequest,
+) -> agent_evolution_subagent::BackendOutcome {
     let cfg = load_config();
     let model = request
         .model
@@ -722,12 +779,14 @@ fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::Bac
     let opt = Options::default();
     let runner = match build_runner(&opt, &workspace, &model) {
         Ok(runner) => runner,
-        Err(message) => return hearth_subagent::BackendOutcome::failure("provider", message),
+        Err(message) => {
+            return agent_evolution_subagent::BackendOutcome::failure("provider", message)
+        }
     };
 
     if request.op == "resume" {
         let Some(child) = &request.child else {
-            return hearth_subagent::BackendOutcome::failure(
+            return agent_evolution_subagent::BackendOutcome::failure(
                 "bad_request",
                 "resume needs a child id",
             );
@@ -739,7 +798,7 @@ fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::Bac
             "",
         ) {
             Ok(run) => {
-                let mut out = hearth_subagent::BackendOutcome::success(
+                let mut out = agent_evolution_subagent::BackendOutcome::success(
                     &run.id, &run.text, run.turns, run.steps,
                 );
                 if let Some(value) = run.structured {
@@ -747,7 +806,9 @@ fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::Bac
                 }
                 out
             }
-            Err(err) => hearth_subagent::BackendOutcome::failure("resume_failed", err.message()),
+            Err(err) => {
+                agent_evolution_subagent::BackendOutcome::failure("resume_failed", err.message())
+            }
         };
     }
 
@@ -757,13 +818,13 @@ fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::Bac
     let mode = request
         .mode
         .as_deref()
-        .and_then(hearth_subagent::Mode::parse)
-        .unwrap_or(hearth_subagent::Mode::OneShot);
-    let ctx = hearth_subagent::CallContext {
-        cancel: hearth_agent::Cancel::default(),
+        .and_then(agent_evolution_subagent::Mode::parse)
+        .unwrap_or(agent_evolution_subagent::Mode::OneShot);
+    let ctx = agent_evolution_subagent::CallContext {
+        cancel: agent_evolution_agent::Cancel::default(),
         parent_session_id: String::new(),
         workspace: workspace.clone(),
-        ..hearth_subagent::CallContext::default()
+        ..agent_evolution_subagent::CallContext::default()
     };
     match runner.run_child(
         &ctx,
@@ -771,19 +832,20 @@ fn run_worker(request: &hearth_subagent::BackendRequest) -> hearth_subagent::Bac
         request.system.as_deref().unwrap_or(""),
         "",
         request.schema.clone(),
-        hearth_subagent::Mode::OneShot,
+        agent_evolution_subagent::Mode::OneShot,
         None,
     ) {
         Ok(run) => {
             let _ = mode;
-            let mut out =
-                hearth_subagent::BackendOutcome::success(&run.id, &run.text, run.turns, run.steps);
+            let mut out = agent_evolution_subagent::BackendOutcome::success(
+                &run.id, &run.text, run.turns, run.steps,
+            );
             if let Some(value) = run.structured {
                 out = out.with_structured(value);
             }
             out
         }
-        Err(err) => hearth_subagent::BackendOutcome::failure("run_failed", err.message()),
+        Err(err) => agent_evolution_subagent::BackendOutcome::failure("run_failed", err.message()),
     }
 }
 
@@ -847,7 +909,8 @@ mod tests {
 
     #[test]
     fn interrupt_writes_a_marker_next_to_the_child_log() {
-        let root = std::env::temp_dir().join(format!("hearth-cli-int-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("agent-evolution-cli-int-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let opt = Options {
             data_dir: root.to_string_lossy().into_owned(),
@@ -903,18 +966,24 @@ mod tests {
     /// A data directory holding one session log with only its `session/start`
     /// row: a session that exists and started no children.
     fn seeded_root(label: &str) -> (PathBuf, String) {
-        let root = std::env::temp_dir().join(format!("hearth-cli-{label}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "agent-evolution-cli-{label}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let sessions = root.join("sessions");
         std::fs::create_dir_all(&sessions).expect("sessions dir");
         let session = "root-session-0001";
         let path = sessions.join(format!("{session}.jsonl"));
-        let store = hearth_session::Store::open(&path, hearth_session::store::configured())
-            .expect("store opens");
+        let store = agent_evolution_session::Store::open(
+            &path,
+            agent_evolution_session::store::configured(),
+        )
+        .expect("store opens");
         store
-            .append(&hearth_core::Event::new(
+            .append(&agent_evolution_core::Event::new(
                 session,
-                hearth_core::EventType::SESSION_START,
+                agent_evolution_core::EventType::SESSION_START,
                 Some(serde_json::json!({
                     "workspace": ".",
                     "model": "m",
@@ -953,8 +1022,10 @@ mod tests {
 
     #[test]
     fn tree_of_a_session_that_never_existed_names_it_in_the_failure() {
-        let root =
-            std::env::temp_dir().join(format!("hearth-cli-tree-gone-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "agent-evolution-cli-tree-gone-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let opt = Options {
             data_dir: root.to_string_lossy().into_owned(),
@@ -1015,7 +1086,10 @@ mod tests {
 
     #[test]
     fn a_caller_that_cannot_be_identified_is_refused_before_the_marker_is_written() {
-        let root = std::env::temp_dir().join(format!("hearth-cli-int-deny-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "agent-evolution-cli-int-deny-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let opt = Options {
             data_dir: root.to_string_lossy().into_owned(),

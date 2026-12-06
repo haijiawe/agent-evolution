@@ -406,7 +406,7 @@ export function parseWorkspaceSearch(value: unknown): WorkspaceSearch {
 }
 
 /** The subset of the client the session screen needs, so tests can fake it. */
-export interface HearthApi {
+export interface AgentEvolutionApi {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
   getSession(id: string): Promise<SessionDetail>;
   events(id: string, after: number, limit?: number, before?: number): Promise<EventsPage>;
@@ -442,7 +442,7 @@ export interface HearthApi {
   capabilities(): Promise<CapabilityReport>;
   /** The model line this process started with; a read-only snapshot. */
   providers(): Promise<ProviderReport>;
-  /** The same read-only environment report as `hearth doctor`. */
+  /** The same read-only environment report as `agent-evolution doctor`. */
   doctor(): Promise<DoctorReport>;
   /** Totals from the derived session index; `available:false` before the first rebuild. */
   indexStats(): Promise<IndexReport>;
@@ -465,7 +465,7 @@ export interface HearthApi {
   providerOAuthStatus(id: string): Promise<ProviderOAuthStatus>;
   /** Make one minimal real request to a line; a failed probe is still a 200. */
   probeProvider(provider: string, model: string, account: string): Promise<ProviderProbe>;
-  /** Team boards `hearth team run` left in the data dir; one GET, no session. */
+  /** Team boards `agent-evolution team run` left in the data dir; one GET, no session. */
   teams(): Promise<TeamBoardReport>;
   /** The goal a session pursues, or null when it pursues none. */
   getGoal(id: string): Promise<Goal | null>;
@@ -524,7 +524,7 @@ export interface HearthApi {
 
   /**
    * The last CLI-recorded verify and pull-request reports for one session.
-   * Read-only: this never starts `hearth verify` or `hearth pr`.
+   * Read-only: this never starts `agent-evolution verify` or `agent-evolution pr`.
    */
   delivery(id: string): Promise<DeliveryReport>;
   publishPr(id: string, request: PublishRequest): Promise<PublishAccepted>;
@@ -635,7 +635,7 @@ function newIdempotencyKey(): string {
     : `${String(Date.now())}-${Math.random().toString(36).slice(2)}`;
 }
 
-export class HearthClient implements HearthApi {
+export class AgentEvolutionClient implements AgentEvolutionApi {
   readonly baseUrl: string;
   readonly token: string;
   readonly protocolVersion: number;
@@ -788,7 +788,7 @@ export class HearthClient implements HearthApi {
   /**
    * Save an edited buffer into a session's workspace (§4.20).
    *
-   * Deliberately not part of `HearthApi`: that interface is what a session view
+   * Deliberately not part of `AgentEvolutionApi`: that interface is what a session view
    * needs, and every one of its fakes would have to grow a method none of them
    * call. The workbench has its own seam (`WorkbenchApi`), and this is behind
    * it.
@@ -1507,12 +1507,12 @@ export class HearthClient implements HearthApi {
 
 /**
  * The WebSocket subprotocol that carries the protocol version. A page cannot
- * set `X-Hearth-Protocol` on a handshake, so the version rides here and the
+ * set `X-Agent-Evolution-Protocol` on a handshake, so the version rides here and the
  * server echoes the choice in the 101 (RFC 6455 §4.2.2). The token cannot ride
- * here too: the server sets the HttpOnly `hearth_token` cookie when it serves the
+ * here too: the server sets the HttpOnly `agent_evolution_token` cookie when it serves the
  * shell for the printed URL.
  */
-export const WS_SUBPROTOCOL = 'hearth.v1';
+export const WS_SUBPROTOCOL = 'agent-evolution.v1';
 
 /**
  * WebSocket origin for a session socket, same origin unless baseUrl overrides.
@@ -1550,7 +1550,7 @@ export function terminalUrl(baseUrl: string, sessionId: string): string {
   return `${wsOrigin(baseUrl)}/api/sessions/${encodeURIComponent(sessionId)}/terminal`;
 }
 
-export const TOKEN_STORAGE_KEY = 'hearth.token';
+export const TOKEN_STORAGE_KEY = 'agent-evolution.token';
 
 export interface TokenCaptureSources {
   /** Location-like object; defaults to the real window.location. */

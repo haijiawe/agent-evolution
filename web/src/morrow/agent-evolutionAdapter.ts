@@ -1,15 +1,15 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ./LICENSE.
 //
-// Wave 6：把 Hearth 的 SessionStore 投影成 MorrowShellModel。
+// Wave 6：把 Agent Evolution 的 SessionStore 投影成 MorrowShellModel。
 //
 // 三条规则（docs/18 §6）：demo 与 adapter 产出同一个模型；预览组件里不出现
 // \`if (demo)\` 的布局分支；这里不碰 window.morrow，所有访问走现有的 SessionStore
-// 与 HearthClient。
+// 与 AgentEvolutionClient。
 //
 // 只映射日志已经写下的事实：用户行、assistant 行、工具行、todo_write 折出来的计划。
 // 审批不进消息流（继续用现有 ApprovalDialog），错误横幅仍由 SessionView 负责。
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { HearthClient, captureToken } from '../api/client';
+import { AgentEvolutionClient, captureToken } from '../api/client';
 import { t } from '../i18n';
 import { latestPlan, planCounts } from '../state/plan';
 import type { Row, ToolRow } from '../state/rows';
@@ -30,7 +30,7 @@ import type {
   MorrowStatus,
 } from './types';
 
-/** 左栏一行：Hearth 的会话摘要里能如实给出的字段。 */
+/** 左栏一行：Agent Evolution 的会话摘要里能如实给出的字段。 */
 export interface AdapterSession {
   id: string;
   title: string;
@@ -110,7 +110,7 @@ function execGroup(rows: readonly ToolRow[]): MorrowMessage | null {
  * 行投影 → Morrow 消息。
  *
  * 认五种行：user / assistant / tool / turn / error。其余（终端的、审批的、压缩的、
- * summary 的）在这一版不画：它们是 Hearth 自己的语义，塞进 Morrow 的消息流会多出
+ * summary 的）在这一版不画：它们是 Agent Evolution 自己的语义，塞进 Morrow 的消息流会多出
  * 四条没人维护的渲染分支。顺序只按行顺序，不按分组猜测。
  *
  * turn 与 error 是后加的：日志里有这两类事实而界面少一条，等于界面比日志更乐观。
@@ -357,7 +357,7 @@ export function adapt(input: AdapterInput): MorrowShellModel {
   const total = plan === null ? 0 : plan.items.length;
   const done = counts === null ? 0 : counts.completed;
   return {
-    source: 'hearth',
+    source: 'agent-evolution',
     workspace: input.workspace,
     version: input.version,
     sessions: sessionsToNav(input.sessions),
@@ -370,7 +370,7 @@ export function adapt(input: AdapterInput): MorrowShellModel {
       disabled: input.status === 'awaiting_approval',
       running: input.status === 'running' || input.status === 'awaiting_approval',
       model: input.model === '' ? '未记录' : input.model,
-      // 模式：Hearth 的会话有 plan 模式（输入 /plan 切），日志里没有单独字段时
+      // 模式：Agent Evolution 的会话有 plan 模式（输入 /plan 切），日志里没有单独字段时
       // 就报「默认」。这里不去猜，也不读 store —— 只映射日志能证明的事实。
       mode: '默认',
       permission: '每次询问',
@@ -401,9 +401,9 @@ export interface LiveModel extends MorrowShellModel {
   remove(id: string): Promise<void>;
 }
 
-export function useHearthModel(sessionId: string | null): LiveModel | null {
+export function useAgentEvolutionModel(sessionId: string | null): LiveModel | null {
   const [canvasOpen, setCanvasOpen] = useState(true);
-  const api = useMemo(() => new HearthClient({ token: captureToken() }), []);
+  const api = useMemo(() => new AgentEvolutionClient({ token: captureToken() }), []);
   const store = useMemo(() => {
     if (sessionId === null) return null;
     return new SessionStore({ api, sessionId, token: captureToken() });
@@ -439,7 +439,7 @@ export function useHearthModel(sessionId: string | null): LiveModel | null {
             id: session.id,
             title: session.title ?? '',
             // 分组按时间，不按 workspace —— 这是 Morrow 左栏的实际规则
-            // （features/shell.tsx::groupSessions），而 Hearth 的摘要里正好有 updatedAt。
+            // （features/shell.tsx::groupSessions），而 Agent Evolution 的摘要里正好有 updatedAt。
             group: sessionGroup(session.updatedAt, Date.now()),
             updatedAt: session.updatedAt,
             ...(session.status === 'running' ? { running: true } : {}),

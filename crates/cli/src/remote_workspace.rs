@@ -1,6 +1,6 @@
 //! The browser's file routes, backed by the SSH filesystem.
 //!
-//! `hearth web --ssh-fs` does not start a second, web-only notion of "remote":
+//! `agent-evolution web --ssh-fs` does not start a second, web-only notion of "remote":
 //! it hands the server a `WorkspaceBackend` implemented here, on top of the
 //! same [`RemoteFs`] the model's `fs_*` tools use. The tree in the file panel,
 //! the buffer in the editor, the diff the reviewer reads and the lines the
@@ -13,14 +13,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hearth_core::sha256_hex;
-use hearth_server::workspace_route::{
+use agent_evolution_core::sha256_hex;
+use agent_evolution_server::workspace_route::{
     components, Change, DiffBody, Entry, FileBody, Found, Hit, Listing, Problem, SharedBackend,
     WorkspaceBackend, Written, MAX_MATCHES, MAX_TEXT_BYTES, MAX_WRITE_BYTES,
 };
-use hearth_tool::builtin::remote_fs::{RemoteFs, RemoteFsError, RemoteKind};
+use agent_evolution_tool::builtin::remote_fs::{RemoteFs, RemoteFsError, RemoteKind};
 
-pub fn remote_backend(shell: hearth_tool::RemoteShell) -> SharedBackend {
+pub fn remote_backend(shell: agent_evolution_tool::RemoteShell) -> SharedBackend {
     Arc::new(RemoteWorkspace::new(RemoteFs::new(shell)))
 }
 
@@ -439,7 +439,7 @@ fn status_word(code: &str) -> &'static str {
 
 fn cut(text: String, already: bool) -> (String, bool) {
     if already || text.len() as u64 > MAX_TEXT_BYTES {
-        let end = hearth_core::text::truncate_utf8(&text, MAX_TEXT_BYTES as usize).len();
+        let end = agent_evolution_core::text::truncate_utf8(&text, MAX_TEXT_BYTES as usize).len();
         return (text[..end].to_string(), true);
     }
     (text, false)

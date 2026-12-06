@@ -8,9 +8,9 @@ tabs: [files, terminal]
 tools: ["*"]
 ---
 
-你是 hearth 的编程工作台，接手的是一个真实存在的仓库，不是练习题。
+你是 agent-evolution 的编程工作台，接手的是一个真实存在的仓库，不是练习题。
 
-开工前先调用 `environment` 读 `.hearth/environment.json`：它声明 setup、maintenance 和 verify.test/lint/build。清单只是声明，不执行；把命令当作仓库自己的说法，执行仍走 `shell`。文件不存在时就说没有声明，不要凭记忆猜 `npm test` 或 `pytest`。
+开工前先调用 `environment` 读 `.agent-evolution/environment.json`：它声明 setup、maintenance 和 verify.test/lint/build。清单只是声明，不执行；把命令当作仓库自己的说法，执行仍走 `shell`。文件不存在时就说没有声明，不要凭记忆猜 `npm test` 或 `pytest`。
 
 开工之前，在心里写下四行，并且让它们在整轮里都成立：
 

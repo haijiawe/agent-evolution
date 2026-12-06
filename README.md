@@ -34,7 +34,7 @@
 它不是某个模型的聊天壳，也不是把 IDE 插件换一层皮。它是一个**本地优先的 Agent 宿主**：
 模型线路、会话存储、工具执行、沙箱、审批、界面和自我进化都在同一个可执行文件里。
 
-产品名是 **Agent Evolution**；可执行文件仍叫 `hearth`，旧数据目录 `~/.hearth` 保持不变。
+产品名是 **Agent Evolution**；可执行文件是 `agent-evolution`，数据目录默认 `~/.agent-evolution`。旧 `~/.hearth` 会在首次启动时迁移一次。
 
 ## 功能
 
@@ -70,22 +70,22 @@ git clone https://github.com/haijiawe/agent-evolution.git
 cd agent-evolution
 
 # 路径含非 ASCII 时执行；纯 ASCII 路径可以跳过
-$env:CARGO_TARGET_DIR = "C:\hearth-build"
+$env:CARGO_TARGET_DIR = "C:\agent-evolution-build"
 
-cargo build --release -p hearth-cli --offline
-.\target\release\hearth.exe --help
+cargo build --release -p agent-evolution-cli --offline
+.\target\release\agent-evolution.exe --help
 ```
 
-设置过 `CARGO_TARGET_DIR` 时，二进制在 `$env:CARGO_TARGET_DIR\release\hearth.exe`。
+设置过 `CARGO_TARGET_DIR` 时，二进制在 `$env:CARGO_TARGET_DIR\release\agent-evolution.exe`。
 
 ### 跑一轮
 
 ```powershell
 # 一轮对话，答案流式写到终端
-.\target\release\hearth.exe "解释这个仓库的入口，并指出一个真实的边界"
+.\target\release\agent-evolution.exe "解释这个仓库的入口，并指出一个真实的边界"
 
 # 浏览器界面，默认 http://127.0.0.1:8420
-.\target\release\hearth.exe web
+.\target\release\agent-evolution.exe web
 ```
 
 首次使用需要配置模型线路；最短路径见
@@ -108,13 +108,13 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 
 ```powershell
 # 先看会选哪条摩擦、会写什么简报，不跑模型
-.\target\release\hearth.exe self habit --evolve --dry-run
+.\target\release\agent-evolution.exe self habit --evolve --dry-run
 
 # 从真实会话日志找摩擦，隔离修复，跑门禁，复测通过后合并
-.\target\release\hearth.exe self habit --evolve --apply --recheck
+.\target\release\agent-evolution.exe self habit --evolve --apply --recheck
 
 # 只读审核两代：git 改了什么、账本分数怎么动
-.\target\release\hearth.exe self review --fail-on-worse
+.\target\release\agent-evolution.exe self review --fail-on-worse
 ```
 
 流程是：
@@ -149,7 +149,7 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 | L0 | `core`、`config` | 事件信封、id、规范 JSON、错误种类、配置与校验 |
 | L1 | `exec`、`sandbox`、`mcp`、`skill`、`net` | 进程、沙箱、MCP、技能发现、HTTP/TLS |
 | L2 | `session`、`llm`、`tool`、`agent`、`store` | 日志存储、模型契约、工具执行、回合循环、索引 |
-| L3 | `server`、`runtime`、`cli` | HTTP/WebSocket、可复用装配层、`hearth` 二进制 |
+| L3 | `server`、`runtime`、`cli` | HTTP/WebSocket、可复用装配层、`agent-evolution` 二进制 |
 
 三条不谈判的规则：
 

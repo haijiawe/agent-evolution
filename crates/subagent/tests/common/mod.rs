@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use hearth_core::{Error, Event};
-use hearth_llm::{Delta, Provider, Request, Stream, ToolCallDelta, ToolSpec};
-use hearth_session::{Options as StoreOptions, Store};
-use hearth_tool::{ApprovalRequest, Approver, Call, Decision, Policy};
+use agent_evolution_core::{Error, Event};
+use agent_evolution_llm::{Delta, Provider, Request, Stream, ToolCallDelta, ToolSpec};
+use agent_evolution_session::{Options as StoreOptions, Store};
+use agent_evolution_tool::{ApprovalRequest, Approver, Call, Decision, Policy};
 use serde_json::{json, Value};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -27,11 +27,11 @@ impl TempDir {
     pub fn new(name: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
-            "hearth-subagent-{}-{}-{}-{}",
+            "agent-evolution-subagent-{}-{}-{}-{}",
             name,
             std::process::id(),
             n,
-            hearth_core::new_id().unwrap_or_else(|_| "noid".into())
+            agent_evolution_core::new_id().unwrap_or_else(|_| "noid".into())
         ));
         if let Err(e) = std::fs::create_dir_all(&path) {
             panic!("create temp dir {}: {e}", path.display());
@@ -122,7 +122,7 @@ impl ScriptedProvider {
 }
 
 impl Provider for ScriptedProvider {
-    fn stream(&self, req: &Request) -> hearth_core::Result<Box<dyn Stream>> {
+    fn stream(&self, req: &Request) -> agent_evolution_core::Result<Box<dyn Stream>> {
         self.requests
             .lock()
             .expect("requests lock")
@@ -134,8 +134,8 @@ impl Provider for ScriptedProvider {
             .expect("responses lock")
             .pop_front()
             .ok_or_else(|| {
-                hearth_core::Error::new(
-                    hearth_core::ErrorKind::Invalid,
+                agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Invalid,
                     "no more scripted responses",
                 )
             })?;
@@ -174,7 +174,7 @@ struct ScriptedStream {
 }
 
 impl Stream for ScriptedStream {
-    fn recv(&mut self) -> hearth_core::Result<Option<Delta>> {
+    fn recv(&mut self) -> agent_evolution_core::Result<Option<Delta>> {
         Ok(self.deltas.pop_front())
     }
 
@@ -190,7 +190,7 @@ struct BlockingStream {
 }
 
 impl Stream for BlockingStream {
-    fn recv(&mut self) -> hearth_core::Result<Option<Delta>> {
+    fn recv(&mut self) -> agent_evolution_core::Result<Option<Delta>> {
         self.gate.wait();
         Ok(self.deltas.pop_front())
     }
@@ -203,7 +203,7 @@ impl Stream for BlockingStream {
 /// A parent tool runner with configurable specs and recorded calls.
 pub struct RecordingTools {
     specs: Vec<ToolSpec>,
-    calls: Mutex<Vec<hearth_llm::ToolCall>>,
+    calls: Mutex<Vec<agent_evolution_llm::ToolCall>>,
     output: String,
 }
 
@@ -220,19 +220,22 @@ impl RecordingTools {
         self.calls.lock().expect("calls lock").len()
     }
 
-    pub fn calls(&self) -> Vec<hearth_llm::ToolCall> {
+    pub fn calls(&self) -> Vec<agent_evolution_llm::ToolCall> {
         self.calls.lock().expect("calls lock").clone()
     }
 }
 
-impl hearth_agent::ToolRunner for RecordingTools {
+impl agent_evolution_agent::ToolRunner for RecordingTools {
     fn specs(&self) -> Vec<ToolSpec> {
         self.specs.clone()
     }
 
-    fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+    fn run(
+        &self,
+        call: agent_evolution_llm::ToolCall,
+    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
         self.calls.lock().expect("calls lock").push(call);
-        Ok(hearth_agent::ToolResult {
+        Ok(agent_evolution_agent::ToolResult {
             output: self.output.clone(),
             ..Default::default()
         })

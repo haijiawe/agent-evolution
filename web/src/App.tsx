@@ -8,7 +8,7 @@
 // A hash route is deliberate: this bundle is served from a Rust binary at '/',
 // so /s/<id> would need a fallback route on the server; '#/s/<id>' does not.
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { HearthClient, captureToken } from './api/client';
+import { AgentEvolutionClient, captureToken } from './api/client';
 import { fetchHealth } from './api/health';
 import type { SessionSummary } from './api/protocol';
 import { StatusAwaitingApproval } from './api/protocol';
@@ -142,7 +142,7 @@ export function App({ baseUrl }: AppProps) {
 
   const api = useMemo(
     () =>
-      new HearthClient(
+      new AgentEvolutionClient(
         baseUrl === undefined
           ? { token, onError: noteApiFailure }
           : { token, baseUrl, onError: noteApiFailure },

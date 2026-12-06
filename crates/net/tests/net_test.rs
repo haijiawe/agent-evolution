@@ -13,7 +13,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hearth_net::{Client, ClientOptions, Proxy};
+use agent_evolution_net::{Client, ClientOptions, Proxy};
 
 /// A one-shot HTTP server: each accepted connection is answered by `handler`,
 /// which receives the request head and returns the raw bytes to write.
@@ -391,7 +391,7 @@ fn a_cross_origin_redirect_drops_credentials_but_keeps_browser_headers() {
         }
         if head
             .to_ascii_lowercase()
-            .contains("user-agent: hearth-test")
+            .contains("user-agent: agent-evolution-test")
         {
             ua_flag.fetch_add(1, Ordering::SeqCst);
         }
@@ -411,7 +411,7 @@ fn a_cross_origin_redirect_drops_credentials_but_keeps_browser_headers() {
             &format!("{base}/start"),
             &[
                 ("Authorization".to_string(), "Bearer secret".to_string()),
-                ("User-Agent".to_string(), "hearth-test".to_string()),
+                ("User-Agent".to_string(), "agent-evolution-test".to_string()),
             ],
             b"{}",
         )

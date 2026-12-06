@@ -24,7 +24,7 @@ function summary(partial: Partial<SessionSummary> & { id: string }): SessionSumm
     status: 'idle',
     lastSeq: 1,
     turns: 0,
-    workspace: 'D:\\hearth',
+    workspace: 'D:\\agent-evolution',
     model: 'default',
     ...partial,
   };
@@ -62,7 +62,7 @@ describe('Sidebar', () => {
 
     // Collapse is CSS (nav.css hides the wide-only spans in the rail); the DOM
     // keeps the labels so the same markup serves both widths.
-    expect(container.querySelector('.nav-brand-text')?.textContent).toBe('hearth');
+    expect(container.querySelector('.nav-brand-text')?.textContent).toBe('agent-evolution');
     expect(container.querySelectorAll('.nav-session-time').length).toBe(sessions.length);
 
     // Every button in the rail has a title, so a glyph is never an unlabelled box.
@@ -77,7 +77,7 @@ describe('Sidebar', () => {
   it('expanded shows the brand word, the new-session hint and the version', () => {
     live = mount(<Sidebar {...props()} />);
     const { container } = live;
-    expect(container.querySelector('.nav-brand-text')?.textContent).toBe('hearth');
+    expect(container.querySelector('.nav-brand-text')?.textContent).toBe('agent-evolution');
     expect(container.querySelector('.nav-new')?.textContent).toContain('Alt+N');
     expect(container.querySelector('.nav-version')?.textContent).toBe('v0.3.1');
   });
@@ -134,7 +134,7 @@ describe('Sidebar', () => {
 
   it('names each workspace group by its last path segment, and keeps the full path in title', () => {
     const sessions = [
-      summary({ id: 's-a', workspace: 'C:\\work\\hearth' }),
+      summary({ id: 's-a', workspace: 'C:\\work\\agent-evolution' }),
       summary({ id: 's-b', workspace: 'C:\\Users\\someone\\src\\world-engine' }),
     ];
     live = mount(<Sidebar {...props({ sessions })} />);
@@ -143,32 +143,32 @@ describe('Sidebar', () => {
     const titles = [...container.querySelectorAll('.nav-group-title')];
     expect(titles.length).toBe(2);
     // 显示的是项目名（最后一段），不是整条盘符路径；完整路径仍在 title 上。
-    expect(titles[0]?.querySelector('.nav-group-name')?.textContent).toBe('hearth');
-    expect(titles[0]?.getAttribute('title')).toBe('C:\\work\\hearth');
+    expect(titles[0]?.querySelector('.nav-group-name')?.textContent).toBe('agent-evolution');
+    expect(titles[0]?.getAttribute('title')).toBe('C:\\work\\agent-evolution');
     expect(titles[1]?.querySelector('.nav-group-name')?.textContent).toBe('world-engine');
     // 文件夹是纯 CSS 画的线框，不是 emoji：占位元素在，文字里不许有图标字符。
     expect(titles[0]?.querySelector('.nav-folder')).not.toBeNull();
-    expect(titles[0]?.textContent).toBe('hearth');
+    expect(titles[0]?.textContent).toBe('agent-evolution');
   });
 
   it('merges long-path and slash spellings of one workspace into one group', () => {
     const sessions = [
-      summary({ id: 's-long', workspace: '\\\\?\\E:\\GitHub\\hearth' }),
-      summary({ id: 's-short', workspace: 'E:/GitHub/hearth' }),
+      summary({ id: 's-long', workspace: '\\\\?\\E:\\GitHub\\agent-evolution' }),
+      summary({ id: 's-short', workspace: 'E:/GitHub/agent-evolution' }),
     ];
     const { groups } = groupSessions(sessions);
 
     expect(groups).toHaveLength(1);
     // The header drops the `\\?\` prefix; it is a spelling of the path, not its name.
-    expect(groups[0]?.workspace).toBe('E:\\GitHub\\hearth');
+    expect(groups[0]?.workspace).toBe('E:\\GitHub\\agent-evolution');
     expect(groups[0]?.sessions.map((session) => session.id)).toEqual(['s-long', 's-short']);
   });
 
   it('groups sessions by workspace and marks the active row', () => {
     const sessions = [
-      summary({ id: 's-a', workspace: 'D:\\hearth' }),
+      summary({ id: 's-a', workspace: 'D:\\agent-evolution' }),
       summary({ id: 's-b', workspace: 'D:\\other' }),
-      summary({ id: 's-c', workspace: 'D:\\hearth' }),
+      summary({ id: 's-c', workspace: 'D:\\agent-evolution' }),
     ];
     live = mount(<Sidebar {...props({ sessions, activeId: 's-b' })} />);
     const { container } = live;

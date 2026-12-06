@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use hearth_core::Result as CoreResult;
+use agent_evolution_core::Result as CoreResult;
 
 use crate::Observer;
 
@@ -107,8 +107,8 @@ pub struct PtySession {
 #[cfg(not(windows))]
 impl PtySession {
     pub fn start(_options: PtyOptions) -> CoreResult<Self> {
-        Err(hearth_core::Error::new(
-            hearth_core::ErrorKind::Refused,
+        Err(agent_evolution_core::Error::new(
+            agent_evolution_core::ErrorKind::Refused,
             "exec: pty is only supported on Windows",
         ))
     }
@@ -147,9 +147,9 @@ impl PtySession {
 }
 
 #[cfg(not(windows))]
-fn unsupported() -> hearth_core::Error {
-    hearth_core::Error::new(
-        hearth_core::ErrorKind::Refused,
+fn unsupported() -> agent_evolution_core::Error {
+    agent_evolution_core::Error::new(
+        agent_evolution_core::ErrorKind::Refused,
         "exec: pty is only supported on Windows",
     )
 }

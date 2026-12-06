@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Real-browser acceptance for the Hearth web UI.
+// Real-browser acceptance for the Agent Evolution web UI.
 //
 // The repository already has Rust end-to-end tests for the HTTP and WebSocket
 // surfaces, but those speak the protocol with a test client. Three defects that
@@ -7,7 +7,7 @@
 // browser: the HTTP-only token query never became a cookie, the WebSocket
 // version header could not be set by a browser, and the padded
 // Sec-WebSocket-Accept was required. This gate drives a real Chromium page over
-// CDP against the real `hearth web` binary, so the browser's own cookie and
+// CDP against the real `agent-evolution web` binary, so the browser's own cookie and
 // WebSocket rules are part of the judgement.
 //
 // It is deliberately dependency-free. Node 22 has a global WebSocket, and CDP
@@ -16,7 +16,7 @@
 //
 // Usage:
 //   node tests/browser/check.mjs
-//   node tests/browser/check.mjs --binary C:\hearth-target\hearth\debug\hearth.exe
+//   node tests/browser/check.mjs --binary C:\agent-evolution-target\agent-evolution\debug\agent-evolution.exe
 //   node tests/browser/check.mjs --browser "C:\Program Files\Google\Chrome\Application\chrome.exe"
 //
 // Exit: 0 every assertion passed, 1 a check or the browser/server failed,
@@ -36,15 +36,15 @@ const IS_WINDOWS = process.platform === 'win32';
 // Ctrl+K or Cmd+K; use the platform's own command key so the gate tests the
 // gesture a user would actually make.
 const COMMAND_MODIFIER = process.platform === 'darwin' ? 4 : 2;
-const EXE = IS_WINDOWS ? 'hearth.exe' : 'hearth';
+const EXE = IS_WINDOWS ? 'agent-evolution.exe' : 'agent-evolution';
 
 const USAGE = `usage: node tests/browser/check.mjs [flags]
 
-Starts a real \`hearth web\` process with a temporary home and workspace, opens
+Starts a real \`agent-evolution web\` process with a temporary home and workspace, opens
 it in a real headless Chromium browser, and checks the browser-only contracts.
 
 Flags:
-  --binary <path>        hearth executable (default: $HEARTH_BIN, then cargo target)
+  --binary <path>        agent-evolution executable (default: $AGENT_EVOLUTION_BIN, then cargo target)
   --browser <path>       Chromium executable (default: Edge or Chrome on this host)
   --screenshot-dir <dir> where PNG evidence is written (default: audit/browser-gate)
   --timeout-ms <n>       per-step timeout, 1000..120000 (default: 15000)
@@ -94,8 +94,8 @@ function unquote(value) {
 
 function parseArgs(argv) {
   const opts = {
-    binary: process.env.HEARTH_BIN || '',
-    browser: process.env.HEARTH_BROWSER || '',
+    binary: process.env.AGENT_EVOLUTION_BIN || '',
+    browser: process.env.AGENT_EVOLUTION_BROWSER || '',
     screenshotDir: path.join(ROOT, 'audit', 'browser-gate'),
     timeoutMs: 15_000,
     keep: false,
@@ -145,7 +145,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function hearthBinary(explicit) {
+function agent-evolutionBinary(explicit) {
   if (explicit) {
     if (!fs.existsSync(explicit)) fail(`browser-check: binary not found: ${explicit}`);
     return path.resolve(explicit);
@@ -161,8 +161,8 @@ function hearthBinary(explicit) {
     if (fs.existsSync(candidate)) return candidate;
   }
   fail(
-    `browser-check: no hearth binary found (looked at ${candidates.join(', ')}); ` +
-      'build it with `cargo build -p hearth-cli` or pass --binary',
+    `browser-check: no agent-evolution binary found (looked at ${candidates.join(', ')}); ` +
+      'build it with `cargo build -p agent-evolution-cli` or pass --binary',
   );
 }
 
@@ -412,7 +412,7 @@ function headerValue(headers, name) {
 // ---------------------------------------------------------------------------
 
 function temporaryRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'hearth-browser-gate-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'agent-evolution-browser-gate-'));
 }
 
 // A scripted OpenAI-compatible stream. The gate is not judging a model; it is
@@ -567,11 +567,11 @@ async function startServer(binary, temp, timeoutMs, provider) {
       cwd: workspace,
       env: {
         ...process.env,
-        HEARTH_HOME: home,
+        AGENT_EVOLUTION_HOME: home,
         // The gate sends a real turn; it goes to the scripted provider above,
         // never to a configured provider.
-        HEARTH_BASE_URL: provider.url,
-        HEARTH_API_KEY: 'browser-gate',
+        AGENT_EVOLUTION_BASE_URL: provider.url,
+        AGENT_EVOLUTION_API_KEY: 'browser-gate',
       },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
@@ -585,7 +585,7 @@ async function startServer(binary, temp, timeoutMs, provider) {
 
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    const match = stderr.match(/hearth web: open (http:\/\/[^\s]+)/);
+    const match = stderr.match(/agent-evolution web: open (http:\/\/[^\s]+)/);
     if (match) {
       const url = match[1];
       let parsed;
@@ -614,7 +614,7 @@ async function startServer(binary, temp, timeoutMs, provider) {
     }
     if (child.exitCode !== null) {
       fail(
-        `browser-check: hearth web exited ${child.exitCode}: ` +
+        `browser-check: agent-evolution web exited ${child.exitCode}: ` +
           `${redactToken(stderr.trim().slice(-2000))}`,
       );
     }
@@ -622,7 +622,7 @@ async function startServer(binary, temp, timeoutMs, provider) {
   }
   killTree(child);
   fail(
-    `browser-check: hearth web did not print its open URL: ` +
+    `browser-check: agent-evolution web did not print its open URL: ` +
       `${redactToken(stderr.trim().slice(-2000))}`,
   );
 }
@@ -726,17 +726,17 @@ async function assertCookie(cdp, timeoutMs) {
   while (Date.now() - started < timeoutMs) {
     const result = await cdp.send('Network.getAllCookies');
     cookies = result.cookies || [];
-    if (cookies.some((cookie) => cookie.name === 'hearth_token')) break;
+    if (cookies.some((cookie) => cookie.name === 'agent_evolution_token')) break;
     await sleep(100);
   }
-  const cookie = cookies.find((entry) => entry.name === 'hearth_token');
-  if (!cookie) fail('browser-check: the shell did not set the hearth_token cookie');
-  if (!cookie.httpOnly) fail('browser-check: hearth_token cookie is not HttpOnly');
+  const cookie = cookies.find((entry) => entry.name === 'agent_evolution_token');
+  if (!cookie) fail('browser-check: the shell did not set the agent_evolution_token cookie');
+  if (!cookie.httpOnly) fail('browser-check: agent_evolution_token cookie is not HttpOnly');
   if (cookie.sameSite !== 'Strict') {
-    fail(`browser-check: hearth_token cookie SameSite is ${cookie.sameSite || '(unset)'}, expected Strict`);
+    fail(`browser-check: agent_evolution_token cookie SameSite is ${cookie.sameSite || '(unset)'}, expected Strict`);
   }
-  if (cookie.path !== '/') fail(`browser-check: hearth_token cookie path is ${cookie.path}, expected /`);
-  return `cookie hearth_token HttpOnly SameSite=${cookie.sameSite || '(unset)'} path=${cookie.path}`;
+  if (cookie.path !== '/') fail(`browser-check: agent_evolution_token cookie path is ${cookie.path}, expected /`);
+  return `cookie agent_evolution_token HttpOnly SameSite=${cookie.sameSite || '(unset)'} path=${cookie.path}`;
 }
 
 async function assertWebSocket(cdp, timeoutMs) {
@@ -763,8 +763,8 @@ async function assertWebSocket(cdp, timeoutMs) {
     );
   }
   const protocol = headerValue(response.response.headers, 'sec-websocket-protocol');
-  if (!protocol.includes('hearth.v1')) {
-    fail(`browser-check: WebSocket subprotocol is ${JSON.stringify(protocol)}, expected hearth.v1`);
+  if (!protocol.includes('agent-evolution.v1')) {
+    fail(`browser-check: WebSocket subprotocol is ${JSON.stringify(protocol)}, expected agent-evolution.v1`);
   }
   return `websocket 101 subprotocol=${protocol.trim()}`;
 }
@@ -1526,8 +1526,8 @@ async function assertDeliveryAndTeams(cdp, timeoutMs) {
   for (const expected of [
     'verify 仍由命令行运行',
     '创建 PR',
-    'hearth verify --session',
-    'hearth pr --session',
+    'agent-evolution verify --session',
+    'agent-evolution pr --session',
     'GitHub 系统凭据',
   ]) {
     if (!deliveryText.includes(expected)) {
@@ -2235,7 +2235,7 @@ async function main() {
     fail('browser-check: Node 22+ is required (global WebSocket is missing)');
   }
 
-  const binary = hearthBinary(opts.binary);
+  const binary = agent-evolutionBinary(opts.binary);
   const browser = browserBinary(opts.browser);
   const temp = temporaryRoot();
   const workspace = path.join(temp, 'workspace');

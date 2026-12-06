@@ -5,7 +5,7 @@ import { getLocale, loadEnglish } from './i18n';
 import { themeStore } from './state/theme';
 import './styles/tokens.css';
 import './styles.css';
-// 字号接线：放在 styles.css 之后，用 --hearth-font-size-* 覆盖主要文字表面。
+// 字号接线：放在 styles.css 之后，用 --agent-evolution-font-size-* 覆盖主要文字表面。
 // 覆盖了哪些、没覆盖哪些写在文件头（settings 那一轮实测的清单）。
 import './styles/typography.css';
 // composer/状态栏/工具面板的版式修复：必须排在 styles.css 之后才能覆盖它。

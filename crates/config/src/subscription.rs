@@ -3,13 +3,13 @@
 //! A subscription line is more than a provider name: it fixes the wire dialect
 //! (OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages), the
 //! upstream base URL, and how the operator proves who they are. Keeping those
-//! facts in one table means `provider`, `oauth.preset`, `hearth auth login` and
+//! facts in one table means `provider`, `oauth.preset`, `agent-evolution auth login` and
 //! `config.validate` cannot drift apart.
 //!
 //! Lines whose login is a browser/device flow still get their OAuth endpoints
 //! filled by [`crate::OAuthConfig::resolved`]. Lines marked [`AuthKind::ApiKey`]
-//! have no OAuth registration: `hearth auth login` reads `HEARTH_API_KEY` once
-//! and stores it in the token file, and `HEARTH_API_KEY` alone is enough for a
+//! have no OAuth registration: `agent-evolution auth login` reads `AGENT_EVOLUTION_API_KEY` once
+//! and stores it in the token file, and `AGENT_EVOLUTION_API_KEY` alone is enough for a
 //! request when no token file exists.
 
 /// The wire dialect a line speaks.
@@ -40,7 +40,7 @@ impl WireApi {
 /// How a line authenticates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthKind {
-    /// A static provider key. `hearth auth login` stores `HEARTH_API_KEY`.
+    /// A static provider key. `agent-evolution auth login` stores `AGENT_EVOLUTION_API_KEY`.
     ApiKey,
     /// An OAuth flow whose public endpoints are filled by `OAuthConfig::resolved`.
     OAuth,
@@ -64,7 +64,7 @@ pub struct SubscriptionLine {
 }
 
 impl SubscriptionLine {
-    /// True when `hearth auth login` can persist this line with an API key.
+    /// True when `agent-evolution auth login` can persist this line with an API key.
     pub const fn is_api_key(&self) -> bool {
         matches!(self.auth, AuthKind::ApiKey)
     }
@@ -74,7 +74,7 @@ impl SubscriptionLine {
 ///
 /// The endpoints are the ones the official clients use; the path suffixes are
 /// part of the base where the upstream expects them (`/v1`, `/compatible-mode/v1`,
-/// `/api/coding/paas/v4`, and so on), because `hearth-llm` appends only
+/// `/api/coding/paas/v4`, and so on), because `agent-evolution-llm` appends only
 /// `/chat/completions`, `/responses` or `/messages`.
 pub const LINES: &[SubscriptionLine] = &[
     // Existing OAuth subscriptions.

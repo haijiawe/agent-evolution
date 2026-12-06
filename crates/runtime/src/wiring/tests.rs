@@ -1,40 +1,42 @@
 use super::*;
-use hearth_agent::{Agent, Options as AgentOptions};
-use hearth_config::SANDBOX_WORKSPACE_WRITE;
-use hearth_mcp::Error as McpError;
-use hearth_tool::DefaultLimits;
+use agent_evolution_agent::{Agent, Options as AgentOptions};
+use agent_evolution_config::SANDBOX_WORKSPACE_WRITE;
+use agent_evolution_mcp::Error as McpError;
+use agent_evolution_tool::DefaultLimits;
 
 use std::path::Path;
 
 /// A client stand-in that records the calls it received.
 struct FakeClient {
     tools: Arc<Mutex<Vec<ToolDef>>>,
-    resources: Arc<Mutex<Vec<hearth_mcp::ResourceDef>>>,
-    prompts: Arc<Mutex<Vec<hearth_mcp::PromptDef>>>,
+    resources: Arc<Mutex<Vec<agent_evolution_mcp::ResourceDef>>>,
+    prompts: Arc<Mutex<Vec<agent_evolution_mcp::PromptDef>>>,
     answer: std::result::Result<CallResult, String>,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     closed: Arc<Mutex<bool>>,
-    notifications: Vec<hearth_mcp::Notification>,
+    notifications: Vec<agent_evolution_mcp::Notification>,
     subscriptions: Arc<Mutex<Vec<String>>>,
 }
 
 impl Client for FakeClient {
-    fn initialize(&mut self) -> std::result::Result<hearth_mcp::ServerInfo, McpError> {
-        Ok(hearth_mcp::ServerInfo {
+    fn initialize(&mut self) -> std::result::Result<agent_evolution_mcp::ServerInfo, McpError> {
+        Ok(agent_evolution_mcp::ServerInfo {
             name: "fake".into(),
             version: "1".into(),
             capabilities: json!({}),
         })
     }
 
-    fn resources(&mut self) -> std::result::Result<Vec<hearth_mcp::ResourceDef>, McpError> {
+    fn resources(
+        &mut self,
+    ) -> std::result::Result<Vec<agent_evolution_mcp::ResourceDef>, McpError> {
         Ok(self.resources.lock().expect("resources lock").clone())
     }
 
     fn read_resource(
         &mut self,
         uri: &str,
-    ) -> std::result::Result<Vec<hearth_mcp::ResourceContent>, McpError> {
+    ) -> std::result::Result<Vec<agent_evolution_mcp::ResourceContent>, McpError> {
         if self
             .resources
             .lock()
@@ -42,10 +44,10 @@ impl Client for FakeClient {
             .iter()
             .any(|resource| resource.uri == uri)
         {
-            Ok(vec![hearth_mcp::ResourceContent {
+            Ok(vec![agent_evolution_mcp::ResourceContent {
                 uri: uri.into(),
                 text: Some(format!("content of {uri}")),
-                ..hearth_mcp::ResourceContent::default()
+                ..agent_evolution_mcp::ResourceContent::default()
             }])
         } else {
             Err(McpError::protocol("no such resource"))
@@ -68,11 +70,11 @@ impl Client for FakeClient {
         Ok(())
     }
 
-    fn notifications(&mut self) -> Vec<hearth_mcp::Notification> {
+    fn notifications(&mut self) -> Vec<agent_evolution_mcp::Notification> {
         std::mem::take(&mut self.notifications)
     }
 
-    fn prompts(&mut self) -> std::result::Result<Vec<hearth_mcp::PromptDef>, McpError> {
+    fn prompts(&mut self) -> std::result::Result<Vec<agent_evolution_mcp::PromptDef>, McpError> {
         Ok(self.prompts.lock().expect("prompts lock").clone())
     }
 
@@ -80,7 +82,7 @@ impl Client for FakeClient {
         &mut self,
         name: &str,
         _arguments: Value,
-    ) -> std::result::Result<hearth_mcp::PromptResult, McpError> {
+    ) -> std::result::Result<agent_evolution_mcp::PromptResult, McpError> {
         if self
             .prompts
             .lock()
@@ -88,7 +90,7 @@ impl Client for FakeClient {
             .iter()
             .any(|prompt| prompt.name == name)
         {
-            Ok(hearth_mcp::PromptResult::default())
+            Ok(agent_evolution_mcp::PromptResult::default())
         } else {
             Err(McpError::protocol("no such prompt"))
         }
@@ -200,7 +202,7 @@ fn a_refresh_replaces_the_live_registry_and_adds_an_ask_rule() {
         name: old.clone(),
         limits: DefaultLimits,
     }));
-    let extra = Arc::new(RwLock::new(vec![hearth_tool::Rule::new(
+    let extra = Arc::new(RwLock::new(vec![agent_evolution_tool::Rule::new(
         old.clone(),
         "",
         ACTION_ASK,
@@ -243,7 +245,10 @@ fn a_refresh_replaces_the_live_registry_and_adds_an_ask_rule() {
     );
     assert!(registry.lookup(&new).is_some(), "the new tool must be live");
 
-    let policy = OverlayPolicy::new(hearth_tool::default_rules("read-only"), Arc::clone(&extra));
+    let policy = OverlayPolicy::new(
+        agent_evolution_tool::default_rules("read-only"),
+        Arc::clone(&extra),
+    );
     let (decision, reason) =
         policy.decide(&Call::new("c2", &new, json!({"path": "x"}), "/workspace"));
     assert_eq!(decision, Decision::Ask, "{reason}");
@@ -321,19 +326,19 @@ fn a_refresh_rebuilds_resource_and_prompt_bridges_when_their_lists_change() {
         limits: DefaultLimits,
     };
 
-    *resources.lock().expect("resources lock") = vec![hearth_mcp::ResourceDef {
+    *resources.lock().expect("resources lock") = vec![agent_evolution_mcp::ResourceDef {
         uri: "file:///notes/a.md".into(),
         name: "a".into(),
-        ..hearth_mcp::ResourceDef::default()
+        ..agent_evolution_mcp::ResourceDef::default()
     }];
-    *prompts.lock().expect("prompts lock") = vec![hearth_mcp::PromptDef {
+    *prompts.lock().expect("prompts lock") = vec![agent_evolution_mcp::PromptDef {
         name: "review".into(),
-        arguments: vec![hearth_mcp::PromptArgument {
+        arguments: vec![agent_evolution_mcp::PromptArgument {
             name: "code".into(),
             required: true,
-            ..hearth_mcp::PromptArgument::default()
+            ..agent_evolution_mcp::PromptArgument::default()
         }],
-        ..hearth_mcp::PromptDef::default()
+        ..agent_evolution_mcp::PromptDef::default()
     }];
 
     let out = refresh.call(Call::new("c1", &refresh_name, json!({}), "/workspace"));
@@ -369,7 +374,10 @@ fn a_refresh_rebuilds_resource_and_prompt_bridges_when_their_lists_change() {
     );
     assert_eq!(spec.schema["properties"]["name"]["enum"], json!(["review"]));
 
-    let policy = OverlayPolicy::new(hearth_tool::default_rules("read-only"), Arc::clone(&extra));
+    let policy = OverlayPolicy::new(
+        agent_evolution_tool::default_rules("read-only"),
+        Arc::clone(&extra),
+    );
     for name in [&resource_name, &prompt_name] {
         let (decision, reason) = policy.decide(&Call::new("c2", name, json!({}), "/workspace"));
         assert_eq!(decision, Decision::Ask, "{name}: {reason}");
@@ -517,7 +525,7 @@ fn change_notifications_are_polled_once_and_subscriptions_are_recorded() {
         answer: Ok(CallResult::default()),
         calls: Arc::new(Mutex::new(Vec::new())),
         closed: Arc::new(Mutex::new(false)),
-        notifications: vec![hearth_mcp::Notification {
+        notifications: vec![agent_evolution_mcp::Notification {
             method: "notifications/tools/list_changed".into(),
             params: Value::Null,
         }],
@@ -671,7 +679,7 @@ fn missing_skill_name_is_bad_args_and_unknown_name_is_not_found() {
 
 #[test]
 fn skill_file_read_refuses_to_escape_the_skill_directory() {
-    let root = std::env::temp_dir().join(format!("hearth-skill-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("agent-evolution-skill-{}", std::process::id()));
     let dir = root.join("alpha");
     std::fs::create_dir_all(&dir).expect("create skill dir");
     std::fs::write(dir.join("SKILL.md"), "---\nname: alpha\n---\nbody\n").expect("write");
@@ -721,9 +729,11 @@ struct SilentProvider;
 
 struct SilentStream;
 
-impl hearth_llm::Stream for SilentStream {
-    fn recv(&mut self) -> std::result::Result<Option<hearth_llm::Delta>, hearth_core::Error> {
-        Ok(Some(hearth_llm::Delta {
+impl agent_evolution_llm::Stream for SilentStream {
+    fn recv(
+        &mut self,
+    ) -> std::result::Result<Option<agent_evolution_llm::Delta>, agent_evolution_core::Error> {
+        Ok(Some(agent_evolution_llm::Delta {
             stop_reason: Some("stop".to_string()),
             ..Default::default()
         }))
@@ -731,16 +741,17 @@ impl hearth_llm::Stream for SilentStream {
     fn close(&mut self) {}
 }
 
-impl hearth_llm::Provider for SilentProvider {
+impl agent_evolution_llm::Provider for SilentProvider {
     fn stream(
         &self,
-        _request: &hearth_llm::Request,
-    ) -> std::result::Result<Box<dyn hearth_llm::Stream>, hearth_core::Error> {
+        _request: &agent_evolution_llm::Request,
+    ) -> std::result::Result<Box<dyn agent_evolution_llm::Stream>, agent_evolution_core::Error>
+    {
         Ok(Box::new(SilentStream))
     }
 }
 
-fn provider() -> Arc<dyn hearth_llm::Provider> {
+fn provider() -> Arc<dyn agent_evolution_llm::Provider> {
     Arc::new(SilentProvider)
 }
 
@@ -777,7 +788,7 @@ fn build_options<'a>(cfg: &'a Config, data_dir: &Path, workspace: &str) -> Build
 }
 
 /// Copy the plugin crate's reference plugin into a scratch root, because
-/// `hearth-plugin` owns the fixture and the CLI must not link its test tree.
+/// `agent-evolution-plugin` owns the fixture and the CLI must not link its test tree.
 const REFERENCE_PLUGIN: (&str, &str) = (
     "plugin.json",
     r#"{"name":"reference","version":"1.0.0","description":"a reference plugin","runtime":"node","entry":"index.js"}"#,
@@ -794,7 +805,10 @@ const REFERENCE_ENTRY: &str = include_str!("../../../plugin/tests/reference-node
 /// `canonicalize` adds on Windows — gives the test and the child the same
 /// long path instead of two spellings of it.
 fn scratch(label: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("hearth-wiring-{}-{label}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "agent-evolution-wiring-{}-{label}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create the scratch root");
     let canonical = std::fs::canonicalize(&root).expect("canonicalise the scratch root");
@@ -888,11 +902,11 @@ fn decisions(wired: &WiredTools, names: &[&str]) -> Vec<(String, String, String)
 #[test]
 fn the_tool_set_is_built_with_the_sandbox_the_host_built() {
     struct Named;
-    impl hearth_exec::Sandbox for Named {
+    impl agent_evolution_exec::Sandbox for Named {
         fn name(&self) -> &str {
             "host-enforcer"
         }
-        fn apply(&self, _command: &mut std::process::Command) -> hearth_core::Result<()> {
+        fn apply(&self, _command: &mut std::process::Command) -> agent_evolution_core::Result<()> {
             Ok(())
         }
     }
@@ -983,7 +997,7 @@ fn a_loaded_plugin_contributes_namespaced_ask_tools() {
 /// A provider that records the last request it was handed, so a test can
 /// see the exact text the loop sent after the hook seam ran.
 struct RecordingProvider {
-    last: Mutex<Vec<hearth_llm::Message>>,
+    last: Mutex<Vec<agent_evolution_llm::Message>>,
 }
 
 /// One delta, then end. `SilentStream` above is for building a registry (no
@@ -993,13 +1007,15 @@ struct OnceStream {
     sent: bool,
 }
 
-impl hearth_llm::Stream for OnceStream {
-    fn recv(&mut self) -> std::result::Result<Option<hearth_llm::Delta>, hearth_core::Error> {
+impl agent_evolution_llm::Stream for OnceStream {
+    fn recv(
+        &mut self,
+    ) -> std::result::Result<Option<agent_evolution_llm::Delta>, agent_evolution_core::Error> {
         if self.sent {
             return Ok(None);
         }
         self.sent = true;
-        Ok(Some(hearth_llm::Delta {
+        Ok(Some(agent_evolution_llm::Delta {
             text: "done".to_string(),
             stop_reason: Some("stop".to_string()),
             ..Default::default()
@@ -1020,23 +1036,24 @@ impl RecordingProvider {
         guard
             .iter()
             .rev()
-            .find(|m| m.role == hearth_llm::Role::User)
+            .find(|m| m.role == agent_evolution_llm::Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default()
     }
 }
 
-impl hearth_llm::Provider for RecordingProvider {
+impl agent_evolution_llm::Provider for RecordingProvider {
     fn stream(
         &self,
-        request: &hearth_llm::Request,
-    ) -> std::result::Result<Box<dyn hearth_llm::Stream>, hearth_core::Error> {
+        request: &agent_evolution_llm::Request,
+    ) -> std::result::Result<Box<dyn agent_evolution_llm::Stream>, agent_evolution_core::Error>
+    {
         *self.last.lock().expect("recording provider lock") = request.messages.clone();
         Ok(Box::new(OnceStream { sent: false }))
     }
 }
 
-fn read_events(store: &hearth_session::Store) -> Vec<hearth_core::Event> {
+fn read_events(store: &agent_evolution_session::Store) -> Vec<agent_evolution_core::Event> {
     let mut events = Vec::new();
     store
         .read_from(0, |event| {
@@ -1071,13 +1088,16 @@ fn a_plugin_before_turn_hook_rewrites_the_turn_and_is_logged() {
 
     let log_path = data_dir.join("s_hook.jsonl");
     let store = Arc::new(
-        hearth_session::Store::open(&log_path, hearth_session::store::configured())
-            .expect("open the store"),
+        agent_evolution_session::Store::open(
+            &log_path,
+            agent_evolution_session::store::configured(),
+        )
+        .expect("open the store"),
     );
     let recorder = Arc::new(RecordingProvider::new());
     let mut opts = AgentOptions::new(
         recorder.clone(),
-        Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+        Arc::clone(&store) as Arc<dyn agent_evolution_agent::EventLog>,
         "fake-model".to_string(),
         "s_hook".to_string(),
         ".".to_string(),
@@ -1090,7 +1110,7 @@ fn a_plugin_before_turn_hook_rewrites_the_turn_and_is_logged() {
         "run error: {}",
         err.expect("no error").message()
     );
-    assert_eq!(result.reason, hearth_agent::TURN_COMPLETED);
+    assert_eq!(result.reason, agent_evolution_agent::TURN_COMPLETED);
 
     // The provider saw the rewritten text: the reference plugin's before_turn
     // appends one newline to the turn's text.
@@ -1104,7 +1124,7 @@ fn a_plugin_before_turn_hook_rewrites_the_turn_and_is_logged() {
     let events = read_events(&store);
     let rewrite = events
         .iter()
-        .find(|e| e.typ == hearth_core::EventType::HOOK_REWRITE.as_str())
+        .find(|e| e.typ == agent_evolution_core::EventType::HOOK_REWRITE.as_str())
         .unwrap_or_else(|| {
             panic!(
                 "expected a hook/rewrite row; got {:?}",
@@ -1139,13 +1159,16 @@ fn without_a_hook_plugin_the_log_has_no_rewrite_and_the_text_is_untouched() {
 
     let log_path = data_dir.join("s_plain.jsonl");
     let store = Arc::new(
-        hearth_session::Store::open(&log_path, hearth_session::store::configured())
-            .expect("open the store"),
+        agent_evolution_session::Store::open(
+            &log_path,
+            agent_evolution_session::store::configured(),
+        )
+        .expect("open the store"),
     );
     let recorder = Arc::new(RecordingProvider::new());
     let mut opts = AgentOptions::new(
         recorder.clone(),
-        Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+        Arc::clone(&store) as Arc<dyn agent_evolution_agent::EventLog>,
         "fake-model".to_string(),
         "s_plain".to_string(),
         ".".to_string(),
@@ -1154,14 +1177,14 @@ fn without_a_hook_plugin_the_log_has_no_rewrite_and_the_text_is_untouched() {
     let agent = Agent::new(opts).expect("build the agent");
     let (result, err) = agent.run("hello");
     assert!(err.is_none());
-    assert_eq!(result.reason, hearth_agent::TURN_COMPLETED);
+    assert_eq!(result.reason, agent_evolution_agent::TURN_COMPLETED);
 
     assert_eq!(recorder.last_user_text(), "hello");
     let events = read_events(&store);
     assert!(
         !events
             .iter()
-            .any(|e| e.typ == hearth_core::EventType::HOOK_REWRITE.as_str()),
+            .any(|e| e.typ == agent_evolution_core::EventType::HOOK_REWRITE.as_str()),
         "an inert loop writes no hook/rewrite"
     );
 
@@ -1230,7 +1253,7 @@ fn a_roster_with_experts_adds_one_expert_tool_that_answers_by_slug() {
     );
     assert!(out
         .output
-        .contains("[hearth-experts] Tool restriction: fs_read, fs_grep."));
+        .contains("[agent-evolution-experts] Tool restriction: fs_read, fs_grep."));
 
     // The description is the only place the model can learn which slugs
     // exist: if it does not name them, the tool is callable but unusable
@@ -1255,7 +1278,12 @@ fn a_roster_with_experts_adds_one_expert_tool_that_answers_by_slug() {
         json!({"name":"nobody"}),
         ".",
     ));
-    assert_eq!(out.code, hearth_tool::CODE_NOT_FOUND, "{}", out.output);
+    assert_eq!(
+        out.code,
+        agent_evolution_tool::CODE_NOT_FOUND,
+        "{}",
+        out.output
+    );
 
     // No rule means the mode fallback decides, and in `read-only` and
     // `workspace-write` that fallback is `deny`. A roster lookup touches
@@ -1284,12 +1312,12 @@ fn a_workbench_expert_list_filters_the_roster_tool() {
     cfg.experts.roots = vec![root.to_str().expect("utf-8 path").to_string()];
     cfg.team.max_parallel = 0;
 
-    let pack = hearth_workbench::Workbench {
+    let pack = agent_evolution_workbench::Workbench {
         slug: "coding".into(),
         name: "Coding".into(),
         description: String::new(),
         emoji: String::new(),
-        dock: hearth_workbench::Dock::None,
+        dock: agent_evolution_workbench::Dock::None,
         tabs: Vec::new(),
         tools: vec!["*".into()],
         deny: Vec::new(),
@@ -1321,14 +1349,22 @@ fn a_workbench_expert_list_filters_the_roster_tool() {
         json!({"name":"rust-concurrency-review"}),
         ".",
     ));
-    assert_eq!(out.code, hearth_tool::CODE_NOT_FOUND, "{}", out.output);
+    assert_eq!(
+        out.code,
+        agent_evolution_tool::CODE_NOT_FOUND,
+        "{}",
+        out.output
+    );
 
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn a_roster_without_experts_adds_no_expert_tool() {
-    let empty = std::env::temp_dir().join(format!("hearth-wiring-empty-{}", std::process::id()));
+    let empty = std::env::temp_dir().join(format!(
+        "agent-evolution-wiring-empty-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&empty);
     std::fs::create_dir_all(&empty).expect("create");
     let mut cfg = Config::defaults();
@@ -1427,10 +1463,13 @@ fn a_subagent_is_registered_when_enabled_and_asks_before_spending() {
         options.sandbox = mode.to_string();
         let wired = build(options).expect("build");
         assert!(
-            wired.registry.lookup(hearth_subagent::TOOL_NAME).is_some(),
+            wired
+                .registry
+                .lookup(agent_evolution_subagent::TOOL_NAME)
+                .is_some(),
             "subagent.maxDepth = 1 must register the tool in {mode}"
         );
-        let got = decisions(&wired, &[hearth_subagent::TOOL_NAME]);
+        let got = decisions(&wired, &[agent_evolution_subagent::TOOL_NAME]);
         assert_eq!(
             got[0].1, "ask",
             "a child is a paid model call; enabling maxDepth is not a per-call approval, in {mode}: {}",
@@ -1546,7 +1585,7 @@ struct ToolHookRunner {
     calls: Mutex<Vec<String>>,
 }
 
-impl hearth_agent::ToolRunner for ToolHookRunner {
+impl agent_evolution_agent::ToolRunner for ToolHookRunner {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![
             ToolSpec {
@@ -1562,7 +1601,10 @@ impl hearth_agent::ToolRunner for ToolHookRunner {
         ]
     }
 
-    fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+    fn run(
+        &self,
+        call: agent_evolution_llm::ToolCall,
+    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
         self.calls
             .lock()
             .expect("calls lock")
@@ -1572,7 +1614,7 @@ impl hearth_agent::ToolRunner for ToolHookRunner {
         } else {
             "the fail tool ran".to_string()
         };
-        Ok(hearth_agent::ToolResult {
+        Ok(agent_evolution_agent::ToolResult {
             output,
             ..Default::default()
         })
@@ -1584,28 +1626,28 @@ struct OneStepProvider {
 }
 
 struct QueuedStream {
-    deltas: std::collections::VecDeque<hearth_llm::Delta>,
+    deltas: std::collections::VecDeque<agent_evolution_llm::Delta>,
 }
 
-impl hearth_llm::Stream for QueuedStream {
-    fn recv(&mut self) -> hearth_core::Result<Option<hearth_llm::Delta>> {
+impl agent_evolution_llm::Stream for QueuedStream {
+    fn recv(&mut self) -> agent_evolution_core::Result<Option<agent_evolution_llm::Delta>> {
         Ok(self.deltas.pop_front())
     }
     fn close(&mut self) {}
 }
 
-impl hearth_llm::Provider for OneStepProvider {
+impl agent_evolution_llm::Provider for OneStepProvider {
     fn stream(
         &self,
-        _request: &hearth_llm::Request,
-    ) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
+        _request: &agent_evolution_llm::Request,
+    ) -> agent_evolution_core::Result<Box<dyn agent_evolution_llm::Stream>> {
         let mut step = self.step.lock().expect("step lock");
         let first = *step == 0;
         *step += 1;
         let deltas = if first {
             vec![
-                hearth_llm::Delta {
-                    tool_call: Some(hearth_llm::ToolCallDelta {
+                agent_evolution_llm::Delta {
+                    tool_call: Some(agent_evolution_llm::ToolCallDelta {
                         index: 0,
                         id: "d1".into(),
                         name: "reference.fail".into(),
@@ -1613,8 +1655,8 @@ impl hearth_llm::Provider for OneStepProvider {
                     }),
                     ..Default::default()
                 },
-                hearth_llm::Delta {
-                    tool_call: Some(hearth_llm::ToolCallDelta {
+                agent_evolution_llm::Delta {
+                    tool_call: Some(agent_evolution_llm::ToolCallDelta {
                         index: 1,
                         id: "e1".into(),
                         name: "echo".into(),
@@ -1622,13 +1664,13 @@ impl hearth_llm::Provider for OneStepProvider {
                     }),
                     ..Default::default()
                 },
-                hearth_llm::Delta {
+                agent_evolution_llm::Delta {
                     stop_reason: Some("tool_calls".into()),
                     ..Default::default()
                 },
             ]
         } else {
-            vec![hearth_llm::Delta {
+            vec![agent_evolution_llm::Delta {
                 text: "done".into(),
                 stop_reason: Some("stop".into()),
                 ..Default::default()
@@ -1666,8 +1708,11 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
 
     let log_path = data_dir.join("s_tool_hook.jsonl");
     let store = Arc::new(
-        hearth_session::Store::open(&log_path, hearth_session::store::configured())
-            .expect("open the store"),
+        agent_evolution_session::Store::open(
+            &log_path,
+            agent_evolution_session::store::configured(),
+        )
+        .expect("open the store"),
     );
     let runner = Arc::new(ToolHookRunner {
         calls: Mutex::new(Vec::new()),
@@ -1677,7 +1722,7 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
     });
     let mut opts = AgentOptions::new(
         provider,
-        Arc::clone(&store) as Arc<dyn hearth_agent::EventLog>,
+        Arc::clone(&store) as Arc<dyn agent_evolution_agent::EventLog>,
         "fake-model".to_string(),
         "s_tool_hook".to_string(),
         ".".to_string(),
@@ -1696,7 +1741,7 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
     let denied = events
         .iter()
         .find(|e| {
-            e.typ == hearth_core::EventType::TOOL_RESULT.as_str()
+            e.typ == agent_evolution_core::EventType::TOOL_RESULT.as_str()
                 && e.payload
                     .as_ref()
                     .and_then(|p| p.get("callId"))
@@ -1707,7 +1752,7 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
     let denied = denied.payload.as_ref().expect("payload");
     assert_eq!(
         denied.get("code").and_then(Value::as_str),
-        Some(hearth_agent::CODE_HOOK_DENIED)
+        Some(agent_evolution_agent::CODE_HOOK_DENIED)
     );
     assert_eq!(
         denied.get("output").and_then(Value::as_str),
@@ -1717,7 +1762,7 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
     let decorated = events
         .iter()
         .find(|e| {
-            e.typ == hearth_core::EventType::TOOL_RESULT.as_str()
+            e.typ == agent_evolution_core::EventType::TOOL_RESULT.as_str()
                 && e.payload
                     .as_ref()
                     .and_then(|p| p.get("callId"))
@@ -1741,7 +1786,7 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
     let rewrite = events
         .iter()
         .find(|e| {
-            e.typ == hearth_core::EventType::HOOK_REWRITE.as_str()
+            e.typ == agent_evolution_core::EventType::HOOK_REWRITE.as_str()
                 && e.payload
                     .as_ref()
                     .and_then(|p| p.get("phase"))
@@ -1763,21 +1808,21 @@ fn a_plugin_tool_hook_vetoes_and_decorates_through_a_real_child() {
 
 #[test]
 fn required_prompt_arguments_are_named_before_the_server_is_called() {
-    let prompt = hearth_mcp::PromptDef {
+    let prompt = agent_evolution_mcp::PromptDef {
         name: "review".into(),
         arguments: vec![
-            hearth_mcp::PromptArgument {
+            agent_evolution_mcp::PromptArgument {
                 name: "subject".into(),
                 required: true,
-                ..hearth_mcp::PromptArgument::default()
+                ..agent_evolution_mcp::PromptArgument::default()
             },
-            hearth_mcp::PromptArgument {
+            agent_evolution_mcp::PromptArgument {
                 name: "tone".into(),
                 required: false,
-                ..hearth_mcp::PromptArgument::default()
+                ..agent_evolution_mcp::PromptArgument::default()
             },
         ],
-        ..hearth_mcp::PromptDef::default()
+        ..agent_evolution_mcp::PromptDef::default()
     };
     assert_eq!(
         missing_required_prompt_args(&prompt, &json!({})),
@@ -1814,8 +1859,9 @@ fn the_desktop_tool_exists_only_on_windows_full_access() {
 
     let mut options = build_options(&cfg, &data_dir, ".");
     options.sandbox = "full-access".to_string();
-    options.remote_fs =
-        Some(hearth_tool::RemoteShell::new("example.invalid", "/ws").expect("remote shell"));
+    options.remote_fs = Some(
+        agent_evolution_tool::RemoteShell::new("example.invalid", "/ws").expect("remote shell"),
+    );
     let wired = build(options).expect("build");
     assert!(
         !wired.registry.names().iter().any(|name| name == "computer"),

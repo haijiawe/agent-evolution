@@ -5,14 +5,14 @@
 //! publication). And a switch is a log row, so it must be idempotent, refused
 //! while a turn is running, and folded by the reader that answers `GET detail`.
 //!
-//! The packs here are literals rather than files: `hearth-server` may not depend
+//! The packs here are literals rather than files: `agent-evolution-server` may not depend
 //! on the crate that reads them, which is exactly why `Options` carries the
 //! catalog in from the CLI. A test that read real packs would be testing the
 //! wrong crate.
 
-use hearth_core::{Event, EventType};
-use hearth_server::api::Options;
-use hearth_server::{Server, TurnContext, TurnRunner};
+use agent_evolution_core::{Event, EventType};
+use agent_evolution_server::api::Options;
+use agent_evolution_server::{Server, TurnContext, TurnRunner};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
@@ -35,15 +35,15 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn unique_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "hearth-workbench-route-{}-{}-{}",
+        "agent-evolution-workbench-route-{}-{}-{}",
         label,
         std::process::id(),
         NEXT_DIR.fetch_add(1, Ordering::Relaxed)
     ))
 }
 
-fn pack(slug: &str, dock: &str, deny: &[&str]) -> hearth_protocol::WorkbenchInfo {
-    hearth_protocol::WorkbenchInfo {
+fn pack(slug: &str, dock: &str, deny: &[&str]) -> agent_evolution_protocol::WorkbenchInfo {
+    agent_evolution_protocol::WorkbenchInfo {
         slug: slug.to_string(),
         name: slug.to_string(),
         description: format!("the {slug} pack"),
@@ -60,7 +60,7 @@ fn pack(slug: &str, dock: &str, deny: &[&str]) -> hearth_protocol::WorkbenchInfo
     }
 }
 
-fn catalog() -> Vec<hearth_protocol::WorkbenchInfo> {
+fn catalog() -> Vec<agent_evolution_protocol::WorkbenchInfo> {
     vec![
         pack("general", "none", &[]),
         pack("coding", "files", &[]),
@@ -83,7 +83,7 @@ impl TurnRunner for HoldRunner {
         context: &TurnContext,
         session: &str,
         _text: &str,
-    ) -> hearth_core::Result<()> {
+    ) -> agent_evolution_core::Result<()> {
         while !self.stop.load(Ordering::Relaxed) && !context.cancel.is_cancelled() {
             thread::sleep(Duration::from_millis(5));
         }
@@ -100,7 +100,7 @@ impl TurnRunner for HoldRunner {
         Ok(())
     }
 
-    fn cancel(&self) -> hearth_core::Result<()> {
+    fn cancel(&self) -> agent_evolution_core::Result<()> {
         Ok(())
     }
 }
@@ -155,7 +155,7 @@ impl Fixture {
         let bearer = format!("Bearer {}", self.token);
         let origin = format!("http://{}", self.addr);
         let mut request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Hearth-Protocol: 1\r\nOrigin: {origin}\r\nAuthorization: {bearer}\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nX-Agent-Evolution-Protocol: 1\r\nOrigin: {origin}\r\nAuthorization: {bearer}\r\n",
             self.addr
         );
         for (key, value) in extra {

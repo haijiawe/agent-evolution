@@ -1,12 +1,12 @@
 //! Rust mirror of the Go `internal/llm/openai` test suite.
 //!
 //! The source modules are included by path so the provider can be tested in
-//! isolation. `use hearth_llm::*` brings the frozen contract into this test
+//! isolation. `use agent_evolution_llm::*` brings the frozen contract into this test
 //! crate's root, where the included modules' `use crate::{Delta, …}` resolves.
 //! It is deliberately private: a `pub use` here would now shadow the real
 //! re-exports from `src/lib.rs` and trip `-D hidden_glob_reexports`.
 
-use hearth_llm::*;
+use agent_evolution_llm::*;
 
 #[path = "../src/anthropic.rs"]
 mod anthropic;
@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hearth_core::Error;
+use agent_evolution_core::Error;
 use openai::{
     parse_retry_after, transport_for_scheme, Client, Options, Transport, CODE_BAD_EVENT,
     CODE_CLOSED, CODE_INVALID_REQUEST, CODE_STREAM, CODE_TRANSPORT, MAX_ERROR_BODY,
@@ -261,16 +261,16 @@ fn explicit_policy_puts_three_cache_breakpoints_on_the_anthropic_wire() {
         api_key_provider: None,
         api: Some(openai::Api::Anthropic),
         ca_file: None,
-        cache: hearth_llm::CachePolicy {
-            mode: hearth_llm::CacheMode::Explicit,
-            ..hearth_llm::UNKNOWN
+        cache: agent_evolution_llm::CachePolicy {
+            mode: agent_evolution_llm::CacheMode::Explicit,
+            ..agent_evolution_llm::UNKNOWN
         },
         ..Options::default()
     });
     let req = Request {
         model: "claude-test".into(),
         messages: vec![Message::system("rules"), Message::user("hi")],
-        tools: vec![hearth_llm::ToolSpec {
+        tools: vec![agent_evolution_llm::ToolSpec {
             name: "fs_read".into(),
             description: "read".into(),
             schema: serde_json::json!({"type":"object","properties":{}}),
@@ -1038,8 +1038,8 @@ fn invalid_request_fails_before_connecting() {
 #[test]
 fn new_defaults_precedence_and_bad_urls() {
     let _guard = env_lock();
-    std::env::remove_var("HEARTH_BASE_URL");
-    std::env::remove_var("HEARTH_API_KEY");
+    std::env::remove_var("AGENT_EVOLUTION_BASE_URL");
+    std::env::remove_var("AGENT_EVOLUTION_API_KEY");
     let client = Client::new(Options::default()).unwrap();
     assert_eq!(client.base_url(), "https://api.openai.com/v1");
 
@@ -1056,8 +1056,8 @@ fn new_defaults_precedence_and_bad_urls() {
 
     // Environment fallback: observe both values through a local server.
     let server = scripted(&[]);
-    std::env::set_var("HEARTH_BASE_URL", format!("{}/", server.url()));
-    std::env::set_var("HEARTH_API_KEY", "env-key");
+    std::env::set_var("AGENT_EVOLUTION_BASE_URL", format!("{}/", server.url()));
+    std::env::set_var("AGENT_EVOLUTION_API_KEY", "env-key");
     let client = Client::new(Options::default()).unwrap();
     assert_eq!(client.base_url(), server.url());
     let mut stream = client.stream(&request("gpt-4o")).unwrap();
@@ -1087,8 +1087,8 @@ fn new_defaults_precedence_and_bad_urls() {
     server.finish();
     server2.finish();
 
-    std::env::remove_var("HEARTH_BASE_URL");
-    std::env::remove_var("HEARTH_API_KEY");
+    std::env::remove_var("AGENT_EVOLUTION_BASE_URL");
+    std::env::remove_var("AGENT_EVOLUTION_API_KEY");
 }
 
 #[test]
@@ -1116,8 +1116,8 @@ fn codex_adds_its_account_and_store_headers_and_a_false_store() {
     let payload = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-7"}}"#;
     let jwt = format!(
         "{}.{}.sig",
-        hearth_core::codec::base64_encode(br#"{"alg":"none"}"#, true),
-        hearth_core::codec::base64_encode(payload.as_bytes(), true)
+        agent_evolution_core::codec::base64_encode(br#"{"alg":"none"}"#, true),
+        agent_evolution_core::codec::base64_encode(payload.as_bytes(), true)
     );
     let client = new_client(Options {
         base_url: server.url(),
@@ -1139,7 +1139,7 @@ fn codex_adds_its_account_and_store_headers_and_a_false_store() {
         head.contains("OpenAI-Beta: responses=experimental"),
         "{head}"
     );
-    assert!(head.contains("originator: hearth"), "{head}");
+    assert!(head.contains("originator: agent-evolution"), "{head}");
     assert!(head.contains("Authorization: Bearer "), "{head}");
     assert!(body.contains(r#""store":false"#), "{body}");
     server.finish();
@@ -1257,7 +1257,7 @@ fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "hearth-llm-ca-{}-{}-{}",
+        "agent-evolution-llm-ca-{}-{}-{}",
         std::process::id(),
         tag,
         n
@@ -1292,7 +1292,7 @@ fn missing_ca_file_is_a_typed_io_error() {
     let path = dir.join("does-not-exist.pem");
 
     let err = openai::build_root_store(Some(&path)).unwrap_err();
-    assert_eq!(err.kind(), hearth_core::ErrorKind::Io);
+    assert_eq!(err.kind(), agent_evolution_core::ErrorKind::Io);
     let pe = provider_error(&err);
     assert_eq!(pe.code, CODE_TRANSPORT);
     assert!(!pe.retryable);
@@ -1318,7 +1318,7 @@ fn client_new_reports_a_bad_ca_file_before_any_connection() {
     })
     .err()
     .expect("expected a CA configuration error");
-    assert_eq!(err.kind(), hearth_core::ErrorKind::Io);
+    assert_eq!(err.kind(), agent_evolution_core::ErrorKind::Io);
     let pe = provider_error(&err);
     assert_eq!(pe.code, CODE_TRANSPORT);
 
@@ -1336,7 +1336,7 @@ fn malformed_ca_pem_is_a_typed_invalid_error() {
     .unwrap();
 
     let err = openai::build_root_store(Some(&path)).unwrap_err();
-    assert_eq!(err.kind(), hearth_core::ErrorKind::Invalid);
+    assert_eq!(err.kind(), agent_evolution_core::ErrorKind::Invalid);
     let pe = provider_error(&err);
     assert_eq!(pe.code, CODE_TRANSPORT);
     // The message names the file but never echoes its bytes.
@@ -1358,7 +1358,7 @@ fn ca_file_without_certificates_is_a_typed_invalid_error() {
     std::fs::write(&path, "").unwrap();
 
     let err = openai::build_root_store(Some(&path)).unwrap_err();
-    assert_eq!(err.kind(), hearth_core::ErrorKind::Invalid);
+    assert_eq!(err.kind(), agent_evolution_core::ErrorKind::Invalid);
     let pe = provider_error(&err);
     assert_eq!(pe.code, CODE_TRANSPORT);
     assert!(!err.to_string().contains("-----BEGIN"));

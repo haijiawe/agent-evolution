@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hearth_agent::{Hook, HookCall, HookOutcome};
-use hearth_core::{Error, ErrorKind};
-use hearth_goal::{fence_goal, FenceOutcome, Goal, GoalFold, Reservation};
-use hearth_session::Store;
+use agent_evolution_agent::{Hook, HookCall, HookOutcome};
+use agent_evolution_core::{Error, ErrorKind};
+use agent_evolution_goal::{fence_goal, FenceOutcome, Goal, GoalFold, Reservation};
+use agent_evolution_session::Store;
 
 /// A resident goal fold over one log.
 ///
@@ -20,13 +20,13 @@ struct GoalWatch {
 }
 
 impl GoalWatch {
-    fn goal(&mut self, path: &Path) -> hearth_core::Result<Option<Goal>> {
+    fn goal(&mut self, path: &Path) -> agent_evolution_core::Result<Option<Goal>> {
         if !path.exists() {
             self.fold = GoalFold::new();
             self.offset = None;
             return Ok(None);
         }
-        let store = Store::open(path, hearth_session::store::configured())?;
+        let store = Store::open(path, agent_evolution_session::store::configured())?;
         if let Some(offset) = self.offset {
             let tail = store.tail_offset()?;
             if tail == offset {
@@ -111,16 +111,21 @@ pub fn hook(log: &Path, reservation: Reservation) -> Hook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_goal::{goal_continued, goal_created, goal_ended, Goal, StopReason};
+    use agent_evolution_goal::{goal_continued, goal_created, goal_ended, Goal, StopReason};
 
-    fn log_with(label: &str, events: &[hearth_core::Event]) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-goalfence-{label}-{}", std::process::id()));
+    fn log_with(label: &str, events: &[agent_evolution_core::Event]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-goalfence-{label}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("s.jsonl");
-        let store = hearth_session::Store::open(&path, hearth_session::store::configured())
-            .expect("open store");
+        let store = agent_evolution_session::Store::open(
+            &path,
+            agent_evolution_session::store::configured(),
+        )
+        .expect("open store");
         for event in events {
             store.append(event).expect("append");
         }
@@ -139,7 +144,7 @@ mod tests {
     fn a_current_round_passes_the_fence() {
         let goal = Goal::new("g1", "keep going", 3);
         let path = log_with("valid", &[goal_created("s", &goal)]);
-        let mut hooks = hearth_agent::Hooks::none();
+        let mut hooks = agent_evolution_agent::Hooks::none();
         hooks.push(hook(&path, reservation(&goal)));
         let (messages, changed) = hooks
             .run_pre_step(1, 1, Vec::new())
@@ -152,14 +157,17 @@ mod tests {
     fn a_goal_advanced_after_the_first_step_is_seen_by_the_cursor() {
         let goal = Goal::new("g1", "keep going", 3);
         let path = log_with("advanced", &[goal_created("s", &goal)]);
-        let mut hooks = hearth_agent::Hooks::none();
+        let mut hooks = agent_evolution_agent::Hooks::none();
         hooks.push(hook(&path, reservation(&goal)));
         hooks
             .run_pre_step(1, 1, Vec::new())
             .expect("the first step sees the current goal");
 
-        let store = hearth_session::Store::open(&path, hearth_session::store::configured())
-            .expect("open store");
+        let store = agent_evolution_session::Store::open(
+            &path,
+            agent_evolution_session::store::configured(),
+        )
+        .expect("open store");
         store
             .append(&goal_continued("s", &goal, 1))
             .expect("another entrant advances the goal");
@@ -167,7 +175,7 @@ mod tests {
         let err = hooks
             .run_pre_step(1, 2, Vec::new())
             .expect_err("the cursor must see the appended continuation");
-        assert_eq!(err.kind(), hearth_core::ErrorKind::Invalid);
+        assert_eq!(err.kind(), agent_evolution_core::ErrorKind::Invalid);
         assert!(err.message().contains("stale"), "{}", err.message());
     }
 
@@ -177,14 +185,14 @@ mod tests {
         let created = goal_created("s", &goal);
         let ended = goal_ended("s", &goal, StopReason::Cancelled, None);
         let path = log_with("ended", &[created, ended]);
-        let mut hooks = hearth_agent::Hooks::none();
+        let mut hooks = agent_evolution_agent::Hooks::none();
         hooks.push(hook(&path, reservation(&goal)));
         let err = hooks
             .run_pre_step(1, 1, Vec::new())
             .expect_err("ended goal must fence");
         // `Hooks` re-wraps a hook error as `hook_failed` (ErrorKind::Invalid) with the
         // hook's name; the goal verdict is still in the message.
-        assert_eq!(err.kind(), hearth_core::ErrorKind::Invalid);
+        assert_eq!(err.kind(), agent_evolution_core::ErrorKind::Invalid);
         assert!(err.message().contains("goal-fence"));
         assert!(err.message().contains("cancelled"));
     }

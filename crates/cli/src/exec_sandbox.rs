@@ -1,8 +1,8 @@
-//! Bridges the sandbox crate's `Enforcer` onto `hearth-exec`'s `Sandbox` trait.
+//! Bridges the sandbox crate's `Enforcer` onto `agent-evolution-exec`'s `Sandbox` trait.
 //!
 //! Layer L3. The two traits have the same shape but live in crates that must not
-//! know about each other: `hearth-exec` is L1 and deliberately has no sandbox
-//! dependency, and `hearth-tool` names only `hearth_exec::Sandbox`. This module
+//! know about each other: `agent-evolution-exec` is L1 and deliberately has no sandbox
+//! dependency, and `agent-evolution-tool` names only `agent_evolution_exec::Sandbox`. This module
 //! is the one place that knows both, so a command started by the `shell` tool or
 //! typed into the terminal is confined by the enforcer the host built.
 //!
@@ -10,24 +10,24 @@
 //! `--sandbox` reached the policy layer (which decides whether to ask) and the
 //! terminal, but every command the `shell` tool started ran with this process's
 //! own privileges: the flag named a guarantee the kernel was never given, which
-//! is the one thing `hearth-sandbox` exists to prevent.
+//! is the one thing `agent-evolution-sandbox` exists to prevent.
 
 use std::sync::Arc;
 
-use hearth_core::Result;
+use agent_evolution_core::Result;
 
-/// One enforcer, seen through `hearth-exec`'s trait.
+/// One enforcer, seen through `agent-evolution-exec`'s trait.
 pub struct ExecSandbox {
-    enforcer: Arc<dyn hearth_sandbox::Enforcer>,
+    enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>,
 }
 
 impl ExecSandbox {
-    pub fn new(enforcer: Arc<dyn hearth_sandbox::Enforcer>) -> Self {
+    pub fn new(enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>) -> Self {
         Self { enforcer }
     }
 }
 
-impl hearth_exec::Sandbox for ExecSandbox {
+impl agent_evolution_exec::Sandbox for ExecSandbox {
     fn name(&self) -> &str {
         self.enforcer.name()
     }
@@ -46,7 +46,9 @@ impl hearth_exec::Sandbox for ExecSandbox {
 }
 
 /// The same enforcer, as the handle the tool layer holds.
-pub fn tool_sandbox(enforcer: Arc<dyn hearth_sandbox::Enforcer>) -> Arc<dyn hearth_exec::Sandbox> {
+pub fn tool_sandbox(
+    enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>,
+) -> Arc<dyn agent_evolution_exec::Sandbox> {
     Arc::new(ExecSandbox::new(enforcer))
 }
 
@@ -62,14 +64,14 @@ mod tests {
         applies: AtomicUsize,
     }
 
-    impl hearth_sandbox::Enforcer for Fake {
+    impl agent_evolution_sandbox::Enforcer for Fake {
         fn name(&self) -> &str {
             "fake-enforcer"
         }
-        fn support(&self) -> hearth_sandbox::Support {
-            hearth_sandbox::Support {
+        fn support(&self) -> agent_evolution_sandbox::Support {
+            agent_evolution_sandbox::Support {
                 detail: "a test enforcer".to_string(),
-                ..hearth_sandbox::Support::default()
+                ..agent_evolution_sandbox::Support::default()
             }
         }
         fn apply(&self, _command: &mut std::process::Command) -> Result<()> {
@@ -86,7 +88,7 @@ mod tests {
         let fake = Arc::new(Fake {
             applies: AtomicUsize::new(0),
         });
-        let enforcer: Arc<dyn hearth_sandbox::Enforcer> = Arc::clone(&fake) as Arc<_>;
+        let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> = Arc::clone(&fake) as Arc<_>;
         let bridge = tool_sandbox(enforcer);
         assert_eq!(bridge.name(), "fake-enforcer");
         let mut command = std::process::Command::new("no-such-program");
@@ -102,8 +104,8 @@ mod tests {
     #[test]
     fn the_raw_command_line_variable_is_spelled_the_same_on_both_sides() {
         assert_eq!(
-            hearth_exec::RAW_CMDLINE_ENV,
-            hearth_sandbox::RAW_CMDLINE_ENV
+            agent_evolution_exec::RAW_CMDLINE_ENV,
+            agent_evolution_sandbox::RAW_CMDLINE_ENV
         );
     }
 }

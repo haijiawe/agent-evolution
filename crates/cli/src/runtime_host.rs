@@ -4,10 +4,10 @@
 //! opens a browser, or prints diagnostics. This module is where those product
 //! decisions stay.
 
-use hearth_config::MCPOAuthConfig;
-use hearth_runtime::McpAuth;
+use agent_evolution_config::MCPOAuthConfig;
+use agent_evolution_runtime::McpAuth;
 
-/// `hearth-cli`'s MCP OAuth implementation, injected into the runtime.
+/// `agent-evolution-cli`'s MCP OAuth implementation, injected into the runtime.
 pub struct HostMcpAuth;
 
 impl McpAuth for HostMcpAuth {

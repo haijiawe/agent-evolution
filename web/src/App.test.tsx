@@ -170,7 +170,7 @@ describe('App', () => {
     expect(root?.querySelector('.titlebar')).not.toBeNull();
     expect(root?.querySelector('.sidebar')).not.toBeNull();
     // demo fixture 的第一屏：左栏分组与那条完整会话的标题。
-    expect(view.container.textContent).toContain('把 Morrow 的壳移植进 Hearth');
+    expect(view.container.textContent).toContain('把 Morrow 的壳移植进 Agent Evolution');
     expect(view.container.textContent).toContain('临时');
     // 画布宽度来自模型，不是 CSS 常量。
     const track = root?.querySelector<HTMLElement>('.mo-canvas-track');

@@ -4,11 +4,11 @@
 
 use std::sync::Mutex;
 
-use hearth_core::{Error, ErrorKind, Result as CoreResult};
+use agent_evolution_core::{Error, ErrorKind, Result as CoreResult};
 
 use crate::{Enforcer, Support, ERR_CLOSED};
 
-/// The sentence `hearth doctor` prints for full-access.
+/// The sentence `agent-evolution doctor` prints for full-access.
 pub(crate) const FULL_ACCESS_DETAIL: &str = "no restrictions installed (full-access): the child runs with the harness's own privileges and may read, write and connect anywhere the harness can";
 
 pub(crate) struct NoopEnforcer {

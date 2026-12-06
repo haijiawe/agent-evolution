@@ -1,6 +1,6 @@
 {
-  "workspace": "E:\\GitHub\\我的项目\\hearth-master\\audit\\verify-live",
-  "manifest": ".hearth/environment.json",
+  "workspace": "E:\\GitHub\\我的项目\\agent-evolution-master\\audit\\verify-live",
+  "manifest": ".agent-evolution/environment.json",
   "sandbox": "workspace-write",
   "dryRun": false,
   "passed": 2,

@@ -27,7 +27,7 @@
 //   * The catalog carries no prompt body. A browser picks a pack; it does not
 //     read the instructions the model will be given.
 
-import { captureToken, HearthClient } from './client';
+import { captureToken, AgentEvolutionClient } from './client';
 import type {
   CreateSessionRequest,
   CreateSessionResponse,
@@ -36,17 +36,17 @@ import type {
   WorkbenchInfo,
 } from './types';
 
-let injected: HearthClient | null = null;
-let fallback: HearthClient | null = null;
+let injected: AgentEvolutionClient | null = null;
+let fallback: AgentEvolutionClient | null = null;
 
 /** Point these helpers at a client, or pass null to restore the default. */
-export function setWorkbenchesClient(client: HearthClient | null): void {
+export function setWorkbenchesClient(client: AgentEvolutionClient | null): void {
   injected = client;
 }
 
-function http(): HearthClient {
+function http(): AgentEvolutionClient {
   if (injected !== null) return injected;
-  fallback ??= new HearthClient({ token: captureToken() });
+  fallback ??= new AgentEvolutionClient({ token: captureToken() });
   return fallback;
 }
 

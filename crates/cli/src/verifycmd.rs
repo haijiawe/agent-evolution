@@ -1,12 +1,12 @@
-//! `hearth verify` — run the commands a repository declares.
+//! `agent-evolution verify` — run the commands a repository declares.
 //!
 //! This is the executing counterpart of the `environment` tool. The tool
-//! reports `.hearth/environment.json` as data and never starts a process; this
+//! reports `.agent-evolution/environment.json` as data and never starts a process; this
 //! command is the operator's explicit request to run the `verify.test`,
 //! `verify.lint` and `verify.build` sections, in that order.
 //!
 //! The distinction is the whole safety story: a manifest is not executable
-//! configuration until a person types `hearth verify`. The command still
+//! configuration until a person types `agent-evolution verify`. The command still
 //! submits every process to the same sandbox and danger check as `shell`; it
 //! adds no approval prompt and no escalation, because there is no model asking.
 
@@ -15,9 +15,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hearth_config::Config;
-use hearth_sandbox::{mode_from_str, Mode, Spec as SandboxSpec};
-use hearth_tool::{
+use agent_evolution_config::Config;
+use agent_evolution_sandbox::{mode_from_str, Mode, Spec as SandboxSpec};
+use agent_evolution_tool::{
     truncate, Call, DefaultLimits, EnvironmentLoad, EnvironmentManifest, Limits, ShellTool, Tool,
 };
 use serde::Serialize;
@@ -25,9 +25,9 @@ use serde_json::json;
 
 use crate::{one_line, write_json, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 
-pub const USAGE: &str = "usage: hearth verify [flags]
+pub const USAGE: &str = "usage: agent-evolution verify [flags]
 
-Reads .hearth/environment.json in the workspace and runs its verify.test,
+Reads .agent-evolution/environment.json in the workspace and runs its verify.test,
 verify.lint and verify.build commands in order, inside the sandbox. A missing
 manifest, or a section with no commands, is a failure: \"nothing to run\" is not
 \"verified\".
@@ -52,7 +52,7 @@ exit: 0 every selected command passed, 1 a command failed or nothing could be
       run, 2 usage error
 ";
 
-const MANIFEST: &str = ".hearth/environment.json";
+const MANIFEST: &str = ".agent-evolution/environment.json";
 const HUMAN_OUTPUT_BYTES: i64 = 4096;
 const HUMAN_OUTPUT_LINES: i64 = 80;
 
@@ -169,12 +169,15 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         index += 1;
         let Some(raw) = arg.strip_prefix("--") else {
             if arg == "-h" || arg == "-help" || arg == "-?" {
-                let _ = writeln!(stderr, "hearth verify: use -h or --help\n\n{USAGE}");
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution verify: use -h or --help\n\n{USAGE}"
+                );
                 return Err(EXIT_USAGE);
             }
             let _ = writeln!(
                 stderr,
-                "hearth verify: unexpected argument {:?}\n\n{USAGE}",
+                "agent-evolution verify: unexpected argument {:?}\n\n{USAGE}",
                 one_line(arg)
             );
             return Err(EXIT_USAGE);
@@ -187,7 +190,10 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
         match name {
             "json" | "dry-run" | "remote-check" => {
                 if inline.is_some() {
-                    let _ = writeln!(stderr, "hearth verify: --{name} takes no value\n\n{USAGE}");
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution verify: --{name} takes no value\n\n{USAGE}"
+                    );
                     return Err(EXIT_USAGE);
                 }
                 match name {
@@ -219,7 +225,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
             "ssh-port" => {
                 let raw = value(name, inline, args, &mut index, stderr)?;
                 ssh_port = Some(crate::remote::parse_port(&raw).map_err(|err| {
-                    let _ = writeln!(stderr, "hearth verify: {err}\n\n{USAGE}");
+                    let _ = writeln!(stderr, "agent-evolution verify: {err}\n\n{USAGE}");
                     EXIT_USAGE
                 })?);
             }
@@ -230,7 +236,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if only.is_some() {
                     let _ = writeln!(
                         stderr,
-                        "hearth verify: only one --only may be given\n\n{USAGE}"
+                        "agent-evolution verify: only one --only may be given\n\n{USAGE}"
                     );
                     return Err(EXIT_USAGE);
                 }
@@ -238,7 +244,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 only = Some(Section::parse(&raw).ok_or_else(|| {
                     let _ = writeln!(
                         stderr,
-                        "hearth verify: --only must be test, lint or build, not {:?}\n\n{USAGE}",
+                        "agent-evolution verify: --only must be test, lint or build, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     EXIT_USAGE
@@ -249,7 +255,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 let parsed: i64 = raw.parse().map_err(|_| {
                     let _ = writeln!(
                         stderr,
-                        "hearth verify: --timeout-ms must be an integer, not {:?}\n\n{USAGE}",
+                        "agent-evolution verify: --timeout-ms must be an integer, not {:?}\n\n{USAGE}",
                         one_line(&raw)
                     );
                     EXIT_USAGE
@@ -257,18 +263,21 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
                 if !(1..=600_000).contains(&parsed) {
                     let _ = writeln!(
                         stderr,
-                        "hearth verify: --timeout-ms must be 1..600000, not {parsed}\n\n{USAGE}"
+                        "agent-evolution verify: --timeout-ms must be 1..600000, not {parsed}\n\n{USAGE}"
                     );
                     return Err(EXIT_USAGE);
                 }
                 timeout_ms = Some(parsed);
             }
             "help" => {
-                let _ = writeln!(stderr, "hearth verify: use --help for usage");
+                let _ = writeln!(stderr, "agent-evolution verify: use --help for usage");
                 return Err(EXIT_USAGE);
             }
             other => {
-                let _ = writeln!(stderr, "hearth verify: unknown flag --{other}\n\n{USAGE}");
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution verify: unknown flag --{other}\n\n{USAGE}"
+                );
                 return Err(EXIT_USAGE);
             }
         }
@@ -277,7 +286,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> Result<Options, i32> {
     if remote_check && dry_run {
         let _ = writeln!(
             stderr,
-            "hearth verify: --remote-check and --dry-run cannot be combined\n\n{USAGE}"
+            "agent-evolution verify: --remote-check and --dry-run cannot be combined\n\n{USAGE}"
         );
         return Err(EXIT_USAGE);
     }
@@ -311,7 +320,7 @@ fn value(
         if value.is_empty() {
             let _ = writeln!(
                 stderr,
-                "hearth verify: --{name} needs a non-empty value\n\n{USAGE}"
+                "agent-evolution verify: --{name} needs a non-empty value\n\n{USAGE}"
             );
             return Err(EXIT_USAGE);
         }
@@ -325,24 +334,27 @@ fn value(
         Some(_) => {
             let _ = writeln!(
                 stderr,
-                "hearth verify: --{name} needs a non-empty value\n\n{USAGE}"
+                "agent-evolution verify: --{name} needs a non-empty value\n\n{USAGE}"
             );
             Err(EXIT_USAGE)
         }
         None => {
-            let _ = writeln!(stderr, "hearth verify: --{name} needs a value\n\n{USAGE}");
+            let _ = writeln!(
+                stderr,
+                "agent-evolution verify: --{name} needs a value\n\n{USAGE}"
+            );
             Err(EXIT_USAGE)
         }
     }
 }
 
 fn load_config(stderr: &mut dyn Write) -> Result<Config, i32> {
-    let path = hearth_config::default_path().map_err(|err| {
-        let _ = writeln!(stderr, "hearth verify: config: {err}");
+    let path = agent_evolution_config::default_path().map_err(|err| {
+        let _ = writeln!(stderr, "agent-evolution verify: config: {err}");
         EXIT_FAILURE
     })?;
     let cfg = Config::load(&path).map_err(|err| {
-        let _ = writeln!(stderr, "hearth verify: config: {err}");
+        let _ = writeln!(stderr, "agent-evolution verify: config: {err}");
         EXIT_FAILURE
     })?;
     if let Err(err) = cfg.validate() {
@@ -350,7 +362,7 @@ fn load_config(stderr: &mut dyn Write) -> Result<Config, i32> {
         // tolerates so an old config cannot make every command unusable. The
         // same tolerance here keeps `verify` from becoming the exception.
         if !err.message().contains("mcp") {
-            let _ = writeln!(stderr, "hearth verify: config: {err}");
+            let _ = writeln!(stderr, "agent-evolution verify: config: {err}");
             return Err(EXIT_FAILURE);
         }
     }
@@ -394,7 +406,7 @@ fn build_shell(
     cfg: &Config,
     workspace: &str,
     mode: Mode,
-    remote: Option<&hearth_tool::RemoteShell>,
+    remote: Option<&agent_evolution_tool::RemoteShell>,
 ) -> Result<ShellTool, String> {
     let mut spec = SandboxSpec::new(mode);
     spec.workspace = workspace.to_string();
@@ -402,8 +414,9 @@ fn build_shell(
     spec.extra_read = grants.read;
     spec.extra_write = grants.write;
     spec.allow_net = grants.allow_net;
-    let enforcer: Arc<dyn hearth_sandbox::Enforcer> = Arc::from(
-        hearth_sandbox::new(spec, None).map_err(|err| format!("sandbox: {}", err.message()))?,
+    let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> = Arc::from(
+        agent_evolution_sandbox::new(spec, None)
+            .map_err(|err| format!("sandbox: {}", err.message()))?,
     );
     let mut shell =
         ShellTool::new(DefaultLimits).with_sandbox(crate::exec_sandbox::tool_sandbox(enforcer));
@@ -474,7 +487,7 @@ fn run_command(
     }
 }
 
-fn remote_report(remote: Option<&hearth_tool::RemoteShell>) -> Option<RemoteReport> {
+fn remote_report(remote: Option<&agent_evolution_tool::RemoteShell>) -> Option<RemoteReport> {
     remote.map(|remote| RemoteReport {
         target: remote.target().to_string(),
         workspace: remote.workspace().to_string(),
@@ -487,7 +500,7 @@ fn error_report(
     sandbox: String,
     dry_run: bool,
     error: String,
-    remote: Option<&hearth_tool::RemoteShell>,
+    remote: Option<&agent_evolution_tool::RemoteShell>,
 ) -> VerifyReport {
     VerifyReport {
         workspace,
@@ -504,7 +517,7 @@ fn error_report(
 
 fn finish_remote_check(
     workspace: &str,
-    remote: Option<&hearth_tool::RemoteShell>,
+    remote: Option<&agent_evolution_tool::RemoteShell>,
     result: Result<(), String>,
     json: bool,
     stdout: &mut dyn Write,
@@ -530,7 +543,7 @@ fn finish_remote_check(
     }
 
     if let Some(error) = &report.error {
-        let _ = writeln!(stderr, "hearth verify: {error}");
+        let _ = writeln!(stderr, "agent-evolution verify: {error}");
         return EXIT_FAILURE;
     }
     match remote {
@@ -563,7 +576,10 @@ fn finish(
     if !options.session.is_empty() {
         if let Some(dir) = &options.data_dir {
             if let Err(error) = crate::delivery::record(dir, &options.session, "verify", &report) {
-                let _ = writeln!(stderr, "hearth verify: report not recorded: {error}");
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution verify: report not recorded: {error}"
+                );
             }
         }
     }
@@ -572,7 +588,7 @@ fn finish(
         return if write == EXIT_OK { code } else { write };
     }
     if let Some(error) = &report.error {
-        let _ = writeln!(stderr, "hearth verify: {error}");
+        let _ = writeln!(stderr, "agent-evolution verify: {error}");
         return code;
     }
 
@@ -661,7 +677,7 @@ fn execute(
             Err(error) => {
                 let _ = writeln!(
                     stderr,
-                    "hearth verify: cannot resolve the data directory: {error}"
+                    "agent-evolution verify: cannot resolve the data directory: {error}"
                 );
                 return EXIT_FAILURE;
             }
@@ -670,14 +686,14 @@ fn execute(
     let mode = match resolve_sandbox(&options.sandbox, cfg) {
         Ok(mode) => mode,
         Err(error) => {
-            let _ = writeln!(stderr, "hearth verify: {error}\n\n{USAGE}");
+            let _ = writeln!(stderr, "agent-evolution verify: {error}\n\n{USAGE}");
             return EXIT_USAGE;
         }
     };
     let workspace = match resolve_workspace(&options.workspace) {
         Ok(workspace) => workspace,
         Err(error) => {
-            let _ = writeln!(stderr, "hearth verify: {error}");
+            let _ = writeln!(stderr, "agent-evolution verify: {error}");
             return EXIT_FAILURE;
         }
     };
@@ -692,7 +708,7 @@ fn execute(
     ) {
         Ok(remote) => remote,
         Err(error) => {
-            let _ = writeln!(stderr, "hearth verify: {error}\n\n{USAGE}");
+            let _ = writeln!(stderr, "agent-evolution verify: {error}\n\n{USAGE}");
             return EXIT_USAGE;
         }
     };
@@ -700,7 +716,7 @@ fn execute(
         let Some(remote) = remote.as_ref() else {
             let _ = writeln!(
                 stderr,
-                "hearth verify: --remote-check needs --ssh and --ssh-workspace\n\n{USAGE}"
+                "agent-evolution verify: --remote-check needs --ssh and --ssh-workspace\n\n{USAGE}"
             );
             return EXIT_USAGE;
         };
@@ -719,7 +735,7 @@ fn execute(
     if let Some(remote) = &remote {
         let _ = writeln!(
             stderr,
-            "hearth verify: remote shell on {} at {}; the local workspace is only where the manifest was read",
+            "agent-evolution verify: remote shell on {} at {}; the local workspace is only where the manifest was read",
             remote.target(),
             remote.workspace()
         );
@@ -811,7 +827,7 @@ fn execute(
     let tool = match build_shell(cfg, &workspace, mode, remote.as_ref()) {
         Ok(tool) => tool,
         Err(error) => {
-            let _ = writeln!(stderr, "hearth verify: {error}");
+            let _ = writeln!(stderr, "agent-evolution verify: {error}");
             return EXIT_FAILURE;
         }
     };
@@ -898,11 +914,11 @@ mod tests {
                 .expect("clock")
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "hearth-verify-test-{}-{tag}-{unique}-{}",
+                "agent-evolution-verify-test-{}-{tag}-{unique}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::SeqCst)
             ));
-            fs::create_dir_all(path.join(".hearth")).expect("workspace");
+            fs::create_dir_all(path.join(".agent-evolution")).expect("workspace");
             Self { path }
         }
 
@@ -1135,7 +1151,8 @@ mod tests {
 
     #[test]
     fn remote_check_json_is_one_fact_not_a_verify_report() {
-        let remote = hearth_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote");
+        let remote =
+            agent_evolution_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote");
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = finish_remote_check(
@@ -1158,7 +1175,8 @@ mod tests {
 
     #[test]
     fn remote_check_failure_is_json_and_sets_exit_one() {
-        let remote = hearth_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote");
+        let remote =
+            agent_evolution_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote");
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = finish_remote_check(
@@ -1187,7 +1205,8 @@ mod tests {
 
     #[test]
     fn remote_check_human_success_names_both_sides() {
-        let remote = hearth_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote");
+        let remote =
+            agent_evolution_tool::RemoteShell::new("deploy@host", "/srv/repo").expect("remote");
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = finish_remote_check(
@@ -1334,7 +1353,7 @@ mod tests {
         assert_eq!(code, 1);
         assert!(stdout.is_empty(), "{stdout}");
         assert!(
-            stderr.contains("no environment manifest at .hearth/environment.json"),
+            stderr.contains("no environment manifest at .agent-evolution/environment.json"),
             "{stderr}"
         );
     }

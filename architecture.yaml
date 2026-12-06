@@ -1,4 +1,4 @@
-# architecture.yaml — the crate-layer map for hearth.
+# architecture.yaml — the crate-layer map for agent-evolution.
 #
 # Cargo can see that a dependency exists; it cannot see that the dependency
 # points the wrong way. This file supplies the missing half: a layer per crate,
@@ -10,17 +10,17 @@
 version: 1
 
 layers:
-  L0: [hearth-core, hearth-config]
-  L1: [hearth-exec, hearth-sandbox, hearth-mcp, hearth-skill, hearth-net, hearth-experts, hearth-workbench]
-  L2: [hearth-session, hearth-llm, hearth-tool, hearth-protocol, hearth-agent, hearth-store, hearth-import, hearth-subagent, hearth-goal, hearth-schedule, hearth-market, hearth-plugin, hearth-team, hearth-context]
-  L3: [hearth-server, hearth-runtime, hearth-cli]
+  L0: [agent-evolution-core, agent-evolution-config]
+  L1: [agent-evolution-exec, agent-evolution-sandbox, agent-evolution-mcp, agent-evolution-skill, agent-evolution-net, agent-evolution-experts, agent-evolution-workbench]
+  L2: [agent-evolution-session, agent-evolution-llm, agent-evolution-tool, agent-evolution-protocol, agent-evolution-agent, agent-evolution-store, agent-evolution-import, agent-evolution-subagent, agent-evolution-goal, agent-evolution-schedule, agent-evolution-market, agent-evolution-plugin, agent-evolution-team, agent-evolution-context]
+  L3: [agent-evolution-server, agent-evolution-runtime, agent-evolution-cli]
 
 # Same-layer edges the layer rule cannot judge but §2 forbids outright.
-# hearth-core is the vocabulary every crate shares, so it may import no other
-# hearth crate; hearth-llm must not know that sessions exist.
+# agent-evolution-core is the vocabulary every crate shares, so it may import no other
+# agent-evolution crate; agent-evolution-llm must not know that sessions exist.
 forbidden_edges:
-  - [hearth-core, hearth-config]
-  - [hearth-llm, hearth-session]
+  - [agent-evolution-core, agent-evolution-config]
+  - [agent-evolution-llm, agent-evolution-session]
 
 # Tooling artifacts, never crates.
 ignore_dirs: [.git, target, node_modules]

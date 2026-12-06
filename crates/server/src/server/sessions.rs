@@ -1,7 +1,7 @@
 //! Session list, detail, event window, fork, archive, delete, and rename routes.
 
 use super::*;
-use hearth_goal::{Goal, Status, StopReason};
+use agent_evolution_goal::{Goal, Status, StopReason};
 
 /// The three goal routes share one translation from a log problem to a status:
 /// a missing log is 404, an unreadable one is 500. Two routes disagreeing about
@@ -89,7 +89,7 @@ fn control_failure(problem: crate::control_route::Problem) -> ApiFailure {
 }
 
 /// One path segment a team or board name may be. Deliberately narrower than
-/// `hearth-team::valid_name`: no dot, so `..` cannot be expressed at all, and
+/// `agent-evolution-team::valid_name`: no dot, so `..` cannot be expressed at all, and
 /// no uppercase, because board names are timestamps and slugs.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
@@ -148,7 +148,7 @@ impl Server {
             pending: HashMap::new(),
             answered: HashSet::new(),
             idem: HashMap::new(),
-            inbox: hearth_agent::Inbox::default(),
+            inbox: agent_evolution_agent::Inbox::default(),
         };
         let mut saw_event = false;
         visit_values(&read_path, |value| {
@@ -244,17 +244,17 @@ impl Server {
     ///
     /// Two of its three vocabulary sections are filled here rather than by the
     /// caller, because this crate is where they live: the event types are
-    /// `hearth_core::EventType::ALL` and the routes are [`crate::ROUTES`]. A
+    /// `agent_evolution_core::EventType::ALL` and the routes are [`crate::ROUTES`]. A
     /// caller that had to remember them would eventually not, and the panel
     /// would say "0 event types" on a build that writes thirty-three — which
     /// reads as "this build is broken", not "someone forgot a line".
     ///
     /// `tools` is *not* filled here: listing them means building the tool
-    /// objects, and `hearth-tool` is a layer above this one. Whoever wired the
+    /// objects, and `agent-evolution-tool` is a layer above this one. Whoever wired the
     /// tools is the only party that knows what it registered.
     pub(super) fn capability_report(&self) -> crate::capabilities::Report {
         let mut report = self.shared.options.capabilities.clone();
-        report.events = hearth_core::EventType::ALL
+        report.events = agent_evolution_core::EventType::ALL
             .iter()
             .map(|typ| typ.as_str().to_string())
             .collect();
@@ -351,7 +351,7 @@ impl Server {
         // embedded without that snapshot answers 200 with `available:false`,
         // because "I cannot describe my line" is a fact, not a missing route.
         //
-        // The write half is deliberately a trait from `hearth-cli`: this crate
+        // The write half is deliberately a trait from `agent-evolution-cli`: this crate
         // checks the HTTP shape, never reads a config or a token file, and maps
         // "needs a credential" to 409 so the panel can say what to do next.
         if segments.first().copied() == Some("providers") {
@@ -483,7 +483,7 @@ impl Server {
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
         }
-        // A window on what `hearth team run` left behind: two GETs that read
+        // A window on what `agent-evolution team run` left behind: two GETs that read
         // files and start nothing. It sits beside `capabilities` for the same
         // reason -- it describes the machine, not one session log -- and it
         // answers on a machine that has never run a team, because "no boards"
@@ -528,14 +528,14 @@ impl Server {
             return match request.method.as_str() {
                 "GET" => Ok(Response::json(
                     200,
-                    &hearth_protocol::WorkbenchCatalog {
+                    &agent_evolution_protocol::WorkbenchCatalog {
                         workbenches: self.shared.options.workbenches.clone(),
                     },
                 )),
                 _ => Err(method_not_allowed("GET")),
             };
         }
-        // Scheduled tasks: what `hearth schedule add` recorded, plus each rule's
+        // Scheduled tasks: what `agent-evolution schedule add` recorded, plus each rule's
         // next occurrence. Beside `teams` and `presents` for the same reason --
         // it describes the machine, not one session log -- and it answers on a
         // box that has never scheduled anything, because "no tasks" is a fact.
@@ -615,7 +615,7 @@ impl Server {
                 (1, "GET") => {
                     let scope = request
                         .query("scope")
-                        .unwrap_or(hearth_protocol::memory_scope::GLOBAL);
+                        .unwrap_or(agent_evolution_protocol::memory_scope::GLOBAL);
                     let workspace = request.query("workspace").unwrap_or("");
                     crate::memory_route::report(&data_dir, scope, workspace)
                         .map(|report| Response::json(200, &report))
@@ -876,7 +876,7 @@ impl Server {
     ///
     /// Read-only in the strict sense: `goal_route::read` opens the file for
     /// reading and creates nothing, which matters because
-    /// `hearth_session::Store::open` would create the file it cannot find and a
+    /// `agent_evolution_session::Store::open` would create the file it cannot find and a
     /// GET must not manufacture a session. A goal that was never set is
     /// `{"goal":null}` -- a fact, not a 404; only a missing log is a 404.
     pub(super) fn handle_goal(&self, id: &str) -> ApiResult<Response> {
@@ -918,7 +918,9 @@ impl Server {
                 "goal text exceeds {MAX_TEXT} bytes"
             )));
         }
-        let max_rounds = body.max_rounds.unwrap_or(hearth_goal::DEFAULT_MAX_ROUNDS);
+        let max_rounds = body
+            .max_rounds
+            .unwrap_or(agent_evolution_goal::DEFAULT_MAX_ROUNDS);
         if max_rounds == 0 {
             return Err(ApiFailure::new(
                 422,
@@ -941,7 +943,7 @@ impl Server {
                 "this session already pursues an active goal",
             ));
         }
-        let goal_id = hearth_core::new_id().map_err(|error| {
+        let goal_id = agent_evolution_core::new_id().map_err(|error| {
             ApiFailure::new(
                 500,
                 code::INTERNAL,
@@ -949,10 +951,10 @@ impl Server {
             )
         })?;
         let goal = Goal::new(goal_id, text, max_rounds);
-        hearth_goal::validate(&goal).map_err(|error| {
+        agent_evolution_goal::validate(&goal).map_err(|error| {
             ApiFailure::new(422, code::UNPROCESSABLE, error.message().to_string())
         })?;
-        let event = hearth_goal::goal_created(id, &goal);
+        let event = agent_evolution_goal::goal_created(id, &goal);
         self.append_locked(id, &event).map_err(|error| {
             ApiFailure::new(
                 500,
@@ -1009,7 +1011,7 @@ impl Server {
                 "this session has no active goal to end",
             ));
         };
-        let event = hearth_goal::goal_ended(id, &goal, reason, note);
+        let event = agent_evolution_goal::goal_ended(id, &goal, reason, note);
         self.append_locked(id, &event).map_err(|error| {
             ApiFailure::new(
                 500,
@@ -1069,7 +1071,7 @@ impl Server {
         let _slot = self.session_lock(id);
         let _guard = lock_slot(&_slot);
         let state = self.fold_session(id).map_err(fold_failure)?;
-        let Some(event) = hearth_agent::inbox::remove(id, &state.inbox, message_id) else {
+        let Some(event) = agent_evolution_agent::inbox::remove(id, &state.inbox, message_id) else {
             return Err(ApiFailure::new(
                 404,
                 code::NOT_FOUND,
@@ -1149,7 +1151,7 @@ impl Server {
             ));
         }
         let Some(event) =
-            hearth_agent::inbox::move_item(id, &state.inbox, message_id, body.to_index)
+            agent_evolution_agent::inbox::move_item(id, &state.inbox, message_id, body.to_index)
         else {
             return Err(ApiFailure::new(
                 404,
@@ -1209,7 +1211,7 @@ impl Server {
                 },
             ));
         }
-        let event = hearth_agent::inbox::set_paused(id, body.paused);
+        let event = agent_evolution_agent::inbox::set_paused(id, body.paused);
         let seq = self.append_locked(id, &event).map_err(|error| {
             ApiFailure::new(
                 500,
@@ -1356,7 +1358,7 @@ impl Server {
 
     /// `GET /api/sessions/{id}/checkpoints`.
     ///
-    /// A missing `.hearth/checkpoints` directory is an empty list; a directory
+    /// A missing `.agent-evolution/checkpoints` directory is an empty list; a directory
     /// that exists but cannot be read is a diagnostic, because those are
     /// different facts and one of them means "your snapshots are still there".
     pub(super) fn handle_checkpoints(&self, id: &str) -> ApiResult<Response> {
@@ -1746,14 +1748,15 @@ impl Server {
                 "this server has no process runner for subagents",
             ));
         };
-        let nodes = hearth_subagent::list::descendants(&self.shared.options.data_dir, parent)
-            .map_err(|error| {
-                ApiFailure::new(
-                    500,
-                    code::LOG_READ_FAILED,
-                    format!("the subagent tree could not be read: {}", error.message()),
-                )
-            })?;
+        let nodes =
+            agent_evolution_subagent::list::descendants(&self.shared.options.data_dir, parent)
+                .map_err(|error| {
+                    ApiFailure::new(
+                        500,
+                        code::LOG_READ_FAILED,
+                        format!("the subagent tree could not be read: {}", error.message()),
+                    )
+                })?;
         let mut names = std::collections::BTreeSet::new();
         let mut stack = nodes;
         while let Some(node) = stack.pop() {
@@ -1762,18 +1765,18 @@ impl Server {
             }
             stack.extend(node.children);
         }
-        let name = hearth_subagent::names::reserve(&names, None)
+        let name = agent_evolution_subagent::names::reserve(&names, None)
             .map_err(|error| ApiFailure::new(500, code::INTERNAL, error.message()))?;
         // A child id is not a session id: subagent paths enforce the
         // `<stamp>-<hex>` shape, and a session-shaped `s_…` id would be refused
-        // by `hearth subagent start` after the catalog row had already been
+        // by `agent-evolution subagent start` after the catalog row had already been
         // written. Mint the child-shaped id here, from the same rule the
         // subagent runner uses.
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as i64)
             .unwrap_or(0);
-        let child = hearth_subagent::new_child_id(now_ms)
+        let child = agent_evolution_subagent::new_child_id(now_ms)
             .map_err(|error| ApiFailure::new(500, code::INTERNAL, error.message()))?;
         let request = crate::control_route::SubagentSpawnRequest {
             prompt,
@@ -1782,9 +1785,11 @@ impl Server {
         let reply = admin
             .spawn_subagent(parent, &child, &name, &request)
             .map_err(control_failure)?;
-        let entry =
-            hearth_subagent::CatalogEntry::new(child.clone(), hearth_subagent::Mode::OneShot)
-                .with_name(name.clone());
+        let entry = agent_evolution_subagent::CatalogEntry::new(
+            child.clone(),
+            agent_evolution_subagent::Mode::OneShot,
+        )
+        .with_name(name.clone());
         let mut event = Event::new(
             parent,
             EventType::SUBAGENT_CATALOG,
@@ -1819,13 +1824,13 @@ impl Server {
         if !valid_session_id(parent) || !self.session_path(parent).is_file() {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
         }
-        if !hearth_subagent::is_child_id(child) {
+        if !agent_evolution_subagent::is_child_id(child) {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such child"));
         }
         let mode = crate::control_route::child_mode(&self.shared.options.data_dir, parent, child)
             .map_err(control_failure)?
             .ok_or_else(|| ApiFailure::new(404, code::NOT_FOUND, "no such child"))?;
-        if mode != hearth_subagent::Mode::Continuable {
+        if mode != agent_evolution_subagent::Mode::Continuable {
             return Err(ApiFailure::new(
                 409,
                 code::CONFLICT,
@@ -1835,7 +1840,8 @@ impl Server {
         // The catalog row can outlive the log (a child log deleted by hand).
         // A prompt process that can only fail is a 409 here, not a 202 that
         // sends the operator to a log file to discover it.
-        if !hearth_subagent::child_log_path(&self.shared.options.data_dir, child).is_file() {
+        if !agent_evolution_subagent::child_log_path(&self.shared.options.data_dir, child).is_file()
+        {
             return Err(ApiFailure::new(
                 409,
                 code::CONFLICT,
@@ -1887,7 +1893,7 @@ impl Server {
         if !valid_session_id(parent) || !self.session_path(parent).is_file() {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
         }
-        if !hearth_subagent::is_child_id(child) {
+        if !agent_evolution_subagent::is_child_id(child) {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such child"));
         }
         let related =
@@ -1896,8 +1902,8 @@ impl Server {
         if !related {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such child"));
         }
-        hearth_subagent::cancel_file::request(&self.shared.options.data_dir, child).map_err(
-            |error| {
+        agent_evolution_subagent::cancel_file::request(&self.shared.options.data_dir, child)
+            .map_err(|error| {
                 ApiFailure::new(
                     500,
                     code::INTERNAL,
@@ -1906,8 +1912,7 @@ impl Server {
                         error.message()
                     ),
                 )
-            },
-        )?;
+            })?;
         Ok(Response::json(
             200,
             &serde_json::json!({"child": child, "requested": true}),

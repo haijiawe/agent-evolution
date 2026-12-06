@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { HearthClient } from '../../api/client';
+import type { AgentEvolutionClient } from '../../api/client';
 import type { IndexReport } from '../../api/index';
 import { interact, mount, waitFor, type Mounted } from '../../test/render';
 import { IndexSection } from './IndexSection';
@@ -14,7 +14,7 @@ afterEach(() => {
 function report(overrides: Partial<IndexReport> = {}): IndexReport {
   return {
     available: true,
-    db: 'C:\\Users\\test\\.hearth\\index.db',
+    db: 'C:\\Users\\test\\.agent-evolution\\index.db',
     mode: 'read-only',
     stats: { sessions: 7, events: 91, bytes: 4096 },
     message: '',
@@ -27,7 +27,7 @@ describe('IndexSection', () => {
     const client = {
       indexStats: vi.fn(() => Promise.resolve(report())),
       rebuildIndex: vi.fn(),
-    } as unknown as HearthClient;
+    } as unknown as AgentEvolutionClient;
     live = mount(<IndexSection client={client} />);
     await waitFor(() => live!.container.querySelector('[data-testid="settings-index-summary"]') !== null);
 
@@ -45,7 +45,7 @@ describe('IndexSection', () => {
       rebuildIndex: vi.fn(() =>
         Promise.resolve(report({ mode: 'rebuilt', stats: { sessions: 8, events: 100, bytes: 8192 } })),
       ),
-    } as unknown as HearthClient;
+    } as unknown as AgentEvolutionClient;
     live = mount(<IndexSection client={client} />);
     await waitFor(() => live!.container.querySelector('[data-testid="settings-index-missing"]') !== null);
 
@@ -62,9 +62,9 @@ describe('IndexSection', () => {
 
   it('does not paint a read failure as a missing index', async () => {
     const client = {
-      indexStats: vi.fn<HearthClient['indexStats']>().mockRejectedValue(new Error('connection reset')),
+      indexStats: vi.fn<AgentEvolutionClient['indexStats']>().mockRejectedValue(new Error('connection reset')),
       rebuildIndex: vi.fn(),
-    } as unknown as HearthClient;
+    } as unknown as AgentEvolutionClient;
     live = mount(<IndexSection client={client} />);
     await waitFor(() => live!.container.querySelector('[data-testid="settings-index-error"]') !== null);
 
@@ -75,11 +75,11 @@ describe('IndexSection', () => {
   });
 
   it('keeps the last totals visible when a rebuild fails', async () => {
-    const rebuild = vi.fn<HearthClient['rebuildIndex']>().mockRejectedValue(new Error('database is locked'));
+    const rebuild = vi.fn<AgentEvolutionClient['rebuildIndex']>().mockRejectedValue(new Error('database is locked'));
     const client = {
       indexStats: vi.fn(() => Promise.resolve(report())),
       rebuildIndex: rebuild,
-    } as unknown as HearthClient;
+    } as unknown as AgentEvolutionClient;
     live = mount(<IndexSection client={client} />);
     await waitFor(() => live!.container.querySelector('[data-testid="settings-index-summary"]') !== null);
 

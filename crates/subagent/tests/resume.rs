@@ -7,10 +7,10 @@ mod common;
 
 use std::sync::Arc;
 
+use agent_evolution_agent::Cancel;
+use agent_evolution_subagent::{CallContext, Delivery, Mode, Options, Runner};
+use agent_evolution_tool::Call;
 use common::*;
-use hearth_agent::Cancel;
-use hearth_subagent::{CallContext, Delivery, Mode, Options, Runner};
-use hearth_tool::Call;
 
 const FIXED_NOW_MS: i64 = 1_777_863_721_000;
 
@@ -35,7 +35,7 @@ fn ctx(dir: &TempDir) -> CallContext {
     }
 }
 
-fn child_events(dir: &TempDir, id: &str) -> Vec<hearth_core::Event> {
+fn child_events(dir: &TempDir, id: &str) -> Vec<agent_evolution_core::Event> {
     read_events_at(&dir.sessions().join(format!("{id}.jsonl")))
 }
 
@@ -177,7 +177,7 @@ fn resuming_an_unknown_child_is_a_reported_failure_not_a_panic() {
     // admitted and then failed while running.
     assert_eq!(
         res.code,
-        hearth_subagent::error_code::Code::NotResumable.as_str()
+        agent_evolution_subagent::error_code::Code::NotResumable.as_str()
     );
     assert!(
         res.output.contains("no such child session"),
@@ -218,7 +218,7 @@ fn a_child_remembers_its_depth_across_a_cold_resume() {
     let events = child_events(&dir, &first.id);
     let head = events
         .iter()
-        .find(|e| e.typ == hearth_core::EventType::SESSION_START.as_str())
+        .find(|e| e.typ == agent_evolution_core::EventType::SESSION_START.as_str())
         .and_then(|e| e.payload.clone())
         .expect("session/start payload");
     assert_eq!(head["delegationDepth"], serde_json::json!(1));
@@ -281,7 +281,7 @@ fn a_spawned_child_leaves_its_settlement_in_the_parent_queue() {
         };
 
         let provider = std::sync::Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
-            hearth_llm::Delta {
+            agent_evolution_llm::Delta {
                 text: "the child is done".into(),
                 stop_reason: Some("stop".into()),
                 ..Default::default()
@@ -306,9 +306,11 @@ fn a_spawned_child_leaves_its_settlement_in_the_parent_queue() {
         // a test that hangs forever is worse than one that fails.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let store =
-                hearth_session::Store::open(&parent_log, hearth_session::Options::default())
-                    .expect("parent store");
+            let store = agent_evolution_session::Store::open(
+                &parent_log,
+                agent_evolution_session::Options::default(),
+            )
+            .expect("parent store");
             let mut events = Vec::new();
             store
                 .read_from(0, |ev| {
@@ -316,7 +318,7 @@ fn a_spawned_child_leaves_its_settlement_in_the_parent_queue() {
                     Ok(())
                 })
                 .expect("read parent log");
-            let inbox = hearth_agent::inbox::fold(&events);
+            let inbox = agent_evolution_agent::inbox::fold(&events);
             if let Some(msg) = inbox.next_turn.first() {
                 assert!(
                     msg.text.contains("the child is done"),
@@ -373,19 +375,22 @@ fn a_background_delegation_answers_later_through_the_queue() {
     std::fs::create_dir_all(dir.sessions()).expect("sessions dir");
     let parent_log = dir.sessions().join("parent.jsonl");
     {
-        let store = hearth_session::Store::open(&parent_log, hearth_session::Options::default())
-            .expect("parent store");
+        let store = agent_evolution_session::Store::open(
+            &parent_log,
+            agent_evolution_session::Options::default(),
+        )
+        .expect("parent store");
         store
-            .append(&hearth_core::Event::new(
+            .append(&agent_evolution_core::Event::new(
                 "parent",
-                hearth_core::EventType::SESSION_START,
+                agent_evolution_core::EventType::SESSION_START,
                 Some(serde_json::json!({"workspace": "w", "model": "test-model", "startedBy": "cli"})),
             ))
             .expect("append");
     }
 
     let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
-        hearth_llm::Delta {
+        agent_evolution_llm::Delta {
             text: "background answer".into(),
             stop_reason: Some("stop".into()),
             ..Default::default()
@@ -439,8 +444,11 @@ fn a_background_delegation_answers_later_through_the_queue() {
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let store = hearth_session::Store::open(&parent_log, hearth_session::Options::default())
-            .expect("parent store");
+        let store = agent_evolution_session::Store::open(
+            &parent_log,
+            agent_evolution_session::Options::default(),
+        )
+        .expect("parent store");
         let mut events = Vec::new();
         store
             .read_from(0, |ev| {
@@ -448,7 +456,7 @@ fn a_background_delegation_answers_later_through_the_queue() {
                 Ok(())
             })
             .expect("read");
-        let inbox = hearth_agent::inbox::fold(&events);
+        let inbox = agent_evolution_agent::inbox::fold(&events);
         if let Some(msg) = inbox.next_turn.first() {
             assert!(
                 msg.text.contains("background answer"),

@@ -143,7 +143,7 @@ describe('applyTheme', () => {
       { document, matchMedia: () => ({ matches: true }) as MediaQueryList },
     );
     expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(document.documentElement.style.getPropertyValue('--hearth-font-size-text')).toBe('12px');
-    expect(document.documentElement.style.getPropertyValue('--hearth-font-size-terminal')).toBe('16px');
+    expect(document.documentElement.style.getPropertyValue('--agent-evolution-font-size-text')).toBe('12px');
+    expect(document.documentElement.style.getPropertyValue('--agent-evolution-font-size-terminal')).toBe('16px');
   });
 });

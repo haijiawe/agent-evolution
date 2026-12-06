@@ -2,11 +2,11 @@
 //! server; run with:
 //!
 //! ```powershell
-//! $env:HEARTH_SSH_TEST_TARGET='hearth@127.0.0.1'
-//! $env:HEARTH_SSH_TEST_WORKSPACE='/workspace'
-//! $env:HEARTH_SSH_TEST_PORT='2222'
-//! $env:HEARTH_SSH_TEST_IDENTITY='C:\hearth-target\hearth-ssh-fs\id_ed25519'
-//! cargo test -p hearth-tool --test remote_fs_live -- --ignored
+//! $env:AGENT_EVOLUTION_SSH_TEST_TARGET='agent-evolution@127.0.0.1'
+//! $env:AGENT_EVOLUTION_SSH_TEST_WORKSPACE='/workspace'
+//! $env:AGENT_EVOLUTION_SSH_TEST_PORT='2222'
+//! $env:AGENT_EVOLUTION_SSH_TEST_IDENTITY='C:\agent-evolution-target\agent-evolution-ssh-fs\id_ed25519'
+//! cargo test -p agent-evolution-tool --test remote_fs_live -- --ignored
 //! ```
 //!
 //! The test proves the operations run in the remote directory and refuse a
@@ -16,21 +16,24 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use hearth_exec::Pipe;
-use hearth_tool::builtin::{
+use agent_evolution_exec::Pipe;
+use agent_evolution_tool::builtin::{
     RemoteBrowserCheck, RemoteEnvironmentTool, RemoteFs, RemoteFsEdit, RemoteFsGlob, RemoteFsGrep,
     RemoteFsRead, RemoteFsReadImage, RemoteFsWrite, RemotePresentTool, RemoteWorktreeTool,
 };
-use hearth_tool::truncate::DefaultLimits;
-use hearth_tool::{Call, RemoteSandbox, RemoteShell, Tool};
+use agent_evolution_tool::truncate::DefaultLimits;
+use agent_evolution_tool::{Call, RemoteSandbox, RemoteShell, Tool};
 use serde_json::json;
 
 fn remote() -> (RemoteShell, String) {
-    let target = std::env::var("HEARTH_SSH_TEST_TARGET").expect("HEARTH_SSH_TEST_TARGET");
-    let workspace = std::env::var("HEARTH_SSH_TEST_WORKSPACE").expect("HEARTH_SSH_TEST_WORKSPACE");
-    let identity = std::env::var("HEARTH_SSH_TEST_IDENTITY").expect("HEARTH_SSH_TEST_IDENTITY");
-    let port: u16 = std::env::var("HEARTH_SSH_TEST_PORT")
-        .expect("HEARTH_SSH_TEST_PORT")
+    let target =
+        std::env::var("AGENT_EVOLUTION_SSH_TEST_TARGET").expect("AGENT_EVOLUTION_SSH_TEST_TARGET");
+    let workspace = std::env::var("AGENT_EVOLUTION_SSH_TEST_WORKSPACE")
+        .expect("AGENT_EVOLUTION_SSH_TEST_WORKSPACE");
+    let identity = std::env::var("AGENT_EVOLUTION_SSH_TEST_IDENTITY")
+        .expect("AGENT_EVOLUTION_SSH_TEST_IDENTITY");
+    let port: u16 = std::env::var("AGENT_EVOLUTION_SSH_TEST_PORT")
+        .expect("AGENT_EVOLUTION_SSH_TEST_PORT")
         .parse()
         .expect("a numeric port");
     let shell = RemoteShell::new(target, workspace.clone())
@@ -59,7 +62,7 @@ fn reset(shell: &RemoteShell) {
 }
 
 #[test]
-#[ignore = "requires HEARTH_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
+#[ignore = "requires AGENT_EVOLUTION_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
 fn remote_file_tools_round_trip_and_refuse_an_escaping_symlink() {
     let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
     let (shell, workspace) = remote();
@@ -156,7 +159,7 @@ fn remote_file_tools_round_trip_and_refuse_an_escaping_symlink() {
 }
 
 #[test]
-#[ignore = "requires HEARTH_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
+#[ignore = "requires AGENT_EVOLUTION_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
 fn remote_image_environment_and_present_use_the_same_workspace() {
     let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
     let (shell, workspace) = remote();
@@ -178,7 +181,7 @@ fn remote_image_environment_and_present_use_the_same_workspace() {
     assert_eq!(image.meta.get("imagePath").unwrap(), &json!("shot.png"));
     assert_eq!(image.parts.len(), 1);
     match &image.parts[0] {
-        hearth_llm::ContentPart::Image { media_type, data } => {
+        agent_evolution_llm::ContentPart::Image { media_type, data } => {
             assert_eq!(media_type, "image/png");
             assert!(data.starts_with(&[0x89, b'P', b'N', b'G']), "{data:?}");
         }
@@ -188,7 +191,7 @@ fn remote_image_environment_and_present_use_the_same_workspace() {
     let environment = RemoteFsWrite::new(fs.clone()).call(call(
         "fs_write",
         json!({
-            "path": ".hearth/environment.json",
+            "path": ".agent-evolution/environment.json",
             "content": "{\"version\":1,\"verify\":{\"test\":[\"printf remote-ok\"]}}"
         }),
     ));
@@ -206,8 +209,10 @@ fn remote_image_environment_and_present_use_the_same_workspace() {
         declared.output
     );
 
-    let data =
-        std::env::temp_dir().join(format!("hearth-remote-live-present-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!(
+        "agent-evolution-remote-live-present-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).expect("data dir");
     let artifact = RemoteFsWrite::new(fs.clone()).call(call(
@@ -237,7 +242,7 @@ fn remote_image_environment_and_present_use_the_same_workspace() {
 }
 
 #[test]
-#[ignore = "requires HEARTH_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
+#[ignore = "requires AGENT_EVOLUTION_SSH_TEST_TARGET, WORKSPACE, PORT and IDENTITY"]
 fn remote_worktree_create_list_remove_runs_on_the_ssh_host() {
     let _guard = WORKSPACE_LOCK.lock().expect("workspace lock");
     let (shell, workspace) = remote();
@@ -259,7 +264,7 @@ fn remote_worktree_create_list_remove_runs_on_the_ssh_host() {
     assert!(!created.is_error, "{}", created.output);
     assert_eq!(
         created.meta.get("path").unwrap(),
-        &json!(format!("{workspace}/.hearth/worktrees/turn-1"))
+        &json!(format!("{workspace}/.agent-evolution/worktrees/turn-1"))
     );
     assert_eq!(created.meta.get("remote").unwrap(), &json!(true));
 
@@ -271,7 +276,7 @@ fn remote_worktree_create_list_remove_runs_on_the_ssh_host() {
     let removed = tool.call(call("worktree", json!({"action":"remove","name":"turn-1"})));
     assert!(!removed.is_error, "{}", removed.output);
     let gone = shell.command(
-        "test ! -e .hearth/worktrees/turn-1",
+        "test ! -e .agent-evolution/worktrees/turn-1",
         Duration::from_secs(10),
     );
     let gone = Pipe.run(gone).expect("ssh");
@@ -364,7 +369,7 @@ fn remote_sandbox_makes_the_host_read_only_and_bounds_the_command() {
             .expect("ssh")
     };
     let write_inside = run(
-        "printf 'sandboxed\\n' > .hearth-sandbox-check && cat .hearth-sandbox-check",
+        "printf 'sandboxed\\n' > .agent-evolution-sandbox-check && cat .agent-evolution-sandbox-check",
         10,
     );
     assert_eq!(write_inside.exit_code, 0, "{:?}", write_inside.stderr);
@@ -374,7 +379,7 @@ fn remote_sandbox_makes_the_host_read_only_and_bounds_the_command() {
         write_inside.stdout
     );
 
-    let write_home = run("printf blocked > /home/hearth/outside-sandbox", 10);
+    let write_home = run("printf blocked > /home/agent-evolution/outside-sandbox", 10);
     assert_ne!(write_home.exit_code, 0, "HOME parent must be read-only");
     let stderr = String::from_utf8_lossy(&write_home.stderr).to_ascii_lowercase();
     assert!(

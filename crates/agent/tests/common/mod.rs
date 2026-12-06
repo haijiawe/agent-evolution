@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hearth_core::{Error, ErrorKind, Event, Result};
-use hearth_llm::{Delta, Provider, Request, Stream, ToolCall, ToolSpec};
-use hearth_session::{Options as StoreOptions, Store};
+use agent_evolution_core::{Error, ErrorKind, Event, Result};
+use agent_evolution_llm::{Delta, Provider, Request, Stream, ToolCall, ToolSpec};
+use agent_evolution_session::{Options as StoreOptions, Store};
 use serde_json::json;
 
-use hearth_agent::{cancelled_error, provider_error, Cancel, ToolResult, ToolRunner};
+use agent_evolution_agent::{cancelled_error, provider_error, Cancel, ToolResult, ToolRunner};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -33,7 +33,7 @@ pub fn temp_log(name: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let mut p = std::env::temp_dir();
     p.push(format!(
-        "hearth-agent-{}-{}-{}.jsonl",
+        "agent-evolution-agent-{}-{}-{}.jsonl",
         name,
         std::process::id(),
         n
@@ -214,7 +214,7 @@ pub fn canonical_stable(ev: &Event) -> String {
         obj.remove("ts");
         obj.remove("id");
     }
-    hearth_core::canonical(&v).expect("canonical event")
+    agent_evolution_core::canonical(&v).expect("canonical event")
 }
 
 /// Read all events from a store.

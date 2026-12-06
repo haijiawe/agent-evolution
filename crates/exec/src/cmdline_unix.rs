@@ -8,6 +8,6 @@
 pub(crate) fn apply(
     _command: &mut std::process::Command,
     _line: Option<&str>,
-) -> hearth_core::Result<()> {
+) -> agent_evolution_core::Result<()> {
     Ok(())
 }

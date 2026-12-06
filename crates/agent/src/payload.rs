@@ -4,8 +4,8 @@
 //! compatibility break. Every builder here returns a `serde_json::Value` whose
 //! object has exactly the members the contract lists.
 
-use hearth_core::EventType;
-use hearth_llm::Usage;
+use agent_evolution_core::EventType;
+use agent_evolution_llm::Usage;
 use serde_json::{json, Map, Value};
 
 pub const STOP_END_TURN: &str = "end_turn";
@@ -103,7 +103,7 @@ pub fn clip_system(s: &str, cap: usize) -> (String, bool) {
     if s.len() <= cap {
         return (s.to_string(), false);
     }
-    let end = hearth_core::text::truncate_utf8(s, cap).len();
+    let end = agent_evolution_core::text::truncate_utf8(s, cap).len();
     (s[..end].to_string(), true)
 }
 
@@ -232,7 +232,7 @@ pub fn request_context(
     system_fingerprint: &str,
     tools_fingerprint: &str,
     pruned: crate::agent::Pruned,
-    policy: &hearth_llm::CachePolicy,
+    policy: &agent_evolution_llm::CachePolicy,
 ) -> (EventType, Value) {
     let mut m = Map::new();
     if !provider.is_empty() {
@@ -264,7 +264,7 @@ pub fn request_context(
     if !tools_fingerprint.is_empty() {
         m.insert("toolsFingerprint".into(), json!(tools_fingerprint));
     }
-    // The policy this request was actually built under. `hearth trace` prefers
+    // The policy this request was actually built under. `agent-evolution trace` prefers
     // these three members over its own built-in table, because a log has to be
     // readable on a machine that never saw the operator's `[cache]` section:
     // re-deriving the policy there would make the same bytes mean two things.

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HearthApi } from '../api/client';
+import type { AgentEvolutionApi } from '../api/client';
 import type { InboxReport } from '../api/inbox';
 import { InboxPanel } from './InboxPanel';
 import { interact, mount, waitFor } from '../test/render';
@@ -16,7 +16,7 @@ function report(overrides: Partial<InboxReport> = {}): InboxReport {
   };
 }
 
-function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
+function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi {
   return {
     inbox: vi.fn(async () => report()),
     cancelInbox: vi.fn(async (_id: string, messageId: string) => ({
@@ -34,7 +34,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
       seq: 45,
     })),
     ...overrides,
-  } as unknown as HearthApi;
+  } as unknown as AgentEvolutionApi;
 }
 
 describe('InboxPanel', () => {
@@ -58,7 +58,7 @@ describe('InboxPanel', () => {
 
   it('cancels exactly one id and re-reads the log-backed queue', async () => {
     const inbox = vi
-      .fn<HearthApi['inbox']>()
+      .fn<AgentEvolutionApi['inbox']>()
       .mockResolvedValueOnce(report())
       .mockResolvedValue(report({ nextTurn: [], nextStep: [] }));
     const cancelInbox = vi.fn(async (_id: string, messageId: string) => ({
@@ -68,7 +68,7 @@ describe('InboxPanel', () => {
     }));
     const view = mount(
       <InboxPanel
-        api={{ inbox, cancelInbox } as unknown as HearthApi}
+        api={{ inbox, cancelInbox } as unknown as AgentEvolutionApi}
         sessionId="s-1"
         onClose={() => {}}
       />,
@@ -106,7 +106,7 @@ describe('InboxPanel', () => {
 
   it('moves one row by index and disables impossible directions', async () => {
     const inbox = vi
-      .fn<HearthApi['inbox']>()
+      .fn<AgentEvolutionApi['inbox']>()
       .mockResolvedValue(
         report({
           nextTurn: [
@@ -123,7 +123,7 @@ describe('InboxPanel', () => {
     }));
     const view = mount(
       <InboxPanel
-        api={{ inbox, moveInbox } as unknown as HearthApi}
+        api={{ inbox, moveInbox } as unknown as AgentEvolutionApi}
         sessionId="s-1"
         onClose={() => {}}
       />,
@@ -146,7 +146,7 @@ describe('InboxPanel', () => {
 
   it('pauses delivery without hiding the queued messages', async () => {
     const inbox = vi
-      .fn<HearthApi['inbox']>()
+      .fn<AgentEvolutionApi['inbox']>()
       .mockResolvedValueOnce(report())
       .mockResolvedValue(report({ paused: true }));
     const pauseInbox = vi.fn(async (_id: string, paused: boolean) => ({
@@ -155,7 +155,7 @@ describe('InboxPanel', () => {
     }));
     const view = mount(
       <InboxPanel
-        api={{ inbox, pauseInbox } as unknown as HearthApi}
+        api={{ inbox, pauseInbox } as unknown as AgentEvolutionApi}
         sessionId="s-1"
         onClose={() => {}}
       />,

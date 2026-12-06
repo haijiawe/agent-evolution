@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hearth_agent::{Agent, EventLog, Options as AgentOptions, ToolResult, ToolRunner};
-use hearth_llm::{Provider, ToolCall as LlmCall, ToolSpec};
-use hearth_session::{Options as StoreOptions, Store};
+use agent_evolution_agent::{Agent, EventLog, Options as AgentOptions, ToolResult, ToolRunner};
+use agent_evolution_llm::{Provider, ToolCall as LlmCall, ToolSpec};
+use agent_evolution_session::{Options as StoreOptions, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -101,7 +101,7 @@ enum Check {
         #[serde(default, rename = "liveOnly")]
         live_only: bool,
     },
-    /// Read a DOCX through the same reader `hearth office read` uses, instead
+    /// Read a DOCX through the same reader `agent-evolution office read` uses, instead
     /// of trusting the model's own JSON report or a file-exists check.
     Docx {
         path: String,
@@ -116,7 +116,7 @@ enum Check {
         #[serde(default, rename = "liveOnly")]
         live_only: bool,
     },
-    /// Read an XLSX through the same reader `hearth office read` uses.
+    /// Read an XLSX through the same reader `agent-evolution office read` uses.
     Xlsx {
         path: String,
         #[serde(default)]
@@ -128,7 +128,7 @@ enum Check {
         #[serde(default, rename = "liveOnly")]
         live_only: bool,
     },
-    /// Run the current `hearth` binary with these arguments in the workspace.
+    /// Run the current `agent-evolution` binary with these arguments in the workspace.
     /// This is the only check the agent cannot satisfy by writing a file: a
     /// command that the binary does not implement fails even if the agent
     /// fabricates the expected output file.
@@ -338,7 +338,7 @@ pub fn run(
     let cards = match cards() {
         Ok(cards) => cards,
         Err(message) => {
-            let _ = writeln!(stderr, "hearth eval: general cards: {message}");
+            let _ = writeln!(stderr, "agent-evolution eval: general cards: {message}");
             return EXIT_FAILURE;
         }
     };
@@ -346,7 +346,7 @@ pub fn run(
         if task.is_some() {
             let _ = writeln!(
                 stderr,
-                "hearth eval: --general --list cannot be combined with --task"
+                "agent-evolution eval: --general --list cannot be combined with --task"
             );
             return EXIT_USAGE;
         }
@@ -417,13 +417,16 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
     } = options;
     if gate {
         let Some(path) = baseline else {
-            let _ = writeln!(stderr, "hearth eval: --gate requires --baseline <file>");
+            let _ = writeln!(
+                stderr,
+                "agent-evolution eval: --gate requires --baseline <file>"
+            );
             return EXIT_USAGE;
         };
         if !path.exists() {
             let _ = writeln!(
                 stderr,
-                "hearth eval: --gate requires an existing baseline; record one first with --baseline"
+                "agent-evolution eval: --gate requires an existing baseline; record one first with --baseline"
             );
             return EXIT_USAGE;
         }
@@ -431,7 +434,7 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
     let cards = match cards() {
         Ok(cards) => cards,
         Err(message) => {
-            let _ = writeln!(stderr, "hearth eval: general cards: {message}");
+            let _ = writeln!(stderr, "agent-evolution eval: general cards: {message}");
             return EXIT_FAILURE;
         }
     };
@@ -439,7 +442,7 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         if task.is_some() {
             let _ = writeln!(
                 stderr,
-                "hearth eval: --general --list cannot be combined with --task"
+                "agent-evolution eval: --general --list cannot be combined with --task"
             );
             return EXIT_USAGE;
         }
@@ -449,17 +452,17 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         Ok(selected) => selected,
         Err(code) => return code,
     };
-    let path = match hearth_config::default_path() {
+    let path = match agent_evolution_config::default_path() {
         Ok(path) => path,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            let _ = writeln!(stderr, "agent-evolution eval: config: {}", err.message());
             return EXIT_FAILURE;
         }
     };
-    let cfg = match hearth_config::Config::load(&path) {
+    let cfg = match agent_evolution_config::Config::load(&path) {
         Ok(cfg) => cfg,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth eval: config: {}", err.message());
+            let _ = writeln!(stderr, "agent-evolution eval: config: {}", err.message());
             return EXIT_FAILURE;
         }
     };
@@ -471,14 +474,14 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
     if model.is_empty() {
         let _ = writeln!(
             stderr,
-            "hearth eval: no model configured; pass --model or set config.json model"
+            "agent-evolution eval: no model configured; pass --model or set config.json model"
         );
         return EXIT_USAGE;
     }
     let (provider, _label) = match crate::build_provider(&cfg) {
         Ok(provider) => provider,
         Err(err) => {
-            let _ = writeln!(stderr, "hearth eval: provider: {}", err.message());
+            let _ = writeln!(stderr, "agent-evolution eval: provider: {}", err.message());
             return EXIT_FAILURE;
         }
     };
@@ -505,7 +508,7 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
                         mode: "general-live",
                         agent_ran: true,
                         model: &model,
-                        recorded_at: Some(hearth_market::store::now_rfc3339()),
+                        recorded_at: Some(agent_evolution_market::store::now_rfc3339()),
                         repeat,
                         passed,
                         total,
@@ -515,18 +518,22 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
                     };
                     if let Some(dir) = history {
                         if let Err(history_message) = write_history(dir, &doc) {
-                            let _ = writeln!(stderr, "hearth eval: history: {history_message}");
+                            let _ = writeln!(
+                                stderr,
+                                "agent-evolution eval: history: {history_message}"
+                            );
                             return EXIT_FAILURE;
                         }
                     }
                     if let Some(brief_dir) = brief {
                         if let Err(brief_message) = write_briefs(brief_dir, &doc) {
-                            let _ = writeln!(stderr, "hearth eval: brief: {brief_message}");
+                            let _ =
+                                writeln!(stderr, "agent-evolution eval: brief: {brief_message}");
                             return EXIT_FAILURE;
                         }
                     }
                 }
-                let _ = writeln!(stderr, "hearth eval: baseline: {message}");
+                let _ = writeln!(stderr, "agent-evolution eval: baseline: {message}");
                 return EXIT_USAGE;
             }
         },
@@ -541,7 +548,7 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
         mode: "general-live",
         agent_ran: true,
         model: &model,
-        recorded_at: Some(hearth_market::store::now_rfc3339()),
+        recorded_at: Some(agent_evolution_market::store::now_rfc3339()),
         repeat,
         passed,
         total,
@@ -551,21 +558,21 @@ pub fn run_live(options: LiveOptions<'_>, stdout: &mut dyn Write, stderr: &mut d
     };
     if let Some(dir) = history {
         if let Err(message) = write_history(dir, &doc) {
-            let _ = writeln!(stderr, "hearth eval: history: {message}");
+            let _ = writeln!(stderr, "agent-evolution eval: history: {message}");
             return EXIT_FAILURE;
         }
     }
     if let Some(record) = &doc.baseline {
         if record.recorded {
             if let Err(message) = write_baseline(&record.path, &doc) {
-                let _ = writeln!(stderr, "hearth eval: baseline: {message}");
+                let _ = writeln!(stderr, "agent-evolution eval: baseline: {message}");
                 return EXIT_FAILURE;
             }
         }
     }
     if let Some(dir) = brief {
         if let Err(message) = write_briefs(dir, &doc) {
-            let _ = writeln!(stderr, "hearth eval: brief: {message}");
+            let _ = writeln!(stderr, "agent-evolution eval: brief: {message}");
             return EXIT_FAILURE;
         }
     }
@@ -683,7 +690,7 @@ fn write_briefs(dir: &Path, doc: &LiveRunReport<'_>) -> Result<PathBuf, String> 
 
     let failed: Vec<&LiveTaskReport> = doc.tasks.iter().filter(|task| !task.passed).collect();
     let mut index = String::new();
-    index.push_str("# Hearth improvement brief\n\n");
+    index.push_str("# Agent Evolution improvement brief\n\n");
     index.push_str(&format!("- Run: `{}`\n", doc.mode));
     index.push_str(&format!("- Model: `{}`\n", doc.model));
     index.push_str(&format!(
@@ -789,7 +796,7 @@ fn write_task_brief(
 
     body.push_str("\n## Reproduce\n\n```\n");
     body.push_str(&format!(
-        "hearth eval --general --live --task {} --model {} --keep\n",
+        "agent-evolution eval --general --live --task {} --model {} --keep\n",
         task.id, doc.model
     ));
     body.push_str("```\n\n");
@@ -804,7 +811,7 @@ fn write_task_brief(
          2. Compare the failing check with the task card and its fixture; change the smallest \
          thing that explains the failure.\n\
          3. Add or tighten a regression check for the bug you found.\n\
-         4. Rerun this card, then the full `hearth eval --general --live --gate` run.\n\
+         4. Rerun this card, then the full `agent-evolution eval --general --live --gate` run.\n\
          5. Never edit an expected value just to turn a red run green; if the expectation was \
          wrong, say why and record a new baseline.\n",
     );
@@ -850,7 +857,7 @@ pub fn trend(json: bool, dir: &Path, stdout: &mut dyn Write, stderr: &mut dyn Wr
         Err(err) => {
             let _ = writeln!(
                 stderr,
-                "hearth eval: history: read {}: {err}",
+                "agent-evolution eval: history: read {}: {err}",
                 dir.display()
             );
             return EXIT_FAILURE;
@@ -899,7 +906,7 @@ pub fn trend(json: bool, dir: &Path, stdout: &mut dyn Write, stderr: &mut dyn Wr
     if skipped > 0 {
         let _ = writeln!(
             stderr,
-            "hearth eval: history: skipped {skipped} unreadable file(s)"
+            "agent-evolution eval: history: skipped {skipped} unreadable file(s)"
         );
     }
     let shown = if total > 10 {
@@ -1096,7 +1103,7 @@ fn run_live_card_inner(
         write_relative(&workspace, path, text)?;
     }
     if card.allowed_tools.iter().any(|tool| tool == "shell") {
-        install_hearth_shim(&workspace)?;
+        install_agent_evolution_shim(&workspace)?;
     }
 
     let inner = crate::evalcmd::ToolFactory::plain().build(&workspace, &data_dir);
@@ -1198,13 +1205,13 @@ fn run_live_card_inner(
 fn live_system(card: &TaskCard, workspace: &Path) -> String {
     let exe = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "hearth".to_string());
+        .unwrap_or_else(|_| "agent-evolution".to_string());
     format!(
         "You are running general-agent acceptance card {} ({}). Work only inside the \
          workspace {}. Use the tools you are offered. This card allows at most {} steps \
          and {} tool calls; a call outside `allowedTools` or beyond the budget is refused \
          and fails the card. Do not claim work you did not do: the files are the evidence. \
-         The hearth executable is at {}.",
+         The agent-evolution executable is at {}.",
         card.id,
         card.title,
         workspace.display(),
@@ -1231,14 +1238,20 @@ fn verify_allowed_tools(inner: &dyn ToolRunner, allowed: &[String]) -> Result<()
     ))
 }
 
-fn install_hearth_shim(workspace: &Path) -> Result<(), String> {
+fn install_agent_evolution_shim(workspace: &Path) -> Result<(), String> {
     let exe = std::env::current_exe()
-        .map_err(|err| format!("resolve current executable for the hearth shim: {err}"))?;
+        .map_err(|err| format!("resolve current executable for the agent-evolution shim: {err}"))?;
     let exe = exe.to_string_lossy();
     #[cfg(windows)]
-    let (name, body) = ("hearth.cmd", format!("@echo off\r\n\"{exe}\" %*\r\n"));
+    let (name, body) = (
+        "agent-evolution.cmd",
+        format!("@echo off\r\n\"{exe}\" %*\r\n"),
+    );
     #[cfg(not(windows))]
-    let (name, body) = ("hearth", format!("#!/bin/sh\nexec \"{exe}\" \"$@\"\n"));
+    let (name, body) = (
+        "agent-evolution",
+        format!("#!/bin/sh\nexec \"{exe}\" \"$@\"\n"),
+    );
     let path = workspace.join(name);
     fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
     #[cfg(not(windows))]
@@ -1308,7 +1321,7 @@ impl CardTools {
         &self,
         call: LlmCall,
         workspace: Option<&str>,
-    ) -> hearth_core::Result<ToolResult> {
+    ) -> agent_evolution_core::Result<ToolResult> {
         let name = call.name.clone();
         {
             let mut calls = self
@@ -1352,11 +1365,11 @@ impl ToolRunner for CardTools {
             .collect()
     }
 
-    fn run(&self, call: LlmCall) -> hearth_core::Result<ToolResult> {
+    fn run(&self, call: LlmCall) -> agent_evolution_core::Result<ToolResult> {
         self.run_guarded(call, None)
     }
 
-    fn run_in(&self, call: LlmCall, workspace: &str) -> hearth_core::Result<ToolResult> {
+    fn run_in(&self, call: LlmCall, workspace: &str) -> agent_evolution_core::Result<ToolResult> {
         self.run_guarded(call, Some(workspace))
     }
 
@@ -1471,7 +1484,7 @@ fn cards() -> Result<Vec<TaskCard>, String> {
 /// directory, and fall back to the embedded eight for an installed binary that
 /// is not sitting in a repository.
 fn general_card_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("HEARTH_GENERAL_CARDS") {
+    if let Some(path) = std::env::var_os("AGENT_EVOLUTION_GENERAL_CARDS") {
         let path = PathBuf::from(path);
         if path.is_dir() {
             return Some(path);
@@ -1563,7 +1576,7 @@ fn select(
             .join(", ");
         let _ = writeln!(
             stderr,
-            "hearth eval: unknown general task {:?}; known: {known}",
+            "agent-evolution eval: unknown general task {:?}; known: {known}",
             one_line(name)
         );
         return Err(EXIT_USAGE);
@@ -1843,7 +1856,7 @@ fn run_check(workspace: &Path, check: &Check) -> Result<(), String> {
             ..
         } => {
             let exe = std::env::current_exe()
-                .map_err(|err| format!("cannot find the current hearth binary: {err}"))?;
+                .map_err(|err| format!("cannot find the current agent-evolution binary: {err}"))?;
             let output = std::process::Command::new(&exe)
                 .args(argv)
                 .current_dir(workspace)
@@ -1920,7 +1933,7 @@ fn workspace_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
 
 fn unique_base() -> PathBuf {
     std::env::temp_dir().join(format!(
-        "hearth-general-{}-{}",
+        "agent-evolution-general-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
@@ -2070,7 +2083,9 @@ mod tests {
         assert!(task.contains("I wrote 41 instead of 42"), "{task}");
         assert!(task.contains("C:/tmp/kept-g6"), "{task}");
         assert!(
-            task.contains("hearth eval --general --live --task G6 --model auto/test --keep"),
+            task.contains(
+                "agent-evolution eval --general --live --task G6 --model auto/test --keep"
+            ),
             "{task}"
         );
         assert!(task.contains("Never edit an expected value"), "{task}");
@@ -2468,7 +2483,7 @@ mod tests {
             self.specs.clone()
         }
 
-        fn run(&self, _call: LlmCall) -> hearth_core::Result<ToolResult> {
+        fn run(&self, _call: LlmCall) -> agent_evolution_core::Result<ToolResult> {
             Ok(ToolResult {
                 output: "ok".to_string(),
                 ..ToolResult::default()

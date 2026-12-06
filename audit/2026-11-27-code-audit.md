@@ -1,6 +1,6 @@
-# hearth 代码审查与架构评估报告
+# agent-evolution 代码审查与架构评估报告
 
-- 审计对象：`E:\GitHub\我的项目\hearth-master`（本地 git，`master`，无 remote）
+- 审计对象：`E:\GitHub\我的项目\agent-evolution-master`（本地 git，`master`，无 remote）
 - 审计日期：2026-11-27
 - 审计方式：只读代码审查 + 本机真实门禁复跑 + 静态扫描 + 基准推算；**审计阶段未改动仓库内任何源码**（修复在审计后另行进行，见 `audit/2026-11-27-fix-log.md`）
 - 配套台账：`audit/2026-11-27-findings.csv`（逐条 ID、位置、证据、建议、验证方式）
@@ -8,7 +8,7 @@
 
 ## 0. 结论摘要
 
-**总体判断：这是一棵工程纪律很强、边界清楚的 pre-1.0 代码树。主要风险不在 lint 或测试，而在“日志读写路径没有复用 `hearth-session` 已经写好的高效原语”，以及“契约声明、实现、文档之间缺少自动对账”。**
+**总体判断：这是一棵工程纪律很强、边界清楚的 pre-1.0 代码树。主要风险不在 lint 或测试，而在“日志读写路径没有复用 `agent-evolution-session` 已经写好的高效原语”，以及“契约声明、实现、文档之间缺少自动对账”。**
 
 综合评分 **8.0/10**；架构边界 **8.6/10**，可维护性 **6.8/10**。
 
@@ -48,12 +48,12 @@
 | `web: npx vitest run` | **108 files / 1047 tests passed**，114.33 s，environment 67% |
 | `web: npm run build` | exit 0，4.35 s（rolldown 警告 Monaco chunk > 500 KB） |
 | `web: node scripts/bundle-budget.cjs` | exit 0：eager **197,036 gzip**（cap 614,400），total **1,451,501 gzip**（cap 1,638,400） |
-| `hearth --version` | `hearth 0.0.0-dev (unknown) windows/amd64`（无 git，版本号 unknown） |
-| `hearth doctor` | 11 checks / 404 ms：见下 |
+| `agent-evolution --version` | `agent-evolution 0.0.0-dev (unknown) windows/amd64`（无 git，版本号 unknown） |
+| `agent-evolution doctor` | 11 checks / 404 ms：见下 |
 
-`hearth doctor` 的关键行：
+`agent-evolution doctor` 的关键行：
 
-- `config` OK，data dir `C:\Users\MSUser\.hearth` 可写
+- `config` OK，data dir `C:\Users\MSUser\.agent-evolution` 可写
 - `workspace` **WARN not a git repo**（"undo/diff features need it"）
 - `git` OK `D:\Dev\Git\cmd\git.exe`
 - `sandbox` OK：Windows AppContainer + job object，无出网 socket，1 GiB 进程 / 2 GiB job 内存，64 进程
@@ -96,7 +96,7 @@
 
 **影响**：同一进程内，`GET /api/sessions`、fold、`GET /events`、WebSocket 会把 v2 日志当成“若干坏行”部分应用，`/api/search` 却返回错误。结果是列表按 v1 前缀折出半截会话（或整份被静默省略）、事件流把 v2 记录原样发给客户端、搜索与列表对同一份文件给出不同答案。这违反 AGENTS.md 法则 2，也违反冻结契约。
 
-**修复**：在 `hearth-session` 暴露**唯一**的读入口（`read_all` / `read_after`），遇到 `UnsupportedVersion` 一律返回错误；server 的 fold、list、events、WS 全部改走这个入口；新增集成测试：写入一条 `v:2` 前缀后，`GET /api/sessions` 必须返回契约已有的读失败错误（`500 log_read_failed`，或契约新增的 unsupported 状态），而不是 200 半截会话。
+**修复**：在 `agent-evolution-session` 暴露**唯一**的读入口（`read_all` / `read_after`），遇到 `UnsupportedVersion` 一律返回错误；server 的 fold、list、events、WS 全部改走这个入口；新增集成测试：写入一条 `v:2` 前缀后，`GET /api/sessions` 必须返回契约已有的读失败错误（`500 log_read_failed`，或契约新增的 unsupported 状态），而不是 200 半截会话。
 
 #### H-02 每个事件 append 都重新 `Store::open` 全量扫描，并持全局 append 锁
 
@@ -136,7 +136,7 @@
 
 **证据**：
 
-- `api.rs:218-225` 只声明 "The one writer of every session log **served by this process**"；server 与 `hearth goal` / `hearth chat` 是不同进程，各自 `Store::open` 后 append。
+- `api.rs:218-225` 只声明 "The one writer of every session log **served by this process**"；server 与 `agent-evolution goal` / `agent-evolution chat` 是不同进程，各自 `Store::open` 后 append。
 - `goalcmd.rs:10-12` 写 "The turn loop is the only long-lived writer"，但 server 也是一个 long-lived writer；`append_continued_if_current`（`:252-275`）的流程是：`read_from(0)` 读全日志 → fold → 比较 revision → `store.append(...)`，这四步没有跨进程互斥。
 - `two_entrants_at_one_revision_only_the_first_writes`（`:760-796`）先让 A 完成 CAS，再让 B 调用；B 重新读到了 revision 1。它是**顺序**测试，不是两个读—判断—写重叠的并发测试，证明不了注释里说的 "two independent handles" 竞争。
 - `docs/10-agent-parity.md:161` 声称 "两个 CLI 进程同时对一个 goal 续跑 → 只有一个写进 `goal/continued`，另一个因 CAS 失败退出"；按上面的 TOCTOU，这个声明不成立。
@@ -171,19 +171,19 @@
 | M-01 | `crates/session/src/projection.rs:415`；`crates/server/src/server.rs:1493`；`crates/store/src/rebuild.rs:162`、`:308`；`crates/store/src/store.rs:146`；`crates/server/src/server.rs:1409` | 三套事件折叠器并存：canonical `Projection::apply`、server 自建 151 行 `SessionState::apply`、store 索引 `apply_extras`；标题截断也有 `clip_title` 和 `session_title` 两份，`server.rs:1406-1408` 的注释点名“两份实现迟早会分叉”，并用 `crates/server/tests/search_route.rs` 守住 | 三处对 title/status/ended/pending 的语义容易分叉；同一日志在不同读者眼里不同。抽一个 `SessionView`（session crate）供三者共用，删掉另外两份 fold 与一份 title 截断；用 10 份 fixture 做跨读者 golden |
 | M-02 | `crates/server/src/server.rs:1717-1735`、`:2969`、`:3915-3919` | `list_sessions` 对每个 `.jsonl` 调 `fold_session`；几乎每个路由（发消息、取消、改名、归档、删除、fork、审批、工作台切换）都先 `fold_session` 全量读；`EventWriter::last_seq` 也 fold 整份日志。没有缓存 | 会话多/日志大时，首屏和每次操作都线性变慢；`GET /api/sessions` 在 `web/src/App.tsx:197` 挂载即调用。做 per-session `SessionState` 缓存 + append 时增量 apply + mtime/size 失效；list 用缓存/索引 |
 | M-03 | `crates/protocol/src/protocol.rs` vs `web/src/api/protocol.ts`；`web/src/api/client.ts:55-68`；`web/src/api/types.ts:5-12`；`web/src/state/plan.ts:12-22` | Rust 57 个 pub struct/enum，TS 53 个；缺 14 个：Activity、ActivityCall、AttachmentRef、FileRevertRequest、FileWriteRequest、MemoryEntry、MemoryForgetRequest、MemoryForgetRow、MemoryList、MemoryRememberRequest、Plan、PlanItem、SearchHit、SearchReport。这些被散落在 `client.ts:58-79/151/199/205/345/362`、`events.ts:139`；`client.ts:55-57` 自己写着 "protocol.rs 里已有同名类型，但 protocol.ts 这一版还没跟进"；`types.ts:5-12` 又规定“任何地方不得重述协议形状”。`protocol` crate 只有 5 个 `#[test]` | 冻结契约出现第二/第三份真相；改 Rust 字段 TS 不会红。加一个 scripts/check-protocol.cjs 门禁（名字 + camelCase 字段集合）或生成器；把 14 个类型搬回 protocol.ts，删掉 client.ts/state/plan.ts 的重复；给 57 个类型加表驱动 round-trip |
-| M-04 | `web/src/App.tsx:33-39`、`:72-73`；`web/src/morrow`（84 文件、62 个 TS/TSX、约 1.15 万行）；`web/src/morrow/hearthAdapter.ts:630`；`web/src/morrow/MorrowFind.tsx:15`、`:47`；`web/src/components` | 默认生产壳没有改名、没有跨会话全局查找、没有记忆面板、没有定时任务面板；这些只在 `#/morrow` 预览壳。生产 `components/` 里 `rename` / `Rename` / `改名` 只命中 DiffList 注释与 `SessionView.test.tsx:108` 的 mock；`searchAll` 只在 client/morrow；`MorrowPreviewPage` chunk 120.6 KB | 用户打开默认 UI 得不到预览壳已有的能力；两套壳持续分叉、双份维护。决定：要么把 Morrow 面板提升为生产路由并删旧组件，要么明确预览定位并停止在生产壳补同类能力；不要两套都长 |
+| M-04 | `web/src/App.tsx:33-39`、`:72-73`；`web/src/morrow`（84 文件、62 个 TS/TSX、约 1.15 万行）；`web/src/morrow/agent-evolutionAdapter.ts:630`；`web/src/morrow/MorrowFind.tsx:15`、`:47`；`web/src/components` | 默认生产壳没有改名、没有跨会话全局查找、没有记忆面板、没有定时任务面板；这些只在 `#/morrow` 预览壳。生产 `components/` 里 `rename` / `Rename` / `改名` 只命中 DiffList 注释与 `SessionView.test.tsx:108` 的 mock；`searchAll` 只在 client/morrow；`MorrowPreviewPage` chunk 120.6 KB | 用户打开默认 UI 得不到预览壳已有的能力；两套壳持续分叉、双份维护。决定：要么把 Morrow 面板提升为生产路由并删旧组件，要么明确预览定位并停止在生产壳补同类能力；不要两套都长 |
 | M-05 | `crates/server/tests/*`；17 个文件含 `Server::new` / `serve` 启动样板 | `activity_route.rs:64`、`archive_route.rs:54`、`delete_route.rs:55`、`fork_id.rs:54`、`goal_route.rs:63`、`memory_route.rs:60` 等 17 个文件各自复制同一段“起 server + 发 HTTP + 解析”样板；没有 tests/common 这个共享模块 | 测试维护成本高，改一个 API 要改 17 处。建 common harness（spawn_server、get、post、ws），17 个文件改为 import；这是纯测试重构，不改产品代码 |
 | M-06 | `README.md:14`、`:32`；`Cargo.toml:1`；`README.md:378`、`:384`；`docs/README.md:9`、`:34-35`；`docs/manual.md:475` vs `docs/15-workbenches.md:88`；`docs/15-workbenches.md:88` vs `web/src/api/stream.ts:77`；`docs/agent-gaps.md:258` vs `crates/core/src/event.rs:232-272` | 文档与代码多处不一致：README 写“二十四个产品 crate”，实际 25；`Cargo.toml:1` 写 "ten crates"；README:378 写 `check.ps1` “同样的五步”，实际 6 步且不含 web（`check.ps1:53-60`）；README:384 写 "`src/` 里没有 `unsafe`（每个 crate 都 deny 它）"，实际约 82 处 unsafe、`exec`/`mcp` 没有 crate 级策略；`docs/README.md:9` 写 `ls docs` 17 个文件名，实际 23 个 md；`docs/README.md:34-35` 写 Morrow “尚未开工/可开工”，实际已有 84 文件；`manual.md:475` 写工作台前端只到阶段一，`15-workbenches.md:88` 写阶段一/二已进；`15:88` 写 older 分页未做，`web/src/api/stream.ts:77/166/316` 已实现；`agent-gaps.md:258` 写 EventType::ALL 29 项，实际 39 | 文档是这棵树的主要交接面；这些不是笔误，是“读完文档会做错决定”的漂移。做一次 truth pass；把 crate 数/事件数/文档数/用例数改成脚本生成或 CI 校验（scripts/check-doc-counts.cjs 脚本） |
-| M-07 | `.git` 缺失；`scripts/check-links.cjs`；`bin/`；`check.ps1:53-60`；`Makefile:32`；`README.md:378` | 无 `.git` 导致 `check-links.cjs` 直接抛 `fatal: not a git repository`；`hearth --version` 显示 `(unknown)`；`bin/` 只有 README，没有发布二进制；`check.ps1` 不含 web 的 tsc/vitest/build/budget，`Makefile:32` 的 `check` 目标也不含（CI 的 `web` job 有，`.github/workflows/ci.yml:253-293`） | 本地门禁可以全绿而 web 已坏；版本无法归因；发布物需手工重建。把 web 四步纳入 `check.ps1`/`make check`；在无 git 时让 `check-links` 退化为目录遍历并明确提示，而不是抛栈；CI 已有 web job，保持 |
+| M-07 | `.git` 缺失；`scripts/check-links.cjs`；`bin/`；`check.ps1:53-60`；`Makefile:32`；`README.md:378` | 无 `.git` 导致 `check-links.cjs` 直接抛 `fatal: not a git repository`；`agent-evolution --version` 显示 `(unknown)`；`bin/` 只有 README，没有发布二进制；`check.ps1` 不含 web 的 tsc/vitest/build/budget，`Makefile:32` 的 `check` 目标也不含（CI 的 `web` job 有，`.github/workflows/ci.yml:253-293`） | 本地门禁可以全绿而 web 已坏；版本无法归因；发布物需手工重建。把 web 四步纳入 `check.ps1`/`make check`；在无 git 时让 `check-links` 退化为目录遍历并明确提示，而不是抛栈；CI 已有 web job，保持 |
 | M-08 | 见第 6 节 | 25 个零引用 pub 项、1 个 `#[allow(dead_code)]` 函数、11 个 Web 零引用导出、3 个直接依赖未使用、`core/pairing.rs` 251 行整模块无消费者 | 公共 API 表面的“僵尸”会误导调用方，也增加重构恐惧。按第 6 节分级删除/接线 |
 | M-09 | `crates/core/src/pairing.rs:63`；`web/src/api/desktop.ts:35`、`:53`、`:57`、`:61`；`apps/desktop/src/main.rs:83`；`docs/09-platform-tier.md:469` | `core/pairing.rs` 251 行 MORROWPAIR1 解析，除自身测试外 0 引用，无 HTTP/CLI/UI；`desktop.ts` 4 个导出全仓 0 import，但 Tauri 侧确实注册了 `browser_open/browser_close/browser_navigate`；插件工具 schema 面板按 docs 09 明确没做 | 三条“半截功能”：解析器没有入口、桌面桥没有按钮、插件 schema 没有路由。要么接线并补端到端，要么删除并写进“未做”；不要保留看起来可用、实际无入口的代码 |（修复后已删除）
-| M-10 | `crates/server/src/server.rs:91`、`:104`、`:143`、`:167`；`crates/llm/src/openai.rs:1099`；`crates/session/src/store.rs:360`、`fork.rs:178`、`server.rs:268`、`team/src/lib.rs:141`；`crates/server/src/server.rs:4636`、`workspace_route.rs:957`、`store/src/store.rs:138`、`store/src/search.rs:55`、`agent/src/payload.rs:92`、`context/src/prune.rs:90`、`import/src/jsonx.rs:99`、`session/src/compact.rs:662`；`crates/cli/src/expertcmd.rs:92`、`marketcmd.rs:107`、`plugincmd.rs:123` | 同一原语多份实现：base64 在 server 有 4 个函数、llm 有 1 个；`now_millis` 4 份（错误行为还不一致：session 返回 `Result`，其余直接返回）；UTF-8 安全截断循环 8 处；CLI 的 `parse` 样板在 expert/market/plugin 三个命令里逐行重复（生产代码 6 行窗口重复率 2.0%，最大簇就是这三处） | 复制件会分叉出不同边界行为（尤其 now_millis 的错误处理、base64 的 padding）。抽 `hearth-core` 的 `text::{truncate_utf8, now_millis}` 与 codec；base64 用已缓存的 `base64` crate（core 已依赖），删手写；CLI 抽 `args::FlagParser` |
+| M-10 | `crates/server/src/server.rs:91`、`:104`、`:143`、`:167`；`crates/llm/src/openai.rs:1099`；`crates/session/src/store.rs:360`、`fork.rs:178`、`server.rs:268`、`team/src/lib.rs:141`；`crates/server/src/server.rs:4636`、`workspace_route.rs:957`、`store/src/store.rs:138`、`store/src/search.rs:55`、`agent/src/payload.rs:92`、`context/src/prune.rs:90`、`import/src/jsonx.rs:99`、`session/src/compact.rs:662`；`crates/cli/src/expertcmd.rs:92`、`marketcmd.rs:107`、`plugincmd.rs:123` | 同一原语多份实现：base64 在 server 有 4 个函数、llm 有 1 个；`now_millis` 4 份（错误行为还不一致：session 返回 `Result`，其余直接返回）；UTF-8 安全截断循环 8 处；CLI 的 `parse` 样板在 expert/market/plugin 三个命令里逐行重复（生产代码 6 行窗口重复率 2.0%，最大簇就是这三处） | 复制件会分叉出不同边界行为（尤其 now_millis 的错误处理、base64 的 padding）。抽 `agent-evolution-core` 的 `text::{truncate_utf8, now_millis}` 与 codec；base64 用已缓存的 `base64` crate（core 已依赖），删手写；CLI 抽 `args::FlagParser` |
 
 ### 2.3 低优先级
 
 | ID | 位置 | 问题 | 建议 |
 | --- | --- | --- | --- |
-| L-01 | `crates/cli/src/chat.rs:1054`；`crates/exec/src/bin/hearth-exec-helper.rs:71`；`crates/tool/src/registry.rs:34`、`:38` | 生产代码 2 处 `unwrap`（chat 那处有 `payload.is_none() continue` 守卫，实际安全；helper 是测试辅助二进制）；`Registry::register_arc` 对空名/重名直接 `panic!` | unwrap 可改 `let Some(...) else`；registry 可在启动时 fail-fast，但库 API 更应返回 `Result` 或在文档里写清 panic 条件。不是当前线上风险 |
+| L-01 | `crates/cli/src/chat.rs:1054`；`crates/exec/src/bin/agent-evolution-exec-helper.rs:71`；`crates/tool/src/registry.rs:34`、`:38` | 生产代码 2 处 `unwrap`（chat 那处有 `payload.is_none() continue` 守卫，实际安全；helper 是测试辅助二进制）；`Registry::register_arc` 对空名/重名直接 `panic!` | unwrap 可改 `let Some(...) else`；registry 可在启动时 fail-fast，但库 API 更应返回 `Result` 或在文档里写清 panic 条件。不是当前线上风险 |
 | L-02 | `crates/runtime/src/wiring.rs:402-409` | `Tool::spec` 每次调用都 `serde_json::from_str(SKILL_TOOL_SCHEMA)`；`SKILL_TOOL_SCHEMA` 是常量，但每次工具枚举都重新解析 | 在 `WiredTools` 构建时 parse 一次并缓存 `Arc<Value>`；工具调用热路径可省一次分配/解析 |
 | L-03 | `crates/mcp` 2.8%、`import` 5.1%、`skill` 5.5%、`store` 6.4%、`tool` 7.6%、`llm` 7.7%（行注释占比） | 注释密度最低的恰好是协议/存储/工具这些“读的人最需要为什么”的 crate；`protocol` 27.7%、`core` 24.6%、`goal` 20.0% 则很好 | 不要求全树均匀；至少在 `store.rs` 的 `scan_log`/`read_after`、`mcp` 的进程生命周期、`tool` 的策略拒绝路径补“为什么”，不要补“是什么” |
 | L-04 | `web` vitest | 108 files / 1047 tests 用时 114.33 s，environment 67%；每个文件独立 worker 的环境搭建是主成本 | 调 `vitest.config` 的 `isolate:false`/pool 策略，目标 ~78 s；CI 缓存依赖；不影响正确性，低优先级 |
@@ -198,10 +198,10 @@
 | 功能 | 现状与证据 | 用户影响 | 优先级 | 建议 |
 | --- | --- | --- | --- | --- |
 | 记忆接进模型 | 见 H-05；`memory_route.rs` 有路由，`agent/tool/cli` 零消费，Morrow 面板只是笔记本 | “agent 记得我”不成立 | **高** | 加 memory 工具 + prompt 注入；或改名“笔记” |
-| 检查点/回滚 | 全仓无 `checkpoint/rollback` 产品代码；`docs/18-morrow-shell-execution.md:824-826` 明确“真正该做但没做的只有 checkpoints：Hearth 有 fork，没有回滚” | 改坏了只能 fork，不能回到操作前；这是能力缺口，不是界面缺口 | **高** | 在日志上做 `checkpoint` 事件 + 文件快照/工作区快照；`restore` 追加事件而不是重写日志；先做文件级，再做工作区级 |
-| 生产壳改名/全局搜索/记忆/定时任务 | 默认 `App.tsx` 生产壳没有；只有 `#/morrow` 预览壳有 `hearthAdapter.ts:630` rename、`MorrowFind.tsx:15/47` searchAll、`MorrowMemory`、schedules 面板 | 用户打开默认 UI 得不到这些能力 | **中** | 提升 Morrow 面板为生产路由，或把四个入口移植到生产壳；不要两套并行 |
+| 检查点/回滚 | 全仓无 `checkpoint/rollback` 产品代码；`docs/18-morrow-shell-execution.md:824-826` 明确“真正该做但没做的只有 checkpoints：Agent Evolution 有 fork，没有回滚” | 改坏了只能 fork，不能回到操作前；这是能力缺口，不是界面缺口 | **高** | 在日志上做 `checkpoint` 事件 + 文件快照/工作区快照；`restore` 追加事件而不是重写日志；先做文件级，再做工作区级 |
+| 生产壳改名/全局搜索/记忆/定时任务 | 默认 `App.tsx` 生产壳没有；只有 `#/morrow` 预览壳有 `agent-evolutionAdapter.ts:630` rename、`MorrowFind.tsx:15/47` searchAll、`MorrowMemory`、schedules 面板 | 用户打开默认 UI 得不到这些能力 | **中** | 提升 Morrow 面板为生产路由，或把四个入口移植到生产壳；不要两套并行 |
 | 首次运行/模型配置 | `crates/cli/src/web.rs:902` 无模型直接退出 "no model configured: pass --model <name> or set \"model\" in config.json"；`web/src/components/settings` 只有 `CapabilityLists/ChoiceCard/FontSizeRow/PacksList/SectionShell`，没有模型/provider 表单；Morrow onboarding 519 行未做（`docs/18:821`） | 新用户必须手改 `config.json` 才能打开 UI；第一公里就断 | **高** | 做 onboarding：provider/model/key → 写入 config → 重启/热加载；settings 增加模型页；无模型时 UI 给出可执行向导而不是退出 |
-| 远程/配对 | `hearth web` 只接受 loopback（`web.rs:57` `127.0.0.1:8420`，`:1063` 非 loopback fail fast）；`core/pairing.rs` 251 行无消费者；Morrow pairing 353 行未做（`docs/18:821`） | 手机/第二设备无法接入；桌面配对流程不存在 | **中**（桌面产品）/ 低（纯本地） | 要么把 pairing 接到 server + 桌面 UI（MORROWPAIR1 → 一次性码 → token），要么删掉解析器并明确“无远程” |
+| 远程/配对 | `agent-evolution web` 只接受 loopback（`web.rs:57` `127.0.0.1:8420`，`:1063` 非 loopback fail fast）；`core/pairing.rs` 251 行无消费者；Morrow pairing 353 行未做（`docs/18:821`） | 手机/第二设备无法接入；桌面配对流程不存在 | **中**（桌面产品）/ 低（纯本地） | 要么把 pairing 接到 server + 桌面 UI（MORROWPAIR1 → 一次性码 → token），要么删掉解析器并明确“无远程” |
 | 插件工具 schema 面板 | `docs/09-platform-tier.md:469` 明确：“不显示插件自己的工具 schema，因为那不在能力快照里，也没有路由暴露它” | 用户看不到插件到底提供了哪些工具，只能看名字 | **中** | 加 `GET /api/plugins/{name}/tools` 或扩展现有 capabilities；这需要先定 wire 形状，不是补字段 |
 | 工作台阶段二 | `docs/15-workbenches.md:88` 写“仍未做：中列对话的完整 DSH 重写、词条收编、长会话 older 分页”；`:93` 写“手稿页的连续性检查未做” | 写作工作台只有阶段一/二的一半；长文连续性没有工具 | **中** | 词条收编（把工作台词条变成可检索实体）+ 手稿连续性检查；older 分页已实现，先修文档 |
 | Office 写出/转换 | `docs/09-platform-tier.md:441` 写“Office 与文档写出器没有开始”；doctor `office` WARN，docx/xlsx/pptx/convert 全 missing | 不能生成/转换 Office 文档；只能走外部技能 | **中/低** | 作为技能 + 程序探针（LibreOffice）接，不进内核；先做 docx 写出，再做 convert |
@@ -209,7 +209,7 @@
 | 用量条（token/cost） | `docs/16-chat-ui-port.md:350` 写“用量条没有接”，因为 `usage.inputTokens` 是否含 cache read 未定 | 用户看不到本轮/会话成本 | **低** | 先把 cache read/write 语义写进契约，再接 `UsagePill`；不要先画一个猜的数字 |
 | 交互式终端 / PTY | `docs/manual.md:473`、`docs/14-adr-terminal.md` 明确非目标；doctor `pty` SKIP | 交互式程序（vim/top/REPL）不能渲染 | **低（非目标）** | 保持不做；在 UI 上明确“一次性命令”边界，避免用户以为是终端 |
 | 第三语言 | `docs/16-chat-ui-port.md` §7 第一条仍未拍板 | 非中文用户可用性受限 | **低（待决策）** | 先决定语言清单与回退策略，再动 i18n；不要零散加 |
-| Morrow 参考壳未移植模块 | `docs/18:813-822` 的清单：studio 11,497、superagent 1,433、progress 794、browser 785、onboarding 519、island 456、pairing 353、sidechat 348、checkpoints 324、research 312 行 | 其中只有 checkpoints 是 Hearth 的能力缺口；其余是 Morrow 产品能力/桌面壳特性 | **低/不计划** | 只做 checkpoints；studio/superagent 等不要照搬，除非产品决定要做创作工作台 |
+| Morrow 参考壳未移植模块 | `docs/18:813-822` 的清单：studio 11,497、superagent 1,433、progress 794、browser 785、onboarding 519、island 456、pairing 353、sidechat 348、checkpoints 324、research 312 行 | 其中只有 checkpoints 是 Agent Evolution 的能力缺口；其余是 Morrow 产品能力/桌面壳特性 | **低/不计划** | 只做 checkpoints；studio/superagent 等不要照搬，除非产品决定要做创作工作台 |
 
 ## 4. 代码质量评估
 
@@ -247,7 +247,7 @@
 
 ### 5.3 加载速度
 
-- `hearth --version` Windows **6.37 ms**（`baseline.json:73-79`），Linux 0.92 ms；启动路径没问题。
+- `agent-evolution --version` Windows **6.37 ms**（`baseline.json:73-79`），Linux 0.92 ms；启动路径没问题。
 - Web eager 8 个文件 **197,036 gzip**，低于 600 KiB 上限；total 1,451,501 gzip，低于 1.6 MiB 上限。首屏预算健康。
 - 首次打开文件才拉 `editor.api` 2.48 MB + `monacoSetup` 1.07 MB；这是“第一次打开编辑器”的等待，不是首屏。若产品在意，可评估更小编辑器；否则保留 Monaco 的语法能力。
 - `MorrowPreviewPage` chunk 120.6 KB（懒加载），但默认生产壳不受影响。
@@ -307,7 +307,7 @@
 | --- | --- | --- | --- |
 | `crates/core/src/pairing.rs` | 251 行 | `parse_pair_request` / `derive_code` 只在自身测试里出现；全仓无 HTTP/CLI/UI；`core/Cargo.toml:16-18` 的 `base64` 依赖只为它存在 | 接线（server + 桌面）或整模块删除并移除 `base64` 依赖；不要留在“冻结词汇”里 |（修复后已删除）
 | `web/src/api/desktop.ts` | 64 行、4 个导出 | `desktopBrowserAvailable/browserOpen/browserClose/browserNavigate` 全仓 0 import；`apps/desktop/src/main.rs:83` 的 IPC 确实存在 | 要么在 UI 加入口，要么删 bridge + IPC；不要留“开发者手动 invoke 才能用”的功能 |（修复后已删除）
-| `web/src/api/rename.ts` | 24 行、1 个导出 | `renameRefusal` 全仓 0 import，整个模块无消费者 | 删除；Morrow 的 rename 直接走 `HearthClient.renameSession` |（修复后已删除）
+| `web/src/api/rename.ts` | 24 行、1 个导出 | `renameRefusal` 全仓 0 import，整个模块无消费者 | 删除；Morrow 的 rename 直接走 `AgentEvolutionClient.renameSession` |（修复后已删除）
 | `web/src/state/dock.ts:215` | `dockStore` 单例 | 类 `DockStore` 有用，单例无消费者 | 删单例，保留类 |
 
 ### 6.4 Web 零引用导出（11 个）
@@ -323,7 +323,7 @@
 | `web/src/api/rename.ts:20` | `renameRefusal` | 整文件删除 |（修复后已删除）
 | `web/src/api/workbench.ts:109` | `setWorkbenchClient` | 删除；无调用方 |
 | `web/src/morrow/icons.tsx:48` | `GhostIcon` | 删除；无调用方 |
-| `web/src/morrow/MorrowPreviewPage.tsx:49` | `hearthPreviewHash` | 删除或让路由使用它 |
+| `web/src/morrow/MorrowPreviewPage.tsx:49` | `agent-evolutionPreviewHash` | 删除或让路由使用它 |
 | `web/src/state/dock.ts:215` | `dockStore` | 删除单例 |
 
 ### 6.5 未使用的直接依赖（3 个）
@@ -338,7 +338,7 @@
 
 ### 6.6 可安全删除的顺序
 
-1. 先删 `rename.ts`、`desktop.ts`（若决定不做桌面浏览器）、`dockStore`、`GhostIcon`、`hearthPreviewHash`、`setWorkbenchClient`、`JsonObject`、`isKnownEvent`。
+1. 先删 `rename.ts`、`desktop.ts`（若决定不做桌面浏览器）、`dockStore`、`GhostIcon`、`agent-evolutionPreviewHash`、`setWorkbenchClient`、`JsonObject`、`isKnownEvent`。
 2. 再删 25 个 Rust pub 项；`is_complete` 改为 `validate` 调用；`attachment_kind/IMAGE` 保留并接线；`mcp` 两个 Go 别名先确认公开契约再删。
 3. 最后删 3 个无用依赖；`cargo check --workspace --all-targets --offline` + `clippy -D warnings` + `test` 必须全绿。
 4. `pairing.rs` 与 desktop bridge 是“产品决定”而非纯死代码：先决定接线/删除，再动。
@@ -346,7 +346,7 @@
 验证命令：
 
 ```powershell
-$env:CARGO_TARGET_DIR='D:\hearth-target\hearth'
+$env:CARGO_TARGET_DIR='D:\agent-evolution-target\agent-evolution'
 cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo test --workspace --offline --no-fail-fast
 Set-Location web
@@ -360,15 +360,15 @@ node scripts/bundle-budget.cjs
 
 | ID | 模块 | 问题 | 重构方向 | 验收 |
 | --- | --- | --- | --- | --- |
-| R-01 | `crates/server/src/server.rs` 5,053 行 | HTTP 解析、WS 帧、路由、session fold、静态资源、base64/sha1 混在一个文件；`handle_api` 254 行 | 拆 `http.rs`（Request/Response/head/body）、`ws.rs`（upgrade/frame/run_stream）、`session_api.rs`（SessionState + fold + CRUD）、`event_stream.rs`（tail/backlog）、`static_assets.rs`、`codec.rs`；`server.rs` 只留 `Server` 生命周期 + 路由表，目标 < 1,200 行 | `server.rs` < 1,200 行；`cargo test -p hearth-server` 全绿；archcheck 绿 |
-| R-02 | 三套 fold | `Projection::apply` / `SessionState::apply` / `store::rebuild::apply_extras` 都回答 title/status/ended/pending；两份 title 截断 | 在 `hearth-session` 定义唯一 `SessionView`（含 summary 字段），server/store 只消费；删除 server 151 行 `apply` 与 store `apply_extras` 的重复字段逻辑；`clip_title`/`session_title` 合成一个 | 10 份 fixture 在 session/server/store 三读者上 golden 一致；`cargo test -p hearth-session -p hearth-store -p hearth-server` |
+| R-01 | `crates/server/src/server.rs` 5,053 行 | HTTP 解析、WS 帧、路由、session fold、静态资源、base64/sha1 混在一个文件；`handle_api` 254 行 | 拆 `http.rs`（Request/Response/head/body）、`ws.rs`（upgrade/frame/run_stream）、`session_api.rs`（SessionState + fold + CRUD）、`event_stream.rs`（tail/backlog）、`static_assets.rs`、`codec.rs`；`server.rs` 只留 `Server` 生命周期 + 路由表，目标 < 1,200 行 | `server.rs` < 1,200 行；`cargo test -p agent-evolution-server` 全绿；archcheck 绿 |
+| R-02 | 三套 fold | `Projection::apply` / `SessionState::apply` / `store::rebuild::apply_extras` 都回答 title/status/ended/pending；两份 title 截断 | 在 `agent-evolution-session` 定义唯一 `SessionView`（含 summary 字段），server/store 只消费；删除 server 151 行 `apply` 与 store `apply_extras` 的重复字段逻辑；`clip_title`/`session_title` 合成一个 | 10 份 fixture 在 session/server/store 三读者上 golden 一致；`cargo test -p agent-evolution-session -p agent-evolution-store -p agent-evolution-server` |
 | R-03 | 日志读写路径 | 每 append `Store::open`；WS 全量读；fold 每请求全量 | 每 session 一个 `SessionWriter`（Store + last_seq + 文件锁）；append 不 reopen；tail 用 `read_after`；`SessionState` 增量 apply；per-session 锁替代全局锁 | 热路径 `Store::open` 调用 0；`server_turn_10k` p95 < 50 ms（不含模型）；`server_stream_tail_10k` 空闲 CPU < 5% |
-| R-04 | 协议镜像 | `protocol.rs` 57 vs `protocol.ts` 53；14 个类型散落；`client.ts` 自述“没跟进”；`protocol` 只有 5 个测试 | 先加 scripts/check-protocol.cjs 门禁（类型名 + camelCase 字段）作为门禁；把 14 个类型搬回 `protocol.ts`；删 `client.ts:58-79/151/199/205/345/362` 与 `state/plan.ts` 的重复 wire 形状；57 个类型表驱动 round-trip | `node scripts/check-protocol.cjs` exit 0；`npx tsc --noEmit` exit 0；`cargo test -p hearth-protocol` 覆盖 57 个类型 |
+| R-04 | 协议镜像 | `protocol.rs` 57 vs `protocol.ts` 53；14 个类型散落；`client.ts` 自述“没跟进”；`protocol` 只有 5 个测试 | 先加 scripts/check-protocol.cjs 门禁（类型名 + camelCase 字段）作为门禁；把 14 个类型搬回 `protocol.ts`；删 `client.ts:58-79/151/199/205/345/362` 与 `state/plan.ts` 的重复 wire 形状；57 个类型表驱动 round-trip | `node scripts/check-protocol.cjs` exit 0；`npx tsc --noEmit` exit 0；`cargo test -p agent-evolution-protocol` 覆盖 57 个类型 |
 | R-05 | 双 UI 壳 | 生产壳缺 rename/search/memory/schedules；Morrow 84 文件、11.5k 行、120.6 KB chunk；`desktop.ts` 半截 | 做产品决定：A) 把 Morrow 面板提升为生产路由，删除生产壳重复组件；B) 保持预览，停止在生产壳补同类能力，并把 `#/morrow` 标成“参考实现”。无论 A/B，都删除 `rename.ts` 或无入口 bridge | 生产壳四个入口可用（或明确不存在）；`web/src/morrow` 不再是“第二产品”；`npx vitest run`/build/budget 绿 |
-| R-06 | CLI | `wiring.rs::build` 555 行；`web.rs::run_inner` 333 行；expert/market/plugin 三份 `parse` 样板 | 抽 `cli::args::FlagParser`（`--k=v`、`--k v`、未知 flag、缺值统一）；`build` 拆成 config/tools/runner/server 四段；`run_inner` 拆 host/turn/approval | 三个 `parse` 函数删除；`cargo test -p hearth-cli` 230 测试全绿；`hearth` help 17 行不变 |
-| R-07 | server 测试 | 17 个文件复制 server 启动/HTTP/WS 样板 | 建 tests/common 共享模块：`spawn_server`、`get`、`post`、`read_ws`、`seed_session`；17 个文件 import | 6 行窗口重复簇消失；`cargo test -p hearth-server` 全绿 |
-| R-08 | 公共原语 | base64 5 个实现、now_millis 4 份、UTF-8 截断 8 处、CLI parse 3 份 | `hearth-core::text`（`truncate_utf8`、`now_millis` 统一错误）；base64 用 `base64` crate；SHA-1 留在 ws 模块并保留 RFC 6455 向量；删手写 | 每原语只剩 1 个实现；`cargo test` 全绿；`rg 'fn base64'`、`rg 'fn now_millis'`、`rg 'is_char_boundary'` 结果收敛 |
-| R-09 | `core/pairing.rs` | 251 行冻结词汇里的 HTTP/配对逻辑；无消费者 | 移到 `hearth-server`/`apps/desktop` 或新 crate；`core` 只留事件词汇；若不做远程，删除并移除 base64 | `core` 无 pairing/base64；`cargo test -p hearth-core` 全绿；文档写清“无远程” |
+| R-06 | CLI | `wiring.rs::build` 555 行；`web.rs::run_inner` 333 行；expert/market/plugin 三份 `parse` 样板 | 抽 `cli::args::FlagParser`（`--k=v`、`--k v`、未知 flag、缺值统一）；`build` 拆成 config/tools/runner/server 四段；`run_inner` 拆 host/turn/approval | 三个 `parse` 函数删除；`cargo test -p agent-evolution-cli` 230 测试全绿；`agent-evolution` help 17 行不变 |
+| R-07 | server 测试 | 17 个文件复制 server 启动/HTTP/WS 样板 | 建 tests/common 共享模块：`spawn_server`、`get`、`post`、`read_ws`、`seed_session`；17 个文件 import | 6 行窗口重复簇消失；`cargo test -p agent-evolution-server` 全绿 |
+| R-08 | 公共原语 | base64 5 个实现、now_millis 4 份、UTF-8 截断 8 处、CLI parse 3 份 | `agent-evolution-core::text`（`truncate_utf8`、`now_millis` 统一错误）；base64 用 `base64` crate；SHA-1 留在 ws 模块并保留 RFC 6455 向量；删手写 | 每原语只剩 1 个实现；`cargo test` 全绿；`rg 'fn base64'`、`rg 'fn now_millis'`、`rg 'is_char_boundary'` 结果收敛 |
+| R-09 | `core/pairing.rs` | 251 行冻结词汇里的 HTTP/配对逻辑；无消费者 | 移到 `agent-evolution-server`/`apps/desktop` 或新 crate；`core` 只留事件词汇；若不做远程，删除并移除 base64 | `core` 无 pairing/base64；`cargo test -p agent-evolution-core` 全绿；文档写清“无远程” |
 | R-10 | 文档计数 | README/Cargo/docs 数字漂移 | scripts/check-doc-counts.cjs 脚本 从 `Cargo.toml`/`event.rs`/`docs`/`tests` 生成 25/39/23/38/55/8；CI `markdown` job 跑它；修所有已知漂移 | 脚本 exit 0；README 不再写 24/ten/five/unsafe |
 
 ### 实施批次
@@ -415,8 +415,8 @@ node scripts/bundle-budget.cjs
 ### 复跑命令
 
 ```powershell
-Set-Location 'E:\GitHub\我的项目\hearth-master'
-$env:CARGO_TARGET_DIR='D:\hearth-target\hearth'   # 路径含非 ASCII 时必须
+Set-Location 'E:\GitHub\我的项目\agent-evolution-master'
+$env:CARGO_TARGET_DIR='D:\agent-evolution-target\agent-evolution'   # 路径含非 ASCII 时必须
 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --offline -- -D warnings
@@ -458,7 +458,7 @@ node scripts/bundle-budget.cjs
 
 | 环节 | 事实 |
 | --- | --- |
-| 触发 | server 运行中执行 `hearth goal` / `hearth chat`，或两个 CLI 进程同时续跑同一 goal |
+| 触发 | server 运行中执行 `agent-evolution goal` / `agent-evolution chat`，或两个 CLI 进程同时续跑同一 goal |
 | 接线 | `server.rs:3883` 与 `goalcmd.rs:285` 都 `Store::open` 后 append；无文件锁 |
 | 执行者 | 两个独立的 `Store` 各自 scan 到同一 `last_seq` |
 | 可观察结果 | 可能写重复 `seq`；`Store::open` 可能截掉对方半行；CAS 顺序测试不覆盖真并发 |

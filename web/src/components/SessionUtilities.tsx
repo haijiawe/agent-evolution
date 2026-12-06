@@ -7,7 +7,7 @@
 // contract, so a fix lands in both.
 import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
-import type { HearthApi } from '../api/client';
+import type { AgentEvolutionApi } from '../api/client';
 import type { Goal } from '../api/goal';
 import type { ScheduleReport } from '../api/schedules';
 import { GoalPanel } from './GoalPanel';
@@ -32,7 +32,7 @@ export type SessionUtilityPanel =
   | 'maintenance';
 
 export interface SessionUtilitiesProps {
-  api: HearthApi;
+  api: AgentEvolutionApi;
   sessionId: string;
   /** Absolute workspace path; empty before the session detail arrives. */
   workspace: string;
@@ -108,7 +108,7 @@ function SchedulesPanel({
   sessionId,
   onClose,
 }: {
-  api: HearthApi;
+  api: AgentEvolutionApi;
   sessionId: string;
   onClose(): void;
 }): JSX.Element {

@@ -1,16 +1,16 @@
 //! Rebuilding the model's history from the event log.
 //!
 //! Invariant I1: there is exactly one copy of the truth — the append-only log.
-//! Every turn re-reads it and re-projects it through `hearth_session`; the agent
+//! Every turn re-reads it and re-projects it through `agent_evolution_session`; the agent
 //! never keeps its own history between turns.
 
 use std::collections::BTreeSet;
 
-use hearth_llm::{ContentPart, Message, Role, ToolCall};
-use hearth_session::projection::{
+use agent_evolution_llm::{ContentPart, Message, Role, ToolCall};
+use agent_evolution_session::projection::{
     Message as ProjectedMessage, MESSAGE_ASSISTANT, MESSAGE_SUMMARY, MESSAGE_TOOL, MESSAGE_USER,
 };
-use hearth_session::Snapshot;
+use agent_evolution_session::Snapshot;
 use serde_json::Value;
 
 /// Turn the projected snapshot into the model message list, with the (possibly

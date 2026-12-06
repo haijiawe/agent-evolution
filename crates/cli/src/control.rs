@@ -1,6 +1,6 @@
 //! The CLI's half of the subagent and team control panel.
 //!
-//! Prompting a child and dispatching a team both mean starting `hearth`
+//! Prompting a child and dispatching a team both mean starting `agent-evolution`
 //! again, in the background. Doing it in this process would hold the HTTP
 //! handler for the length of a model turn and would put a provider inside the
 //! server crate. This module owns the process handles so `POST /api/teams`
@@ -13,14 +13,14 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
-use hearth_server::control_route::{
+use agent_evolution_server::control_route::{
     Admin, GithubCredentialStatus, McpInstallRequest, McpReport, MutationReply, PrPublishReply,
     PrPublishRequest, Problem, PromptReply, SkillInstallRequest, SkillsReport, SubagentSpawnReply,
     SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
     TeamStopReply,
 };
 
-/// The binary to re-enter. `current_exe` is the CLI itself when `hearth web`
+/// The binary to re-enter. `current_exe` is the CLI itself when `agent-evolution web`
 /// is what started this server; a library embedder that points at another
 /// binary gets a 500 rather than a silently different program.
 pub struct Control {
@@ -95,7 +95,7 @@ impl Control {
             .stderr(Stdio::from(log));
         #[cfg(windows)]
         {
-            // No console window per background turn: `hearth web` may be a
+            // No console window per background turn: `agent-evolution web` may be a
             // windowed process, and a flashing terminal is not a feature.
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
@@ -301,7 +301,7 @@ impl Admin for Control {
         if team.is_empty() {
             return Err(Problem::Invalid("a dispatch needs a team".into()));
         }
-        // A board name is `team-YYYYMMDD-HHMMSS`, because `hearth team view`
+        // A board name is `team-YYYYMMDD-HHMMSS`, because `agent-evolution team view`
         // and the server's board list read the stamp from that suffix. Two
         // dispatches inside one second wait for the clock instead of inventing
         // a suffix the reader would not understand.
@@ -477,7 +477,7 @@ impl Admin for Control {
                 Some(token) => token,
                 None => {
                     return Err(Problem::Conflict(
-                        "no GitHub token is saved; save one with `hearth github save --token-stdin` or send token"
+                        "no GitHub token is saved; save one with `agent-evolution github save --token-stdin` or send token"
                             .into(),
                     ))
                 }
@@ -698,10 +698,11 @@ mod tests {
 
     #[test]
     fn a_log_file_is_created_below_the_data_dir() {
-        let root = std::env::temp_dir().join(format!("hearth-control-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("agent-evolution-control-{}", std::process::id()));
         let control = Control {
             data_dir: root.clone(),
-            program: PathBuf::from("hearth"),
+            program: PathBuf::from("agent-evolution"),
             teams: Mutex::new(HashMap::new()),
             prompts: Mutex::new(Vec::new()),
         };

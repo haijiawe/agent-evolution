@@ -43,8 +43,8 @@ describe('TaskBar', () => {
         changedFiles={2}
         addedLines={12}
         removedLines={3}
-        workspace="hearth-master"
-        workspacePath="E:\\GitHub\\我的项目\\hearth-master"
+        workspace="agent-evolution-master"
+        workspacePath="E:\\GitHub\\我的项目\\agent-evolution-master"
         rightOpen
         rightAvailable
         onOpenPlan={onOpenPlan}
@@ -85,7 +85,7 @@ describe('TaskBar', () => {
         changedFiles={0}
         addedLines={0}
         removedLines={0}
-        workspace="hearth-master"
+        workspace="agent-evolution-master"
         rightOpen
         rightAvailable
         onOpenPlan={onOpenPlan}
@@ -114,7 +114,7 @@ describe('TaskBar', () => {
         changedFiles={0}
         addedLines={0}
         removedLines={0}
-        workspace="hearth-master"
+        workspace="agent-evolution-master"
         rightOpen={false}
         rightAvailable
         onOpenPlan={() => undefined}
@@ -200,7 +200,7 @@ describe('TaskBar', () => {
         changedFiles={1}
         addedLines={3}
         removedLines={1}
-        workspace="hearth-master"
+        workspace="agent-evolution-master"
         rightOpen
         rightAvailable
         onOpenPlan={() => undefined}
@@ -231,7 +231,7 @@ describe('TaskBar', () => {
         changedFiles={0}
         addedLines={0}
         removedLines={0}
-        workspace="hearth-master"
+        workspace="agent-evolution-master"
         rightOpen
         rightAvailable
         onOpenPlan={() => undefined}
@@ -260,7 +260,7 @@ describe('TaskBar', () => {
         changedFiles={0}
         addedLines={0}
         removedLines={0}
-        workspace="hearth-master"
+        workspace="agent-evolution-master"
         rightOpen
         rightAvailable
         onOpenPlan={() => undefined}

@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 use std::io;
 
-use hearth_core::{Error, ErrorKind, Result as CoreResult};
+use agent_evolution_core::{Error, ErrorKind, Result as CoreResult};
 
 use crate::ERR_UNAVAILABLE;
 

@@ -1,6 +1,6 @@
 //! CLI surface tests: no process spawning, because `run` takes its streams.
 //! Env-mutating tests share one lock; the config path is the only global state
-//! doctor reads, and leaking a test's `HEARTH_HOME` into another would make the
+//! doctor reads, and leaking a test's `AGENT_EVOLUTION_HOME` into another would make the
 //! suite lie about what it exercised.
 
 use std::ffi::OsString;
@@ -14,11 +14,11 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hearth_cli::{reorder_flags, run, USAGE};
-use hearth_core::{Event, EventType};
-use hearth_session::{Options as StoreOptions, Store as SessionStore};
+use agent_evolution_cli::{reorder_flags, run, USAGE};
+use agent_evolution_core::{Event, EventType};
+use agent_evolution_session::{Options as StoreOptions, Store as SessionStore};
 
-const EXPECTED_USAGE: &str = "hearth — an agent harness\n\nusage:\n  hearth --version              print version (fast path, no config)\n  hearth chat [flags] [prompt]  run one turn and stream the answer to stdout\n  hearth \"<prompt>\"             shorthand for hearth chat\n  hearth web [flags]            serve the browser UI on loopback\n  hearth session <command>      operate on a session log without running a turn\n  hearth trace <sessionId>      summarize one session log for debugging\n  hearth cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  hearth auth <command>         log in to an OAuth provider (login|status|logout)\n  hearth mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  hearth eval [flags]           run the deterministic agent-loop eval\n  hearth verify [flags]         run the repository's declared verify commands\n  hearth pr [flags]             render a PR draft from a session log\n  hearth github <command>       save or remove the GitHub token for PR publish\n  hearth import <old-dir>       import a session tree from the old harness\n  hearth index [flags]          rebuild or query the search index\n  hearth memory <command>       list, forget, or compact the memory notebook\n  hearth goal <command>         record, inspect or close a goal\n  hearth schedule <command>     record recurring prompts and run the ones due\n  hearth job daemon [flags]     run the background-job host for a workspace\n  hearth job stop [flags]       ask that host to stop and wait for it\n  hearth plugin <command>       inspect the installed plugin set\n  hearth expert <command>       list or show the expert roster\n  hearth skill <command>        list or show the skills the model was offered\n  hearth self <command>         repair an eval failure in an isolated worktree\n  hearth subagent <command>     list, walk, resume, stop, or run a child\n  hearth team <command>         list teams, or run one over a shared board\n  hearth market <command>       install or remove plugin bundles\n  hearth office <command>       read or write Office documents natively\n  hearth doctor [flags]         check the environment\n  hearth help                   this message\n\ndocs: docs/README.md\n";
+const EXPECTED_USAGE: &str = "agent-evolution — an agent harness\n\nusage:\n  agent-evolution --version              print version (fast path, no config)\n  agent-evolution chat [flags] [prompt]  run one turn and stream the answer to stdout\n  agent-evolution \"<prompt>\"             shorthand for agent-evolution chat\n  agent-evolution web [flags]            serve the browser UI on loopback\n  agent-evolution session <command>      operate on a session log without running a turn\n  agent-evolution trace <sessionId>      summarize one session log for debugging\n  agent-evolution cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  agent-evolution auth <command>         log in to an OAuth provider (login|status|logout)\n  agent-evolution mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  agent-evolution eval [flags]           run the deterministic agent-loop eval\n  agent-evolution verify [flags]         run the repository's declared verify commands\n  agent-evolution pr [flags]             render a PR draft from a session log\n  agent-evolution github <command>       save or remove the GitHub token for PR publish\n  agent-evolution import <old-dir>       import a session tree from the old harness\n  agent-evolution index [flags]          rebuild or query the search index\n  agent-evolution memory <command>       list, forget, or compact the memory notebook\n  agent-evolution goal <command>         record, inspect or close a goal\n  agent-evolution schedule <command>     record recurring prompts and run the ones due\n  agent-evolution job daemon [flags]     run the background-job host for a workspace\n  agent-evolution job stop [flags]       ask that host to stop and wait for it\n  agent-evolution plugin <command>       inspect the installed plugin set\n  agent-evolution expert <command>       list or show the expert roster\n  agent-evolution skill <command>        list or show the skills the model was offered\n  agent-evolution self <command>         repair an eval failure in an isolated worktree\n  agent-evolution subagent <command>     list, walk, resume, stop, or run a child\n  agent-evolution team <command>         list teams, or run one over a shared board\n  agent-evolution market <command>       install or remove plugin bundles\n  agent-evolution office <command>       read or write Office documents natively\n  agent-evolution doctor [flags]         check the environment\n  agent-evolution help                   this message\n\ndocs: docs/README.md\n";
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -36,7 +36,7 @@ impl TempDir {
             .expect("clock before epoch")
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "hearth-cli-test-{}-{tag}-{unique}",
+            "agent-evolution-cli-test-{}-{tag}-{unique}",
             std::process::id()
         ));
         fs::create_dir_all(&path).expect("create temp dir");
@@ -54,27 +54,27 @@ impl Drop for TempDir {
     }
 }
 
-struct HearthHome {
+struct AgentEvolutionHome {
     old: Option<OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
-impl HearthHome {
+impl AgentEvolutionHome {
     fn set(dir: &TempDir) -> Self {
         let lock = env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let old = std::env::var_os("HEARTH_HOME");
-        std::env::set_var("HEARTH_HOME", &dir.path);
-        HearthHome { old, _lock: lock }
+        let old = std::env::var_os("AGENT_EVOLUTION_HOME");
+        std::env::set_var("AGENT_EVOLUTION_HOME", &dir.path);
+        AgentEvolutionHome { old, _lock: lock }
     }
 }
 
-impl Drop for HearthHome {
+impl Drop for AgentEvolutionHome {
     fn drop(&mut self) {
         match &self.old {
-            Some(value) => std::env::set_var("HEARTH_HOME", value),
-            None => std::env::remove_var("HEARTH_HOME"),
+            Some(value) => std::env::set_var("AGENT_EVOLUTION_HOME", value),
+            None => std::env::remove_var("AGENT_EVOLUTION_HOME"),
         }
     }
 }
@@ -119,7 +119,7 @@ fn token_env(token: Option<&str>) -> EnvVars {
         ("GITHUB_PAT", token),
         ("GITHUB_TOKEN", None),
         ("GH_TOKEN", None),
-        ("HEARTH_CREDENTIALS", None),
+        ("AGENT_EVOLUTION_CREDENTIALS", None),
     ])
 }
 
@@ -205,7 +205,7 @@ enum Reply {
 
 /// A scripted OpenAI-compatible endpoint. It reports `prompt_cache_hit_tokens:
 /// 90` from the second request on (zero for the first). That is enough to prove
-/// the whole path — request bytes → provider usage → `llm/call` → `hearth
+/// the whole path — request bytes → provider usage → `llm/call` → `agent-evolution
 /// trace` — without a network or a credential.
 struct FakeLlm {
     url: String,
@@ -373,7 +373,7 @@ fn web_request(
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect web");
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Hearth-Protocol: 1\r\nAuthorization: Bearer {token}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Agent-Evolution-Protocol: 1\r\nAuthorization: Bearer {token}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream
@@ -427,7 +427,7 @@ fn init_publish_repo(dir: &TempDir, bare: &TempDir) {
     git(&bare.path, &["init", "--bare"]);
     git(&dir.path, &["init"]);
     git(&dir.path, &["config", "user.email", "test@example.com"]);
-    git(&dir.path, &["config", "user.name", "Hearth Test"]);
+    git(&dir.path, &["config", "user.name", "Agent Evolution Test"]);
     fs::write(dir.path.join("file.txt"), "before\n").expect("initial file");
     git(&dir.path, &["add", "file.txt"]);
     git(&dir.path, &["commit", "-m", "initial"]);
@@ -469,7 +469,7 @@ fn git(cwd: &Path, args: &[&str]) {
 fn init_dirty_repo(dir: &TempDir) {
     git(&dir.path, &["init"]);
     git(&dir.path, &["config", "user.email", "test@example.com"]);
-    git(&dir.path, &["config", "user.name", "Hearth Test"]);
+    git(&dir.path, &["config", "user.name", "Agent Evolution Test"]);
     fs::write(dir.path.join("file.txt"), "before\n").expect("initial file");
     git(&dir.path, &["add", "file.txt"]);
     git(&dir.path, &["commit", "-m", "initial"]);
@@ -547,7 +547,7 @@ fn write_session(dir: &TempDir, id: &str, workspace: &Path) -> PathBuf {
     path
 }
 
-/// A child log that `hearth subagent prompt` can resume: session start,
+/// A child log that `agent-evolution subagent prompt` can resume: session start,
 /// continuable descriptor, and one finished turn, with no terminal end.
 fn write_child_session(dir: &TempDir, id: &str, workspace: &Path) -> PathBuf {
     let sessions = dir.path.join("sessions");
@@ -623,7 +623,7 @@ fn write_child_session(dir: &TempDir, id: &str, workspace: &Path) -> PathBuf {
 #[test]
 fn memory_compact_previews_then_forgets_an_older_duplicate() {
     let dir = TempDir::new("memory-compact");
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let memory = dir.path.join("memory");
     fs::create_dir_all(&memory).expect("memory dir");
     let file = memory.join("memory.jsonl");
@@ -669,7 +669,7 @@ fn usage_is_byte_equal_to_the_frozen_contract() {
 #[test]
 fn ssh_usage_errors_precede_a_missing_model() {
     let dir = TempDir::new("ssh-flags-no-model");
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
 
     let (code, _stdout, stderr) = run_cli(&["chat", "--ssh", "deploy@host", "hi"]);
     assert_eq!(code, 2, "{stderr}");
@@ -682,7 +682,7 @@ fn ssh_usage_errors_precede_a_missing_model() {
 #[test]
 fn ssh_flags_that_cannot_be_honored_are_usage_errors() {
     let dir = TempDir::new("ssh-flags");
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     dir.write("config.json", r#"{"model":"ssh-test"}"#);
 
     let (code, _stdout, stderr) = run_cli(&["chat", "--ssh", "deploy@host", "hi"]);
@@ -914,7 +914,7 @@ fn eval_general_live_routes_to_the_live_runner() {
         "config.json",
         r#"{"model": "", "sandbox": "workspace-write", "dataDir": ""}"#,
     );
-    let _home = HearthHome::set(&home);
+    let _home = AgentEvolutionHome::set(&home);
     let (code, stdout, stderr) = run_cli(&["eval", "--general", "--live", "--task", "G1"]);
     assert_eq!(code, 2, "{stdout}\n{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
@@ -1040,11 +1040,11 @@ fn eval_trend_reads_an_empty_history_without_a_model() {
 #[test]
 fn verify_reads_the_manifest_and_dry_run_executes_nothing() {
     let home = TempDir::new("verify-home");
-    let _home = HearthHome::set(&home);
+    let _home = AgentEvolutionHome::set(&home);
     let workspace = TempDir::new("verify-workspace");
-    fs::create_dir_all(workspace.path.join(".hearth")).expect("manifest dir");
+    fs::create_dir_all(workspace.path.join(".agent-evolution")).expect("manifest dir");
     fs::write(
-        workspace.path.join(".hearth/environment.json"),
+        workspace.path.join(".agent-evolution/environment.json"),
         r#"{"version":1,"verify":{"test":["echo test"],"lint":["echo lint"]}}"#,
     )
     .expect("manifest");
@@ -1139,13 +1139,13 @@ fn pr_renders_a_read_only_draft_from_a_session_and_a_git_diff() {
 #[test]
 fn pr_verify_runs_commands_and_reports_a_pass() {
     let home = TempDir::new("pr-verify-home");
-    let _home = HearthHome::set(&home);
+    let _home = AgentEvolutionHome::set(&home);
     let data = TempDir::new("pr-verify-data");
     let repo = TempDir::new("pr-verify-repo");
     init_dirty_repo(&repo);
-    fs::create_dir_all(repo.path.join(".hearth")).expect("manifest dir");
+    fs::create_dir_all(repo.path.join(".agent-evolution")).expect("manifest dir");
     fs::write(
-        repo.path.join(".hearth/environment.json"),
+        repo.path.join(".agent-evolution/environment.json"),
         r#"{"version":1,"verify":{"test":["echo test-ok"],"lint":["echo lint-ok"]}}"#,
     )
     .expect("manifest");
@@ -1179,13 +1179,13 @@ fn pr_verify_runs_commands_and_reports_a_pass() {
 #[test]
 fn pr_verify_exits_one_when_a_command_fails_and_keeps_the_draft() {
     let home = TempDir::new("pr-fail-home");
-    let _home = HearthHome::set(&home);
+    let _home = AgentEvolutionHome::set(&home);
     let data = TempDir::new("pr-fail-data");
     let repo = TempDir::new("pr-fail-repo");
     init_dirty_repo(&repo);
-    fs::create_dir_all(repo.path.join(".hearth")).expect("manifest dir");
+    fs::create_dir_all(repo.path.join(".agent-evolution")).expect("manifest dir");
     fs::write(
-        repo.path.join(".hearth/environment.json"),
+        repo.path.join(".agent-evolution/environment.json"),
         r#"{"version":1,"verify":{"test":["echo test-ok"],"lint":["exit 3"]}}"#,
     )
     .expect("manifest");
@@ -1217,7 +1217,7 @@ fn pr_verify_exits_one_when_a_command_fails_and_keeps_the_draft() {
 #[test]
 fn pr_verify_without_a_manifest_fails_closed_but_still_prints_the_draft() {
     let home = TempDir::new("pr-nomanifest-home");
-    let _home = HearthHome::set(&home);
+    let _home = AgentEvolutionHome::set(&home);
     let data = TempDir::new("pr-nomanifest-data");
     let repo = TempDir::new("pr-nomanifest-repo");
     init_dirty_repo(&repo);
@@ -1324,7 +1324,7 @@ fn pr_help_prints_its_usage() {
     let (code, stdout, stderr) = run_cli(&["pr", "--help"]);
     assert_eq!(code, 0);
     assert!(
-        stdout.contains("usage: hearth pr --session <id> [flags]"),
+        stdout.contains("usage: agent-evolution pr --session <id> [flags]"),
         "{stdout}"
     );
     assert!(stdout.contains("--publish"), "{stdout}");
@@ -1382,7 +1382,7 @@ fn pr_publish_pushes_and_creates_a_pull_request() {
     assert!(value["markdown"]
         .as_str()
         .expect("markdown")
-        .contains("hearth pr --publish"));
+        .contains("agent-evolution pr --publish"));
 
     let request = api.request();
     assert!(
@@ -1590,13 +1590,13 @@ fn pr_publish_does_not_push_when_verification_failed() {
     let repo = TempDir::new("pr-publish-verify-repo");
     let bare = TempDir::new("pr-publish-verify-bare");
     init_publish_repo(&repo, &bare);
-    fs::create_dir_all(repo.path.join(".hearth")).expect("manifest dir");
+    fs::create_dir_all(repo.path.join(".agent-evolution")).expect("manifest dir");
     fs::write(
-        repo.path.join(".hearth/environment.json"),
+        repo.path.join(".agent-evolution/environment.json"),
         r#"{"version":1,"verify":{"test":["exit 3"]}}"#,
     )
     .expect("manifest");
-    git(&repo.path, &["add", ".hearth/environment.json"]);
+    git(&repo.path, &["add", ".agent-evolution/environment.json"]);
     git(&repo.path, &["commit", "-m", "manifest"]);
     write_session(&data, "pr-publish-verify", &repo.path);
 
@@ -1668,12 +1668,12 @@ fn pr_publish_flags_are_usage_errors_without_publish() {
 fn version_is_a_fast_path_that_does_not_read_a_broken_config() {
     let dir = TempDir::new("version-fast");
     dir.write("config.json", "{ this is not json at all");
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     for flag in ["--version", "-v", "version"] {
         let (code, stdout, stderr) = run_cli(&[flag]);
         assert_eq!(code, 0, "{flag}");
         assert!(stderr.is_empty(), "{flag} wrote stderr: {stderr}");
-        let expected = format!("hearth {} (unknown) ", env!("CARGO_PKG_VERSION"));
+        let expected = format!("agent-evolution {} (unknown) ", env!("CARGO_PKG_VERSION"));
         assert!(stdout.starts_with(&expected), "{flag}: {stdout}");
         assert!(stdout.ends_with('\n'));
         assert_eq!(stdout.lines().count(), 1);
@@ -1684,27 +1684,39 @@ fn version_is_a_fast_path_that_does_not_read_a_broken_config() {
 fn mcp_help_prints_its_usage_and_missing_command_is_usage_error() {
     let (code, stdout, stderr) = run_cli(&["mcp", "--help"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("hearth mcp login <server>"), "{stdout}");
+    assert!(
+        stdout.contains("agent-evolution mcp login <server>"),
+        "{stdout}"
+    );
     assert!(stderr.is_empty(), "{stderr}");
 
     let (code, stdout, stderr) = run_cli(&["mcp"]);
     assert_eq!(code, 2);
     assert!(stdout.is_empty(), "{stdout}");
-    assert!(stderr.contains("hearth mcp login <server>"), "{stderr}");
+    assert!(
+        stderr.contains("agent-evolution mcp login <server>"),
+        "{stderr}"
+    );
 }
 
 #[test]
 fn github_help_and_usage_errors() {
     let (code, stdout, stderr) = run_cli(&["github", "--help"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("hearth github <command>"), "{stdout}");
+    assert!(
+        stdout.contains("agent-evolution github <command>"),
+        "{stdout}"
+    );
     assert!(stdout.contains("save --token-stdin"), "{stdout}");
     assert!(stderr.is_empty(), "{stderr}");
 
     let (code, stdout, stderr) = run_cli(&["github"]);
     assert_eq!(code, 2);
     assert!(stdout.is_empty(), "{stdout}");
-    assert!(stderr.contains("hearth github <command>"), "{stderr}");
+    assert!(
+        stderr.contains("agent-evolution github <command>"),
+        "{stderr}"
+    );
 
     let (code, stdout, stderr) = run_cli(&["github", "save"]);
     assert_eq!(code, 2);
@@ -1730,7 +1742,10 @@ fn office_help_and_usage_errors() {
     let (code, stdout, stderr) = run_cli(&["office"]);
     assert_eq!(code, 2);
     assert!(stdout.is_empty(), "{stdout}");
-    assert!(stderr.contains("hearth office <command>"), "{stderr}");
+    assert!(
+        stderr.contains("agent-evolution office <command>"),
+        "{stderr}"
+    );
 
     let (code, stdout, stderr) = run_cli(&["office", "read"]);
     assert_eq!(code, 2);
@@ -1819,7 +1834,7 @@ fn office_writes_and_reads_pptx() {
 #[test]
 fn help_prints_the_usage_text_without_a_config() {
     let dir = TempDir::new("help");
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     for args in [vec![], vec!["help"], vec!["-h"], vec!["--help"]] {
         let (code, stdout, stderr) = run_cli(&args);
         assert_eq!(code, 0);
@@ -1833,7 +1848,7 @@ fn unknown_command_is_exit_two_with_usage_on_stderr() {
     let (code, stdout, stderr) = run_cli(&["nope"]);
     assert_eq!(code, 2);
     assert!(stdout.is_empty());
-    assert!(stderr.starts_with("hearth: unknown command \"nope\"\n\n"));
+    assert!(stderr.starts_with("agent-evolution: unknown command \"nope\"\n\n"));
     assert!(stderr.ends_with(EXPECTED_USAGE));
 }
 
@@ -1844,7 +1859,7 @@ fn doctor_json_has_the_stable_key_set_and_eighteen_checks_in_order() {
         "config.json",
         r#"{"model": "", "sandbox": "workspace-write", "dataDir": ""}"#,
     );
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let (code, stdout, stderr) = run_cli(&["doctor", "--json"]);
     assert_eq!(code, 0, "unexpected failure: {stdout}\n{stderr}");
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
@@ -1914,7 +1929,7 @@ fn doctor_model_check_uses_the_configured_base_url() {
             fake.base_url()
         ),
     );
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let (code, stdout, stderr) = run_cli(&["doctor", "--json"]);
     assert_eq!(code, 0, "unexpected failure: {stdout}\n{stderr}");
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
@@ -1943,12 +1958,12 @@ fn doctor_text_table_names_the_same_checks_in_the_same_order() {
         "config.json",
         r#"{"model": "", "sandbox": "workspace-write", "dataDir": ""}"#,
     );
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let (code, stdout, stderr) = run_cli(&["doctor"]);
     assert_eq!(code, 0, "unexpected failure: {stdout}\n{stderr}");
     // The table is the human form of the same report, so a check that only
     // exists in `--json` would be invisible to the operator who runs
-    // `hearth doctor`. A row starts with the status label; the name column is
+    // `agent-evolution doctor`. A row starts with the status label; the name column is
     // padded, so the name is the first run between two spaces.
     let mut names: Vec<&str> = Vec::new();
     for line in stdout.lines() {
@@ -2009,7 +2024,7 @@ fn doctor_text_table_names_the_same_checks_in_the_same_order() {
 fn doctor_invalid_sandbox_config_is_exit_one_and_shows_fail() {
     let dir = TempDir::new("doctor-bad-sandbox");
     dir.write("config.json", r#"{"sandbox": "yolo"}"#);
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let (code, stdout, _stderr) = run_cli(&["doctor"]);
     assert_eq!(code, 1);
     assert!(
@@ -2023,7 +2038,7 @@ fn doctor_invalid_sandbox_config_is_exit_one_and_shows_fail() {
 fn doctor_skips_unconfigured_model_mcp_and_lsp_but_reports_pty_on_windows() {
     let dir = TempDir::new("doctor-skips");
     dir.write("config.json", r#"{"model": "", "sandbox": "full-access"}"#);
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let (code, stdout, _stderr) = run_cli(&["doctor", "--json"]);
     assert_eq!(code, 0);
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
@@ -2062,7 +2077,7 @@ fn doctor_unknown_flag_is_exit_two_with_the_flag_package_message() {
 fn doctor_ignores_positional_arguments() {
     let dir = TempDir::new("doctor-positional");
     dir.write("config.json", r#"{"sandbox": "full-access"}"#);
-    let _home = HearthHome::set(&dir);
+    let _home = AgentEvolutionHome::set(&dir);
     let (code, stdout, _stderr) = run_cli(&["doctor", "ignored", "--json"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_ok());
@@ -2205,9 +2220,9 @@ fn a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace() {
     let fake = FakeLlm::start();
     let home = dir.path.to_str().expect("utf8 temp path").to_string();
     let _env = EnvVars::set(&[
-        ("HEARTH_HOME", Some(home.as_str())),
-        ("HEARTH_BASE_URL", Some(fake.base_url())),
-        ("HEARTH_API_KEY", Some("test-key")),
+        ("AGENT_EVOLUTION_HOME", Some(home.as_str())),
+        ("AGENT_EVOLUTION_BASE_URL", Some(fake.base_url())),
+        ("AGENT_EVOLUTION_API_KEY", Some("test-key")),
     ]);
     // This test counts the agent's requests and cache fields; the post-turn
     // memory extractor is a second provider call and is exercised separately.
@@ -2240,9 +2255,9 @@ fn retry_last_opens_a_new_attempt_instead_of_rewriting_the_error_turn() {
     let fake = FakeLlm::start();
     let home = dir.path.to_str().expect("utf8 temp path").to_string();
     let _env = EnvVars::set(&[
-        ("HEARTH_HOME", Some(home.as_str())),
-        ("HEARTH_BASE_URL", Some(fake.base_url())),
-        ("HEARTH_API_KEY", Some("test-key")),
+        ("AGENT_EVOLUTION_HOME", Some(home.as_str())),
+        ("AGENT_EVOLUTION_BASE_URL", Some(fake.base_url())),
+        ("AGENT_EVOLUTION_API_KEY", Some("test-key")),
     ]);
     // The retry itself is one provider call; memory extraction is tested on its
     // own and would otherwise make the count two.
@@ -2317,9 +2332,9 @@ fn no_tools_reports_zero_tools_and_an_empty_json_list() {
     let fake = FakeLlm::start();
     let home = dir.path.to_str().expect("utf8 temp path").to_string();
     let _env = EnvVars::set(&[
-        ("HEARTH_HOME", Some(home.as_str())),
-        ("HEARTH_BASE_URL", Some(fake.base_url())),
-        ("HEARTH_API_KEY", Some("test-key")),
+        ("AGENT_EVOLUTION_HOME", Some(home.as_str())),
+        ("AGENT_EVOLUTION_BASE_URL", Some(fake.base_url())),
+        ("AGENT_EVOLUTION_API_KEY", Some("test-key")),
     ]);
     // "No tools" is about the agent request; the extractor is a separate,
     // tool-free call with its own test.
@@ -2360,9 +2375,9 @@ fn a_trim_on_a_line_that_allows_it_reaches_the_wire_and_the_trace() {
     );
     let home = dir.path.to_str().expect("utf8 temp path").to_string();
     let _env = EnvVars::set(&[
-        ("HEARTH_HOME", Some(home.as_str())),
-        ("HEARTH_BASE_URL", Some(fake.base_url())),
-        ("HEARTH_API_KEY", Some("test-key")),
+        ("AGENT_EVOLUTION_HOME", Some(home.as_str())),
+        ("AGENT_EVOLUTION_BASE_URL", Some(fake.base_url())),
+        ("AGENT_EVOLUTION_API_KEY", Some("test-key")),
     ]);
 
     let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--session", "p1", "read it"]);
@@ -2398,9 +2413,9 @@ fn a_declared_cache_policy_reaches_the_trace() {
     );
     let home = dir.path.to_str().expect("utf8 temp path").to_string();
     let _env = EnvVars::set(&[
-        ("HEARTH_HOME", Some(home.as_str())),
-        ("HEARTH_BASE_URL", Some(fake.base_url())),
-        ("HEARTH_API_KEY", Some("test-key")),
+        ("AGENT_EVOLUTION_HOME", Some(home.as_str())),
+        ("AGENT_EVOLUTION_BASE_URL", Some(fake.base_url())),
+        ("AGENT_EVOLUTION_API_KEY", Some("test-key")),
     ]);
 
     let (code, _, stderr) = run_cli(&["chat", "--model", "fake", "--session", "c2", "hello"]);
@@ -2431,7 +2446,7 @@ fn web_turns_apply_the_declared_cache_policy() {
 
     let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
-    let child = Command::new(env!("CARGO_BIN_EXE_hearth"))
+    let child = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
         .args([
             "web",
             "--addr",
@@ -2444,13 +2459,13 @@ fn web_turns_apply_the_declared_cache_policy() {
             "--approve",
             "never",
         ])
-        .env("HEARTH_HOME", &home.path)
-        .env("HEARTH_BASE_URL", fake.base_url())
-        .env("HEARTH_API_KEY", "test-key")
+        .env("AGENT_EVOLUTION_HOME", &home.path)
+        .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
+        .env("AGENT_EVOLUTION_API_KEY", "test-key")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("spawn hearth web");
+        .expect("spawn agent-evolution web");
     let _child = WebChild(child);
 
     // Ready once the token file exists and a request is answered.
@@ -2472,7 +2487,7 @@ fn web_turns_apply_the_declared_cache_policy() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "hearth web did not become ready on 127.0.0.1:{port}"
+            "agent-evolution web did not become ready on 127.0.0.1:{port}"
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -2564,7 +2579,7 @@ fn web_subagent_prompt_starts_a_real_child_turn() {
 
     let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
-    let child_process = Command::new(env!("CARGO_BIN_EXE_hearth"))
+    let child_process = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
         .args([
             "web",
             "--addr",
@@ -2577,13 +2592,13 @@ fn web_subagent_prompt_starts_a_real_child_turn() {
             "--approve",
             "never",
         ])
-        .env("HEARTH_HOME", &home.path)
-        .env("HEARTH_BASE_URL", fake.base_url())
-        .env("HEARTH_API_KEY", "test-key")
+        .env("AGENT_EVOLUTION_HOME", &home.path)
+        .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
+        .env("AGENT_EVOLUTION_API_KEY", "test-key")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("spawn hearth web");
+        .expect("spawn agent-evolution web");
     let _child = WebChild(child_process);
 
     let token_path = home.path.join("token");
@@ -2604,7 +2619,7 @@ fn web_subagent_prompt_starts_a_real_child_turn() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "hearth web did not become ready on 127.0.0.1:{port}"
+            "agent-evolution web did not become ready on 127.0.0.1:{port}"
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -2658,7 +2673,7 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
 
     let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
-    let child = Command::new(env!("CARGO_BIN_EXE_hearth"))
+    let child = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
         .args([
             "web",
             "--addr",
@@ -2671,13 +2686,13 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
             "--approve",
             "never",
         ])
-        .env("HEARTH_HOME", &home.path)
-        .env("HEARTH_BASE_URL", fake.base_url())
-        .env("HEARTH_API_KEY", "test-key")
+        .env("AGENT_EVOLUTION_HOME", &home.path)
+        .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
+        .env("AGENT_EVOLUTION_API_KEY", "test-key")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("spawn hearth web");
+        .expect("spawn agent-evolution web");
     let _child = WebChild(child);
 
     let token_path = home.path.join("token");
@@ -2698,7 +2713,7 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "hearth web did not become ready on 127.0.0.1:{port}"
+            "agent-evolution web did not become ready on 127.0.0.1:{port}"
         );
         thread::sleep(Duration::from_millis(50));
     }

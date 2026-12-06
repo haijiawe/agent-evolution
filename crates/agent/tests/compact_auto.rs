@@ -10,15 +10,15 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hearth_agent::{Agent, ContextBudget, Options};
-use hearth_core::{Event, EventType};
-use hearth_llm::{Delta, Request};
+use agent_evolution_agent::{Agent, ContextBudget, Options};
+use agent_evolution_core::{Event, EventType};
+use agent_evolution_llm::{Delta, Request};
 
 use common::{open_store, read_all, temp_log, Response, ScriptedProvider};
 
 const MODEL: &str = "fake-model";
 const SESSION: &str = "s_test";
-const WORKSPACE: &str = "/work/hearth";
+const WORKSPACE: &str = "/work/agent-evolution";
 
 fn text(t: &str) -> Response {
     Response::Deltas(vec![

@@ -1,6 +1,6 @@
 //! `computer`: observe and drive the Windows desktop.
 //!
-//! The Win32 primitives live in `hearth-exec::computer` because this crate
+//! The Win32 primitives live in `agent-evolution-exec::computer` because this crate
 //! forbids `unsafe`; this module owns the schema, argument checks and the
 //! user-facing report. It is registered only in `full-access` on Windows: real
 //! pointer and keyboard input cannot be confined by the process sandbox.
@@ -43,7 +43,9 @@ impl ComputerTool {
         } else {
             call.workspace.as_str()
         };
-        let directory = Path::new(workspace).join(".hearth").join("screenshots");
+        let directory = Path::new(workspace)
+            .join(".agent-evolution")
+            .join("screenshots");
         if let Err(err) = fs::create_dir_all(&directory) {
             return ToolResult::error(
                 CODE_IO_ERROR,
@@ -59,7 +61,7 @@ impl ComputerTool {
             .unwrap_or(0);
         let sequence = NEXT_SHOT.fetch_add(1, Ordering::Relaxed);
         let path = directory.join(format!("screen-{millis}-{sequence}.bmp"));
-        match hearth_exec::computer::screenshot(&path) {
+        match agent_evolution_exec::computer::screenshot(&path) {
             Ok((width, height)) => {
                 let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
                 let mut out = ToolResult::ok(format!(
@@ -91,7 +93,7 @@ impl ComputerTool {
     }
 
     fn windows(&self) -> ToolResult {
-        match hearth_exec::computer::windows() {
+        match agent_evolution_exec::computer::windows() {
             Ok(windows) => {
                 let total = windows.len();
                 let shown = total.min(MAX_WINDOWS);
@@ -150,7 +152,7 @@ impl ComputerTool {
                 )
             }
         };
-        match hearth_exec::computer::focus(handle) {
+        match agent_evolution_exec::computer::focus(handle) {
             Ok(title) => {
                 let mut result = ToolResult::ok(format!("focused {handle}: {title}"));
                 result.meta.insert("handle".into(), json!(handle));
@@ -191,7 +193,7 @@ impl ComputerTool {
         }
         match action.as_str() {
             "move" => match point(args) {
-                Ok((x, y)) => match hearth_exec::computer::move_to(x, y) {
+                Ok((x, y)) => match agent_evolution_exec::computer::move_to(x, y) {
                     Ok(()) => {
                         let mut out = ToolResult::ok(format!("moved the pointer to ({x},{y})"));
                         out.meta.insert("x".into(), json!(x));
@@ -212,9 +214,9 @@ impl ComputerTool {
                         .to_ascii_lowercase()
                         .as_str()
                     {
-                        "left" => hearth_exec::computer::Button::Left,
-                        "right" => hearth_exec::computer::Button::Right,
-                        "middle" => hearth_exec::computer::Button::Middle,
+                        "left" => agent_evolution_exec::computer::Button::Left,
+                        "right" => agent_evolution_exec::computer::Button::Right,
+                        "middle" => agent_evolution_exec::computer::Button::Middle,
                         other => {
                             return ToolResult::error(
                                 ERR_BAD_ARGS,
@@ -225,7 +227,7 @@ impl ComputerTool {
                         }
                     };
                     let double = args.get("double").and_then(Value::as_bool).unwrap_or(false);
-                    match hearth_exec::computer::click(x, y, button, double) {
+                    match agent_evolution_exec::computer::click(x, y, button, double) {
                         Ok(()) => {
                             let mut out = ToolResult::ok(format!(
                                 "clicked {} {}at ({x},{y})",
@@ -265,14 +267,14 @@ impl ComputerTool {
                 };
                 match optional_point(args) {
                     Ok(Some((x, y))) => {
-                        if let Err(message) = hearth_exec::computer::move_to(x, y) {
+                        if let Err(message) = agent_evolution_exec::computer::move_to(x, y) {
                             return failed(message);
                         }
                     }
                     Ok(None) => {}
                     Err(message) => return ToolResult::error(ERR_BAD_ARGS, message),
                 }
-                match hearth_exec::computer::scroll(amount) {
+                match agent_evolution_exec::computer::scroll(amount) {
                     Ok(()) => {
                         let mut out =
                             ToolResult::ok(format!("scrolled {amount} wheel clicks"));
@@ -293,7 +295,7 @@ impl ComputerTool {
                             ),
                         );
                     }
-                    match hearth_exec::computer::type_text(text) {
+                    match agent_evolution_exec::computer::type_text(text) {
                         Ok(typed) => {
                             let mut out = ToolResult::ok(format!(
                                 "typed {typed} UTF-16 units into the focused window"
@@ -312,7 +314,7 @@ impl ComputerTool {
                     if !combo.trim().is_empty()
                         && combo.chars().count() <= MAX_KEY_CHARS =>
                 {
-                    match hearth_exec::computer::press_key(combo) {
+                    match agent_evolution_exec::computer::press_key(combo) {
                         Ok(()) => {
                             let mut out = ToolResult::ok(format!("pressed {combo:?}"));
                             out.meta.insert("key".into(), json!(combo));
@@ -338,10 +340,10 @@ impl ComputerTool {
 }
 
 impl Tool for ComputerTool {
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "computer".into(),
-            description: "Observe or drive the Windows desktop (full-access only). windows lists visible top-level windows with handles, process ids, rectangles and minimized state; focus brings one to the foreground by handle (Windows may refuse for elevated windows). screenshot writes a 32-bit BMP of the primary screen under <workspace>/.hearth/screenshots and returns its path; move/click/scroll/type/key act at physical primary-screen coordinates. Focus, then screenshot, then act. Failures are errors, never silent no-ops.".into(),
+            description: "Observe or drive the Windows desktop (full-access only). windows lists visible top-level windows with handles, process ids, rectangles and minimized state; focus brings one to the foreground by handle (Windows may refuse for elevated windows). screenshot writes a 32-bit BMP of the primary screen under <workspace>/.agent-evolution/screenshots and returns its path; move/click/scroll/type/key act at physical primary-screen coordinates. Focus, then screenshot, then act. Failures are errors, never silent no-ops.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -377,11 +379,11 @@ fn failed(message: String) -> ToolResult {
     ToolResult::error(COMPUTER_CODE_FAILED, format!("computer: {message}"))
 }
 
-fn button_name(button: hearth_exec::computer::Button) -> &'static str {
+fn button_name(button: agent_evolution_exec::computer::Button) -> &'static str {
     match button {
-        hearth_exec::computer::Button::Left => "left",
-        hearth_exec::computer::Button::Right => "right",
-        hearth_exec::computer::Button::Middle => "middle",
+        agent_evolution_exec::computer::Button::Left => "left",
+        agent_evolution_exec::computer::Button::Right => "right",
+        agent_evolution_exec::computer::Button::Middle => "middle",
     }
 }
 
@@ -394,7 +396,7 @@ fn point(args: &serde_json::Map<String, Value>) -> Result<(i32, i32), String> {
         .get("y")
         .and_then(Value::as_i64)
         .ok_or_else(|| "computer: this action needs an integer \"y\"".to_string())?;
-    let (width, height) = hearth_exec::computer::screen_size().map_err(|err| {
+    let (width, height) = agent_evolution_exec::computer::screen_size().map_err(|err| {
         format!("computer: {err}; coordinates cannot be checked on this platform")
     })?;
     if x < 0 || y < 0 || x >= width as i64 || y >= height as i64 {
@@ -509,7 +511,7 @@ mod tests {
     #[cfg(windows)]
     fn temp_dir() -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "hearth-computer-shot-{}-{}",
+            "agent-evolution-computer-shot-{}-{}",
             std::process::id(),
             NEXT_SHOT.fetch_add(1, Ordering::Relaxed)
         ));

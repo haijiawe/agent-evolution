@@ -13,12 +13,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hearth_core::{truncate_utf8, Error, ErrorKind, Event, EventType, Result};
-use hearth_llm::{
+use agent_evolution_core::{truncate_utf8, Error, ErrorKind, Event, EventType, Result};
+use agent_evolution_llm::{
     Aggregator, CachePolicy, ContentPart, Message, Provider, Request, Stream, ToolCall, Usage,
     UNKNOWN,
 };
-use hearth_session::{Projection, Snapshot};
+use agent_evolution_session::{Projection, Snapshot};
 use serde_json::{json, Map, Value};
 
 use crate::cancel::Cancel;
@@ -49,7 +49,7 @@ pub type SteeringHook = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// no bytes for it. Named rather than inlined: a closure type written twice is a
 /// type written twice, and the option around it reads as noise either way.
 pub type AttachmentHook =
-    Arc<dyn Fn(&hearth_session::projection::Message) -> Vec<ContentPart> + Send + Sync>;
+    Arc<dyn Fn(&agent_evolution_session::projection::Message) -> Vec<ContentPart> + Send + Sync>;
 /// Answers whether a projected message's seq sits behind a compressed block.
 ///
 /// The ledger that knows lives with the surface owning the log, so the loop is
@@ -121,7 +121,7 @@ impl Default for ContextBudget {
     }
 }
 
-/// What one turn's prune pass did, for `request/context` and for `hearth trace`.
+/// What one turn's prune pass did, for `request/context` and for `agent-evolution trace`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Pruned {
     /// Results shortened in the request history.
@@ -381,7 +381,7 @@ pub const CODE_REPEAT_REFUSED: &str = "repeat_refused";
 /// have.
 pub const CODE_BATCH_WITH_HOOKS: &str = "hook_batch_unavailable";
 
-/// The executor's batch tool name. The agent does not import `hearth-tool`; this
+/// The executor's batch tool name. The agent does not import `agent-evolution-tool`; this
 /// is the one name both layers have to agree on.
 const BATCH_TOOL: &str = "batch";
 
@@ -583,7 +583,7 @@ impl Agent {
                 "agent: MaxSteps must be positive",
             ));
         }
-        let system_fingerprint = hearth_core::fingerprint(opt.system.as_bytes());
+        let system_fingerprint = agent_evolution_core::fingerprint(opt.system.as_bytes());
         Ok(Self {
             opt,
             cur_turn: AtomicU32::new(0),
@@ -617,7 +617,7 @@ impl Agent {
     // ---- the resident surface ---------------------------------------------
     //
     // DSH's `ReactLoopAgent` is a long-lived object with a phase, an inbox and a
-    // `kick()` that runs turns until there is nothing left. hearth's loop has
+    // `kick()` that runs turns until there is nothing left. agent-evolution's loop has
     // always been `run(text)` = exactly one turn, and that stays: the CLI, the
     // HTTP server and every golden file depend on it. What this section adds is
     // the *resident* shape on top, so a caller that wants a queue gets one that
@@ -929,7 +929,8 @@ impl Agent {
             .iter()
             .rev()
             .find(|message| {
-                message.role == hearth_llm::Role::Assistant && !message.content.trim().is_empty()
+                message.role == agent_evolution_llm::Role::Assistant
+                    && !message.content.trim().is_empty()
             })
             .map(|message| message.content.clone())
             .unwrap_or_default();
@@ -1126,7 +1127,7 @@ impl Agent {
         // Planning is a streaming fold: the selector needs turn spans and
         // call/result pairs, not payloads. This is the one reader that cannot
         // avoid touching the whole log, but it no longer has to keep it alive.
-        let mut planner = hearth_session::CompactionPlanner::new(0);
+        let mut planner = agent_evolution_session::CompactionPlanner::new(0);
         self.opt.log.read_after(0, &mut |event| {
             planner.push(event)?;
             Ok(())
@@ -1301,11 +1302,13 @@ impl Agent {
                 ..Pruned::default()
             };
         }
-        let outputs: Vec<hearth_context::ToolOutput> = snap
+        let outputs: Vec<agent_evolution_context::ToolOutput> = snap
             .messages
             .iter()
-            .filter(|m| m.kind == hearth_session::projection::MESSAGE_TOOL && !m.call_id.is_empty())
-            .map(|m| hearth_context::ToolOutput {
+            .filter(|m| {
+                m.kind == agent_evolution_session::projection::MESSAGE_TOOL && !m.call_id.is_empty()
+            })
+            .map(|m| agent_evolution_context::ToolOutput {
                 seq: m.seq,
                 call_id: m.call_id.clone(),
                 output: m.text.clone(),
@@ -1316,13 +1319,13 @@ impl Agent {
         // builder builds it so the two cannot drift.
         let mut paired: BTreeSet<String> = BTreeSet::new();
         for m in &snap.messages {
-            if m.kind == hearth_session::projection::MESSAGE_ASSISTANT {
+            if m.kind == agent_evolution_session::projection::MESSAGE_ASSISTANT {
                 for call in &m.tool_calls {
                     paired.insert(call.id.clone());
                 }
             }
         }
-        let trims = hearth_context::prune_tool_outputs(
+        let trims = agent_evolution_context::prune_tool_outputs(
             &outputs,
             &paired,
             opts.keep_recent,
@@ -1556,7 +1559,11 @@ impl Agent {
     /// stated a window, bytes otherwise. Warning against a different number than
     /// the one that triggers compaction would make the notice fire at the wrong
     /// moment, which is worse than no notice.
-    fn context_fill(&self, messages: &[Message], specs: &[hearth_llm::ToolSpec]) -> Option<usize> {
+    fn context_fill(
+        &self,
+        messages: &[Message],
+        specs: &[agent_evolution_llm::ToolSpec],
+    ) -> Option<usize> {
         let fill = if self.opt.context.compact_at_tokens > 0 {
             let used =
                 crate::budget::request_tokens(messages, specs, self.opt.context.image_tokens);
@@ -1722,13 +1729,13 @@ impl Agent {
         // that must be visible. `session/system` keeps reporting the configured
         // prompt, which is the other fact.
         let (system_bytes, system_fingerprint) = match req.messages.first() {
-            Some(message) if message.role == hearth_llm::Role::System => (
+            Some(message) if message.role == agent_evolution_llm::Role::System => (
                 message.content.len(),
-                hearth_core::fingerprint(message.content.as_bytes()),
+                agent_evolution_core::fingerprint(message.content.as_bytes()),
             ),
             // No system block above the prefix. Absence is one fact with one
             // digest, not a missing measurement.
-            _ => (0, hearth_core::fingerprint(b"")),
+            _ => (0, agent_evolution_core::fingerprint(b"")),
         };
         //
         // The tool table gets its own digest because a name list cannot see an
@@ -1737,7 +1744,7 @@ impl Agent {
         let tools_fingerprint = if req.tools.is_empty() {
             String::new()
         } else {
-            hearth_llm::tools_fingerprint(&req.tools)
+            agent_evolution_llm::tools_fingerprint(&req.tools)
         };
         let _ = self.emit(
             turn,
@@ -2031,7 +2038,11 @@ impl Agent {
     /// Consult a `request-error` hook for a retry the transport policy refused.
     /// Inert (`false`) when no hook is installed or the retry budget is spent, so
     /// the loop's behaviour with no hook is exactly the policy above.
-    fn hooks_request_retry(&self, attempt: usize, err: &Error) -> hearth_core::Result<bool> {
+    fn hooks_request_retry(
+        &self,
+        attempt: usize,
+        err: &Error,
+    ) -> agent_evolution_core::Result<bool> {
         if self.opt.hooks.is_empty() || attempt >= self.opt.max_retries {
             return Ok(false);
         }

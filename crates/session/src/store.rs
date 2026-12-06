@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hearth_core::event::FORMAT_VERSION;
-use hearth_core::{Error, ErrorKind, Event, Result};
+use agent_evolution_core::event::FORMAT_VERSION;
+use agent_evolution_core::{Error, ErrorKind, Event, Result};
 
 /// How often the store calls `fsync`.
 ///
@@ -374,11 +374,11 @@ impl Store {
             event.ts
         };
         let id = if event.id.is_empty() {
-            std::borrow::Cow::Owned(hearth_core::new_id()?)
+            std::borrow::Cow::Owned(agent_evolution_core::new_id()?)
         } else {
             std::borrow::Cow::Borrowed(event.id.as_str())
         };
-        let record = hearth_core::event::RecordRef {
+        let record = agent_evolution_core::event::RecordRef {
             v: FORMAT_VERSION,
             seq: assigned_seq,
             id: &id,
@@ -1212,7 +1212,7 @@ mod tests {
         // the log while the writer is alive must see every appended record, or
         // "a process crash loses nothing" would be false.
         let dir = std::env::temp_dir().join(format!(
-            "hearth-store-grouped-{}-{:?}",
+            "agent-evolution-store-grouped-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -1224,7 +1224,7 @@ mod tests {
             writer
                 .append(&Event::new(
                     "s1",
-                    hearth_core::EventType::USER_MESSAGE,
+                    agent_evolution_core::EventType::USER_MESSAGE,
                     None,
                 ))
                 .expect("append");
@@ -1249,7 +1249,7 @@ mod tests {
     #[test]
     fn a_refused_open_releases_its_repair_probe() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-store-probe-{}-{:?}",
+            "agent-evolution-store-probe-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

@@ -24,8 +24,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hearth_config::Config;
-use hearth_workbench::Set;
+use agent_evolution_config::Config;
+use agent_evolution_workbench::Set;
 
 /// The slug a process starts with when nothing else says otherwise.
 ///
@@ -43,7 +43,7 @@ pub struct Packs {
 /// Built-ins overlaid by the first non-empty configured root.
 pub fn load(cfg: &Config) -> Packs {
     let mut notes: Vec<String> = Vec::new();
-    let mut set = match hearth_workbench::builtin() {
+    let mut set = match agent_evolution_workbench::builtin() {
         Ok(set) => set,
         Err(err) => {
             // Compiled-in packs can only fail if the tree itself is broken. Say
@@ -63,7 +63,7 @@ pub fn load(cfg: &Config) -> Packs {
         .filter(|root| !root.as_os_str().is_empty())
         .collect();
     for root in &roots {
-        match hearth_workbench::scan(root) {
+        match agent_evolution_workbench::scan(root) {
             Ok(found) if !found.is_empty() => {
                 set = set.overlay(found);
                 break;
@@ -80,16 +80,17 @@ pub fn load(cfg: &Config) -> Packs {
 
 /// The slug in force for the session whose log is `log`.
 ///
-/// Reads through a short-lived [`hearth_session::Store`] and drops it before
+/// Reads through a short-lived [`agent_evolution_session::Store`] and drops it before
 /// returning, because the caller may be about to append through the server's own
 /// handle: two handles on one log are two seq counters.
-pub fn slug_in_force(log: &Path, fallback: &str) -> hearth_core::Result<String> {
+pub fn slug_in_force(log: &Path, fallback: &str) -> agent_evolution_core::Result<String> {
     if !log.exists() {
         // Nothing has been written yet, so nothing has been recorded yet.
         return Ok(fallback.to_string());
     }
-    let store = hearth_session::Store::open(log, hearth_session::store::configured())?;
-    let mut projection = hearth_session::Projection::new();
+    let store =
+        agent_evolution_session::Store::open(log, agent_evolution_session::store::configured())?;
+    let mut projection = agent_evolution_session::Projection::new();
     let read = store.read_from(1, |event| projection.apply(event));
     drop(store);
     read?;
@@ -102,15 +103,15 @@ pub fn slug_in_force(log: &Path, fallback: &str) -> hearth_core::Result<String> 
 
 /// The catalog as the wire carries it.
 ///
-/// The conversion lives here rather than in `hearth-workbench` because that
+/// The conversion lives here rather than in `agent-evolution-workbench` because that
 /// crate is L1 and must not know the protocol; and rather than in the server
 /// because reading packs needs a crate the server must not depend on. The prompt
 /// body is deliberately absent: a browser picks a pack, it does not read the
 /// instructions the model will be given.
-pub fn infos(set: &Set) -> Vec<hearth_protocol::WorkbenchInfo> {
+pub fn infos(set: &Set) -> Vec<agent_evolution_protocol::WorkbenchInfo> {
     set.catalog()
         .into_iter()
-        .map(|entry| hearth_protocol::WorkbenchInfo {
+        .map(|entry| agent_evolution_protocol::WorkbenchInfo {
             slug: entry.slug,
             name: entry.name,
             description: entry.description,

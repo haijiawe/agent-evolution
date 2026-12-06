@@ -7,8 +7,8 @@
 
 use std::fmt;
 
-use hearth_core::codec::base64_encode_padded;
-use hearth_core::{Error, ErrorKind, Result};
+use agent_evolution_core::codec::base64_encode_padded;
+use agent_evolution_core::{Error, ErrorKind, Result};
 
 use crate::url::{host_without_port, port_from_authority};
 

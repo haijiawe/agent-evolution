@@ -1,4 +1,4 @@
-//! HTTP/1.1 and WebSocket surface for the hearth session log.
+//! HTTP/1.1 and WebSocket surface for the agent-evolution session log.
 //!
 //! Layer L3. This module is the Rust half of `forge-go/internal/server`. The
 //! event log is the only state that survives a restart: every list, detail and
@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hearth_core::{Error, ErrorKind, Event, EventType, Result};
-use hearth_protocol::*;
-use hearth_session::fork::{fork, ForkOptions};
-use hearth_session::projection::is_abort_reason;
-use hearth_session::{Blobs, Store};
+use agent_evolution_core::{Error, ErrorKind, Event, EventType, Result};
+use agent_evolution_protocol::*;
+use agent_evolution_session::fork::{fork, ForkOptions};
+use agent_evolution_session::projection::is_abort_reason;
+use agent_evolution_session::{Blobs, Store};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -40,13 +40,13 @@ use crate::teams;
 // failure.
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
-const TOKEN_COOKIE: &str = "hearth_token";
+const TOKEN_COOKIE: &str = "agent_evolution_token";
 /// The subprotocol a browser offers on the upgrade, and the one this server
 /// selects. It exists because `new WebSocket(url, protocols)` is the only field
-/// a page can set on a handshake: no `Authorization`, no `X-Hearth-Protocol`.
+/// a page can set on a handshake: no `Authorization`, no `X-Agent-Evolution-Protocol`.
 /// A real browser proved it — the UI's stream answered `401` forever, and would
 /// have answered `400 protocol_required` even with a cookie.
-pub const WS_SUBPROTOCOL: &str = "hearth.v1";
+pub const WS_SUBPROTOCOL: &str = "agent-evolution.v1";
 const TOKEN_FILE: &str = "token";
 const SESSIONS_DIR: &str = "sessions";
 /// Attachment bodies, beside the log rather than inside it.
@@ -228,7 +228,7 @@ fn random_bytes(count: usize) -> Result<Vec<u8>> {
     // `new_id` is the workspace CSPRNG boundary; each call yields 16 bytes.
     let mut out = Vec::with_capacity(count);
     while out.len() < count {
-        let id = hearth_core::new_id()?;
+        let id = agent_evolution_core::new_id()?;
         let mut bytes = hex_to_bytes(&id).ok_or_else(|| {
             Error::new(
                 ErrorKind::Invalid,
@@ -1109,7 +1109,7 @@ impl Server {
             return Err(ApiFailure::new(
                 400,
                 "protocol_required",
-                "the X-Hearth-Protocol header is required",
+                "the X-Agent-Evolution-Protocol header is required",
             ));
         }
         let mut parts = value.split(',');
@@ -1316,7 +1316,7 @@ enum FoldError {
 }
 
 /// A failure the caller cannot fix: the server's own storage broke.
-fn internal(error: hearth_core::Error) -> ApiFailure {
+fn internal(error: agent_evolution_core::Error) -> ApiFailure {
     ApiFailure::new(500, code::INTERNAL, format!("storage: {}", error.message()))
 }
 
@@ -1455,7 +1455,7 @@ impl SessionState {
     }
 
     /// 快照用的冻结形状：不带 title/workbench/pendingApproval，理由见
-    /// `hearth_protocol::StreamSession` 的注释。
+    /// `agent_evolution_protocol::StreamSession` 的注释。
     fn stream_session(&self) -> StreamSession {
         StreamSession {
             id: self.id.clone(),
@@ -1745,17 +1745,17 @@ impl Server {
     ///
     /// Two of its three vocabulary sections are filled here rather than by the
     /// caller, because this crate is where they live: the event types are
-    /// `hearth_core::EventType::ALL` and the routes are [`crate::ROUTES`]. A
+    /// `agent_evolution_core::EventType::ALL` and the routes are [`crate::ROUTES`]. A
     /// caller that had to remember them would eventually not, and the panel
     /// would say "0 event types" on a build that writes thirty-three — which
     /// reads as "this build is broken", not "someone forgot a line".
     ///
     /// `tools` is *not* filled here: listing them means building the tool
-    /// objects, and `hearth-tool` is a layer above this one. Whoever wired the
+    /// objects, and `agent-evolution-tool` is a layer above this one. Whoever wired the
     /// tools is the only party that knows what it registered.
     fn capability_report(&self) -> crate::capabilities::Report {
         let mut report = self.shared.options.capabilities.clone();
-        report.events = hearth_core::EventType::ALL
+        report.events = agent_evolution_core::EventType::ALL
             .iter()
             .map(|typ| typ.as_str().to_string())
             .collect();
@@ -1773,7 +1773,7 @@ impl Server {
                 _ => Err(method_not_allowed("GET")),
             };
         }
-        // A window on what `hearth team run` left behind: two GETs that read
+        // A window on what `agent-evolution team run` left behind: two GETs that read
         // files and start nothing. It sits beside `capabilities` for the same
         // reason -- it describes the machine, not one session log -- and it
         // answers on a machine that has never run a team, because "no boards"
@@ -1804,14 +1804,14 @@ impl Server {
             return match request.method.as_str() {
                 "GET" => Ok(Response::json(
                     200,
-                    &hearth_protocol::WorkbenchCatalog {
+                    &agent_evolution_protocol::WorkbenchCatalog {
                         workbenches: self.shared.options.workbenches.clone(),
                     },
                 )),
                 _ => Err(method_not_allowed("GET")),
             };
         }
-        // Scheduled tasks: what `hearth schedule add` recorded, plus each rule's
+        // Scheduled tasks: what `agent-evolution schedule add` recorded, plus each rule's
         // next occurrence. Beside `teams` and `presents` for the same reason --
         // it describes the machine, not one session log -- and it answers on a
         // box that has never scheduled anything, because "no tasks" is a fact.
@@ -1847,7 +1847,7 @@ impl Server {
                 (1, "GET") => {
                     let scope = request
                         .query("scope")
-                        .unwrap_or(hearth_protocol::memory_scope::GLOBAL);
+                        .unwrap_or(agent_evolution_protocol::memory_scope::GLOBAL);
                     let workspace = request.query("workspace").unwrap_or("");
                     crate::memory_route::report(&data_dir, scope, workspace)
                         .map(|report| Response::json(200, &report))
@@ -2022,7 +2022,7 @@ impl Server {
     ///
     /// Read-only in the strict sense: `goal_route::read` opens the file for
     /// reading and creates nothing, which matters because
-    /// `hearth_session::Store::open` would create the file it cannot find and a
+    /// `agent_evolution_session::Store::open` would create the file it cannot find and a
     /// GET must not manufacture a session. A goal that was never set is
     /// `{"goal":null}` -- a fact, not a 404; only a missing log is a 404.
     fn handle_goal(&self, id: &str) -> ApiResult<Response> {
@@ -2743,7 +2743,7 @@ impl Server {
         }
 
         let id = new_session_id().map_err(|error| CreateProblem::Internal(error.to_string()))?;
-        hearth_core::SessionId::parse(&id)
+        agent_evolution_core::SessionId::parse(&id)
             .map_err(|error| CreateProblem::Internal(error.to_string()))?;
         let mut payload = json!({
             "workspace": workspace,
@@ -2766,7 +2766,7 @@ impl Server {
         let event = Event::new(&id, EventType::SESSION_START, Some(payload));
         let log_path = self.session_path(&id);
         let _guard = lock_append(&self.shared.append_lock);
-        let store = Store::open(&log_path, hearth_session::store::Options::default())
+        let store = Store::open(&log_path, agent_evolution_session::store::Options::default())
             .map_err(|error| CreateProblem::Internal(error.to_string()))?;
         let seq = store
             .append(&event)
@@ -3224,9 +3224,9 @@ impl Server {
         if key.len() > MAX_KEY {
             return Err(ApiFailure::bad("the idempotency key is too long"));
         }
-        let body: hearth_protocol::SwitchWorkbenchRequest =
+        let body: agent_evolution_protocol::SwitchWorkbenchRequest =
             self.parse_json(request)?
-                .unwrap_or(hearth_protocol::SwitchWorkbenchRequest {
+                .unwrap_or(agent_evolution_protocol::SwitchWorkbenchRequest {
                     workbench: String::new(),
                 });
         let slug = body.workbench.trim();
@@ -3287,7 +3287,7 @@ impl Server {
                 .map(str::to_string);
             return Ok(Response::json(
                 200,
-                &hearth_protocol::SwitchWorkbenchResponse {
+                &agent_evolution_protocol::SwitchWorkbenchResponse {
                     session_id: id.to_string(),
                     workbench: recorded.to_string(),
                     from,
@@ -3328,7 +3328,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::SwitchWorkbenchResponse {
+            &agent_evolution_protocol::SwitchWorkbenchResponse {
                 session_id: id.to_string(),
                 workbench: slug.to_string(),
                 from,
@@ -3348,9 +3348,9 @@ impl Server {
     /// token. Stopping a turn is `cancel`, a different verb with its own record.
     fn handle_archive(&self, request: &Request, id: &str) -> ApiResult<Response> {
         self.prepare_post(request)?;
-        let body: hearth_protocol::ArchiveSessionRequest =
+        let body: agent_evolution_protocol::ArchiveSessionRequest =
             self.parse_json(request)?
-                .unwrap_or(hearth_protocol::ArchiveSessionRequest {
+                .unwrap_or(agent_evolution_protocol::ArchiveSessionRequest {
                     reason: String::new(),
                 });
         let _guard = lock_append(&self.shared.append_lock);
@@ -3358,7 +3358,7 @@ impl Server {
         if state.archived {
             return Ok(Response::json(
                 200,
-                &hearth_protocol::ArchiveSessionResponse {
+                &agent_evolution_protocol::ArchiveSessionResponse {
                     session_id: id.to_string(),
                     archived: true,
                     seq: state.last_seq,
@@ -3384,7 +3384,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::ArchiveSessionResponse {
+            &agent_evolution_protocol::ArchiveSessionResponse {
                 session_id: id.to_string(),
                 archived: true,
                 seq,
@@ -3412,9 +3412,9 @@ impl Server {
     ///   **A missing log is `404`, not a silent success.** A delete that answers
     ///   `204` for an id that never existed teaches a client its typos worked.
     ///
-    /// There is no index to purge here: this crate does not link `hearth-store`,
+    /// There is no index to purge here: this crate does not link `agent-evolution-store`,
     /// and `GET /api/sessions` folds the logs it finds on disk. A caller that
-    /// keeps its own index (`hearth index`) must rebuild it; that is the index
+    /// keeps its own index (`agent-evolution index`) must rebuild it; that is the index
     /// owner's job, not this route's.
     fn handle_delete(&self, request: &Request, id: &str) -> ApiResult<Response> {
         self.prepare_post(request)?;
@@ -3439,7 +3439,7 @@ impl Server {
         }
         Ok(Response::json(
             200,
-            &hearth_protocol::DeleteSessionResponse {
+            &agent_evolution_protocol::DeleteSessionResponse {
                 session_id: id.to_string(),
                 deleted: true,
             },
@@ -3471,9 +3471,9 @@ impl Server {
         if key.len() > MAX_KEY {
             return Err(ApiFailure::bad("the idempotency key is too long"));
         }
-        let body: hearth_protocol::RenameSessionRequest =
+        let body: agent_evolution_protocol::RenameSessionRequest =
             self.parse_json(request)?
-                .unwrap_or(hearth_protocol::RenameSessionRequest {
+                .unwrap_or(agent_evolution_protocol::RenameSessionRequest {
                     title: String::new(),
                 });
         let title = session_title(body.title.trim());
@@ -3513,7 +3513,7 @@ impl Server {
                 .to_string();
             return Ok(Response::json(
                 200,
-                &hearth_protocol::RenameSessionResponse {
+                &agent_evolution_protocol::RenameSessionResponse {
                     session_id: id.to_string(),
                     title: recorded,
                     seq,
@@ -3536,7 +3536,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::RenameSessionResponse {
+            &agent_evolution_protocol::RenameSessionResponse {
                 session_id: id.to_string(),
                 title,
                 seq,
@@ -3633,7 +3633,7 @@ impl Server {
             let recorded_name = payload.get("name").and_then(Value::as_str).unwrap_or(name);
             return Ok(Response::json(
                 200,
-                &hearth_protocol::CommandResponse {
+                &agent_evolution_protocol::CommandResponse {
                     session_id: id.to_string(),
                     command: recorded.to_string(),
                     name: recorded_name.to_string(),
@@ -3667,7 +3667,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::CommandResponse {
+            &agent_evolution_protocol::CommandResponse {
                 session_id: id.to_string(),
                 command: command.to_string(),
                 name: name.to_string(),
@@ -3882,7 +3882,7 @@ impl Server {
         }
         let store = Store::open(
             self.session_path(session_id),
-            hearth_session::store::Options::default(),
+            agent_evolution_session::store::Options::default(),
         )?;
         store.append(event)
     }
@@ -4159,7 +4159,7 @@ impl Server {
              Connection: Upgrade\r\n\
              Sec-WebSocket-Accept: {accept}\r\n\
              {selected}\
-             X-Hearth-Protocol: 1\r\n\r\n"
+             X-Agent-Evolution-Protocol: 1\r\n\r\n"
         );
         stream
             .write_all(response.as_bytes())
@@ -4901,8 +4901,8 @@ impl Server {
         };
         response = response.header("Cache-Control", cache);
         response = response.header("X-Content-Type-Options", "nosniff");
-        // The URL `hearth web` prints carries the token as a query parameter, and
-        // the contract's browser mechanism is the HttpOnly `hearth_token` cookie.
+        // The URL `agent-evolution web` prints carries the token as a query parameter, and
+        // the contract's browser mechanism is the HttpOnly `agent_evolution_token` cookie.
         // Nothing bridged the two, so the UI could read history over REST (it
         // sets `Authorization` from the URL) and never open its stream: a
         // browser cannot put a token on a WebSocket handshake. Setting the

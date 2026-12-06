@@ -24,7 +24,7 @@ function pack(partial: Partial<WorkbenchInfo> & { slug: string }): WorkbenchInfo
     skills: [],
     experts: [],
     builtin: true,
-    path: 'D:\\hearth\\workbenches\\' + partial.slug,
+    path: 'D:\\agent-evolution\\workbenches\\' + partial.slug,
     ...partial,
   };
 }
@@ -47,7 +47,7 @@ function props(overrides: Partial<NewSessionPageProps> = {}): NewSessionPageProp
     error: null,
     creating: false,
     createError: null,
-    workspaces: ['D:\\hearth', 'D:\\notes'],
+    workspaces: ['D:\\agent-evolution', 'D:\\notes'],
     defaultSlug: 'general',
     onCreate: () => undefined,
     onRetry: () => undefined,
@@ -87,11 +87,11 @@ describe('NewSessionPage', () => {
     expect(card(container, 'general').className).not.toContain('nav-card-selected');
 
     const input = container.querySelector('.nav-input') as HTMLInputElement;
-    typeInto(input, '  D:\\hearth  ');
+    typeInto(input, '  D:\\agent-evolution  ');
     const button = container.querySelector('.nav-create') as HTMLButtonElement;
     interact(() => button.click());
 
-    expect(requests).toEqual([{ workspace: 'D:\\hearth', workbench: 'coder', model: '' }]);
+    expect(requests).toEqual([{ workspace: 'D:\\agent-evolution', workbench: 'coder', model: '' }]);
   });
 
   it('sends the trimmed model and keeps the chosen slug', () => {
@@ -109,16 +109,16 @@ describe('NewSessionPage', () => {
     live = mount(<NewSessionPage {...props()} />);
     const { container } = live;
     const input = container.querySelector('.nav-input') as HTMLInputElement;
-    expect(input.getAttribute('placeholder')).toBe('如 E:\\hearth');
+    expect(input.getAttribute('placeholder')).toBe('如 E:\\agent-evolution');
     const listId = input.getAttribute('list');
     expect(listId).not.toBeNull();
     const options = [...container.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'));
-    expect(options).toEqual(['D:\\hearth', 'D:\\notes']);
+    expect(options).toEqual(['D:\\agent-evolution', 'D:\\notes']);
 
     const chips = [...container.querySelectorAll('.nav-workspace-chip')] as HTMLButtonElement[];
-    expect(chips.map((chip) => chip.textContent)).toEqual(['hearth', 'notes']);
-    expect(chips.map((chip) => chip.getAttribute('title'))).toEqual(['D:\\hearth', 'D:\\notes']);
-    expect(chips.map((chip) => chip.getAttribute('aria-label'))).toEqual(['D:\\hearth', 'D:\\notes']);
+    expect(chips.map((chip) => chip.textContent)).toEqual(['agent-evolution', 'notes']);
+    expect(chips.map((chip) => chip.getAttribute('title'))).toEqual(['D:\\agent-evolution', 'D:\\notes']);
+    expect(chips.map((chip) => chip.getAttribute('aria-label'))).toEqual(['D:\\agent-evolution', 'D:\\notes']);
     const first = chips[0];
     const second = chips[1];
     if (first === undefined || second === undefined) throw new Error('missing workspace chips');
@@ -132,11 +132,11 @@ describe('NewSessionPage', () => {
     live = mount(<NewSessionPage {...props()} />);
     const { container } = live;
     const input = container.querySelector('.nav-input') as HTMLInputElement;
-    typeInto(input, 'hearth');
+    typeInto(input, 'agent-evolution');
     const button = container.querySelector('.nav-create') as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(input.getAttribute('aria-invalid')).toBe('true');
-    expect(container.querySelector('.nav-form-hint')?.textContent).toBe('必须是已存在的绝对路径，例如 D:\\hearth');
+    expect(container.querySelector('.nav-form-hint')?.textContent).toBe('必须是已存在的绝对路径，例如 D:\\agent-evolution');
   });
 
   it('says the server has no packs instead of faking a create button', () => {
@@ -191,9 +191,9 @@ describe('NewSessionPage', () => {
   });
 
   it('canCreate refuses relative paths and a missing pack', () => {
-    expect(canCreate({ pack: PACKS[0], workspace: 'hearth', creating: false })).toBe(false);
-    expect(canCreate({ pack: undefined, workspace: 'D:\\hearth', creating: false })).toBe(false);
-    expect(canCreate({ pack: PACKS[0], workspace: 'D:\\hearth', creating: true })).toBe(false);
-    expect(canCreate({ pack: PACKS[0], workspace: '/home/u/hearth', creating: false })).toBe(true);
+    expect(canCreate({ pack: PACKS[0], workspace: 'agent-evolution', creating: false })).toBe(false);
+    expect(canCreate({ pack: undefined, workspace: 'D:\\agent-evolution', creating: false })).toBe(false);
+    expect(canCreate({ pack: PACKS[0], workspace: 'D:\\agent-evolution', creating: true })).toBe(false);
+    expect(canCreate({ pack: PACKS[0], workspace: '/home/u/agent-evolution', creating: false })).toBe(true);
   });
 });

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use hearth_store::{is_bad_cursor, is_closed, Options, Query, Session, Store};
+use agent_evolution_store::{is_bad_cursor, is_closed, Options, Query, Session, Store};
 use serde_json::{json, Value};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -25,8 +25,10 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("hearth-store-{tag}-{}-{id}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "agent-evolution-store-{tag}-{}-{id}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -314,7 +316,7 @@ fn rebuild_projects_rows_and_indexes_only_boundary_messages() {
     let rows = store.list(Query::default()).expect("list").0;
     assert_eq!(rows.len(), 2);
     for row in &rows {
-        assert_eq!(row.status, hearth_protocol::status::ENDED);
+        assert_eq!(row.status, agent_evolution_protocol::status::ENDED);
         assert_eq!(row.model, "test-model");
         assert_eq!(row.turns, 1);
         assert_eq!(row.last_seq, 8);
@@ -422,7 +424,10 @@ fn rebuild_derives_title_and_status_from_the_shared_view() {
         .next()
         .expect("one row");
     assert_eq!(row.title, "operator name");
-    assert_eq!(row.status, hearth_protocol::status::AWAITING_APPROVAL);
+    assert_eq!(
+        row.status,
+        agent_evolution_protocol::status::AWAITING_APPROVAL
+    );
     assert_eq!(row.turns, 1);
     assert_eq!(row.updated_at, ts + 50);
 }

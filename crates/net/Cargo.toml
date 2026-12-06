@@ -1,5 +1,5 @@
 [package]
-name = "hearth-net"
+name = "agent-evolution-net"
 description = "blocking HTTP for tools: URLs, TLS connections, response framing, redirects"
 version.workspace = true
 edition.workspace = true
@@ -7,6 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-hearth-core = { path = "../core" }
+agent-evolution-core = { path = "../core" }
 rustls.workspace = true
 webpki-roots.workspace = true

@@ -1,22 +1,22 @@
-# hearth web 界面
+# agent-evolution web 界面
 
-一个 `hearth` 会话的浏览器界面：会话列表、虚拟化转录、工具卡片、审批弹窗和输入框。
-它通过 HTTP 加上每会话一个 WebSocket 跟 `hearth web` 说话。没有 UI 套件、没有 CSS
+一个 `agent-evolution` 会话的浏览器界面：会话列表、虚拟化转录、工具卡片、审批弹窗和输入框。
+它通过 HTTP 加上每会话一个 WebSocket 跟 `agent-evolution web` 说话。没有 UI 套件、没有 CSS
 框架、没有虚拟化库——虚拟滚动与流式 reducer 就在这个目录里，因为它们才是有意思的
 部分。
 
 ## 跑起来
 
-界面在编译期从 `web/dist` 内嵌进 `hearth` 二进制，并从 `/` 提供。开发时把 API 与
+界面在编译期从 `web/dist` 内嵌进 `agent-evolution` 二进制，并从 `/` 提供。开发时把 API 与
 Vite 并行跑：
 
 ```powershell
 # 终端 1 —— 127.0.0.1:8848 上的 API（token 打在 stderr）
-cd D:\hearth
-.\bin\hearth.exe web --addr 127.0.0.1:8848
+cd D:\agent-evolution
+.\bin\agent-evolution.exe web --addr 127.0.0.1:8848
 
 # 终端 2 —— 127.0.0.1:5173 上的界面，把 /api 与 /ws 代理到 :8848
-$env:npm_config_cache="D:\hearth\.cache\npm"
+$env:npm_config_cache="D:\agent-evolution\.cache\npm"
 cd web
 npm run dev
 ```
@@ -32,14 +32,14 @@ http://127.0.0.1:5173/?token=<token>
 和浏览器历史里。刷新时复用已存的 token。路由是 hash 路由（`#/s/<id>`），所以服务器
 不需要任何 SPA 兜底规则。
 
-想把开发代理指向别的服务器，设 `$env:HEARTH_DEV_API="http://127.0.0.1:9000"`。
+想把开发代理指向别的服务器，设 `$env:AGENT_EVOLUTION_DEV_API="http://127.0.0.1:9000"`。
 
 ## 构建、测试、检查
 
 工具链是 Node 26.14.0 LTS（根 `.nvmrc`；`web/package.json` 的 `engines` 要求 `>=26.14.0`）。
 
 ```powershell
-$env:npm_config_cache="D:\hearth\.cache\npm"
+$env:npm_config_cache="D:\agent-evolution\.cache\npm"
 cd web
 npm ci            # 精确锁定的版本，lockfile 进仓库
 npm run typecheck # tsc --noEmit
@@ -92,9 +92,9 @@ react-dom 是不可拆的下限，所以下一刀落在 `vendor/chat` 里没有�
 **余量 18393 字节**（681607 / 700000）。出路仍然是两条：让 `crates/server` 对静态资源发
 gzip（raw 就不再是「什么都没代理的代理」），或者按 gzip 那条线重新反推 raw 这个数。
 
-`npm run build` 写出 `web/dist`，`hearth-cli` 在编译期用 `include_dir!` 把它内嵌——
+`npm run build` 写出 `web/dist`，`agent-evolution-cli` 在编译期用 `include_dir!` 把它内嵌——
 跑起来的二进制不读这个目录，所以重建了 bundle 就得重建二进制
-（`cargo build --release -p hearth-cli`，再把产物复制成 `bin/hearth.exe`）。
+（`cargo build --release -p agent-evolution-cli`，再把产物复制成 `bin/agent-evolution.exe`）。
 source map 保持关闭（它们会把源码也打进二进制）。
 
 ## 每样东西在哪
@@ -104,7 +104,7 @@ source map 保持关闭（它们会把源码也打进二进制）。
 | `src/api/protocol.ts` | wire 形状，镜像 `crates/protocol/src/protocol.rs`——两者必须在同一次提交里改（当初生成这个文件的 Go 生成器没有随重写搬过来） |
 | `src/api/types.ts` | 协议类型唯一的导入口（让测试不依赖生成器） |
 | `src/api/events.ts` | 来自 `docs/contracts/events-v1.md` 的事件信封与 payload 形状，带未知类型的兜底 |
-| `src/api/client.ts` | 带类型的 fetch 包装（Bearer + `X-Hearth-Protocol`）、token 捕获、POST 上的 `Idempotency-Key` |
+| `src/api/client.ts` | 带类型的 fetch 包装（Bearer + `X-Agent-Evolution-Protocol`）、token 捕获、POST 上的 `Idempotency-Key` |
 | `src/api/stream.ts` | 流式 reducer：snapshot → event → delta，按 seq 去重，检测空洞 |
 | `src/api/transport.ts` | WebSocket 本身：带退避的重连、`?after=<lastSeq>`、心跳 |
 | `src/state/rows.ts` | 事件 → 转录行（工具调用/结果与审批请求/裁决各自合并） |
@@ -145,7 +145,7 @@ source map 保持关闭（它们会把源码也打进二进制）。
 
 - 目标与定时任务是这一版新增的两条写路径。目标只往会话日志追加 `goal/created` /
   `goal/ended`，不会自动开一轮；定时任务只改 `<dataDir>/schedule/tasks.json`，
-  触发仍由 `hearth schedule run` 负责，界面不提供「立即运行」。
+  触发仍由 `agent-evolution schedule run` 负责，界面不提供「立即运行」。
 - 交付物预览是只读的：Markdown、JSON、CSV/TSV、HTML（空沙箱，脚本不运行）与纯文本
   可以就地读；二进制、被截断的文件、以及远端工作区里的交付物仍交给右栏工作台。
 - 审批卡解释的是一条调用，不是一份权限。批准只对这一次生效，界面不提供会话中途

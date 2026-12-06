@@ -8,9 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hearth_core::event::FORMAT_VERSION;
-use hearth_core::json::encode;
-use hearth_core::{new_id, Error, ErrorKind, Event, EventType, Result};
+use agent_evolution_core::event::FORMAT_VERSION;
+use agent_evolution_core::json::encode;
+use agent_evolution_core::{new_id, Error, ErrorKind, Event, EventType, Result};
 use ring::digest::{Context, SHA256};
 use serde_json::{json, Map, Value};
 

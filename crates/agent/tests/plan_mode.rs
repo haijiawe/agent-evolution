@@ -9,16 +9,16 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use hearth_agent::{Agent, Options, ToolResult, ToolRunner, CODE_PLAN_READ_ONLY};
-use hearth_core::EventType;
-use hearth_llm::{Delta, ToolCall, ToolCallDelta, ToolSpec};
+use agent_evolution_agent::{Agent, Options, ToolResult, ToolRunner, CODE_PLAN_READ_ONLY};
+use agent_evolution_core::EventType;
+use agent_evolution_llm::{Delta, ToolCall, ToolCallDelta, ToolSpec};
 use serde_json::json;
 
 use common::{open_store, read_all, temp_log, Response, ScriptedProvider};
 
 const MODEL: &str = "fake-model";
 const SESSION: &str = "s_plan";
-const WORKSPACE: &str = "/work/hearth";
+const WORKSPACE: &str = "/work/agent-evolution";
 
 /// Offers one observing tool and one writing tool, and records what ran.
 struct TwoTools {
@@ -41,7 +41,7 @@ impl ToolRunner for TwoTools {
         ]
     }
 
-    fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult> {
+    fn run(&self, call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
         self.ran.lock().expect("ran lock").push(call.name.clone());
         Ok(ToolResult {
             output: format!("ran {}", call.name),
@@ -81,7 +81,14 @@ fn final_text() -> Response {
     ])
 }
 
-fn run(name: &str, plan: bool) -> (Vec<hearth_core::Event>, Vec<hearth_llm::Request>, usize) {
+fn run(
+    name: &str,
+    plan: bool,
+) -> (
+    Vec<agent_evolution_core::Event>,
+    Vec<agent_evolution_llm::Request>,
+    usize,
+) {
     let path = temp_log(name);
     let store = open_store(&path);
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -113,7 +120,7 @@ fn run(name: &str, plan: bool) -> (Vec<hearth_core::Event>, Vec<hearth_llm::Requ
     (events, requests, ran)
 }
 
-fn tool_results(events: &[hearth_core::Event]) -> Vec<(String, Option<String>)> {
+fn tool_results(events: &[agent_evolution_core::Event]) -> Vec<(String, Option<String>)> {
     events
         .iter()
         .filter(|e| e.typ == EventType::TOOL_RESULT.0)

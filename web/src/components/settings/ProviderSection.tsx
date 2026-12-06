@@ -20,7 +20,7 @@ import type {
 import type { ProviderModelsReport } from '../../api/models';
 import { t as ui } from '../../i18n';
 
-/** The write half the settings page needs. `HearthClient` satisfies it. */
+/** The write half the settings page needs. `AgentEvolutionClient` satisfies it. */
 export interface ProviderWriter {
   selectProvider(provider: string, model: string, account: string): Promise<ProviderMutation>;
   setProviderKey(

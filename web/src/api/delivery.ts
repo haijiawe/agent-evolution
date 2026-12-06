@@ -1,4 +1,4 @@
-// The last `hearth verify` and `hearth pr` reports recorded for one session.
+// The last `agent-evolution verify` and `agent-evolution pr` reports recorded for one session.
 //
 // The server reads two cache files written by the CLI and returns their report
 // bodies with a `recordedAt` stamp. Nothing here is a live run: a missing field
@@ -167,7 +167,7 @@ function verifyReport(value: unknown): VerifyReport | undefined {
   const report: VerifyReport = {
     recordedAt,
     workspace: text(item['workspace']),
-    manifest: text(item['manifest'], '.hearth/environment.json'),
+    manifest: text(item['manifest'], '.agent-evolution/environment.json'),
     sandbox: text(item['sandbox']),
     dryRun: item['dryRun'] === true,
     passed,

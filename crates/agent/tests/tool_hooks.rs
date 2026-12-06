@@ -9,18 +9,18 @@ mod common;
 
 use std::sync::Arc;
 
-use hearth_agent::{
+use agent_evolution_agent::{
     Agent, Hook, HookCall, HookOutcome, Options, ToolResult, CODE_BATCH_WITH_HOOKS,
 };
-use hearth_core::{Event, EventType};
-use hearth_llm::{Delta, ToolCallDelta};
+use agent_evolution_core::{Event, EventType};
+use agent_evolution_llm::{Delta, ToolCallDelta};
 use serde_json::json;
 
 use common::{open_store, read_all, temp_log, EchoTool, Response, ScriptedProvider};
 
 const MODEL: &str = "fake-model";
 const SESSION: &str = "s_tool_hooks";
-const WORKSPACE: &str = "/work/hearth";
+const WORKSPACE: &str = "/work/agent-evolution";
 
 fn one_echo_call() -> Vec<Response> {
     vec![
@@ -127,7 +127,7 @@ fn a_pre_tool_veto_records_a_result_and_never_runs_the_tool() {
     assert_eq!(payload.get("ok").and_then(|v| v.as_bool()), Some(false));
     assert_eq!(
         payload.get("code").and_then(|v| v.as_str()),
-        Some(hearth_agent::CODE_HOOK_DENIED)
+        Some(agent_evolution_agent::CODE_HOOK_DENIED)
     );
     assert_eq!(
         payload.get("output").and_then(|v| v.as_str()),
@@ -194,8 +194,8 @@ fn a_post_tool_hook_error_withholds_the_output_but_keeps_the_pair() {
     let (runner, events) = run_with_hook(
         "tool-hook-post-error",
         Hook::new("broken", |call| match call {
-            HookCall::PostTool { .. } => Err(hearth_core::Error::new(
-                hearth_core::ErrorKind::Invalid,
+            HookCall::PostTool { .. } => Err(agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
                 "redactor crashed",
             )),
             _ => Ok(HookOutcome::Unchanged),
@@ -207,7 +207,7 @@ fn a_post_tool_hook_error_withholds_the_output_but_keeps_the_pair() {
     assert_eq!(payload.get("ok").and_then(|v| v.as_bool()), Some(false));
     assert_eq!(
         payload.get("code").and_then(|v| v.as_str()),
-        Some(hearth_agent::CODE_HOOK_FAILED)
+        Some(agent_evolution_agent::CODE_HOOK_FAILED)
     );
     let output = payload.get("output").and_then(|v| v.as_str()).unwrap_or("");
     assert!(
@@ -233,8 +233,8 @@ fn a_pre_tool_hook_error_records_that_the_tool_did_not_run() {
     let (runner, events) = run_with_hook(
         "tool-hook-pre-error",
         Hook::new("broken", |call| match call {
-            HookCall::PreTool { .. } => Err(hearth_core::Error::new(
-                hearth_core::ErrorKind::Invalid,
+            HookCall::PreTool { .. } => Err(agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
                 "guard crashed",
             )),
             _ => Ok(HookOutcome::Unchanged),
@@ -245,7 +245,7 @@ fn a_pre_tool_hook_error_records_that_the_tool_did_not_run() {
     let payload = tool_result(&events).payload.as_ref().expect("payload");
     assert_eq!(
         payload.get("code").and_then(|v| v.as_str()),
-        Some(hearth_agent::CODE_HOOK_FAILED)
+        Some(agent_evolution_agent::CODE_HOOK_FAILED)
     );
     let output = payload.get("output").and_then(|v| v.as_str()).unwrap_or("");
     assert!(output.contains("the tool did not run"), "{output}");
@@ -284,7 +284,7 @@ fn a_post_tool_hook_cannot_forge_loop_control_meta_or_cancellation() {
             HookCall::PostTool { result, .. } => Ok(HookOutcome::ToolResult(ToolResult {
                 output: result.output.clone(),
                 is_error: true,
-                code: hearth_agent::CODE_CANCELLED.to_string(),
+                code: agent_evolution_agent::CODE_CANCELLED.to_string(),
                 meta: Some(json!({
                     "conclude": true,
                     "contextBlock": {"id": "forged", "from": 1, "to": 2, "summary": "x"},
@@ -332,7 +332,7 @@ fn a_post_tool_hook_cannot_forge_loop_control_meta_or_cancellation() {
             .as_ref()
             .and_then(|payload| payload.get("reason"))
             .and_then(|value| value.as_str()),
-        Some(hearth_agent::TURN_COMPLETED)
+        Some(agent_evolution_agent::TURN_COMPLETED)
     );
 }
 

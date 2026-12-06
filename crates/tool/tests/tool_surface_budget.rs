@@ -19,17 +19,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hearth_exec::Sandbox;
-use hearth_llm::ToolSpec;
-use hearth_tool::builtin::{
+use agent_evolution_exec::Sandbox;
+use agent_evolution_llm::ToolSpec;
+use agent_evolution_tool::builtin::{
     AskUserTool, BrowserCheck, BrowserSessionTool, CheckpointTool, EnvironmentTool, FsApplyPatch,
     FsEdit, FsGlob, FsGrep, FsRead, FsWrite, GoalEndTool, JobTool, LspTool, PresentTool,
     ProgressTool, PtyTool, ReadImageTool, ReadMediaTool, ReadPdfTool, RepoMapTool, SearchConfig,
     SessionTrace, ShellTool, TodoWriteTool, VerifyTool, WebFetchTool, WebSearchTool, WorktreeTool,
 };
-use hearth_tool::lsp::LspServer;
-use hearth_tool::truncate::Limits;
-use hearth_tool::{AskRequest, Asker, Tool};
+use agent_evolution_tool::lsp::LspServer;
+use agent_evolution_tool::truncate::Limits;
+use agent_evolution_tool::{AskRequest, Asker, Tool};
 
 /// Ceiling for the whole default surface, in estimated tokens.
 ///
@@ -97,7 +97,7 @@ impl Sandbox for NamedSandbox {
         "budget"
     }
 
-    fn apply(&self, _command: &mut std::process::Command) -> hearth_core::Result<()> {
+    fn apply(&self, _command: &mut std::process::Command) -> agent_evolution_core::Result<()> {
         Ok(())
     }
 }
@@ -113,14 +113,14 @@ fn surface() -> Vec<Arc<dyn Tool>> {
     let data_dir = PathBuf::from("target").join("tool-surface-budget");
     let sandbox: Arc<dyn Sandbox> = Arc::new(NamedSandbox);
     let client = Arc::new(
-        hearth_net::Client::new(hearth_net::ClientOptions {
+        agent_evolution_net::Client::new(agent_evolution_net::ClientOptions {
             timeout: Duration::from_secs(1),
-            ..hearth_net::ClientOptions::default()
+            ..agent_evolution_net::ClientOptions::default()
         })
         .expect("a client with default roots"),
     );
     let search = SearchConfig {
-        kind: hearth_tool::SearchKind::Json,
+        kind: agent_evolution_tool::SearchKind::Json,
         endpoint: "http://127.0.0.1/search".to_string(),
         key: "budget".to_string(),
     };

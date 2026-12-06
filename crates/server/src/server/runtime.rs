@@ -329,7 +329,7 @@ impl Server {
             return Err(ApiFailure::new(
                 400,
                 "protocol_required",
-                "the X-Hearth-Protocol header is required",
+                "the X-Agent-Evolution-Protocol header is required",
             ));
         }
         let mut parts = value.split(',');

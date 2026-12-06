@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use hearth_core::{Error, ErrorKind, Result};
+use agent_evolution_core::{Error, ErrorKind, Result};
 
 use crate::backend::Backend;
 

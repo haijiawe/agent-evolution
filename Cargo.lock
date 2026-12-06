@@ -9,6 +9,325 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-evolution-agent"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-context",
+ "agent-evolution-core",
+ "agent-evolution-llm",
+ "agent-evolution-session",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-bench"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-agent",
+ "agent-evolution-core",
+ "agent-evolution-session",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-cli"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-agent",
+ "agent-evolution-config",
+ "agent-evolution-context",
+ "agent-evolution-core",
+ "agent-evolution-exec",
+ "agent-evolution-experts",
+ "agent-evolution-goal",
+ "agent-evolution-import",
+ "agent-evolution-llm",
+ "agent-evolution-market",
+ "agent-evolution-mcp",
+ "agent-evolution-net",
+ "agent-evolution-plugin",
+ "agent-evolution-protocol",
+ "agent-evolution-runtime",
+ "agent-evolution-sandbox",
+ "agent-evolution-schedule",
+ "agent-evolution-server",
+ "agent-evolution-session",
+ "agent-evolution-skill",
+ "agent-evolution-store",
+ "agent-evolution-subagent",
+ "agent-evolution-team",
+ "agent-evolution-tool",
+ "agent-evolution-workbench",
+ "ctrlc",
+ "getrandom 0.3.4",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "webpki-roots",
+ "windows-sys 0.52.0",
+ "zip",
+]
+
+[[package]]
+name = "agent-evolution-config"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-context"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-core"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "getrandom 0.3.4",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-e2e"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-exec"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "agent-evolution-experts"
+version = "0.2.0"
+
+[[package]]
+name = "agent-evolution-goal"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-import"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "agent-evolution-session",
+ "ring",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-llm"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "webpki-roots",
+]
+
+[[package]]
+name = "agent-evolution-market"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "agent-evolution-net",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-mcp"
+version = "0.2.0"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "webpki-roots",
+]
+
+[[package]]
+name = "agent-evolution-net"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
+name = "agent-evolution-plugin"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-mcp",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-protocol"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-runtime"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-agent",
+ "agent-evolution-config",
+ "agent-evolution-context",
+ "agent-evolution-core",
+ "agent-evolution-exec",
+ "agent-evolution-experts",
+ "agent-evolution-llm",
+ "agent-evolution-mcp",
+ "agent-evolution-net",
+ "agent-evolution-plugin",
+ "agent-evolution-session",
+ "agent-evolution-skill",
+ "agent-evolution-subagent",
+ "agent-evolution-team",
+ "agent-evolution-tool",
+ "agent-evolution-workbench",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-sandbox"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-schedule"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-server"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-agent",
+ "agent-evolution-core",
+ "agent-evolution-goal",
+ "agent-evolution-protocol",
+ "agent-evolution-schedule",
+ "agent-evolution-session",
+ "agent-evolution-subagent",
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-session"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-skill"
+version = "0.2.0"
+
+[[package]]
+name = "agent-evolution-store"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "agent-evolution-protocol",
+ "agent-evolution-session",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-subagent"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-agent",
+ "agent-evolution-core",
+ "agent-evolution-llm",
+ "agent-evolution-session",
+ "agent-evolution-tool",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-team"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "agent-evolution-exec",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-tool"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "agent-evolution-exec",
+ "agent-evolution-llm",
+ "agent-evolution-net",
+ "flate2",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-evolution-workbench"
+version = "0.2.0"
+
+[[package]]
+name = "agent-evolution-ws"
+version = "0.2.0"
+dependencies = [
+ "agent-evolution-core",
+ "agent-evolution-server",
+ "serde_json",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "archcheck"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
@@ -178,325 +497,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
  "hashbrown",
-]
-
-[[package]]
-name = "hearth-agent"
-version = "0.1.2"
-dependencies = [
- "hearth-context",
- "hearth-core",
- "hearth-llm",
- "hearth-session",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-bench"
-version = "0.1.2"
-dependencies = [
- "hearth-agent",
- "hearth-core",
- "hearth-session",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-cli"
-version = "0.1.2"
-dependencies = [
- "ctrlc",
- "getrandom 0.3.4",
- "hearth-agent",
- "hearth-config",
- "hearth-context",
- "hearth-core",
- "hearth-exec",
- "hearth-experts",
- "hearth-goal",
- "hearth-import",
- "hearth-llm",
- "hearth-market",
- "hearth-mcp",
- "hearth-net",
- "hearth-plugin",
- "hearth-protocol",
- "hearth-runtime",
- "hearth-sandbox",
- "hearth-schedule",
- "hearth-server",
- "hearth-session",
- "hearth-skill",
- "hearth-store",
- "hearth-subagent",
- "hearth-team",
- "hearth-tool",
- "hearth-workbench",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "webpki-roots",
- "windows-sys 0.52.0",
- "zip",
-]
-
-[[package]]
-name = "hearth-config"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-context"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-core"
-version = "0.1.2"
-dependencies = [
- "base64",
- "getrandom 0.3.4",
- "ring",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-e2e"
-version = "0.1.2"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "hearth-exec"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "hearth-experts"
-version = "0.1.2"
-
-[[package]]
-name = "hearth-goal"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-import"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "hearth-session",
- "ring",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-llm"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "webpki-roots",
-]
-
-[[package]]
-name = "hearth-market"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "hearth-net",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-mcp"
-version = "0.1.2"
-dependencies = [
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "webpki-roots",
-]
-
-[[package]]
-name = "hearth-net"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "rustls",
- "webpki-roots",
-]
-
-[[package]]
-name = "hearth-plugin"
-version = "0.1.2"
-dependencies = [
- "hearth-mcp",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-protocol"
-version = "0.1.2"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-runtime"
-version = "0.1.2"
-dependencies = [
- "hearth-agent",
- "hearth-config",
- "hearth-context",
- "hearth-core",
- "hearth-exec",
- "hearth-experts",
- "hearth-llm",
- "hearth-mcp",
- "hearth-net",
- "hearth-plugin",
- "hearth-session",
- "hearth-skill",
- "hearth-subagent",
- "hearth-team",
- "hearth-tool",
- "hearth-workbench",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-sandbox"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-schedule"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-server"
-version = "0.1.2"
-dependencies = [
- "flate2",
- "hearth-agent",
- "hearth-core",
- "hearth-goal",
- "hearth-protocol",
- "hearth-schedule",
- "hearth-session",
- "hearth-subagent",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-session"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-skill"
-version = "0.1.2"
-
-[[package]]
-name = "hearth-store"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "hearth-protocol",
- "hearth-session",
- "rusqlite",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-subagent"
-version = "0.1.2"
-dependencies = [
- "hearth-agent",
- "hearth-core",
- "hearth-llm",
- "hearth-session",
- "hearth-tool",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-team"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "hearth-exec",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-tool"
-version = "0.1.2"
-dependencies = [
- "flate2",
- "hearth-core",
- "hearth-exec",
- "hearth-llm",
- "hearth-net",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hearth-workbench"
-version = "0.1.2"
-
-[[package]]
-name = "hearth-ws"
-version = "0.1.2"
-dependencies = [
- "hearth-core",
- "hearth-server",
- "serde_json",
 ]
 
 [[package]]

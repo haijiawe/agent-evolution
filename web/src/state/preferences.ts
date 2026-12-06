@@ -4,7 +4,7 @@
 // 这一份不落 DOM，它决定转录画多少行。两件事的读者不同、生效方式不同，混在一起会让
 // 「改字号」和「改过程可见性」互相触发对方的订阅者。
 //
-// 持久化在 localStorage 的 'hearth.ui-preferences' 键下（JSON）。读不到合法值就回落默认，
+// 持久化在 localStorage 的 'agent-evolution.ui-preferences' 键下（JSON）。读不到合法值就回落默认，
 // 永不抛错：一份坏掉的偏好不该让界面打不开。
 
 /** 过程可见性三档。brief 只留对话，standard 留对话与工具卡，verbose 全摊开。 */
@@ -16,7 +16,7 @@ export const PROCESS_DETAILS: readonly ProcessDetail[] = ['brief', 'standard', '
 export const DEFAULT_PROCESS: ProcessDetail = 'standard';
 
 /** localStorage 里承载这份偏好的键。 */
-export const PREFERENCES_STORAGE_KEY = 'hearth.ui-preferences';
+export const PREFERENCES_STORAGE_KEY = 'agent-evolution.ui-preferences';
 
 export interface PreferencesState {
   readonly process: ProcessDetail;

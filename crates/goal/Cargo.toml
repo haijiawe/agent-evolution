@@ -1,10 +1,10 @@
 [package]
-name = "hearth-goal"
+name = "agent-evolution-goal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-hearth-core = { path = "../core" }
+agent-evolution-core = { path = "../core" }
 serde_json.workspace = true

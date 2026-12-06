@@ -8,16 +8,16 @@ mod common;
 
 use std::sync::Arc;
 
-use hearth_agent::{Agent, Options, ToolResult, ToolRunner};
-use hearth_core::EventType;
-use hearth_llm::{Delta, Role, ToolCall, ToolCallDelta, ToolSpec};
+use agent_evolution_agent::{Agent, Options, ToolResult, ToolRunner};
+use agent_evolution_core::EventType;
+use agent_evolution_llm::{Delta, Role, ToolCall, ToolCallDelta, ToolSpec};
 use serde_json::json;
 
 use common::{open_store, read_all, temp_log, Response, ScriptedProvider};
 
 const MODEL: &str = "fake-model";
 const SESSION: &str = "s_test";
-const WORKSPACE: &str = "/work/hearth";
+const WORKSPACE: &str = "/work/agent-evolution";
 const ARGS: &str = r#"{"path":"a.rs"}"#;
 
 /// Answers every call with its id and nothing else.
@@ -34,7 +34,7 @@ impl ToolRunner for Echo {
         }]
     }
 
-    fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult> {
+    fn run(&self, call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
         Ok(ToolResult {
             output: format!("{}:{}", call.name, call.id),
             ..Default::default()
@@ -74,7 +74,13 @@ fn final_text() -> Response {
     ])
 }
 
-fn run_three(name: &str, args: &str) -> (Vec<hearth_core::Event>, Vec<hearth_llm::Request>) {
+fn run_three(
+    name: &str,
+    args: &str,
+) -> (
+    Vec<agent_evolution_core::Event>,
+    Vec<agent_evolution_llm::Request>,
+) {
     let path = temp_log(name);
     let store = open_store(&path);
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -95,7 +101,7 @@ fn run_three(name: &str, args: &str) -> (Vec<hearth_core::Event>, Vec<hearth_llm
     (events, provider.requests())
 }
 
-fn tool_messages(req: &hearth_llm::Request) -> Vec<String> {
+fn tool_messages(req: &agent_evolution_llm::Request) -> Vec<String> {
     req.messages
         .iter()
         .filter(|m| m.role == Role::Tool)

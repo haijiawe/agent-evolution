@@ -417,7 +417,7 @@ pub fn default_rules(mode: &str) -> Rules {
                 // refuses every path outside the workspace; this rule only
                 // decides that the write family is available in this mode.
                 Rule::new("fs_apply_patch", "", ACTION_ALLOW),
-                // A checkpoint writes only under `.hearth/checkpoints` and is
+                // A checkpoint writes only under `.agent-evolution/checkpoints` and is
                 // the recovery point for the file tools above; read-only still
                 // has no reason to offer it.
                 Rule::new("checkpoint", "", ACTION_ALLOW),

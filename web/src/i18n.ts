@@ -53,7 +53,7 @@ const ZH: Record<string, string> = {
   "settings.section.sandbox": "沙箱与审批",
   "settings.section.diagnostics": "环境诊断",
   "settings.section.about": "关于",
-  "settings.doctor.lead": "与 `hearth doctor` 同一份只读检查；不会改配置、不会写工作区。",
+  "settings.doctor.lead": "与 `agent-evolution doctor` 同一份只读检查；不会改配置、不会写工作区。",
   "settings.doctor.run": "重新检查",
   "settings.doctor.loading": "正在检查…",
   "settings.doctor.error": "检查没有跑完。",
@@ -137,7 +137,7 @@ const ZH: Record<string, string> = {
   "settings.provider.oauth.failed": "登录失败",
   "settings.provider.oauth.open": "打开授权页",
   "settings.provider.oauth.code": "用户码",
-  "settings.provider.write.note": "切换、写 key 或登录只改磁盘；当前进程仍用启动时的线路，重启 `hearth web` 后生效。",
+  "settings.provider.write.note": "切换、写 key 或登录只改磁盘；当前进程仍用启动时的线路，重启 `agent-evolution web` 后生效。",
   "settings.provider.note": "这是启动时的快照；配置文件后来改了，这里也不会自动变。",
   "settings.provider.unknown": "未知",
   "settings.provider.endpointDynamic": "由环境或令牌决定",
@@ -653,8 +653,8 @@ const ZH: Record<string, string> = {
   "ui.e9b74d4761": "这个服务器没有提供工作台能力包。现在创建会话会被服务端按名字拒绝，所以这里不给一个假的创建按钮。",
   "ui.09ceea7644": "内置",
   "ui.c493338e8c": "自定义",
-  "ui.aecbe52138": "必须是已存在的绝对路径，例如 D:\\hearth",
-  "new.workspacePlaceholder": "如 E:\\hearth",
+  "ui.aecbe52138": "必须是已存在的绝对路径，例如 D:\\agent-evolution",
+  "new.workspacePlaceholder": "如 E:\\agent-evolution",
   "new.modelPlaceholder": "默认模型",
   "ui.98fd0cbd9c": "模型",
   "ui.2778f5c81f": "留空用默认模型",
@@ -1442,8 +1442,8 @@ const ZH: Record<string, string> = {
   "记录不会自动开启下一轮；发消息或由 CLI 的 goal 回合继续。": "记录不会自动开启下一轮；发消息或由 CLI 的 goal 回合继续。",
   "不再触发": "不再触发",
   "还没有定时任务": "还没有定时任务",
-  "用 hearth schedule add 排一条；这里显示的是它写下的注册表。": "用 hearth schedule add 排一条；这里显示的是它写下的注册表。",
-  "用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。": "用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。",
+  "用 agent-evolution schedule add 排一条；这里显示的是它写下的注册表。": "用 agent-evolution schedule add 排一条；这里显示的是它写下的注册表。",
+  "用上面的表单排一条；它写进注册表，触发器仍由 agent-evolution schedule run 负责。": "用上面的表单排一条；它写进注册表，触发器仍由 agent-evolution schedule run 负责。",
   "下一次 {v1}": "下一次 {v1}",
   "已跑 {v1} 次": "已跑 {v1} 次",
   "来源 {v1}": "来源 {v1}",
@@ -1513,7 +1513,7 @@ const ZH: Record<string, string> = {
   "settings.provider.models.truncated": "日志超过扫描上限，以上不是全部。",
   "morrow.preview.title": "Morrow 预览",
   "morrow.preview.source": "数据源：{v1}",
-  "morrow.preview.source.hearth": "真实会话",
+  "morrow.preview.source.agent-evolution": "真实会话",
   "morrow.preview.source.demo": "demo",
   "morrow.preview.source.demoHint": "（静态 fixture，不写真实日志）",
   "morrow.preview.back": "返回 Agent Evolution",
@@ -1549,7 +1549,7 @@ const ZH: Record<string, string> = {
   "morrow.sidebar.paletteAria": "打开命令面板",
   "morrow.sidebar.searchPlaceholder": "搜索或筛选会话",
   "morrow.sidebar.searchAria": "搜索或筛选会话标题",
-  "morrow.sidebar.teamsTitle": "团队工作板：hearth team run 留下的记录",
+  "morrow.sidebar.teamsTitle": "团队工作板：agent-evolution team run 留下的记录",
   "morrow.sidebar.teams": "团队",
   "morrow.sidebar.teams.none": "没跑过",
   "morrow.sidebar.teams.one": "{v1} 块",
@@ -1953,7 +1953,7 @@ const ZH: Record<string, string> = {
   "morrow.boards.title": "团队工作板",
   "morrow.boards.collapse": "收起",
   "morrow.boards.emptyTitle": "还没有工作板",
-  "morrow.boards.emptyHint": "这台机器上还没有跑过 hearth team run，所以没有可读的记录。",
+  "morrow.boards.emptyHint": "这台机器上还没有跑过 agent-evolution team run，所以没有可读的记录。",
   "morrow.boards.noTimestamp": "无时间戳",
   "morrow.boards.tasks": "任务",
   "morrow.boards.workers": "协作者",
@@ -1975,8 +1975,8 @@ const ZH: Record<string, string> = {
   "morrow.schedules.collapse": "收起",
   "morrow.schedules.noNext": "不再触发",
   "morrow.schedules.emptyTitle": "还没有定时任务",
-  "morrow.schedules.emptyHintReadonly": "用 hearth schedule add 排一条；这里显示的是它写下的注册表。",
-  "morrow.schedules.emptyHintForm": "用上面的表单排一条；它写进注册表，触发器仍由 hearth schedule run 负责。",
+  "morrow.schedules.emptyHintReadonly": "用 agent-evolution schedule add 排一条；这里显示的是它写下的注册表。",
+  "morrow.schedules.emptyHintForm": "用上面的表单排一条；它写进注册表，触发器仍由 agent-evolution schedule run 负责。",
   "morrow.schedules.next": "下一次 {v1}",
   "morrow.schedules.runs": "已跑 {v1} 次",
   "morrow.schedules.diagJoin": "；",
@@ -2067,7 +2067,7 @@ const listeners = new Set<() => void>();
 
 function readLocale(): Locale {
   try {
-    const stored = globalThis.localStorage?.getItem('hearth.ui-locale');
+    const stored = globalThis.localStorage?.getItem('agent-evolution.ui-locale');
     return stored === 'en' ? 'en' : 'zh';
   } catch {
     return 'zh';
@@ -2085,7 +2085,7 @@ export async function setLocale(next: Locale): Promise<void> {
   if (next === 'en' && english === null) await loadEnglish();
   locale = next;
   try {
-    globalThis.localStorage?.setItem('hearth.ui-locale', next);
+    globalThis.localStorage?.setItem('agent-evolution.ui-locale', next);
   } catch {
     // A browser that refuses storage still gets the in-memory switch.
   }

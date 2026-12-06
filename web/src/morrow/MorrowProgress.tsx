@@ -1,6 +1,6 @@
 // 进展浮窗：把这一会话已有的四条只读数据折成「一句话 + 三块统计」。
 //
-// 信息结构照 Morrow-src 的 ProgressDock，但 Hearth 没有 Electron 的 island/studio/
+// 信息结构照 Morrow-src 的 ProgressDock，但 Agent Evolution 没有 Electron 的 island/studio/
 // sideChat/openExternal/revealArtifact，所以这里不画任何外跳按钮。唯一能点的是胶囊、
 // 三块统计和收起按钮：要么切展开态，要么展开明细，不改变世界。
 //
@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import {
   captureToken,
-  HearthClient,
+  AgentEvolutionClient,
   type Activity,
   type ActivityCall,
   type Plan,
@@ -20,7 +20,7 @@ import type { SubagentTree } from '../api/subagents';
 import { t as ui } from '../i18n';
 import './morrow-progress.css';
 
-/** 面板只碰四个 GET；测试用这个窄接口，不必伪造整张 HearthApi。 */
+/** 面板只碰四个 GET；测试用这个窄接口，不必伪造整张 AgentEvolutionApi。 */
 export interface ProgressApi {
   todos(id: string): Promise<Plan>;
   activity(id: string, limit?: number): Promise<Activity>;
@@ -35,9 +35,9 @@ export interface MorrowProgressProps {
 }
 
 /** 缺省数据源：沿用其它 Morrow 面板，用页面 token 建一次客户端。 */
-let sharedClient: HearthClient | null = null;
+let sharedClient: AgentEvolutionClient | null = null;
 function defaultSource(): ProgressApi {
-  sharedClient ??= new HearthClient({ token: captureToken() });
+  sharedClient ??= new AgentEvolutionClient({ token: captureToken() });
   return sharedClient;
 }
 

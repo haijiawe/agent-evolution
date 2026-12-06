@@ -25,7 +25,7 @@
 //   node scripts/sync.cjs --dry "message"      say what would happen, write nothing
 //
 // The token comes from $GITHUB_PAT, or from `GITHUB_PAT:` in
-// $HEARTH_CREDENTIALS (default $HEARTH_CREDENTIALS or D:\dsh\.credentials.yaml).
+// $AGENT_EVOLUTION_CREDENTIALS (default $AGENT_EVOLUTION_CREDENTIALS or D:\dsh\.credentials.yaml).
 // Nothing is logged.
 
 const { execFileSync } = require('node:child_process');
@@ -33,8 +33,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..');
-const SLUG = process.env.HEARTH_REPO || 'haijiawe/agent-evolution';
-const GIT = process.env.HEARTH_GIT || 'git';
+const SLUG = process.env.AGENT_EVOLUTION_REPO || 'haijiawe/agent-evolution';
+const GIT = process.env.AGENT_EVOLUTION_GIT || 'git';
 const API = `https://api.github.com/repos/${SLUG}`;
 const OFFSETS = ['+0000', '+0800', '-0700'];
 
@@ -62,7 +62,7 @@ function gitText(argv) {
 
 function token() {
   if (process.env.GITHUB_PAT) return process.env.GITHUB_PAT;
-  const file = process.env.HEARTH_CREDENTIALS || path.join('D:', 'dsh', '.credentials.yaml');
+  const file = process.env.AGENT_EVOLUTION_CREDENTIALS || path.join('D:', 'dsh', '.credentials.yaml');
   const m = /GITHUB_PAT:\s*(\S+)/.exec(fs.readFileSync(file, 'utf8'));
   if (!m) throw new Error(`no GITHUB_PAT in ${file}`);
   return m[1];
@@ -78,7 +78,7 @@ async function call(method, url, body) {
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'Content-Type': 'application/json',
-      'User-Agent': 'hearth-sync',
+      'User-Agent': 'agent-evolution-sync',
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

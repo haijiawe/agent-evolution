@@ -1,4 +1,4 @@
-//! Consumer-owned hooks the agent loop needs, kept here so `hearth-agent` never
+//! Consumer-owned hooks the agent loop needs, kept here so `agent-evolution-agent` never
 //! depends on the tool crate (which lands in a later wave).
 //!
 //! The W3 tool crate will implement [`ToolRunner`]; until then a test fake or
@@ -6,8 +6,8 @@
 //! session store the loop writes through — the log stays the single source of
 //! truth (invariant I1) because history is always re-projected from it.
 
-use hearth_core::Event;
-use hearth_llm::{ContentPart, ToolCall, ToolSpec};
+use agent_evolution_core::Event;
+use agent_evolution_llm::{ContentPart, ToolCall, ToolSpec};
 
 /// One tool invocation's outcome, in the loop's own vocabulary.
 #[derive(Debug, Clone, Default)]
@@ -32,7 +32,7 @@ pub struct ToolResult {
 /// crate; owned here so the agent crate has no upward dependency.
 pub trait ToolRunner: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
-    fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult>;
+    fn run(&self, call: ToolCall) -> agent_evolution_core::Result<ToolResult>;
 
     /// Run the same call against a different workspace. A runner that can
     /// retarget file tools must override this; the default keeps the historical
@@ -40,7 +40,7 @@ pub trait ToolRunner: Send + Sync {
     ///
     /// Subagents use this: the child owns a git worktree, and a parent-owned
     /// `fs_write` must write there, not into the parent's tree.
-    fn run_in(&self, call: ToolCall, _workspace: &str) -> hearth_core::Result<ToolResult> {
+    fn run_in(&self, call: ToolCall, _workspace: &str) -> agent_evolution_core::Result<ToolResult> {
         self.run(call)
     }
 
@@ -66,10 +66,10 @@ pub trait ToolRunner: Send + Sync {
 }
 
 /// The slice of a session store the agent appends events to and reads identity
-/// from. The real `hearth_session::Store` satisfies it; tests use the same type
+/// from. The real `agent_evolution_session::Store` satisfies it; tests use the same type
 /// so the loop is exercised against a real append-only log.
 pub trait EventLog: Send + Sync {
-    fn append(&self, event: &Event) -> hearth_core::Result<u64>;
+    fn append(&self, event: &Event) -> agent_evolution_core::Result<u64>;
     fn last_seq(&self) -> u64;
     /// Force everything appended so far onto the device.
     ///
@@ -77,12 +77,12 @@ pub trait EventLog: Send + Sync {
     /// its flushes, so this call is what turns "the turn is over" into "the
     /// turn survives a power cut". A log with no device behind it says "done"
     /// and means it.
-    fn sync(&self) -> hearth_core::Result<()> {
+    fn sync(&self) -> agent_evolution_core::Result<()> {
         Ok(())
     }
     /// Read every event back, so history can be re-projected from the log
     /// every turn (invariant I1) without opening a second file handle.
-    fn read_all(&self) -> hearth_core::Result<Vec<Event>>;
+    fn read_all(&self) -> agent_evolution_core::Result<Vec<Event>>;
 
     /// Read only what was appended after byte `offset`, and return the position
     /// just past the last complete line read.
@@ -94,8 +94,8 @@ pub trait EventLog: Send + Sync {
     fn read_after(
         &self,
         offset: u64,
-        f: &mut dyn FnMut(&Event) -> hearth_core::Result<()>,
-    ) -> hearth_core::Result<Option<u64>> {
+        f: &mut dyn FnMut(&Event) -> agent_evolution_core::Result<()>,
+    ) -> agent_evolution_core::Result<Option<u64>> {
         let _ = offset;
         for event in self.read_all()? {
             f(&event)?;
@@ -108,22 +108,22 @@ pub trait EventLog: Send + Sync {
     /// This is the cheap starting point for a resident cursor: it avoids a
     /// full replay just to learn where the tail begins. A log that cannot
     /// report byte positions says `None`, and callers fall back to a full fold.
-    fn tail_offset(&self) -> hearth_core::Result<Option<u64>> {
+    fn tail_offset(&self) -> agent_evolution_core::Result<Option<u64>> {
         Ok(None)
     }
 }
 
-impl EventLog for hearth_session::Store {
-    fn append(&self, event: &Event) -> hearth_core::Result<u64> {
-        hearth_session::Store::append(self, event)
+impl EventLog for agent_evolution_session::Store {
+    fn append(&self, event: &Event) -> agent_evolution_core::Result<u64> {
+        agent_evolution_session::Store::append(self, event)
     }
     fn last_seq(&self) -> u64 {
-        hearth_session::Store::last_seq(self)
+        agent_evolution_session::Store::last_seq(self)
     }
-    fn sync(&self) -> hearth_core::Result<()> {
-        hearth_session::Store::sync(self)
+    fn sync(&self) -> agent_evolution_core::Result<()> {
+        agent_evolution_session::Store::sync(self)
     }
-    fn read_all(&self) -> hearth_core::Result<Vec<Event>> {
+    fn read_all(&self) -> agent_evolution_core::Result<Vec<Event>> {
         let mut events = Vec::new();
         self.read_from(0, |e| {
             events.push(e.clone());
@@ -134,11 +134,11 @@ impl EventLog for hearth_session::Store {
     fn read_after(
         &self,
         offset: u64,
-        f: &mut dyn FnMut(&Event) -> hearth_core::Result<()>,
-    ) -> hearth_core::Result<Option<u64>> {
-        hearth_session::Store::read_after(self, offset, f).map(Some)
+        f: &mut dyn FnMut(&Event) -> agent_evolution_core::Result<()>,
+    ) -> agent_evolution_core::Result<Option<u64>> {
+        agent_evolution_session::Store::read_after(self, offset, f).map(Some)
     }
-    fn tail_offset(&self) -> hearth_core::Result<Option<u64>> {
-        hearth_session::Store::tail_offset(self).map(Some)
+    fn tail_offset(&self) -> agent_evolution_core::Result<Option<u64>> {
+        agent_evolution_session::Store::tail_offset(self).map(Some)
     }
 }

@@ -1,11 +1,11 @@
-// 搜索索引：把 `hearth index` 的只读总数与安全重建接进设置页。
+// 搜索索引：把 `agent-evolution index` 的只读总数与安全重建接进设置页。
 //
 // 索引是派生数据，不是会话本身：重建只读 `sessions/*.jsonl`，不删任何日志。
 // 因此这里没有二次确认，但按钮必须说清它做什么，失败时保留上一份总数，读者
 // 能分辨「这次没读到」和「索引里就是 0 行」。
 
 import { useEffect, useState } from 'react';
-import type { HearthClient } from '../../api/client';
+import type { AgentEvolutionClient } from '../../api/client';
 import type { IndexReport } from '../../api/index';
 import { t as ui } from '../../i18n';
 
@@ -27,7 +27,7 @@ function modeWord(mode: string): string {
   return mode || '—';
 }
 
-export function IndexSection({ client }: { client: HearthClient }) {
+export function IndexSection({ client }: { client: AgentEvolutionClient }) {
   const [state, setState] = useState<IndexState>({
     report: null,
     loading: true,

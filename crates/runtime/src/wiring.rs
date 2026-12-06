@@ -2,7 +2,7 @@
 //! outside this process (MCP servers, installed skills, subagent delegation,
 //! plugins, experts and teams).
 //!
-//! This lives in `hearth-runtime`, not in `hearth-tool`, because it is the
+//! This lives in `agent-evolution-runtime`, not in `agent-evolution-tool`, because it is the
 //! place that knows all three of "what the operator configured", "which
 //! process owns the MCP children" and "who is allowed to approve". The host
 //! supplies those as `BuildOptions`; the runtime owns the resulting registry,
@@ -30,22 +30,22 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use hearth_config::Config;
-use hearth_llm::{Provider, ToolSpec};
+use agent_evolution_config::Config;
+use agent_evolution_llm::{Provider, ToolSpec};
 #[cfg(test)]
-use hearth_mcp::ToolDef;
+use agent_evolution_mcp::ToolDef;
 #[cfg(test)]
-use hearth_mcp::{CallResult, Content};
-use hearth_mcp::{Client, Server as McpServer};
+use agent_evolution_mcp::{CallResult, Content};
+use agent_evolution_mcp::{Client, Server as McpServer};
 #[cfg(test)]
-use hearth_skill::Set as SkillSet;
+use agent_evolution_skill::Set as SkillSet;
 #[cfg(test)]
-use hearth_skill::Skill;
-use hearth_tool::{
+use agent_evolution_skill::Skill;
+use agent_evolution_tool::{
     Call, Decision, Executor, ExecutorOptions, Limits, Policy, Registry, Rules, Tool, ACTION_ASK,
 };
 #[cfg(test)]
-use hearth_tool::{CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE, CODE_TIMEOUT, ERR_BAD_ARGS};
+use agent_evolution_tool::{CODE_NOT_FOUND, CODE_OUTSIDE_WORKSPACE, CODE_TIMEOUT, ERR_BAD_ARGS};
 
 use serde_json::{json, Value};
 
@@ -73,7 +73,7 @@ pub const MCP_NAME_PREFIX: &str = "mcp__";
 /// The MCP call succeeded at the protocol level but the server said the tool
 /// failed. The model should read the text and decide.
 pub const CODE_MCP_TOOL_ERROR: &str = "mcp_tool_error";
-/// The server is gone for the rest of the session (sticky in `hearth-mcp`).
+/// The server is gone for the rest of the session (sticky in `agent-evolution-mcp`).
 pub const CODE_MCP_SERVER_GONE: &str = "mcp_server_gone";
 /// A transport or protocol failure that is the remote's fault.
 pub const CODE_MCP_CALL_FAILED: &str = "mcp_call_failed";
@@ -103,11 +103,11 @@ const SKILL_TOOL_SCHEMA: &str = r#"{
 pub type Notes = Vec<String>;
 
 /// Host-provided MCP OAuth lookup. The interactive browser/loopback login lives
-/// in the host (today, `hearth-cli`); the reusable runtime only asks for a token.
+/// in the host (today, `agent-evolution-cli`); the reusable runtime only asks for a token.
 pub trait McpAuth: Send + Sync {
     fn access_token(
         &self,
-        oauth: &hearth_config::MCPOAuthConfig,
+        oauth: &agent_evolution_config::MCPOAuthConfig,
         server: &str,
         data_dir: &str,
         ca_file: Option<&str>,
@@ -129,26 +129,26 @@ pub struct BuildOptions<'a> {
     /// Remote shell commands, if the operator chose an SSH execution surface.
     /// `None` keeps every command local. File tools are remote only when
     /// `remote_fs` is also set; `remote` by itself is the remote shell surface.
-    pub remote: Option<hearth_tool::RemoteShell>,
+    pub remote: Option<agent_evolution_tool::RemoteShell>,
     /// A probed remote sandbox for `remote`. `None` leaves the remote account as
     /// the only boundary; `Some(Unavailable)` still registers `shell` but every
     /// call refuses, which is what "fail closed" means here.
-    pub remote_sandbox: Option<hearth_tool::RemoteSandbox>,
+    pub remote_sandbox: Option<agent_evolution_tool::RemoteSandbox>,
     /// When set, the file tools run against this SSH host rather than the
     /// local workspace. `remote` still controls `shell`; both normally carry the
     /// same destination, but keeping them separate makes the two decisions
     /// explicit at the call site.
-    pub remote_fs: Option<hearth_tool::RemoteShell>,
+    pub remote_fs: Option<agent_evolution_tool::RemoteShell>,
     /// The sandbox installed on every child process the tools start.
     ///
     /// `None` runs them with this process's own privileges, which is right for a
     /// test harness that builds a registry and starts nothing, and wrong for a
     /// real turn: `chat` and `web` both build an enforcer before they get here, so
     /// a missing value would be a bug rather than a mode.
-    pub exec_sandbox: Option<Arc<dyn hearth_exec::Sandbox>>,
+    pub exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
     /// `None` means no human is available; every `ask` is refused by the
     /// executor, which is the intended unattended behaviour.
-    pub approver: Option<Arc<dyn hearth_tool::Approver>>,
+    pub approver: Option<Arc<dyn agent_evolution_tool::Approver>>,
     /// Host-provided MCP OAuth. `None` means a configured OAuth server is
     /// skipped with a note instead of starting an interactive login here.
     pub mcp_auth: Option<Arc<dyn McpAuth>>,
@@ -164,13 +164,13 @@ pub struct BuildOptions<'a> {
     pub goal: bool,
     /// The capability pack this turn runs under, already resolved by the caller
     /// from the session's log. `None` means no pack: every tool this build
-    /// provides stays, which is what `hearth chat` did before workbenches
+    /// provides stays, which is what `agent-evolution chat` did before workbenches
     /// existed and what a caller with no pack root still gets.
-    pub workbench: Option<&'a hearth_workbench::Workbench>,
+    pub workbench: Option<&'a agent_evolution_workbench::Workbench>,
     /// Somewhere a human can answer a question about this turn. `None` means no
     /// `ask_user` tool at all: with nobody reachable, offering the tool would
     /// only teach the model to fail in a way that looks like a policy problem.
-    pub asker: Option<Arc<dyn hearth_tool::Asker>>,
+    pub asker: Option<Arc<dyn agent_evolution_tool::Asker>>,
 }
 
 /// The operator's rules plus the bridge rules wiring discovered at startup.
@@ -181,17 +181,20 @@ pub struct BuildOptions<'a> {
 /// wrapper lets new remote tools ask without losing the base mode.
 struct OverlayPolicy {
     base: Rules,
-    extra: Arc<RwLock<Vec<hearth_tool::Rule>>>,
+    extra: Arc<RwLock<Vec<agent_evolution_tool::Rule>>>,
 }
 
 impl OverlayPolicy {
-    fn new(base: Rules, extra: Arc<RwLock<Vec<hearth_tool::Rule>>>) -> Self {
+    fn new(base: Rules, extra: Arc<RwLock<Vec<agent_evolution_tool::Rule>>>) -> Self {
         Self { base, extra }
     }
 }
 
 /// Append one bridge rule unless the exact rule is already there.
-fn push_bridge_rule(extra: &Arc<RwLock<Vec<hearth_tool::Rule>>>, rule: hearth_tool::Rule) {
+fn push_bridge_rule(
+    extra: &Arc<RwLock<Vec<agent_evolution_tool::Rule>>>,
+    rule: agent_evolution_tool::Rule,
+) {
     let mut rules = extra
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -221,9 +224,9 @@ impl Policy for OverlayPolicy {
                 continue;
             }
             let decision = match rule.action.as_str() {
-                hearth_tool::ACTION_ALLOW => Decision::Allow,
-                hearth_tool::ACTION_ASK => Decision::Ask,
-                hearth_tool::ACTION_DENY => Decision::Deny,
+                agent_evolution_tool::ACTION_ALLOW => Decision::Allow,
+                agent_evolution_tool::ACTION_ASK => Decision::Ask,
+                agent_evolution_tool::ACTION_DENY => Decision::Deny,
                 _ => continue,
             };
             return (
@@ -249,18 +252,18 @@ pub struct WiredTools {
     pub registry: Arc<Registry>,
     pub policy: Arc<dyn Policy>,
     pub notes: Notes,
-    approver: Option<Arc<dyn hearth_tool::Approver>>,
+    approver: Option<Arc<dyn agent_evolution_tool::Approver>>,
     limits: Limits,
     workspace: String,
     clients: Vec<Arc<Mutex<Box<dyn Client>>>>,
     /// Kept alive for the life of the turn: dropping a `Host` unloads every
     /// plugin, and a plugin tool that outlived its host would fail on its first
     /// call with "not loaded".
-    plugins: Option<Arc<hearth_plugin::Host>>,
+    plugins: Option<Arc<agent_evolution_plugin::Host>>,
     /// The rewrite seams contributed by loaded plugins. Empty when no enabled
     /// plugin claims any hook phase, and empty is inert: the loop then never
     /// consults a hook and writes no `hook/rewrite`.
-    hooks: hearth_agent::Hooks,
+    hooks: agent_evolution_agent::Hooks,
 }
 
 impl WiredTools {
@@ -275,8 +278,8 @@ impl WiredTools {
                 approver: self.approver.clone(),
                 limits: self.limits,
                 workspace: self.workspace.clone(),
-                spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
-                batch_max: hearth_tool::DEFAULT_BATCH_MAX,
+                spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
+                batch_max: agent_evolution_tool::DEFAULT_BATCH_MAX,
             },
         )
     }
@@ -292,13 +295,13 @@ impl WiredTools {
     /// (its `Drop` does that), and a `PluginTool` that outlived its host would
     /// fail on its first call. Reading it is therefore only for callers that want
     /// to ask a plugin something out of band — the tools hold their own `Arc`.
-    pub fn plugins(&self) -> Option<&Arc<hearth_plugin::Host>> {
+    pub fn plugins(&self) -> Option<&Arc<agent_evolution_plugin::Host>> {
         self.plugins.as_ref()
     }
 
     /// The hook seams a loaded plugin contributed. Empty means the loop runs
     /// with no extension point installed — the inert case.
-    pub fn hooks(&self) -> &hearth_agent::Hooks {
+    pub fn hooks(&self) -> &agent_evolution_agent::Hooks {
         &self.hooks
     }
 
@@ -339,7 +342,7 @@ impl Drop for WiredTools {
 /// Pure: no clock, no filesystem, no randomness. Two calls with the same pack and
 /// the same base produce the same bytes, which is what makes the prompt
 /// fingerprint in `request/context` a stable identity.
-pub fn system_for(pack: Option<&hearth_workbench::Workbench>, base: &str) -> String {
+pub fn system_for(pack: Option<&agent_evolution_workbench::Workbench>, base: &str) -> String {
     let Some(pack) = pack else {
         return base.to_string();
     };
@@ -362,7 +365,7 @@ pub fn system_for(pack: Option<&hearth_workbench::Workbench>, base: &str) -> Str
 /// not provide: a pack that promised `shell` and got a turn without it would
 /// discover the gap mid-call, and the model would improvise around a tool the
 /// operator believed was there.
-pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
+pub fn build(options: BuildOptions<'_>) -> agent_evolution_core::Result<WiredTools> {
     let mut notes: Notes = Vec::new();
     let logger = NoteLogger::default();
 
@@ -370,7 +373,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     // The network client is built once per command, not per turn: TLS roots are
     // expensive to assemble, and a bad CA file must be reported once rather than
     // surfacing as a failing `web_fetch` in the middle of a conversation.
-    let mut tool_options = hearth_tool::Options::new(options.limits);
+    let mut tool_options = agent_evolution_tool::Options::new(options.limits);
     tool_options.data_dir = options.data_dir.clone();
     tool_options.goal = options.goal;
     tool_options.session_log = options.log.clone();
@@ -390,9 +393,9 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     // host must have Node 22 and a Chromium browser in its own PATH. Probe it
     // here so a host without either gets no tool instead of a failing one.
     if let Some(remote) = &options.remote_fs {
-        let remote_fs = hearth_tool::builtin::RemoteFs::new(remote.clone());
+        let remote_fs = agent_evolution_tool::builtin::RemoteFs::new(remote.clone());
         tool_options.remote_browser =
-            hearth_tool::builtin::RemoteBrowserCheck::available(&remote_fs);
+            agent_evolution_tool::builtin::RemoteBrowserCheck::available(&remote_fs);
         if !tool_options.remote_browser {
             notes.push(format!(
                 "remote browser_check disabled on {}: Node 22 and Edge/Chrome/Chromium are required there",
@@ -403,7 +406,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     // Browser verification is a platform capability: Node 22 supplies the CDP
     // client, a local Edge/Chrome supplies the browser. Detection happens once
     // here so an absent pair is a missing tool, not a call that always fails.
-    tool_options.browser = hearth_tool::builtin::BrowserCheck::available();
+    tool_options.browser = agent_evolution_tool::builtin::BrowserCheck::available();
     if !tool_options.browser {
         notes.push("browser_check disabled: Node 22 and Edge/Chrome/Chromium are required".into());
     }
@@ -423,11 +426,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         && options.remote.is_none();
     // Language servers are named by the operator, never discovered on the
     // model's behalf. An empty list means no `lsp` tool at all.
-    let lsp_servers: Vec<hearth_tool::LspServer> = options
+    let lsp_servers: Vec<agent_evolution_tool::LspServer> = options
         .cfg
         .usable_lsp_servers()
         .into_iter()
-        .map(|server| hearth_tool::LspServer {
+        .map(|server| agent_evolution_tool::LspServer {
             name: server.name.clone(),
             language: server.language.clone(),
             command: server.command.clone(),
@@ -441,16 +444,16 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         })
         .collect();
     if !lsp_servers.is_empty() {
-        tool_options.lsp = Some(hearth_tool::LspOptions {
+        tool_options.lsp = Some(agent_evolution_tool::LspOptions {
             servers: lsp_servers,
         });
     }
     for warning in options.cfg.lsp_warnings() {
         notes.push(warning);
     }
-    match hearth_net::Client::new(hearth_net::ClientOptions {
+    match agent_evolution_net::Client::new(agent_evolution_net::ClientOptions {
         ca_file: options.cfg.ca_file.as_deref().map(PathBuf::from),
-        ..hearth_net::ClientOptions::default()
+        ..agent_evolution_net::ClientOptions::default()
     }) {
         Ok(client) => {
             let client = Arc::new(client);
@@ -458,11 +461,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             let endpoint = options.cfg.search.endpoint.trim();
             let provider = options.cfg.search.provider.trim().to_ascii_lowercase();
             let kind = if provider == "duckduckgo" || provider == "ddg" {
-                Some(hearth_tool::SearchKind::DuckDuckGo)
+                Some(agent_evolution_tool::SearchKind::DuckDuckGo)
             } else if provider == "bing" {
-                Some(hearth_tool::SearchKind::Bing)
+                Some(agent_evolution_tool::SearchKind::Bing)
             } else if !endpoint.is_empty() {
-                Some(hearth_tool::SearchKind::Json)
+                Some(agent_evolution_tool::SearchKind::Json)
             } else {
                 None
             };
@@ -474,7 +477,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 } else {
                     "https://html.duckduckgo.com/html/"
                 };
-                tool_options.search = Some(hearth_tool::SearchConfig {
+                tool_options.search = Some(agent_evolution_tool::SearchConfig {
                     kind,
                     endpoint: endpoint.to_string(),
                     key: options.cfg.search.key.clone(),
@@ -488,24 +491,24 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         }
     }
 
-    let registry = Arc::new(Registry::new(hearth_tool::all(&tool_options)));
+    let registry = Arc::new(Registry::new(agent_evolution_tool::all(&tool_options)));
     // Memory is optional here: the CLI passes its server-backed tool, while a
     // host without memory simply does not offer the capability. It is still a
     // normal tool, so it gets an allow rule in every sandbox mode.
-    let mut bridge_rules: Vec<hearth_tool::Rule> = Vec::new();
+    let mut bridge_rules: Vec<agent_evolution_tool::Rule> = Vec::new();
     if let Some(memory) = options.memory.clone() {
         let memory_name = memory.spec().name;
         registry.register_arc(memory);
-        bridge_rules.push(hearth_tool::Rule::new(
+        bridge_rules.push(agent_evolution_tool::Rule::new(
             memory_name,
             "",
-            hearth_tool::ACTION_ALLOW,
+            agent_evolution_tool::ACTION_ALLOW,
         ));
     }
     let mut clients: Vec<Arc<Mutex<Box<dyn Client>>>> = Vec::new();
     // The live half of the policy. MCP refresh tools append a rule here when a
     // server reveals a tool after startup; the overlay reads it on every call.
-    let shared_bridge_rules: Arc<RwLock<Vec<hearth_tool::Rule>>> =
+    let shared_bridge_rules: Arc<RwLock<Vec<agent_evolution_tool::Rule>>> =
         Arc::new(RwLock::new(Vec::new()));
 
     // --- Context (addressable compression) ---------------------------------
@@ -523,7 +526,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             crate::context_tools::TOOL_DECOMPRESS,
             crate::context_tools::TOOL_SEARCH,
         ] {
-            bridge_rules.push(hearth_tool::Rule::new(name, "", hearth_tool::ACTION_ALLOW));
+            bridge_rules.push(agent_evolution_tool::Rule::new(
+                name,
+                "",
+                agent_evolution_tool::ACTION_ALLOW,
+            ));
         }
     }
 
@@ -584,7 +591,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             spec.name = server.name.clone();
         }
 
-        let mut client = match hearth_mcp::dial(&spec, Arc::new(logger.clone())) {
+        let mut client = match agent_evolution_mcp::dial(&spec, Arc::new(logger.clone())) {
             Ok(client) => client,
             Err(err) => {
                 // One bad server must not cost the operator the other servers
@@ -711,7 +718,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             // Every remote tool asks, whatever the sandbox mode says: the call
             // leaves this process and the operator should see it first. The
             // rule is prepended by `merge`, so it beats the mode defaults.
-            bridge_rules.push(hearth_tool::Rule::new(name, "", ACTION_ASK));
+            bridge_rules.push(agent_evolution_tool::Rule::new(name, "", ACTION_ASK));
         }
 
         if owns_resource && !resources.is_empty() {
@@ -721,7 +728,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 spec: mcp_resource_spec(&resource_name, &server.name, &resources),
                 limits: options.limits,
             }));
-            bridge_rules.push(hearth_tool::Rule::new(
+            bridge_rules.push(agent_evolution_tool::Rule::new(
                 resource_name.clone(),
                 "",
                 ACTION_ASK,
@@ -741,7 +748,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 limits: options.limits,
                 prompts: prompts.clone(),
             }));
-            bridge_rules.push(hearth_tool::Rule::new(prompt_name.clone(), "", ACTION_ASK));
+            bridge_rules.push(agent_evolution_tool::Rule::new(
+                prompt_name.clone(),
+                "",
+                ACTION_ASK,
+            ));
         }
         let prompt_known: BTreeSet<String> = prompts
             .iter()
@@ -783,7 +794,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 hints.join(" ")
             };
             let description = format!(
-                "Read change notifications queued by the MCP server {:?}, or subscribe to one resource URI when the server declared `resources.subscribe`. A poll drains the queue; it does not replay. {hint_text} The server runs outside hearth; every call asks for approval.",
+                "Read change notifications queued by the MCP server {:?}, or subscribe to one resource URI when the server declared `resources.subscribe`. A poll drains the queue; it does not replay. {hint_text} The server runs outside agent-evolution; every call asks for approval.",
                 server.name
             );
             let schema = json!({
@@ -805,7 +816,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 },
                 limits: options.limits,
             }));
-            bridge_rules.push(hearth_tool::Rule::new(changes_name.clone(), "", ACTION_ASK));
+            bridge_rules.push(agent_evolution_tool::Rule::new(
+                changes_name.clone(),
+                "",
+                ACTION_ASK,
+            ));
         }
 
         // A `listChanged` declaration is a promise that the list can move. The
@@ -824,7 +839,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 lists.push("prompt");
             }
             let description = format!(
-                "Re-read the {} list(s) of the MCP server {:?} and update this session. Use after a change notification from `{}`. New tools and list entries take effect on the next model request; removed tools disappear immediately. A surface the server did not declare as changeable is left alone. The server runs outside hearth; every call asks for approval.",
+                "Re-read the {} list(s) of the MCP server {:?} and update this session. Use after a change notification from `{}`. New tools and list entries take effect on the next model request; removed tools disappear immediately. A surface the server did not declare as changeable is left alone. The server runs outside agent-evolution; every call asks for approval.",
                 lists.join(" and "),
                 server.name,
                 changes_name
@@ -855,7 +870,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 },
                 limits: options.limits,
             }));
-            bridge_rules.push(hearth_tool::Rule::new(refresh_name.clone(), "", ACTION_ASK));
+            bridge_rules.push(agent_evolution_tool::Rule::new(
+                refresh_name.clone(),
+                "",
+                ACTION_ASK,
+            ));
         }
     }
 
@@ -864,10 +883,10 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     // host is started here but spawns nothing until a plugin is loaded, and a
     // plugin that fails to load is a note rather than a failed turn: one broken
     // third-party process must not cost the operator their session.
-    let mut plugin_host: Option<Arc<hearth_plugin::Host>> = None;
-    let mut plugin_hooks = hearth_agent::Hooks::none();
+    let mut plugin_host: Option<Arc<agent_evolution_plugin::Host>> = None;
+    let mut plugin_hooks = agent_evolution_agent::Hooks::none();
     if !options.cfg.plugins.enabled.is_empty() {
-        let mut host = hearth_plugin::Host::start(options.cfg.plugin_root());
+        let mut host = agent_evolution_plugin::Host::start(options.cfg.plugin_root());
         // Read market-installed bundles too, so a plugin enabled by name is found
         // whether it was hand-installed under plugins/ or installed by the market.
         host.add_root(
@@ -925,7 +944,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 // duplicate here means the same plugin was listed twice.
                 continue;
             }
-            // `hearth_plugin::ToolSpec` is the plugin's own copy of the shape (the
+            // `agent_evolution_plugin::ToolSpec` is the plugin's own copy of the shape (the
             // plugin crate does not depend on the LLM crate), so the host's answer
             // is translated here rather than made to share a type.
             let spec = ToolSpec {
@@ -948,7 +967,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
             registry.register_arc(Arc::new(tool));
             // Plugin tools ask every time, for the reason MCP tools do: the call
             // leaves this process and the operator should see it first.
-            bridge_rules.push(hearth_tool::Rule::new(name, "", ACTION_ASK));
+            bridge_rules.push(agent_evolution_tool::Rule::new(name, "", ACTION_ASK));
         }
         plugin_host = Some(host);
     }
@@ -968,7 +987,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         if let Some(set) = &expert_set {
             if !set.teams().is_empty() {
                 team_wanted = true;
-                bridge_rules.push(hearth_tool::Rule::new(
+                bridge_rules.push(agent_evolution_tool::Rule::new(
                     bridges::TEAM_TOOL_NAME,
                     "",
                     ACTION_ASK,
@@ -988,7 +1007,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         surfaces::apply_workbench(&options, registry, team_wanted, &mut notes)?;
 
     // --- Policy ------------------------------------------------------------
-    let base = hearth_tool::default_rules(&options.sandbox);
+    let base = agent_evolution_tool::default_rules(&options.sandbox);
     {
         let mut shared = shared_bridge_rules
             .write()
@@ -1042,10 +1061,10 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     if options.cfg.subagent.max_depth > 0
         && allowed
             .as_ref()
-            .is_none_or(|set| set.contains(hearth_subagent::TOOL_NAME))
+            .is_none_or(|set| set.contains(agent_evolution_subagent::TOOL_NAME))
     {
         let auto_verify = auto_verify_group(&registry, options.cfg);
-        let parent_runner: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ExecutorRunner {
+        let parent_runner: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ExecutorRunner {
             executor: Executor::new(
                 Arc::clone(&registry),
                 ExecutorOptions {
@@ -1053,13 +1072,13 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                     approver: None,
                     limits: options.limits,
                     workspace: options.workspace.clone(),
-                    spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
-                    batch_max: hearth_tool::DEFAULT_BATCH_MAX,
+                    spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
+                    batch_max: agent_evolution_tool::DEFAULT_BATCH_MAX,
                 },
             ),
             auto_verify,
         });
-        let mut sub = hearth_subagent::Options::new(
+        let mut sub = agent_evolution_subagent::Options::new(
             Arc::clone(&options.provider),
             options.data_dir.clone(),
             options.workspace.clone(),
@@ -1076,7 +1095,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         // in-process path, so nothing is rerouted by accident.
         for entry in &options.cfg.subagent.providers {
             let mut backend =
-                hearth_subagent::ProcessBackend::new(&entry.program, entry.args.clone());
+                agent_evolution_subagent::ProcessBackend::new(&entry.program, entry.args.clone());
             if entry.timeout_secs > 0 {
                 backend =
                     backend.with_timeout(std::time::Duration::from_secs(entry.timeout_secs as u64));
@@ -1110,7 +1129,7 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
         sub.logger = Arc::new(logger.clone());
         sub.policy = Some(Arc::clone(&policy));
         sub.limits = options.limits;
-        match hearth_subagent::Runner::new(sub) {
+        match agent_evolution_subagent::Runner::new(sub) {
             Ok(runner) => {
                 let runner = Arc::new(runner);
                 let tool = runner.tool();
@@ -1125,7 +1144,11 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
                 // Gate it exactly like `team`: ask in every sandbox mode.
                 push_bridge_rule(
                     &shared_bridge_rules,
-                    hearth_tool::Rule::new(hearth_subagent::TOOL_NAME, "", hearth_tool::ACTION_ASK),
+                    agent_evolution_tool::Rule::new(
+                        agent_evolution_subagent::TOOL_NAME,
+                        "",
+                        agent_evolution_tool::ACTION_ASK,
+                    ),
                 );
             }
             Err(err) => notes.push(format!("subagent tool skipped: {}", err.message())),
@@ -1139,8 +1162,8 @@ pub fn build(options: BuildOptions<'_>) -> hearth_core::Result<WiredTools> {
     if let (Some(pack), Some(set)) = (options.workbench, allowed.as_ref()) {
         for name in set {
             if registry.lookup(name).is_none() {
-                return Err(hearth_core::Error::new(
-                    hearth_core::ErrorKind::Invalid,
+                return Err(agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Invalid,
                     format!(
                         "workbench {:?} requires tool {:?}, which this build does not provide",
                         pack.slug, name
@@ -1178,9 +1201,9 @@ fn build_worker_runner(
     registry: Arc<Registry>,
     policy: Arc<dyn Policy>,
     logger: NoteLogger,
-) -> hearth_core::Result<Arc<hearth_subagent::Runner>> {
+) -> agent_evolution_core::Result<Arc<agent_evolution_subagent::Runner>> {
     let auto_verify = auto_verify_group(&registry, options.cfg);
-    let parent_runner: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ExecutorRunner {
+    let parent_runner: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ExecutorRunner {
         executor: Executor::new(
             registry,
             ExecutorOptions {
@@ -1188,13 +1211,13 @@ fn build_worker_runner(
                 approver: None,
                 limits: options.limits,
                 workspace: options.workspace.clone(),
-                spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
-                batch_max: hearth_tool::DEFAULT_BATCH_MAX,
+                spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
+                batch_max: agent_evolution_tool::DEFAULT_BATCH_MAX,
             },
         ),
         auto_verify,
     });
-    let mut sub = hearth_subagent::Options::new(
+    let mut sub = agent_evolution_subagent::Options::new(
         Arc::clone(&options.provider),
         options.data_dir.clone(),
         options.workspace.clone(),
@@ -1211,7 +1234,7 @@ fn build_worker_runner(
     sub.max_active = options.cfg.team.max_parallel.max(1) as usize;
     sub.logger = Arc::new(logger);
     sub.limits = options.limits;
-    Ok(Arc::new(hearth_subagent::Runner::new(sub)?))
+    Ok(Arc::new(agent_evolution_subagent::Runner::new(sub)?))
 }
 
 #[cfg(test)]

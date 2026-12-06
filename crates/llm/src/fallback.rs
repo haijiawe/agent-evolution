@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hearth_core::{Error, ErrorKind, Result};
+use agent_evolution_core::{Error, ErrorKind, Result};
 
 use crate::{Delta, Provider, Request, Stream};
 

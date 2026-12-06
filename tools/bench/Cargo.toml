@@ -1,5 +1,5 @@
 [package]
-name = "hearth-bench"
+name = "agent-evolution-bench"
 description = "cross-platform performance harness and per-platform baseline gate"
 version.workspace = true
 edition.workspace = true
@@ -7,12 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "hearth-bench"
+name = "agent-evolution-bench"
 path = "src/main.rs"
 
 [dependencies]
-hearth-agent = { path = "../../crates/agent" }
-hearth-core = { path = "../../crates/core" }
-hearth-session = { path = "../../crates/session" }
+agent-evolution-agent = { path = "../../crates/agent" }
+agent-evolution-core = { path = "../../crates/core" }
+agent-evolution-session = { path = "../../crates/session" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

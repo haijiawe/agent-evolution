@@ -2,7 +2,7 @@
 //
 // 与 DSH 的 dsh-client-ui-theme/theme-settings.ts 对齐：preference 取 light/dark/system
 // （默认 system），字号夹在 10..22，三个角色 text/code/terminal 各自独立。
-// 偏好持久化在 localStorage 的 'hearth.ui-theme' 键下（JSON）；读不到合法值就回落默认，
+// 偏好持久化在 localStorage 的 'agent-evolution.ui-theme' 键下（JSON）；读不到合法值就回落默认，
 // 绝不因为一段坏数据让界面起不来。
 
 /** 用户选择的主题偏好：固定亮、固定暗，或跟随系统。 */
@@ -39,14 +39,14 @@ export const DEFAULT_FONT_SIZES: Readonly<Record<FontRole, number>> = Object.fre
   terminal: 13,
 });
 
-/** localStorage 里承载整份主题偏好的键（命名空间即 hearth.ui-theme）。 */
-export const THEME_STORAGE_KEY = 'hearth.ui-theme';
+/** localStorage 里承载整份主题偏好的键（命名空间即 agent-evolution.ui-theme）。 */
+export const THEME_STORAGE_KEY = 'agent-evolution.ui-theme';
 
 /** 每个角色对应的 CSS 自定义属性名，直接写在 <html> 上供样式消费。 */
 export const FONT_SIZE_VARS: Readonly<Record<FontRole, string>> = Object.freeze({
-  text: '--hearth-font-size-text',
-  code: '--hearth-font-size-code',
-  terminal: '--hearth-font-size-terminal',
+  text: '--agent-evolution-font-size-text',
+  code: '--agent-evolution-font-size-code',
+  terminal: '--agent-evolution-font-size-terminal',
 });
 
 /** 一份完整的主题状态：偏好 + 三角色字号。 */

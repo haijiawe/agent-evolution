@@ -1,9 +1,9 @@
-//! hearth-agent — the one-turn agent loop and transcript summarizer.
+//! agent-evolution-agent — the one-turn agent loop and transcript summarizer.
 //!
 //! A port of forge-go's `internal/agent` package. The event log is the only
-//! truth: every turn re-projects it through `hearth-session` (invariant I1), and
+//! truth: every turn re-projects it through `agent-evolution-session` (invariant I1), and
 //! this crate never keeps a second copy of conversation history. The tool hook
-//! is consumer-owned so no `hearth-tool` dependency is needed; the W3 tool crate
+//! is consumer-owned so no `agent-evolution-tool` dependency is needed; the W3 tool crate
 //! implements [`ToolRunner`] later.
 
 pub mod agent;

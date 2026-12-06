@@ -130,7 +130,7 @@ fn parse_manifest(text: &str) -> Result<(String, Vec<Dependency>), String> {
                 if dependency_key.is_empty() {
                     continue;
                 }
-                // `core = { package = "hearth-core", path = "../core" }`
+                // `core = { package = "agent-evolution-core", path = "../core" }`
                 // renames an internal crate; the architecture cares about the
                 // real crate name, not the local alias.
                 let real_name = inline_package_name(value).unwrap_or(dependency_key);
@@ -240,22 +240,22 @@ mod tests {
     fn reads_package_name_and_dependencies() {
         let (name, deps) = parse_manifest(
             "[package]\n\
-             name = \"hearth-server\"\n\
+             name = \"agent-evolution-server\"\n\
              \n\
              [dependencies]\n\
-             hearth-core = { path = \"../core\" }\n\
+             agent-evolution-core = { path = \"../core\" }\n\
              serde.workspace = true\n\
              \n\
              [dev-dependencies]\n\
-             hearth-core = { path = \"../core\" }\n",
+             agent-evolution-core = { path = \"../core\" }\n",
         )
         .expect("valid manifest");
-        assert_eq!(name, "hearth-server");
+        assert_eq!(name, "agent-evolution-server");
         assert_eq!(
             deps,
             vec![
                 Dependency {
-                    name: "hearth-core".to_string(),
+                    name: "agent-evolution-core".to_string(),
                     line: 5
                 },
                 Dependency {
@@ -269,9 +269,9 @@ mod tests {
     #[test]
     fn follows_a_renamed_package() {
         let (_, deps) = parse_manifest(
-            "[package]\nname = \"hearth-cli\"\n\n[dependencies]\ncore = { package = \"hearth-core\", path = \"../core\" }\n",
+            "[package]\nname = \"agent-evolution-cli\"\n\n[dependencies]\ncore = { package = \"agent-evolution-core\", path = \"../core\" }\n",
         )
         .expect("valid manifest");
-        assert_eq!(deps[0].name, "hearth-core");
+        assert_eq!(deps[0].name, "agent-evolution-core");
     }
 }

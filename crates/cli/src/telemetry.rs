@@ -3,11 +3,11 @@
 //! This is intentionally a file sink, not an OTLP client. A collector's
 //! `filelog` receiver can read it, and a local operator can read it with
 //! `jq`; neither requires this harness to grow an async runtime or a second
-//! network stack. Set `HEARTH_OTEL_FILE` to enable it. With no path, the
+//! network stack. Set `AGENT_EVOLUTION_OTEL_FILE` to enable it. With no path, the
 //! listener is not installed and the loop pays nothing.
 //!
-//! Prices are opt-in too: `HEARTH_PRICE_INPUT_PER_M`,
-//! `HEARTH_PRICE_OUTPUT_PER_M` and `HEARTH_PRICE_CACHED_PER_M` are USD per
+//! Prices are opt-in too: `AGENT_EVOLUTION_PRICE_INPUT_PER_M`,
+//! `AGENT_EVOLUTION_PRICE_OUTPUT_PER_M` and `AGENT_EVOLUTION_PRICE_CACHED_PER_M` are USD per
 //! million tokens. With no price set, the span says `priced: false` rather than
 //! inventing a zero-dollar cost.
 
@@ -16,7 +16,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use hearth_agent::{Dispatch, EventView};
+use agent_evolution_agent::{Dispatch, EventView};
 use serde_json::{json, Value};
 
 #[derive(Default, Clone, Copy)]
@@ -34,7 +34,7 @@ struct Usage {
 }
 
 pub fn dispatch(session: &str, model: &str, provider: &str) -> Dispatch {
-    let Ok(path) = std::env::var("HEARTH_OTEL_FILE") else {
+    let Ok(path) = std::env::var("AGENT_EVOLUTION_OTEL_FILE") else {
         return Dispatch::default();
     };
     if path.trim().is_empty() {
@@ -91,14 +91,14 @@ pub fn dispatch(session: &str, model: &str, provider: &str) -> Dispatch {
                 };
                 let cache_write = if split_known { usage.cache_write } else { 0 };
                 let cache_read = if split_known { usage.cache_read } else { 0 };
-                let priced = price("HEARTH_PRICE_INPUT_PER_M", billed_input)
-                    + price("HEARTH_PRICE_INPUT_PER_M", cache_write)
-                    + price("HEARTH_PRICE_OUTPUT_PER_M", usage.output)
-                    + price("HEARTH_PRICE_CACHED_PER_M", cache_read);
+                let priced = price("AGENT_EVOLUTION_PRICE_INPUT_PER_M", billed_input)
+                    + price("AGENT_EVOLUTION_PRICE_INPUT_PER_M", cache_write)
+                    + price("AGENT_EVOLUTION_PRICE_OUTPUT_PER_M", usage.output)
+                    + price("AGENT_EVOLUTION_PRICE_CACHED_PER_M", cache_read);
                 let priced_any = [
-                    "HEARTH_PRICE_INPUT_PER_M",
-                    "HEARTH_PRICE_OUTPUT_PER_M",
-                    "HEARTH_PRICE_CACHED_PER_M",
+                    "AGENT_EVOLUTION_PRICE_INPUT_PER_M",
+                    "AGENT_EVOLUTION_PRICE_OUTPUT_PER_M",
+                    "AGENT_EVOLUTION_PRICE_CACHED_PER_M",
                 ]
                 .iter()
                 .any(|name| {
@@ -114,22 +114,22 @@ pub fn dispatch(session: &str, model: &str, provider: &str) -> Dispatch {
                 let span = json!({
                     "traceId": trace_id(&session),
                     "spanId": span_id(&session, event.turn),
-                    "name": "hearth.turn",
+                    "name": "agent-evolution.turn",
                     "kind": "internal",
                     "attributes": {
                         "session.id": session,
-                        "hearth.session.id": session,
+                        "agent-evolution.session.id": session,
                         "gen_ai.system": provider,
                         "gen_ai.request.model": model,
                         "gen_ai.usage.input_tokens": usage.input,
                         "gen_ai.usage.output_tokens": usage.output,
                         "gen_ai.usage.cache_read_tokens": usage.cache_read,
                         "gen_ai.usage.cache_write_tokens": usage.cache_write,
-                        "hearth.turn": event.turn,
-                        "hearth.turn.reason": payload.get("reason").cloned().unwrap_or(Value::Null),
-                        "hearth.turn.steps": payload.get("steps").cloned().unwrap_or(Value::Null),
-                        "hearth.cost.usd": priced,
-                        "hearth.cost.priced": priced_any,
+                        "agent-evolution.turn": event.turn,
+                        "agent-evolution.turn.reason": payload.get("reason").cloned().unwrap_or(Value::Null),
+                        "agent-evolution.turn.steps": payload.get("steps").cloned().unwrap_or(Value::Null),
+                        "agent-evolution.cost.usd": priced,
+                        "agent-evolution.cost.priced": priced_any,
                     }
                 });
                 if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
@@ -180,20 +180,20 @@ fn price(env: &str, tokens: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_core::EventType;
+    use agent_evolution_core::EventType;
 
     #[test]
     fn price_is_per_million_and_never_negative() {
-        std::env::set_var("HEARTH_TEST_PRICE", "10");
-        assert!((price("HEARTH_TEST_PRICE", 500_000) - 5.0).abs() < 1e-9);
-        assert_eq!(price("HEARTH_TEST_PRICE", 0), 0.0);
-        std::env::remove_var("HEARTH_TEST_PRICE");
+        std::env::set_var("AGENT_EVOLUTION_TEST_PRICE", "10");
+        assert!((price("AGENT_EVOLUTION_TEST_PRICE", 500_000) - 5.0).abs() < 1e-9);
+        assert_eq!(price("AGENT_EVOLUTION_TEST_PRICE", 0), 0.0);
+        std::env::remove_var("AGENT_EVOLUTION_TEST_PRICE");
     }
 
     #[test]
     fn a_turn_writes_one_span_with_usage_and_cost() {
         let path = std::env::temp_dir().join(format!(
-            "hearth-telemetry-{}-{}.jsonl",
+            "agent-evolution-telemetry-{}-{}.jsonl",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -201,8 +201,8 @@ mod tests {
                 .unwrap_or(0)
         ));
         let _ = std::fs::remove_file(&path);
-        std::env::set_var("HEARTH_OTEL_FILE", &path);
-        std::env::set_var("HEARTH_PRICE_INPUT_PER_M", "1");
+        std::env::set_var("AGENT_EVOLUTION_OTEL_FILE", &path);
+        std::env::set_var("AGENT_EVOLUTION_PRICE_INPUT_PER_M", "1");
         let dispatch = dispatch("s_test", "fake-model", "openai");
         assert_eq!(dispatch.len(), 1);
         let usage = json!({
@@ -223,10 +223,17 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("span file");
         let span: Value = serde_json::from_str(text.trim()).expect("one JSON span");
         assert_eq!(span["attributes"]["gen_ai.usage.input_tokens"], 1_000_000);
-        assert_eq!(span["attributes"]["hearth.cost.priced"], true);
-        assert!((span["attributes"]["hearth.cost.usd"].as_f64().unwrap() - 1.0).abs() < 1e-9);
-        std::env::remove_var("HEARTH_OTEL_FILE");
-        std::env::remove_var("HEARTH_PRICE_INPUT_PER_M");
+        assert_eq!(span["attributes"]["agent-evolution.cost.priced"], true);
+        assert!(
+            (span["attributes"]["agent-evolution.cost.usd"]
+                .as_f64()
+                .unwrap()
+                - 1.0)
+                .abs()
+                < 1e-9
+        );
+        std::env::remove_var("AGENT_EVOLUTION_OTEL_FILE");
+        std::env::remove_var("AGENT_EVOLUTION_PRICE_INPUT_PER_M");
         let _ = std::fs::remove_file(&path);
     }
 }

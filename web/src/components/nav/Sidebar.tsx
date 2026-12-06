@@ -290,11 +290,11 @@ export function Sidebar(props: SidebarProps) {
       aria-label={ui('ui.3c21a680d8')}
       data-collapsed={collapsed ? 'true' : 'false'}
     >
-      <div className="nav-brand" title="hearth">
+      <div className="nav-brand" title="agent-evolution">
         <span className="nav-brand-mark" aria-hidden="true">
           h
         </span>
-        <span className="nav-brand-text">hearth</span>
+        <span className="nav-brand-text">agent-evolution</span>
         {props.onToggleCollapsed !== undefined && (
           <button
             type="button"

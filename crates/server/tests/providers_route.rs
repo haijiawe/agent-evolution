@@ -7,12 +7,12 @@
 
 mod common;
 
-use common::Fixture;
-use hearth_server::providers_route::{
+use agent_evolution_server::providers_route::{
     Admin, AdminError, KeyRequest, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply,
     ProbeRequest, SelectRequest,
 };
-use hearth_server::{ProviderLine, ProviderReport, ProviderRoute};
+use agent_evolution_server::{ProviderLine, ProviderReport, ProviderRoute};
+use common::Fixture;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -112,12 +112,12 @@ fn snapshot() -> ProviderReport {
             auth: "oauth".into(),
             active: true,
             accounts: vec![
-                hearth_server::ProviderAccount {
+                agent_evolution_server::ProviderAccount {
                     id: String::new(),
                     label: "默认".into(),
                     active: false,
                 },
-                hearth_server::ProviderAccount {
+                agent_evolution_server::ProviderAccount {
                     id: "work".into(),
                     label: "work".into(),
                     active: true,
@@ -131,7 +131,7 @@ fn snapshot() -> ProviderReport {
 #[test]
 fn serves_the_snapshot_without_a_secret() {
     let fixture = Fixture::with(
-        "hearth-providers",
+        "agent-evolution-providers",
         "snapshot",
         "providers-test",
         |options| {
@@ -168,7 +168,7 @@ fn serves_the_snapshot_without_a_secret() {
 
 #[test]
 fn a_server_without_a_snapshot_says_so_instead_of_inventing_a_line() {
-    let fixture = Fixture::start("hearth-providers", "empty", "providers-test");
+    let fixture = Fixture::start("agent-evolution-providers", "empty", "providers-test");
     let (status, body) = fixture.call("GET", "/api/providers", None);
     assert_eq!(status, 200, "{body}");
     let value: Value = serde_json::from_str(&body).expect("json");
@@ -179,7 +179,7 @@ fn a_server_without_a_snapshot_says_so_instead_of_inventing_a_line() {
 
 #[test]
 fn the_route_is_get_only() {
-    let fixture = Fixture::start("hearth-providers", "method", "providers-test");
+    let fixture = Fixture::start("agent-evolution-providers", "method", "providers-test");
     let (status, body) = fixture.call("POST", "/api/providers", Some(&serde_json::json!({})));
     assert_eq!(status, 405, "{body}");
 }
@@ -187,7 +187,7 @@ fn the_route_is_get_only() {
 #[test]
 fn the_write_routes_refuse_a_get_and_a_missing_body() {
     let fixture = Fixture::with(
-        "hearth-providers",
+        "agent-evolution-providers",
         "write-shape",
         "providers-test",
         |options| {
@@ -203,7 +203,7 @@ fn the_write_routes_refuse_a_get_and_a_missing_body() {
 #[test]
 fn select_and_key_return_the_write_shape_without_echoing_the_key() {
     let fixture = Fixture::with(
-        "hearth-providers",
+        "agent-evolution-providers",
         "write-key",
         "providers-test",
         |options| {
@@ -237,9 +237,14 @@ fn select_and_key_return_the_write_shape_without_echoing_the_key() {
 
 #[test]
 fn a_probe_is_a_post_that_reports_the_line_without_a_body_or_secret() {
-    let fixture = Fixture::with("hearth-providers", "probe", "providers-test", |options| {
-        options.provider_admin = Some(Arc::new(FakeAdmin));
-    });
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "probe",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
     let (status, body) = fixture.call(
         "POST",
         "/api/providers/probe",
@@ -259,9 +264,14 @@ fn a_probe_is_a_post_that_reports_the_line_without_a_body_or_secret() {
 
 #[test]
 fn oauth_start_returns_a_pollable_handle_and_unknown_ids_are_404() {
-    let fixture = Fixture::with("hearth-providers", "oauth", "providers-test", |options| {
-        options.provider_admin = Some(Arc::new(FakeAdmin));
-    });
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "oauth",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
     let (status, body) = fixture.call(
         "POST",
         "/api/providers/oauth",
@@ -285,7 +295,7 @@ fn oauth_start_returns_a_pollable_handle_and_unknown_ids_are_404() {
 
 #[test]
 fn a_server_without_a_writer_answers_501_instead_of_pretending() {
-    let fixture = Fixture::start("hearth-providers", "no-admin", "providers-test");
+    let fixture = Fixture::start("agent-evolution-providers", "no-admin", "providers-test");
     let (status, body) = fixture.call(
         "POST",
         "/api/providers/select",

@@ -1,10 +1,12 @@
-//! The shell builtin. All process creation goes through `hearth-exec`.
+//! The shell builtin. All process creation goes through `agent-evolution-exec`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hearth_exec::{Command, Pipe, Result as ExecResult, Runner, Sandbox, ERR_SANDBOX, ERR_TIMEOUT};
+use agent_evolution_exec::{
+    Command, Pipe, Result as ExecResult, Runner, Sandbox, ERR_SANDBOX, ERR_TIMEOUT,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -79,7 +81,7 @@ impl ShellTool {
     /// Run every command on an SSH host instead of the local machine.
     ///
     /// The caller is responsible for the policy decision. Remote commands are
-    /// outside Hearth's local sandbox, so only a mode that already accepts
+    /// outside Agent Evolution's local sandbox, so only a mode that already accepts
     /// unsandboxed commands may install this.
     pub fn with_remote(mut self, remote: RemoteShell) -> Self {
         self.remote = Some(remote);
@@ -112,11 +114,11 @@ impl Default for ShellTool {
 }
 
 impl Tool for ShellTool {
-    fn spec(&self) -> hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
         let remote = self.remote.as_ref();
         let containment = match remote {
             Some(remote) => format!(
-                "Remote SSH: commands go through OpenSSH to {:?} in {:?} under the remote account. Hearth installs no local sandbox there, so that host and account are the only boundary — do not claim workspace-write containment. A timeout stops the ssh client, not the remote process tree. The local fs_* tools still write the local workspace, so the remote directory must be the same live tree by some arrangement outside Hearth (a shared mount or a two-way sync); a one-time clone is not enough.",
+                "Remote SSH: commands go through OpenSSH to {:?} in {:?} under the remote account. Agent Evolution installs no local sandbox there, so that host and account are the only boundary — do not claim workspace-write containment. A timeout stops the ssh client, not the remote process tree. The local fs_* tools still write the local workspace, so the remote directory must be the same live tree by some arrangement outside Agent Evolution (a shared mount or a two-way sync); a one-time clone is not enough.",
                 remote.target(),
                 remote.workspace()
             ),
@@ -134,7 +136,7 @@ impl Tool for ShellTool {
             "Shell: cmd.exe /c on Windows, /bin/sh -c everywhere else. Write sh syntax; it is the lowest common denominator and also runs under bash."
         };
         let escalation_line = if remote.is_some() {
-            "Escalation: not available on a remote SSH shell. Commands already run outside Hearth's local sandbox; there is no second boundary to remove. A call with \"escalate\": true is refused."
+            "Escalation: not available on a remote SSH shell. Commands already run outside Agent Evolution's local sandbox; there is no second boundary to remove. A call with \"escalate\": true is refused."
         } else {
             "Escalation: when the sandbox refuses a command that genuinely needs a path or network outside the workspace, retry once with \"escalate\": true — one operator decision for this exact command, full privileges if approved, nothing if refused. Never use it to skip an ordinary approval, and never claim the sandbox still applies afterwards."
         };
@@ -169,7 +171,7 @@ impl Tool for ShellTool {
                 json!({"type":"string","description":"Stable token for a side-effecting command. Reusing it after a crash returns the recorded result, or refuses when the outcome is unknown. 1-128 letters, digits, '.', '_', ':' or '-'."}),
             );
         }
-        hearth_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "shell".into(),
             description,
             schema: json!({
@@ -257,7 +259,7 @@ impl Tool for ShellTool {
             if args.escalate {
                 return Result::error(
                     ERR_REMOTE_ESCALATION,
-                    "remote shell: a remote command is already outside Hearth's local sandbox; escalate has no meaning here",
+                    "remote shell: a remote command is already outside Agent Evolution's local sandbox; escalate has no meaning here",
                 );
             }
             if let Some(RemoteSandbox::Unavailable { reason }) = remote.sandbox() {
@@ -622,7 +624,7 @@ fn success_header(
     if result.truncated {
         lines.push(format!(
             "[note] the command wrote more than the {} MiB capture cap on a stream; what follows is a prefix",
-            hearth_exec::DEFAULT_MAX_OUTPUT_BYTES >> 20
+            agent_evolution_exec::DEFAULT_MAX_OUTPUT_BYTES >> 20
         ));
     }
     lines.push(format!("[exit code {}]", result.exit_code));
@@ -631,13 +633,13 @@ fn success_header(
 
 fn compose(header: &str, stdout: &[u8], stderr: &[u8]) -> String {
     let mut out = header.to_string();
-    let stdout = hearth_exec::decode_console_text(stdout);
+    let stdout = agent_evolution_exec::decode_console_text(stdout);
     let stdout = stdout.trim_end_matches('\n');
     if !stdout.is_empty() {
         out.push_str("\n\n");
         out.push_str(stdout);
     }
-    let stderr = hearth_exec::decode_console_text(stderr);
+    let stderr = agent_evolution_exec::decode_console_text(stderr);
     let stderr = stderr.trim_end_matches('\n');
     if !stderr.is_empty() {
         out.push_str("\n\n");
@@ -656,7 +658,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeRunner {
-        result: Mutex<Option<hearth_core::Result<ExecResult>>>,
+        result: Mutex<Option<agent_evolution_core::Result<ExecResult>>>,
         calls: AtomicBool,
         saw_sandbox: AtomicBool,
         last_path: Mutex<String>,
@@ -664,7 +666,7 @@ mod tests {
     }
 
     impl Runner for FakeRunner {
-        fn run(&self, command: Command) -> hearth_core::Result<ExecResult> {
+        fn run(&self, command: Command) -> agent_evolution_core::Result<ExecResult> {
             self.calls.store(true, Ordering::SeqCst);
             self.saw_sandbox
                 .store(command.sandbox.is_some(), Ordering::SeqCst);
@@ -685,7 +687,7 @@ mod tests {
             "fake"
         }
 
-        fn apply(&self, _command: &mut std::process::Command) -> hearth_core::Result<()> {
+        fn apply(&self, _command: &mut std::process::Command) -> agent_evolution_core::Result<()> {
             Ok(())
         }
     }
@@ -745,7 +747,7 @@ mod tests {
     #[test]
     fn a_keyed_command_replays_its_receipt_instead_of_running_twice() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-shell-replay-{}-{}",
+            "agent-evolution-shell-replay-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -792,7 +794,7 @@ mod tests {
     #[test]
     fn a_started_receipt_refuses_to_run_again() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-shell-ambiguous-{}-{}",
+            "agent-evolution-shell-ambiguous-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -827,7 +829,7 @@ mod tests {
     #[test]
     fn a_key_reused_for_another_command_is_a_conflict() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-shell-conflict-{}-{}",
+            "agent-evolution-shell-conflict-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1022,7 +1024,7 @@ mod tests {
             .expect("remote")
             .with_sandbox(RemoteSandbox::Bubblewrap {
                 workspace: "/srv/repo".into(),
-                home: "/srv/repo/.hearth/sandbox-home".into(),
+                home: "/srv/repo/.agent-evolution/sandbox-home".into(),
             });
         let tool = ShellTool::new(Limits::default())
             .with_runner(runner)

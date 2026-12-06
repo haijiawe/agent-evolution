@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MorrowMemory, type MemoryApi } from './MorrowMemory';
 import { interact, mount, typeInto, waitFor } from '../test/render';
 
-const WORKSPACE = 'D:/hearth';
+const WORKSPACE = 'D:/agent-evolution';
 
 function entry(id: string, text: string, scope = 'global', seq = 1, supersedes?: string) {
   return {

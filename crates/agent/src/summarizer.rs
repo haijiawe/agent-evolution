@@ -8,9 +8,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use hearth_core::{Error, ErrorKind, Event, Result};
-use hearth_llm::{Delta, Message, Provider, Request, Role, Stream, Usage};
-use hearth_session::{Projection, Snapshot};
+use agent_evolution_core::{Error, ErrorKind, Event, Result};
+use agent_evolution_llm::{Delta, Message, Provider, Request, Role, Stream, Usage};
+use agent_evolution_session::{Projection, Snapshot};
 
 use crate::cancel::Cancel;
 use crate::err::is_cancelled;
@@ -413,11 +413,11 @@ impl Drop for SummarizerClose {
     }
 }
 
-/// `hearth-session` owns the compaction writer and declares `Summarizer` in the
+/// `agent-evolution-session` owns the compaction writer and declares `Summarizer` in the
 /// consumer, exactly as Go's `session.Summarizer` interface does. This impl is
 /// the bridge: the provider-backed summary is one implementation of that trait,
 /// not a dependency of the session crate (which must not know a model exists).
-impl hearth_session::Summarizer for ProviderSummarizer {
+impl agent_evolution_session::Summarizer for ProviderSummarizer {
     fn summarize(&self, events: &[Event]) -> Result<String> {
         ProviderSummarizer::summarize(self, events)
     }

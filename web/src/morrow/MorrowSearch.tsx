@@ -12,7 +12,7 @@
 //   2. **三态不许压成两态。** 读着、读失败、确实没有命中，是三个画面。读失败绝不
 //      画成空结果——面板顶部写着「扫描了 N 个文件」，而 N 只有服务端说得准。
 //   3. **命中按文件分组**：一行文件名，下面每行是「行号 + 命中的那一行」，命中词
-//      高亮。参考实现还有「会话」「成品」两组，Hearth 只提供文件搜索，所以不做那两组
+//      高亮。参考实现还有「会话」「成品」两组，Agent Evolution 只提供文件搜索，所以不做那两组
 //      的空壳——三个永远空着的分节比一个诚实的分节更难看懂。
 //   4. **files 与 truncated 要出现在统计行里。** 它们回答的是「这次扫得有多全」，
 //      也就是「没找到」到底是「确实没有」还是「还没扫到」。少这一句，空结果会
@@ -21,7 +21,7 @@
 //      贵得多：文件名下面直接给整条相对路径，读者可以自己去盘上找。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { captureToken, HearthClient, type WorkspaceHit, type WorkspaceSearch } from '../api/client';
+import { captureToken, AgentEvolutionClient, type WorkspaceHit, type WorkspaceSearch } from '../api/client';
 import type { MorrowShellModel } from './types';
 import { SearchIcon } from './icons';
 import { t as ui } from '../i18n';
@@ -30,7 +30,7 @@ import './morrow-search.css';
 /**
  * 面板用到的那一个调用。
  *
- * 不直接收 `HearthApi`：它要求二十多个方法，而这里只碰一个。收窄之后 MorrowShell
+ * 不直接收 `AgentEvolutionApi`：它要求二十多个方法，而这里只碰一个。收窄之后 MorrowShell
  * 继续按原样 `<MorrowSearch model={...} onClose={...} />` 调用（数据源缺省由面板
  * 自己拿页面的 token 现建），测试也不用为了一个方法伪造整张接口。
  */
@@ -61,9 +61,9 @@ export interface MorrowSearchProps {
 const DEBOUNCE_MS = 150;
 
 /** 缺省数据源：和 MorrowConnectors / MorrowMemory 一样，用页面的 token 现建一个。 */
-let sharedClient: HearthClient | null = null;
+let sharedClient: AgentEvolutionClient | null = null;
 function defaultSource(): SearchApi {
-  sharedClient ??= new HearthClient({ token: captureToken() });
+  sharedClient ??= new AgentEvolutionClient({ token: captureToken() });
   return sharedClient;
 }
 

@@ -1,5 +1,5 @@
 [package]
-name = "hearth-core"
+name = "agent-evolution-core"
 description = "The frozen vocabulary: event envelope, ids, canonical JSON"
 version.workspace = true
 edition.workspace = true

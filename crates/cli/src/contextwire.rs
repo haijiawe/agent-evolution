@@ -4,8 +4,8 @@
 //! one place that decides what an operator's window means, so `chat`, `web` and
 //! `eval` cannot compact at different points.
 
-use hearth_agent::{ContextBudget, Options as AgentOptions};
-use hearth_config::Config;
+use agent_evolution_agent::{ContextBudget, Options as AgentOptions};
+use agent_evolution_config::Config;
 
 /// The budget for one agent loop.
 ///
@@ -89,27 +89,30 @@ mod tests {
     }
 
     struct FakeProvider;
-    impl hearth_llm::Provider for FakeProvider {
+    impl agent_evolution_llm::Provider for FakeProvider {
         fn stream(
             &self,
-            _req: &hearth_llm::Request,
-        ) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
-            Err(hearth_core::Error::new(
-                hearth_core::ErrorKind::Invalid,
+            _req: &agent_evolution_llm::Request,
+        ) -> agent_evolution_core::Result<Box<dyn agent_evolution_llm::Stream>> {
+            Err(agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
                 "test provider",
             ))
         }
     }
 
     struct FakeLog;
-    impl hearth_agent::EventLog for FakeLog {
-        fn append(&self, _event: &hearth_core::Event) -> hearth_core::Result<u64> {
+    impl agent_evolution_agent::EventLog for FakeLog {
+        fn append(
+            &self,
+            _event: &agent_evolution_core::Event,
+        ) -> agent_evolution_core::Result<u64> {
             Ok(1)
         }
         fn last_seq(&self) -> u64 {
             0
         }
-        fn read_all(&self) -> hearth_core::Result<Vec<hearth_core::Event>> {
+        fn read_all(&self) -> agent_evolution_core::Result<Vec<agent_evolution_core::Event>> {
             Ok(Vec::new())
         }
     }

@@ -8,10 +8,10 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 
-use hearth_agent::{Cancel, EventLog, ToolResult, ToolRunner};
-use hearth_core::{Error, ErrorKind, EventType, Result};
-use hearth_llm::{ToolCall, ToolSpec};
-use hearth_tool::{
+use agent_evolution_agent::{Cancel, EventLog, ToolResult, ToolRunner};
+use agent_evolution_core::{Error, ErrorKind, EventType, Result};
+use agent_evolution_llm::{ToolCall, ToolSpec};
+use agent_evolution_tool::{
     Call as ToolCallInput, Executor, ExecutorOptions, Limits, Policy, Registry, Tool,
     CODE_CANCELLED, CODE_IO_ERROR,
 };
@@ -26,7 +26,7 @@ use crate::structured::{GuardedTool, StructuredOutputTool, STRUCTURED_OUTPUT_TOO
 use crate::tool::{DelegateTool, DepthExceeded, TOOL_NAME};
 
 /// How a prompt reaches a child. In an asynchronous runtime these differ (queue
-/// waits for the next turn, steer interrupts the current step). hearth runs a
+/// waits for the next turn, steer interrupts the current step). agent-evolution runs a
 /// child synchronously, so there is no in-flight step to interrupt: both append
 /// a turn. The distinction is kept because the tools and callers already speak
 /// it, and a future async backend can honour it.
@@ -37,7 +37,7 @@ pub enum Delivery {
 }
 
 /// What a direct `Runner::run` call needs from its caller. The tool builds one
-/// of these internally; there is no context parameter on `hearth_tool::Tool`.
+/// of these internally; there is no context parameter on `agent_evolution_tool::Tool`.
 #[derive(Debug, Clone, Default)]
 pub struct CallContext {
     /// Polled by the child agent at every stream boundary.
@@ -266,7 +266,7 @@ impl Runner {
             // for. Queueing here means a background delegation waits its turn
             // like a foreground one.
             if !runner.acquire(&ctx.cancel) {
-                let _ = runner.leave_settlement(&Err(hearth_core::Error::new(
+                let _ = runner.leave_settlement(&Err(agent_evolution_core::Error::new(
                     ErrorKind::Refused,
                     "subagent: the child was cancelled before it started",
                 )));
@@ -313,17 +313,20 @@ impl Runner {
                 e.message()
             ),
         };
-        let store = hearth_session::Store::open(path, hearth_session::Options::default())?;
+        let store = agent_evolution_session::Store::open(
+            path,
+            agent_evolution_session::Options::default(),
+        )?;
         let mut events = Vec::new();
         store.read_from(0, |ev| {
             events.push(ev.clone());
             Ok(())
         })?;
-        let pending = hearth_agent::inbox::fold(&events);
-        let msg = hearth_agent::inbox::Msg::new(notice)?.with_source("subagent");
-        let event = hearth_agent::inbox::enqueue(
+        let pending = agent_evolution_agent::inbox::fold(&events);
+        let msg = agent_evolution_agent::inbox::Msg::new(notice)?.with_source("subagent");
+        let event = agent_evolution_agent::inbox::enqueue(
             &self.options.parent_session_id,
-            hearth_agent::inbox::Target::NextTurn,
+            agent_evolution_agent::inbox::Target::NextTurn,
             &pending,
             &msg,
         );
@@ -410,7 +413,7 @@ impl Runner {
         label: Option<&str>,
     ) -> Result<ChildRun> {
         if ctx.cancel.is_cancelled() || self.options.canceller.is_cancelled() {
-            return Err(hearth_agent::cancelled_error());
+            return Err(agent_evolution_agent::cancelled_error());
         }
 
         let model = if model_override.trim().is_empty() {
@@ -541,7 +544,7 @@ impl Runner {
 
         let store = Arc::new(store);
         let log: Arc<dyn EventLog> = store.clone();
-        let mut agent_opt = hearth_agent::Options::new(
+        let mut agent_opt = agent_evolution_agent::Options::new(
             Arc::clone(&self.options.provider),
             log,
             model,
@@ -554,7 +557,7 @@ impl Runner {
         agent_opt.clock = Arc::clone(&self.options.clock);
         agent_opt.cancel = ctx.cancel.clone();
 
-        let agent = hearth_agent::Agent::new(agent_opt)?;
+        let agent = agent_evolution_agent::Agent::new(agent_opt)?;
         self.options
             .canceller
             .register(out.id.clone(), ctx.cancel.clone());
@@ -567,11 +570,11 @@ impl Runner {
         out.steps = run_result.steps;
         out.error = loop_error;
         out.cancelled = ctx.cancel.is_cancelled()
-            || run_result.reason == hearth_agent::TURN_CANCELLED
+            || run_result.reason == agent_evolution_agent::TURN_CANCELLED
             || out
                 .error
                 .as_ref()
-                .map(hearth_agent::is_cancelled)
+                .map(agent_evolution_agent::is_cancelled)
                 .unwrap_or(false);
 
         let (turns, text) = read_child_facts(&store);
@@ -624,7 +627,7 @@ impl Runner {
         model_override: &str,
     ) -> Result<ChildRun> {
         if self.options.canceller.is_cancelled() {
-            return Err(hearth_agent::cancelled_error());
+            return Err(agent_evolution_agent::cancelled_error());
         }
         // A backend resumes in the place the child actually ran. The local log
         // is only the truth for local children; a worker child's transcript is
@@ -669,7 +672,7 @@ impl Runner {
         let tools = self.child_tools(&out.id, &workspace, None, out.depth, tool_filter.as_ref())?;
         let store = Arc::new(store);
         let log: Arc<dyn EventLog> = store.clone();
-        let mut agent_opt = hearth_agent::Options::new(
+        let mut agent_opt = agent_evolution_agent::Options::new(
             Arc::clone(&self.options.provider),
             log,
             model.clone(),
@@ -683,7 +686,7 @@ impl Runner {
         let cancel = Cancel::default();
         agent_opt.cancel = cancel.clone();
 
-        let agent = hearth_agent::Agent::new(agent_opt)?;
+        let agent = agent_evolution_agent::Agent::new(agent_opt)?;
         self.options
             .canceller
             .register(out.id.clone(), cancel.clone());
@@ -696,7 +699,7 @@ impl Runner {
         out.model = model;
         out.steps = run_result.steps;
         out.error = loop_error;
-        out.cancelled = run_result.reason == hearth_agent::TURN_CANCELLED;
+        out.cancelled = run_result.reason == agent_evolution_agent::TURN_CANCELLED;
         let (turns, text) = read_child_facts(&store);
         out.turns = turns;
         out.text = text;
@@ -819,21 +822,24 @@ impl Runner {
 #[cfg(test)]
 mod filter_tests {
     use super::*;
-    use hearth_agent::ToolResult;
-    use hearth_llm::Request;
+    use agent_evolution_agent::ToolResult;
+    use agent_evolution_llm::Request;
     use serde_json::json;
 
     struct NoProvider;
 
-    impl hearth_llm::Provider for NoProvider {
-        fn stream(&self, _request: &Request) -> hearth_core::Result<Box<dyn hearth_llm::Stream>> {
+    impl agent_evolution_llm::Provider for NoProvider {
+        fn stream(
+            &self,
+            _request: &Request,
+        ) -> agent_evolution_core::Result<Box<dyn agent_evolution_llm::Stream>> {
             Err(Error::new(ErrorKind::Refused, "no model in this test"))
         }
     }
 
     struct ParentTools;
 
-    impl hearth_agent::ToolRunner for ParentTools {
+    impl agent_evolution_agent::ToolRunner for ParentTools {
         fn specs(&self) -> Vec<ToolSpec> {
             ["fs_read", "fs_write", TOOL_NAME]
                 .into_iter()
@@ -845,7 +851,7 @@ mod filter_tests {
                 .collect()
         }
 
-        fn run(&self, call: ToolCall) -> hearth_core::Result<ToolResult> {
+        fn run(&self, call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
             Ok(ToolResult {
                 output: call.name,
                 is_error: false,
@@ -857,11 +863,11 @@ mod filter_tests {
         }
     }
 
-    fn runner(tools: Arc<dyn hearth_agent::ToolRunner>) -> Arc<Runner> {
+    fn runner(tools: Arc<dyn agent_evolution_agent::ToolRunner>) -> Arc<Runner> {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-subagent-filter-{}-{}",
+            "agent-evolution-subagent-filter-{}-{}",
             std::process::id(),
-            hearth_core::now_millis()
+            agent_evolution_core::now_millis()
         ));
         let mut options = Options::new(
             Arc::new(NoProvider),
@@ -875,7 +881,7 @@ mod filter_tests {
 
     #[test]
     fn a_child_tool_filter_removes_tools_the_persona_did_not_allow() {
-        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ParentTools);
+        let parent: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ParentTools);
         let runner = runner(parent);
         let filter = ToolFilter {
             allow: Some(vec!["fs_read".into()]),
@@ -895,7 +901,7 @@ mod filter_tests {
 
     #[test]
     fn no_filter_keeps_the_old_inherit_everything_behaviour() {
-        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(ParentTools);
+        let parent: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ParentTools);
         let runner = runner(parent);
         let child = runner
             .child_tools("child", "ws", None, 1, None)
@@ -914,7 +920,7 @@ mod filter_tests {
         struct WorkspaceParent {
             seen: Arc<Mutex<String>>,
         }
-        impl hearth_agent::ToolRunner for WorkspaceParent {
+        impl agent_evolution_agent::ToolRunner for WorkspaceParent {
             fn specs(&self) -> Vec<ToolSpec> {
                 vec![ToolSpec {
                     name: "fs_write".to_string(),
@@ -922,10 +928,14 @@ mod filter_tests {
                     schema: json!({"type":"object"}),
                 }]
             }
-            fn run(&self, _call: ToolCall) -> hearth_core::Result<ToolResult> {
+            fn run(&self, _call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
                 panic!("the child must retarget the workspace, not reuse the parent root")
             }
-            fn run_in(&self, _call: ToolCall, workspace: &str) -> hearth_core::Result<ToolResult> {
+            fn run_in(
+                &self,
+                _call: ToolCall,
+                workspace: &str,
+            ) -> agent_evolution_core::Result<ToolResult> {
                 *self.seen.lock().expect("seen") = workspace.to_string();
                 Ok(ToolResult {
                     output: "written".to_string(),
@@ -935,7 +945,7 @@ mod filter_tests {
         }
 
         let seen = Arc::new(Mutex::new(String::new()));
-        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(WorkspaceParent {
+        let parent: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(WorkspaceParent {
             seen: Arc::clone(&seen),
         });
         let runner = runner(parent);
@@ -965,7 +975,7 @@ mod filter_tests {
         struct VerifyingParent {
             calls: Arc<Mutex<Vec<(String, String)>>>,
         }
-        impl hearth_agent::ToolRunner for VerifyingParent {
+        impl agent_evolution_agent::ToolRunner for VerifyingParent {
             fn specs(&self) -> Vec<ToolSpec> {
                 ["fs_write", "verify"]
                     .into_iter()
@@ -976,10 +986,14 @@ mod filter_tests {
                     })
                     .collect()
             }
-            fn run(&self, _call: ToolCall) -> hearth_core::Result<ToolResult> {
+            fn run(&self, _call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
                 panic!("a child must go through run_in")
             }
-            fn run_in(&self, call: ToolCall, workspace: &str) -> hearth_core::Result<ToolResult> {
+            fn run_in(
+                &self,
+                call: ToolCall,
+                workspace: &str,
+            ) -> agent_evolution_core::Result<ToolResult> {
                 self.calls
                     .lock()
                     .expect("calls")
@@ -1001,7 +1015,7 @@ mod filter_tests {
         }
 
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let parent: Arc<dyn hearth_agent::ToolRunner> = Arc::new(VerifyingParent {
+        let parent: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(VerifyingParent {
             calls: Arc::clone(&calls),
         });
         let runner = runner(parent);
@@ -1085,10 +1099,10 @@ fn guard(inner: Arc<dyn Tool>, terminated: Option<&Arc<AtomicBool>>) -> Arc<dyn 
 /// successful `structured_output` result, then read `args` from the `tool/call`
 /// with that same `callId`. Only the last successful submission can exist
 /// because the guard rejects every later call.
-fn read_structured(store: &hearth_session::Store) -> Option<Value> {
+fn read_structured(store: &agent_evolution_session::Store) -> Option<Value> {
     let mut accepted: std::collections::HashSet<String> = std::collections::HashSet::new();
     if store
-        .read_from(0, |event: &hearth_core::Event| {
+        .read_from(0, |event: &agent_evolution_core::Event| {
             if event.typ.as_str() != EventType::TOOL_RESULT.as_str() {
                 return Ok(());
             }
@@ -1114,7 +1128,7 @@ fn read_structured(store: &hearth_session::Store) -> Option<Value> {
 
     let mut structured = None;
     if store
-        .read_from(0, |event: &hearth_core::Event| {
+        .read_from(0, |event: &agent_evolution_core::Event| {
             if event.typ.as_str() != EventType::TOOL_CALL.as_str() {
                 return Ok(());
             }
@@ -1137,7 +1151,7 @@ fn read_structured(store: &hearth_session::Store) -> Option<Value> {
     structured
 }
 
-/// Adapt a parent `ToolRunner` tool into a `hearth_tool::Tool` so it can sit in
+/// Adapt a parent `ToolRunner` tool into a `agent_evolution_tool::Tool` so it can sit in
 /// the child registry. The parent's own policy/approver stay with the parent;
 /// the child executor applies its own (approver-free) policy around this call.
 struct AdaptedTool {
@@ -1157,9 +1171,9 @@ fn is_edit_tool(name: &str) -> bool {
 /// stays successful even when verify fails: the model needs both facts, not a
 /// rewritten history.
 fn with_auto_verify(
-    mut result: hearth_tool::Result,
-    verify: hearth_tool::Result,
-) -> hearth_tool::Result {
+    mut result: agent_evolution_tool::Result,
+    verify: agent_evolution_tool::Result,
+) -> agent_evolution_tool::Result {
     if verify
         .meta
         .get("present")
@@ -1196,7 +1210,7 @@ impl Tool for AdaptedTool {
         self.spec.clone()
     }
 
-    fn call(&self, call: ToolCallInput) -> hearth_tool::Result {
+    fn call(&self, call: ToolCallInput) -> agent_evolution_tool::Result {
         let call_id = call.id.clone();
         let tool_name = call.name.clone();
         let tc = ToolCall {
@@ -1205,7 +1219,7 @@ impl Tool for AdaptedTool {
             args: call.args,
         };
         let mut result = match self.runner.run_in(tc, &self.workspace) {
-            Ok(r) => hearth_tool::Result {
+            Ok(r) => agent_evolution_tool::Result {
                 output: r.output,
                 truncated: r.truncated,
                 is_error: r.is_error,
@@ -1219,12 +1233,12 @@ impl Tool for AdaptedTool {
                 parts: r.parts,
             },
             Err(e) => {
-                let code = if hearth_agent::is_cancelled(&e) {
+                let code = if agent_evolution_agent::is_cancelled(&e) {
                     CODE_CANCELLED
                 } else {
                     CODE_IO_ERROR
                 };
-                hearth_tool::Result::error(code, e.message())
+                agent_evolution_tool::Result::error(code, e.message())
             }
         };
         if !result.is_error && self.verify_allowed && is_edit_tool(&tool_name) {
@@ -1236,7 +1250,7 @@ impl Tool for AdaptedTool {
                 };
                 match self.runner.run_in(verify, &self.workspace) {
                     Ok(v) => {
-                        let verify = hearth_tool::Result {
+                        let verify = agent_evolution_tool::Result {
                             output: v.output,
                             truncated: v.truncated,
                             is_error: v.is_error,
@@ -1264,7 +1278,7 @@ impl Tool for AdaptedTool {
     }
 }
 
-/// A `hearth_tool::Executor` wrapped as the agent's `ToolRunner`. Executor owns
+/// A `agent_evolution_tool::Executor` wrapped as the agent's `ToolRunner`. Executor owns
 /// policy, limits and the (always absent) approver; it also records the tool
 /// decision and duration in the event payload via `tool/result` meta.
 struct ChildToolRunner {
@@ -1291,8 +1305,8 @@ impl ToolRunner for ChildToolRunner {
                 approver: None,
                 limits: self.limits,
                 workspace: self.workspace.clone(),
-                spill_bytes: hearth_tool::executor::DEFAULT_SPILL_BYTES,
-                batch_max: hearth_tool::DEFAULT_BATCH_MAX,
+                spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
+                batch_max: agent_evolution_tool::DEFAULT_BATCH_MAX,
             },
         );
         let fc = ToolCallInput::from_tool_call(&call, &self.workspace);

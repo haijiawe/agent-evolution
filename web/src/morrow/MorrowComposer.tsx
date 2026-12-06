@@ -3,7 +3,7 @@
 // 输入区外壳（Wave 4）：受控组件，只收 value/onChange/onSend/onStop。
 // Morrow 的 composer 有 53 处 store、4 处 IPC，照搬会把发送逻辑写两遍，所以这里
 // 只做视觉外壳：状态与发送规则来自 state/composerDraft.ts 的同一个 hook，
-// Hearth 的 Composer 用的是它，这里不再抄一遍（Enter 发送、Shift+Enter 换行，
+// Agent Evolution 的 Composer 用的是它，这里不再抄一遍（Enter 发送、Shift+Enter 换行，
 // 重入闸、只受理才清空，都是那份实现的一部分）。
 //
 // 草稿仍由外壳持有（MorrowShell 传 value/onChange），所以 hook 走受控形态：
@@ -49,7 +49,7 @@ export function MorrowComposer({
     running,
     value,
     onValueChange: onChange,
-    // 这个外壳只送一句话：附件列表和计划模式是 Hearth composer 的概念，
+    // 这个外壳只送一句话：附件列表和计划模式是 Agent Evolution composer 的概念，
     // Morrow 的动作签名里没有它们，所以按空列表、plan=false 交给它。
     onSend: (text) => onSend(text),
     onStop,

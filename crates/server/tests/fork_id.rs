@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 
 #[test]
 fn a_forked_session_id_carries_the_same_prefix_as_every_other_one() {
-    let fixture = Fixture::start("hearth-fork-id", "prefix", "fork-id-test");
-    let workspace = std::env::temp_dir().join(format!("hearth-fork-ws-{}", std::process::id()));
+    let fixture = Fixture::start("agent-evolution-fork-id", "prefix", "fork-id-test");
+    let workspace =
+        std::env::temp_dir().join(format!("agent-evolution-fork-ws-{}", std::process::id()));
     fs::create_dir_all(&workspace).expect("workspace");
     let (status, body) = fixture.call(
         "POST",

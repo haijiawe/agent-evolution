@@ -55,8 +55,8 @@ impl Tool for ReadImageTool {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "read_image".into(),
             description: format!(
                 "Read an image file so you can see it. Supports {} up to {} MiB. \
@@ -156,7 +156,9 @@ impl Tool for ReadImageTool {
             // absolute imagePath when the result carries it.
             result = result.with_meta("outsideWorkspace", json!(true));
         }
-        result.with_parts(vec![hearth_llm::ContentPart::image(media_type, data)])
+        result.with_parts(vec![agent_evolution_llm::ContentPart::image(
+            media_type, data,
+        )])
     }
 }
 
@@ -211,8 +213,10 @@ mod tests {
     const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
     fn scratch(label: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-read-image-{}-{label}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-read-image-{}-{label}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create the scratch directory");
         dir
@@ -236,7 +240,7 @@ mod tests {
         assert_eq!(result.output, "read_image: shot.png (image/png, 8 bytes)");
         assert_eq!(result.parts.len(), 1);
         match &result.parts[0] {
-            hearth_llm::ContentPart::Image { media_type, data } => {
+            agent_evolution_llm::ContentPart::Image { media_type, data } => {
                 assert_eq!(media_type, "image/png");
                 assert_eq!(data.as_slice(), PNG);
             }

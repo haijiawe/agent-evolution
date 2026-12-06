@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HearthApi } from '../api/client';
+import type { AgentEvolutionApi } from '../api/client';
 import type { CheckpointReport, RestoreReply, WorktreeReport } from '../api/maintenance';
 import { MaintenancePanel } from './MaintenancePanel';
 import { interact, mount, typeInto, waitFor } from '../test/render';
@@ -9,12 +9,12 @@ function worktrees(overrides: Partial<WorktreeReport> = {}): WorktreeReport {
     worktrees: [
       {
         name: 'turn-1',
-        path: 'C:/ws/.hearth/worktrees/turn-1',
+        path: 'C:/ws/.agent-evolution/worktrees/turn-1',
         branch: 'turn-1',
         managed: false,
       },
     ],
-    root: 'C:/ws/.hearth/worktrees',
+    root: 'C:/ws/.agent-evolution/worktrees',
     diagnostics: [],
     ...overrides,
   };
@@ -32,13 +32,13 @@ function checkpoints(overrides: Partial<CheckpointReport> = {}): CheckpointRepor
         bytes: 12,
       },
     ],
-    path: 'C:/ws/.hearth/checkpoints',
+    path: 'C:/ws/.agent-evolution/checkpoints',
     diagnostics: [],
     ...overrides,
   };
 }
 
-function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
+function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi {
   return {
     worktrees: vi.fn(async () => worktrees()),
     worktreeAction: vi.fn(async (_id: string, _action: string, name: string) =>
@@ -46,7 +46,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
         worktrees: [
           {
             name,
-            path: `C:/ws/.hearth/worktrees/${name}`,
+            path: `C:/ws/.agent-evolution/worktrees/${name}`,
             branch: name,
             managed: false,
           },
@@ -63,7 +63,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     })),
     discardCheckpoint: vi.fn(async () => checkpoints({ checkpoints: [] })),
     ...overrides,
-  } as unknown as HearthApi;
+  } as unknown as AgentEvolutionApi;
 }
 
 describe('MaintenancePanel', () => {
@@ -73,7 +73,7 @@ describe('MaintenancePanel', () => {
         worktrees: [
           {
             name,
-            path: `C:/ws/.hearth/worktrees/${name}`,
+            path: `C:/ws/.agent-evolution/worktrees/${name}`,
             branch: name,
             managed: false,
           },
@@ -85,7 +85,7 @@ describe('MaintenancePanel', () => {
 
     await waitFor(() => view.container.querySelectorAll('.hs-maint-row').length === 1);
     expect(view.container.textContent).toContain('turn-1');
-    expect(view.container.textContent).toContain('C:/ws/.hearth/worktrees');
+    expect(view.container.textContent).toContain('C:/ws/.agent-evolution/worktrees');
 
     const input = view.container.querySelector<HTMLInputElement>('.hs-maint-field input');
     if (input === null) throw new Error('missing worktree name input');

@@ -1,5 +1,5 @@
 [package]
-name = "hearth-server"
+name = "agent-evolution-server"
 description = "HTTP and WebSocket over the session log"
 version.workspace = true
 edition.workspace = true
@@ -7,13 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-hearth-core = { path = "../core" }
-hearth-session = { path = "../session" }
-hearth-protocol = { path = "../protocol" }
-hearth-agent = { path = "../agent" }
-hearth-goal = { path = "../goal" }
-hearth-schedule = { path = "../schedule" }
-hearth-subagent = { path = "../subagent" }
+agent-evolution-core = { path = "../core" }
+agent-evolution-session = { path = "../session" }
+agent-evolution-protocol = { path = "../protocol" }
+agent-evolution-agent = { path = "../agent" }
+agent-evolution-goal = { path = "../goal" }
+agent-evolution-schedule = { path = "../schedule" }
+agent-evolution-subagent = { path = "../subagent" }
 serde.workspace = true
 serde_json.workspace = true
 # gzip for the embedded UI bundle. The standard library has no compressor, and

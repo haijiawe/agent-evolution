@@ -30,9 +30,9 @@ describe('dismissed turn', () => {
 
   it('ignores junk instead of inventing a turn', () => {
     const storage = memoryStorage({
-      'hearth.dismissed-turn.sess-1': 'not a turn',
-      'hearth.dismissed-turn.sess-2': '0',
-      'hearth.dismissed-turn.sess-3': '-4',
+      'agent-evolution.dismissed-turn.sess-1': 'not a turn',
+      'agent-evolution.dismissed-turn.sess-2': '0',
+      'agent-evolution.dismissed-turn.sess-3': '-4',
     });
     expect(dismissedTurn('sess-1', storage)).toBeNull();
     expect(dismissedTurn('sess-2', storage)).toBeNull();

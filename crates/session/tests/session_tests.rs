@@ -1,4 +1,4 @@
-//! Integration tests for `hearth-session`.
+//! Integration tests for `agent-evolution-session`.
 //!
 //! These tests use the shared oracle under `tests/`: the five event fixtures
 //! and the golden projection. Fixtures are copied to a temporary directory
@@ -11,15 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use hearth_core::event::{parse_log, Event, EventType};
-use hearth_core::json::canonical;
-use hearth_core::ErrorKind;
+use agent_evolution_core::event::{parse_log, Event, EventType};
+use agent_evolution_core::json::canonical;
+use agent_evolution_core::ErrorKind;
 use serde_json::{json, Value};
 
-use hearth_session::decision::DecisionWatcher;
-use hearth_session::fork::{fork, ForkOptions, ERR_FORK_POINT_MID_TURN};
-use hearth_session::projection::{Projection, TURN_ABORTED};
-use hearth_session::store::{
+use agent_evolution_session::decision::DecisionWatcher;
+use agent_evolution_session::fork::{fork, ForkOptions, ERR_FORK_POINT_MID_TURN};
+use agent_evolution_session::projection::{Projection, TURN_ABORTED};
+use agent_evolution_session::store::{
     read_values_after, read_values_before, visit_values, Options, Store, Tail,
 };
 
@@ -31,7 +31,7 @@ impl TempDir {
     fn new(name: &str) -> TempDir {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "hearth-session-{}-{}-{}",
+            "agent-evolution-session-{}-{}-{}",
             name,
             std::process::id(),
             id

@@ -1,6 +1,6 @@
 //! The `memory` tool: what the model can ask the cross-session notebook.
 //!
-//! The storage itself lives beside the server routes (`hearth_server::memory_route`)
+//! The storage itself lives beside the server routes (`agent_evolution_server::memory_route`)
 //! because the UI and the model must read and append the same file. This tool is
 //! only the model-facing adapter: it does not invent a second store, and a failed
 //! read is a tool error rather than an empty list.
@@ -8,10 +8,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use hearth_config::Config;
-use hearth_llm::ToolSpec;
-use hearth_protocol::memory_scope;
-use hearth_tool::{Call, Meta, Result, Tool};
+use agent_evolution_config::Config;
+use agent_evolution_llm::ToolSpec;
+use agent_evolution_protocol::memory_scope;
+use agent_evolution_tool::{Call, Meta, Result, Tool};
 use serde_json::{json, Value};
 
 use crate::memory_retriever::{LexicalRetriever, Retriever};
@@ -77,10 +77,11 @@ impl MemoryTool {
     }
 
     fn recall(&self, args: &Value, scope: &str, workspace: &str) -> Result {
-        let mut list = match hearth_server::memory_route::report(&self.data_dir, scope, workspace) {
-            Ok(list) => list,
-            Err(problem) => return problem_result(problem),
-        };
+        let mut list =
+            match agent_evolution_server::memory_route::report(&self.data_dir, scope, workspace) {
+                Ok(list) => list,
+                Err(problem) => return problem_result(problem),
+            };
         let mut meta = Meta::new();
         if let Some(query) = args.get("query").and_then(Value::as_str) {
             if !query.trim().is_empty() {
@@ -147,45 +148,49 @@ impl Tool for MemoryTool {
             .and_then(Value::as_str)
             .unwrap_or(memory_scope::PROJECT);
         let workspace = self.workspace(&call, args);
-        let outcome: std::result::Result<(String, Meta), hearth_server::memory_route::Problem> =
-            match action {
-                "recall" => return self.recall(args, scope, workspace),
-                "remember" => {
-                    let text = args.get("text").and_then(Value::as_str).unwrap_or("");
-                    hearth_server::memory_route::remember(
-                        &self.data_dir,
-                        scope,
-                        workspace,
-                        text,
-                        now_ms(),
-                    )
-                    .and_then(|entry| {
-                        serde_json::to_string(&entry)
+        let outcome: std::result::Result<
+            (String, Meta),
+            agent_evolution_server::memory_route::Problem,
+        > = match action {
+            "recall" => return self.recall(args, scope, workspace),
+            "remember" => {
+                let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+                agent_evolution_server::memory_route::remember(
+                    &self.data_dir,
+                    scope,
+                    workspace,
+                    text,
+                    now_ms(),
+                )
+                .and_then(|entry| {
+                    serde_json::to_string(&entry)
+                        .map(|text| (text, Meta::new()))
+                        .map_err(|error| {
+                            agent_evolution_server::memory_route::Problem::Encode(error.to_string())
+                        })
+                })
+            }
+            "forget" => {
+                let id = args.get("id").and_then(Value::as_str).unwrap_or("");
+                agent_evolution_server::memory_route::forget(&self.data_dir, id, now_ms()).and_then(
+                    |row| {
+                        serde_json::to_string(&row)
                             .map(|text| (text, Meta::new()))
                             .map_err(|error| {
-                                hearth_server::memory_route::Problem::Encode(error.to_string())
+                                agent_evolution_server::memory_route::Problem::Encode(
+                                    error.to_string(),
+                                )
                             })
-                    })
-                }
-                "forget" => {
-                    let id = args.get("id").and_then(Value::as_str).unwrap_or("");
-                    hearth_server::memory_route::forget(&self.data_dir, id, now_ms()).and_then(
-                        |row| {
-                            serde_json::to_string(&row)
-                                .map(|text| (text, Meta::new()))
-                                .map_err(|error| {
-                                    hearth_server::memory_route::Problem::Encode(error.to_string())
-                                })
-                        },
-                    )
-                }
-                other => {
-                    return Result::error(
-                        "bad_args",
-                        format!("unknown memory action {other:?}; use recall, remember or forget"),
-                    )
-                }
-            };
+                    },
+                )
+            }
+            other => {
+                return Result::error(
+                    "bad_args",
+                    format!("unknown memory action {other:?}; use recall, remember or forget"),
+                )
+            }
+        };
         match outcome {
             Ok((text, meta)) => {
                 let mut result = Result::ok(text);
@@ -197,15 +202,19 @@ impl Tool for MemoryTool {
     }
 }
 
-fn problem_result(problem: hearth_server::memory_route::Problem) -> Result {
+fn problem_result(problem: agent_evolution_server::memory_route::Problem) -> Result {
     let (code, message) = match problem {
-        hearth_server::memory_route::Problem::Invalid(message) => ("bad_args", message),
-        hearth_server::memory_route::Problem::Unknown(id) => {
+        agent_evolution_server::memory_route::Problem::Invalid(message) => ("bad_args", message),
+        agent_evolution_server::memory_route::Problem::Unknown(id) => {
             ("not_found", format!("no live memory with id {id:?}"))
         }
-        hearth_server::memory_route::Problem::Corrupt(message) => ("memory_corrupt", message),
-        hearth_server::memory_route::Problem::Io(message) => ("memory_io", message),
-        hearth_server::memory_route::Problem::Encode(message) => ("memory_encode", message),
+        agent_evolution_server::memory_route::Problem::Corrupt(message) => {
+            ("memory_corrupt", message)
+        }
+        agent_evolution_server::memory_route::Problem::Io(message) => ("memory_io", message),
+        agent_evolution_server::memory_route::Problem::Encode(message) => {
+            ("memory_encode", message)
+        }
     };
     Result::error(code, message)
 }
@@ -221,7 +230,7 @@ fn short(text: &str) -> String {
 }
 
 fn now_ms() -> i64 {
-    hearth_core::now_millis()
+    agent_evolution_core::now_millis()
 }
 
 /// The lexical scorer lives in `memory_retriever`; this re-export keeps the
@@ -236,7 +245,7 @@ mod tests {
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-memory-tool-{tag}-{}-{}",
+            "agent-evolution-memory-tool-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -326,7 +335,7 @@ mod tests {
     #[test]
     fn recall_query_ranks_the_relevant_fact_first() {
         let entries = vec![
-            hearth_protocol::MemoryEntry {
+            agent_evolution_protocol::MemoryEntry {
                 v: 1,
                 seq: 1,
                 id: "a".into(),
@@ -336,7 +345,7 @@ mod tests {
                 text: "the build uses MSVC".into(),
                 supersedes: None,
             },
-            hearth_protocol::MemoryEntry {
+            agent_evolution_protocol::MemoryEntry {
                 v: 1,
                 seq: 2,
                 id: "b".into(),
@@ -355,7 +364,7 @@ mod tests {
     #[test]
     fn a_broken_memory_file_is_an_error_not_an_empty_list() {
         let dir = scratch("broken");
-        let path = hearth_server::memory_route::path(&dir);
+        let path = agent_evolution_server::memory_route::path(&dir);
         fs::create_dir_all(path.parent().expect("parent")).expect("memory dir");
         fs::write(&path, "{bad}\n").expect("write corrupt memory");
         let tool = MemoryTool::new(dir.clone());
@@ -375,7 +384,7 @@ mod tests {
     impl Retriever for ReverseRetriever {
         fn rank(
             &self,
-            entries: &mut [hearth_protocol::MemoryEntry],
+            entries: &mut [agent_evolution_protocol::MemoryEntry],
             _query: &str,
         ) -> std::result::Result<(), String> {
             entries.reverse();
@@ -392,7 +401,7 @@ mod tests {
     impl Retriever for BrokenRetriever {
         fn rank(
             &self,
-            _entries: &mut [hearth_protocol::MemoryEntry],
+            _entries: &mut [agent_evolution_protocol::MemoryEntry],
             _query: &str,
         ) -> std::result::Result<(), String> {
             Err("embedding endpoint offline".to_string())
@@ -427,7 +436,7 @@ mod tests {
         ));
         assert!(!recalled.is_error, "{}", recalled.output);
         assert_eq!(recalled.meta.get("retrieval"), Some(&json!("reverse")));
-        let list: hearth_protocol::MemoryList =
+        let list: agent_evolution_protocol::MemoryList =
             serde_json::from_str(&recalled.output).expect("memory list");
         assert_eq!(list.entries[0].text, "second fact");
         let _ = fs::remove_dir_all(&dir);
@@ -472,7 +481,7 @@ mod tests {
             "{:?}",
             recalled.meta
         );
-        let list: hearth_protocol::MemoryList =
+        let list: agent_evolution_protocol::MemoryList =
             serde_json::from_str(&recalled.output).expect("memory list");
         assert_eq!(list.entries[0].text, "the build uses MSVC");
         let _ = fs::remove_dir_all(&dir);

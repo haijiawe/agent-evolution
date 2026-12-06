@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use hearth_core::{Error, ErrorKind, Event, Result};
+use agent_evolution_core::{Error, ErrorKind, Event, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

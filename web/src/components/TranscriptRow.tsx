@@ -22,7 +22,7 @@ import type {
 } from '../state/rows';
 import type { ProcessDetail } from '../state/preferences';
 import { ToolCard } from './ToolCard';
-// DSH 聊天切片（MIT，vendor/chat/LICENSE）：呈现组件逐字搬，框架缝由 hearth 的 seats 接。
+// DSH 聊天切片（MIT，vendor/chat/LICENSE）：呈现组件逐字搬，框架缝由 agent-evolution 的 seats 接。
 import { MessageIconActions } from '../vendor/chat/chat/MessageIconActions';
 import { CompactionItem } from '../vendor/chat/chat/CompactionItem';
 import { GenericCommandCard } from '../vendor/chat/chat/GenericCommandCard';
@@ -433,7 +433,7 @@ export const CompressedRowView = memo(function CompressedRowView({
       <p className="mono compressed-note">{note}</p>
       {row.problem !== undefined && <p className="compressed-problem">{t('ui.411e243a24')}{row.problem}</p>}
       {row.summary !== '' && (
-        /* DSH 的压缩标记披露：标题保留 hearth 的措辞；token 计数投影里没有，恒 null。 */
+        /* DSH 的压缩标记披露：标题保留 agent-evolution 的措辞；token 计数投影里没有，恒 null。 */
         <CompactionItem
           node={{ summary: row.summary, shadowedItemCount: records ?? null, shadowedTokenCount: null }}
           title={t('ui.c194532943')}

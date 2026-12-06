@@ -1,13 +1,13 @@
 //! `web_fetch` and `web_search`: the two ways a turn reaches the public web.
 //!
-//! Both sit on `hearth_net::Client`, which owns TLS, redirects, the deadline and
+//! Both sit on `agent_evolution_net::Client`, which owns TLS, redirects, the deadline and
 //! the byte budget. Nothing here parses HTML beyond turning it into text, and
 //! nothing here decides that a non-2xx response is a failure: the status is data
 //! the model reads, the same way a shell exit code is.
 
 use std::sync::Arc;
 
-use hearth_llm::ToolSpec;
+use agent_evolution_llm::ToolSpec;
 use serde_json::{json, Value};
 
 use crate::contract::{decode_args, Call, Result, CODE_IO_ERROR, CODE_TIMEOUT, ERR_BAD_ARGS};
@@ -80,11 +80,11 @@ struct FetchArgs {
 /// Fetch one URL and return it as text.
 pub struct WebFetchTool {
     limits: Limits,
-    client: Arc<hearth_net::Client>,
+    client: Arc<agent_evolution_net::Client>,
 }
 
 impl WebFetchTool {
-    pub fn new(limits: Limits, client: Arc<hearth_net::Client>) -> Self {
+    pub fn new(limits: Limits, client: Arc<agent_evolution_net::Client>) -> Self {
         Self { limits, client }
     }
 }
@@ -145,7 +145,7 @@ huge page is truncated with the reason stated rather than silently cut."
         let rendered = if args.raw || !looks_like_html(content_type, &body) {
             body
         } else {
-            hearth_net::to_text(&body)
+            agent_evolution_net::to_text(&body)
         };
 
         let mut output = format!("{} {}\n\n{}", response.status, response.url, rendered);
@@ -182,12 +182,16 @@ struct Hit {
 /// The `web_search` tool.
 pub struct WebSearchTool {
     limits: Limits,
-    client: Arc<hearth_net::Client>,
+    client: Arc<agent_evolution_net::Client>,
     config: SearchConfig,
 }
 
 impl WebSearchTool {
-    pub fn new(limits: Limits, client: Arc<hearth_net::Client>, config: SearchConfig) -> Self {
+    pub fn new(
+        limits: Limits,
+        client: Arc<agent_evolution_net::Client>,
+        config: SearchConfig,
+    ) -> Self {
         Self {
             limits,
             client,
@@ -334,7 +338,7 @@ impl WebSearchTool {
 
         if !response.is_success() {
             return Result::error(
-                hearth_net::status_slug(response.status),
+                agent_evolution_net::status_slug(response.status),
                 response.error_summary(),
             )
             .with_meta("status", json!(response.status));
@@ -391,7 +395,7 @@ impl WebSearchTool {
         };
         if !response.is_success() {
             return Result::error(
-                hearth_net::status_slug(response.status),
+                agent_evolution_net::status_slug(response.status),
                 response.error_summary(),
             )
             .with_meta("status", json!(response.status));
@@ -443,7 +447,7 @@ impl WebSearchTool {
         };
         if !response.is_success() {
             return Result::error(
-                hearth_net::status_slug(response.status),
+                agent_evolution_net::status_slug(response.status),
                 response.error_summary(),
             )
             .with_meta("status", json!(response.status));
@@ -560,7 +564,9 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
             if quote == b'"' || quote == b'\'' {
                 let value_start = value_start + 1;
                 if let Some(end) = tag[value_start..].find(quote as char) {
-                    return Some(hearth_net::to_text(&tag[value_start..value_start + end]));
+                    return Some(agent_evolution_net::to_text(
+                        &tag[value_start..value_start + end],
+                    ));
                 }
             }
         }
@@ -611,7 +617,7 @@ fn duckduckgo_hits(html: &str) -> Vec<Hit> {
                 let url = duckduckgo_target(&href);
                 if url.starts_with("http://") || url.starts_with("https://") {
                     hits.push(Hit {
-                        title: hearth_net::to_text(inner).trim().to_string(),
+                        title: agent_evolution_net::to_text(inner).trim().to_string(),
                         url,
                         snippet: String::new(),
                     });
@@ -623,7 +629,7 @@ fn duckduckgo_hits(html: &str) -> Vec<Hit> {
         {
             if let Some(last) = hits.last_mut() {
                 if last.snippet.is_empty() {
-                    last.snippet = hearth_net::to_text(inner).trim().to_string();
+                    last.snippet = agent_evolution_net::to_text(inner).trim().to_string();
                 }
             }
         }
@@ -667,7 +673,7 @@ fn bing_hit(block: &str) -> Option<Hit> {
         return None;
     }
     let close = block[tag_end..].find("</a>")?;
-    let title = hearth_net::to_text(&block[tag_end..tag_end + close])
+    let title = agent_evolution_net::to_text(&block[tag_end..tag_end + close])
         .trim()
         .to_string();
     let snippet = block[tag_end + close..]
@@ -677,7 +683,7 @@ fn bing_hit(block: &str) -> Option<Hit> {
             let open_end = start + block[start..].find('>')? + 1;
             let end = open_end + block[open_end..].find("</p>")?;
             Some(
-                hearth_net::to_text(&block[open_end..end])
+                agent_evolution_net::to_text(&block[open_end..end])
                     .trim()
                     .to_string(),
             )

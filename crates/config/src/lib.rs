@@ -18,7 +18,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hearth_core::{Error, ErrorKind, Result};
+use agent_evolution_core::{Error, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 
 pub mod subscription;
@@ -44,7 +44,7 @@ pub const MCP_TRANSPORT_STDIO: &str = "stdio";
 /// HTTP MCP transport.
 pub const MCP_TRANSPORT_HTTP: &str = "http";
 
-/// `cache.providers[].mode` names. They mirror `hearth_llm::CacheMode`, which
+/// `cache.providers[].mode` names. They mirror `agent_evolution_llm::CacheMode`, which
 /// this crate cannot import (L0 must not know the LLM crate).
 pub const CACHE_MODE_AUTOMATIC: &str = "automatic";
 /// The client marks the break points itself.
@@ -52,7 +52,7 @@ pub const CACHE_MODE_EXPLICIT: &str = "explicit";
 /// Nothing was measured; the conservative answer.
 pub const CACHE_MODE_UNKNOWN: &str = "unknown";
 
-/// `cache.providers[].scope` names, mirroring `hearth_llm::CacheScope`.
+/// `cache.providers[].scope` names, mirroring `agent_evolution_llm::CacheScope`.
 pub const CACHE_SCOPE_SHARED: &str = "shared";
 /// One cache per credential: a second account over the same bytes misses.
 pub const CACHE_SCOPE_ACCOUNT: &str = "account";
@@ -62,10 +62,10 @@ pub const CACHE_SCOPE_UNKNOWN: &str = "unknown";
 /// Unusable `mcp.servers` entries, reported by [`Config::validate`] as a
 /// distinct type.
 ///
-/// The distinction is load-bearing: `hearth doctor` must fail on a typo in an
+/// The distinction is load-bearing: `agent-evolution doctor` must fail on a typo in an
 /// MCP server so the operator sees it, while the runtime starts anyway and
 /// drops exactly those servers. A caller that cannot tell this error apart
-/// would turn one typo into "hearth does not start".
+/// would turn one typo into "agent-evolution does not start".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MCPConfigError {
     /// One operator-facing line per bad entry, in declaration order.
@@ -490,7 +490,7 @@ impl Default for ContextConfig {
     }
 }
 
-/// One operator declaration. Field names mirror `hearth_llm::CachePolicy`, and
+/// One operator declaration. Field names mirror `agent_evolution_llm::CachePolicy`, and
 /// the strings mirror its enums; this crate is L0 and must not import the LLM
 /// crate to reuse its types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,7 +548,7 @@ impl Default for PruneConfig {
     }
 }
 
-/// User-level configuration stored in `$HEARTH_HOME/config.json`.
+/// User-level configuration stored in `$AGENT_EVOLUTION_HOME/config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -558,10 +558,10 @@ pub struct Config {
     pub model: String,
     /// Wire dialect the LLM client speaks: `openai`, `anthropic`, `gemini`,
     /// `responses` or `codex`. Empty keeps the historical behaviour
-    /// (`HEARTH_PROVIDER`, then OpenAI-compatible). This names a protocol, not a
+    /// (`AGENT_EVOLUTION_PROVIDER`, then OpenAI-compatible). This names a protocol, not a
     /// vendor: a gateway can expose any of them.
     pub provider: String,
-    /// Provider base URL. Empty falls back to `HEARTH_BASE_URL`, then a
+    /// Provider base URL. Empty falls back to `AGENT_EVOLUTION_BASE_URL`, then a
     /// preset's endpoint, then the OpenAI default.
     pub base_url: String,
     /// Optional PEM file holding extra CA roots (for example a private CA) for
@@ -686,7 +686,7 @@ pub struct SearchConfig {
 
 /// Cross-session memory recall.
 ///
-/// The notebook itself is a host concern (`hearth-server` owns the file); this
+/// The notebook itself is a host concern (`agent-evolution-server` owns the file); this
 /// section only decides how an explicit `memory` recall with a `query` ranks
 /// entries. The default is the lexical scorer, which is offline and
 /// deterministic. An embedding endpoint is opt-in because it leaves the
@@ -778,7 +778,7 @@ impl Default for Config {
 pub struct OAuthConfig {
     /// Built-in subscription preset from [`subscription::LINES`]. OAuth lines
     /// fill their public endpoints; API-key lines only record the line and let
-    /// `hearth auth login` store `HEARTH_API_KEY`. Empty means a custom
+    /// `agent-evolution auth login` store `AGENT_EVOLUTION_API_KEY`. Empty means a custom
     /// registration.
     pub preset: String,
     /// Account name inside a built-in line. Empty is the historical default
@@ -1020,7 +1020,7 @@ impl OAuthConfig {
             }
             "relayone" => {
                 // An API-key line. Selecting the preset only gives the token
-                // store a name; `hearth auth login` reads HEARTH_API_KEY once
+                // store a name; `agent-evolution auth login` reads AGENT_EVOLUTION_API_KEY once
                 // and keeps it beside the OAuth tokens.
                 out.preset = "relayone".to_string();
             }
@@ -2128,13 +2128,28 @@ pub fn load(path: &Path) -> Result<Config> {
     Config::load(path)
 }
 
-/// `$HEARTH_HOME` when set, else `~/.hearth`.
+/// `$AGENT_EVOLUTION_HOME` when set, else `~/.agent-evolution`.
+///
+/// An installation from before the rename may still use `HEARTH_HOME` or
+/// `~/.hearth`. Those are accepted once, and the old data directory is moved
+/// into the new name so sessions and credentials survive the upgrade. If the
+/// move fails, keep using the old directory rather than starting empty.
 pub fn home_dir() -> Result<PathBuf> {
+    if let Some(value) = nonempty_var("AGENT_EVOLUTION_HOME") {
+        return Ok(PathBuf::from(value));
+    }
     if let Some(value) = nonempty_var("HEARTH_HOME") {
         return Ok(PathBuf::from(value));
     }
     match user_home_dir() {
-        Some(home) => Ok(home.join(".hearth")),
+        Some(home) => {
+            let current = home.join(".agent-evolution");
+            let legacy = home.join(".hearth");
+            if !current.exists() && legacy.exists() && fs::rename(&legacy, &current).is_err() {
+                return Ok(legacy);
+            }
+            Ok(current)
+        }
         None => Err(Error::new(
             ErrorKind::NotFound,
             "config: locate home directory: no home directory in the environment",
@@ -2142,11 +2157,11 @@ pub fn home_dir() -> Result<PathBuf> {
     }
 }
 
-/// The operating system's user home, independent of `HEARTH_HOME`.
+/// The operating system's user home, independent of `AGENT_EVOLUTION_HOME`.
 ///
 /// `~` in a skill root means the user's home as the shell means it; using
-/// `home_dir()` there would expand it to `$HEARTH_HOME`, which is a different
-/// directory when an operator points Hearth at a custom home.
+/// `home_dir()` there would expand it to `$AGENT_EVOLUTION_HOME`, which is a different
+/// directory when an operator points Agent Evolution at a custom home.
 fn user_home_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         nonempty_var("USERPROFILE").map(PathBuf::from).or_else(|| {

@@ -314,8 +314,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("hearth-path-msys-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-path-msys-{}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("notes.md");
         std::fs::write(&file, "x").unwrap();
@@ -333,7 +335,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("hearth-path-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-path-{}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Notes.md"), "x").unwrap();
 

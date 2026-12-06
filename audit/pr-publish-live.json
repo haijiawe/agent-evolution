@@ -5,7 +5,7 @@
     "title": "Add a retry helper to the HTTP client.",
     "status": "ended",
     "model": "deepseek-chat",
-    "workspace": "C:/Users/MSUser/AppData/Local/Temp/hearth-pr-publish-live/repo",
+    "workspace": "C:/Users/MSUser/AppData/Local/Temp/agent-evolution-pr-publish-live/repo",
     "turns": 2,
     "steps": 3,
     "messages": 7,
@@ -20,7 +20,7 @@
     "outcome": "One test fails: the loop gives up after the second attempt."
   },
   "git": {
-    "repo": "C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-pr-publish-live\\repo",
+    "repo": "C:\\Users\\MSUser\\AppData\\Local\\Temp\\agent-evolution-pr-publish-live\\repo",
     "branch": "feature",
     "head": "ba249c9",
     "base": "main",
@@ -51,6 +51,6 @@
     },
     "error": null
   },
-  "markdown": "# Live publish\n\n## Summary\n\n- Session: `pr-publish-live` — turns: 2, steps: 3, tool calls: 2, events: 15 (status: ended)\n- Session workspace: `C:/Users/MSUser/AppData/Local/Temp/hearth-pr-publish-live/repo`\n- Git root: `C:\\Users\\MSUser\\AppData\\Local\\Temp\\hearth-pr-publish-live\\repo`\n- Goal: none recorded\n- Request: Add a retry helper to the HTTP client.\n- Last answer: One test fails: the loop gives up after the second attempt.\n\n## Changes\n\nBase: `main`  Branch: `feature`  Head: `ba249c9`\n\nThe working tree is clean.\n\nDiff stat against `main`:\n\n```text\n README.md   | 1 +\n feature.txt | 1 +\n 2 files changed, 2 insertions(+)\n```\n\nUntracked files appear in the status list but not in the diff stat.\n\n## Verification\n\nVerification was not run. Use `hearth pr --session pr-publish-live --verify` to execute the repository's declared commands.\n\n## Notes\n\nThis is the body `hearth pr --publish` sends to GitHub after pushing the branch at HEAD. It never commits and never force-pushes; the working tree must be clean before publishing. The diff is read at generation time.\nNo verification commands were executed.\n",
+  "markdown": "# Live publish\n\n## Summary\n\n- Session: `pr-publish-live` — turns: 2, steps: 3, tool calls: 2, events: 15 (status: ended)\n- Session workspace: `C:/Users/MSUser/AppData/Local/Temp/agent-evolution-pr-publish-live/repo`\n- Git root: `C:\\Users\\MSUser\\AppData\\Local\\Temp\\agent-evolution-pr-publish-live\\repo`\n- Goal: none recorded\n- Request: Add a retry helper to the HTTP client.\n- Last answer: One test fails: the loop gives up after the second attempt.\n\n## Changes\n\nBase: `main`  Branch: `feature`  Head: `ba249c9`\n\nThe working tree is clean.\n\nDiff stat against `main`:\n\n```text\n README.md   | 1 +\n feature.txt | 1 +\n 2 files changed, 2 insertions(+)\n```\n\nUntracked files appear in the status list but not in the diff stat.\n\n## Verification\n\nVerification was not run. Use `agent-evolution pr --session pr-publish-live --verify` to execute the repository's declared commands.\n\n## Notes\n\nThis is the body `agent-evolution pr --publish` sends to GitHub after pushing the branch at HEAD. It never commits and never force-pushes; the working tree must be clean before publishing. The diff is read at generation time.\nNo verification commands were executed.\n",
   "error": null
 }

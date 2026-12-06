@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use hearth_core::{Error, ErrorKind, Result};
-use hearth_llm::{Message, Request, ToolCall, ToolSpec};
+use agent_evolution_core::{Error, ErrorKind, Result};
+use agent_evolution_llm::{Message, Request, ToolCall, ToolSpec};
 use serde_json::json;
 
 use crate::ToolResult;
@@ -509,7 +509,7 @@ fn hook_wrong_phase(name: &str, ran_as: &str, returned: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_llm::Message;
+    use agent_evolution_llm::Message;
 
     fn user(text: &str) -> Message {
         Message::user(text)

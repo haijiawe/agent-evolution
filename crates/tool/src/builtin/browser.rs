@@ -2,7 +2,7 @@
 //!
 //! A coding agent can run tests, but "the page renders" is not a test result
 //! until something opens the page. The repository already has a Node CDP gate
-//! for Hearth's own shell; this tool makes the same kind of evidence available
+//! for Agent Evolution's own shell; this tool makes the same kind of evidence available
 //! to a turn. It is deliberately a *check*, not a general browsing surface:
 //!
 //! * the URL must be loopback (`localhost`, `127.0.0.1`, `[::1]`) or a
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hearth_exec::{Command, Pipe, Result as ExecResult, Runner};
+use agent_evolution_exec::{Command, Pipe, Result as ExecResult, Runner};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -119,7 +119,7 @@ impl BrowserCheck {
 }
 
 pub(crate) fn node_program() -> String {
-    std::env::var("HEARTH_NODE").unwrap_or_else(|_| "node".to_string())
+    std::env::var("AGENT_EVOLUTION_NODE").unwrap_or_else(|_| "node".to_string())
 }
 
 fn node_is_new_enough() -> bool {
@@ -141,12 +141,12 @@ fn node_is_new_enough() -> bool {
         .is_some_and(|major| major >= 22)
 }
 
-/// The Chromium browser this machine will use. `HEARTH_BROWSER` wins; the
+/// The Chromium browser this machine will use. `AGENT_EVOLUTION_BROWSER` wins; the
 /// fallback mirrors the helper's own discovery order so the tool list and the
 /// runtime agree.
 pub(crate) fn find_browser() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(explicit) = std::env::var_os("HEARTH_BROWSER") {
+    if let Some(explicit) = std::env::var_os("AGENT_EVOLUTION_BROWSER") {
         candidates.push(PathBuf::from(explicit));
     }
     #[cfg(windows)]
@@ -199,8 +199,8 @@ impl Default for BrowserCheck {
 }
 
 impl Tool for BrowserCheck {
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "browser_check".into(),
             description: "Open a page in headless Edge/Chrome and verify it: title, visible \
                 selectors, required text, action results, optional screenshot under the \
@@ -508,10 +508,10 @@ exit 1
 }
 
 impl Tool for RemoteBrowserCheck {
-    fn spec(&self) -> hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
         let mut spec = BrowserCheck::new().spec();
         spec.description = format!(
-            "Run a browser check on the SSH host {} in its workspace {}. The check, its screenshots and every file URL are remote: the Node 22 helper is written into the remote workspace, launched with `node`, and the page is loaded there. Only loopback HTTP(S), ordinary HTTP(S) when allowRemote is true, and file:/// URLs under the remote workspace are accepted. Hearth does not run a local browser for this call, does not download the page, and does not fetch or inspect the remote screenshot; it reports the helper's JSON, including screenshot bytes and path. If the remote helper cannot start, the call says so instead of falling back to this machine.",
+            "Run a browser check on the SSH host {} in its workspace {}. The check, its screenshots and every file URL are remote: the Node 22 helper is written into the remote workspace, launched with `node`, and the page is loaded there. Only loopback HTTP(S), ordinary HTTP(S) when allowRemote is true, and file:/// URLs under the remote workspace are accepted. Agent Evolution does not run a local browser for this call, does not download the page, and does not fetch or inspect the remote screenshot; it reports the helper's JSON, including screenshot bytes and path. If the remote helper cannot start, the call says so instead of falling back to this machine.",
             self.fs.target(),
             self.fs.workspace()
         );
@@ -600,7 +600,7 @@ impl Tool for RemoteBrowserCheck {
 
         let index = REMOTE_NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = format!(
-            ".hearth/browser-checks/{}-{}-{}",
+            ".agent-evolution/browser-checks/{}-{}-{}",
             std::process::id(),
             index,
             std::time::SystemTime::now()
@@ -837,7 +837,7 @@ fn helper_path() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let index = NEXT.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "hearth-browser-check-{}-{index}.mjs",
+        "agent-evolution-browser-check-{}-{index}.mjs",
         std::process::id()
     ))
 }
@@ -952,7 +952,10 @@ mod tests {
     use std::sync::Mutex;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hearth-browser-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-browser-{}-{tag}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("scratch");
         dir
@@ -969,12 +972,12 @@ mod tests {
 
     #[derive(Default)]
     struct FakeRunner {
-        result: Mutex<Option<hearth_core::Result<ExecResult>>>,
+        result: Mutex<Option<agent_evolution_core::Result<ExecResult>>>,
         commands: Mutex<Vec<Command>>,
     }
 
     impl Runner for FakeRunner {
-        fn run(&self, command: Command) -> hearth_core::Result<ExecResult> {
+        fn run(&self, command: Command) -> agent_evolution_core::Result<ExecResult> {
             self.commands
                 .lock()
                 .expect("commands")
@@ -984,8 +987,8 @@ mod tests {
                 .expect("result")
                 .take()
                 .unwrap_or_else(|| {
-                    Err(hearth_core::Error::new(
-                        hearth_core::ErrorKind::Io,
+                    Err(agent_evolution_core::Error::new(
+                        agent_evolution_core::ErrorKind::Io,
                         "no result",
                     ))
                 })
@@ -1023,7 +1026,7 @@ mod tests {
             validate_url(url, &dir.to_string_lossy(), true)
                 .unwrap_or_else(|err| panic!("{url}: {err}"));
         }
-        let outside = std::env::temp_dir().join("hearth-browser-remote-outside.html");
+        let outside = std::env::temp_dir().join("agent-evolution-browser-remote-outside.html");
         fs::write(&outside, "outside").expect("outside file");
         let outside_url = format!("file:///{}", outside.to_string_lossy().replace('\\', "/"));
         let err = validate_url(&outside_url, &dir.to_string_lossy(), true).expect_err("outside");
@@ -1111,7 +1114,7 @@ mod tests {
             dir.join("page.html").to_string_lossy().replace('\\', "/")
         );
         validate_url(&file, &dir.to_string_lossy(), false).expect("workspace file URL");
-        let outside = std::env::temp_dir().join("hearth-browser-outside.html");
+        let outside = std::env::temp_dir().join("agent-evolution-browser-outside.html");
         fs::write(&outside, "outside").expect("outside file");
         let outside_url = format!("file:///{}", outside.to_string_lossy().replace('\\', "/"));
         let err = validate_url(&outside_url, &dir.to_string_lossy(), false).expect_err("outside");
@@ -1209,9 +1212,9 @@ mod tests {
         #[derive(Default)]
         struct Missing;
         impl Runner for Missing {
-            fn run(&self, _command: Command) -> hearth_core::Result<ExecResult> {
-                Err(hearth_core::Error::new(
-                    hearth_core::ErrorKind::Io,
+            fn run(&self, _command: Command) -> agent_evolution_core::Result<ExecResult> {
+                Err(agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Io,
                     "program not found",
                 ))
             }

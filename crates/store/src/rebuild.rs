@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 
-use hearth_core::{Error, ErrorKind, Event, Result};
-use hearth_session::{Projection, SessionView};
+use agent_evolution_core::{Error, ErrorKind, Event, Result};
+use agent_evolution_session::{Projection, SessionView};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Transaction};
 use serde_json::Value as JsonValue;
@@ -254,7 +254,7 @@ fn scan_session_log(id: &str, path: &Path) -> std::result::Result<Option<Scanned
     // Put's normalization rules also apply to Rebuild, so rows are identical
     // whichever path produced them.
     if session.status.is_empty() {
-        session.status = hearth_protocol::status::IDLE.to_owned();
+        session.status = agent_evolution_protocol::status::IDLE.to_owned();
     }
     for message in &mut state.messages {
         message.session_id = id.to_owned();
@@ -472,14 +472,23 @@ mod tests {
 
     #[test]
     fn abort_reasons_are_case_insensitive() {
-        assert!(hearth_session::projection::is_abort_reason("  Cancelled "));
-        assert!(hearth_session::projection::is_abort_reason("timeout"));
-        assert!(!hearth_session::projection::is_abort_reason("done"));
+        assert!(agent_evolution_session::projection::is_abort_reason(
+            "  Cancelled "
+        ));
+        assert!(agent_evolution_session::projection::is_abort_reason(
+            "timeout"
+        ));
+        assert!(!agent_evolution_session::projection::is_abort_reason(
+            "done"
+        ));
     }
 
     #[test]
     fn torn_final_line_is_dropped_without_touching_the_file() {
-        let dir = std::env::temp_dir().join(format!("hearth-rebuild-torn-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-rebuild-torn-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("s1.jsonl");

@@ -14,7 +14,7 @@ function session(id: string, title: string): SessionSummary {
     status: 'idle',
     lastSeq: 1,
     turns: 0,
-    workspace: 'D:\\hearth',
+    workspace: 'D:\\agent-evolution',
     model: 'default',
   };
 }
@@ -65,7 +65,7 @@ describe('CommandPalette', () => {
     );
     expect(details).toHaveLength(2);
     expect(details[0]).toContain('·');
-    expect(details[0]).toContain('D:\\hearth');
+    expect(details[0]).toContain('D:\\agent-evolution');
     expect(details[0]).not.toBe(details[1]);
     view.unmount();
   });

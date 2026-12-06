@@ -20,10 +20,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hearth_config::Config;
-use hearth_core::{Error, ErrorKind, Result};
-use hearth_llm::{Delta, Message, Provider, Request};
-use hearth_protocol::{memory_scope, MemoryEntry};
+use agent_evolution_config::Config;
+use agent_evolution_core::{Error, ErrorKind, Result};
+use agent_evolution_llm::{Delta, Message, Provider, Request};
+use agent_evolution_protocol::{memory_scope, MemoryEntry};
 use serde_json::{json, Value};
 
 /// One model call is bounded by this many characters per side. The extractor
@@ -161,12 +161,12 @@ impl MemoryExtractor {
             if scope == memory_scope::PROJECT && workspace.is_empty() {
                 continue;
             }
-            match hearth_server::memory_route::remember(
+            match agent_evolution_server::memory_route::remember(
                 &self.data_dir,
                 scope,
                 workspace,
                 &text,
-                hearth_core::now_millis(),
+                agent_evolution_core::now_millis(),
             ) {
                 Ok(entry) => written.push(entry),
                 Err(problem) => {
@@ -190,7 +190,7 @@ impl MemoryExtractor {
             (memory_scope::PROJECT, self.workspace.as_str()),
             (memory_scope::GLOBAL, ""),
         ] {
-            match hearth_server::memory_route::report(&self.data_dir, scope, workspace) {
+            match agent_evolution_server::memory_route::report(&self.data_dir, scope, workspace) {
                 Ok(mut list) => entries.append(&mut list.entries),
                 Err(problem) => {
                     // A corrupt notebook is not a reason to guess what it says.
@@ -437,7 +437,7 @@ fn contains_key_prefix(lower: &str, prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_llm::{Stream, Usage};
+    use agent_evolution_llm::{Stream, Usage};
     use std::fs;
     use std::path::Path;
 
@@ -463,7 +463,7 @@ mod tests {
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-memory-extract-{tag}-{}-{}",
+            "agent-evolution-memory-extract-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -504,9 +504,12 @@ mod tests {
         assert_eq!(written[0].scope, memory_scope::PROJECT);
         assert_eq!(written[1].text, "The user prefers short reports.");
         assert_eq!(written[1].scope, memory_scope::GLOBAL);
-        let list =
-            hearth_server::memory_route::report(&dir, memory_scope::PROJECT, "E:/work/project")
-                .expect("report");
+        let list = agent_evolution_server::memory_route::report(
+            &dir,
+            memory_scope::PROJECT,
+            "E:/work/project",
+        )
+        .expect("report");
         assert_eq!(list.entries.len(), 1);
         let _ = fs::remove_dir_all(dir);
     }
@@ -529,9 +532,12 @@ mod tests {
             .extract_after_turn("a durable preference", "")
             .expect_err("must fail");
         assert!(error.message().contains("no JSON"), "{}", error.message());
-        let list =
-            hearth_server::memory_route::report(&dir, memory_scope::PROJECT, "E:/work/project")
-                .expect("report");
+        let list = agent_evolution_server::memory_route::report(
+            &dir,
+            memory_scope::PROJECT,
+            "E:/work/project",
+        )
+        .expect("report");
         assert!(list.entries.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
@@ -635,7 +641,7 @@ mod tests {
                 }
                 self.0 = true;
                 Ok(Some(Delta {
-                    tool_call: Some(hearth_llm::ToolCallDelta {
+                    tool_call: Some(agent_evolution_llm::ToolCallDelta {
                         index: 0,
                         id: "1".to_string(),
                         name: "memory".to_string(),

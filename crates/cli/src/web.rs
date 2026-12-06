@@ -1,4 +1,4 @@
-//! `hearth web` — serve the browser UI on loopback.
+//! `agent-evolution web` — serve the browser UI on loopback.
 //!
 //! Layer L3. Ported from `forge-go/cmd/forge/web.go`. The server owns every log
 //! append; this runner owns only the model loop and answering approvals by
@@ -13,18 +13,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hearth_agent::{Agent, EventLog, Options as AgentOptions, ProviderSummarizer};
-use hearth_config::Config;
-use hearth_core::{event::parse_log, Event, EventType, Result};
-use hearth_llm::Provider;
-use hearth_protocol::decision;
-use hearth_protocol::{CreateSessionRequest, CreateSessionResponse};
-use hearth_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
-use hearth_server::{CancelToken, Options as ServerOptions, TurnContext, TurnRunner};
-use hearth_session::{DecisionWatcher, Projection};
+use agent_evolution_agent::{Agent, EventLog, Options as AgentOptions, ProviderSummarizer};
+use agent_evolution_config::Config;
+use agent_evolution_core::{event::parse_log, Event, EventType, Result};
+use agent_evolution_llm::Provider;
+use agent_evolution_protocol::decision;
+use agent_evolution_protocol::{CreateSessionRequest, CreateSessionResponse};
+use agent_evolution_sandbox::{mode_from_str, Mode as SandboxMode, Spec as SandboxSpec};
+use agent_evolution_server::{CancelToken, Options as ServerOptions, TurnContext, TurnRunner};
+use agent_evolution_session::{DecisionWatcher, Projection};
 
-use hearth_tool::truncate::DefaultLimits;
-use hearth_tool::{ApprovalRequest, Approver};
+use agent_evolution_tool::truncate::DefaultLimits;
+use agent_evolution_tool::{ApprovalRequest, Approver};
 use serde_json::json;
 
 use crate::chat::{AlwaysApprover, RecordingApprover, ToolRunnerAdapter};
@@ -36,7 +36,7 @@ const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
-const WEB_USAGE: &str = "usage: hearth web [flags]\n\n\
+const WEB_USAGE: &str = "usage: agent-evolution web [flags]\n\n\
 Serve the browser UI on loopback (default 127.0.0.1:8420).\n\n\
   --addr <host:port>  listen address (loopback only)\n\
   --model <name>      model to use (otherwise config.json's \"model\")\n\
@@ -157,7 +157,10 @@ fn parse_web_flags(
             "addr" | "model" | "workspace" | "sandbox" | "ssh" | "ssh-workspace" | "ssh-port"
             | "ssh-identity" | "approve" | "workbench" => {
                 let val = value.ok_or_else(|| {
-                    let _ = writeln!(stderr, "hearth web: flag needs an argument: -{name}");
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution web: flag needs an argument: -{name}"
+                    );
                     EXIT_USAGE
                 })?;
                 match name {
@@ -169,7 +172,7 @@ fn parse_web_flags(
                     "ssh-workspace" => opts.ssh_workspace = val,
                     "ssh-port" => {
                         opts.ssh_port = Some(crate::remote::parse_port(&val).map_err(|err| {
-                            let _ = writeln!(stderr, "hearth web: {err}");
+                            let _ = writeln!(stderr, "agent-evolution web: {err}");
                             EXIT_USAGE
                         })?)
                     }
@@ -183,7 +186,7 @@ fn parse_web_flags(
             "ssh-fs" => opts.ssh_fs = true,
             "ssh-sandbox" => opts.ssh_sandbox = true,
             _ => {
-                let _ = writeln!(stderr, "hearth web: unknown flag -{name}");
+                let _ = writeln!(stderr, "agent-evolution web: unknown flag -{name}");
                 let _ = write!(stderr, "{WEB_USAGE}");
                 return Err(EXIT_USAGE);
             }
@@ -194,13 +197,13 @@ fn parse_web_flags(
 }
 
 fn usage_error(stderr: &mut dyn Write, message: &str) -> i32 {
-    let _ = writeln!(stderr, "hearth web: {message}");
+    let _ = writeln!(stderr, "agent-evolution web: {message}");
     let _ = write!(stderr, "{WEB_USAGE}");
     EXIT_USAGE
 }
 
 fn runtime_error(stderr: &mut dyn Write, message: &str) -> i32 {
-    let _ = writeln!(stderr, "hearth web: {message}");
+    let _ = writeln!(stderr, "agent-evolution web: {message}");
     EXIT_FAILURE
 }
 
@@ -211,7 +214,7 @@ fn web_approve_mode(raw: &str, stderr: &mut dyn Write) -> std::result::Result<We
         "always" => Ok(WebApproveMode::Always),
         "prompt" => Err(usage_error(
             stderr,
-            "--approve=prompt reads stdin, which `hearth web` does not ask on: use --approve=web to answer in the browser",
+            "--approve=prompt reads stdin, which `agent-evolution web` does not ask on: use --approve=web to answer in the browser",
         )),
         other => Err(usage_error(
             stderr,
@@ -221,7 +224,7 @@ fn web_approve_mode(raw: &str, stderr: &mut dyn Write) -> std::result::Result<We
 }
 
 fn load_config(stderr: &mut dyn Write) -> std::result::Result<(Config, std::path::PathBuf), i32> {
-    let path = hearth_config::default_path()
+    let path = agent_evolution_config::default_path()
         .map_err(|e| runtime_error(stderr, &format!("config: {e}")))?;
     let cfg = Config::load(&path).map_err(|e| runtime_error(stderr, &format!("config: {e}")))?;
     if let Err(err) = cfg.validate() {
@@ -230,7 +233,7 @@ fn load_config(stderr: &mut dyn Write) -> std::result::Result<(Config, std::path
         }
         let _ = writeln!(
             stderr,
-            "hearth web: {err} (continuing without those servers)"
+            "agent-evolution web: {err} (continuing without those servers)"
         );
     }
     crate::adopt_store_policy(&cfg);
@@ -241,7 +244,7 @@ fn load_config(stderr: &mut dyn Write) -> std::result::Result<(Config, std::path
 /// WebSocket layers see the same lines the agent writes. `read_all` is a plain
 /// file read: the log is append-only and the server is the only writer.
 struct ServerLog {
-    server: Arc<hearth_server::Server>,
+    server: Arc<agent_evolution_server::Server>,
     session: String,
     /// Kept with the log so the host cannot outlive its claim accidentally:
     /// dropping this handle releases the OS lock, and `ResidentHost::turn`
@@ -264,8 +267,8 @@ impl EventLog for ServerLog {
             Ok(text) => parse_log(&text),
             // A brand-new session has no log yet; that is an empty projection.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(hearth_core::Error::new(
-                hearth_core::ErrorKind::Io,
+            Err(e) => Err(agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Io,
                 format!("web: read log: {e}"),
             )),
         }
@@ -278,11 +281,12 @@ impl EventLog for ServerLog {
 /// again after it takes the lease. A turn can finish between the first look and
 /// the lock, and appending a second `turn/end` would make the log lie.
 fn newest_open_turn(
-    server: &hearth_server::Server,
+    server: &agent_evolution_server::Server,
     session_id: &str,
 ) -> Result<Option<(u32, usize)>> {
     let path = server.path(session_id);
-    let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
+    let store =
+        agent_evolution_session::Store::open(&path, agent_evolution_session::store::configured())?;
     let snapshot = Projection::from_store(&store)?;
     Ok(snapshot
         .turns
@@ -293,7 +297,7 @@ fn newest_open_turn(
 
 /// Close a turn a dead process left open, but only when no live host owns it.
 ///
-/// `hearth chat --resume` already does this for its own log. `hearth web`
+/// `agent-evolution chat --resume` already does this for its own log. `agent-evolution web`
 /// starts a server that reuses an existing `running` session after a crash, so
 /// the same recovery has to happen before the browser can send another turn:
 /// otherwise the projection says a turn is running forever and every later
@@ -307,7 +311,7 @@ fn newest_open_turn(
 /// different word from `cancelled`, because a reader that offers "retry the last
 /// failed turn" needs to know a person is not the one who stopped it.
 fn recover_open_turn(
-    server: &hearth_server::Server,
+    server: &agent_evolution_server::Server,
     data_dir: &Path,
     session_id: &str,
 ) -> Result<Option<(u32, usize)>> {
@@ -329,7 +333,7 @@ fn recover_open_turn(
         session_id,
         EventType::TURN_END,
         Some(json!({
-            "reason": hearth_agent::TURN_INTERRUPTED,
+            "reason": agent_evolution_agent::TURN_INTERRUPTED,
             "steps": steps,
         })),
     );
@@ -341,16 +345,16 @@ fn recover_open_turn(
     result
 }
 
-/// Close every turn a dead host left open, in one pass, at `hearth web` start.
+/// Close every turn a dead host left open, in one pass, at `agent-evolution web` start.
 ///
 /// The 409 retry only sees the session that blocks the workspace the user is
 /// opening. Every other crashed session would keep reading `running` in the
 /// sidebar forever. The lease is still the gate: a live host answers
 /// `Conflict`, that session is skipped, and the next start tries again.
 fn recover_dead_turns(
-    server: &hearth_server::Server,
+    server: &agent_evolution_server::Server,
     data_dir: &Path,
-) -> Result<Vec<hearth_server::OpenTurn>> {
+) -> Result<Vec<agent_evolution_server::OpenTurn>> {
     let mut recovered = Vec::new();
     for open in server.open_turns()? {
         match recover_open_turn(server, data_dir, &open.session_id) {
@@ -358,7 +362,7 @@ fn recover_dead_turns(
             // A live host owns it, or it closed while we were looking. Either
             // way this process must not write to it.
             Ok(None) => {}
-            Err(error) if error.kind() == hearth_core::ErrorKind::Conflict => {}
+            Err(error) if error.kind() == agent_evolution_core::ErrorKind::Conflict => {}
             Err(error) => return Err(error),
         }
     }
@@ -381,12 +385,12 @@ fn ensure_session_available(data_dir: &Path, session_id: &str) -> Result<()> {
 /// Find the active session that made `POST /sessions` answer `409`, close the
 /// turn a dead host left open, and return its id plus that turn.
 ///
-/// A crash leaves the session status `running`, so the next `hearth web`
+/// A crash leaves the session status `running`, so the next `agent-evolution web`
 /// process cannot create a session for the same workspace until this turn is
 /// closed. Recovering only the id returned by `create_session` never ran on
 /// that path: the create request failed before there was an id to recover.
 fn recover_conflicting_session(
-    server: &hearth_server::Server,
+    server: &agent_evolution_server::Server,
     data_dir: &Path,
     workspace: &str,
 ) -> Result<Option<(String, u32, usize)>> {
@@ -403,7 +407,7 @@ fn recover_conflicting_session(
 /// handler appended for a browser click (`decidedBy: user`).
 struct WebApprover {
     path: PathBuf,
-    cancel: hearth_agent::Cancel,
+    cancel: agent_evolution_agent::Cancel,
 }
 
 impl Approver for WebApprover {
@@ -449,12 +453,15 @@ struct WebAsker {
     log: Arc<dyn EventLog>,
     session: String,
     path: PathBuf,
-    cancel: hearth_agent::Cancel,
+    cancel: agent_evolution_agent::Cancel,
     calls: crate::chat::CallLocator,
 }
 
-impl hearth_tool::Asker for WebAsker {
-    fn ask(&self, request: hearth_tool::AskRequest) -> std::result::Result<String, String> {
+impl agent_evolution_tool::Asker for WebAsker {
+    fn ask(
+        &self,
+        request: agent_evolution_tool::AskRequest,
+    ) -> std::result::Result<String, String> {
         let id = crate::chat::approval_id()?;
         let (turn, step) = self.calls.locate(&request.call.id);
         let args = if request.call.args.is_null() {
@@ -527,7 +534,7 @@ struct TurnEnv {
     system: String,
     /// Every pack this process offers, resolved once at startup. Re-scanning per
     /// turn would let an edit on disk change the tools under a running session.
-    workbenches: Arc<hearth_workbench::Set>,
+    workbenches: Arc<agent_evolution_workbench::Set>,
     /// The slug a session with nothing recorded starts in. The log wins over this
     /// whenever it says anything (events-v1 §4.0.14).
     selected: String,
@@ -535,7 +542,7 @@ struct TurnEnv {
 
 /// One turn runner per session, supplied to the server by the factory closure.
 struct WebRunner {
-    server: Arc<hearth_server::Server>,
+    server: Arc<agent_evolution_server::Server>,
     provider: Arc<dyn Provider>,
     /// The host the provider points at, for `request/context`. Empty when the
     /// base URL did not name one, and then the event omits the field.
@@ -546,21 +553,21 @@ struct WebRunner {
     /// Installed on every child process this runner's tool sets start. `None` only
     /// in tests: a runner without an enforcer would start commands unrestricted
     /// while `--sandbox` claimed otherwise.
-    exec_sandbox: Option<Arc<dyn hearth_exec::Sandbox>>,
+    exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
     /// When set, `shell` commands go to this SSH host. File tools remain local
     /// unless `remote_fs` is also set.
-    remote: Option<hearth_tool::RemoteShell>,
+    remote: Option<agent_evolution_tool::RemoteShell>,
     /// A probed remote sandbox applied to `remote`; `None` keeps the remote
     /// account as the only boundary.
-    remote_sandbox: Option<hearth_tool::RemoteSandbox>,
+    remote_sandbox: Option<agent_evolution_tool::RemoteSandbox>,
     /// When set, the model's `fs_*` tools operate on this SSH host too. This is
     /// the same value the server's file backend uses, so the panel and the
     /// agent cannot drift onto different trees.
-    remote_fs: Option<hearth_tool::RemoteShell>,
+    remote_fs: Option<agent_evolution_tool::RemoteShell>,
     approve: WebApproveMode,
     env: TurnEnv,
     /// The agent's cancellation flag; `cancel()` flips it without appending.
-    agent_cancel: Arc<Mutex<hearth_agent::Cancel>>,
+    agent_cancel: Arc<Mutex<agent_evolution_agent::Cancel>>,
     /// Bridges the server's per-turn token to the agent's flag.
     turn_cancel: Arc<Mutex<Option<CancelToken>>>,
     /// One resident agent per session, built on the first turn and reused after
@@ -583,7 +590,7 @@ impl WebRunner {
     // one ordering that matters (the server must exist before a runner can).
     #[allow(clippy::too_many_arguments)]
     fn new(
-        server: Arc<hearth_server::Server>,
+        server: Arc<agent_evolution_server::Server>,
         provider: Arc<dyn Provider>,
         provider_name: String,
         model: String,
@@ -605,7 +612,7 @@ impl WebRunner {
             remote_fs: None,
             approve,
             env,
-            agent_cancel: Arc::new(Mutex::new(hearth_agent::Cancel::default())),
+            agent_cancel: Arc::new(Mutex::new(agent_evolution_agent::Cancel::default())),
             turn_cancel: Arc::new(Mutex::new(None)),
             hosts: Mutex::new(HostCache::default()),
             host_evictions: std::sync::atomic::AtomicUsize::new(0),
@@ -615,16 +622,19 @@ impl WebRunner {
 
     /// Hand the enforcer to every tool set this runner builds.
     ///
-    /// Separate from `new` because only `hearth web` has one to give: the unit
+    /// Separate from `new` because only `agent-evolution web` has one to give: the unit
     /// tests build runners that never start a child process.
-    fn with_exec_sandbox(mut self, sandbox: Option<Arc<dyn hearth_exec::Sandbox>>) -> Self {
+    fn with_exec_sandbox(
+        mut self,
+        sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
+    ) -> Self {
         self.exec_sandbox = sandbox;
         self
     }
 
     /// Hand the SSH execution surface to every tool set this runner builds.
-    /// Only `hearth web` calls this; tests keep commands local.
-    fn with_remote(mut self, remote: Option<hearth_tool::RemoteShell>) -> Self {
+    /// Only `agent-evolution web` calls this; tests keep commands local.
+    fn with_remote(mut self, remote: Option<agent_evolution_tool::RemoteShell>) -> Self {
         self.remote = remote;
         self
     }
@@ -632,7 +642,7 @@ impl WebRunner {
     /// Apply the probed remote sandbox to the shell surface. The file backend
     /// stays unsandboxed because it already confines every path to the
     /// workspace and has to stage files outside the sandbox.
-    fn with_remote_sandbox(mut self, sandbox: Option<hearth_tool::RemoteSandbox>) -> Self {
+    fn with_remote_sandbox(mut self, sandbox: Option<agent_evolution_tool::RemoteSandbox>) -> Self {
         self.remote_sandbox = sandbox;
         self
     }
@@ -640,7 +650,7 @@ impl WebRunner {
     /// Hand the same SSH destination to the model's file tools. The browser's
     /// file backend is separate (it lives in `ServerOptions`), but both are
     /// built from this one value so they cannot name different hosts.
-    fn with_remote_fs(mut self, remote_fs: Option<hearth_tool::RemoteShell>) -> Self {
+    fn with_remote_fs(mut self, remote_fs: Option<agent_evolution_tool::RemoteShell>) -> Self {
         self.remote_fs = remote_fs;
         self
     }
@@ -650,7 +660,7 @@ impl WebRunner {
     /// Fold the oldest complete history into one summary record, when there is
     /// something worth folding. Returns whether a record landed.
     ///
-    /// The read goes through a short-lived [`hearth_session::Store`] because the file
+    /// The read goes through a short-lived [`agent_evolution_session::Store`] because the file
     /// is the interface, and the write goes through `Server::append_event` because
     /// the server owns the seq counter: a second writer holding its own counter
     /// would mint duplicate seqs.
@@ -660,11 +670,14 @@ impl WebRunner {
     /// because a summary could not be produced.
     fn compact(&self, session_id: &str) -> Result<bool> {
         let path = self.server.path(session_id);
-        let store = hearth_session::Store::open(&path, hearth_session::store::configured())?;
+        let store = agent_evolution_session::Store::open(
+            &path,
+            agent_evolution_session::store::configured(),
+        )?;
         // Plan from a streaming pass: turn spans and call/result pairs are
         // metadata, so there is no reason to hold every payload just to count
         // rows and decide a range.
-        let mut planner = hearth_session::CompactionPlanner::new(0);
+        let mut planner = agent_evolution_session::CompactionPlanner::new(0);
         let mut count = 0u64;
         store.read_from(1, |event| {
             count += 1;
@@ -836,7 +849,7 @@ impl<T> HostCache<T> {
 /// can serve many requests without losing the one that is live.
 struct ResidentHost {
     agent: Agent,
-    cancel: hearth_agent::Cancel,
+    cancel: agent_evolution_agent::Cancel,
     slot: Arc<Mutex<Option<TurnContext>>>,
     /// The cross-process claim on this session. Held for the host's lifetime;
     /// eviction drops the host, which releases the OS lock for the next build.
@@ -850,7 +863,7 @@ struct ResidentHost {
     workbench: String,
     /// The pack and base system are kept so the host can rebuild the prompt with
     /// memory ranked against each turn's message without rebuilding the agent.
-    pack: hearth_workbench::Workbench,
+    pack: agent_evolution_workbench::Workbench,
     base_system: String,
     workspace: String,
     /// The post-turn extractor, built with the same provider and model as the
@@ -931,7 +944,7 @@ impl ResidentHost {
         // worker thread: the answer is already streamed and the HTTP turn must
         // not wait for a second model call. A failure is a log line, never a
         // failed turn.
-        if run_error.is_none() && run.reason == hearth_agent::TURN_COMPLETED {
+        if run_error.is_none() && run.reason == agent_evolution_agent::TURN_COMPLETED {
             if let Some(extractor) = self.memory_extract.clone() {
                 let user = text.to_string();
                 let assistant = run
@@ -940,7 +953,7 @@ impl ResidentHost {
                     .unwrap_or_else(|| run.last_text.clone());
                 let log_dir = data_dir.to_path_buf();
                 if let Err(error) = std::thread::Builder::new()
-                    .name("hearth-memory-extract".to_string())
+                    .name("agent-evolution-memory-extract".to_string())
                     .spawn(
                         move || match extractor.extract_after_turn(&user, &assistant) {
                             Ok(entries) if !entries.is_empty() => note_diagnostics(
@@ -984,8 +997,8 @@ impl WebRunner {
         // lock, because this opens the log and the lock is held across a build.
         let slug = crate::workbenches::slug_in_force(&log_path, &self.env.selected)?;
         let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
-            hearth_core::Error::new(
-                hearth_core::ErrorKind::Invalid,
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
                 format!(
                     "web: session {session_id} runs workbench {slug:?}, which this build does not offer"
                 ),
@@ -1030,7 +1043,7 @@ impl WebRunner {
         self.host_builds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-        let cancel = hearth_agent::Cancel::default();
+        let cancel = agent_evolution_agent::Cancel::default();
         *self
             .agent_cancel
             .lock()
@@ -1095,8 +1108,8 @@ impl WebRunner {
             })),
         })
         .map_err(|e| {
-            hearth_core::Error::new(
-                hearth_core::ErrorKind::Invalid,
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
                 format!("web: wiring: {}", e.message()),
             )
         })?;
@@ -1105,21 +1118,22 @@ impl WebRunner {
         let auto_verify = (self.env.cfg.verify.after_edit
             && executor.specs().iter().any(|spec| spec.name == "verify"))
         .then(|| self.env.cfg.verify.only.clone());
-        let tools: Option<Arc<dyn hearth_agent::ToolRunner>> = Some(Arc::new(ToolRunnerAdapter {
-            executor,
-            auto_verify,
-        }));
+        let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> =
+            Some(Arc::new(ToolRunnerAdapter {
+                executor,
+                auto_verify,
+            }));
 
         let slot: Arc<Mutex<Option<TurnContext>>> = Arc::new(Mutex::new(None));
         let delta_slot = Arc::clone(&slot);
-        let on_delta: hearth_agent::DeltaHook = Arc::new(move |turn, step, text| {
+        let on_delta: agent_evolution_agent::DeltaHook = Arc::new(move |turn, step, text| {
             let live = delta_slot.lock().ok().and_then(|guard| guard.clone());
             if let Some(ctx) = live {
                 ctx.delta(turn, step, text);
             }
         });
         let steer_slot = Arc::clone(&slot);
-        let steering: hearth_agent::SteeringHook = Arc::new(move || {
+        let steering: agent_evolution_agent::SteeringHook = Arc::new(move || {
             steer_slot
                 .lock()
                 .ok()
@@ -1142,7 +1156,7 @@ impl WebRunner {
             Some(PathBuf::from(&self.workspace)),
             self.remote_fs
                 .clone()
-                .map(hearth_tool::builtin::remote_fs::RemoteFs::new),
+                .map(agent_evolution_tool::builtin::remote_fs::RemoteFs::new),
         ));
         opts.hidden = Some(Arc::new(crate::context_tools::hidden_hook(&log_path)));
         opts.hooks = wired.hooks().clone();
@@ -1170,8 +1184,8 @@ impl WebRunner {
         let agent = match Agent::new(opts) {
             Ok(agent) => agent,
             Err(e) => {
-                return Err(hearth_core::Error::new(
-                    hearth_core::ErrorKind::Invalid,
+                return Err(agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Invalid,
                     format!("web: agent: {}", e.message()),
                 ))
             }
@@ -1247,7 +1261,7 @@ impl TurnRunner for WebRunner {
 
     fn cancel(&self) -> Result<()> {
         if let Ok(guard) = self.agent_cancel.lock() {
-            guard.cancel_with(hearth_agent::Cause::User);
+            guard.cancel_with(agent_evolution_agent::Cause::User);
         }
         Ok(())
     }
@@ -1276,7 +1290,7 @@ fn note_diagnostics(data_dir: &Path, notes: &[String]) {
         return;
     };
     for note in notes {
-        let _ = writeln!(file, "hearth web: {note}");
+        let _ = writeln!(file, "agent-evolution web: {note}");
     }
 }
 
@@ -1293,7 +1307,7 @@ fn open_browser(url: &str) {
     }
 }
 
-/// Run `hearth web`.
+/// Run `agent-evolution web`.
 pub fn run(args: &[String], _stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     run_inner(args, stderr)
 }
@@ -1330,7 +1344,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // operator only discovers after sending a message.
     let packs = crate::workbenches::load(&cfg);
     for note in &packs.notes {
-        let _ = writeln!(stderr, "hearth web: {note}");
+        let _ = writeln!(stderr, "agent-evolution web: {note}");
     }
     let workbench = if opts.workbench.trim().is_empty() {
         crate::workbenches::DEFAULT_SLUG.to_string()
@@ -1443,7 +1457,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         if opts.ssh_fs {
             let _ = writeln!(
                 stderr,
-                "hearth web: remote workspace on {} at {}; the file panel, editor, diff, search, terminal and fs.* tools use it",
+                "agent-evolution web: remote workspace on {} at {}; the file panel, editor, diff, search, terminal and fs.* tools use it",
                 remote.target(),
                 remote.workspace()
             );
@@ -1453,7 +1467,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         } else {
             let _ = writeln!(
                 stderr,
-                "hearth web: remote shell on {} at {}; the fs.* tools and the browser terminal still use the local workspace",
+                "agent-evolution web: remote shell on {} at {}; the fs.* tools and the browser terminal still use the local workspace",
                 remote.target(),
                 remote.workspace()
             );
@@ -1475,11 +1489,11 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // constrained nothing about a child process — only which tools the policy
     // layer would offer. Keeping the value here is what makes the terminal
     // stricter than the `shell` tool rather than merely equivalent.
-    let enforcer: Arc<dyn hearth_sandbox::Enforcer> = match hearth_sandbox::new(enforcer_spec, None)
-    {
-        Ok(enforcer) => Arc::from(enforcer),
-        Err(e) => return runtime_error(stderr, &format!("sandbox: {}", e.message())),
-    };
+    let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> =
+        match agent_evolution_sandbox::new(enforcer_spec, None) {
+            Ok(enforcer) => Arc::from(enforcer),
+            Err(e) => return runtime_error(stderr, &format!("sandbox: {}", e.message())),
+        };
 
     let data_dir = if cfg.data_dir.trim().is_empty() {
         PathBuf::from(".")
@@ -1491,17 +1505,17 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         remote.as_ref().map(|remote| {
             let sandbox = remote.probe_sandbox();
             match &sandbox {
-                hearth_tool::RemoteSandbox::Bubblewrap { .. } => {
+                agent_evolution_tool::RemoteSandbox::Bubblewrap { .. } => {
                     let _ = writeln!(
                         stderr,
-                        "hearth web: remote sandbox on {}: bubblewrap, workspace-write",
+                        "agent-evolution web: remote sandbox on {}: bubblewrap, workspace-write",
                         remote.target()
                     );
                 }
-                hearth_tool::RemoteSandbox::Unavailable { reason } => {
+                agent_evolution_tool::RemoteSandbox::Unavailable { reason } => {
                     let _ = writeln!(
                         stderr,
-                        "hearth web: remote sandbox unavailable on {}: {reason}; shell will refuse to run",
+                        "agent-evolution web: remote sandbox unavailable on {}: {reason}; shell will refuse to run",
                         remote.target()
                     );
                 }
@@ -1522,7 +1536,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // The terminal and every session's tool set already share this enforcer.
     // The maintenance panel uses the same one for git, so a worktree action is
     // constrained exactly like the model's `worktree` call.
-    let exec_sandbox: Option<Arc<dyn hearth_exec::Sandbox>> =
+    let exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>> =
         Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)));
     let mut server_options = ServerOptions {
         addr: opts.addr.trim().to_string(),
@@ -1542,18 +1556,18 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         } else if let Some(remote) = remote_terminal {
             Some(Arc::new(move |_session: &str| {
                 Arc::new(crate::terminal::RemoteTerminal::new(remote.clone()))
-                    as Arc<dyn hearth_server::api::TerminalRunner>
+                    as Arc<dyn agent_evolution_server::api::TerminalRunner>
             }))
         } else {
             let enforcer = Arc::clone(&enforcer);
             Some(Arc::new(move |_session: &str| {
                 Arc::new(crate::terminal::Terminal::new(Arc::clone(&enforcer)))
-                    as Arc<dyn hearth_server::api::TerminalRunner>
+                    as Arc<dyn agent_evolution_server::api::TerminalRunner>
             }))
         },
         // A snapshot, not a query: plugins are loaded once, so what the model
         // can reach does not change while this process runs. Discovering it here
-        // keeps `hearth-server` free of the four crates that would be needed.
+        // keeps `agent-evolution-server` free of the four crates that would be needed.
         capabilities: crate::capabilities::report(
             &cfg,
             &crate::capabilities::Facts {
@@ -1571,12 +1585,12 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // including the configured base URL, and never mutates anything; the
         // server only owns the HTTP response.
         doctor_admin: Some(std::sync::Arc::new(crate::doctoradmin::DoctorAdmin)
-            as hearth_server::doctor_route::AdminHandle),
+            as agent_evolution_server::doctor_route::AdminHandle),
         // The derived index. The CLI resolves the data directory and runs the
-        // same commands as `hearth index`; the server never opens SQLite.
+        // same commands as `agent-evolution index`; the server never opens SQLite.
         index_admin: Some(
             std::sync::Arc::new(crate::indexadmin::IndexAdmin::default())
-                as hearth_server::index_route::AdminHandle,
+                as agent_evolution_server::index_route::AdminHandle,
         ),
         // The write half of the same panel. It owns `config.json` and the token
         // file; the server only sees the trait and never learns either path.
@@ -1584,21 +1598,22 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
             std::sync::Arc::new(crate::provideradmin::ProviderAdmin::new(
                 config_path,
                 cfg.clone(),
-            )) as hearth_server::providers_route::AdminHandle,
+            )) as agent_evolution_server::providers_route::AdminHandle,
         ),
         // The same boundary for worktrees and checkpoints: the CLI owns the
         // process runner and snapshot bodies; the server only sees the trait.
         maintenance_admin: Some(std::sync::Arc::new(crate::maintenance::Maintenance::new(
             data_dir.clone(),
             exec_sandbox.clone(),
-        )) as hearth_server::maintenance_route::AdminHandle),
+        ))
+            as agent_evolution_server::maintenance_route::AdminHandle),
         // Prompting a child and dispatching a team re-enter this same binary.
         // A process that cannot find itself still serves every read route; the
         // two writes answer 501 rather than guessing another executable.
         control_admin: crate::control::Control::new(data_dir.clone())
             .ok()
             .map(|control| {
-                std::sync::Arc::new(control) as hearth_server::control_route::AdminHandle
+                std::sync::Arc::new(control) as agent_evolution_server::control_route::AdminHandle
             }),
         // The packs this process can run, handed over for the same reason as
         // `capabilities`. The catalog carries no prompt body: the prompt belongs
@@ -1616,7 +1631,8 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // The same enforcer the terminal installs, handed to each session's tool set.
     // It was built above because the maintenance panel also uses it.
     let cfg = Arc::new(cfg);
-    let server_slot: Arc<Mutex<Option<Arc<hearth_server::Server>>>> = Arc::new(Mutex::new(None));
+    let server_slot: Arc<Mutex<Option<Arc<agent_evolution_server::Server>>>> =
+        Arc::new(Mutex::new(None));
     {
         let slot = Arc::clone(&server_slot);
         let provider = Arc::clone(&provider);
@@ -1661,7 +1677,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         }));
     }
 
-    let server = match hearth_server::Server::new(server_options) {
+    let server = match agent_evolution_server::Server::new(server_options) {
         Ok(server) => Arc::new(server),
         Err(e) => return runtime_error(stderr, &format!("server: {}", e.message())),
     };
@@ -1715,14 +1731,14 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
             for open in &recovered {
                 let _ = writeln!(
                     stderr,
-                    "hearth web: recovered session {}: closed turn {} ({} step(s)) a dead process left open (workspace {})",
+                    "agent-evolution web: recovered session {}: closed turn {} ({} step(s)) a dead process left open (workspace {})",
                     open.session_id, open.turn, open.steps, open.workspace
                 );
             }
             if !recovered.is_empty() {
                 let _ = writeln!(
                     stderr,
-                    "hearth web: recovered {} unfinished turn(s); each session can retry it from the browser",
+                    "agent-evolution web: recovered {} unfinished turn(s); each session can retry it from the browser",
                     recovered.len()
                 );
             }
@@ -1740,13 +1756,13 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     let session: CreateSessionResponse = loop {
         match server.create_session(&request) {
             Ok(response) => break response,
-            Err(e) if e.kind() == hearth_core::ErrorKind::Conflict && !retried => {
+            Err(e) if e.kind() == agent_evolution_core::ErrorKind::Conflict && !retried => {
                 retried = true;
                 match recover_conflicting_session(&server, &data_dir, &workspace_str) {
                     Ok(Some((old_id, turn, steps))) => {
                         let _ = writeln!(
                             stderr,
-                            "hearth web: recovered session {old_id}: closed turn {turn} ({steps} step(s)) a dead process left open"
+                            "agent-evolution web: recovered session {old_id}: closed turn {turn} ({steps} step(s)) a dead process left open"
                         );
                     }
                     Ok(None) => {
@@ -1776,7 +1792,7 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         Ok(Some((turn, steps))) => {
             let _ = writeln!(
                 stderr,
-                "hearth web: recovered session {session_id}: closed turn {turn} ({steps} step(s)) a dead process left open"
+                "agent-evolution web: recovered session {session_id}: closed turn {turn} ({steps} step(s)) a dead process left open"
             );
         }
         Ok(None) => {
@@ -1793,14 +1809,14 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     let base_url = format!("http://{bound_addr}");
     let open_url = format!("{base_url}/?token={}#/s/{session_id}", server.token());
 
-    let _ = writeln!(stderr, "hearth web: serving {base_url}");
+    let _ = writeln!(stderr, "agent-evolution web: serving {base_url}");
     let _ = writeln!(
         stderr,
-        "hearth web: session={session_id} model={model} workspace={workspace_str} sandbox={} approve={} workbench={workbench}",
+        "agent-evolution web: session={session_id} model={model} workspace={workspace_str} sandbox={} approve={} workbench={workbench}",
         sandbox.as_str(),
         approve.as_str()
     );
-    let _ = writeln!(stderr, "hearth web: open {open_url}");
+    let _ = writeln!(stderr, "agent-evolution web: open {open_url}");
 
     let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
     let signals = Arc::new(AtomicUsize::new(0));
@@ -1872,7 +1888,8 @@ mod tests {
     /// create one.
     #[test]
     fn diagnostics_go_to_a_file_and_not_to_stderr() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-notes-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-web-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
@@ -1885,9 +1902,12 @@ mod tests {
         note_diagnostics(&dir, &["skill: root missing".to_string()]);
         note_diagnostics(&dir, &["mcp server skipped: boom".to_string()]);
         let text = std::fs::read_to_string(dir.join("web.log")).expect("diagnostics file");
-        assert!(text.contains("hearth web: skill: root missing"), "{text}");
         assert!(
-            text.contains("hearth web: mcp server skipped: boom"),
+            text.contains("agent-evolution web: skill: root missing"),
+            "{text}"
+        );
+        assert!(
+            text.contains("agent-evolution web: mcp server skipped: boom"),
             "{text}"
         );
         assert_eq!(
@@ -1913,8 +1933,8 @@ mod tests {
     #[test]
     fn verbatim_workspace_is_plain_for_child_processes() {
         assert_eq!(
-            plain_workspace(std::path::PathBuf::from(r"\\?\E:\work\hearth")),
-            std::path::PathBuf::from(r"E:\work\hearth"),
+            plain_workspace(std::path::PathBuf::from(r"\\?\E:\work\agent-evolution")),
+            std::path::PathBuf::from(r"E:\work\agent-evolution"),
         );
         assert_eq!(
             plain_workspace(std::path::PathBuf::from(r"\\?\UNC\server\share\work")),
@@ -2019,9 +2039,9 @@ mod tests {
         text: Option<String>,
     }
 
-    impl hearth_llm::Stream for FixedStream {
-        fn recv(&mut self) -> Result<Option<hearth_llm::Delta>> {
-            Ok(self.text.take().map(|text| hearth_llm::Delta {
+    impl agent_evolution_llm::Stream for FixedStream {
+        fn recv(&mut self) -> Result<Option<agent_evolution_llm::Delta>> {
+            Ok(self.text.take().map(|text| agent_evolution_llm::Delta {
                 text,
                 ..Default::default()
             }))
@@ -2030,7 +2050,10 @@ mod tests {
     }
 
     impl Provider for FixedProvider {
-        fn stream(&self, _request: &hearth_llm::Request) -> Result<Box<dyn hearth_llm::Stream>> {
+        fn stream(
+            &self,
+            _request: &agent_evolution_llm::Request,
+        ) -> Result<Box<dyn agent_evolution_llm::Stream>> {
             Ok(Box::new(FixedStream {
                 text: Some(self.0.clone()),
             }))
@@ -2046,9 +2069,9 @@ mod tests {
         text: Option<String>,
     }
 
-    impl hearth_llm::Stream for TurnAndMemoryStream {
-        fn recv(&mut self) -> Result<Option<hearth_llm::Delta>> {
-            Ok(self.text.take().map(|text| hearth_llm::Delta {
+    impl agent_evolution_llm::Stream for TurnAndMemoryStream {
+        fn recv(&mut self) -> Result<Option<agent_evolution_llm::Delta>> {
+            Ok(self.text.take().map(|text| agent_evolution_llm::Delta {
                 text,
                 ..Default::default()
             }))
@@ -2057,7 +2080,10 @@ mod tests {
     }
 
     impl Provider for TurnAndMemoryProvider {
-        fn stream(&self, request: &hearth_llm::Request) -> Result<Box<dyn hearth_llm::Stream>> {
+        fn stream(
+            &self,
+            request: &agent_evolution_llm::Request,
+        ) -> Result<Box<dyn agent_evolution_llm::Stream>> {
             let system = request
                 .messages
                 .first()
@@ -2090,12 +2116,15 @@ mod tests {
     /// projection. Nothing is deferred to the next turn.
     #[test]
     fn web_compaction_folds_closed_turns_into_one_summary() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-compact-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-web-compact-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -2156,7 +2185,9 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
@@ -2220,12 +2251,13 @@ mod tests {
     /// gains no account of it.
     #[test]
     fn web_compaction_refuses_an_empty_summary() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-empty-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-web-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -2267,7 +2299,9 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
@@ -2290,12 +2324,13 @@ mod tests {
     /// timer or a background thread: `run_turn` simply asks after it is done.
     #[test]
     fn a_message_queued_by_another_process_is_drained_after_the_turn() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-drain-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-web-drain-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -2318,13 +2353,13 @@ mod tests {
             server.append_event(session, &event).expect("open turn");
         }
         // Somebody else asks for work to happen after this turn.
-        let queued = hearth_agent::inbox::Msg::new("work from another process")
+        let queued = agent_evolution_agent::inbox::Msg::new("work from another process")
             .expect("message id")
             .with_source("cli");
-        let empty = hearth_agent::inbox::fold(&[]);
-        let enqueue = hearth_agent::inbox::enqueue(
+        let empty = agent_evolution_agent::inbox::fold(&[]);
+        let enqueue = agent_evolution_agent::inbox::enqueue(
             session,
-            hearth_agent::inbox::Target::NextTurn,
+            agent_evolution_agent::inbox::Target::NextTurn,
             &empty,
             &queued,
         );
@@ -2342,7 +2377,9 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
@@ -2366,7 +2403,7 @@ mod tests {
             asked.contains(&"work from another process"),
             "the drained prompt must reach the model, saw {asked:?}"
         );
-        let left = hearth_agent::inbox::fold(&events);
+        let left = agent_evolution_agent::inbox::fold(&events);
         assert!(
             left.is_empty(),
             "a drained queue must be empty afterwards, saw {left:?}"
@@ -2380,13 +2417,15 @@ mod tests {
     /// a worker thread, so the test polls for the file instead of joining it.
     #[test]
     fn a_web_turn_extracts_memory_after_the_answer() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-web-memory-extract-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-web-memory-extract-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -2424,7 +2463,9 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
@@ -2445,16 +2486,16 @@ mod tests {
         }
         let log = std::fs::read_to_string(&path).expect("auto-extracted memory file");
         assert!(log.contains("提交信息一律用中文"), "{log}");
-        let list = hearth_server::memory_route::report(
+        let list = agent_evolution_server::memory_route::report(
             &dir,
-            hearth_protocol::memory_scope::PROJECT,
+            agent_evolution_protocol::memory_scope::PROJECT,
             &dir.to_string_lossy(),
         )
         .expect("memory report");
         assert_eq!(list.entries.len(), 1);
         assert_eq!(
             list.entries[0].scope,
-            hearth_protocol::memory_scope::PROJECT
+            agent_evolution_protocol::memory_scope::PROJECT
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2541,12 +2582,15 @@ mod tests {
     /// plugins are dialled once per session instead of once per message.
     #[test]
     fn a_session_keeps_one_agent_across_turns() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-resident-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-web-resident-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -2575,7 +2619,9 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
@@ -2622,7 +2668,7 @@ mod tests {
     #[test]
     fn a_dead_turns_open_turn_is_recovered_once() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-web-recover-{}-{}",
+            "agent-evolution-web-recover-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2630,7 +2676,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let server = hearth_server::Server::new(ServerOptions {
+        let server = agent_evolution_server::Server::new(ServerOptions {
             addr: "127.0.0.1:0".to_string(),
             data_dir: dir.clone(),
             version: "test".to_string(),
@@ -2691,7 +2737,7 @@ mod tests {
     #[test]
     fn startup_sweep_closes_every_dead_open_turn_but_not_a_live_one() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-web-sweep-{}-{}",
+            "agent-evolution-web-sweep-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2699,7 +2745,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let server = hearth_server::Server::new(ServerOptions {
+        let server = agent_evolution_server::Server::new(ServerOptions {
             addr: "127.0.0.1:0".to_string(),
             data_dir: dir.clone(),
             version: "test".to_string(),
@@ -2780,7 +2826,7 @@ mod tests {
     #[test]
     fn a_crashed_session_is_found_by_workspace_and_recovered() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-web-conflict-{}-{}",
+            "agent-evolution-web-conflict-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2788,7 +2834,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let server = hearth_server::Server::new(ServerOptions {
+        let server = agent_evolution_server::Server::new(ServerOptions {
             addr: "127.0.0.1:0".to_string(),
             data_dir: dir.clone(),
             version: "test".to_string(),
@@ -2860,7 +2906,7 @@ mod tests {
     #[test]
     fn recovery_refuses_a_live_hosts_turn() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-web-recover-live-{}-{}",
+            "agent-evolution-web-recover-live-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2868,7 +2914,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let server = hearth_server::Server::new(ServerOptions {
+        let server = agent_evolution_server::Server::new(ServerOptions {
             addr: "127.0.0.1:0".to_string(),
             data_dir: dir.clone(),
             version: "test".to_string(),
@@ -2894,7 +2940,7 @@ mod tests {
         let live = SessionLease::acquire(&dir, session).expect("live host lease");
         let conflict =
             recover_open_turn(&server, &dir, session).expect_err("live host must refuse");
-        assert_eq!(conflict.kind(), hearth_core::ErrorKind::Conflict);
+        assert_eq!(conflict.kind(), agent_evolution_core::ErrorKind::Conflict);
         assert!(
             ensure_session_available(&dir, session).is_err(),
             "starting a second web UI over a live host must fail"
@@ -2922,7 +2968,7 @@ mod tests {
     #[test]
     fn a_second_host_cannot_claim_a_live_session() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-web-lease-{}-{}",
+            "agent-evolution-web-lease-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2932,7 +2978,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -2968,7 +3014,7 @@ mod tests {
                     data_dir: dir.clone(),
                     system: String::new(),
                     workbenches: Arc::new(
-                        hearth_workbench::builtin().expect("built-in packs parse"),
+                        agent_evolution_workbench::builtin().expect("built-in packs parse"),
                     ),
                     selected: crate::workbenches::DEFAULT_SLUG.to_string(),
                 },
@@ -2984,7 +3030,7 @@ mod tests {
             Ok(_) => panic!("a live lease must refuse a second host"),
             Err(error) => error,
         };
-        assert_eq!(refused.kind(), hearth_core::ErrorKind::Conflict);
+        assert_eq!(refused.kind(), agent_evolution_core::ErrorKind::Conflict);
         assert_eq!(
             second.host_builds.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -3011,12 +3057,13 @@ mod tests {
     /// them rather than starting a second history.
     #[test]
     fn a_capacity_limit_evicts_and_rebuilds_a_session() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-evict-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-web-evict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -3050,7 +3097,9 @@ mod tests {
                 cfg: Arc::new(cfg),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );
@@ -3124,12 +3173,13 @@ mod tests {
     /// answers nothing, and the log says the operator stopped it.
     #[test]
     fn a_cancelled_turn_does_not_cancel_the_next_one() {
-        let dir = std::env::temp_dir().join(format!("hearth-web-reset-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-web-reset-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let server = Arc::new(
-            hearth_server::Server::new(ServerOptions {
+            agent_evolution_server::Server::new(ServerOptions {
                 addr: "127.0.0.1:0".to_string(),
                 data_dir: dir.clone(),
                 version: "test".to_string(),
@@ -3158,7 +3208,9 @@ mod tests {
                 cfg: Arc::new(Config::default()),
                 data_dir: dir.clone(),
                 system: String::new(),
-                workbenches: Arc::new(hearth_workbench::builtin().expect("built-in packs parse")),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
                 selected: crate::workbenches::DEFAULT_SLUG.to_string(),
             },
         );

@@ -95,6 +95,6 @@ pub(crate) fn clip_bytes(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);
     }
-    let cut = hearth_core::text::truncate_utf8(text, max);
+    let cut = agent_evolution_core::text::truncate_utf8(text, max);
     (cut.to_owned(), true)
 }

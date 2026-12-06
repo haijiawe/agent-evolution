@@ -1,5 +1,5 @@
-//! The ten measurements. All session work goes through hearth-core and
-//! hearth-session; everything else is std plus the workspace's JSON door.
+//! The ten measurements. All session work goes through agent-evolution-core and
+//! agent-evolution-session; everything else is std plus the workspace's JSON door.
 //!
 //! A "phase" is one timing sample. `value` is the fastest phase, and
 //! `p50`/`p95` are computed over all phases (see `stats`).
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hearth_core::{Error, ErrorKind, Event, EventType};
-use hearth_session::{Options, Projection, Store};
+use agent_evolution_core::{Error, ErrorKind, Event, EventType};
+use agent_evolution_session::{Options, Projection, Store};
 use serde_json::json;
 
 use crate::baseline::MetricRow;
@@ -29,7 +29,7 @@ pub const RT_PHASES: usize = 20;
 pub const RT_OPS_PER_PHASE: usize = 1000;
 /// Each metric is measured in two independent child processes and the better
 /// result is kept. A single run where the desktop's antivirus, indexer or
-/// installer stalls every file read is environment noise, not a Hearth
+/// installer stalls every file read is environment noise, not a Agent Evolution
 /// regression; a real regression shows up in both attempts.
 pub const ATTEMPTS: usize = 2;
 pub const RUNTIME_BUDGET: Duration = Duration::from_secs(60);
@@ -53,44 +53,46 @@ fn temp_dir(tag: &str) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("hearth-bench-{tag}-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "agent-evolution-bench-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir)
         .map_err(|e| format!("bench: cannot create temp dir {}: {e}", dir.display()))?;
     Ok(dir)
 }
 
-/// Build `hearth-cli` and return the exact executable path cargo reports.
-/// Guessing `target/release/hearth` would break under a custom CARGO_TARGET_DIR
+/// Build `agent-evolution-cli` and return the exact executable path cargo reports.
+/// Guessing `target/release/agent-evolution` would break under a custom CARGO_TARGET_DIR
 /// (this repository uses an ASCII target dir outside the source tree).
-pub fn find_hearth_binary(root: &Path) -> Result<PathBuf, String> {
+pub fn find_agent_evolution_binary(root: &Path) -> Result<PathBuf, String> {
     let mut command = Command::new("cargo");
     command
         .args([
             "build",
             "--release",
             "-p",
-            "hearth-cli",
+            "agent-evolution-cli",
             "--message-format=json",
         ])
         .current_dir(root);
     // Network policy belongs to the caller, not to the harness: a hosted
     // runner starts with an empty registry and must be allowed to download,
-    // while the offline development box sets `HEARTH_BENCH_OFFLINE=1`. Passing
+    // while the offline development box sets `AGENT_EVOLUTION_BENCH_OFFLINE=1`. Passing
     // `--offline` unconditionally is how the first bench workflow died with
     // "failed to download aho-corasick ... --offline was specified".
     if matches!(
-        std::env::var("HEARTH_BENCH_OFFLINE").as_deref(),
+        std::env::var("AGENT_EVOLUTION_BENCH_OFFLINE").as_deref(),
         Ok("1") | Ok("true")
     ) {
         command.arg("--offline");
     }
     let output = command
         .output()
-        .map_err(|e| format!("bench: cannot run cargo build hearth-cli: {e}"))?;
+        .map_err(|e| format!("bench: cannot run cargo build agent-evolution-cli: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "bench: cargo build hearth-cli failed: {}",
+            "bench: cargo build agent-evolution-cli failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -107,10 +109,10 @@ pub fn find_hearth_binary(root: &Path) -> Result<PathBuf, String> {
             }
         }
     }
-    Err("bench: cargo build did not report a hearth executable".to_string())
+    Err("bench: cargo build did not report a agent-evolution executable".to_string())
 }
 
-/// 20 cold `hearth --version` launches, one per phase. One unrecorded launch
+/// 20 cold `agent-evolution --version` launches, one per phase. One unrecorded launch
 /// first lets Windows Defender scan a freshly built binary; without it the
 /// first run after every rebuild reported 9–10 ms and failed a 6.4 ms baseline.
 /// Unit: ms (lower better).
@@ -120,10 +122,10 @@ pub fn version_startup(binary: &Path) -> Result<Stat, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| format!("bench: warm up hearth --version: {e}"))?;
+        .map_err(|e| format!("bench: warm up agent-evolution --version: {e}"))?;
     if !warm.status.success() {
         return Err(format!(
-            "bench: warm-up hearth --version exited {}",
+            "bench: warm-up agent-evolution --version exited {}",
             warm.status
         ));
     }
@@ -135,9 +137,12 @@ pub fn version_startup(binary: &Path) -> Result<Stat, String> {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .output()
-                .map_err(|e| format!("bench: launch hearth --version: {e}"))?;
+                .map_err(|e| format!("bench: launch agent-evolution --version: {e}"))?;
             if !output.status.success() {
-                return Err(format!("bench: hearth --version exited {}", output.status));
+                return Err(format!(
+                    "bench: agent-evolution --version exited {}",
+                    output.status
+                ));
             }
             Ok(())
         })?;
@@ -207,7 +212,7 @@ pub fn session_append_batch() -> Result<Stat, String> {
 /// stay near the batched one, and the gate fails if it drifts back toward the
 /// per-event rate.
 pub fn session_append_shipped() -> Result<Stat, String> {
-    let options = hearth_session::Options::default();
+    let options = agent_evolution_session::Options::default();
     append_throughput(
         "shipped",
         options.sync_every,
@@ -380,7 +385,7 @@ fn make_turn_facts_log(path: &Path, session: &str, turn: u32) -> Result<(), Stri
 }
 
 /// 10,000 events folded into one turn's usage, approvals and no-approver flag
-/// by the shipped `hearth_agent::turn_facts` path. Unit: events/sec.
+/// by the shipped `agent_evolution_agent::turn_facts` path. Unit: events/sec.
 pub fn session_turn_facts_10k() -> Result<Stat, String> {
     let dir = temp_dir("turn-facts")?;
     let path = dir.join("log.jsonl");
@@ -396,7 +401,7 @@ pub fn session_turn_facts_10k() -> Result<Stat, String> {
     let mut samples = Vec::with_capacity(PHASES);
     for _ in 0..PHASES {
         let elapsed_ms = stats::measure_phase(|| {
-            let facts = hearth_agent::turn_facts(&store, 1, "no_approver");
+            let facts = agent_evolution_agent::turn_facts(&store, 1, "no_approver");
             if facts.usage.input_tokens != 200
                 || facts.usage.output_tokens != 100
                 || facts.approvals.len() != 100
@@ -418,7 +423,7 @@ pub fn session_turn_facts_10k() -> Result<Stat, String> {
     Ok(stats::make_stat(&samples, "events/sec"))
 }
 
-/// 10,000 events read back through hearth-session in phase. Unit: events/sec.
+/// 10,000 events read back through agent-evolution-session in phase. Unit: events/sec.
 pub fn session_replay_10k() -> Result<Stat, String> {
     let dir = temp_dir("replay")?;
     let path = dir.join("log.jsonl");
@@ -521,7 +526,7 @@ pub fn session_inbox_10k() -> Result<Stat, String> {
     let mut samples = Vec::with_capacity(PHASES);
     for _ in 0..PHASES {
         let elapsed_ms = stats::measure_phase(|| {
-            let inbox = hearth_agent::InboxCursor::new()
+            let inbox = agent_evolution_agent::InboxCursor::new()
                 .pending(&store)
                 .map_err(|e| format!("bench: fold pending: {e}"))?;
             if !inbox.is_empty() {
@@ -591,10 +596,10 @@ pub const METRICS: [(&str, &str); 10] = [
 ];
 
 /// Measure exactly one metric. This is the child half of process isolation:
-/// each metric runs in a fresh `hearth-bench`, so a previous metric's writes,
+/// each metric runs in a fresh `agent-evolution-bench`, so a previous metric's writes,
 /// page cache or disk queue cannot decide this one's number.
 ///
-/// `HEARTH_BENCH_BINARY` is set by the parent to the path it already built;
+/// `AGENT_EVOLUTION_BENCH_BINARY` is set by the parent to the path it already built;
 /// when run by hand, `version_startup` falls back to building it.
 pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
     let unit = METRICS
@@ -613,9 +618,9 @@ pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
         })?;
     let stat = match name {
         "version_startup" => {
-            let binary = match std::env::var_os("HEARTH_BENCH_BINARY") {
+            let binary = match std::env::var_os("AGENT_EVOLUTION_BENCH_BINARY") {
                 Some(path) if Path::new(&path).is_file() => PathBuf::from(path),
-                _ => find_hearth_binary(root)?,
+                _ => find_agent_evolution_binary(root)?,
             };
             version_startup(&binary)?
         }
@@ -644,7 +649,7 @@ pub fn run_metric(name: &str, root: &Path) -> Result<MetricRow, String> {
 pub fn run_all(root: &Path) -> Result<Vec<MetricRow>, String> {
     // Build once here, outside every metric's clock; the children inherit the
     // path and never pay for `cargo build` inside a measurement.
-    let binary = find_hearth_binary(root)?;
+    let binary = find_agent_evolution_binary(root)?;
     let executable = std::env::current_exe()
         .map_err(|e| format!("bench: cannot resolve the bench executable: {e}"))?;
     let started = Instant::now();
@@ -683,7 +688,7 @@ fn run_metric_child(
     let output = Command::new(executable)
         .arg("-metric")
         .arg(name)
-        .env("HEARTH_BENCH_BINARY", binary)
+        .env("AGENT_EVOLUTION_BENCH_BINARY", binary)
         .current_dir(root)
         .output()
         .map_err(|e| format!("bench: cannot launch the {name} child: {e}"))?;

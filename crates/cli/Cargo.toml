@@ -1,41 +1,41 @@
 [package]
-name = "hearth-cli"
-description = "the hearth binary: argument parsing, help, doctor"
+name = "agent-evolution-cli"
+description = "the agent-evolution binary: argument parsing, help, doctor"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "hearth"
+name = "agent-evolution"
 path = "src/main.rs"
 
 [dependencies]
-hearth-core = { path = "../core" }
-hearth-exec = { path = "../exec" }
-hearth-config = { path = "../config" }
-hearth-sandbox = { path = "../sandbox" }
-hearth-llm = { path = "../llm" }
-hearth-session = { path = "../session" }
-hearth-agent = { path = "../agent" }
-hearth-tool = { path = "../tool" }
-hearth-net = { path = "../net" }
-hearth-server = { path = "../server" }
-hearth-protocol = { path = "../protocol" }
-hearth-store = { path = "../store" }
-hearth-import = { path = "../import" }
-hearth-mcp = { path = "../mcp" }
-hearth-skill = { path = "../skill" }
-hearth-subagent = { path = "../subagent" }
-hearth-goal = { path = "../goal" }
-hearth-schedule = { path = "../schedule" }
-hearth-plugin = { path = "../plugin" }
-hearth-experts = { path = "../experts" }
-hearth-workbench = { path = "../workbench" }
-hearth-team = { path = "../team" }
-hearth-market = { path = "../market" }
-hearth-context = { path = "../context" }
-hearth-runtime = { path = "../runtime" }
+agent-evolution-core = { path = "../core" }
+agent-evolution-exec = { path = "../exec" }
+agent-evolution-config = { path = "../config" }
+agent-evolution-sandbox = { path = "../sandbox" }
+agent-evolution-llm = { path = "../llm" }
+agent-evolution-session = { path = "../session" }
+agent-evolution-agent = { path = "../agent" }
+agent-evolution-tool = { path = "../tool" }
+agent-evolution-net = { path = "../net" }
+agent-evolution-server = { path = "../server" }
+agent-evolution-protocol = { path = "../protocol" }
+agent-evolution-store = { path = "../store" }
+agent-evolution-import = { path = "../import" }
+agent-evolution-mcp = { path = "../mcp" }
+agent-evolution-skill = { path = "../skill" }
+agent-evolution-subagent = { path = "../subagent" }
+agent-evolution-goal = { path = "../goal" }
+agent-evolution-schedule = { path = "../schedule" }
+agent-evolution-plugin = { path = "../plugin" }
+agent-evolution-experts = { path = "../experts" }
+agent-evolution-workbench = { path = "../workbench" }
+agent-evolution-team = { path = "../team" }
+agent-evolution-market = { path = "../market" }
+agent-evolution-context = { path = "../context" }
+agent-evolution-runtime = { path = "../runtime" }
 getrandom.workspace = true
 ctrlc = "3.4"
 serde.workspace = true

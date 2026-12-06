@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use hearth_core::EventType;
+use agent_evolution_core::EventType;
 
 /// The repository root, found from this crate's manifest directory.
 fn root() -> PathBuf {

@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hearth_core::Result as CoreResult;
-pub use hearth_core::{Error, ErrorKind};
+use agent_evolution_core::Result as CoreResult;
+pub use agent_evolution_core::{Error, ErrorKind};
 
 mod buffer;
 mod cmdline;
@@ -68,10 +68,10 @@ pub const ERR_SANDBOX: &str = "exec: sandbox refused the process";
 /// it before starting the child. An enforcer that wraps nothing never reads it,
 /// and the runner deletes it again in that case.
 ///
-/// `hearth-sandbox` declares the same literal — the dependency direction (both
+/// `agent-evolution-sandbox` declares the same literal — the dependency direction (both
 /// sit above core, neither below the other) leaves no crate to share it with,
 /// so `crates/cli` holds a test that the two agree.
-pub const RAW_CMDLINE_ENV: &str = "HEARTH_EXEC_RAW_CMDLINE";
+pub const RAW_CMDLINE_ENV: &str = "AGENT_EVOLUTION_EXEC_RAW_CMDLINE";
 
 /// How long we keep draining a pipe after the child was reaped.
 ///

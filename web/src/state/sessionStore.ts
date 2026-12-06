@@ -8,7 +8,7 @@
 // docs/05-roadmap.md M3 ("no jank while streaming").
 
 import { ApiError, isTransientFailure } from '../api/client';
-import type { HearthApi, OutgoingAttachment } from '../api/client';
+import type { AgentEvolutionApi, OutgoingAttachment } from '../api/client';
 import type { Event } from '../api/events';
 import { latestToolNames } from './capabilities';
 import { latestWrite, turnChangesFrom, type TurnChangeTurn } from './turnChanges';
@@ -84,7 +84,7 @@ export interface SessionViewState {
 }
 
 export interface SessionStoreOptions {
-  api: HearthApi;
+  api: AgentEvolutionApi;
   sessionId: string;
   token: string;
   baseUrl?: string;
@@ -619,7 +619,7 @@ export class SessionStore {
       return false;
     }
     try {
-      // Call through the object: HearthClient's method needs its `this` to
+      // Call through the object: AgentEvolutionClient's method needs its `this` to
       // reach `request`. Extracting it into a local would lose the receiver.
       await api.retryLastTurn(this.options.sessionId);
       return true;

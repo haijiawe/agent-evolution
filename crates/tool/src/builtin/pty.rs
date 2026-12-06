@@ -1,6 +1,6 @@
 //! `pty`: a small number of real terminal sessions.
 //!
-//! The session itself lives in `hearth-exec`; this tool owns the table, the
+//! The session itself lives in `agent-evolution-exec`; this tool owns the table, the
 //! append-only log and the offsets a caller reads by. It is registered only in
 //! `full-access`, because the Windows enforcer cannot install an AppContainer
 //! onto a raw `CreateProcessW` call with a pseudoconsole attribute. Saying that
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hearth_exec::{PtyOptions, PtySession};
+use agent_evolution_exec::{PtyOptions, PtySession};
 use serde_json::{json, Value};
 
 use crate::contract::{Call, Meta, Result as ToolResult, CODE_IO_ERROR, ERR_BAD_ARGS};
@@ -138,7 +138,9 @@ impl PtyTool {
             std::process::id(),
             NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
         );
-        let log_dir = PathBuf::from(&call.workspace).join(".hearth").join("pty");
+        let log_dir = PathBuf::from(&call.workspace)
+            .join(".agent-evolution")
+            .join("pty");
         if let Err(err) = fs::create_dir_all(&log_dir) {
             return ToolResult::error(
                 CODE_IO_ERROR,
@@ -167,7 +169,7 @@ impl PtyTool {
         let sink = Arc::clone(&log_file);
         let sink_bytes = Arc::clone(&log_bytes);
         let sink_truncated = Arc::clone(&log_truncated);
-        let observer: hearth_exec::Observer = Arc::new(move |_stream, bytes| {
+        let observer: agent_evolution_exec::Observer = Arc::new(move |_stream, bytes| {
             if bytes.is_empty() {
                 return;
             }
@@ -207,7 +209,7 @@ impl PtyTool {
             }
         };
         let pid = session.pid();
-        let relative = format!(".hearth/pty/{id}.log");
+        let relative = format!(".agent-evolution/pty/{id}.log");
         sessions.insert(
             id.clone(),
             SessionRecord {
@@ -477,8 +479,8 @@ impl PtyTool {
 }
 
 impl Tool for PtyTool {
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "pty".into(),
             description: "Run a real terminal (Windows ConPTY) when a program needs a TTY instead of pipes. Actions: start, read, write, resize, kill, status, list. Output appends to a workspace log read by byte offset, so a chatty session cannot grow without bound. Sessions are process-local and capped, and only offered in full-access because the Windows sandbox cannot install itself on a pseudoconsole. Prefer shell for ordinary commands."
                 .into(),
@@ -573,7 +575,7 @@ fn row(record: &SessionRecord) -> Value {
         "exitCode": status.exit_code,
         "cols": record.cols,
         "rows": record.rows,
-        "log": format!(".hearth/pty/{}.log", record.id),
+        "log": format!(".agent-evolution/pty/{}.log", record.id),
         "logBytes": record.log_bytes.load(Ordering::Relaxed),
         "logTruncated": record.log_truncated.load(Ordering::Relaxed),
         "killed": record.killed,
@@ -683,7 +685,8 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hearth-pty-{}-{tag}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-pty-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("scratch");
         dir

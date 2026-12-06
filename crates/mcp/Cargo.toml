@@ -1,6 +1,6 @@
 [package]
-name = "hearth-mcp"
-description = "MCP client: stdio and Streamable HTTP transports, with no hearth-internal dependencies"
+name = "agent-evolution-mcp"
+description = "MCP client: stdio and Streamable HTTP transports, with no agent-evolution-internal dependencies"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

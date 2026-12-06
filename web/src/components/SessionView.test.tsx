@@ -1,15 +1,15 @@
 // Turn-control wiring, end to end: the real Composer + SessionStore + SessionView
-// against a fake HearthApi and a fake WebSocket. What the Composer test cannot
+// against a fake AgentEvolutionApi and a fake WebSocket. What the Composer test cannot
 // see live here: the session id on the wire, that a running turn's Enter goes to
 // POST /steer instead of POST /messages, and that a failed steer becomes a
 // visible role="alert" banner without losing the draft.
 //
 // No second harness: mount/flush/waitFor/interact/typeInto all come from
 // test/render.tsx. The fake API is a local object literal because render.tsx has
-// no API fixture (client.ts only says HearthApi exists so tests can fake it).
+// no API fixture (client.ts only says AgentEvolutionApi exists so tests can fake it).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
-import type { HearthApi } from '../api/client';
+import type { AgentEvolutionApi } from '../api/client';
 import type { CancelResponse, EventsPage, SessionDetail } from '../api/types';
 import type { EventEnvelope } from '../api/events';
 import { SessionView } from './SessionView';
@@ -69,8 +69,8 @@ class FakeWebSocket {
   }
 }
 
-function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
-  const base: HearthApi = {
+function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi {
+  const base: AgentEvolutionApi = {
     listSessions: vi.fn(async () => ({ sessions: [] })),
     getSession: vi.fn(async () => sessionDetail),
     events: vi.fn(async () => eventsPage(['session/start'])),
@@ -212,7 +212,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
     runSchedule: vi.fn(async () => ({ tasks: [], path: '', diagnostics: [] })),
     searchWorkspace: vi.fn(async () => ({ query: '', files: 0, truncated: false, hits: [] })),
     searchAll: vi.fn(async () => ({ query: '', sessions: 0, truncated: false, hits: [], diagnostics: [] })),
-    // 计划面板不住在这里，但 HearthApi 是同一张接口：少一个方法 tsc 会红。
+    // 计划面板不住在这里，但 AgentEvolutionApi 是同一张接口：少一个方法 tsc 会红。
     // updatedAtSeq 为 0 是「从没写过计划」，在测试里也是事实而不是失败。
     todos: vi.fn(async () => ({ todos: [], updatedAtSeq: 0 })),
     activity: vi.fn(async () => ({ calls: [] })),
@@ -285,11 +285,11 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
       checkpoints: { checkpoints: [], path: '', diagnostics: [] },
     })),
     discardCheckpoint: vi.fn(async () => ({ checkpoints: [], path: '', diagnostics: [] })),
-    // 改动面板不在会话视图里，但 HearthApi 是同一个接口：少一个方法，这个假实现
+    // 改动面板不在会话视图里，但 AgentEvolutionApi 是同一个接口：少一个方法，这个假实现
     // 就通不过类型检查。空列表在这里是事实，不是失败。
     diff: vi.fn(async () => []),
     revertFile: vi.fn(async () => ({ path: 'src/main.rs', bytes: 0, sha256: '' })),
-    // 记忆面板不住在会话视图里，但 HearthApi 是同一个接口：少一个方法，
+    // 记忆面板不住在会话视图里，但 AgentEvolutionApi 是同一个接口：少一个方法，
     // 这个假实现就通不过类型检查。空列表在这里是事实，不是失败。
     memory: vi.fn(async () => ({ entries: [], path: '' })),
     remember: vi.fn(async () => ({
@@ -314,7 +314,7 @@ function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
   return { ...base, ...overrides };
 }
 
-function mountView(api: HearthApi) {
+function mountView(api: AgentEvolutionApi) {
   // A fresh catalog store that is never started: these tests are about turn
   // controls, so the picker stays on 未记录 and no catalog request is made.
   // filesSlot null is the narrow-window case — no dock, no portal.
@@ -558,7 +558,7 @@ describe('SessionView turn controls', () => {
       abandonButton()?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     await waitFor(() => abandonButton() === undefined);
-    expect(window.localStorage.getItem('hearth.dismissed-turn.sess-1')).toBe('1');
+    expect(window.localStorage.getItem('agent-evolution.dismissed-turn.sess-1')).toBe('1');
     expect(api.retryLastTurn).not.toHaveBeenCalled();
     view.unmount();
 
@@ -845,7 +845,7 @@ describe('正文里的文件链接要落在看得见的地方', () => {
     }));
   }
 
-  function mountWithDock(api: HearthApi, rightOpen: boolean, onToggleRight: () => void) {
+  function mountWithDock(api: AgentEvolutionApi, rightOpen: boolean, onToggleRight: () => void) {
     const slot = document.createElement('div');
     document.body.append(slot);
     const view = mount(

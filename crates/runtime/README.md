@@ -3,9 +3,9 @@ dir: crates/runtime
 layer: L3
 role: reusable agent runtime assembly; owns the bridge, context-tool and wiring modules
 public: [bridges, context_tools, wiring, build, BuildOptions, WiredTools, McpAuth]
-may_import: [hearth-agent, hearth-config, hearth-context, hearth-core, hearth-exec, hearth-experts, hearth-llm, hearth-mcp, hearth-net, hearth-plugin, hearth-session, hearth-skill, hearth-subagent, hearth-team, hearth-tool, hearth-workbench]
+may_import: [agent-evolution-agent, agent-evolution-config, agent-evolution-context, agent-evolution-core, agent-evolution-exec, agent-evolution-experts, agent-evolution-llm, agent-evolution-mcp, agent-evolution-net, agent-evolution-plugin, agent-evolution-session, agent-evolution-skill, agent-evolution-subagent, agent-evolution-team, agent-evolution-tool, agent-evolution-workbench]
 must_not:
-  - import hearth-cli or hearth-server
+  - import agent-evolution-cli or agent-evolution-server
   - own CLI argument parsing or UI state
   - claim a capability that is not registered by the caller
 gate: cargo run -q -p archcheck --offline
@@ -18,7 +18,7 @@ gate: cargo run -q -p archcheck --offline
 sandbox、MCP auth 和可选 memory tool，负责把工具与桥接能力装在一起，供其他宿主复用。
 
 当前已经迁入 `bridges`、`context_tools` 和 `wiring`。CLI 通过 re-export 使用它们，
-所以 `hearth chat`/`hearth web` 的行为不变；下一步是把 `BuildOptions`/`WiredTools`
+所以 `agent-evolution chat`/`agent-evolution web` 的行为不变；下一步是把 `BuildOptions`/`WiredTools`
 改名成更稳定的 `RuntimeOptions`/`Runtime` 门面。
 
 ## 公开面
@@ -34,6 +34,6 @@ sandbox、MCP auth 和可选 memory tool，负责把工具与桥接能力装在�
 
 ## 不要做
 
-- 不要 import `hearth-cli` 或 `hearth-server`；那会把产品壳重新拖回基础层。
+- 不要 import `agent-evolution-cli` 或 `agent-evolution-server`；那会把产品壳重新拖回基础层。
 - 不要在库里解析命令行、弹浏览器 OAuth 或打印到 stderr；这些由宿主适配器做。
 - 不要把 `memory` 直接接到 `server` 的路由上；memory 存储应下沉为独立接口或 L2 crate。

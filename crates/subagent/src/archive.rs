@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use hearth_core::{Error, ErrorKind, EventType, Result};
+use agent_evolution_core::{Error, ErrorKind, EventType, Result};
 
 use crate::authority;
 
@@ -103,12 +103,14 @@ pub fn payload(reason: &str) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_core::{new_id, Event};
+    use agent_evolution_core::{new_id, Event};
     use std::path::PathBuf;
 
     fn scratch(label: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-archive-{label}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-archive-{label}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).expect("sessions dir");
         dir

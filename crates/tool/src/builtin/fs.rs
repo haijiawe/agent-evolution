@@ -127,8 +127,8 @@ impl Tool for FsRead {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_read".into(),
             description: "Read a text file from the workspace and return its raw contents. offset and limit are 1-based inclusive line numbers. Binary files are refused. Example: {\"path\":\"src/main.rs\",\"offset\":200,\"limit\":60}".into(),
             schema: json!({
@@ -232,8 +232,8 @@ impl Tool for FsRead {
 }
 
 impl Tool for FsWrite {
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_write".into(),
             description: "Create or overwrite a file with exactly this content; parents are created and identical bytes are a no-op.".into(),
             schema: json!({
@@ -357,7 +357,7 @@ impl Tool for FsWrite {
 }
 
 impl Tool for FsEdit {
-    fn spec(&self) -> hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
         let idempotency_line = if self.receipts.is_some() {
             "\n\nIdempotency: for an edit whose crash-retry must not apply twice, pass a stable \"idempotencyKey\". The first call records its result under that key; a later call with the same key, path and texts returns the recorded result instead of editing again. If a previous call claimed the key but recorded no result, the tool refuses with `idempotency_ambiguous` — read the file before using a new key. Do not reuse a key for a different edit."
         } else {
@@ -386,7 +386,7 @@ impl Tool for FsEdit {
                 );
             }
         }
-        hearth_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_edit".into(),
             description,
             schema,
@@ -594,8 +594,8 @@ impl Tool for FsGlob {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_glob".into(),
             description: "Find files by name or path pattern. A pattern with no slash matches base names at any depth; ** crosses directories. Sorted, at most 500 matches. Example: {\"pattern\":\"**/*_test.go\",\"path\":\"src\"}".into(),
             schema: json!({
@@ -701,8 +701,8 @@ impl Tool for FsGrep {
         true
     }
 
-    fn spec(&self) -> hearth_llm::ToolSpec {
-        hearth_llm::ToolSpec {
+    fn spec(&self) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
             name: "fs_grep".into(),
             description: "Search file contents line by line and return matches as path:line: text. RE2 syntax is supported (no lookaround or backreferences). Binary files and files over 2 MB are skipped. Example: {\"pattern\":\"func Test\",\"include\":\"*_test.go\"}".into(),
             schema: json!({
@@ -1261,7 +1261,8 @@ mod tests {
 
     /// A scratch workspace, removed by the caller when it is done.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hearth-fs-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-fs-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("scratch dir");
         dir

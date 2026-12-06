@@ -106,7 +106,7 @@ impl Server {
         }
 
         let id = new_session_id().map_err(|error| CreateProblem::Internal(error.to_string()))?;
-        hearth_core::SessionId::parse(&id)
+        agent_evolution_core::SessionId::parse(&id)
             .map_err(|error| CreateProblem::Internal(error.to_string()))?;
         let mut payload = json!({
             "workspace": workspace,
@@ -130,7 +130,7 @@ impl Server {
         let log_path = self.session_path(&id);
         let _slot = self.session_lock(&id);
         let _guard = lock_slot(&_slot);
-        let store = Store::open(&log_path, hearth_session::store::configured())
+        let store = Store::open(&log_path, agent_evolution_session::store::configured())
             .map_err(|error| CreateProblem::Internal(error.to_string()))?;
         let seq = store
             .append(&event)
@@ -445,7 +445,8 @@ impl Server {
         factory: &RunnerFactory,
     ) -> ApiResult<PostMessageResponse> {
         let turn = state.max_turn.max(state.turns) + 1;
-        let (turn_type, turn_payload) = hearth_agent::turn_start_attempt(turn, attempt, retry_of);
+        let (turn_type, turn_payload) =
+            agent_evolution_agent::turn_start_attempt(turn, attempt, retry_of);
         let mut turn_start = Event::new(id, turn_type, Some(turn_payload));
         turn_start.turn = turn;
         let _ = self.append_locked(id, &turn_start);
@@ -627,7 +628,7 @@ impl Server {
                 id,
                 EventType::TURN_END,
                 Some(json!({
-                    "reason": hearth_agent::TURN_INTERRUPTED,
+                    "reason": agent_evolution_agent::TURN_INTERRUPTED,
                     "steps": state.turn_steps,
                 })),
             );
@@ -828,11 +829,11 @@ impl Server {
         if key.len() > MAX_KEY {
             return Err(ApiFailure::bad("the idempotency key is too long"));
         }
-        let body: hearth_protocol::SwitchWorkbenchRequest =
-            self.parse_json(request)?
-                .unwrap_or(hearth_protocol::SwitchWorkbenchRequest {
-                    workbench: String::new(),
-                });
+        let body: agent_evolution_protocol::SwitchWorkbenchRequest = self
+            .parse_json(request)?
+            .unwrap_or(agent_evolution_protocol::SwitchWorkbenchRequest {
+                workbench: String::new(),
+            });
         let slug = body.workbench.trim();
         if slug.is_empty() {
             return Err(ApiFailure::new(
@@ -892,7 +893,7 @@ impl Server {
                 .map(str::to_string);
             return Ok(Response::json(
                 200,
-                &hearth_protocol::SwitchWorkbenchResponse {
+                &agent_evolution_protocol::SwitchWorkbenchResponse {
                     session_id: id.to_string(),
                     workbench: recorded.to_string(),
                     from,
@@ -933,7 +934,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::SwitchWorkbenchResponse {
+            &agent_evolution_protocol::SwitchWorkbenchResponse {
                 session_id: id.to_string(),
                 workbench: slug.to_string(),
                 from,
@@ -953,18 +954,18 @@ impl Server {
     /// token. Stopping a turn is `cancel`, a different verb with its own record.
     pub(super) fn handle_archive(&self, request: &Request, id: &str) -> ApiResult<Response> {
         self.prepare_post(request)?;
-        let body: hearth_protocol::ArchiveSessionRequest =
-            self.parse_json(request)?
-                .unwrap_or(hearth_protocol::ArchiveSessionRequest {
-                    reason: String::new(),
-                });
+        let body: agent_evolution_protocol::ArchiveSessionRequest = self
+            .parse_json(request)?
+            .unwrap_or(agent_evolution_protocol::ArchiveSessionRequest {
+                reason: String::new(),
+            });
         let _slot = self.session_lock(id);
         let _guard = lock_slot(&_slot);
         let state = self.fold_session(id).map_err(fold_failure)?;
         if state.archived {
             return Ok(Response::json(
                 200,
-                &hearth_protocol::ArchiveSessionResponse {
+                &agent_evolution_protocol::ArchiveSessionResponse {
                     session_id: id.to_string(),
                     archived: true,
                     seq: state.last_seq,
@@ -990,7 +991,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::ArchiveSessionResponse {
+            &agent_evolution_protocol::ArchiveSessionResponse {
                 session_id: id.to_string(),
                 archived: true,
                 seq,
@@ -1018,9 +1019,9 @@ impl Server {
     ///   **A missing log is `404`, not a silent success.** A delete that answers
     ///   `204` for an id that never existed teaches a client its typos worked.
     ///
-    /// There is no index to purge here: this crate does not link `hearth-store`,
+    /// There is no index to purge here: this crate does not link `agent-evolution-store`,
     /// and `GET /api/sessions` folds the logs it finds on disk. A caller that
-    /// keeps its own index (`hearth index`) must rebuild it; that is the index
+    /// keeps its own index (`agent-evolution index`) must rebuild it; that is the index
     /// owner's job, not this route's.
     pub(super) fn handle_delete(&self, request: &Request, id: &str) -> ApiResult<Response> {
         self.prepare_post(request)?;
@@ -1051,7 +1052,7 @@ impl Server {
         }
         Ok(Response::json(
             200,
-            &hearth_protocol::DeleteSessionResponse {
+            &agent_evolution_protocol::DeleteSessionResponse {
                 session_id: id.to_string(),
                 deleted: true,
             },
@@ -1083,11 +1084,11 @@ impl Server {
         if key.len() > MAX_KEY {
             return Err(ApiFailure::bad("the idempotency key is too long"));
         }
-        let body: hearth_protocol::RenameSessionRequest =
-            self.parse_json(request)?
-                .unwrap_or(hearth_protocol::RenameSessionRequest {
-                    title: String::new(),
-                });
+        let body: agent_evolution_protocol::RenameSessionRequest = self
+            .parse_json(request)?
+            .unwrap_or(agent_evolution_protocol::RenameSessionRequest {
+                title: String::new(),
+            });
         let title = session_title(body.title.trim());
         if title.is_empty() {
             // A blank title cannot name anything. Refusing it at the door keeps
@@ -1126,7 +1127,7 @@ impl Server {
                 .to_string();
             return Ok(Response::json(
                 200,
-                &hearth_protocol::RenameSessionResponse {
+                &agent_evolution_protocol::RenameSessionResponse {
                     session_id: id.to_string(),
                     title: recorded,
                     seq,
@@ -1149,7 +1150,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::RenameSessionResponse {
+            &agent_evolution_protocol::RenameSessionResponse {
                 session_id: id.to_string(),
                 title,
                 seq,
@@ -1247,7 +1248,7 @@ impl Server {
             let recorded_name = payload.get("name").and_then(Value::as_str).unwrap_or(name);
             return Ok(Response::json(
                 200,
-                &hearth_protocol::CommandResponse {
+                &agent_evolution_protocol::CommandResponse {
                     session_id: id.to_string(),
                     command: recorded.to_string(),
                     name: recorded_name.to_string(),
@@ -1281,7 +1282,7 @@ impl Server {
         })?;
         Ok(Response::json(
             201,
-            &hearth_protocol::CommandResponse {
+            &agent_evolution_protocol::CommandResponse {
                 session_id: id.to_string(),
                 command: command.to_string(),
                 name: name.to_string(),

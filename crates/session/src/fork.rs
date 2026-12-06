@@ -11,7 +11,7 @@
 //! assistant step produced; the projection would have to invent state. Refusing
 //! the request is honest, and `ErrForkPointMidTurn` tells the caller why.
 
-use hearth_core::{new_id, now_millis, Error, ErrorKind, Event, EventType, Result};
+use agent_evolution_core::{new_id, now_millis, Error, ErrorKind, Event, EventType, Result};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};

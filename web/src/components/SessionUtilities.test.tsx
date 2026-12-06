@@ -3,7 +3,7 @@
 // This test pins that split and the scrim's close callback.
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import type { HearthApi } from '../api/client';
+import type { AgentEvolutionApi } from '../api/client';
 import type { ScheduleReport } from '../api/schedules';
 import { SessionUtilities } from './SessionUtilities';
 import { interact, mount, typeInto, waitFor } from '../test/render';
@@ -34,10 +34,10 @@ function report(): ScheduleReport {
   };
 }
 
-function fakeApi(): HearthApi {
+function fakeApi(): AgentEvolutionApi {
   return {
     schedules: async () => report(),
-  } as unknown as HearthApi;
+  } as unknown as AgentEvolutionApi;
 }
 
 describe('SessionUtilities', () => {
@@ -89,7 +89,7 @@ describe('SessionUtilities', () => {
       schedules: async () => report(),
       addSchedule,
       removeSchedule,
-    } as unknown as HearthApi;
+    } as unknown as AgentEvolutionApi;
     const view = mount(
       <SessionUtilities
         api={api}
@@ -159,7 +159,7 @@ describe('SessionUtilities', () => {
         tasks: [{ ...report().tasks[0], runRequestedMs: 99 }],
       })),
       removeSchedule: vi.fn(),
-    } as unknown as HearthApi;
+    } as unknown as AgentEvolutionApi;
     const view = mount(
       <SessionUtilities
         api={api}

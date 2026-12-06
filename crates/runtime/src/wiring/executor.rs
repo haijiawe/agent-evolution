@@ -6,15 +6,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use hearth_config::Config;
-use hearth_llm::ToolSpec;
-use hearth_tool::{Call, Executor, Registry};
+use agent_evolution_config::Config;
+use agent_evolution_llm::ToolSpec;
+use agent_evolution_tool::{Call, Executor, Registry};
 use serde_json::Value;
 
 use super::Notes;
 
 /// A logger that collects diagnostics for the caller to print. Both
-/// `hearth-mcp` and `hearth-subagent` define their own narrow `Logger` trait on
+/// `agent-evolution-mcp` and `agent-evolution-subagent` define their own narrow `Logger` trait on
 /// purpose (neither may depend on a CLI type), so this implements both.
 #[derive(Clone, Default)]
 pub struct NoteLogger {
@@ -36,7 +36,7 @@ impl NoteLogger {
     }
 }
 
-impl hearth_mcp::Logger for NoteLogger {
+impl agent_evolution_mcp::Logger for NoteLogger {
     fn debug(&self, message: &str) {
         // Debug output is protocol chatter; it is only interesting when
         // something is wrong, and then the warning says so.
@@ -48,7 +48,7 @@ impl hearth_mcp::Logger for NoteLogger {
     }
 }
 
-impl hearth_subagent::Logger for NoteLogger {
+impl agent_evolution_subagent::Logger for NoteLogger {
     fn info(&self, message: &str) {
         self.push("subagent", message);
     }
@@ -72,7 +72,7 @@ pub(super) struct ExecutorRunner {
     pub(super) auto_verify: Option<String>,
 }
 
-impl hearth_agent::ToolRunner for ExecutorRunner {
+impl agent_evolution_agent::ToolRunner for ExecutorRunner {
     fn specs(&self) -> Vec<ToolSpec> {
         self.executor.specs()
     }
@@ -85,16 +85,19 @@ impl hearth_agent::ToolRunner for ExecutorRunner {
         self.auto_verify.clone()
     }
 
-    fn run(&self, call: hearth_llm::ToolCall) -> hearth_core::Result<hearth_agent::ToolResult> {
+    fn run(
+        &self,
+        call: agent_evolution_llm::ToolCall,
+    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
         let input = Call::from_tool_call(&call, self.executor.workspace());
         Ok(agent_result(self.executor.run(input)))
     }
 
     fn run_in(
         &self,
-        call: hearth_llm::ToolCall,
+        call: agent_evolution_llm::ToolCall,
         workspace: &str,
-    ) -> hearth_core::Result<hearth_agent::ToolResult> {
+    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
         let input = Call::from_tool_call(&call, workspace);
         Ok(agent_result(
             self.executor
@@ -118,8 +121,8 @@ pub(super) fn auto_verify_group(registry: &Registry, cfg: &Config) -> Option<Str
         .then(|| cfg.verify.only.clone())
 }
 
-pub(super) fn agent_result(out: hearth_tool::Result) -> hearth_agent::ToolResult {
-    hearth_agent::ToolResult {
+pub(super) fn agent_result(out: agent_evolution_tool::Result) -> agent_evolution_agent::ToolResult {
+    agent_evolution_agent::ToolResult {
         output: out.output,
         is_error: out.is_error,
         code: out.code,

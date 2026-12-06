@@ -15,7 +15,7 @@
 //! active line, so an old single-file login keeps working without becoming a
 //! credential another line can borrow. The access token is refreshed lazily by
 //! [`token_source`], which is called once per LLM request: a long-lived
-//! `hearth web` process does not pin an expired token.
+//! `agent-evolution web` process does not pin an expired token.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hearth_config::{Config, OAuthConfig};
+use agent_evolution_config::{Config, OAuthConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -36,7 +36,7 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Refresh five minutes before the reported expiry so a token cannot die
 /// between the expiry check and the provider receiving the request.
 const REFRESH_SKEW_SECS: i64 = 5 * 60;
-const DPAPI_MAGIC: &[u8] = b"HEARTH-DPAPI-1\n";
+const DPAPI_MAGIC: &[u8] = b"AGENT_EVOLUTION-DPAPI-1\n";
 const CHATGPT_AUTH_CLAIM: &str = "https://api.openai.com/auth";
 /// GitHub Copilot names an account host in the short-lived token's `proxy-ep`
 /// parameter. This is the documented individual fallback when it does not.
@@ -65,7 +65,7 @@ const GLM_INTL_BUSINESS: &str = "https://api.z.ai";
 /// The key this CLI creates on the account. It is deliberately different from
 /// DSH's `dsh-glm-coding-plan` so the two clients do not rotate each other's
 /// key.
-const GLM_KEY_NAME: &str = "hearth-glm-coding-plan";
+const GLM_KEY_NAME: &str = "agent-evolution-glm-coding-plan";
 const GLM_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The on-disk token. `expiresAt` is Unix seconds; zero means the provider did
@@ -119,7 +119,7 @@ fn token_paths(cfg: &Config, oauth: &OAuthConfig) -> (PathBuf, Option<PathBuf>) 
         };
         return (path, None);
     }
-    if let Some(line) = hearth_config::subscription::find(&oauth.preset_name()) {
+    if let Some(line) = agent_evolution_config::subscription::find(&oauth.preset_name()) {
         let account = oauth.account.trim();
         let file = if account.is_empty() {
             format!("{}.json", line.id)
@@ -148,7 +148,7 @@ pub struct Runtime {
     /// for the same preset, never a second writable location.
     legacy_file: Option<PathBuf>,
     ca_file: Option<PathBuf>,
-    /// Serializes refresh inside this process. `hearth web` serves one thread per
+    /// Serializes refresh inside this process. `agent-evolution web` serves one thread per
     /// connection, and a rotating provider rejects two refreshes with the same
     /// old refresh token. The lock is per `Runtime`, and every clone shares it.
     refresh_lock: Arc<Mutex<()>>,
@@ -181,8 +181,8 @@ impl Runtime {
     }
 
     /// The catalog entry this runtime was configured from.
-    pub fn line(&self) -> Option<&'static hearth_config::subscription::SubscriptionLine> {
-        hearth_config::subscription::find(&self.preset())
+    pub fn line(&self) -> Option<&'static agent_evolution_config::subscription::SubscriptionLine> {
+        agent_evolution_config::subscription::find(&self.preset())
     }
 
     /// The token file an operator should see: the line's own file, or the
@@ -213,14 +213,14 @@ impl Runtime {
             .lock()
             .map_err(|_| "oauth token lock poisoned".to_string())?;
         // The process mutex makes this cheap; the file lock makes it correct
-        // across `hearth web`, `hearth chat`, and any other process sharing the
+        // across `agent-evolution web`, `agent-evolution chat`, and any other process sharing the
         // same data directory.
         let _file_lock = self.lock_token()?;
         let mut token = self.load_token()?;
         let now = unix_now();
         if token.access_token.is_empty() {
             return Err(format!(
-                "not logged in; run `hearth auth login` (token file {})",
+                "not logged in; run `agent-evolution auth login` (token file {})",
                 self.token_file().display()
             ));
         }
@@ -229,8 +229,10 @@ impl Runtime {
         // its rename; refusing here means that race cannot send one line's
         // bearer to another line's host.
         let token_preset = token.preset.trim();
-        if hearth_config::subscription::canonical_alias(&token_preset.to_ascii_lowercase())
-            != hearth_config::subscription::canonical_alias(&self.preset().to_ascii_lowercase())
+        if agent_evolution_config::subscription::canonical_alias(&token_preset.to_ascii_lowercase())
+            != agent_evolution_config::subscription::canonical_alias(
+                &self.preset().to_ascii_lowercase(),
+            )
         {
             return Err(format!(
                 "the token in {} belongs to {:?}, not {:?}; log in or write a key for this line",
@@ -242,7 +244,7 @@ impl Runtime {
         if token.expires_at > 0 && token.expires_at <= now + 60 {
             if token.refresh_token.is_empty() {
                 return Err(
-                    "access token expired and no refresh token was stored; run `hearth auth login`"
+                    "access token expired and no refresh token was stored; run `agent-evolution auth login`"
                         .to_string(),
                 );
             }
@@ -314,8 +316,8 @@ impl Runtime {
         if token_preset.is_empty() {
             return wanted.is_empty();
         }
-        hearth_config::subscription::canonical_alias(&token_preset)
-            == hearth_config::subscription::canonical_alias(&wanted.to_ascii_lowercase())
+        agent_evolution_config::subscription::canonical_alias(&token_preset)
+            == agent_evolution_config::subscription::canonical_alias(&wanted.to_ascii_lowercase())
     }
 
     /// Remove this line's writable file and the legacy file only when the
@@ -465,11 +467,11 @@ impl Runtime {
         }
     }
 
-    fn http_client(&self) -> std::result::Result<hearth_net::Client, String> {
-        hearth_net::Client::new(hearth_net::ClientOptions {
+    fn http_client(&self) -> std::result::Result<agent_evolution_net::Client, String> {
+        agent_evolution_net::Client::new(agent_evolution_net::ClientOptions {
             timeout: TOKEN_TIMEOUT,
             ca_file: self.ca_file.clone(),
-            ..hearth_net::ClientOptions::default()
+            ..agent_evolution_net::ClientOptions::default()
         })
         .map_err(|err| err.to_string())
     }
@@ -478,7 +480,7 @@ impl Runtime {
         &self,
         url: &str,
         headers: &[(String, String)],
-    ) -> std::result::Result<hearth_net::Response, String> {
+    ) -> std::result::Result<agent_evolution_net::Response, String> {
         self.http_client()?
             .get_with_headers(url, headers)
             .map_err(|err| err.to_string())
@@ -489,7 +491,7 @@ impl Runtime {
         url: &str,
         body: &[u8],
         headers: &[(String, String)],
-    ) -> std::result::Result<hearth_net::Response, String> {
+    ) -> std::result::Result<agent_evolution_net::Response, String> {
         self.http_client()?
             .post_with_headers(url, "application/json", headers, body)
             .map_err(|err| err.to_string())
@@ -499,7 +501,9 @@ impl Runtime {
     /// whole new `auth` block, not an RFC 6749 token response.
     fn refresh_workbuddy(&self, old: &StoredToken) -> std::result::Result<StoredToken, String> {
         if old.refresh_token.trim().is_empty() {
-            return Err("workbuddy refresh token is empty; run `hearth auth login`".to_string());
+            return Err(
+                "workbuddy refresh token is empty; run `agent-evolution auth login`".to_string(),
+            );
         }
         let (backend, domain) = workbuddy_backend_and_domain(old);
         let url = format!("{backend}/v2/plugin/auth/token/refresh");
@@ -599,7 +603,7 @@ impl Runtime {
         &self,
         url: &str,
         body: &str,
-    ) -> std::result::Result<hearth_net::Response, String> {
+    ) -> std::result::Result<agent_evolution_net::Response, String> {
         let response = self.post_form_raw(url, body)?;
         if !response.is_success() {
             return Err(format!(
@@ -618,7 +622,7 @@ impl Runtime {
         &self,
         url: &str,
         body: &str,
-    ) -> std::result::Result<hearth_net::Response, String> {
+    ) -> std::result::Result<agent_evolution_net::Response, String> {
         self.post_raw(url, "application/x-www-form-urlencoded", body.as_bytes())
     }
 
@@ -626,7 +630,7 @@ impl Runtime {
         &self,
         url: &str,
         body: &[u8],
-    ) -> std::result::Result<hearth_net::Response, String> {
+    ) -> std::result::Result<agent_evolution_net::Response, String> {
         self.post_raw(url, "application/json", body)
     }
 
@@ -635,11 +639,11 @@ impl Runtime {
         url: &str,
         content_type: &str,
         body: &[u8],
-    ) -> std::result::Result<hearth_net::Response, String> {
-        let client = hearth_net::Client::new(hearth_net::ClientOptions {
+    ) -> std::result::Result<agent_evolution_net::Response, String> {
+        let client = agent_evolution_net::Client::new(agent_evolution_net::ClientOptions {
             timeout: TOKEN_TIMEOUT,
             ca_file: self.ca_file.clone(),
-            ..hearth_net::ClientOptions::default()
+            ..agent_evolution_net::ClientOptions::default()
         })
         .map_err(|err| err.to_string())?;
         client
@@ -675,7 +679,9 @@ impl Runtime {
         let pkce_challenge = if pkce_verifier.is_empty() {
             String::new()
         } else {
-            base64url(&hearth_core::sha256_bytes(pkce_verifier.as_bytes()))
+            base64url(&agent_evolution_core::sha256_bytes(
+                pkce_verifier.as_bytes(),
+            ))
         };
         if !pkce_challenge.is_empty() {
             fields.push(("code_challenge", pkce_challenge.as_str()));
@@ -768,10 +774,10 @@ impl Runtime {
         if url.is_empty() {
             return Err("oauth.copilotTokenUrl is empty".to_string());
         }
-        let client = hearth_net::Client::new(hearth_net::ClientOptions {
+        let client = agent_evolution_net::Client::new(agent_evolution_net::ClientOptions {
             timeout: TOKEN_TIMEOUT,
             ca_file: self.ca_file.clone(),
-            ..hearth_net::ClientOptions::default()
+            ..agent_evolution_net::ClientOptions::default()
         })
         .map_err(|err| err.to_string())?;
         let response = client
@@ -1166,7 +1172,7 @@ impl Runtime {
     }
 }
 
-/// A per-request token provider for `hearth_llm::Options`.
+/// A per-request token provider for `agent_evolution_llm::Options`.
 pub fn token_source(
     cfg: &Config,
 ) -> Option<Arc<dyn Fn() -> std::result::Result<String, String> + Send + Sync>> {
@@ -1263,22 +1269,22 @@ fn copilot_base_from_token(proxy_ep: &str) -> String {
     format!("https://api.{value}")
 }
 
-/// `hearth auth <login|status|logout>`.
+/// `agent-evolution auth <login|status|logout>`.
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let Some(command) = args.first().map(String::as_str) else {
         let _ = stderr.write_all(
-            b"hearth auth: want login, status or logout\n\
-              usage: hearth auth login [--device|--code] [--no-browser] [--manual-code] [--account <name>]\n\
-              \x20      hearth auth status [--account <name>]\n\
-              \x20      hearth auth logout [--account <name>]\n\
-              For API-key lines set HEARTH_API_KEY before login (run `hearth auth status` to see the line).\n",
+            b"agent-evolution auth: want login, status or logout\n\
+              usage: agent-evolution auth login [--device|--code] [--no-browser] [--manual-code] [--account <name>]\n\
+              \x20      agent-evolution auth status [--account <name>]\n\
+              \x20      agent-evolution auth logout [--account <name>]\n\
+              For API-key lines set AGENT_EVOLUTION_API_KEY before login (run `agent-evolution auth status` to see the line).\n",
         );
         return EXIT_USAGE;
     };
     let mut cfg = match load_config() {
         Ok(cfg) => cfg,
         Err(message) => {
-            let _ = writeln!(stderr, "hearth auth: {message}");
+            let _ = writeln!(stderr, "agent-evolution auth: {message}");
             return EXIT_FAILURE;
         }
     };
@@ -1287,13 +1293,13 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             Ok(Some(account)) => {
                 cfg.oauth.account = account;
                 if let Err(err) = cfg.validate() {
-                    let _ = writeln!(stderr, "hearth auth: {err}");
+                    let _ = writeln!(stderr, "agent-evolution auth: {err}");
                     return EXIT_FAILURE;
                 }
             }
             Ok(None) => {}
             Err(message) => {
-                let _ = writeln!(stderr, "hearth auth: {message}");
+                let _ = writeln!(stderr, "agent-evolution auth: {message}");
                 return EXIT_USAGE;
             }
         }
@@ -1301,7 +1307,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     let Some(runtime) = Runtime::from_config(&cfg) else {
         let _ = writeln!(
             stderr,
-            "hearth auth: oauth is not configured; set oauth.preset to a built-in subscription id or fill oauth.clientId/oauth.tokenUrl/oauth.authorizeUrl in config.json"
+            "agent-evolution auth: oauth is not configured; set oauth.preset to a built-in subscription id or fill oauth.clientId/oauth.tokenUrl/oauth.authorizeUrl in config.json"
         );
         return EXIT_FAILURE;
     };
@@ -1311,14 +1317,14 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "logout" => logout(&runtime, stdout, stderr),
         "-h" | "--help" | "help" => {
             let _ = stdout.write_all(
-                b"usage: hearth auth login [--device|--code] [--no-browser] [--manual-code] [--account <name>]\n\
-                  \x20      hearth auth status [--account <name>]\n\
-                  \x20      hearth auth logout [--account <name>]\n",
+                b"usage: agent-evolution auth login [--device|--code] [--no-browser] [--manual-code] [--account <name>]\n\
+                  \x20      agent-evolution auth status [--account <name>]\n\
+                  \x20      agent-evolution auth logout [--account <name>]\n",
             );
             EXIT_OK
         }
         other => {
-            let _ = writeln!(stderr, "hearth auth: unknown command {other:?}");
+            let _ = writeln!(stderr, "agent-evolution auth: unknown command {other:?}");
             EXIT_USAGE
         }
     }
@@ -1345,7 +1351,7 @@ fn requested_account(args: &[String]) -> std::result::Result<Option<String>, Str
 }
 
 fn load_config() -> std::result::Result<Config, String> {
-    let path = hearth_config::default_path().map_err(|err| err.to_string())?;
+    let path = agent_evolution_config::default_path().map_err(|err| err.to_string())?;
     let cfg = Config::load(&path).map_err(|err| err.to_string())?;
     cfg.validate().map_err(|err| err.to_string())?;
     Ok(cfg)
@@ -1359,14 +1365,14 @@ fn login(
 ) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         let _ = stdout.write_all(
-            b"usage: hearth auth login [--device|--code] [--no-browser] [--manual-code]\n\
+            b"usage: agent-evolution auth login [--device|--code] [--no-browser] [--manual-code]\n\
               \n\
               --device       use RFC 8628 device authorization\n\
               --code         use loopback authorization code + PKCE\n\
               --no-browser   print the URL instead of opening a browser\n\
               --manual-code  paste the provider's code#state instead of binding a loopback port\n\
               \n\
-              For API-key lines set HEARTH_API_KEY before login.\n\
+              For API-key lines set AGENT_EVOLUTION_API_KEY before login.\n\
               WorkBuddy uses its own browser state/poll flow; the flags above do not apply.\n",
         );
         return EXIT_OK;
@@ -1376,36 +1382,39 @@ fn login(
     let manual_code = args.iter().any(|a| a == "--manual-code");
     let glm_login = runtime.line().is_some_and(|line| {
         line.id.starts_with("glm-coding-plan")
-            && line.auth == hearth_config::subscription::AuthKind::OAuth
+            && line.auth == agent_evolution_config::subscription::AuthKind::OAuth
     });
     if (runtime.preset() == "workbuddy" || glm_login) && (force_device || force_code || manual_code)
     {
         let _ = writeln!(
             stderr,
-            "hearth auth: this subscription uses its own browser flow; --device, --code and --manual-code do not apply"
+            "agent-evolution auth: this subscription uses its own browser flow; --device, --code and --manual-code do not apply"
         );
         return EXIT_USAGE;
     }
     if runtime
         .line()
-        .is_some_and(hearth_config::subscription::SubscriptionLine::is_api_key)
+        .is_some_and(agent_evolution_config::subscription::SubscriptionLine::is_api_key)
     {
         return match login_api_key(runtime, stdout) {
             Ok(token) => save_login(runtime, token, stdout, stderr),
             Err(message) => {
-                let _ = writeln!(stderr, "hearth auth: {message}");
+                let _ = writeln!(stderr, "agent-evolution auth: {message}");
                 EXIT_FAILURE
             }
         };
     }
     if force_device && force_code {
-        let _ = writeln!(stderr, "hearth auth: choose --device or --code, not both");
+        let _ = writeln!(
+            stderr,
+            "agent-evolution auth: choose --device or --code, not both"
+        );
         return EXIT_USAGE;
     }
     if manual_code && force_device {
         let _ = writeln!(
             stderr,
-            "hearth auth: --manual-code is an authorization-code flow; it cannot be combined with --device"
+            "agent-evolution auth: --manual-code is an authorization-code flow; it cannot be combined with --device"
         );
         return EXIT_USAGE;
     }
@@ -1413,20 +1422,20 @@ fn login(
     if runtime.preset() == "github-copilot" && (force_code || manual_code) {
         let _ = writeln!(
             stderr,
-            "hearth auth: github-copilot uses GitHub device authorization; use --device"
+            "agent-evolution auth: github-copilot uses GitHub device authorization; use --device"
         );
         return EXIT_USAGE;
     }
     match login_flow(runtime, force_device, force_code, manual_code, open, stdout) {
         Ok(token) => save_login(runtime, token, stdout, stderr),
         Err(message) => {
-            let _ = writeln!(stderr, "hearth auth: {message}");
+            let _ = writeln!(stderr, "agent-evolution auth: {message}");
             EXIT_FAILURE
         }
     }
 }
 
-/// Run the interactive half of `hearth auth login` for a web-created runtime.
+/// Run the interactive half of `agent-evolution auth login` for a web-created runtime.
 /// The caller watches the lines this writes for `open:` and `code:`; the token
 /// is returned but not stored, so a failed config write can be reported before
 /// the old token is replaced.
@@ -1438,7 +1447,7 @@ pub fn login_oauth(
         .ok_or_else(|| "oauth is not configured for this line".to_string())?;
     if runtime
         .line()
-        .is_some_and(hearth_config::subscription::SubscriptionLine::is_api_key)
+        .is_some_and(agent_evolution_config::subscription::SubscriptionLine::is_api_key)
     {
         return Err("this line takes an API key, not a browser login".to_string());
     }
@@ -1457,7 +1466,7 @@ pub fn save_token_for(cfg: &Config, token: &StoredToken) -> std::result::Result<
 /// the same protected token file as a browser token; it is never written to
 /// `config.json`, returned by a route, or included in an error.
 pub fn save_api_key(cfg: &Config, provider: &str, key: &str) -> std::result::Result<(), String> {
-    let line = hearth_config::subscription::find(provider)
+    let line = agent_evolution_config::subscription::find(provider)
         .ok_or_else(|| format!("{provider} is not a built-in subscription line"))?;
     if !line.is_api_key() {
         return Err(format!("{} is not an API-key line", line.id));
@@ -1508,7 +1517,7 @@ pub fn accounts_for_line(cfg: &Config, line_id: &str) -> Vec<AccountCredential> 
     if !cfg.oauth.token_file.trim().is_empty() {
         return Vec::new();
     }
-    let Some(line) = hearth_config::subscription::find(line_id) else {
+    let Some(line) = agent_evolution_config::subscription::find(line_id) else {
         return Vec::new();
     };
     let dir = Path::new(&cfg.data_dir).join("oauth");
@@ -1527,7 +1536,7 @@ pub fn accounts_for_line(cfg: &Config, line_id: &str) -> Vec<AccountCredential> 
             let Some(account) = rest.strip_suffix(".json") else {
                 continue;
             };
-            if hearth_config::valid_account_name(account) {
+            if agent_evolution_config::valid_account_name(account) {
                 ids.push(account.to_string());
             }
         }
@@ -1575,7 +1584,7 @@ fn login_flow(
 ) -> std::result::Result<StoredToken, String> {
     let glm_login = runtime.line().is_some_and(|line| {
         line.id.starts_with("glm-coding-plan")
-            && line.auth == hearth_config::subscription::AuthKind::OAuth
+            && line.auth == agent_evolution_config::subscription::AuthKind::OAuth
     });
     if runtime.preset() == "github-copilot" && (force_code || manual_code) {
         return Err("github-copilot uses GitHub device authorization; use --device".to_string());
@@ -1604,7 +1613,7 @@ fn save_login(
     stderr: &mut dyn Write,
 ) -> i32 {
     if let Err(err) = runtime.save_token(&token) {
-        let _ = writeln!(stderr, "hearth auth: save token: {err}");
+        let _ = writeln!(stderr, "agent-evolution auth: save token: {err}");
         return EXIT_FAILURE;
     }
     let _ = writeln!(
@@ -1619,7 +1628,7 @@ fn login_api_key(
     runtime: &Runtime,
     stdout: &mut dyn Write,
 ) -> std::result::Result<StoredToken, String> {
-    let key = std::env::var("HEARTH_API_KEY").unwrap_or_default();
+    let key = std::env::var("AGENT_EVOLUTION_API_KEY").unwrap_or_default();
     login_api_key_value(runtime, key.trim(), stdout)
 }
 
@@ -1630,12 +1639,12 @@ fn login_api_key_value(
 ) -> std::result::Result<StoredToken, String> {
     if key.is_empty() {
         return Err(
-            "API-key line: set HEARTH_API_KEY to the provider key, then rerun `hearth auth login`"
+            "API-key line: set AGENT_EVOLUTION_API_KEY to the provider key, then rerun `agent-evolution auth login`"
                 .to_string(),
         );
     }
     let preset = runtime.preset();
-    let Some(line) = hearth_config::subscription::find(&preset) else {
+    let Some(line) = agent_evolution_config::subscription::find(&preset) else {
         return Err(format!("{preset} is not a built-in subscription line"));
     };
     if !line.is_api_key() {
@@ -1831,7 +1840,7 @@ fn login_glm(
         GLM_CN_BUSINESS
     };
     let coding_plan_key = runtime.glm_exchange(business, region, &auth.access_token)?;
-    let base_url = hearth_config::subscription::find(&runtime.preset())
+    let base_url = agent_evolution_config::subscription::find(&runtime.preset())
         .map(|line| line.base_url)
         .unwrap_or("");
     let account = if !auth.email.is_empty() {
@@ -2072,7 +2081,7 @@ fn login_code(
         .map_err(|err| format!("nonblocking listener: {err}"))?;
 
     let verifier = random_token(32)?;
-    let challenge = base64url(&hearth_core::sha256_bytes(verifier.as_bytes()));
+    let challenge = base64url(&agent_evolution_core::sha256_bytes(verifier.as_bytes()));
     // Anthropic's flow uses the PKCE verifier as `state`; the token endpoint
     // expects that exact value back. Other providers use an independent state.
     let state = if runtime.preset() == "anthropic" {
@@ -2125,7 +2134,7 @@ fn authorize_url(runtime: &Runtime, redirect_uri: &str, state: &str, challenge: 
         }
         if runtime.preset() == "openai-codex" {
             url.push_str(
-                "&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=hearth",
+                "&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=agent-evolution",
             );
         }
         url
@@ -2161,7 +2170,7 @@ fn login_manual_code(
         runtime.config.redirect_uri.trim().to_string()
     };
     let verifier = random_token(32)?;
-    let challenge = base64url(&hearth_core::sha256_bytes(verifier.as_bytes()));
+    let challenge = base64url(&agent_evolution_core::sha256_bytes(verifier.as_bytes()));
     // Anthropic uses the verifier as `state`, exactly as in the loopback flow.
     let state = if runtime.preset() == "anthropic" {
         verifier.clone()
@@ -2401,7 +2410,7 @@ fn status(runtime: &Runtime, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
             EXIT_OK
         }
         Err(message) => {
-            let _ = writeln!(stderr, "hearth auth: {message}");
+            let _ = writeln!(stderr, "agent-evolution auth: {message}");
             EXIT_FAILURE
         }
     }
@@ -2419,7 +2428,7 @@ fn logout(runtime: &Runtime, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
             EXIT_OK
         }
         Err(err) => {
-            let _ = writeln!(stderr, "hearth auth: {err}");
+            let _ = writeln!(stderr, "agent-evolution auth: {err}");
             EXIT_FAILURE
         }
     }
@@ -3286,7 +3295,7 @@ mod tests {
             .expect("verifier");
         assert_eq!(
             challenge,
-            base64url(&hearth_core::sha256_bytes(verifier.as_bytes()))
+            base64url(&agent_evolution_core::sha256_bytes(verifier.as_bytes()))
         );
     }
 
@@ -3304,7 +3313,7 @@ mod tests {
                 r#"{"code":0,"data":{"organizations":[{"id":"org-1","name":"默认机构","projects":[{"id":"proj-1","name":"默认项目"}]}]}}"#,
             ),
             response(
-                r#"{"code":0,"data":{"apiKeys":[{"name":"hearth-glm-coding-plan","apiKey":"key-1"}]}}"#,
+                r#"{"code":0,"data":{"apiKeys":[{"name":"agent-evolution-glm-coding-plan","apiKey":"key-1"}]}}"#,
             ),
             response(r#"{"code":0,"data":{"secretKey":"secret-1"}}"#),
         ];
@@ -3401,8 +3410,10 @@ mod tests {
 
     #[test]
     fn github_copilot_refresh_reuses_the_github_token() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let token_file = dir.join("oauth.json");
         fs::write(
@@ -3454,8 +3465,10 @@ mod tests {
 
     #[test]
     fn workbuddy_refresh_replaces_the_token_and_keeps_the_identity() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let token_file = dir.join("oauth.json");
         let (base, server) = serve_script(vec![response(
@@ -3618,7 +3631,10 @@ mod tests {
         ] {
             let mut cfg = Config::defaults();
             cfg.data_dir = std::env::temp_dir()
-                .join(format!("hearth-api-key-{}", random_token(6).unwrap()))
+                .join(format!(
+                    "agent-evolution-api-key-{}",
+                    random_token(6).unwrap()
+                ))
                 .to_string_lossy()
                 .into_owned();
             cfg.oauth = OAuthConfig {
@@ -3640,7 +3656,10 @@ mod tests {
     fn api_key_login_refuses_a_browser_flow_line() {
         let mut cfg = Config::defaults();
         cfg.data_dir = std::env::temp_dir()
-            .join(format!("hearth-api-key-{}", random_token(6).unwrap()))
+            .join(format!(
+                "agent-evolution-api-key-{}",
+                random_token(6).unwrap()
+            ))
             .to_string_lossy()
             .into_owned();
         cfg.oauth = OAuthConfig {
@@ -3658,8 +3677,10 @@ mod tests {
 
     #[test]
     fn refresh_uses_the_refresh_token_and_persists_rotation() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let token_file = dir.join("oauth.json");
         fs::write(
@@ -3686,8 +3707,10 @@ mod tests {
 
     #[test]
     fn an_expired_token_without_a_refresh_token_is_refused() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let token_file = dir.join("oauth.json");
         fs::write(&token_file, r#"{"accessToken":"old","expiresAt":1}"#).expect("seed");
@@ -3703,8 +3726,10 @@ mod tests {
 
     #[test]
     fn a_token_from_another_preset_is_not_sent() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let token_file = dir.join("oauth.json");
         fs::write(
@@ -3739,8 +3764,10 @@ mod tests {
 
     #[test]
     fn saving_a_token_leaves_no_temporary_file_behind() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let mut cfg = config("http://127.0.0.1:9/token");
         cfg.data_dir = dir.to_string_lossy().into_owned();
@@ -3770,8 +3797,10 @@ mod tests {
 
     #[test]
     fn each_built_in_line_writes_its_own_token_file() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let mut cfg = config("http://127.0.0.1:9/token");
         cfg.data_dir = dir.to_string_lossy().into_owned();
@@ -3818,8 +3847,10 @@ mod tests {
 
     #[test]
     fn named_accounts_get_their_own_files_and_are_discovered_without_secrets() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let mut cfg = config("http://127.0.0.1:9/token");
         cfg.data_dir = dir.to_string_lossy().into_owned();
@@ -3917,8 +3948,10 @@ mod tests {
 
     #[test]
     fn a_named_account_never_falls_back_to_the_legacy_default_file() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         fs::write(
             dir.join("oauth.json"),
@@ -3945,8 +3978,10 @@ mod tests {
 
     #[test]
     fn a_legacy_single_file_is_read_only_for_its_own_preset() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let legacy = dir.join("oauth.json");
         fs::write(
@@ -4009,8 +4044,10 @@ mod tests {
 
     #[test]
     fn an_explicit_token_file_does_not_fall_back_to_the_legacy_file() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let legacy = dir.join("oauth.json");
         fs::write(
@@ -4054,8 +4091,10 @@ mod tests {
 
     #[test]
     fn logout_removes_only_this_lines_legacy_token() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let legacy = dir.join("oauth.json");
         fs::write(
@@ -4086,8 +4125,10 @@ mod tests {
 
     #[test]
     fn concurrent_callers_refresh_once() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-oauth-test-{}", random_token(6).unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-oauth-test-{}",
+            random_token(6).unwrap()
+        ));
         fs::create_dir_all(&dir).expect("dir");
         let token_file = dir.join("oauth.json");
         fs::write(
@@ -4122,7 +4163,7 @@ mod tests {
     fn pkce_challenge_is_base64url_of_sha256() {
         // RFC 7636 Appendix B.
         assert_eq!(
-            base64url(&hearth_core::sha256_bytes(
+            base64url(&agent_evolution_core::sha256_bytes(
                 b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
             )),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"

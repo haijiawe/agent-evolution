@@ -8,7 +8,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use hearth_skill::{scan, Set};
+use agent_evolution_skill::{scan, Set};
 
 fn quote(value: &str) -> String {
     format!("{value:?}")

@@ -1,5 +1,5 @@
 [package]
-name = "hearth-runtime"
+name = "agent-evolution-runtime"
 description = "reusable agent runtime assembly: bridges, context tools, and the tool wiring facade"
 version.workspace = true
 edition.workspace = true
@@ -7,21 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-hearth-agent = { path = "../agent" }
-hearth-config = { path = "../config" }
-hearth-context = { path = "../context" }
-hearth-core = { path = "../core" }
-hearth-exec = { path = "../exec" }
-hearth-experts = { path = "../experts" }
-hearth-llm = { path = "../llm" }
-hearth-mcp = { path = "../mcp" }
-hearth-net = { path = "../net" }
-hearth-plugin = { path = "../plugin" }
-hearth-session = { path = "../session" }
-hearth-skill = { path = "../skill" }
-hearth-subagent = { path = "../subagent" }
-hearth-team = { path = "../team" }
-hearth-tool = { path = "../tool" }
-hearth-workbench = { path = "../workbench" }
+agent-evolution-agent = { path = "../agent" }
+agent-evolution-config = { path = "../config" }
+agent-evolution-context = { path = "../context" }
+agent-evolution-core = { path = "../core" }
+agent-evolution-exec = { path = "../exec" }
+agent-evolution-experts = { path = "../experts" }
+agent-evolution-llm = { path = "../llm" }
+agent-evolution-mcp = { path = "../mcp" }
+agent-evolution-net = { path = "../net" }
+agent-evolution-plugin = { path = "../plugin" }
+agent-evolution-session = { path = "../session" }
+agent-evolution-skill = { path = "../skill" }
+agent-evolution-subagent = { path = "../subagent" }
+agent-evolution-team = { path = "../team" }
+agent-evolution-tool = { path = "../tool" }
+agent-evolution-workbench = { path = "../workbench" }
 serde.workspace = true
 serde_json.workspace = true

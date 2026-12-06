@@ -6,7 +6,7 @@
     "path": "/healthz",
     "headers": {
       "Authorization": "",
-      "X-Hearth-Protocol": ""
+      "X-Agent-Evolution-Protocol": ""
     }
   },
   "expect": {

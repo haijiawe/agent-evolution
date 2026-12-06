@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use hearth_core::{Error, ErrorKind, Result};
+use agent_evolution_core::{Error, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -58,14 +58,14 @@ fn user_content(message: &Message) -> Value {
                 "type": "input_image",
                 "image_url": format!(
                     "data:{media_type};base64,{}",
-                    hearth_core::codec::base64_encode_padded(data)
+                    agent_evolution_core::codec::base64_encode_padded(data)
                 ),
             })),
             ContentPart::Audio { media_type, data } => match audio_format(media_type) {
                 Some(format) => parts.push(json!({
                     "type": "input_audio",
                     "input_audio": {
-                        "data": hearth_core::codec::base64_encode_padded(data),
+                        "data": agent_evolution_core::codec::base64_encode_padded(data),
                         "format": format,
                     },
                 })),

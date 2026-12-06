@@ -5,7 +5,7 @@
 // batches to requestAnimationFrame, see state/sessionStore.ts).
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import type { HearthApi, OutgoingAttachment } from '../api/client';
+import type { AgentEvolutionApi, OutgoingAttachment } from '../api/client';
 import type { CapabilityReport } from '../api/capabilities';
 import type { Goal } from '../api/goal';
 import { currentRound } from '../api/goal';
@@ -41,7 +41,7 @@ import { ChatViewHost } from './ChatViewHost';
 // 老的虚拟化转录退到 'off' 后面。留这个键是因为两者代价不同：DSH 的容器没有
 // 虚拟化也没有分页，长会话是整列渲染；真遇到撑不住的会话，一个键就换回去，
 // 不用重新构建。带上 'off' 才回到老容器，其它值（含没写过）都走新容器。
-const CHAT_VIEW_FLAG = 'hearth.chatView';
+const CHAT_VIEW_FLAG = 'agent-evolution.chatView';
 
 function chatViewEnabled(): boolean {
   try {
@@ -99,7 +99,7 @@ function workbenchLoading(): React.ReactElement {
 
 
 export interface SessionViewProps {
-  api: HearthApi;
+  api: AgentEvolutionApi;
   sessionId: string;
   token: string;
   baseUrl?: string;
@@ -283,8 +283,8 @@ export function SessionView({
     };
   }, [api, sessionId, settled, subagentAttempt]);
 
-  // The delivery report is a cache written by `hearth verify --session` and
-  // `hearth pr`; it changes when a person runs one of those commands, never
+  // The delivery report is a cache written by `agent-evolution verify --session` and
+  // `agent-evolution pr`; it changes when a person runs one of those commands, never
   // during a turn. Read it on the same settle trigger as the subagent tree and
   // let a page reload be the only retry.
   const [delivery, setDelivery] = useState<DeliveryReport | null>(null);

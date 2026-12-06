@@ -3,8 +3,8 @@
 //! These live in the CLI crate for the same reason the MCP bridge does
 //! (`wiring.rs`): they need three things at once that no single library crate
 //! owns — what the operator configured, the process that must own the children,
-//! and the provider a team worker runs on. `hearth-tool` deliberately does not
-//! depend on `hearth-plugin` or `hearth-team`; it only ever sees `Arc<dyn Tool>`.
+//! and the provider a team worker runs on. `agent-evolution-tool` deliberately does not
+//! depend on `agent-evolution-plugin` or `agent-evolution-team`; it only ever sees `Arc<dyn Tool>`.
 //!
 //! Three rules shaped this module:
 //!
@@ -20,8 +20,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hearth_llm::ToolSpec;
-use hearth_tool::{
+use agent_evolution_llm::ToolSpec;
+use agent_evolution_tool::{
     decode_args, effective_limits, truncate, Call, Limits, Meta, Result as ToolResult, Tool,
     CODE_IO_ERROR, CODE_NOT_FOUND, ERR_BAD_ARGS,
 };
@@ -50,7 +50,7 @@ pub const MAX_EXPERTS_IN_DESCRIPTION: usize = 24;
 
 /// One tool a plugin contributed, behind the `Tool` interface.
 pub struct PluginTool {
-    host: Arc<hearth_plugin::Host>,
+    host: Arc<agent_evolution_plugin::Host>,
     plugin: String,
     /// The name the plugin knows.
     tool: String,
@@ -64,7 +64,7 @@ pub struct PluginTool {
 
 impl PluginTool {
     pub fn new(
-        host: Arc<hearth_plugin::Host>,
+        host: Arc<agent_evolution_plugin::Host>,
         plugin: impl Into<String>,
         tool: impl Into<String>,
         spec: ToolSpec,
@@ -153,7 +153,7 @@ struct ExpertArgs {
 /// useful action is "give me that document", not "run something". A team is the
 /// other half (see [`TeamTool`]).
 pub struct ExpertTool {
-    set: hearth_experts::Set,
+    set: agent_evolution_experts::Set,
     /// Sorted, so the description and every "available experts" list is stable.
     slugs: Vec<String>,
     description: String,
@@ -161,7 +161,7 @@ pub struct ExpertTool {
 }
 
 impl ExpertTool {
-    pub fn new(set: hearth_experts::Set, limits: Limits) -> Self {
+    pub fn new(set: agent_evolution_experts::Set, limits: Limits) -> Self {
         let slugs: Vec<String> = {
             let mut names: Vec<String> = set
                 .experts()
@@ -227,7 +227,7 @@ impl Tool for ExpertTool {
         // A disabled expert is `not_found` rather than `bad_args`: the name was
         // well formed and the listing is the recovery hint, but summoning a
         // retired persona is the operator's decision, not the model's.
-        let Some(brief) = hearth_experts::prompt_for(&self.set, name) else {
+        let Some(brief) = agent_evolution_experts::prompt_for(&self.set, name) else {
             return ToolResult::error(
                 CODE_NOT_FOUND,
                 format!(
@@ -286,11 +286,11 @@ impl ExpertTool {
 /// the expert's list, never used to widen it.
 pub struct ExpertAwareSubagent {
     inner: Arc<dyn Tool>,
-    set: hearth_experts::Set,
+    set: agent_evolution_experts::Set,
 }
 
 impl ExpertAwareSubagent {
-    pub fn new(inner: Arc<dyn Tool>, set: hearth_experts::Set) -> Self {
+    pub fn new(inner: Arc<dyn Tool>, set: agent_evolution_experts::Set) -> Self {
         Self { inner, set }
     }
 
@@ -369,11 +369,11 @@ impl Tool for ExpertAwareSubagent {
 /// board and the transcript; this wrapper only rewrites the request.
 pub struct ExpertAwareTeam {
     inner: Arc<dyn Tool>,
-    set: hearth_experts::Set,
+    set: agent_evolution_experts::Set,
 }
 
 impl ExpertAwareTeam {
-    pub fn new(inner: Arc<dyn Tool>, set: hearth_experts::Set) -> Self {
+    pub fn new(inner: Arc<dyn Tool>, set: agent_evolution_experts::Set) -> Self {
         Self { inner, set }
     }
 
@@ -494,7 +494,7 @@ struct TeamMemberArg {
 
 /// One tool that dispatches workers over a shared board.
 pub struct TeamTool {
-    runner: Arc<dyn hearth_team::WorkerRunner>,
+    runner: Arc<dyn agent_evolution_team::WorkerRunner>,
     /// `<dataDir>/teams/<call-id>` per call: a board per dispatch, because a
     /// mutable board shared between unrelated calls would let one call's failure
     /// make the next call's report wrong.
@@ -511,7 +511,7 @@ pub struct TeamTool {
 
 impl TeamTool {
     pub fn new(
-        runner: Arc<dyn hearth_team::WorkerRunner>,
+        runner: Arc<dyn agent_evolution_team::WorkerRunner>,
         root: impl Into<PathBuf>,
         max_parallel: usize,
         limits: Limits,
@@ -609,7 +609,7 @@ impl Tool for TeamTool {
         // per tool invocation. The id is model-visible in the log and therefore
         // not a file name, so it is sanitised before it reaches the filesystem.
         let board_root = self.root.join(sanitise(&call.id));
-        let board = match hearth_team::Board::open(&board_root) {
+        let board = match agent_evolution_team::Board::open(&board_root) {
             Ok(board) => board,
             Err(err) => {
                 return ToolResult::error(
@@ -630,7 +630,7 @@ impl Tool for TeamTool {
         } else {
             args.max_parallel.min(self.parallel)
         };
-        let mut plan = hearth_team::Plan::new(&board_root).max_parallel(asked);
+        let mut plan = agent_evolution_team::Plan::new(&board_root).max_parallel(asked);
         let mut specs: Vec<(String, String)> = Vec::new();
         for member in &args.members {
             let name = member.name.trim().to_string();
@@ -649,7 +649,7 @@ impl Tool for TeamTool {
             }
             let isolate = member.isolate.unwrap_or(args.isolate);
             plan = plan.worker(
-                hearth_team::WorkerSpec::new(&name, prompt)
+                agent_evolution_team::WorkerSpec::new(&name, prompt)
                     .isolate(isolate)
                     .tools(member.tools.clone())
                     .persona(member.persona.clone()),
@@ -661,7 +661,7 @@ impl Tool for TeamTool {
         // has something to claim; a rejected task is a board fact reported here
         // rather than a worker that mysteriously found nothing to do.
         for (name, subject) in &specs {
-            let mut new_task = hearth_team::NewTask::new(subject.as_str());
+            let mut new_task = agent_evolution_team::NewTask::new(subject.as_str());
             new_task.description = format!("assigned to {name}");
             if let Err(err) = board.add_task(new_task) {
                 return ToolResult::error(
@@ -673,7 +673,7 @@ impl Tool for TeamTool {
 
         // `run` is the dispatcher function, but `run` is also the module that
         // holds it, so the path has to be spelled out.
-        let report = hearth_team::run::run(&plan, &board, self.runner.as_ref());
+        let report = agent_evolution_team::run::run(&plan, &board, self.runner.as_ref());
         let (text, cut) = truncate(&render(&report, &board_root), effective_limits(self.limits));
         let mut out = ToolResult::ok(text);
         out.truncated = cut;
@@ -702,7 +702,7 @@ impl Tool for TeamTool {
 /// `<board root>/workers/<name>.jsonl` — so they are read back here. A report
 /// without the answers would tell the model which workers failed and nothing
 /// about what they said.
-fn render(report: &hearth_team::Report, board_root: &Path) -> String {
+fn render(report: &agent_evolution_team::Report, board_root: &Path) -> String {
     let ok = report.workers.iter().filter(|worker| worker.ok).count();
     let mut out = format!(
         "{} worker(s): {ok} ok, {} failed\n",
@@ -734,11 +734,11 @@ fn render(report: &hearth_team::Report, board_root: &Path) -> String {
 /// in the answer, not a failed dispatch, so the caller falls back to the report's
 /// note. The file is the dispatcher's own writing, under `<board root>/workers/`.
 fn worker_text(board_root: &Path, name: &str) -> Option<String> {
-    if !hearth_team::valid_name(name) {
+    if !agent_evolution_team::valid_name(name) {
         return None;
     }
     let path = board_root
-        .join(hearth_team::WORKERS_DIR)
+        .join(agent_evolution_team::WORKERS_DIR)
         .join(format!("{name}.jsonl"));
     let text = std::fs::read_to_string(path).ok()?;
     let mut answer = None;
@@ -781,17 +781,20 @@ fn sanitise(id: &str) -> String {
 
 /// Runs one team worker as a subagent session.
 ///
-/// The worker's transcript is a `hearth-team` file, not a session log; the session
+/// The worker's transcript is a `agent-evolution-team` file, not a session log; the session
 /// log belongs to the child subagent. Law 1 ("one writer per log") holds because
 /// the team writes the transcript and the child's `Store` writes the session, and
 /// neither writes the other's file.
 pub struct SubagentWorkers {
-    runner: Arc<hearth_subagent::Runner>,
+    runner: Arc<agent_evolution_subagent::Runner>,
     workspace: String,
 }
 
 impl SubagentWorkers {
-    pub fn new(runner: Arc<hearth_subagent::Runner>, workspace: impl Into<String>) -> Self {
+    pub fn new(
+        runner: Arc<agent_evolution_subagent::Runner>,
+        workspace: impl Into<String>,
+    ) -> Self {
         Self {
             runner,
             workspace: workspace.into(),
@@ -799,8 +802,11 @@ impl SubagentWorkers {
     }
 }
 
-impl hearth_team::WorkerRunner for SubagentWorkers {
-    fn run(&self, call: &hearth_team::Call<'_>) -> hearth_core::Result<hearth_team::WorkerResult> {
+impl agent_evolution_team::WorkerRunner for SubagentWorkers {
+    fn run(
+        &self,
+        call: &agent_evolution_team::Call<'_>,
+    ) -> agent_evolution_core::Result<agent_evolution_team::WorkerResult> {
         // Mail that arrived before the run is part of the prompt, which is what
         // makes a worker's starting state reproducible from its transcript.
         let mut prompt = call.prompt().to_string();
@@ -818,29 +824,27 @@ impl hearth_team::WorkerRunner for SubagentWorkers {
             }
         }
 
-        let ctx = hearth_subagent::CallContext {
-            cancel: hearth_agent::Cancel::default(),
+        let ctx = agent_evolution_subagent::CallContext {
+            cancel: agent_evolution_agent::Cancel::default(),
             parent_session_id: String::new(),
             workspace: self.workspace.clone(),
             isolate: call.spec.isolate,
-            tool_filter: call
-                .spec
-                .tools
-                .as_ref()
-                .map(|tools| hearth_subagent::ToolFilter {
+            tool_filter: call.spec.tools.as_ref().map(|tools| {
+                agent_evolution_subagent::ToolFilter {
                     allow: Some(tools.clone()),
                     deny: None,
-                }),
+                }
+            }),
             persona: call.spec.persona.clone(),
         };
         match self.runner.run(&ctx, &prompt, "", "") {
             Ok(run) => {
                 let mut result = if let Some(err) = &run.error {
-                    hearth_team::WorkerResult::failed(err.message().to_string())
+                    agent_evolution_team::WorkerResult::failed(err.message().to_string())
                 } else if run.cancelled {
-                    hearth_team::WorkerResult::failed("the child was cancelled")
+                    agent_evolution_team::WorkerResult::failed("the child was cancelled")
                 } else {
-                    hearth_team::WorkerResult::ok(format!(
+                    agent_evolution_team::WorkerResult::ok(format!(
                         "{} turn(s), session {}",
                         run.turns, run.id
                     ))
@@ -857,12 +861,14 @@ impl hearth_team::WorkerRunner for SubagentWorkers {
             // A setup failure is the runner's problem, not this worker's: the
             // dispatcher records it as a failed worker either way, but the note
             // names who to blame.
-            Err(err) => Ok(hearth_team::WorkerResult::failed(err.message().to_string())),
+            Err(err) => Ok(agent_evolution_team::WorkerResult::failed(
+                err.message().to_string(),
+            )),
         }
     }
 }
 
-/// Path of the board root for a data directory, so `hearth team` and the tool
+/// Path of the board root for a data directory, so `agent-evolution team` and the tool
 /// agree on one place.
 pub fn team_root(data_dir: &Path) -> PathBuf {
     data_dir.join("teams")
@@ -870,7 +876,7 @@ pub fn team_root(data_dir: &Path) -> PathBuf {
 
 /// Slug sorted expert names, for the CLI listing and the tests. Not a tool
 /// concern, but it keeps the sort rule in one place.
-pub fn expert_slugs(set: &hearth_experts::Set) -> Vec<String> {
+pub fn expert_slugs(set: &agent_evolution_experts::Set) -> Vec<String> {
     let mut names: Vec<String> = set
         .experts()
         .iter()
@@ -909,26 +915,26 @@ pub fn empty_schema() -> Value {
 /// putting it back into the log. Image `parts` are not in the payload and are
 /// preserved by the loop.
 pub fn plugin_hook(
-    host: Arc<hearth_plugin::Host>,
+    host: Arc<agent_evolution_plugin::Host>,
     plugin: impl Into<String>,
-) -> hearth_agent::Hook {
+) -> agent_evolution_agent::Hook {
     let plugin = plugin.into();
     let name = plugin.clone();
-    hearth_agent::Hook::new(name, move |call| run_plugin_hook(&host, &plugin, call))
+    agent_evolution_agent::Hook::new(name, move |call| run_plugin_hook(&host, &plugin, call))
 }
 
 fn run_plugin_hook(
-    host: &hearth_plugin::Host,
+    host: &agent_evolution_plugin::Host,
     plugin: &str,
-    call: &hearth_agent::HookCall<'_>,
-) -> hearth_core::Result<hearth_agent::HookOutcome> {
+    call: &agent_evolution_agent::HookCall<'_>,
+) -> agent_evolution_core::Result<agent_evolution_agent::HookOutcome> {
     match call {
-        hearth_agent::HookCall::PreStep {
+        agent_evolution_agent::HookCall::PreStep {
             turn,
             step,
             messages,
         } => run_before_turn(host, plugin, *turn, *step, messages),
-        hearth_agent::HookCall::PreTool { turn, step, call } => {
+        agent_evolution_agent::HookCall::PreTool { turn, step, call } => {
             let payload = json!({
                 "turn": turn,
                 "step": step,
@@ -942,19 +948,19 @@ fn run_plugin_hook(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if !deny {
-                return Ok(hearth_agent::HookOutcome::Unchanged);
+                return Ok(agent_evolution_agent::HookOutcome::Unchanged);
             }
             let reason = returned
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            Ok(hearth_agent::HookOutcome::DenyTool {
-                code: hearth_agent::CODE_HOOK_DENIED.to_string(),
+            Ok(agent_evolution_agent::HookOutcome::DenyTool {
+                code: agent_evolution_agent::CODE_HOOK_DENIED.to_string(),
                 message: reason,
             })
         }
-        hearth_agent::HookCall::PostTool {
+        agent_evolution_agent::HookCall::PostTool {
             turn,
             step,
             call,
@@ -970,42 +976,46 @@ fn run_plugin_hook(
             });
             let returned = call_hook(host, plugin, "after_tool", payload)?;
             let Some(value) = returned.get("result") else {
-                return Ok(hearth_agent::HookOutcome::Unchanged);
+                return Ok(agent_evolution_agent::HookOutcome::Unchanged);
             };
             let next = tool_result_from_json(value, result).map_err(|why| {
-                hearth_core::Error::new(
-                    hearth_core::ErrorKind::Refused,
+                agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Refused,
                     format!("plugin hook {plugin}: after_tool returned a bad result: {why}"),
                 )
             })?;
             if same_tool_result(&next, result) {
-                Ok(hearth_agent::HookOutcome::Unchanged)
+                Ok(agent_evolution_agent::HookOutcome::Unchanged)
             } else {
-                Ok(hearth_agent::HookOutcome::ToolResult(next))
+                Ok(agent_evolution_agent::HookOutcome::ToolResult(next))
             }
         }
         // A plugin hook has no request-phase surface: it edits the turn's text and
         // the tools, not the assembled request's model choice.
-        hearth_agent::HookCall::Request { .. } => Ok(hearth_agent::HookOutcome::Unchanged),
+        agent_evolution_agent::HookCall::Request { .. } => {
+            Ok(agent_evolution_agent::HookOutcome::Unchanged)
+        }
         // Nor a retry-decision surface: a plugin asks for retries by failing, not
         // by voting on the harness's transport policy.
-        hearth_agent::HookCall::RequestError { .. } => Ok(hearth_agent::HookOutcome::Unchanged),
+        agent_evolution_agent::HookCall::RequestError { .. } => {
+            Ok(agent_evolution_agent::HookOutcome::Unchanged)
+        }
     }
 }
 
 fn run_before_turn(
-    host: &hearth_plugin::Host,
+    host: &agent_evolution_plugin::Host,
     plugin: &str,
     turn: u32,
     step: u32,
-    messages: &[hearth_llm::Message],
-) -> hearth_core::Result<hearth_agent::HookOutcome> {
+    messages: &[agent_evolution_llm::Message],
+) -> agent_evolution_core::Result<agent_evolution_agent::HookOutcome> {
     let Some(index) = messages
         .iter()
-        .rposition(|m| m.role == hearth_llm::Role::User)
+        .rposition(|m| m.role == agent_evolution_llm::Role::User)
     else {
         // No user message to edit: a plugin cannot invent one.
-        return Ok(hearth_agent::HookOutcome::Unchanged);
+        return Ok(agent_evolution_agent::HookOutcome::Unchanged);
     };
     let before = messages[index].content.clone();
     let payload = json!({ "turn": turn, "step": step, "text": before });
@@ -1014,30 +1024,30 @@ fn run_before_turn(
         Some(text) if text != before => {
             let mut next = messages.to_vec();
             next[index].content = text.to_string();
-            Ok(hearth_agent::HookOutcome::Messages(next))
+            Ok(agent_evolution_agent::HookOutcome::Messages(next))
         }
-        _ => Ok(hearth_agent::HookOutcome::Unchanged),
+        _ => Ok(agent_evolution_agent::HookOutcome::Unchanged),
     }
 }
 
 fn call_hook(
-    host: &hearth_plugin::Host,
+    host: &agent_evolution_plugin::Host,
     plugin: &str,
     phase: &str,
     payload: Value,
-) -> hearth_core::Result<Value> {
+) -> agent_evolution_core::Result<Value> {
     host.run_hook(plugin, phase, payload).map_err(|e| {
         // A host error (dead child, timeout, protocol) is loud: the loop turns
         // this into a tool result with `hook_failed`, so a broken extension does
         // not look like a clean turn.
-        hearth_core::Error::new(
-            hearth_core::ErrorKind::Refused,
+        agent_evolution_core::Error::new(
+            agent_evolution_core::ErrorKind::Refused,
             format!("plugin hook {plugin}: {}", e.message()),
         )
     })
 }
 
-fn tool_result_json(result: &hearth_agent::ToolResult) -> Value {
+fn tool_result_json(result: &agent_evolution_agent::ToolResult) -> Value {
     json!({
         "output": result.output,
         "isError": result.is_error,
@@ -1049,8 +1059,8 @@ fn tool_result_json(result: &hearth_agent::ToolResult) -> Value {
 
 fn tool_result_from_json(
     value: &Value,
-    previous: &hearth_agent::ToolResult,
-) -> std::result::Result<hearth_agent::ToolResult, String> {
+    previous: &agent_evolution_agent::ToolResult,
+) -> std::result::Result<agent_evolution_agent::ToolResult, String> {
     let object = value.as_object().ok_or("the result must be an object")?;
     let output = object
         .get("output")
@@ -1080,7 +1090,7 @@ fn tool_result_from_json(
         Some(Value::Null) => None,
         Some(value) => Some(value.clone()),
     };
-    Ok(hearth_agent::ToolResult {
+    Ok(agent_evolution_agent::ToolResult {
         output: output.to_string(),
         is_error,
         code,
@@ -1091,7 +1101,10 @@ fn tool_result_from_json(
     })
 }
 
-fn same_tool_result(a: &hearth_agent::ToolResult, b: &hearth_agent::ToolResult) -> bool {
+fn same_tool_result(
+    a: &agent_evolution_agent::ToolResult,
+    b: &agent_evolution_agent::ToolResult,
+) -> bool {
     a.output == b.output
         && a.is_error == b.is_error
         && a.code == b.code
@@ -1110,7 +1123,7 @@ mod tests {
 
     impl Tool for Recorder {
         fn spec(&self) -> ToolSpec {
-            hearth_llm::ToolSpec {
+            agent_evolution_llm::ToolSpec {
                 name: "subagent".into(),
                 description: "fake".into(),
                 schema: json!({"type":"object"}),
@@ -1123,10 +1136,10 @@ mod tests {
         }
     }
 
-    fn roster() -> hearth_experts::Set {
+    fn roster() -> agent_evolution_experts::Set {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../experts/tests/fixtures/good");
-        hearth_experts::scan(&root).expect("fixture roster")
+        agent_evolution_experts::scan(&root).expect("fixture roster")
     }
 
     fn call(args: Value) -> Call {

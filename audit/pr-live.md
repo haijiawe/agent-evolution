@@ -3,11 +3,11 @@
 ## Summary
 
 - Session: `s_eval` — turns: 2, steps: 4, tool calls: 1, events: 35 (status: idle)
-- Session workspace: `C:\Users\MSUser\AppData\Local\Temp\hearth-eval-21596-0\workspace`
-- Git root: `C:\Users\MSUser\AppData\Local\Temp\hearth-pr-final`
+- Session workspace: `C:\Users\MSUser\AppData\Local\Temp\agent-evolution-eval-21596-0\workspace`
+- Git root: `C:\Users\MSUser\AppData\Local\Temp\agent-evolution-pr-final`
 - Goal: none recorded
 - Request: Read notes.txt and tell me the word in it.
-- Last answer: hearth
+- Last answer: agent-evolution
 
 ## Changes
 
@@ -53,5 +53,5 @@ Verification: 3/3 passed (sandbox=full-access)
 
 ## Notes
 
-Draft only: `hearth pr` did not create a branch, commit or pull request. The diff is read from the workspace at generation time.
-Verification commands were executed because `--verify` was given; they went through the same shell sandbox and danger check as `hearth verify`.
+Draft only: `agent-evolution pr` did not create a branch, commit or pull request. The diff is read from the workspace at generation time.
+Verification commands were executed because `--verify` was given; they went through the same shell sandbox and danger check as `agent-evolution verify`.

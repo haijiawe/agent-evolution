@@ -3,7 +3,7 @@
 //!
 //! The read shape deliberately carries a snapshot instead of discovering one:
 //! reading `config.json`, the subscription catalogue and the token file belongs
-//! to `hearth-cli`, and the HTTP crate must not grow a provider or a secret
+//! to `agent-evolution-cli`, and the HTTP crate must not grow a provider or a secret
 //! store. The CLI builds [`Report`] once at startup; `GET /api/providers` only
 //! serialises what it was handed. Writes go through the [`Admin`] trait; the
 //! implementation owns both files and the HTTP crate only maps errors to status
@@ -280,7 +280,7 @@ impl AdminError {
     }
 }
 
-/// The write half of the provider panel. Implemented by `hearth-cli`, which is
+/// The write half of the provider panel. Implemented by `agent-evolution-cli`, which is
 /// the only crate that may read `config.json` or the token file. The server
 /// stays a wire adapter: it validates HTTP shape and maps errors, then hands the
 /// request to this trait.

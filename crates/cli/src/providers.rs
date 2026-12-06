@@ -10,16 +10,16 @@
 //! dialect it speaks, and *where* a credential was found. The catalogue is
 //! included so a reader can see the alternatives without opening the source.
 
-use hearth_config::subscription::{self, SubscriptionLine};
-use hearth_config::Config;
-use hearth_server::{ProviderAccount, ProviderLine, ProviderReport, ProviderRoute};
+use agent_evolution_config::subscription::{self, SubscriptionLine};
+use agent_evolution_config::Config;
+use agent_evolution_server::{ProviderAccount, ProviderLine, ProviderReport, ProviderRoute};
 
 /// What a credential probe saw. Kept explicit so tests do not read the
 /// operator's real environment or token file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CredentialProbe {
     pub token_file: bool,
-    /// `HEARTH_API_KEY` is set and non-blank.
+    /// `AGENT_EVOLUTION_API_KEY` is set and non-blank.
     pub api_key: bool,
 }
 
@@ -41,7 +41,7 @@ impl CredentialProbe {
         } else {
             false
         };
-        let api_key = std::env::var("HEARTH_API_KEY")
+        let api_key = std::env::var("AGENT_EVOLUTION_API_KEY")
             .map(|value| !value.trim().is_empty())
             .unwrap_or(false);
         Self {
@@ -165,7 +165,7 @@ pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> Provide
 /// The canonical line id the process is using.
 ///
 /// Order matters: `config.provider` is the operator's explicit dialect, then the
-/// OAuth preset (which is what a token login records), then `HEARTH_PROVIDER`,
+/// OAuth preset (which is what a token login records), then `AGENT_EVOLUTION_PROVIDER`,
 /// then the historical OpenAI-compatible default.
 fn active_id(cfg: &Config) -> String {
     let explicit = cfg.provider.trim();
@@ -176,7 +176,7 @@ fn active_id(cfg: &Config) -> String {
     if !preset.trim().is_empty() {
         return canonical(&preset);
     }
-    let env = std::env::var("HEARTH_PROVIDER").unwrap_or_default();
+    let env = std::env::var("AGENT_EVOLUTION_PROVIDER").unwrap_or_default();
     if env.trim().is_empty() {
         "openai".to_string()
     } else {
@@ -225,13 +225,13 @@ fn credential_for(auth: &str, probe: CredentialProbe) -> String {
     }
 }
 
-fn api_name(api: Option<hearth_llm::Api>, id: &str) -> String {
+fn api_name(api: Option<agent_evolution_llm::Api>, id: &str) -> String {
     let name = match api {
-        Some(hearth_llm::Api::OpenAi) => "openai",
-        Some(hearth_llm::Api::Anthropic) => "anthropic",
-        Some(hearth_llm::Api::Gemini) => "gemini",
-        Some(hearth_llm::Api::Responses) => "responses",
-        Some(hearth_llm::Api::Codex) => "codex",
+        Some(agent_evolution_llm::Api::OpenAi) => "openai",
+        Some(agent_evolution_llm::Api::Anthropic) => "anthropic",
+        Some(agent_evolution_llm::Api::Gemini) => "gemini",
+        Some(agent_evolution_llm::Api::Responses) => "responses",
+        Some(agent_evolution_llm::Api::Codex) => "codex",
         None => match id {
             "anthropic" => "anthropic",
             "openai-codex" => "codex",
@@ -251,7 +251,7 @@ fn endpoint_label(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_config::FallbackRouteConfig;
+    use agent_evolution_config::FallbackRouteConfig;
 
     fn config() -> Config {
         Config::defaults()
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn a_token_file_from_another_line_is_not_reported_as_this_lines_credential() {
         let dir = std::env::temp_dir().join(format!(
-            "hearth-provider-probe-{}-{}",
+            "agent-evolution-provider-probe-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(report.auth, "api-key");
         assert_eq!(report.credential, "environment");
         let json = serde_json::to_string(&report).expect("encode");
-        assert!(!json.contains("HEARTH_API_KEY"));
+        assert!(!json.contains("AGENT_EVOLUTION_API_KEY"));
         assert!(!json.contains("relay-model-secret"));
     }
 
@@ -360,8 +360,10 @@ mod tests {
 
     #[test]
     fn an_empty_default_token_file_is_not_a_credential() {
-        let dir =
-            std::env::temp_dir().join(format!("hearth-provider-probe-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-provider-probe-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).expect("create temp data dir");
         std::fs::write(dir.join("oauth.json"), "{}").expect("write stray token file");
         let mut cfg = config();

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HearthApi } from '../api/client';
+import type { AgentEvolutionApi } from '../api/client';
 import type { Goal } from '../api/goal';
 import { GoalPanel } from './GoalPanel';
 import { interact, mount, typeInto, waitFor } from '../test/render';
@@ -16,12 +16,12 @@ function goal(overrides: Partial<Goal> = {}): Goal {
   };
 }
 
-function fakeApi(overrides: Partial<HearthApi> = {}): HearthApi {
+function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi {
   return {
     startGoal: vi.fn(async () => goal()),
     endGoal: vi.fn(async () => goal({ status: 'complete' })),
     ...overrides,
-  } as unknown as HearthApi;
+  } as unknown as AgentEvolutionApi;
 }
 
 describe('GoalPanel', () => {

@@ -1,4 +1,4 @@
-// hearthAdapter 的纯函数测试：输入是投影行，输出是 Morrow 模型，不需要 DOM。
+// agent-evolutionAdapter 的纯函数测试：输入是投影行，输出是 Morrow 模型，不需要 DOM。
 import { describe, expect, it } from 'vitest';
 import {
   adapt,
@@ -11,7 +11,7 @@ import {
   sessionGroup,
   workspaceLabel,
   type AdapterInput,
-} from './hearthAdapter';
+} from './agent-evolutionAdapter';
 import type { Row } from '../state/rows';
 import type { DirListing, FileEntry, FileText } from '../api/workbench';
 
@@ -44,7 +44,7 @@ const base: AdapterInput = {
   canvasOpen: true,
 };
 
-describe('hearthAdapter', () => {
+describe('agent-evolutionAdapter', () => {
   it('maps the four status words the header already uses', () => {
     expect(adapterStatus({ status: 'idle', connecting: true, needsResync: false })).toBe('connecting');
     expect(adapterStatus({ status: 'idle', connecting: false, needsResync: true })).toBe('resync');
@@ -135,7 +135,7 @@ describe('hearthAdapter', () => {
     const model = adapt({
       ...base,
       sessions: [
-        { id: 'a', title: '第一个会话', group: 'hearth-master' },
+        { id: 'a', title: '第一个会话', group: 'agent-evolution-master' },
         { id: 'b', title: '', group: 'e2e-workspace' },
       ],
     });
@@ -279,8 +279,8 @@ describe('hearthAdapter', () => {
 
   it('labels a workspace group with its last directory, not the whole path', () => {
     // 服务端在 Windows 上给的是 \\?\ 前缀的扩展长度路径。
-    expect(workspaceLabel('\\\\?\\E:\\GitHub\\我的项目\\hearth-master')).toBe('hearth-master');
-    expect(workspaceLabel('E:\\hearth-target\\e2e-workspace')).toBe('e2e-workspace');
+    expect(workspaceLabel('\\\\?\\E:\\GitHub\\我的项目\\agent-evolution-master')).toBe('agent-evolution-master');
+    expect(workspaceLabel('E:\\agent-evolution-target\\e2e-workspace')).toBe('e2e-workspace');
     expect(workspaceLabel('/home/me/project/')).toBe('project');
     expect(workspaceLabel('')).toBe('临时');
     expect(workspaceLabel('   ')).toBe('临时');

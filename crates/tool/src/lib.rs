@@ -1,7 +1,7 @@
 //! Registry, executor, policy, approvals and the built-in tools.
 //!
-//! Layer L2. The crate depends only on `hearth-core`, `hearth-exec`, `hearth-llm`,
-//! `hearth-net`, `serde` and `serde_json`. It writes no events: the loop owns the
+//! Layer L2. The crate depends only on `agent-evolution-core`, `agent-evolution-exec`, `agent-evolution-llm`,
+//! `agent-evolution-net`, `serde` and `serde_json`. It writes no events: the loop owns the
 //! session log.
 
 #![forbid(unsafe_code)]
@@ -67,13 +67,13 @@ pub use truncate::{
 /// adapter test below proves `Executor` satisfies the same specs/run contract.
 #[cfg(test)]
 trait ToolRunner {
-    fn specs(&self) -> Vec<hearth_llm::ToolSpec>;
+    fn specs(&self) -> Vec<agent_evolution_llm::ToolSpec>;
     fn run(&self, call: Call) -> Result;
 }
 
 #[cfg(test)]
 impl ToolRunner for Executor {
-    fn specs(&self) -> Vec<hearth_llm::ToolSpec> {
+    fn specs(&self) -> Vec<agent_evolution_llm::ToolSpec> {
         Executor::specs(self)
     }
 
@@ -91,8 +91,8 @@ mod tests {
     struct Echo;
 
     impl Tool for Echo {
-        fn spec(&self) -> hearth_llm::ToolSpec {
-            hearth_llm::ToolSpec {
+        fn spec(&self) -> agent_evolution_llm::ToolSpec {
+            agent_evolution_llm::ToolSpec {
                 name: "echo".into(),
                 description: "Echo the text argument".into(),
                 schema: json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}),
@@ -112,8 +112,8 @@ mod tests {
     struct ProgressEcho;
 
     impl Tool for ProgressEcho {
-        fn spec(&self) -> hearth_llm::ToolSpec {
-            hearth_llm::ToolSpec {
+        fn spec(&self) -> agent_evolution_llm::ToolSpec {
+            agent_evolution_llm::ToolSpec {
                 name: "progress_echo".into(),
                 description: "Emit a progress meta row".into(),
                 schema: json!({"type":"object"}),
@@ -386,11 +386,11 @@ mod tests {
     /// decided which calls were asked about and nothing about what ran.
     struct CountingSandbox(Arc<std::sync::atomic::AtomicUsize>);
 
-    impl hearth_exec::Sandbox for CountingSandbox {
+    impl agent_evolution_exec::Sandbox for CountingSandbox {
         fn name(&self) -> &str {
             "counting"
         }
-        fn apply(&self, _command: &mut std::process::Command) -> hearth_core::Result<()> {
+        fn apply(&self, _command: &mut std::process::Command) -> agent_evolution_core::Result<()> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
@@ -461,7 +461,8 @@ mod tests {
 
         let mut options = Options::new(DefaultLimits);
         let client = std::sync::Arc::new(
-            hearth_net::Client::new(hearth_net::ClientOptions::default()).expect("client"),
+            agent_evolution_net::Client::new(agent_evolution_net::ClientOptions::default())
+                .expect("client"),
         );
         options.net = Some(std::sync::Arc::clone(&client));
         let with_fetch = names(&options);
@@ -484,8 +485,8 @@ mod tests {
     }
 
     impl Tool for Budgeted {
-        fn spec(&self) -> hearth_llm::ToolSpec {
-            hearth_llm::ToolSpec {
+        fn spec(&self) -> agent_evolution_llm::ToolSpec {
+            agent_evolution_llm::ToolSpec {
                 name: "budgeted".into(),
                 description: "Report the deadline it was given".into(),
                 schema: json!({"type":"object","properties":{}}),
@@ -548,8 +549,8 @@ mod tests {
     }
 
     impl Tool for Big {
-        fn spec(&self) -> hearth_llm::ToolSpec {
-            hearth_llm::ToolSpec {
+        fn spec(&self) -> agent_evolution_llm::ToolSpec {
+            agent_evolution_llm::ToolSpec {
                 name: "big".into(),
                 description: "Return a long line".into(),
                 schema: json!({"type":"object","properties":{}}),
@@ -562,7 +563,10 @@ mod tests {
     }
 
     fn temp_workspace(tag: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("hearth-spill-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-spill-{}-{tag}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp workspace");
         dir.to_string_lossy().into_owned()
@@ -660,8 +664,10 @@ mod tests {
     fn a_failed_spill_keeps_the_output_and_says_so() {
         // A workspace that is a regular file cannot hold the spill directory. The
         // model must still get the output it was going to get, plus the reason.
-        let file =
-            std::env::temp_dir().join(format!("hearth-spill-blocker-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!(
+            "agent-evolution-spill-blocker-{}",
+            std::process::id()
+        ));
         std::fs::write(&file, b"not a directory").expect("blocker");
         let (result, _) = run_big(5_000, 1_000, file.to_string_lossy().into_owned());
         assert!(result.meta.get("spillError").is_some(), "{:?}", result.meta);
