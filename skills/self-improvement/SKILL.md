@@ -1,6 +1,6 @@
 ---
 name: self-improvement
-description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth eval --brief` 的简报，复现、做最小修复、补检查、再用同一张卡和 gate 复测；把重复两次的流程固化成新技能。任何“我变强了”的结论必须有前后证据，不能只凭一次跑通或口头声称。
+description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth eval --brief` 的简报，复现、改原因（必要时重构）、补检查、再用同一张卡和 gate 复测；把重复两次的流程固化成新技能。任何“我变强了”的结论必须有前后证据，不能只凭一次跑通或口头声称。
 ---
 
 # 自我改进循环
@@ -37,8 +37,9 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 它把 `<data-dir>/sessions` 里真实发生的工具调用、失败、长回合、压缩和审批拒绝聚合成
 `report.md` / `report.json` / `brief.md`，按证据给出 `H1`…`H5` 的摩擦提案。`errors` 是
 基础设施错误，`outcomes` 是 `verify`/`browser_check` 正常报告的失败，`refusals` 是策略
-拒绝；三者不要混成一个“工具坏了”。只选一个摩擦，核实后做最小实现，再跑同一份复盘看
-计数是否下降。没有日志证据就不要新增功能。
+拒绝；三者不要混成一个“工具坏了”。只选一个摩擦，核实后做真正消除原因的实现：如果现有
+结构承载不了，就改结构，不要加一层遮住症状的补丁；再跑同一份复盘看计数是否下降。没有日志
+证据就不要新增功能。
 
 要把“选摩擦 → 写简报 → 隔离修复 → 门禁 → 合并 → 记账”也交给机器，用：
 
@@ -55,9 +56,9 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 尺子有版本（`metricVersion: 2`）。v2 的 H1 只数用户会话里的长回合，`--recheck` 还会
 排除刚跑完的修复会话，所以 `--apply` 自己不会抬高 H1。要排除整份报告里的修复会话，用
 `--exclude-self` 或 `--exclude-session <id>`；被排除的会话会写进报告。v1 的
-`H1=14 -> H1=15` 是旧尺子被污染的历史，不能当成 v2 的退步，v1 与 v2 的计数也不可直接比较。
-`--ruler 1` 可以复现旧尺子用于对照；`tests/ruler/` 固定了 v1/v2 的冻结输出，改规则必须
-加版本，不能只改旧 golden。
+`H1=14 -> H1=15` 不能和 v2 的计数直接比；但在 v1 自己的方向里，原始计数从 14 涨到 15
+就是变差，`self review` 会这样标。`--ruler 1` 可以复现旧尺子用于对照；`tests/ruler/`
+固定了 v1/v2 的冻结输出，改规则必须加版本，不能只改旧 golden。
 
 具体流程见 `self-habit-review` 技能。
 
@@ -94,7 +95,9 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 3. 任务卡 `tests/golden/general/<id>-*.json`：允许的工具、预算、检查规则。
 4. 对应 runner/checker 代码：检查是否真的读文件，而不是读模型自述。
 
-只改能解释失败的最小位置。不要为了让红变绿去改 `expected`、放宽检查、增加预算或删掉失败分支；如果期望本身错了，要单独说明理由，并把它当成一次契约变更，而不是一次修复。
+只改能解释失败的原因。如果结构本身就是原因，允许拆模块、移边界、改数据流，不做只掩盖
+症状的局部补丁。不要为了让红变绿去改 `expected`、放宽检查、增加预算或删掉失败分支；如果
+期望本身错了，要单独说明理由，并把它当成一次契约变更，而不是一次修复。
 
 ## 4. 修完必须复测
 
@@ -146,10 +149,15 @@ description: 用 Hearth 自己的评测失败驱动下一轮改进：读 `hearth
 
     hearth self history
     hearth self history --json
+    hearth self review
+    hearth self review --from evolve/gen-0001 --to evolve/gen-0002
+    hearth self review --json
     git diff evolve/gen-0001..evolve/gen-0002
 
-对照每一代的分数与代码差异。标签创建失败是 `tag-failed` 并退出 1，不要把它当成一次
-干净提升。
+对照每一代的分数与代码差异。`self history` 只列账本；`self review` 才把两个 tag 的
+提交、文件、行数、分类和账本条目并在一起，并按指标的真实方向判断 `better` / `worse` /
+`flat`：习惯摩擦计数是越低越好，评测通过数是越高越好。它不会把 `H1=14 -> H1=15` 说成
+提升。标签创建失败是 `tag-failed` 并退出 1，不要把它当成一次干净提升。
 
 要从零造一张更难的卡，用 `hearth self grow`：
 

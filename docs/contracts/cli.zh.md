@@ -2618,6 +2618,8 @@ hearth self skill --from <card> --name <slug> [--model <id>]
 
 hearth self history [--ledger <file>] [--all] [--json]
 
+hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--json]
+
 hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
                   [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
                   [--exclude-self] [--exclude-session <id>] [--json]
@@ -2635,6 +2637,7 @@ hearth self evolve --help
 hearth self grow --help
 hearth self skill --help
 hearth self history --help
+hearth self review --help
 hearth self habit --help
 ```
 
@@ -2704,6 +2707,13 @@ self repair: ok
   branch:   hearth-repair-…
   session:  s_self_…
   agent:    exit=0 reason=completed steps=6
+  change:
+    Change: warn before the context window fills.
+    Files: crates/agent/src/budget.rs
+    Architecture: none
+    Test: context_warning
+    Unverified: live-session pressure
+  summary:  …\summary.md
   changed:  yes (+12 -3 in 2 files)
   verify:   PASS check.ps1 (exit 0)
   eval:     PASS G6 (exit 0)
@@ -2732,6 +2742,7 @@ self repair: ok
   "agentExit": 0,
   "agentReason": "completed",
   "steps": 6,
+  "agentSummary": "Change: warn before the context window fills.\nFiles: crates/agent/src/budget.rs\nArchitecture: none\n…",
   "changed": true,
   "diffstat": " src/lib.rs | 12 ++++++------\n 1 file changed, 6 insertions(+), 6 deletions(-)",
   "patch": "…\\repair.patch",
@@ -2742,6 +2753,11 @@ self repair: ok
 ```
 
 被跳过的检查 `"ran": false`，原因在 `tail` 里。没有改动时 `patch` 不出现。
+
+修复回合自己的最终说明会保存在 `agentSummary`，并写到 `repair.patch` 旁边的
+`summary.md`。prompt 要求固定五行：`Change`、`Files`、`Architecture`、`Test`、
+`Unverified`。如果这一代移动了模块边界、接口、数据流、存储格式或执行模型，必须明确写在
+`Architecture` 里，而不是只留下一个 `evolved` 和 diffstat。
 
 ### `hearth self cycle`
 
@@ -2794,7 +2810,8 @@ cargo run --target-dir <out>\eval-target -q -p hearth-cli -- eval --general --li
 ```
 
 完整的 repair 对象嵌在 `rounds[].repair` 下，所以循环报告带着和单次命令一样的补丁、
-验证与评测证据。
+验证与评测证据。这个对象也带 `agentSummary`；人类可读报告会在该轮下面打印 `change:`，
+于是改动架构的一代会在说出 `evolved` 的同一份输出里说明自己动了什么。
 
 ### `hearth self evolve`
 
@@ -2843,6 +2860,22 @@ checkout 已经低于最佳已合并分数；`ledger-failed` 表示运行完成�
 `hearth self history` 读取同一份账本，按当前仓库过滤（`--all` 读全文件），每行打印一次
 运行：时间、结果、修复前后分数、代数、标签、是否已合并。`--json` 输出带 `repo`、
 `ledger` 和筛选后的 `entries` 的对象，方便工具消费。
+
+### `hearth self review`
+
+`self review` 是两代之间的只读审核。不带 ref 时比较上一代与最新的
+`evolve/gen-NNNN` 标签。只给 `--from` 时比较该 ref 与 `HEAD`；只给 `--to` 时取它前面
+那个标签，目标是 `HEAD` 时取最新标签。
+
+它跑 `git log` 和 `git diff --numstat`，报告提交、文件、行数，以及分类
+（`code`、`tests`、`docs`、`web`、`skills`、`other`）。每一侧按标签或提交对到账本条目，
+存在时读该次运行的 `summary.md`。在变更说明机制之前记录的代际会明确写“没有”，不会替它
+编一份总结。
+
+账本上的分数不是提升的证明。审核按指标的真实方向比较：习惯摩擦计数是越低越好，评测通过
+数是越高越好，所以 `H3=14 -> H3=15` 是 `worse`，不是“进化了”。`--json` 用
+`commits`、`stat`、`files`、`categories`、`generations` 输出同一份数据；账本缺失或损坏
+是 diff 旁边的警告，不是隐藏 diff 的理由。这个命令从不 checkout、跑门禁、合并或打标签。
 
 ### `hearth self habit`
 

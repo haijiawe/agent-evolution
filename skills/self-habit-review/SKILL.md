@@ -91,7 +91,8 @@ description: 把 Hearth 当成自己的工作场所：先用自己的 session �
 - 不要自动执行高风险改动（删除、权限、发布）。`habit --evolve` 默认只提案；`--apply`
   只在门禁全绿后合并，不能拿“模型写了补丁”当提升。
 - 不要把 `report.md` 当成新的评分表。它是工作日志的摘要，不是“比上一代强”的证明；代际比较仍看
-  `evolve/gen-NNNN` 和前后分数。
+  `evolve/gen-NNNN` 和前后分数，用 `hearth self review` 把 tag、diff 和账本一起读。
 - 尺子有版本。v2 的 H1 已排除 `s_self_*` 修复回合；要排除整份报告里的修复会话，用
-  `--exclude-self` 或 `--exclude-session <id>`。v1 的 `H1=14 -> H1=15` 是旧尺子被修复
-  回合抬高的历史，不能当成 v2 的退步；v1 与 v2 的计数不可直接比较。merge 成功不等于变强。
+  `--exclude-self` 或 `--exclude-session <id>`。v1 的 `H1=14 -> H1=15` 不能和 v2 的计数
+  直接比；但在 v1 自己的方向里，原始计数从 14 涨到 15 就是变差，`self review` 会标成
+  `worse`。merge 成功不等于变强。

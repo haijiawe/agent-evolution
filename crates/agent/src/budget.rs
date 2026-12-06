@@ -23,6 +23,31 @@ pub const DEFAULT_IMAGE_TOKENS: usize = 2048;
 /// Fixed per-message cost for role markers and framing.
 const MESSAGE_OVERHEAD: usize = 4;
 
+/// The fraction of a compaction threshold at which the model is warned.
+///
+/// The threshold itself belongs to the caller (`compact_after_bytes` or
+/// `compact_at_tokens`); this is the line *before* it. The point is that the
+/// model hears about the limit while the history is still small enough to do
+/// something about it — write the open question down, land the current step —
+/// instead of meeting the summary at a turn boundary with no say in the matter.
+/// 80 is far enough from the wall that an ordinary step does not usually cross
+/// it, and close enough that the notice is not forgotten before the wall is.
+/// It is a *warning*, never a gate: a request can pass it and keep running.
+pub const WARN_AT_PERCENT: usize = 80;
+
+/// How full a request is against a stated budget, as a whole percentage.
+///
+/// `None` when no budget is stated: zero means "not configured", and a warning
+/// about a budget nobody set would be invented rather than measured. The
+/// division truncates, so `100` means the limit was reached and not merely
+/// rounded up to.
+pub fn fill_percent(used: usize, limit: usize) -> Option<usize> {
+    if limit == 0 {
+        return None;
+    }
+    Some(used.saturating_mul(100) / limit)
+}
+
 /// Estimate the tokens in one text fragment.
 pub fn text_tokens(text: &str) -> usize {
     let mut ascii = 0usize;
@@ -83,6 +108,19 @@ pub fn request_tokens(messages: &[Message], tools: &[ToolSpec], image_tokens: us
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_fill_is_only_computed_against_a_stated_budget() {
+        // Zero means "no budget was stated", not "a budget of zero": a warning
+        // against it would be invented.
+        assert_eq!(fill_percent(5_000, 0), None);
+        assert_eq!(fill_percent(0, 1_000), Some(0));
+        assert_eq!(fill_percent(800, 1_000), Some(80));
+        // Truncated, not rounded: 100 means the limit was reached, and a request
+        // just under it must not read as one that is over.
+        assert_eq!(fill_percent(999, 1_000), Some(99));
+        assert_eq!(fill_percent(2_500, 1_000), Some(250));
+    }
 
     #[test]
     fn ascii_is_three_bytes_per_token_and_rounds_up() {

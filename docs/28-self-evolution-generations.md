@@ -391,3 +391,59 @@ v2 之后新写的条目会用 `habit/v2:H1`，旧条目不改写。`habit::` �
 - G10 的 `--sheet` 只做筛选，不做公式求值；`total=135` 由模型按单元格自己算，再由
   `selected.json` 的 JSON 相等检查验收。
 - 两个代际仓库都是本地克隆，没有远端；标签是轻量标签，只用于本地比较。
+
+## 主仓库 gen-0001 → gen-0002：实际差异
+
+`self history` 只显示 `H3=2 -> H3=2`，但 `git diff evolve/gen-0001..evolve/gen-0002`
+是 29 个文件、`+2522/-1375`。原因是两个 tag 之间不只有 H3 修复，还有四个前置提交：
+
+- `4f7ac87 ruler: split collection, judgment and rendering; freeze v1/v2`：把 1305 行的
+  `habit.rs` 拆成 `habit/collect.rs`（采集事实）、`habit/ruler.rs`
+  （纯判定与版本化阈值）、`habit/report.rs`（渲染）和 `habit/mod.rs`（CLI 编排）。
+  这是架构变化：采集、判定、渲染分开；ruler v1/v2 可复现；`tests/ruler/` 冻结输出。
+- `237e4ef`、`f32c4f7`：Linux CI / clippy 修复。
+- `5e8e0e8`：压缩范围之外的消息不再被误删。
+- `3b2c7d0`：H3 上下文压力预警，`+263/-4`，含 163 行 `context_warning` 测试。
+
+所以“gen-0002 提升了什么”不能只看 H3。结构上的主要提升是 ruler 拆分；`H3=2 -> H3=2`
+只说明复测读的是同一批历史日志，不能证明压缩摩擦已经下降。以后 `self repair` /
+`self habit --evolve` 会把这类结构变化写进 `agentSummary` 的 `Architecture:` 行。
+
+## 用 `self review` 审核两代（2026-12-06）
+
+`self review` 是只读审核：它把两个 tag 之间的 `git log`、`git diff --numstat` 和账本
+条目放在同一张表里，并按指标的真实方向判断分数移动。习惯摩擦计数是越低越好，评测通过数
+是越高越好，因此它不会把 `H1=14 -> H1=15` 说成提升。
+
+```text
+（节选：完整输出还包含每代 result / change / files 和 ledger 路径）
+self review: evolve/gen-0001..evolve/gen-0002
+  commits: 5 (1a919001f1f8..3b2c7d0e9fff)
+    3b2c7d0  hearth self repair: apply verified worktree change
+    5e8e0e8  fix(session): keep messages outside a compaction range
+    f32c4f7  ci: drop needless return in non-Windows detach
+    237e4ef  ci: fix linux-only clippy failures
+    4f7ac87  ruler: split collection, judgment and rendering; freeze v1/v2
+  diff:    29 files, +2522 -1375
+    code     11 files  +1905 -1322
+    tests    11 files  +413 -1
+    docs      5 files  +186 -49
+    skills    2 files  +18 -3
+  from: evolve/gen-0001 @ 1a919001f1f8
+    score:  H1=14 -> H1=15  worse (raw friction count; lower is better)
+  to: evolve/gen-0002 @ 3b2c7d0e9fff
+    score:  H3=2 -> H3=2  flat (raw friction count; lower is better)
+  verdict: 0 better, 1 worse, 1 flat, 0 unknown
+```
+
+这组结果说明两件事，不能混着说：
+
+- **结构上确实有提升。** 29 个文件里，ruler 拆分是主要架构变化，`+1905/-1322` 的代码
+  改动不是装饰；测试也增加了 413 行。它让采集、判定、渲染分开，使尺子可以冻结版本。
+- **分数上这两代没有证明变强。** gen-0001 的 H1 从 14 涨到 15，是变差；gen-0002 的
+  H3 持平。它们分别记录了一次“修复被应用”，不是一次“摩擦下降”。旧账本里的
+  `habit:H1` 和 `H3=2 -> H3=2` 现在会被审核直接标出来，而不是藏在 `evolved` 后面。
+
+这也暴露了下一处该修的门禁：`habit --evolve --apply` 目前在 recheck 之前就合并，
+所以“应用了但没变好”仍可能留下 tag。审核已经能把这件事说出来；把 recheck 变成合并前的
+硬门槛是下一步，不应再靠读账本的人自己发现。

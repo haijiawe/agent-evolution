@@ -3044,6 +3044,8 @@ hearth self skill --from <card> --name <slug> [--model <id>]
 
 hearth self history [--ledger <file>] [--all] [--json]
 
+hearth self review [--from <ref>] [--to <ref>] [--ledger <file>] [--json]
+
 hearth self habit [--sessions <dir>] [--days <n>] [--limit <n>]
                   [--out <dir>] [--brief] [--friction <id>] [--ruler <n>]
                   [--exclude-self] [--exclude-session <id>] [--json]
@@ -3061,6 +3063,7 @@ hearth self evolve --help
 hearth self grow --help
 hearth self skill --help
 hearth self history --help
+hearth self review --help
 hearth self habit --help
 ```
 
@@ -3147,6 +3150,13 @@ self repair: ok
   branch:   hearth-repair-…
   session:  s_self_…
   agent:    exit=0 reason=completed steps=6
+  change:
+    Change: warn before the context window fills.
+    Files: crates/agent/src/budget.rs
+    Architecture: none
+    Test: context_warning
+    Unverified: live-session pressure
+  summary:  …\summary.md
   changed:  yes (+12 -3 in 2 files)
   verify:   PASS check.ps1 (exit 0)
   eval:     PASS G6 (exit 0)
@@ -3176,6 +3186,7 @@ One object:
   "agentExit": 0,
   "agentReason": "completed",
   "steps": 6,
+  "agentSummary": "Change: warn before the context window fills.\nFiles: crates/agent/src/budget.rs\nArchitecture: none\n…",
   "changed": true,
   "diffstat": " src/lib.rs | 12 ++++++------\n 1 file changed, 6 insertions(+), 6 deletions(-)",
   "patch": "…\\repair.patch",
@@ -3187,6 +3198,12 @@ One object:
 
 A skipped check has `"ran": false` and a reason in `tail`. `patch` is absent
 when nothing changed.
+
+The repair turn's own final report is kept as `agentSummary` and written to
+`summary.md` beside `repair.patch`. The prompt requires five headings —
+`Change`, `Files`, `Architecture`, `Test`, `Unverified` — so a generation that
+moves a module boundary, interface, data flow, storage format, or execution
+model must say so explicitly instead of leaving only `evolved` and a diffstat.
 
 ### `hearth self cycle`
 
@@ -3245,6 +3262,9 @@ exit 1; the last round's log is the evidence.
 
 The full repair object is embedded under `rounds[].repair`, so a cycle report
 contains the same patch, verify, and eval evidence as the standalone command.
+That object carries `agentSummary`; the human report prints it as `change:`
+under the round, so a generation that alters architecture says so in the same
+output that says `evolved`.
 
 ### `hearth self evolve`
 
@@ -3305,6 +3325,26 @@ the report and ledger entry. A tag failure after a successful merge is
 whole file with `--all`) and prints one row per run: time, result, pre → post
 score, generation, tag, and whether it was applied. `--json` prints an object
 with `repo`, `ledger`, and the selected `entries` for tooling.
+
+### `hearth self review`
+
+`self review` is the read-only audit between two generations. With no refs it
+compares the previous and latest `evolve/gen-NNNN` tag. `--from` alone compares
+that ref to `HEAD`; `--to` alone uses the tag before it, or the latest tag when
+the target is `HEAD`.
+
+It runs `git log` and `git diff --numstat`, then reports commits, files, line
+counts, and categories (`code`, `tests`, `docs`, `web`, `skills`, `other`). Each
+side is joined to its ledger entry by tag or commit, and `summary.md` under that
+run root is read when present. A generation recorded before summaries existed
+says so; the review does not invent one.
+
+A recorded score is not proof of improvement. The review compares the metric in
+its real direction: habit friction counts are lower-is-better, eval pass counts
+are higher-is-better, so `H3=14 -> H3=15` is `worse`, not "evolved". `--json`
+returns the same data with `commits`, `stat`, `files`, `categories`, and
+`generations`; a missing or corrupt ledger is a warning next to the diff, not a
+reason to hide the diff. The command never checks out, gates, merges, or tags.
 
 ### `hearth self habit`
 

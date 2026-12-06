@@ -64,7 +64,8 @@ Run one agent turn and stream the answer to stdout. With no prompt argument the 
   --cache-friendly   skip the compaction pass and report whether the system/\n\
                        tool prefix moved before this request is sent\n\
   --goal <text>      pursue a goal: keep opening turns until it ends\n\
-  --max-rounds <n>   how many turns a goal may spend (default 10)\n\n\
+  --max-rounds <n>   how many turns a goal may spend (default 10)\n\
+  --max-steps <n>    step budget for one turn; 0 means no step cap (default 64)\n\n\
 exit: 0 turn completed, 1 error, 2 usage error, 130 cancelled\n";
 
 const CHAT_STDIN_HINT: &str =
@@ -86,6 +87,7 @@ const CHAT_VALUE_FLAGS: &[&str] = &[
     "ssh-identity",
     "goal",
     "max-rounds",
+    "max-steps",
 ];
 
 /// Whether bare `hearth` arguments are a prompt (contract §2.5).
@@ -126,6 +128,13 @@ struct ChatOptions {
     ssh_sandbox: bool,
     goal: String,
     max_rounds: String,
+    /// `--max-steps`: absent keeps the agent's 64-step default; `0` is the
+    /// explicit no-cap spelling and is widened to `usize::MAX` at the agent
+    /// boundary. This is a budget for one turn, not for a whole goal.
+    max_steps: String,
+    /// Parsed once in `run_inner`, before any session or provider work, so a
+    /// typo is a usage error rather than a turn that dies halfway through.
+    max_steps_cap: Option<usize>,
     no_tools: bool,
     json: bool,
     no_compact: bool,
@@ -196,7 +205,7 @@ fn parse_chat_flags(
         match name {
             "model" | "session" | "resume" | "fork" | "system" | "workbench" | "approve"
             | "sandbox" | "ssh" | "ssh-workspace" | "ssh-port" | "ssh-identity" | "goal"
-            | "max-rounds" => {
+            | "max-rounds" | "max-steps" => {
                 let val = value.ok_or_else(|| {
                     usage_error(
                         stderr,
@@ -223,6 +232,7 @@ fn parse_chat_flags(
                     "ssh-identity" => opts.ssh_identity = val,
                     "goal" => opts.goal = val,
                     "max-rounds" => opts.max_rounds = val,
+                    "max-steps" => opts.max_steps = val,
                     _ => unreachable!(),
                 }
             }
@@ -410,6 +420,7 @@ fn run_inner(
     if approve == ApproveMode::Prompt && !std::io::stdin().is_terminal() {
         return Err(runtime_error_str(stderr, "--approve=prompt needs a terminal on stdin: use --approve=always to allow every tool call, or run hearth chat in a terminal"));
     }
+    opts.max_steps_cap = parse_max_steps(&opts.max_steps)?;
 
     let cfg = load_config()?;
     let prompt = if opts.retry_last {
@@ -575,6 +586,23 @@ fn parse_max_rounds(raw: &str) -> std::result::Result<u32, i32> {
         Ok(rounds) => Ok(rounds),
         Err(_) => Err(usage_error_msg(&format!(
             "--max-rounds {text:?} is not a number"
+        ))),
+    }
+}
+
+/// `--max-steps` is deliberately allowed to be zero: the agent's loop treats a
+/// finite budget as a guardrail, and an operator who says zero wants that
+/// guardrail off for this turn. Absent stays `None`, so the agent keeps its
+/// default rather than every ordinary chat becoming unbounded.
+fn parse_max_steps(raw: &str) -> std::result::Result<Option<usize>, i32> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match text.parse::<usize>() {
+        Ok(steps) => Ok(Some(steps)),
+        Err(_) => Err(usage_error_msg(&format!(
+            "--max-steps {text:?} is not a number"
         ))),
     }
 }
@@ -2343,6 +2371,13 @@ fn execute_turn(
     agent_opts.tools = tools;
     agent_opts.turn_attempt = turn_attempt;
     agent_opts.retry_of = retry_of;
+    // Zero is the operator's explicit "no step cap" spelling. The loop still
+    // needs a finite loop bound and a checkpoint offset, so widen it to the
+    // largest representable count instead of introducing a second Option in
+    // the agent's public options.
+    if let Some(steps) = opts.max_steps_cap {
+        agent_opts.max_steps = if steps == 0 { usize::MAX } else { steps };
+    }
     // The loop checks this between steps; a pause set here stops the round at its
     // next boundary rather than at the next process boundary.
     agent_opts.cancel = cancel;
@@ -2710,6 +2745,24 @@ mod tests {
         assert!(opts.cache_friendly);
         assert!(!opts.continue_latest);
         assert_eq!(opts.positionals, vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn max_steps_parses_as_a_value_flag_and_keeps_zero_explicit() {
+        let mut err = Vec::new();
+        let args: Vec<String> = ["--max-steps", "0", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_chat_flags(&args, &mut err).expect("--max-steps parses");
+        assert_eq!(opts.max_steps, "0");
+        assert_eq!(opts.positionals, vec!["hi".to_string()]);
+        assert_eq!(parse_max_steps("0").expect("zero is allowed"), Some(0));
+        assert_eq!(
+            parse_max_steps("96").expect("a positive cap parses"),
+            Some(96)
+        );
+        assert_eq!(parse_max_steps("").expect("absent keeps the default"), None);
     }
 
     #[test]

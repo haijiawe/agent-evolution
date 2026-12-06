@@ -395,6 +395,18 @@ const PLAN_BRIEF: &str = "Plan mode is on for this turn. You may only observe: r
 /// a property of this turn, not of the session.
 const BUDGET_BRIEF: &str = "The turn is near its step limit. Stop starting new searches or new lines of work. If a final_answer tool is available, call it now with the best supported answer; otherwise stop and answer in plain text. If the answer is not established, say in one line what is missing. Do not narrate this decision.";
 
+/// What the model is told while the history is near, but not yet past, the size
+/// at which it will be compacted.
+///
+/// Compaction replaces the older records with a summary at the next turn
+/// boundary, and the model cannot choose what goes. A model that only learns the
+/// window was full after the fact has usually left the one thing that mattered —
+/// an unresolved question, a half-finished edit — in the part that just
+/// disappeared. This is the notice that lets it checkpoint first. It is
+/// transient, like [`PLAN_BRIEF`]: the size of a request is a property of this
+/// turn, and a log row per notice would say nothing a reader cannot recompute.
+const CONTEXT_BRIEF: &str = "Context pressure: this session's history is close to the size at which the older part is replaced by a summary at the start of a turn, and the records that go are not chosen by you. Before that happens, checkpoint what matters so a reader holding only the summary can continue: state the durable findings, the open question and the next step plainly in your reply, or in the workspace when you can write. Keep working: do the checkpoint alongside the next step rather than instead of it.";
+
 /// What changes while a turn runs, threaded through the step functions.
 ///
 /// `repeats` is derived from history at the turn boundary and updated as tool
@@ -402,9 +414,17 @@ const BUDGET_BRIEF: &str = "The turn is near its step limit. Stop starting new s
 /// told one thing and faced with another halfway through. They travel together
 /// because every step needs both, and neither is session state: the counts reset
 /// on a new user message and the plan flag belongs to that one message.
+/// `context_warned` is the one member that moves mid-turn, because the history
+/// grows mid-turn.
 struct TurnFlags {
     repeats: crate::repeat::RepeatGuard,
     plan: bool,
+    /// Whether this turn already carried [`CONTEXT_BRIEF`]. The notice is sent
+    /// once, on the first request that reaches the warning line: a long turn
+    /// grows through its own tool results, so waiting for the next turn would
+    /// mean the model is told only after the summary took the records away.
+    /// Repeating it every step would spend the budget it warns about.
+    context_warned: bool,
 }
 
 /// Phase values for [`Agent::phase`]. Kept as `u8` in an atomic because the
@@ -897,6 +917,7 @@ impl Agent {
         let mut flags = TurnFlags {
             repeats: crate::repeat::annotate(&mut history),
             plan: self.plan_mode(),
+            context_warned: false,
         };
         let first_new_message = history.len();
         let steps = self.steps(turn, &mut history, &mut flags, pruned);
@@ -1407,7 +1428,7 @@ impl Agent {
             }
 
             let step_no = index as u32; // 0-based payload index, same as step()
-            let out = self.step(turn, step_no, history, flags.plan, pruned);
+            let out = self.step(turn, step_no, history, flags, pruned);
             text.push_str(&out.text);
             if !out.text.is_empty() || !out.calls.is_empty() {
                 let mut m = Message::assistant(&out.text);
@@ -1527,12 +1548,33 @@ impl Agent {
         }
     }
 
+    /// How full this request is against the compaction budget the caller stated,
+    /// when that is at or past the warning line. `None` when no budget is stated
+    /// or the request is not close to it.
+    ///
+    /// The same precedence the compaction decision uses: tokens when the operator
+    /// stated a window, bytes otherwise. Warning against a different number than
+    /// the one that triggers compaction would make the notice fire at the wrong
+    /// moment, which is worse than no notice.
+    fn context_fill(&self, messages: &[Message], specs: &[hearth_llm::ToolSpec]) -> Option<usize> {
+        let fill = if self.opt.context.compact_at_tokens > 0 {
+            let used =
+                crate::budget::request_tokens(messages, specs, self.opt.context.image_tokens);
+            crate::budget::fill_percent(used, self.opt.context.compact_at_tokens)
+        } else if self.opt.compact_after_bytes > 0 {
+            crate::budget::fill_percent(request_bytes(messages), self.opt.compact_after_bytes)
+        } else {
+            None
+        };
+        fill.filter(|percent| *percent >= crate::budget::WARN_AT_PERCENT)
+    }
+
     fn step(
         &self,
         turn: u32,
         index: u32,
         history: &[Message],
-        plan: bool,
+        flags: &mut TurnFlags,
         pruned: Pruned,
     ) -> StepOut {
         let step_no = index + 1; // envelope step is 1-based; payload index stays 0-based
@@ -1549,7 +1591,7 @@ impl Agent {
         // Plan mode narrows the offer as well as guarding the call: a tool the
         // model cannot call should not be advertised, or every step becomes a
         // refusal the model has to learn from instead of a plan.
-        if plan {
+        if flags.plan {
             specs.retain(|spec| crate::plan_allows(&spec.name));
         }
         // `batch` is an executor-level wrapper: its nested calls do not cross the
@@ -1565,7 +1607,7 @@ impl Agent {
         // hook installed => `history.to_vec()` unchanged, byte-for-byte the loop
         // this crate shipped before.
         let mut messages = history.to_vec();
-        if plan {
+        if flags.plan {
             // Transient, like every other seam rewrite: this shapes the request,
             // it does not become a record. Recorded policy in the log would have
             // to be folded by every reader, and the mode is a property of how the
@@ -1582,6 +1624,22 @@ impl Agent {
                     "{BUDGET_BRIEF} You have {remaining} steps left."
                 )));
             }
+        }
+        // The context notice fires once per turn, on the first request that
+        // reaches the warning line. Checking every step matters because a turn
+        // grows through its own tool results: a notice that waited for the next
+        // turn would arrive only after the summary had already taken the records
+        // away. Firing only once keeps it from spending the budget it warns about.
+        let fill = if flags.context_warned {
+            None
+        } else {
+            self.context_fill(&messages, &specs)
+        };
+        if let Some(fill) = fill {
+            flags.context_warned = true;
+            messages.push(Message::system(format!(
+                "{CONTEXT_BRIEF} This request is at about {fill}% of that size."
+            )));
         }
         if !self.opt.hooks.is_empty() {
             match self.opt.hooks.run_pre_step(turn, index, messages) {
