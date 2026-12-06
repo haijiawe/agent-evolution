@@ -2,17 +2,18 @@
 
 # Agent Evolution
 
-**智能体进化 · 一个日志是唯一真相的本地编程 Agent 宿主。**
+**智能体进化 · 把 Agent 的每一次行动，变成可回放、可审计、可进化的日志。**
 
-单二进制 · 可审计 · 可恢复 · 有边界的自我进化
+本地优先 · 单二进制 · 只追加事件日志 · 有边界的自我进化
 
 [![ci](https://github.com/haijiawe/agent-evolution/actions/workflows/ci.yml/badge.svg)](https://github.com/haijiawe/agent-evolution/actions/workflows/ci.yml)
+[![version](https://img.shields.io/badge/version-0.2.1-0a4a57.svg)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-2021%20%7C%20MSRV%201.100.1-orange.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](docs/manual/overview.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](AGENTS.md)
 
-[快速开始](#快速开始) · [为什么是-agent-evolution](#为什么是-agent-evolution) · [自我进化](#自我进化) · [架构](#架构) · [文档](#文档)
+[快速开始](#快速开始) · [核心能力](#核心能力) · [为什么是-agent-evolution](#为什么是-agent-evolution) · [自我进化](#自我进化) · [架构](#架构) · [文档](#文档)
 
 </div>
 
@@ -20,38 +21,49 @@
 
 <p align="center"><sub>真实两轮会话：会话日志、上下文占用、缓存命中与每轮成本都在同一页可见。</sub></p>
 
-## 为什么是 Agent Evolution
+> **Agent Evolution 不是又一个聊天壳。** 它是一个本地优先的编程 Agent 宿主：模型线路、会话存储、工具执行、沙箱、审批、Web 控制台和自我进化都在同一个可执行文件里；默认只监听 `127.0.0.1`。当前版本 **0.2.1**，旧品牌兼容层已经移除。
 
-大多数 Agent 把“它做过什么”留在内存、终端滚动条或某个不可复现的调用链里。Agent Evolution 把这件事
-反过来：**一个会话的每个事实都是一行按顺序追加的 JSONL**。重启、分叉、压缩、导入、检索、
-审计，都从这行日志重新长出来。
+## 30 秒认识
 
-- **状态不是黑箱。** 日志永不重写；未知事件类型可以跳过并计数，未知版本拒绝读取。
-- **动作有边界。** 工具先过策略，需要时过审批；沙箱约束不足时拒绝启动，而不是安静放行。
-- **长任务能收尾。** 回合有预算、检查点和恢复路径，不靠“再试一次”把失败盖过去。
-- **进化要有证据。** 修复必须过仓库门禁；分数变差就拒绝合并；审核读 git diff 和账本，不读口号。
+| 你得到什么 | 它怎么做到 |
+| --- | --- |
+| **一个能回放的会话** | 每个事实都是一行按顺序追加的 JSONL；重启、分叉、压缩、导入、审计都从同一份日志重新长出来 |
+| **一个能收尾的长任务** | 回合预算、检查点、中断恢复和继续/重试路径，不靠“再试一次”把失败盖过去 |
+| **一个有边界的执行器** | 工具先过策略，需要时过审批；沙箱约束不足时 fail closed，而不是安静放行 |
+| **一条有证据的进化链** | 从真实会话日志发现摩擦 → 隔离修复 → 仓库门禁 → 复测 → 合并或拒绝 |
 
-它不是某个模型的聊天壳，也不是把 IDE 插件换一层皮。它是一个**本地优先的 Agent 宿主**：
-模型线路、会话存储、工具执行、沙箱、审批、界面和自我进化都在同一个可执行文件里。
+一句话：**日志是唯一真相，进化必须过门禁。**
 
-产品名是 **Agent Evolution**；可执行文件是 `agent-evolution`，数据目录默认 `~/.agent-evolution`。0.2.0 是彻底改名，不再保留旧命令或旧目录兼容层。
-
-## 功能
+## 核心能力
 
 | 能力 | 它解决什么 |
 | --- | --- |
-| **单二进制** | CLI、HTTP/WebSocket 服务、Web UI 和静态资源一起发布；默认只监听 `127.0.0.1` |
+| **单二进制** | CLI、HTTP/WebSocket 服务、Web UI 和静态资源一起发布；默认只监听本机回环地址 |
 | **只追加日志** | 每个会话一份 `<dataDir>/sessions/<id>.jsonl`；恢复、分叉、压缩和审计共用同一份真相 |
-| **沙箱与审批** | Windows Job Object/AppContainer、Linux Landlock、macOS `sandbox-exec`；约束不了就 fail closed |
+| **沙箱与审批** | Windows Job Object/AppContainer、Linux Landlock、macOS `sandbox-exec`；约束不了就拒绝启动 |
 | **会话生命周期** | 中断恢复、继续、分叉、压缩、导入、SQLite FTS5 检索 |
 | **多模型线路** | OpenAI-compatible、Anthropic、Gemini、Responses；共用 SSE、取消和用量记录 |
 | **工具与扩展** | 内置工具、MCP、Skills、工作台、专家名册、插件市场 |
 | **子代理与团队** | 子代理目录、并行 worker、共享任务板；长任务可以拆开跑 |
-| **自我进化** | 从真实日志发现摩擦 → 隔离修复 → 门禁 → 复测 → 代际标签 → 只读审核 |
+| **Web 控制台** | 三列会话外壳与可展开右栏：工具、子代理、交付、成本、团队在同一上下文里 |
+| **自我进化** | 发现摩擦、隔离修复、全量门禁、复测、代际标签、只读审核 |
 
 右栏把工具调用、子代理、交付检查、成本和团队放在同一个会话上下文里：
 
 ![Agent Evolution 右栏详情](docs/assets/agent-evolution-details.png)
+
+## 为什么是 Agent Evolution
+
+大多数 Agent 把“它做过什么”留在内存、终端滚动条或某个不可复现的调用链里。Agent Evolution 把这件事反过来：**一个会话的每个事实都是一行按顺序追加的事件日志**。
+
+- **状态不是黑箱。** 日志永不重写；未知事件类型可以跳过并计数，未知版本拒绝读取。
+- **动作有边界。** 工具先过策略，需要时过审批；该拒绝时拒绝，不把“跑不了”写成“通过”。
+- **长任务能收尾。** 回合有预算、检查点和恢复路径，失败会留下可继续的证据。
+- **进化要有证据。** 修复必须过仓库门禁；复测变差就拒绝合并；审核读 git diff 和账本，不读口号。
+
+它不是某个模型的聊天壳，也不是把 IDE 插件换一层皮。它是一个**本地优先的 Agent 宿主**：模型线路、会话存储、工具执行、沙箱、审批、界面和自我进化都在同一个可执行文件里。
+
+产品名是 **Agent Evolution**；可执行文件是 `agent-evolution`，数据目录默认 `~/.agent-evolution`。0.2.x 是改名后的版本线，不再保留旧命令或旧目录兼容层。
 
 ## 快速开始
 
@@ -62,8 +74,7 @@
 - Node.js **26.14.0**（构建 Web UI）
 - Git
 
-构建路径必须是 ASCII，且必须使用 MSVC 与 `--offline`。如果 checkout 路径含中文，先把
-`CARGO_TARGET_DIR` 指到一个 ASCII 目录。
+构建路径必须是 ASCII，且必须使用 MSVC 与 `--offline`。如果 checkout 路径含中文，先把 `CARGO_TARGET_DIR` 指到一个 ASCII 目录。
 
 ```powershell
 git clone https://github.com/haijiawe/agent-evolution.git
@@ -99,8 +110,10 @@ pwsh -File check.ps1
 ```
 
 它会跑 `fmt`、`clippy -D warnings`、`archcheck`、Rust 测试、文档链接与契约译文检查，
-以及前端的 typecheck、vitest、build 和 bundle budget。`make check` 只在装了 GNU make
-的机器上可用；没有 make 时直接跑 `check.ps1`，不要声称 `make check` 通过。
+以及前端的 typecheck、vitest、build 和 bundle budget。真实浏览器门禁由
+`tests/browser/check.mjs` 启动本机 Chrome/Edge，覆盖会话页、审批、详情面板、窄屏和手机宽度；
+本机用 `node tests/browser/check.mjs --browser <path>` 显式指定浏览器。`make check` 只在装了
+GNU make 的机器上可用；没有 make 时直接跑 `check.ps1`，不要声称 `make check` 通过。
 
 ## 自我进化
 
@@ -122,8 +135,7 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 1. `habit` 读取 agent 真正写下的会话日志，排出 `H1`…`H5` 摩擦。
 2. 选一条摩擦写简报，交给隔离 worktree 里的修复引擎；修复默认只是 proposal。
 3. 仓库门禁全绿后，`--apply --recheck` 先复测再合并。
-4. 只有 `better` 或 `flat` 才允许合并；`worse` 或读不出计数是 `rejected`，不合并、不打标签、
-   保留 worktree。
+4. 只有 `better` 或 `flat` 才允许合并；`worse` 或读不出计数是 `rejected`，不合并、不打标签、保留 worktree。
 5. 合并后代际标签 `evolve/gen-NNNN` 和账本条目一起写入。
 6. `self review` 用 `git log`、`git diff --numstat` 和账本对账，`--fail-on-worse` 可以当门禁。
 
@@ -136,8 +148,7 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 | `applied-unverified` | 已合并，但没有复测 |
 | `rejected` | 复测变差或读不出计数；没有合并，没有标签 |
 
-审核还会检查两个 ref 的祖先关系，并只把 `HEAD` 历史里的 `evolve/gen-*` 当作主线代际；
-留在旁支修复工作树上的标签不会被误读成一条代际。完整设计见
+审核还会检查两个 ref 的祖先关系，并只把 `HEAD` 历史里的 `evolve/gen-*` 当作主线代际；留在旁支修复工作树上的标签不会被误读成一条代际。完整设计见
 [自我进化的代际](docs/28-self-evolution-generations.md)。
 
 ## 架构
@@ -179,19 +190,16 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 
 - 项目仍在早期开发，版本与接口会变；以 `docs/contracts/` 的冻结契约为准。
 - Windows 是主开发平台；Linux 与 macOS 由 CI 覆盖，但本机未逐一验证。
-- Web 终端是“一次一条命令”的行式通路，不提供交互式 ConPTY；独立 `pty` 工具只在
-  Windows + `full-access` 注册。
+- Web 终端是“一次一条命令”的行式通路，不提供交互式 ConPTY；独立 `pty` 工具只在 Windows + `full-access` 注册。
 - 交叉目标 release 构建只做编译检查，不链接；真正的原生产物由对应 CI runner 产出。
-- `https://` 与自定义 CA 路径已对着脚本化服务器验证；四种 provider 的真实回合走过 loopback
-  网关，但没有对每家厂商的 TLS 端点逐一验证。
+- `https://` 与自定义 CA 路径已对着脚本化服务器验证；四种 provider 的真实回合走过 loopback 网关，但没有对每家厂商的 TLS 端点逐一验证。
 
 还缺什么、优先级与代价在 [docs/agent-gaps.md](docs/agent-gaps.md)；完整的验证证据与限制见
 [验证记录与限制](docs/manual/verification.md)。
 
 ## 贡献
 
-欢迎 issue 和 PR。开始之前先读 [AGENTS.md](AGENTS.md)：它写着构建命令、分层规则、事件类型
-要同步的五处位置，以及“不要为了让 reader 通过去改用例”这类硬约束。
+欢迎 issue 和 PR。开始之前先读 [AGENTS.md](AGENTS.md)：它写着构建命令、分层规则、事件类型要同步的五处位置，以及“不要为了让 reader 通过去改用例”这类硬约束。
 
 提交前跑完整门禁：
 
@@ -199,8 +207,7 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 pwsh -File check.ps1
 ```
 
-新增依赖、事件类型、wire 类型或平台集成都有固定落点；不确定时先开 issue，不要先写一层
-临时代码。
+新增依赖、事件类型、wire 类型或平台集成都有固定落点；不确定时先开 issue，不要先写一层临时代码。
 
 ## License
 
