@@ -309,8 +309,26 @@ impl FakeLlm {
                 // Send FIN without tearing down the read half. `Shutdown::Both`
                 // here can turn the close into an RST on Windows if the client
                 // has not drained the response yet, which surfaces as a flaky
-                // os error 10053 in the turn rather than a server bug.
+                // os error 10053 in the turn rather than a server bug. Drain
+                // anything the client sent after the body and wait for its FIN
+                // before dropping the socket; closing with unread bytes is the
+                // other way Windows turns a graceful FIN into an RST.
                 let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                let mut drain = [0u8; 512];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut drain) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                || error.kind() == std::io::ErrorKind::TimedOut =>
+                        {
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
             }
         });
         FakeLlm {
@@ -2654,7 +2672,11 @@ fn web_subagent_prompt_starts_a_real_child_turn() {
     let text = fs::read_to_string(&child_log).expect("read child log");
     assert!(text.contains("\"text\":\"second turn\""));
     assert!(text.contains("\"type\":\"assistant/message\""));
-    assert!(text.contains("\"text\":\"ok\""), "{text}");
+    assert!(
+        text.contains("\"text\":\"ok\""),
+        "{text} (fixture requests: {})",
+        fake.count()
+    );
     assert_eq!(fake.count(), 1, "one provider request for the resumed turn");
 }
 
