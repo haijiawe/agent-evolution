@@ -8,11 +8,11 @@
 // A hash route is deliberate: this bundle is served from a Rust binary at '/',
 // so /s/<id> would need a fallback route on the server; '#/s/<id>' does not.
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AgentEvolutionClient, captureToken } from './api/client';
-import { fetchHealth } from './api/health';
-import type { SessionSummary } from './api/protocol';
-import { StatusAwaitingApproval } from './api/protocol';
-import { setWorkbenchesClient } from './api/workbenches';
+import { AgentEvolutionClient, captureToken } from './api/core/client';
+import { fetchHealth } from './api/control/health';
+import type { SessionSummary } from './api/core/protocol';
+import { StatusAwaitingApproval } from './api/core/protocol';
+import { setWorkbenchesClient } from './api/workspace/workbenches';
 import { AppFrame } from './components/frame/AppFrame';
 import {
   RIGHTBAR_DEFAULT_RATIO,
@@ -22,9 +22,9 @@ import {
 } from './components/frame/columns';
 import { DockPanel, type DockTab } from './components/dock/DockPanel';
 import { BrowserPanel } from './components/dock/BrowserPanel';
-import { Presents } from './components/Presents';
-import { openInWorkbench } from './state/openInWorkbench';
-import { readFile } from './api/workbench';
+import { Presents } from './components/delivery/Presents';
+import { openInWorkbench } from './state/workspace/openInWorkbench';
+import { readFile } from './api/workspace/workbench';
 import { TerminalPanel } from './components/ide/TerminalPanel';
 // The width decision, not the workbench: importing the hook from Workbench.tsx
 // dragged the editor, the diff list and the file tree into the first-screen
@@ -33,13 +33,13 @@ import { useWideLayout } from './components/ide/layout';
 import { ManuscriptPage } from './components/manuscript/ManuscriptPage';
 import { NewSessionPage, type CreateRequest } from './components/nav/NewSessionPage';
 import { Sidebar } from './components/nav/Sidebar';
-import { SessionView } from './components/SessionView';
+import { SessionView } from './components/session/SessionView';
 // Morrow 预览是一条独立的、没有任何生产路径依赖的 hash 路由，所以它是懒加载：
 // 首屏不该为它付字节。预算（scripts/bundle-budget.cjs）盯的就是首屏那份载荷，
 // 而 `MorrowPreviewPage` 自己的 chunk 约 120.6 KB（入口壳约 3.5 KB）—— 留着它就是让每个
 // 会话页的读者替一个对照页买单。
 const MorrowPreviewPage = lazy(async () => {
-  const module = await import('./morrow/MorrowPreviewPage');
+  const module = await import('./morrow/shell/MorrowPreviewPage');
   return { default: module.MorrowPreviewPage };
 });
 // 设置中心同理：它只在 `#/settings` 这条 hash 路由下渲染，挂在 `route.name === 'settings'`
@@ -47,30 +47,30 @@ const MorrowPreviewPage = lazy(async () => {
 // `settings/*` 与 `settings.css`）算进 index-*.js，等于让每个会话页的读者替一个可能
 // 永远不会打开的弹窗付字节。改成动态 import 之后它自己成一块，点开设置时才请求。
 const SettingsPageLazy = lazy(async () => {
-  const module = await import('./components/SettingsPage');
+  const module = await import('./components/settings/SettingsPage');
   return { default: module.SettingsPage };
 });
 // The command surface is the same deal: it is only rendered while open, so a
 // reader who never presses Ctrl+K never downloads it. Both halves share one
 // chunk because they share one overlay vocabulary.
 const CommandPaletteLazy = lazy(async () => {
-  const module = await import('./components/CommandPalette');
+  const module = await import('./components/command/CommandPalette');
   return { default: module.CommandPalette };
 });
 const ShortcutsDialogLazy = lazy(async () => {
-  const module = await import('./components/CommandPalette');
+  const module = await import('./components/command/CommandPalette');
   return { default: module.ShortcutsDialog };
 });
-import { DockStore, KNOWN_DOCK_TABS, withGlobalDockTabs } from './state/dock';
-import { readRightWidth, writeRightWidth } from './state/frame';
-import { TerminalStore } from './state/terminal';
-import { WorkbenchesStore } from './state/workbenches';
-import { dismissNotice, keepNoticeOpen, noteApiFailure, useQuotaNotice } from './state/notice';
-import { loadPins, savePins } from './state/pins';
+import { DockStore, KNOWN_DOCK_TABS, withGlobalDockTabs } from './state/workspace/dock';
+import { readRightWidth, writeRightWidth } from './state/app/frame';
+import { TerminalStore } from './state/workspace/terminal';
+import { WorkbenchesStore } from './state/workspace/workbenches';
+import { dismissNotice, keepNoticeOpen, noteApiFailure, useQuotaNotice } from './state/app/notice';
+import { loadPins, savePins } from './state/app/pins';
 import { QuotaNoticeHost } from './vendor/chat/chat/QuotaNoticeHost';
 import { t, useLocale } from './i18n';
 
-// 停靠页的闭集在 state/dock.ts：包里声明的是数据，界面自己收敛成真有的页；
+// 停靠页的闭集在 state/workspace/dock.ts：包里声明的是数据，界面自己收敛成真有的页；
 // 认不出来的名字丢掉而不是画一个空面板。`plan` 与 `browser` 不走包声明。
 
 interface NewRoute {

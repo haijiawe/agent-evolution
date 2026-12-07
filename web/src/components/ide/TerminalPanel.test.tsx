@@ -4,11 +4,11 @@
 // sends (crates/protocol/src/protocol.rs Terminal*Frame), so the fake link only
 // records what was sent and replays what arrives.
 import { describe, expect, it, vi } from 'vitest';
-import type { TerminalClientFrame, TerminalServerFrame } from '../../api/types';
+import type { TerminalClientFrame, TerminalServerFrame } from '../../api/core/types';
 import { interact, mount, typeInto } from '../../test/render';
 import { TerminalPanel, TerminalDock } from './TerminalPanel';
 import type { TerminalLink } from './TerminalPanel';
-import { TerminalStore } from '../../state/terminal';
+import { TerminalStore } from '../../state/workspace/terminal';
 
 interface FakeLink {
   link: TerminalLink;

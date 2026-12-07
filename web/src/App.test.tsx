@@ -51,7 +51,7 @@ beforeEach(() => {
       if (url.includes('/healthz')) {
         return jsonResponse({ status: 'ok', protocol: 1, version: '0.4.0', uptimeMs: 1 });
       }
-      if (url.includes('/api/workbenches')) {
+      if (url.includes('/api/workspace/workbenches.ts')) {
         return jsonResponse({
           workbenches: [pack('general', '通用', 'none'), pack('coding', '编程', 'files'), pack('writing', '写作', 'manuscript')],
         });
@@ -96,7 +96,7 @@ describe('App', () => {
     // 一列会话要回答的是「哪个项目」，不是「哪条盘符路径」。
     expect(text).toContain('repo');
     expect(view.container.querySelector('.nav-group-title')?.getAttribute('title')).toBe('C:\\work\\repo');
-    // The cards come from GET /api/workbenches, not from a hardcoded list.
+    // The cards come from GET /api/workspace/workbenches.ts, not from a hardcoded list.
     expect(text).toContain('通用');
     expect(text).toContain('写作');
     expect(view.container.querySelector('[data-testid="frame-sidebar"]')).not.toBeNull();

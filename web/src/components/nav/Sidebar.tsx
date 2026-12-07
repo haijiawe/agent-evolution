@@ -13,10 +13,10 @@
 // state without a server. Search, filter, pinning and selection are view state;
 // the App owns the session list and the archive/delete writes.
 import { useMemo, useState, type ReactElement } from 'react';
-import type { SessionSummary } from '../../api/protocol';
-import { StatusAwaitingApproval } from '../../api/protocol';
+import type { SessionSummary } from '../../api/core/protocol';
+import { StatusAwaitingApproval } from '../../api/core/protocol';
 import { formatRelative, shortWorkspace, workspaceName } from './format';
-import '../../styles/nav.css';
+import '../../styles/shell/nav.css';
 import { t as ui } from '../../i18n';
 
 export type SidebarFilter = 'all' | 'waiting' | 'pinned' | 'archived';

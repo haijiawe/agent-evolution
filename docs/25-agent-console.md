@@ -26,13 +26,13 @@
 
 | 面 | 做成什么样 | 主要落点 |
 | --- | --- | --- |
-| 左栏任务组合 | 搜索标题/项目/模型/id；按全部、待批、固定、归档筛选；固定值持久化；逐行归档、删除；多选后批量归档；分页加载更多；每 20 秒在页面可见时刷新一次 | `web/src/components/nav/Sidebar.tsx`、`web/src/App.tsx`、`web/src/state/pins.ts` |
-| 命令面 | `Ctrl/Cmd+K` 打开；执行新建、设置、侧栏、当前会话的计划/改动；本地会话跳转；跨会话消息搜索；`?` 打开快捷键表 | `web/src/components/CommandPalette.tsx`、`web/src/App.tsx` |
-| 审批风险卡 | 先给人话摘要（动作、目标、范围），再给风险级别与理由；原始 JSON 默认折起；越界提示保留 | `web/src/components/ApprovalDialog.tsx`、`web/src/components/approvalRisk.ts` |
-| 验收台 | 交付清单 master-detail；文本、Markdown、JSON、CSV/TSV、HTML 可直接预览；远端路径与工作区内本地路径都能进预览；仍保留「在工作台打开」 | `web/src/components/Presents.tsx`、`web/src/components/ArtifactPreview.tsx` |
-| 上下文账 | 统计条新增可展开的上下文卡：最近请求的模型/消息数/工具数/系统提示字节、窗口、输入占用、缓存与输出；没有记录就写「—」 | `web/src/components/ContextLedger.tsx`、`web/src/components/ChatStatsBar.tsx`、`web/src/state/sessionStats.ts` |
+| 左栏任务组合 | 搜索标题/项目/模型/id；按全部、待批、固定、归档筛选；固定值持久化；逐行归档、删除；多选后批量归档；分页加载更多；每 20 秒在页面可见时刷新一次 | `web/src/components/nav/Sidebar.tsx`、`web/src/App.tsx`、`web/src/state/app/pins.ts` |
+| 命令面 | `Ctrl/Cmd+K` 打开；执行新建、设置、侧栏、当前会话的计划/改动；本地会话跳转；跨会话消息搜索；`?` 打开快捷键表 | `web/src/components/command/CommandPalette.tsx`、`web/src/App.tsx` |
+| 审批风险卡 | 先给人话摘要（动作、目标、范围），再给风险级别与理由；原始 JSON 默认折起；越界提示保留 | `web/src/components/session/approvals/ApprovalDialog.tsx`、`web/src/components/session/approvals/approvalRisk.ts` |
+| 验收台 | 交付清单 master-detail；文本、Markdown、JSON、CSV/TSV、HTML 可直接预览；远端路径与工作区内本地路径都能进预览；仍保留「在工作台打开」 | `web/src/components/delivery/Presents.tsx`、`web/src/components/delivery/ArtifactPreview.tsx` |
+| 上下文账 | 统计条新增可展开的上下文卡：最近请求的模型/消息数/工具数/系统提示字节、窗口、输入占用、缓存与输出；没有记录就写「—」 | `web/src/components/transcript/ContextLedger.tsx`、`web/src/components/transcript/ChatStatsBar.tsx`、`web/src/state/transcript/sessionStats.ts` |
 | 等待通知 | 有会话等审批时，标签页标题前面带数量；列表刷新后自动消失 | `web/src/App.tsx` |
-| 契约小改 | `request/context` 增加可选 `contextWindow`；只在操作者配置了窗口时写入，不猜默认值 | `crates/agent/src/payload.rs`、`crates/agent/src/agent.rs`、`docs/contracts/events-v1*.md`、`web/src/api/events.ts` |
+| 契约小改 | `request/context` 增加可选 `contextWindow`；只在操作者配置了窗口时写入，不猜默认值 | `crates/agent/src/payload.rs`、`crates/agent/src/agent.rs`、`docs/contracts/events-v1*.md`、`web/src/api/core/events.ts` |
 
 ### 2.2 这一版明确不做
 

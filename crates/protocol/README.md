@@ -21,7 +21,7 @@ gate: cargo run -q -p archcheck --offline
 - WebSocket 帧：`SnapshotFrame`、`EventFrame`、`DeltaFrame`、`ErrorFrame`、`PingFrame`、`PongFrame`。
 - 错误：`APIError`、`ErrorResponse`。
 
-浏览器侧的对应类型在 `web/src/api/protocol.ts`。那份文件现在是**手工维护**的（旧树里的生成器没有随 Rust 重写一起搬过来），所以 `crates/protocol` 一改，它就必须在同一次提交里一起改；没有生成器，漂移是无声的。
+浏览器侧的对应类型在 `web/src/api/core/protocol.ts`。那份文件现在是**手工维护**的（旧树里的生成器没有随 Rust 重写一起搬过来），所以 `crates/protocol` 一改，它就必须在同一次提交里一起改；没有生成器，漂移是无声的。
 
 ## 依赖与边界
 

@@ -106,7 +106,7 @@
 | `tests/` | 语言中立的判据：一致性用例、fixture、golden | 只读——永远不要改用例去让某个 reader 通过 |
 | `tools/` | `archcheck`、`bench` | 只在构建期用，不进二进制 |
 | `docs/` | 决策、记录、对比、运维 + 冻结契约 | 分类见 [README.md](../README.md) |
-| `web/` | React 界面，构建进 `web/dist` | 界面依赖为零；`web/src/api/protocol.ts` 必须与 `crates/protocol` 同一次提交里改 |
+| `web/` | React 界面，构建进 `web/dist` | 界面依赖为零；`web/src/api/core/protocol.ts` 必须与 `crates/protocol` 同一次提交里改 |
 | `apps/` | 图形外壳 | 谁都不许 import 它 |
 | `skills/` | 随树发布的技能 | 技能是数据不是代码 |
 | `workbenches/` | 内置工作台的源文件 | 运行时扫描根在配置里，不是这里 |

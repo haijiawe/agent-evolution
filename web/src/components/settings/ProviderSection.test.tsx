@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderSection, type ProviderWriter } from './ProviderSection';
-import type { ProviderReport } from '../../api/providers';
+import type { ProviderReport } from '../../api/providers/providers';
 import { flush, interact, mount, typeInto, type Mounted } from '../../test/render';
 
 let live: Mounted | null = null;

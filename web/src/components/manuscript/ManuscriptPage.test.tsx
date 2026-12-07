@@ -5,10 +5,10 @@
 // 用 hand-rolled 的 mount/interact/waitFor（没有 @testing-library）。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { interact, mount, typeInto, waitFor, type Mounted } from '../../test/render';
-import { ApiError } from '../../api/client';
-import type { DirListing, FileText } from '../../api/workbench';
+import { ApiError } from '../../api/core/client';
+import type { DirListing, FileText } from '../../api/workspace/workbench';
 import { ManuscriptPage } from './ManuscriptPage';
-import type { ManuscriptApi } from '../../state/manuscript';
+import type { ManuscriptApi } from '../../state/manuscript/manuscript';
 
 let live: Mounted | null = null;
 

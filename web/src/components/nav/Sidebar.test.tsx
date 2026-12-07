@@ -5,7 +5,7 @@
 // deliberately not a dependency).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { interact, mount, type Mounted } from '../../test/render';
-import type { SessionSummary } from '../../api/protocol';
+import type { SessionSummary } from '../../api/core/protocol';
 import { Sidebar, groupSessions, type SidebarProps } from './Sidebar';
 
 const NOW = Date.UTC(2026, 10, 22, 8, 0, 0);

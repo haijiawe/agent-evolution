@@ -1,14 +1,14 @@
 // 第三视图的接线：按钮把中栏切成「本轮改动」，点一条打开文件并跳到那一行。
 //
 // 数据来自会话 store 的折叠结果，这里给的是它的形状；折叠本身由
-// `state/turnChanges.test.ts` 守着，列表渲染由 `TurnChanges.test.tsx` 守着。
+// `state/transcript/turnChanges.test.ts` 守着，列表渲染由 `TurnChanges.test.tsx` 守着。
 // 这个文件只回答一件事：接上以后，手势真的会打开对的文件、带上对的行号。
 import { describe, expect, it } from 'vitest';
-import type { DirListing, FileText } from '../../api/workbench';
+import type { DirListing, FileText } from '../../api/workspace/workbench';
 import { interact, mount, waitFor } from '../../test/render';
 import { Workbench } from './Workbench';
-import type { WorkbenchApi } from '../../state/workbench';
-import type { TurnChangeTurn } from '../../state/turnChanges';
+import type { WorkbenchApi } from '../../state/workspace/workbench';
+import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 
 const SESSION = 's1';
 

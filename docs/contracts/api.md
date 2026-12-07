@@ -24,7 +24,7 @@ the Rust signatures live in the crates' README.md files.
 > **「不只是 GET」** ——同一路径不同方法常常对应不同能力（`/file` 的 GET 读、PUT 存），405 是真实答案。
 >
 > 改动时必须同步四处：① `crates/protocol/src/protocol.rs` 的 wire 类型；
-> ② `web/src/api/protocol.ts`——**没有生成器**，是手工维护的镜像，必须同一次提交改；
+> ② `web/src/api/core/protocol.ts`——**没有生成器**，是手工维护的镜像，必须同一次提交改；
 > ③ `crates/server/src/server.rs` 的 handler；
 > ④ `crates/server/src/routes.rs` 的 `ROUTES` 表——`crates/server/tests/routes_table.rs` 会逐行发真请求，
 > 声明了却服务不了会红，服务得了却没声明没人发现。再加一条 `tests/conformance/cases/http/` 用例。
@@ -32,7 +32,7 @@ the Rust signatures live in the crates' README.md files.
 > **Implemented.** Protocol 1 shipped in M3 and is served today by
 > `agent-evolution web` (`docs/contracts/cli.md` §2.7), which also serves the browser UI from
 > the same origin. `internal/server` is the implementation; `web/` is the
-> protocol-1 client, and `internal/protocol` + `web/src/api/protocol.ts` (generated
+> protocol-1 client, and `internal/protocol` + `web/src/api/core/protocol.ts` (generated
 > from it) are the shared wire types.
 >
 > The document was written before the code, and it remains the compatibility
@@ -158,10 +158,10 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 9 | `POST` | `/api/sessions/{id}/cancel` | Stop the turn that is running | `202` |
 | 10 | `POST` | `/api/sessions/{id}/steer` | Inject text into the running turn | `202` |
 | 11 | `GET` | `/api/sessions/{id}/attachments/{attachmentId}` | One attachment's bytes | `200` |
-| 12 | `GET` | `/api/capabilities` | What this process can offer, session or not | `200` |
-| 13 | `GET` | `/api/teams`, `/api/teams/{board}` | Team boards this machine has run | `200` |
+| 12 | `GET` | `/api/control/capabilities.ts` | What this process can offer, session or not | `200` |
+| 13 | `GET` | `/api/collaboration/teams.ts`, `/api/teams/{board}` | Team boards this machine has run | `200` |
 | 14 | `GET` | `/api/sessions/{id}/goal` | The goal this session is still working toward | `200` |
-| 15 | `GET` | `/api/presents` | Files the model handed to the operator, newest first | `200` |
+| 15 | `GET` | `/api/delivery/presents.ts` | Files the model handed to the operator, newest first | `200` |
 | 16 | `GET` | `/api/sessions/{id}/subagents` | The children this session delegated to | `200` |
 | 17 | `GET` | `/api/sessions/{id}/files` | One directory of the session's workspace | `200` |
 | 18 | `GET` | `/api/sessions/{id}/file` | One file of that workspace, as text | `200` |
@@ -170,14 +170,14 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 21 | `POST` | `/api/sessions/{id}/revert` | Put one file back to its committed bytes | `200` |
 | 22 | `GET` | `/api/sessions/{id}/search` | The lines in that workspace containing ?q= | `200` |
 | 23 | `GET` | `/api/sessions/{id}/terminal` | WebSocket: run one command line, stream its output back | `101` |
-| 24 | `GET` | `/api/workbenches` | The capability packs this process can run a session under | `200` |
+| 24 | `GET` | `/api/workspace/workbenches.ts` | The capability packs this process can run a session under | `200` |
 | 25 | `POST` | `/api/sessions/{id}/workbench` | Switch the pack the next turn runs under | `201` |
 | 26 | `POST` | `/api/sessions/{id}/fork` | Copy a completed-turn prefix into a new session | `201` |
 | 27 | `POST` | `/api/sessions/{id}/command` | Record a slash command the surface accepted | `201` |
 | 28 | `POST` | `/api/sessions/{id}/rename` | Give the session a name; unfolds to the last row | `201` |
 | 29 | `POST` | `/api/sessions/{id}/archive` | Declare that it starts no new work; idempotent | `201` |
 | 30 | `POST` | `/api/sessions/{id}/delete` | Remove the log itself; the only destructive route | `200` |
-| 31 | `GET` | `/api/schedules` | Scheduled tasks on this machine; a read never creates the registry | `200` |
+| 31 | `GET` | `/api/delivery/schedules.ts` | Scheduled tasks on this machine; a read never creates the registry | `200` |
 | 32 | `GET` | `/api/memory` | Cross-session memory for one scope | `200` |
 | 33 | `POST` | `/api/memory` | Append one memory entry | `201` |
 | 34 | `POST` | `/api/memory/forget` | Forget one entry by appending a row | `200` |
@@ -187,13 +187,13 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 38 | `GET` | `/api/search` | Messages mentioning `?q=` in **every** session log | `200` |
 | 39 | `POST` | `/api/sessions/{id}/goal` | Record the goal this session should pursue | `201` |
 | 40 | `POST` | `/api/sessions/{id}/goal/end` | End the active goal with an operator reason | `200` |
-| 41 | `POST` | `/api/schedules` | Add one scheduled task after parsing its rule | `201` |
+| 41 | `POST` | `/api/delivery/schedules.ts` | Add one scheduled task after parsing its rule | `201` |
 | 42 | `DELETE` | `/api/schedules/{id}` | Remove one scheduled task | `200` |
 | 43 | `POST` | `/api/providers/select` | Switch to a built-in line that already has a credential | `200` |
 | 44 | `POST` | `/api/providers/key` | Store an API key for one line and switch to it | `200` |
 | 45 | `POST` | `/api/providers/oauth` | Start a browser login and return a poll handle | `202` |
 | 46 | `GET` | `/api/providers/oauth/{id}` | Read the login URL, user code and state | `200` |
-| 47 | `GET` | `/api/providers` | The model line this process started with; a read-only snapshot | `200` |
+| 47 | `GET` | `/api/providers/providers.ts` | The model line this process started with; a read-only snapshot | `200` |
 | 48 | `GET` | `/api/sessions/{id}/worktrees` | The worktrees of the session's workspace and the harness root | `200` |
 | 49 | `POST` | `/api/sessions/{id}/worktrees` | Create, remove, merge or reclaim one worktree | `200` |
 | 50 | `GET` | `/api/sessions/{id}/checkpoints` | File-level restore points under the workspace | `200` |
@@ -204,7 +204,7 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 55 | `POST` | `/api/sessions/{id}/inbox/move` | Move one pending message inside its own queue | `200` |
 | 56 | `POST` | `/api/sessions/{id}/inbox/pause` | Pause or resume delivery for both queues | `200` |
 | 57 | `GET` | `/api/sessions/{id}/delivery` | The last verify and pull-request reports the CLI recorded | `200` |
-| 58 | `POST` | `/api/teams` | Dispatch one roster team on a fresh board | `202` |
+| 58 | `POST` | `/api/collaboration/teams.ts` | Dispatch one roster team on a fresh board | `202` |
 | 59 | `POST` | `/api/teams/{board}/stop` | Stop a team this server started | `200` |
 | 60 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | Append one turn to a continuable child | `202` |
 | 61 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | Write the cancel marker a child polls | `200` |
@@ -226,8 +226,8 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 77 | `GET` | `/api/github/credential` | Whether a GitHub token is saved; never the token | `200` |
 | 78 | `POST` | `/api/github/credential` | Save one GitHub token in the OS credential store | `200` |
 | 79 | `DELETE` | `/api/github/credential` | Delete the saved GitHub token | `200` |
-| 80 | `GET` | `/api/doctor` | The same read-only environment checks as `agent-evolution doctor` | `200` |
-| 81 | `GET` | `/api/index` | The totals of the derived session index, or `available:false` | `200` |
+| 80 | `GET` | `/api/control/doctor.ts` | The same read-only environment checks as `agent-evolution doctor` | `200` |
+| 81 | `GET` | `/api/core/index.ts` | The totals of the derived session index, or `available:false` | `200` |
 | 82 | `POST` | `/api/index/rebuild` | Drop and re-derive the index from the session logs | `200` |
 | 83 | `POST` | `/api/sessions/{id}/retry` | Re-run the last failed turn as a new attempt | `202` |
 
@@ -677,7 +677,7 @@ immutable` — a name refers to one body forever.
   and "never existed" describes somebody else's data.
 - `404 not_found` — no such session, no such reference, or no such file.
 
-### 4.12 `GET /api/capabilities`
+### 4.12 `GET /api/control/capabilities.ts`
 
 Describes **this process**, not one session, so it answers before any session
 exists. It is a snapshot taken when the process started, not a query: plugins are
@@ -697,7 +697,7 @@ change while the process runs.
   "mcp": [],
   "tools": [{ "name": "fs_read", "detail": "reads a file in the workspace", "active": true }],
   "events": ["session/start", "session/end", "turn/start"],
-  "routes": [{ "name": "GET /api/capabilities", "detail": "…", "active": true }]
+  "routes": [{ "name": "GET /api/control/capabilities.ts", "detail": "…", "active": true }]
 }
 ```
 
@@ -736,7 +736,7 @@ it are not ones this layer may depend on.
 - The `detail` strings are for humans and are not a stable machine interface.
   Machine-readable fields are `name` and `active`; everything else may change.
 
-### 4.13 `GET /api/teams` and `GET /api/teams/{board}`
+### 4.13 `GET /api/collaboration/teams.ts` and `GET /api/teams/{board}`
 
 Describes the team boards on **this machine**, not one session. `agent-evolution team run`
 writes a run into `<dataDir>/teams/<slug>-<YYYYMMDD-HHMMSS>/`, and this route is
@@ -901,7 +901,7 @@ A session that has one:
   and carries no `nextRound`. This route is the HTTP shape; a client porting one
   to the other renames the field rather than assuming they are byte-identical.
 
-### 4.15 `GET /api/presents`
+### 4.15 `GET /api/delivery/presents.ts`
 
 The files the model handed to the operator with the `present` tool. A handoff is
 a pointer, not a transfer: the tool copies nothing and puts nothing in the
@@ -1346,7 +1346,7 @@ queued. A refused frame writes no event at all.
 ---
 ---
 
-### 4.24 `GET /api/workbenches`
+### 4.24 `GET /api/workspace/workbenches.ts`
 
 The capability packs this process can run a session under. Process-wide like
 §4.12: no session id, and the answer does not depend on one.
@@ -1533,7 +1533,7 @@ on purpose:
 link `agent-evolution-store`, and the list route folds the logs it finds on disk. A caller that
 keeps its own index must rebuild it.
 
-### 4.31 `GET /api/schedules`
+### 4.31 `GET /api/delivery/schedules.ts`
 
 The scheduled tasks this machine holds, and the next instant each rule produces.
 It answers from `<dataDir>/schedule/` — **singular**, matching what
@@ -1828,7 +1828,7 @@ the append. The goal is no longer active and carries no `nextRound`.
   `500 internal` for read and append failures. `405 method_not_allowed` with
   `Allow: POST`.
 
-### 4.41 `POST /api/schedules`
+### 4.41 `POST /api/delivery/schedules.ts`
 
 Add one task and answer `201` with the same full report §4.31 produces after
 the write.
@@ -1911,7 +1911,7 @@ row, then answers `200`:
 - The fold and the append run under the session write lock, so two concurrent
   cancels cannot both address the same pre-splice index.
 
-### 4.45 `GET /api/providers`
+### 4.45 `GET /api/providers/providers.ts`
 
 The model line this process **started with**, plus the credential source and the
 built-in catalogue. It is a process fact, not a session fact, and it is a
@@ -2295,13 +2295,13 @@ missing session log is `404`. A wrapper at a version this build does not know,
 or a file that is not JSON, is `500 log_read_failed` with the version in the
 message — never an empty panel.
 
-### 4.59 `POST /api/teams`
+### 4.59 `POST /api/collaboration/teams.ts`
 
 Dispatch one roster team on a fresh board. Body:
 `{"team":"<slug>","maxParallel":2}`; `maxParallel` is optional and must be at
 least 1. `202` answers `{"team","board","pid","log"}` after the CLI process has
 started, not when the team finishes. The board then appears under
-`<dataDir>/teams/<board>` and in `GET /api/teams`.
+`<dataDir>/teams/<board>` and in `GET /api/collaboration/teams.ts`.
 
 The slug is one path segment of lowercase letters, digits, `-` and `_`; an
 empty, uppercase, dotted or separated slug is `422`. A server built without a
@@ -2546,7 +2546,7 @@ request (§2). `200` answers the status after deletion; deleting when nothing wa
 saved is also `200` with `saved:false`. `501` means no CLI; a store failure is
 `500`.
 
-### 4.81 `GET /api/doctor`
+### 4.81 `GET /api/control/doctor.ts`
 
 The same read-only environment report as `agent-evolution doctor --json`. The server does
 not own the checks; the CLI installs a handle at startup and this route only
@@ -2578,7 +2578,7 @@ serialises its answer.
 }
 ```
 
-### 4.82 `GET /api/index`
+### 4.82 `GET /api/core/index.ts`
 
 The totals of the derived SQLite index, read through the same CLI handle that
 implements `agent-evolution index`. The server never opens the database itself.

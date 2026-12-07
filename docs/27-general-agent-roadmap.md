@@ -51,7 +51,7 @@ agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、
 | 层 | 现状 | 证据 |
 | --- | --- | --- |
 | Agent 循环 | 常驻 `Agent`、持久 inbox、hooks、取消原因、目标与定时任务 | `crates/agent`、`crates/goal`、`crates/schedule` |
-| 工具面 | 18 个无条件工具，另有 browser、computer、pty、lsp、job、subagent、team 等条件工具 | `crates/tool/src/builtin/`、`GET /api/capabilities` |
+| 工具面 | 18 个无条件工具，另有 browser、computer、pty、lsp、job、subagent、team 等条件工具 | `crates/tool/src/builtin/`、`GET /api/control/capabilities.ts` |
 | 扩展 | 技能、专家、MCP（含 resources/prompts/OAuth）、插件、市场安装 | `crates/skill`、`crates/mcp`、`crates/plugin`、`crates/market` |
 | 记忆 | 词法检索与可选 embedding 召回、记忆工具、分层 `AGENTS.md` | `crates/cli/src/memory_*`、`crates/agent` |
 | 多代理 | 子代理目录/续跑/中断/工时投影、团队任务板与 worker | `crates/subagent`、`crates/team` |
@@ -342,7 +342,7 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
      服务端日志里的原提示词；放弃只把这一轮写进本机浏览器的
      `agent-evolution.dismissed-turn.<session>`，不改日志、不伪造事件，刷新后仍不再提示。
 2. **Provider/模型**
-   - 已落地 `GET /api/providers`：线路名、provider、模型、协议、端点、上下
+   - 已落地 `GET /api/providers/providers.ts`：线路名、provider、模型、协议、端点、上下
      文窗口、凭据来源与备用线路；绝不返回密钥。设置页有“模型与线路”一节。
    - 已落地 `POST /api/providers/select`、`POST /api/providers/key`、
      `POST /api/providers/oauth` 与 `GET /api/providers/oauth/{id}`：切换已有
@@ -520,7 +520,7 @@ token 的 `preset` 与线路不一致时请求被拒绝，而不是把旧 bearer
 | --- | --- | --- |
 | 1–2 | 写 G1–G8 任务卡与基线矩阵；扩 `agent-evolution eval --general` 的只读列表、`--repeat` 与 `--baseline` | `tests/golden/` 下的任务卡、基线记录 |
 | 3–5 | 持久执行 spike：lease/epoch、`turn/end interrupted`、重启恢复测试 | 设计笔记 + 失败测试 |
-| 6–7 | Provider 读写已落地：`GET /api/providers`、`select`、`key`、`oauth` 与轮询；切换前核对 token `preset` | 路由、契约、服务端测试 |
+| 6–7 | Provider 读写已落地：`GET /api/providers/providers.ts`、`select`、`key`、`oauth` 与轮询；切换前核对 token `preset` | 路由、契约、服务端测试 |
 | 8–9 | 设置页“模型与线路”已落地：切换已有线路、写 key、启动 OAuth 登录；错误句子原样显示 | 前端组件与测试 |
 | 10 | 已跑 Clippy/服务端/前端/文档门禁，验收记录在 26 号文档 | 一页报告，不提交未跑过的门禁 |
 

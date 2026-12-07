@@ -1,11 +1,11 @@
 // 按轮改动面板：给它数据，看它画了什么、点了回调什么。
 //
 // 折叠逻辑（哪些事件算一次改动、同一路径写两次怎么合）由
-// `state/turnChanges.test.ts` 守着；这里只管渲染、顺序与手势。
+// `state/transcript/turnChanges.test.ts` 守着；这里只管渲染、顺序与手势。
 import { describe, expect, it, vi } from 'vitest';
 
 import { interact, mount } from '../../test/render';
-import type { TurnChangeTurn } from '../../state/turnChanges';
+import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 import { TurnChanges } from './TurnChanges';
 
 function turn(over: Partial<TurnChangeTurn> = {}): TurnChangeTurn {

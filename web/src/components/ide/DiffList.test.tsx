@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DiffList } from './DiffList';
-import type { DiffEntry, FileDiff } from '../../api/workbench';
-import type { FileDiffState } from '../../state/workbench';
+import type { DiffEntry, FileDiff } from '../../api/workspace/workbench';
+import type { FileDiffState } from '../../state/workspace/workbench';
 import { interact, mount } from '../../test/render';
 
 const file: DiffEntry = { path: 'src/a.rs', status: 'modified', additions: 2, deletions: 1 };

@@ -2,7 +2,7 @@
 // states in which creating would be a lie (empty catalog, error, in flight).
 import { afterEach, describe, expect, it } from 'vitest';
 import { interact, mount, typeInto, type Mounted } from '../../test/render';
-import type { WorkbenchInfo } from '../../api/protocol';
+import type { WorkbenchInfo } from '../../api/core/protocol';
 import { NewSessionPage, canCreate, type CreateRequest, type NewSessionPageProps } from './NewSessionPage';
 
 let live: Mounted | null = null;

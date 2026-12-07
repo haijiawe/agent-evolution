@@ -3,7 +3,7 @@
 // 约定本身：行号怎么从光标位置数出来、空白选区不给入口、点下去报告的是什么。
 import { describe, expect, it, vi } from 'vitest';
 import { interact, mount } from '../../test/render';
-import type { SelectionAsk } from '../../state/ask';
+import type { SelectionAsk } from '../../state/composer/ask';
 import { EditorPane } from './EditorPane';
 
 vi.mock('./canvas', () => ({ canvasAvailableOnce: () => false }));

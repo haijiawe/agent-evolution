@@ -16,8 +16,8 @@ import type {
   ProviderOAuthStatus,
   ProviderProbe,
   ProviderReport,
-} from '../../api/providers';
-import type { ProviderModelsReport } from '../../api/models';
+} from '../../api/providers/providers';
+import type { ProviderModelsReport } from '../../api/providers/models';
 import { t as ui } from '../../i18n';
 
 /** The write half the settings page needs. `AgentEvolutionClient` satisfies it. */

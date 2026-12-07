@@ -5,8 +5,8 @@
 // 但标题必须说清这份报告是旧的。
 
 import { useEffect, useState } from 'react';
-import type { AgentEvolutionClient } from '../../api/client';
-import type { DoctorCheck, DoctorReport, DoctorStatus } from '../../api/doctor';
+import type { AgentEvolutionClient } from '../../api/core/client';
+import type { DoctorCheck, DoctorReport, DoctorStatus } from '../../api/control/doctor';
 import { t as ui } from '../../i18n';
 
 const STATUS_WORD: Record<DoctorStatus, string> = {

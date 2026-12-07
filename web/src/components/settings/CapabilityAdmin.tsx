@@ -11,7 +11,7 @@ import type {
   MutationReply,
   SkillInstallRequest,
   SkillsReport,
-} from '../../api/capabilityAdmin';
+} from '../../api/control/capabilityAdmin';
 
 export interface CapabilityAdminClient {
   skills(): Promise<SkillsReport>;

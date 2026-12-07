@@ -1,11 +1,11 @@
 // Two views of one session terminal: the full tab in the dock, and the compact
-// one under the diff. The socket and log live in `state/terminal.ts`; this file
+// one under the diff. The socket and log live in `state/workspace/terminal.ts`; this file
 // owns only the drawing and the input draft. Two components with two sockets
 // would disagree and the server permits one run at a time anyway.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, MutableRefObject } from 'react';
-import { TerminalStore } from '../../state/terminal';
-import type { TerminalConnect, TerminalState } from '../../state/terminal';
+import { TerminalStore } from '../../state/workspace/terminal';
+import type { TerminalConnect, TerminalState } from '../../state/workspace/terminal';
 import { t as ui } from '../../i18n';
 
 
@@ -20,7 +20,7 @@ export type {
   TerminalConnect,
   TerminalState,
   TerminalRow,
-} from '../../state/terminal';
+} from '../../state/workspace/terminal';
 
 export interface TerminalPanelProps {
   sessionId: string;

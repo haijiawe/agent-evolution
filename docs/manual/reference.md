@@ -38,7 +38,7 @@
 
 | 分组 | 路由 |
 | --- | --- |
-| 能力与名录 | `GET /api/capabilities`、`GET /api/workbenches`、`GET /api/presents` |
+| 能力与名录 | `GET /api/control/capabilities.ts`、`GET /api/workspace/workbenches.ts`、`GET /api/delivery/presents.ts` |
 | 会话 | `GET/POST /api/sessions`、`GET /api/sessions/{id}`、`POST .../messages`、`POST .../retry`、`POST .../cancel`、`POST .../steer`、`POST .../workbench` |
 | 事件 | `GET /api/sessions/{id}/events`、`GET .../stream`（WS） |
 | 终端 | `GET /api/sessions/{id}/terminal`（WS；read-only 会话没有） |
@@ -46,7 +46,7 @@
 | 目标与子代理 | `GET .../goal`、`GET .../subagents` |
 | 文件 | `GET .../files`、`GET .../file`、`PUT .../file`（可带 `expectedSha256`）、`POST .../revert` |
 | 诊断与阅读 | `GET .../diff`（带 `?path=` 时给逐行 diff）、`GET .../search?q=`、`GET .../attachments/{attachmentId}` |
-| 团队 | `GET /api/teams`、`GET /api/teams/{board}` |
+| 团队 | `GET /api/collaboration/teams.ts`、`GET /api/teams/{board}` |
 
 路径、状态码与帧在 [contracts/api.md](../contracts/api.md)（译文 [contracts/api.zh.md](../contracts/api.zh.md)）。
 
@@ -59,7 +59,7 @@ image/audio/video 还原成 `ContentPart`，`diff` 仍按文本引用处理。We
 ### 6.3 协议与认证
 
 - 除健康检查外的 API 要 `Authorization: Bearer <token>`。
-- 部分端点（如 `/api/capabilities`）还要求 `X-Agent-Evolution-Protocol: 1` 与**同源** `Origin`，
+- 部分端点（如 `/api/control/capabilities.ts`）还要求 `X-Agent-Evolution-Protocol: 1` 与**同源** `Origin`，
   否则 400。
 - WS 升级需要子协议或协议头。
 - `agent_evolution_net` 从 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` 读取的代理会自动绕过 loopback；

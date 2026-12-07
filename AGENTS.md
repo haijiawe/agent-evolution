@@ -55,7 +55,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 
 | 路径 | 是什么 | 规矩 |
 | --- | --- | --- |
-| `web/` | React 界面，由 Vite 构建进 `web/dist` | 按决定，界面依赖为零；`web/src/api/protocol.ts` 必须与 `crates/protocol` 在同一次提交里改 |
+| `web/` | React 界面，由 Vite 构建进 `web/dist` | 按决定，界面依赖为零；`web/src/api/core/protocol.ts` 必须与 `crates/protocol` 在同一次提交里改 |
 | `apps/desktop` | Tauri 2 窗口，自己的 cargo workspace | 谁都不许 import 它；不许进 `check.ps1`（否则 Linux CI 要装 webkit2gtk） |
 | `tests/` | 语言中立的判据：一致性用例、fixture、golden | 按法则只读——永远不要改用例去让某个 reader 通过 |
 | `skills/` | 随树一起发布的技能 | 技能是数据不是代码；不许 import 任何 crate |
@@ -71,11 +71,38 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | --- | --- | --- |
 | 加一个 agent 工具 | `crates/tool/src/builtin/`，然后在 `policy.rs` 里点名 | 没被点名的工具会被兜底规则静默拒绝 |
 | 加一个 HTTP 路由 | `crates/server/src/<x>_route.rs` + `handle_api` 里一个分支 | 路由表刻意就是一个函数 |
-| 加一个 wire 类型 | `crates/protocol/src/protocol.rs` **和** `web/src/api/protocol.ts` | 没有生成器；漂移是静默的 |
+| 加一个 wire 类型 | `crates/protocol/src/protocol.rs` **和** `web/src/api/core/protocol.ts` | 没有生成器；漂移是静默的 |
 | 加一个事件类型 | 五处，缺一处就有一条谎：`EventType::ALL`、`docs/contracts/events-v1.md` 的目录表行与 §4 小节、`tests/conformance/cases/events/` 一个用例、`crates/core/tests/conformance.rs` 的用例计数、`docs/README.md` 的语料计数 | 法则 2 让类型可加，而用例才是证明；`crates/core/tests/contract.rs` 会替你核对表格与计数 |
 | 加一个平台集成 | 新的 L1 或 L2 crate | crate 才是边界；模块不是 |
 | 加一个由操作者打开的能力 | 一个 `Config` 段 + `runtime/src/wiring.rs`，绝不默认开启 | 缺一个工具是可发现的；一个永远失败的工具不是 |
-| 加一个界面面板 | `web/src/components/`，不先问就不加 npm 依赖 | 那份预算是一份决策记录 |
+| 加一个界面面板 | `web/src/components/<功能域>/`，先读 `web/src/components/README.md`；不先问就不加 npm 依赖 | 目录按功能域收，不在 `components/` 根下平铺 |
+
+## Agent 怎么读这棵树
+
+不要从仓库根递归读所有文件，也不要一次把所有 crate 塞进上下文。按边界读，读到的每个结论都落到 `file:line`：
+
+1. 先读本页的「三条法则」「东西都在哪」「我要加东西，该放哪」，再看 `architecture.yaml` 和 `docs/README.md`。它们分别回答“不能违反什么”“边界在哪”“文档从哪进”。
+2. 服务端和 CLI 从入口读：`crates/cli/src/lib.rs` 的 `run`/`USAGE`，`crates/server/src/routes.rs` 的路由声明，`crates/server/src/server.rs` 的实际 `handle_api`，以及 `crates/runtime/src/wiring.rs` 的工具装配。
+3. 会话事实从事件定义读到存储和回合循环：`crates/core/src/event.rs` -> `crates/session/src/lib.rs`（配合 `compact.rs`/`projection.rs`）-> `crates/agent/src/agent.rs`（配合 `history.rs`/`tool.rs`）。协议改动同时看 `crates/protocol/src/protocol.rs` 和 `web/src/api/core/protocol.ts`。
+4. Web 从 `web/src/main.tsx` -> `App.tsx` -> `components/session/SessionView.tsx` -> `session/SessionHeader`、`session/TaskBar`、`session/Composer`、`transcript/Transcript` 读；目录职责先读 `web/src/components/AGENTS.md` 与 `web/src/components/README.md`。`#/morrow` 预览从 `web/src/morrow/shell/MorrowPreviewPage.tsx` 进，目录见 `web/src/morrow/README.md`。样式在 `web/src/styles/`（目录见 `web/src/styles/README.md`；全局入口仍是 `web/src/styles.css`）和组件旁的 CSS；API 客户端在 `web/src/api/`（目录见 `web/src/api/README.md`），状态在 `web/src/state/`（目录见 `web/src/state/README.md`）。
+5. 测试是契约：先看 `tests/conformance/cases/` 和对应 crate 的 `tests/`；不要改用例迁就实现。改动完成以 `check.ps1` 或对应门禁为准。
+6. 上下文不够时，按“一个边界一次”读：先用 `rg` 找符号和调用者，再用 `git diff` 限定范围；把跨文件结论写进任务台账，而不是靠记忆。子代理按 crate/职能分，不按文件平均分；主代理必须复核跨边界结论。
+
+## 命名与目录规则
+
+没有单独的命名 linter；规则由语言生态、`architecture.yaml` 和本页共同约束。`archcheck` 只查 crate 分层和 `documented_dirs`，`check-links.cjs` 查文档链接与反引号里的仓库路径；它们都不检查文件名的字母大小写。新文件按下面执行：
+
+| 对象 | 规则 | 现有例外 |
+| --- | --- | --- |
+| 顶层目录 | 小写单词，如 `crates/`、`web/`、`tests/` | 无 |
+| crate 目录 | `crates/<短名>`，如 `crates/session`；package 名是 `agent-evolution-<短名>`，以 `Cargo.toml` 和 `architecture.yaml` 为准 | 目录名与 package 名故意不同，例如 `crates/cli` 的 package 是 `agent-evolution-cli` |
+| Rust 模块 | 新文件用 snake_case；二进制目标可用 kebab-case，因为文件名就是 target 名 | `crates/team/src/task-graph.rs` 通过 `#[path]` 接成 `task_graph`；`src/bin/agent-evolution-*.rs` 对应二进制名；`crates/cli/src` 有一批历史连写名（如 `doctoradmin.rs`、`evalcmd.rs`），保留不动 |
+| Web 组件 | 组件文件 PascalCase；hook/工具模块 camelCase；测试 `<Component>.test.tsx` | `web/src/components/transcript/chatSeats.tsx` 是插槽/渲染模块；`morrow/shared/icons.tsx`、`inline.tsx` 是工具模块；`vendor/` 保留上游命名 |
+| CSS | 自有 CSS 用 kebab-case；CSS Module 跟随组件名 | `web/src/vendor/**` 保留上游 PascalCase |
+| 文档 | `docs/` 下用两位编号加 kebab-case（如 `docs/08-rust-port.md`），也允许纯 kebab-case；目录入口 `README.md`；契约原文与 `.zh.md` 成对 | 根目录 `AGENTS.md`/`README.md`/`LICENSE` 等约定文件 |
+| 临时/交接文件 | 不放仓库根；放 `agent-evolution-audit/<date>/` 或删掉 | 当前 `HANDOVER-layout-audit.md` 是未跟踪工作文件，不应提交 |
+
+仓库路径本身是 `E:\GitHub\我的项目\agent-evolution`：项目目录名 `agent-evolution` 符合小写 kebab-case，但父目录含中文，属于构建风险而不是命名违规。直接跑 `cargo` 前按本页「构建与验证」设置 ASCII 的 `CARGO_TARGET_DIR`；`check.ps1` 会自动处理。
 
 分层图不是建议。`architecture.yaml` 声明它，边指向上层时 `make arch` 会让构建失败。
 一个 crate 就是一个边界：如果你动了「只 import 上层一样东西」的念头，答案是下层

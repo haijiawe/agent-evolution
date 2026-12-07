@@ -4,7 +4,7 @@
 // The strip is the only place the workbench shows which files are open, so a
 // tab that failed to read still appears here — with its name — and the pane
 // below says what went wrong. Dropping the tab would hide the failure.
-import type { FileTab } from '../../state/workbench';
+import type { FileTab } from '../../state/workspace/workbench';
 import { t as ui } from '../../i18n';
 
 

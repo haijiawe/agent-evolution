@@ -21,10 +21,10 @@ import type {
 } from 'react';
 import type { editor as MonacoEditorApi } from 'monaco-editor';
 import { canvasAvailableOnce } from './canvas';
-import { rangeLabel } from '../../state/ask';
-import type { SelectionAsk } from '../../state/ask';
-import { touches } from '../../state/changed';
-import type { ChangedLines } from '../../state/changed';
+import { rangeLabel } from '../../state/composer/ask';
+import type { SelectionAsk } from '../../state/composer/ask';
+import { touches } from '../../state/workspace/changed';
+import type { ChangedLines } from '../../state/workspace/changed';
 import { t as ui } from '../../i18n';
 
 

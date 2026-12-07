@@ -8,12 +8,12 @@
 // onFullscreenChange），真正的右栏宽度也归 lead 改。
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import type { DockTab } from '../../state/dock';
-import '../../styles/dock.css';
+import type { DockTab } from '../../state/workspace/dock';
+import '../../styles/shell/dock.css';
 import { t as ui } from '../../i18n';
 
 
-export type { DockTab } from '../../state/dock';
+export type { DockTab } from '../../state/workspace/dock';
 
 export interface DockPanelProps {
   sessionId: string;

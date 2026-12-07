@@ -3,7 +3,7 @@
 // 为什么滑杆和数字框两个都在：滑杆是「试着看」，数字框是「就要 15」。数字框在输入
 // 途中可能是空串或少一位数字，这里回落到当前值再交给 store，不能让一次回车把
 // 字号改成 NaN——store 自己也会夹紧，但界面不该先跳一下再被拉回来。
-import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../state/theme';
+import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../state/preferences/theme';
 import { t as ui } from '../../i18n';
 
 

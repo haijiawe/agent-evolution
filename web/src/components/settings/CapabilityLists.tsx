@@ -1,13 +1,13 @@
 // 技能与专家清单：只读。
 //
-// 数据来自 GET /api/capabilities（api/capabilities.ts 的 parseReport），那一份报告
+// 数据来自 GET /api/control/capabilities.ts（api/control/capabilities.ts 的 parseReport），那一份报告
 // 已经替我们做了防御式解码：认不出的条目直接丢掉，active 只有显式 true 才算提供。
 //
 // 三种状态分开画，这是这个文件最重要的部分：
 //   * 读取中 — 请求还没回来；
 //   * 读不到 — 请求失败了，给消息和重试按钮，绝不当成「没有」；
 //   * 读到了但没有记录 — 才说「未记录」。
-import type { CapabilityEntry, CapabilityReport } from '../../api/capabilities';
+import type { CapabilityEntry, CapabilityReport } from '../../api/control/capabilities';
 import { t as ui } from '../../i18n';
 
 

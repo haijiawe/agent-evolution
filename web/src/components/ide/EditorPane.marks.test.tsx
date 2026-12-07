@@ -5,7 +5,7 @@
 // 请求往外报。三者都不能自己动盘。
 import { describe, expect, it, vi } from 'vitest';
 import { interact, mount } from '../../test/render';
-import type { ChangedLines } from '../../state/changed';
+import type { ChangedLines } from '../../state/workspace/changed';
 import { EditorPane } from './EditorPane';
 
 vi.mock('./canvas', () => ({ canvasAvailableOnce: () => false }));

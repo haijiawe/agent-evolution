@@ -61,7 +61,7 @@
 | 加一个模型能调用的工具 | `tool/src/builtin/` 新文件 + `builtin/mod.rs` 注册 | `tool/src/policy.rs` 给它一个三档决策，否则它会被静默拒绝 |
 | 加一个 HTTP 路由 | `server/src/<名字>_route.rs` | `server/src/server.rs` 的 `handle_api` 加一个分支 + `docs/contracts/api.md` |
 | 加一种事件类型 | `core/src/event.rs` 的 `EventType::ALL` | 契约表格 + `tests/conformance/cases/events/` 一个用例；三处缺一不可 |
-| 加一种 wire 形状 | `protocol/src/protocol.rs` | `web/src/api/protocol.ts`（没有生成器，漂移是静默的） |
+| 加一种 wire 形状 | `protocol/src/protocol.rs` | `web/src/api/core/protocol.ts`（没有生成器，漂移是静默的） |
 | 换一个沙箱后端 | `sandbox/src/` | `docs/contracts/m6-surface.md` 的平台表；做不到就写 `false`，不要声称做到了 |
 | 改系统的说话方式 | `cli/src/lib.rs` 的 `USAGE` | `docs/contracts/cli.md`；`cli/tests/cli.rs` 逐字比对 usage |
 | 改界面 | `web/src/`（`components/` 放屏幕，`state/` 放 reducer） | `web/README.md`；没有 npm 依赖预算，加库要先问 |
@@ -92,7 +92,7 @@ cargo tree --offline -p agent-evolution-cli --edges normal --depth 1
 
 `crates/runtime` 已经是独立的 L3 装配层；下一步是把它稳定成 `RuntimeOptions`/`Runtime` 门面。
 在门面稳定前，外部宿主可以先依赖这个 crate，但不要依赖 `agent-evolution-cli`：那会把 server、UI 相关
-依赖一起拖进去。`protocol` 与 `web/src/api/protocol.ts` 是手工镜像，没有生成器；搬 UI 或改
+依赖一起拖进去。`protocol` 与 `web/src/api/core/protocol.ts` 是手工镜像，没有生成器；搬 UI 或改
 wire 类型时两边必须一起动。冻结契约 `docs/contracts/` 和语言中立的 `tests/` 应当随
 agent 一起带走，它们是兼容性的判据。
 

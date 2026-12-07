@@ -464,14 +464,14 @@ experts 77、team 48），而 `agent-evolution plugin|expert|team|market` 是 CL
 | --- | --- | --- |
 | `read_image` | 不存在，而它的阻塞点是传输：工具结果是一条文本消息 | `Message.parts`（`ContentPart::{Text, Image}`，`serde(skip)` 所以冻结契约的 JSON 不动）、OpenAI 数组形式编码器、`Result.parts`，以及每批图片一条后续用户消息 |
 | 附件到达模型 | 记录了、可下载了，但从未被看见 | `crates/cli/src/attachments.rs` 为投影后的消息以及 `tool/result` 的 `meta.imagePath` 读 blob 存储 |
-| 浏览器知道工具集 | 没有端点，也不读日志 | `web/src/state/capabilities.ts` 读最新 `llm/call` 的 `tools` 并分组，而 `GET /api/capabilities` 让面板也能列出"配置了但没提供"的那批 |
+| 浏览器知道工具集 | 没有端点，也不读日志 | `web/src/state/session/capabilities.ts` 读最新 `llm/call` 的 `tools` 并分组，而 `GET /api/control/capabilities.ts` 让面板也能列出"配置了但没提供"的那批 |
 | `sandboxAccess.network` | `Spec.allow_net` 存在，但从来没被设过 | 认 `sandboxAccess.network`，在 Windows 上双向测过 |
 
 *状态：已交付。97 个 CLI lib 测试（其中六个是新的桥接测试，它们找到了
 一个真实缺陷：`expert` 工具注册时没有策略规则，于是模式兜底在三种模式里的两种里拒绝了它），74 个工具测试，14 个文件里 97 个 web 测试，`check.ps1` 全绿。端到端：第二次 provider 请求带着
 `data:image/png;base64,…`，21 行的会话日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片——这就是"从磁盘重读，不存进日志"在它为真时的含义。*
 
-**M-09 的最终决策：插件工具 schema 走 CLI，HTTP 不暴露。** 能力面板报告的是上一次请求的工具列表和“配置了但未使用”的集合；它不显示插件自己的工具 schema，因为那不在能力快照里，而 HTTP 路由要拿到它就必须在请求路径上启动插件——这正是 `agent-evolution-server` 明确不做的事。CLI 侧是唯一入口：`agent-evolution plugin start <name> --json` 的 `toolSpecs` 带 `name`/`description`/`schema`，`tools` 仍是名字列表；`GET /api/capabilities` 只回答“配置了哪些插件、是否启用”。这不是缺字段，是一个已经拍板的边界：要改 HTTP，必须先改 wire 形状并重新决定 server 是否允许走插件协议，不能顺手加一条路由。
+**M-09 的最终决策：插件工具 schema 走 CLI，HTTP 不暴露。** 能力面板报告的是上一次请求的工具列表和“配置了但未使用”的集合；它不显示插件自己的工具 schema，因为那不在能力快照里，而 HTTP 路由要拿到它就必须在请求路径上启动插件——这正是 `agent-evolution-server` 明确不做的事。CLI 侧是唯一入口：`agent-evolution plugin start <name> --json` 的 `toolSpecs` 带 `name`/`description`/`schema`，`tools` 仍是名字列表；`GET /api/control/capabilities.ts` 只回答“配置了哪些插件、是否启用”。这不是缺字段，是一个已经拍板的边界：要改 HTTP，必须先改 wire 形状并重新决定 server 是否允许走插件协议，不能顺手加一条路由。
 
 ## 6. 这个不买到什么
 

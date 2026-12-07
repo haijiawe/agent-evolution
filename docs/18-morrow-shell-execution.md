@@ -55,8 +55,8 @@ unknowns:   1866×993 参考截图仍未回迁；字体依赖需要批准；
 
 - React 19.3.1、Vite 8.3.8、TypeScript 7.0.2；无 UI 框架、无 CSS 框架。
 - `web/src/App.tsx` 已有 `#/new`、`#/s/<id>`、`#/settings` 三条路由和 `AppFrame` 三栏。
-- `web/src/components/SessionView.tsx` 已持有 `SessionStore`、`Transcript`、`Composer`、审批和右栏。
-- `web/src/components/Composer.tsx` 已有发送、steer、停止、附件、slash、计划模式；`Composer.test.tsx` 28 KB。
+- `web/src/components/session/SessionView.tsx` 已持有 `SessionStore`、`Transcript`、`Composer`、审批和右栏。
+- `web/src/components/session/Composer.tsx` 已有发送、steer、停止、附件、slash、计划模式；`Composer.test.tsx` 28 KB。
 - 2026-11-25 实测 `npm run typecheck` 通过（无输出，退出码 0）。
 
 ### 1.3 已知缺口
@@ -98,7 +98,7 @@ unknowns:   1866×993 参考截图仍未回迁；字体依赖需要批准；
 2. 不把 `features/*.tsx` 整文件复制进 Agent Evolution；只抽展示结构与 class。
 3. 不全局改 Agent Evolution 的 `:root`；Morrow token 只作用于 `.morrow-root`。
 4. 不复制 Morrow 的 `store.ts`；Agent Evolution 的 `SessionStore` 仍然是唯一会话状态来源。
-5. 不用 demo 数据冒充真实会话；demo 只存在于 `web/src/morrow/demo.ts`。
+5. 不用 demo 数据冒充真实会话；demo 只存在于 `web/src/morrow/shared/demo.ts`。
 6. 不在预览验收前替换生产 `AppFrame`。
 7. 不为了让检查通过去改 `tests/conformance/**`。
 8. 未接通的 PDF、Office、附件按钮显示明确空态或直接不显示，不做“点了没反应”的按钮。
@@ -133,35 +133,20 @@ web/src/morrow/
 ### 磁盘现状（据 `web/src/morrow/` 实际列目录）
 
 ```text
-web/src/morrow/            # 据实际列目录（2026-12-07）：55 个 .tsx + 8 个 .ts + 21 个 .css + LICENSE，共 85 个文件；其中 29 个 *.test.ts(x)
-  MorrowPreviewPage.tsx    # #/morrow 入口；demo / agent-evolution 两路数据（App.tsx 懒加载它）
-  MorrowShell.tsx          # 三栏 grid + 标题栏 + 画布轨道
-  MorrowTitlebar.tsx       # 44px；工作区、标题、状态、画布开关
-  MorrowSidebar.tsx        # 240/264；新建、搜索、分组、会话行、设置
-  MorrowConversation.tsx   # 滚动容器 + 消息列表 + 空态；User/Assistant/Thinking/ExecGroup/PlanBar 全在这一个文件里，没有单独的 MorrowMessage.tsx
-  MorrowComposer.tsx       # 受控外壳；复用 ../state/composerDraft 的 useComposerDraft
-  MorrowCanvas.tsx         # 54px 画布头 + 文档页壳
-  MorrowResizeHandle.tsx   # 画布拖拽改宽（后来新增）
-  MorrowPalette.tsx        # 命令面板（后来新增）
-  MorrowBoards.tsx         # 团队工作板（后来新增）
-  MorrowPresents.tsx       # 交付清单（后来新增）
-  MorrowSchedules.tsx      # 定时任务面板（后来新增）
-  types.ts                 # MorrowShellModel / MorrowMessage / Canvas / Schedule / Board / Present / Goal
-  demo.ts                  # 与参考图同构的静态 fixture
-  agent-evolutionAdapter.ts         # SessionStore rows -> MorrowShellModel；useAgentEvolutionModel 是它的入口
-  canvasWidth.ts           # CANVAS_MIN/MAX/CHAT_MIN/DEFAULT 与两个钳位纯函数（后来新增）
-  icons.tsx                # 图标（后来新增；来源本次未核实）
-  morrow-tokens.css        # token、字体、glow/vignette/grain
-  morrow-primitives.css    # Button/IconButton/焦点环/状态点（原计划的 MorrowPrimitives.tsx 没有建）
-  morrow-shell.css         # 三栏、标题栏、左栏
-  morrow-chat.css          # 对话流、消息、工具组、计划条
-  morrow-composer.css      # 输入区
-  morrow-canvas.css        # 右画布、文档页
-  morrow.css               # 只做 @import 汇总（含 morrow-primitives）
+web/src/morrow/            # 原 85 个文件中 84 个移入 7 个功能目录；LICENSE 留根；另有 README/AGENTS
+  shell/                   # 入口与三栏壳：PreviewPage、Shell、Sidebar、Titlebar、
+                           # ShellRightRail、ResizeHandle、canvasWidth、Find、Palette
+                           # morrow.css / shell / tokens / primitives / find
+  shared/                  # types、icons、inline、fonts、demo、agent-evolutionAdapter
+  conversation/            # MorrowConversation、MorrowComposer + chat/composer CSS
+  workspace/               # Projects、FileTree、Git、Terminal、Search、Checkpoints、
+                           # Canvas、DocPage + 各自 CSS
+  work/                    # Goal、Todos、Progress、Boards、SuperAgent、Skills、
+                           # Connectors + 各自 CSS
+  memory/                  # MorrowMemory、MorrowSchedules + memory CSS
+  delivery/                # MorrowPresents
   LICENSE                  # Morrow 的 MIT 文本
-  *.test.ts(x) ×12         # MorrowBoards / MorrowComposer / MorrowConversation / MorrowPalette /
-                           # MorrowPresents / MorrowResizeHandle / MorrowSchedules / MorrowShell /
-                           # MorrowShellRightRail / MorrowTitlebar / canvasWidth / agent-evolutionAdapter
+  # 测试随源文件分布在上面的 7 个目录，不再堆在根下
 ```
 
 修改的现有文件只有四个：
@@ -171,7 +156,7 @@ web/src/morrow/            # 据实际列目录（2026-12-07）：55 个 .tsx + 
 - `web/package.json`：只加字体依赖（见 §10 的决定 B）。
 - `docs/README.md`：登记第 18 篇。
 
-**现状：** 这四条都做了。`web/src/App.tsx` 的 `#/morrow` 是懒加载分支，`web/src/main.tsx` 引入 `morrow.css`，`web/package.json` 的 dependencies 只多了四个字体包，`docs/README.md` 第 35 行登记了本篇。但「只有四个」这个说法已经不成立：后来还整文件新增了 `web/src/state/composerDraft.ts`（§5 Wave 4 的 hook）、`web/src/state/sessionStatus.ts`（Wave 6 的四个状态词）、`web/src/api/schedules.ts`（§5 Wave 5 补的只读路由）与 `web/src/i18n.en.ts`（§7 拆出来的英文 chunk），并把 `web/src/components/Composer.tsx` 改成调用那个 hook。
+**现状：** `web/src/App.tsx` 的 `#/morrow` 是懒加载分支，`web/package.json` 的 dependencies 只多了四个字体包，`docs/README.md` 第 35 行登记了本篇。样式入口后来改由 `web/src/morrow/shell/MorrowPreviewPage.tsx` 和生产壳的 `SessionUtilities.tsx` 引入，`web/src/main.tsx` 不再引 `morrow.css`。但「只有四个」这个说法已经不成立：后来还整文件新增了 `web/src/state/composer/composerDraft.ts`（§5 Wave 4 的 hook）、`web/src/state/session/sessionStatus.ts`（Wave 6 的四个状态词）、`web/src/api/delivery/schedules.ts`（§5 Wave 5 补的只读路由）与 `web/src/i18n.en.ts`（§7 拆出来的英文 chunk），并把 `web/src/components/session/Composer.tsx` 改成调用那个 hook。`web/src/morrow/` 已在 2026-12-07 按 7 个功能目录重排。
 
 `web/src/vendor/` 不动；`web/src/morrow/` 才是这次移植的产物。
 
@@ -189,9 +174,9 @@ web/src/morrow/            # 据实际列目录（2026-12-07）：55 个 .tsx + 
 
 ### 后来新增、原始对应表里没有的文件
 
-`MorrowResizeHandle.tsx` 与 `canvasWidth.ts` 还有 Morrow 对应：前者据 §5 Wave 5 记的出处搬自 `components.tsx` 的 ResizeHandle（本次没有回查 Morrow 源码），后者搬自 `store.ts:345-362` 的四个宽度常量与两个钳位函数（写在 `web/src/morrow/canvasWidth.ts` 的文件头）。
+`MorrowResizeHandle.tsx` 与 `canvasWidth.ts` 还有 Morrow 对应：前者据 §5 Wave 5 记的出处搬自 `components.tsx` 的 ResizeHandle（本次没有回查 Morrow 源码），后者搬自 `store.ts:345-362` 的四个宽度常量与两个钳位函数（写在 `web/src/morrow/shell/canvasWidth.ts` 的文件头）。
 
-剩下五个没有对应源码，是接 Agent Evolution 真实路由长出来的：`MorrowBoards.tsx`（`GET /api/teams`）、`MorrowPresents.tsx`（`GET /api/presents`）、`MorrowSchedules.tsx`（`GET /api/schedules`）、`MorrowPalette.tsx`（命令面板，数据来源本文未核实）、`icons.tsx`（图标，来源本文未核实）。
+剩下五个没有对应源码，是接 Agent Evolution 真实路由长出来的：`MorrowBoards.tsx`（`GET /api/collaboration/teams.ts`）、`MorrowPresents.tsx`（`GET /api/delivery/presents.ts`）、`MorrowSchedules.tsx`（`GET /api/delivery/schedules.ts`）、`MorrowPalette.tsx`（命令面板，数据来源本文未核实）、`icons.tsx`（图标，来源本文未核实）。
 
 还有两类是原表里没有的：`MorrowConversation.tsx` 一个文件承担了原计划的 `MorrowConversation.tsx` 与 `MorrowMessage.tsx` 两份活；原计划的 `MorrowPrimitives.tsx` 没有建，基元只剩 `morrow-primitives.css` 里那批样式规则。
 | `demo.ts`（新写） | `demo.ts` | 参考图同构：左栏 240、右画布 360、计划 5/5 | 任何假后端调用 |
@@ -222,9 +207,9 @@ web/src/morrow/            # 据实际列目录（2026-12-07）：55 个 .tsx + 
 | 1 Token、壳、路由 | 已做 | `MorrowShell.tsx`、`demo.ts`、`types.ts`、`morrow-tokens.css` 在；`web/src/App.tsx` 有 `#/morrow` 分支；`web/src/main.tsx` 引入 `morrow.css` |
 | 2 标题栏 + 左栏 | 已做 | `MorrowTitlebar.tsx`、`MorrowSidebar.tsx` 与各自测试在；「分组只有项目/临时」被按 workspace 分组取代，见 §1.3 |
 | 3 对话流 | 已做 | 五种消息都在 `MorrowConversation.tsx` 里；`MorrowMessage` 已长到七支（多 `error`、`turn`） |
-| 4 Composer | 已做 | `web/src/state/composerDraft.ts` 的 `useComposerDraft` 由 `web/src/components/Composer.tsx` 与 `web/src/morrow/MorrowComposer.tsx` 共用 |
+| 4 Composer | 已做 | `web/src/state/composer/composerDraft.ts` 的 `useComposerDraft` 由 `web/src/components/session/Composer.tsx` 与 `web/src/morrow/conversation/MorrowComposer.tsx` 共用 |
 | 5 右画布 | 已做 | `MorrowCanvas.tsx` + `MorrowResizeHandle.tsx` + `canvasWidth.ts`；真机读数见本节 Wave 5 |
-| 6 接真实 Agent Evolution | 已做（画布那一路仍是空态） | `agent-evolutionAdapter.ts` 与 `useAgentEvolutionModel` 在；状态词抽到 `web/src/state/sessionStatus.ts` 共用 |
+| 6 接真实 Agent Evolution | 已做（画布那一路仍是空态） | `agent-evolutionAdapter.ts` 与 `useAgentEvolutionModel` 在；状态词抽到 `web/src/state/session/sessionStatus.ts` 共用 |
 | 7 替换生产壳 | 不做 | 见 §10 D |
 
 ### Wave 0 —— 固源与基线（0.5 天）
@@ -352,7 +337,7 @@ React 在那 6 个 delta 之间没有重绘——`setDeltas` 只在 `sessionStor
 sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的链路上没有被观察到。**
 用真 provider（更慢、更不规则）时是否逐字增长，本机无法验证。
 
-**2026-11-26 新增：`GET /api/schedules`（本轮改了 `crates/**`，已获批准）。**
+**2026-11-26 新增：`GET /api/delivery/schedules.ts`（本轮改了 `crates/**`，已获批准）。**
 
 `agent-evolution-schedule` 这个 crate 一直是完整的（rrule 解析 985 行、registry 313 行、due 计算、
 表驱动测试），但 `crates/server` 从来没有暴露过它——所以界面上「定时任务」这一块一直是空的。
@@ -362,14 +347,14 @@ sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的�
   每条任务带上 `next_after_ms()` 算出的下一次触发时刻。**目录名是单数 `schedule`**，
   与 `crates/cli/src/schedulecmd.rs:208` 一致——第一版写成复数 `schedules`，
   路由读的是一个永远没人写的目录，空列表看着完全合理。
-- `crates/server/src/server.rs`：`GET /api/schedules`，与 `teams`、`presents` 并排。
+- `crates/server/src/server.rs`：`GET /api/delivery/schedules.ts`，与 `teams`、`presents` 并排。
   **只读，不触发**：一个会开启回合的 GET 是没人要求的调度器。
 - `crates/server/src/routes.rs`：路由表加一行（`crates/server/tests/routes_table.rs` 会真的去请求它）。
 - `crates/server/README.md`：`may_import` 加 `agent-evolution-schedule`，否则 `archcheck` 会红。
-- 前端：`web/src/api/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` 面板、
+- 前端：`web/src/api/delivery/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` 面板、
   左栏「定时任务」入口。
 
-真机验证：`agent-evolution schedule add` 写一条真实任务 → `GET /api/schedules` 返回
+真机验证：`agent-evolution schedule add` 写一条真实任务 → `GET /api/delivery/schedules.ts` 返回
 `nextMs: 1795683600000` → 浏览器面板显示「下一次 2026-11-26 17:00 / 已跑 0 次」。
 
 **2026-11-26 补齐记录（字体 + 标题栏 + CSS 细节状态，两个子代理 + 主线）：**
@@ -398,7 +383,7 @@ sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的�
 > `CANVAS_CHAT_MIN = 560`，**不是 600**；窄视口（≤1200）走 `min(960, 68vw)`。所以 1280 档的
 > 画布上限是 `1280 - 240 - 560 = 480`，中列名义值 560、扣掉边框实测 547。
 > **Morrow 自己就不保证 600**，本行原来的 600 是写单时抄错的数字。实现跟源码走，
-> 判据是 `web/src/morrow/canvasWidth.test.ts` 里 `maxCanvasWidth(1280, 240) === 480`。
+> 判据是 `web/src/morrow/shell/canvasWidth.test.ts` 里 `maxCanvasWidth(1280, 240) === 480`。
 > 如果确实要 600，那是**否决源码行为**的产品决定，要改的是 `CANVAS_CHAT_MIN`，不是这条注释。
 
 ### Wave 6 —— 接真实 Agent Evolution（2 天）
@@ -406,7 +391,7 @@ sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的�
 做什么：
 
 1. 新建 `agent-evolutionAdapter.ts`，把 `SessionStore` 的 `rows` 映射为 `MorrowMessage`。
-2. 状态语义复用 `SessionView.tsx` 的 `headerStatus`：**已提到 `web/src/state/sessionStatus.ts`**，`SessionView` 与 `agent-evolutionAdapter` 共用同一个 `sessionStatus()`，不复制第二份；判据是 `web/src/state/sessionStatus.test.ts` 钉住四个状态词的优先级。
+2. 状态语义复用 `SessionView.tsx` 的 `headerStatus`：**已提到 `web/src/state/session/sessionStatus.ts`**，`SessionView` 与 `agent-evolutionAdapter` 共用同一个 `sessionStatus()`，不复制第二份；判据是 `web/src/state/session/sessionStatus.test.ts` 钉住四个状态词的优先级。
 3. 审批仍用现有 `ApprovalDialog`，不塞进 Morrow 消息流。
 4. 真实入口用 `#/morrow?source=agent-evolution&session=<id>` 或独立预览开关；默认 `#/morrow` 仍是 demo。
 5. `demo.ts` 与 `agent-evolutionAdapter.ts` 必须输出同一个 `MorrowShellModel`，组件不区分数据源。
@@ -485,11 +470,11 @@ export type MorrowMessage =
   | { kind: 'turn'; id: string; turn: number };
 ```
 
-**这段契约在实现过程中长过几轮，上面是磁盘上的现状（`web/src/morrow/types.ts`）：**
+**这段契约在实现过程中长过几轮，上面是磁盘上的现状（`web/src/morrow/shared/types.ts`）：**
 
 - `source` 是后来加的：demo 与真实路由要能区分，但组件里仍然不许出现 `if (demo)`。
-- `plan` 之外又加了 `goal`（`GET /goal`）、`boards`（`GET /api/teams`）、
-  `presents`（`GET /api/presents`）、`schedules`（`GET /api/schedules`）四块，都是**真实路由**，不是 demo 内容。
+- `plan` 之外又加了 `goal`（`GET /goal`）、`boards`（`GET /api/collaboration/teams.ts`）、
+  `presents`（`GET /api/delivery/presents.ts`）、`schedules`（`GET /api/delivery/schedules.ts`）四块，都是**真实路由**，不是 demo 内容。
 - `MorrowMessage` 加了两支：`error`（日志里有 error 行，界面少一条就是比日志乐观）
   与 `turn`（轮次分隔，只画 `turn/start`，不画 `turn/end`）。
 
@@ -598,7 +583,7 @@ raw 这条线）仍然没做。
 - **视觉基准缺失**：没有 1866×993 截图，只能源码近似，不能声称 1:1。
 - **模型占位**：`local-dev` 不是可用 agent，真实会话验收需要 provider。
 
-**现状（据磁盘）：** 六条停止条件里，4 号已经不成立（字体已装，见 §10 B）；Composer 分叉这条已规避（两处共用 `web/src/state/composerDraft.ts` 的同一个 hook，见 §10 C）；模型占位这条降了级——§1.3 已用真实 token 把发送链路、幂等键、事件投影、错误进日志都跑通，挡路的是 provider 不可达，不是 `local-dev` 这个占位值；画布拖拽抖动已被 `MorrowResizeHandle.tsx` 与 `canvasWidth.ts` 的纯函数钳位接住（§5 Wave 5 有真机读数），但窄视口未复核。仍然有效的两条：CSS 冲突（每加一个 JSX 就带进一批新选择器，前缀化是持续义务）和视觉基准缺失（截图没回迁，1:1 从来没做过）。
+**现状（据磁盘）：** 六条停止条件里，4 号已经不成立（字体已装，见 §10 B）；Composer 分叉这条已规避（两处共用 `web/src/state/composer/composerDraft.ts` 的同一个 hook，见 §10 C）；模型占位这条降了级——§1.3 已用真实 token 把发送链路、幂等键、事件投影、错误进日志都跑通，挡路的是 provider 不可达，不是 `local-dev` 这个占位值；画布拖拽抖动已被 `MorrowResizeHandle.tsx` 与 `canvasWidth.ts` 的纯函数钳位接住（§5 Wave 5 有真机读数），但窄视口未复核。仍然有效的两条：CSS 冲突（每加一个 JSX 就带进一批新选择器，前缀化是持续义务）和视觉基准缺失（截图没回迁，1:1 从来没做过）。
 
 ## 10. 需要拍板的四件事
 
@@ -611,12 +596,12 @@ raw 这条线）仍然没做。
 `web/package.json` 的 dependencies 里现有 `@fontsource-variable/manrope@^5.2.8`、`@fontsource-variable/newsreader@^5.2.8`、`@fontsource-variable/noto-serif-sc@^5.3.1`、`@fontsource/jetbrains-mono@^5.3.0` 四项，技术栈没变。代价与一处例外（`document.fonts.check` 对中文字集返回 false）记在 §5 的「2026-11-26 补齐记录」里。
 
 **C. Composer：抽 hook 还是先只做静态壳？ —— 已抽 hook。**
-`useComposerDraft` 在 `web/src/state/composerDraft.ts`，`web/src/components/Composer.tsx` 与 `web/src/morrow/MorrowComposer.tsx` 都 import 同一个，没有第二份发送逻辑。当时建议的这条路已经兑现，Wave 6 不必再回来补。
+`useComposerDraft` 在 `web/src/state/composer/composerDraft.ts`，`web/src/components/session/Composer.tsx` 与 `web/src/morrow/conversation/MorrowComposer.tsx` 都 import 同一个，没有第二份发送逻辑。当时建议的这条路已经兑现，Wave 6 不必再回来补。
 
 **D. 最终是否替换生产 `AppFrame`？ —— 不做。**
 `web/src/App.tsx` 里 `#/morrow` 走自己的懒加载页并自绘整页，不进 `AppFrame` 的三栏；其余路由仍由 `AppFrame` 承担。两条路并存，预览不是通往生产的路由——真要换，是另开一单的产品决定。
 
-**2026-11-27 复审补充：** 生产壳在批次 3–5 后补了会话重命名（`SessionHeader` 直接走 `AgentEvolutionClient.renameSession`，`web/src/api/rename.ts` 已删除）。**2026-11-28：跨会话搜索、记忆、定时任务三个面板已在生产会话壳里有入口**——`SessionHeader` 的三个文字按钮打开 `SessionUtilities` 抽屉，抽屉用一次懒加载把 `MorrowSearch` / `MorrowMemory` / `MorrowSchedules` 接上真实 `AgentEvolutionApi`：搜索按当前 `sessionId` 搜工作区，记忆默认 `project` 作用域并用当前会话 `workspace`，定时任务读 `GET /api/schedules` 并把 registry 级 `diagnostics` 放在列表上方而不是抄进每一行。整页 Morrow 仍只在 `#/morrow` 预览里，**没有把 Morrow 整页提升成默认路由**；这一条与「替换生产壳」是两件事。
+**2026-11-27 复审补充：** 生产壳在批次 3–5 后补了会话重命名（`SessionHeader` 直接走 `AgentEvolutionClient.renameSession`，`web/src/api/rename.ts` 已删除）。**2026-11-28：跨会话搜索、记忆、定时任务三个面板已在生产会话壳里有入口**——`SessionHeader` 的三个文字按钮打开 `SessionUtilities` 抽屉，抽屉用一次懒加载把 `MorrowSearch` / `MorrowMemory` / `MorrowSchedules` 接上真实 `AgentEvolutionApi`：搜索按当前 `sessionId` 搜工作区，记忆默认 `project` 作用域并用当前会话 `workspace`，定时任务读 `GET /api/delivery/schedules.ts` 并把 registry 级 `diagnostics` 放在列表上方而不是抄进每一行。整页 Morrow 仍只在 `#/morrow` 预览里，**没有把 Morrow 整页提升成默认路由**；这一条与「替换生产壳」是两件事。
 
 **2026-11-28 真实浏览器复验补充：** 在 629px 窄视口下，`morrow-canvas.css` 的 `@media (max-width:1279px)` 会隐藏 `.mo-canvas-track`，导致生产抽屉只剩暗色底板。`session-utilities.css` 已用 `.morrow-root.hs-utility .mo-canvas-track { display:flex; }` 覆盖，三个抽屉在窄屏真实浏览器里均可见；详见当时的修复日志 §20（归档已移除）。抽屉仍是 Morrow 暗色 token，浅色主题下的强对比是已知视觉边界，不是遮挡缺陷。
 
@@ -641,7 +626,7 @@ raw 这条线）仍然没做。
 下面三件事**不在本单原有的波次里**。它们是在原单做完之后，按「界面上还缺什么」
 逐个补的，每一个都改了执行单没有点名的目录，所以单独记在这里。
 
-### 12.1 定时任务：`GET /api/schedules`（动了 `crates/**`）
+### 12.1 定时任务：`GET /api/delivery/schedules.ts`（动了 `crates/**`）
 
 `agent-evolution-schedule` 这个 crate 一直是完整的（rrule 解析 985 行、registry 313 行、due
 计算、表驱动测试），但 `crates/server` 从来没有暴露过它，所以界面上「定时任务」
@@ -650,11 +635,11 @@ raw 这条线）仍然没做。
 | 改动 | 位置 |
 | --- | --- |
 | 只读路由模块 | `crates/server/src/schedule_route.rs` |
-| `GET /api/schedules` | `crates/server/src/server.rs`，与 `teams`、`presents` 并排 |
+| `GET /api/delivery/schedules.ts` | `crates/server/src/server.rs`，与 `teams`、`presents` 并排 |
 | 路由表一行 | `crates/server/src/routes.rs`（`crates/server/tests/routes_table.rs` 会真的请求它） |
 | 架构面声明 | `crates/server/README.md` 的 `may_import` 加 `agent-evolution-schedule` |
 | 集成测试 | `crates/server/tests/schedule_route.rs`，3 条 |
-| 前端 | `web/src/api/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` |
+| 前端 | `web/src/api/delivery/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` |
 
 **两个坑值得记。** 第一，registry 的目录名是**单数** `schedule`
 （`crates/cli/src/schedulecmd.rs:208`）；我第一版写成复数 `schedules`，路由读的是
@@ -679,7 +664,7 @@ teaches the next reader the wrong thing」。
 | 投影 | `crates/session/src/projection.rs`：`renamed_to`，最后一条赢 |
 | 索引 | `crates/store/src/rebuild.rs`：改名压过第一条用户消息，重启后不变 |
 | 路由 | `crates/server/src/server.rs` 的 `handle_rename`：幂等键、422 拒空标题、重放答 200 |
-| 协议 | `RenameSessionRequest/Response`，`protocol.rs` 与 `web/src/api/protocol.ts` 同一次改 |
+| 协议 | `RenameSessionRequest/Response`，`protocol.rs` 与 `web/src/api/core/protocol.ts` 同一次改 |
 | 前端 | 左栏双击就地编辑 → `client.renameSession()` |
 
 **一个设计判断：** 改名后左栏用的是**服务端返回的折叠标题**，不是用户输入。
@@ -782,7 +767,7 @@ GBK 字节，而文件前面是 UTF-8。结果：`morrow-shell.css` 在 75 字�
 
 | 面板 | 数据来源 | 后端 |
 | --- | --- | --- |
-| 连接器 | `GET /api/capabilities` 的九组 | 已有，只读展示 |
+| 连接器 | `GET /api/control/capabilities.ts` 的九组 | 已有，只读展示 |
 | 记忆 | `GET/POST /api/memory`、`/api/memory/forget` | **新建**：`<dataDir>/memory/memory.jsonl` 只追加存储 |
 | 项目 | `GET /api/sessions` 按 workspace 派生 | 无——刻意不建，项目不是一个存起来的实体 |
 
@@ -797,7 +782,7 @@ GBK 字节，而文件前面是 UTF-8。结果：`morrow-shell.css` 在 75 字�
 | --- | --- |
 | `POST /api/sessions/{id}/command` | 早于本单 |
 | `POST .../rename`、`.../archive`、`.../delete` | 本单 §12.5 |
-| `GET /api/schedules` | 本单 §12.1 |
+| `GET /api/delivery/schedules.ts` | 本单 §12.1 |
 | `GET /api/memory`、`POST /api/memory`、`POST /api/memory/forget` | 本单 §12.7 |
 
 同时给 `tests/conformance/cases/http/` 加了**十一条**用例：记忆四条（空列表、空白正文
@@ -805,8 +790,8 @@ GBK 字节，而文件前面是 UTF-8。结果：`morrow-shell.css` 在 75 字�
 归档一条（201）、删除一条（不存在的日志 404）、斜杠命令两条（`/plan` 201、未知命令
 422）、定时任务一条（空目录 200）。`docs/README.md` 的 HTTP 用例计数因此从 34 一路改
 到 50——`crates/core/tests/contract.rs` 会核对这个数字，改漏了它会红，这一轮它就红了
-四次。最后一批是四条只读路由：`/api/teams`（空列表、未知看板 404）、`/api/presents`、
-`/api/workbenches`、`/api/capabilities`（钉住 `events` 与 `routes` 两组永远非空）。
+四次。最后一批是四条只读路由：`/api/collaboration/teams.ts`（空列表、未知看板 404）、`/api/delivery/presents.ts`、
+`/api/workspace/workbenches.ts`、`/api/control/capabilities.ts`（钉住 `events` 与 `routes` 两组永远非空）。
 
 ### 12.8 参考实现对比：2026-11-26 的缺口（历史）
 
@@ -908,7 +893,7 @@ fork 出来的会话 id 少了 `s_` 前缀。它不报错——id 语法接受�
 | 129 KB | `src/state/*` |
 
 **一个曾被我提错的建议**：「把六个 Morrow 面板各自 lazy」——Morrow 整个 91 KB 本来就是
-懒加载的（`App.tsx` 里 `lazy(() => import('./morrow/MorrowPreviewPage'))`），再拆对首屏零影响。
+懒加载的（`App.tsx` 里 `lazy(() => import('./morrow/shell/MorrowPreviewPage'))`），再拆对首屏零影响。
 
 真正能吃的是两块被**静态** import 的重组件：
 

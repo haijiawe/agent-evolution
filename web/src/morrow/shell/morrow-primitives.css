@@ -1,0 +1,92 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
+ *
+ * 分片：预览页基元 —— 状态点（.mo-status-dot）、文本链接（.mo-link）、
+ * 空态（.mo-empty / -title / -hint / -meta），以及它们共用的 @keyframes sb-running-pulse。
+ * 来源：Morrow 预览页自有规则（原 morrow-shell.css 的“预览页自有”小节）与
+ * components.tsx 的 StatusDot。Button/IconButton 骨架的用量全在输入区，因此 .mo-btn*
+ * 归 morrow-composer.css；工具类 .mo-mono / .mo-muted / .mo-truncate、焦点环与
+ * button reset 仍在 morrow-tokens.css，本分片不重复。
+ */
+/* ---------- 预览页自有：状态点、空态、右画布轨道 ---------- */
+
+.morrow-root .mo-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--patina);
+  box-shadow: 0 0 0 3px var(--patina-dim);
+}
+
+.morrow-root .mo-status-dot.is-connecting {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-dim);
+  animation: sb-running-pulse 1.6s ease-in-out infinite;
+}
+
+.morrow-root .mo-status-dot.is-resync {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-dim);
+}
+
+.morrow-root .mo-status-dot.is-ended {
+  background: var(--text-3);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-3) 18%, transparent);
+}
+
+.morrow-root .mo-link {
+  color: var(--gold);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  border-bottom: 1px solid var(--line-gold);
+}
+
+.morrow-root .mo-link:hover {
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-empty-title {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--fs-title);
+  letter-spacing: var(--ls-tight);
+}
+
+.morrow-root .mo-empty-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+  line-height: var(--lh-reading-tight);
+}
+
+.morrow-root .mo-empty-meta {
+  margin: 0;
+  color: var(--text-3);
+}
+
+/* 状态点的呼吸动画：morrow-shell.css 的 .sb-session-flag 与 .mo-exec-dot 也引用它，
+ * 但定义只在这里出现一次。 */
+@keyframes sb-running-pulse {
+  0%,
+  100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* 注意态会话的呼吸环（搬自 Morrow features/shell.css 的 @keyframes sb-attention-pulse）：
+ * .sb-session-flag.is-attention 用它，和上面那条共用「本目录只定义一次」的规矩。 */
+@keyframes sb-attention-pulse {
+  0%,
+  100% { box-shadow: 0 0 0 3px var(--rust-dim); }
+  50% { box-shadow: 0 0 0 5px var(--rust-dim); }
+}

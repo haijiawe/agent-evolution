@@ -69,10 +69,10 @@ gzip 是承诺，也是浏览器实际收到的传输量**：`crates/server/src/
 
 | | eager | total |
 | --- | ---: | ---: |
-| raw | 804280 | 5116672 |
-| gzip | 246248 | 1370023 |
+| raw | 803070 | 5115493 |
+| gzip | 246164 | 1369961 |
 | 上限 | 2006851 raw / 614400 gzip | 1638400 gzip |
-| 余量 | 1202571 raw / 368152 gzip | 268377 gzip |
+| 余量 | 1203781 raw / 368236 gzip | 268439 gzip |
 
 首屏 gzip 用掉承诺的 40.1%，总量 gzip 用掉懒加载上限的 83.6%。`eagerRaw` 的余量看起来
 大，是因为它按同一压缩比把 600 KiB 的承诺折算成 raw；它不是另一条更宽松的承诺。
@@ -90,20 +90,24 @@ source map 保持关闭（它们会把源码也打进二进制）。
 
 | 路径 | 负责什么 |
 | --- | --- |
-| `src/api/protocol.ts` | wire 形状，镜像 `crates/protocol/src/protocol.rs`——两者必须在同一次提交里改（当初生成这个文件的 Go 生成器没有随重写搬过来） |
-| `src/api/types.ts` | 协议类型唯一的导入口（让测试不依赖生成器） |
-| `src/api/events.ts` | 来自 `docs/contracts/events-v1.md` 的事件信封与 payload 形状，带未知类型的兜底 |
-| `src/api/client.ts` | 带类型的 fetch 包装（Bearer + `X-Agent-Evolution-Protocol`）、token 捕获、POST 上的 `Idempotency-Key` |
-| `src/api/stream.ts` | 流式 reducer：snapshot → event → delta，按 seq 去重，检测空洞 |
-| `src/api/transport.ts` | WebSocket 本身：带退避的重连、`?after=<lastSeq>`、心跳 |
-| `src/state/rows.ts` | 事件 → 转录行（工具调用/结果与审批请求/裁决各自合并） |
-| `src/state/sessionStore.ts` | 给 `useSyncExternalStore` 用的每会话 store，每个动画帧只渲染一次 |
-| `src/state/capabilities.ts` | 从最后一次请求的工具名 → 能力面板的分节 |
-| `src/state/workbench.ts` | 工作台 store：打开的标签、草稿、每个标签读到时的摘要、保存与冲突状态 |
-| `src/api/workbench.ts` | `files`/`file`/`diff`/`PUT file`——列目录、读、存，以及那些「宁可拒绝也不渲染」的解析器 |
+| `src/api/` | 按功能域分：`core/`（client/protocol/events/stream）、`control/`、`collaboration/`、`workspace/`、`delivery/`、`providers/`；边界和文件树见 `src/api/README.md` |
+| `src/api/core/protocol.ts` | wire 形状，镜像 `crates/protocol/src/protocol.rs`——两者必须在同一次提交里改（当初生成这个文件的 Go 生成器没有随重写搬过来） |
+| `src/api/core/types.ts` | 协议类型唯一的导入口（让测试不依赖生成器） |
+| `src/api/core/events.ts` | 来自 `docs/contracts/events-v1.md` 的事件信封与 payload 形状，带未知类型的兜底 |
+| `src/api/core/client.ts` | 带类型的 fetch 包装（Bearer + `X-Agent-Evolution-Protocol`）、token 捕获、POST 上的 `Idempotency-Key` |
+| `src/api/core/stream.ts` | 流式 reducer：snapshot → event → delta，按 seq 去重，检测空洞 |
+| `src/api/core/transport.ts` | WebSocket 本身：带退避的重连、`?after=<lastSeq>`、心跳 |
+| `src/state/transcript/rows.ts` | 事件 → 转录行（工具调用/结果与审批请求/裁决各自合并） |
+| `src/state/session/sessionStore.ts` | 给 `useSyncExternalStore` 用的每会话 store，每个动画帧只渲染一次 |
+| `src/state/session/capabilities.ts` | 从最后一次请求的工具名 → 能力面板的分节 |
+| `src/state/workspace/workbench.ts` | 工作台 store：打开的标签、草稿、每个标签读到时的摘要、保存与冲突状态 |
+| `src/state/` | 按功能域分：`session/`、`transcript/`、`composer/`、`workspace/`、`preferences/`、`app/`、`media/`、`manuscript/`；边界和文件树见 `src/state/README.md` |
+| `src/api/workspace/workbench.ts` | `files`/`file`/`diff`/`PUT file`——列目录、读、存，以及那些「宁可拒绝也不渲染」的解析器 |
 | `src/virtual/` | 虚拟滚动：Fenwick 偏移索引、按行键测量的高度、锚点恢复 |
-| `src/components/` | 各个界面与行（`Transcript`、`TranscriptRow`、`ToolCard`、`ApprovalDialog`、`Composer`、`StatusBar`、`SessionList`、`SessionView`、`CapabilityPanel`、`SubagentPanel`） |
+| `src/components/` | 按功能域分：`session/`（壳与输入）、`transcript/`（消息流）、`goals/`、`collaboration/`、`delivery/`、`ui/`、`command/`、`settings/`、`frame/`、`nav/`、`dock/`、`ide/`、`manuscript/`；职责和文件树见 `src/components/README.md` |
 | `src/components/ide/` | 三栏工作台：`Workbench`、`FileTree`、`Tabs`、`EditorPane`（Monaco，懒加载）、`DiffList` |
+| `src/morrow/` | `#/morrow` 派生预览壳：`shell/`（入口与三栏）、`shared/`（类型/字体/adapter）、`conversation/`、`workspace/`、`work/`、`memory/`、`delivery/`；职责和文件树见 `src/morrow/README.md` |
+| `src/styles/` | 生产样式分片：`base/`（tokens/typography/studio）、`shell/`、`chat/`、`panels/`；全局入口仍是 `src/styles.css`，边界见 `src/styles/README.md` |
 | `src/markdown/parse.ts` | 块级 markdown 解析器（没有语法高亮） |
 
 ## 这个界面必须守的渲染规矩

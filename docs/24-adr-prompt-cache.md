@@ -24,7 +24,7 @@
 | 历史 = system 在前 + 按 seq 顺序投影；计划模式的 brief 追加在**尾部**，不插进前缀 | `crates/agent/src/history.rs`、`crates/agent/src/agent.rs` |
 | `request/context` 每步记录 `systemFingerprint`、`systemBytes`、`messages`、`tools`、`temperature`、`maxTokens`、`stop`；2026-11-29 起另加 `toolsFingerprint`（整张工具表的摘要，见 W5） | `crates/agent/src/payload.rs` |
 | `agent-evolution trace` 汇总 `cacheRead` / `cacheWrite` / `uncachedInput` | `crates/cli/src/tracecmd.rs` |
-| Web 的回合尾巴显示 `cacheReadTokens` | `web/src/components/ChatTurnTail.tsx` |
+| Web 的回合尾巴显示 `cacheReadTokens` | `web/src/components/transcript/ChatTurnTail.tsx` |
 | 有一个**未接线**的纯计划 `prune_tool_outputs`，只在测试里被调用 | `crates/context/src/prune.rs` |
 
 缺的四样，正好对应第 3 节的工作项：没有能力声明、没有漂移判据、没有命中率、没有「改历史」的许可闸门。
@@ -164,10 +164,10 @@ still warm at the last mark: ttl >= 35m (the marks stop before the entry did)
 
 W1–W7 只让 `agent-evolution trace` 看得见策略、断裂与裁剪，界面一个字都没有。补的时候守两条：**类型镜像契约**、**前端不重算判断**。
 
-- `web/src/api/events.ts` 的 `RequestContextPayload` 补齐七个可选成员（`toolsFingerprint`、`pruned`、`prunedBytes`、`pruneBlocked`、`cacheMode`、`cacheScope`、`cacheRewrite`）。这是纯类型镜像，不动协议、不动 server。
-- `web/src/state/rows.ts` 把七个成员带进 `context` 行，缺席就不写进对象——`false` 与「没写」是两件事，和日志里的纪律一致。
-- `web/src/state/sessionStats.ts` 新增 `cacheFactsOf`：策略取最后一次声明过策略的请求；旧日志只计 `undeclared`，**不替它按内置表编一个策略**（那张表在 CLI，前端没有第二份）；裁剪与拒绝按请求累加。**前缀断裂不在这里算**——那是 `agent-evolution trace` 的判断，前端另写一份只会得到第二个答案。
-- `web/src/components/ChatStatsBar.tsx` 在统计条右侧挂一枚只读徽标：`缓存 自动/未知`、`· 裁剪 N 条`、`· 裁剪被拒`；`title` 里给线路、改历史许可、字节、被拒次数、旧日志次数。i18n 中英各 16 条；`styles/chat.css` 一处样式。
+- `web/src/api/core/events.ts` 的 `RequestContextPayload` 补齐七个可选成员（`toolsFingerprint`、`pruned`、`prunedBytes`、`pruneBlocked`、`cacheMode`、`cacheScope`、`cacheRewrite`）。这是纯类型镜像，不动协议、不动 server。
+- `web/src/state/transcript/rows.ts` 把七个成员带进 `context` 行，缺席就不写进对象——`false` 与「没写」是两件事，和日志里的纪律一致。
+- `web/src/state/transcript/sessionStats.ts` 新增 `cacheFactsOf`：策略取最后一次声明过策略的请求；旧日志只计 `undeclared`，**不替它按内置表编一个策略**（那张表在 CLI，前端没有第二份）；裁剪与拒绝按请求累加。**前缀断裂不在这里算**——那是 `agent-evolution trace` 的判断，前端另写一份只会得到第二个答案。
+- `web/src/components/transcript/ChatStatsBar.tsx` 在统计条右侧挂一枚只读徽标：`缓存 自动/未知`、`· 裁剪 N 条`、`· 裁剪被拒`；`title` 里给线路、改历史许可、字节、被拒次数、旧日志次数。i18n 中英各 16 条；`styles/chat/chat.css` 一处样式。
 - 测试七条：`sessionStats.test.ts` 四条（无请求、最后一次胜出与累加、旧日志计 undeclared、整份旧日志 mode 缺失）、`ChatStatsBar.test.tsx` 两条（有声明画徽标且悬停有全量、旧日志不画）、`rows.test.tsx` 一条（成员透传、缺省不补）。
 
 **一处真实的坑，记下来：** `crates/server` 在 build.rs 时把 `web/dist` **编进二进制**（`crates/server/src/server.rs:42`）。所以改完前端只跑 `npm run build`，用旧 `agent-evolution.exe` 起服务，看到的仍是旧界面——第一次截图就没有徽标，重编 `cargo build -p agent-evolution-cli` 之后才出现。`npm test` 抓不到这件事，因为它测的是源码不是二进制。
@@ -250,6 +250,6 @@ gate off   7915 input,    0 cacheRead  (four workers, four cold starts)
 - W7：`crates/agent/src/payload.rs` 的 `request_context` 多一个 `&agent_evolution_llm::CachePolicy` 参数与 `cacheMode`/`cacheScope`/`cacheRewrite` 三个成员；`crates/agent/src/agent.rs` 传入 `self.opt.cache`；`crates/llm/src/cache.rs` 给两个枚举加 `label()`；`crates/cli/src/tracecmd.rs` 的 `Summary` 加三个可选字段，渲染优先读日志、只有旧日志才回落到 `policy_for`；契约两份同步（目录表行、语法行、成员表行）。`crates/agent/tests/golden/two_step_turn.json` 因此显式更新——这是写入方的契约变更，不是为让测试变绿。
 - 端到端测试台：`crates/cli/tests/cli.rs` 加进程内 `FakeLlm`（SSE + 可预测的 `usage`，可脚本化一次工具调用）与四个用例：`a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace`、`a_declared_cache_policy_reaches_the_trace`、`a_trim_on_a_line_that_allows_it_reaches_the_wire_and_the_trace`、`web_turns_apply_the_declared_cache_policy`（后者的工具函数是 `web_request`/`free_loopback_port`/`WebChild`：一个最小 HTTP 客户端、一个随机回环端口、一个负责杀子进程的 `Drop`）。第二条在 W7 之前是红的；第三条是 W3 允许分支第一次端到端跑通；第四条是 `web` 唯一一次被真起起来。
 - 测试：agent 两条（修好/被拒）、CLI 一条 trace 用例 + 两条探针用例、config 三条（读取与默认、拼写拒绝、重复 host 与零字节上限）、cachewire 三条、cacheprobe 七条。未新增事件类型（只加可选成员），`crates/context` 未改。
-- W8（界面）：`web/src/api/events.ts` 镜像七个成员；`web/src/state/rows.ts` 透传并保持缺席；`web/src/state/sessionStats.ts` 加 `cacheFactsOf`；`web/src/components/ChatStatsBar.tsx` 加只读徽标；`web/src/i18n.ts` 与 `web/src/i18n.en.ts` 各 16 条；`web/src/styles/chat.css` 一处；测试 `web/src/state/sessionStats.test.ts`、`web/src/components/ChatStatsBar.test.tsx`、`web/src/state/rows.test.tsx`。
+- W8（界面）：`web/src/api/core/events.ts` 镜像七个成员；`web/src/state/transcript/rows.ts` 透传并保持缺席；`web/src/state/transcript/sessionStats.ts` 加 `cacheFactsOf`；`web/src/components/transcript/ChatStatsBar.tsx` 加只读徽标；`web/src/i18n.ts` 与 `web/src/i18n.en.ts` 各 16 条；`web/src/styles/chat/chat.css` 一处；测试 `web/src/state/transcript/sessionStats.test.ts`、`web/src/components/transcript/ChatStatsBar.test.tsx`、`web/src/state/transcript/rows.test.tsx`。
 - W9（并发冷启动）：新增 `crates/llm/src/gate.rs`（`GatedProvider`/`PrefixGate`/`Lease`/`prefix_group_key` 与 9 条单测）；`crates/llm/src/lib.rs` 导出；`crates/cli/src/lib.rs` 的 `gated_route` 按 `cachewire::policy` 包装 primary 与每条 fallback，`staticPrefix=false` 或 `mode=unknown` 不包，并加一条 `only_a_declared_static_prefix_is_gated` 接线单测。没有新增依赖、没有改 wire 字节、没有新增事件类型。
 - 没有改 `crates/context`、没有新增依赖、没有改事件类型（`agent-evolution trace` 的 JSON 只增了 `summary.prefix`、`summary.provider`、`summary.tokens.hit`、`summary.prune` 与三个 `summary.cache*`；日志只增了七个可选成员：`toolsFingerprint`、`pruned`、`prunedBytes`、`pruneBlocked`、`cacheMode`、`cacheScope`、`cacheRewrite`）。

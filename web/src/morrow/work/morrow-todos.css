@@ -1,0 +1,252 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
+ *
+ * 分片：计划面板 —— 进度条、三种状态前缀、工具活动列表、四态。
+ * 来源：Morrow src/renderer/features/progress.tsx 的 ProgressDock 的信息结构；
+ * 这里只搬它的视觉语言（金色进行中、patina 已完成、锈红失败、琥珀未定），
+ * 不搬它没有的字段（耗时、产出）。
+ *
+ * 轨道与画布头由 morrow-canvas.css 提供；这里只画面板这一层。
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 面板正文：参考实现的计划条是一行横条，这里立成一列卡片。 */
+.morrow-root .mo-todos-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+/* 顶部进度：一句人话 + 它来自日志第几行。序号不是时间戳，等宽好对齐。 */
+.morrow-root .mo-todos-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-body-lg);
+  line-height: var(--lh-ui);
+}
+
+.morrow-root .mo-todos-meta {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* 计划列表：每一步一行，前缀色区分三种状态；颜色不是唯一信号，词就在前缀里。 */
+.morrow-root .mo-todos-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-todos-item {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+}
+
+.morrow-root .mo-todos-prefix {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-caps);
+}
+
+.morrow-root .mo-todos-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-base-plus);
+  line-height: var(--lh-ui);
+}
+
+.morrow-root .mo-todos-item.is-done {
+  border-left-color: var(--patina);
+}
+
+.morrow-root .mo-todos-item.is-done .mo-todos-prefix {
+  color: var(--patina);
+}
+
+.morrow-root .mo-todos-item.is-active {
+  border-left-color: var(--gold);
+  background: var(--gold-ghost);
+}
+
+.morrow-root .mo-todos-item.is-active .mo-todos-prefix {
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-todos-item.is-pending {
+  border-left-color: var(--line-strong);
+}
+
+.morrow-root .mo-todos-item.is-pending .mo-todos-prefix {
+  color: var(--text-3);
+}
+
+/* 未知状态原样保留：不猜成「待办」，也不给它一个伪装成已知的颜色。 */
+.morrow-root .mo-todos-item.is-unknown .mo-todos-prefix {
+  color: var(--rust);
+}
+
+/* 工具活动标题：和计划正文分开一层，让读者知道下面换了一类事实。 */
+.morrow-root .mo-todos-section {
+  margin: 6px 0 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: var(--fs-sm-plus);
+  letter-spacing: var(--ls-label);
+}
+
+.morrow-root .mo-todos-activity-empty {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm-plus);
+}
+
+.morrow-root .mo-todos-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-todos-call {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-todos-tool {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm-plus);
+}
+
+.morrow-root .mo-todos-state {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-todos-seq {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-todos-call.is-ok .mo-todos-state {
+  color: var(--patina);
+}
+
+.morrow-root .mo-todos-call.is-error .mo-todos-state {
+  color: var(--rust);
+}
+
+/* running 用琥珀色，并且必须带一句「日志里没有这次调用的结果」：
+   颜色只是提示，文字才是结论 —— 它既可能是还在跑，也可能是进程死了。 */
+.morrow-root .mo-todos-call.is-running {
+  border-color: var(--amber-dim);
+  background: var(--amber-dim);
+}
+
+.morrow-root .mo-todos-call.is-running .mo-todos-state,
+.morrow-root .mo-todos-running-note {
+  color: var(--amber);
+}
+
+.morrow-root .mo-todos-running-note {
+  grid-column: 1 / -1;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+/* ---------- 四态：加载中 / 读失败 / 从没写过计划 ---------- */
+
+.morrow-root .mo-todos-loading {
+  margin: 0;
+  padding: 18px 2px;
+  color: var(--text-3);
+  font-size: var(--fs-base);
+}
+
+.morrow-root .mo-todos-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--rust-dim);
+  border-left: 2px solid var(--rust);
+  border-radius: var(--r-md);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-todos-error-title {
+  margin: 0;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+/* 后端原文照抄，不截断成一句概括：日志读坏了和日志不存在要能分辨。 */
+.morrow-root .mo-todos-error-body {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* 「没有计划」是一句陈述：虚线框、无红色，和错误块长得不一样。 */
+.morrow-root .mo-todos-none {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+}
+
+.morrow-root .mo-todos-none-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+}
+
+.morrow-root .mo-todos-none-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm-plus);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-todos-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-todos-action {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}

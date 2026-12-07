@@ -10,8 +10,8 @@
 // and the note at the top says so rather than pretending the turn was clean.
 
 import { useEffect, useRef, useState } from 'react';
-import type { TurnChangeFile, TurnChangeTurn } from '../../state/turnChanges';
-import { rangeLabel } from '../../state/turnChanges';
+import type { TurnChangeFile, TurnChangeTurn } from '../../state/transcript/turnChanges';
+import { rangeLabel } from '../../state/transcript/turnChanges';
 import { t as ui } from '../../i18n';
 
 
