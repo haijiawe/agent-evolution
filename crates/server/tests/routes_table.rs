@@ -1,6 +1,6 @@
 //! Every row of `agent_evolution_server::routes::ROUTES` must be served.
 //!
-//! The table in `crates/server/src/routes.rs` is a declaration: it is what
+//! The table in `crates/server/src/http/routes.rs` is a declaration: it is what
 //! `GET /api/capabilities` prints when an agent asks "what can I call here". A
 //! declaration that outlives its route is worse than no declaration — the agent
 //! trusts it, calls the endpoint, and gets a 404 that reads like a bug in the

@@ -14,6 +14,22 @@ gate: cargo run -q -p archcheck --offline
 
 本地服务：`docs/contracts/api.md` 里的 REST 路由、WebSocket 事件流，以及静态 UI 托管。它是从已退役的 `forge-go/internal/server` 移植到标准库上的——每连接一个线程，一个手写的 HTTP/1.1 读取器加 RFC 6455 子集，没有 async 运行时，也没有新依赖。唯一的真相是那份只追加的会话日志；HTTP 层写 intake 记录（`turn/start`、`user/message`、审批决定），并把轮次执行交给一个 [`TurnRunner`](api::TurnRunner)。写入按 session 持锁，互不阻塞；折叠视图按日志 `len + mtime` 缓存，外部进程追加会让下一次读取重新折。
 
+## 目录
+
+`src/` 根只放 `lib.rs` 和冻结的 `api.rs`。模块按 HTTP 传输、进程管理、会话投影、协作、工作区、交付、知识七个功能域归档；`lib.rs` 的 `#[path]` 保持 `crate::server`、`crate::workspace_route` 等原模块路径，外部 `agent_evolution_server::...` 不用改。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/http/` | HTTP/1.1 listener、请求分派、WebSocket 帧、限流、路由表；`src/http/server/` 是 listener 的静态资源、终端、读写和会话状态子模块 |
+| `src/admin/` | capabilities、doctor、index、provider、已见模型这些进程级管理面 |
+| `src/session/` | 单个会话的 plan、activity、goal、inbox、schedule 和 token 用量投影 |
+| `src/collaboration/` | team 板、子代理树、prompt/team 控制 |
+| `src/workspace/` | 文件树、编辑、diff、search、checkpoint 和 worktree |
+| `src/delivery/` | verify/PR 报告和 `present` 清单的读侧 |
+| `src/knowledge/` | 跨会话 memory 与 message search |
+
+新增文件先选目录，再在 `lib.rs` 里加 `#[path = "<dir>/<file>.rs"]`；`server.rs` 自己的子模块也要在那份文件里用 `#[path = "server/<file>.rs"]`。模块名不要跟着目录改，`crate::server`、`crate::routes` 这些平面路径是公开边界。
+
 ## 公开面
 
 调用方需要的一切都从 crate 根重新导出：
@@ -83,7 +99,7 @@ impl EventWriter for Server { /* append, last_seq, path */ }
 
 - **鉴权与协议**：每个响应都带 `X-Agent-Evolution-Protocol: 1`。`/healthz` 不需要鉴权，也不碰磁盘。`/api/*` 要求 `Authorization: Bearer <token>` 或 `agent_evolution_token` cookie，外加 `X-Agent-Evolution-Protocol: 1`；缺头是 `400 code=protocol_required`，版本不对是 `400 code=protocol_unsupported`。只接受 loopback 对端。
 - **路由**：`GET/POST /api/sessions`、`GET /api/sessions/{id}`、`.../events`、`POST .../messages`、`POST .../retry`、`.../cancel`、`.../steer`、`GET .../stream`、`POST .../approvals/{id}`。不支持的方法返回 `405`，带 `Allow` 头和 `code=method_not_allowed`。
-- **工作区路由**：`GET .../files`、`GET .../file`、`GET .../diff`、`PUT .../file`、`POST .../revert` 与 `GET .../search`，实现在 [`workspace_route`](src/workspace_route.rs)。每个路由先问 `Options.workspace_backend`：CLI 在 `--ssh-fs` 下注入一个远端实现，让文件树、编辑器、diff、搜索与模型 `fs_*` 看同一棵远端树；没有注入时（默认 `--ssh` 共享树或本地 `web`）走同一模块里的本地函数，行为不变。工作区来自 `session/start`；`..`、绝对路径和符号链接逃逸一律拒绝；文本上限 1 MiB。写路径是唯一会改动日志之外东西的路由：除非设了 `Options.workspace_write`（CLI 从 `--sandbox` 推导它），否则一律 `403` 拒绝；保存接受一个可选的 `expectedSha256` 作为乐观令牌、经临时文件加一次 rename 落盘、事后恰好追加一条 `file/write`；还原把文件退回 git 的已提交版本，事后追加一条 `file/revert`（不是 `file/write`：一个说「人写了这行」，一个说「人把改动扔了」），未被跟踪的文件会被拒绝而不是删除。两条路径上被拒绝的请求都什么都不追加。
+- **工作区路由**：`GET .../files`、`GET .../file`、`GET .../diff`、`PUT .../file`、`POST .../revert` 与 `GET .../search`，实现在 [`workspace_route`](src/workspace/workspace_route.rs)。每个路由先问 `Options.workspace_backend`：CLI 在 `--ssh-fs` 下注入一个远端实现，让文件树、编辑器、diff、搜索与模型 `fs_*` 看同一棵远端树；没有注入时（默认 `--ssh` 共享树或本地 `web`）走同一模块里的本地函数，行为不变。工作区来自 `session/start`；`..`、绝对路径和符号链接逃逸一律拒绝；文本上限 1 MiB。写路径是唯一会改动日志之外东西的路由：除非设了 `Options.workspace_write`（CLI 从 `--sandbox` 推导它），否则一律 `403` 拒绝；保存接受一个可选的 `expectedSha256` 作为乐观令牌、经临时文件加一次 rename 落盘、事后恰好追加一条 `file/write`；还原把文件退回 git 的已提交版本，事后追加一条 `file/revert`（不是 `file/write`：一个说「人写了这行」，一个说「人把改动扔了」），未被跟踪的文件会被拒绝而不是删除。两条路径上被拒绝的请求都什么都不追加。
 - **幂等**：`POST .../messages` 与 `POST .../retry` 要求 `Idempotency-Key`；首次投递是 `202`，重放是 `200` 且带 `deduplicated: true`。追加 `turn/start(number)` 再追加信封 `turn` 匹配的 `user/message` 的是**服务端**，不是 runner，同时把该 key 存进消息 payload。重试不接收正文：服务端从最后一轮的 `user/message` 读回问题、附件引用和 `plan`，新轮次写 `attempt`/`retryOf`，失败轮次不改写；runner 还活着时 `409`，宿主已死留下的开放轮次先以 `reason="interrupted"` 收尾。
 - **WebSocket**：`GET .../stream` 做一次手写的 RFC 6455 握手（SHA-1 accept 值、掩码客户端帧），然后发一份快照、`(after, lastSeq]` 区间的积压事件，以及后续的实时事件/delta。升级之前的策略失败是普通 HTTP 状态码（401/403/400）。
 - **静态 UI**：`StaticSource::Dir(path)` 对壳路由返回 `index.html`（`no-cache`），把 `assets/*` 当不可变资源提供；`StaticSource::Embedded` 提供由 [`build.rs`](build.rs) 从 `web/dist` 生成的文件，UI 尚未构建时则返回一个 200 的占位页。`/api/*` 永远不会被静态回退吞掉。

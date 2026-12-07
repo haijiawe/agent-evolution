@@ -170,7 +170,7 @@ W1–W7 只让 `agent-evolution trace` 看得见策略、断裂与裁剪，界�
 - `web/src/components/transcript/ChatStatsBar.tsx` 在统计条右侧挂一枚只读徽标：`缓存 自动/未知`、`· 裁剪 N 条`、`· 裁剪被拒`；`title` 里给线路、改历史许可、字节、被拒次数、旧日志次数。i18n 中英各 16 条；`styles/chat/chat.css` 一处样式。
 - 测试七条：`sessionStats.test.ts` 四条（无请求、最后一次胜出与累加、旧日志计 undeclared、整份旧日志 mode 缺失）、`ChatStatsBar.test.tsx` 两条（有声明画徽标且悬停有全量、旧日志不画）、`rows.test.tsx` 一条（成员透传、缺省不补）。
 
-**一处真实的坑，记下来：** `crates/server` 在 build.rs 时把 `web/dist` **编进二进制**（`crates/server/src/server.rs:42`）。所以改完前端只跑 `npm run build`，用旧 `agent-evolution.exe` 起服务，看到的仍是旧界面——第一次截图就没有徽标，重编 `cargo build -p agent-evolution-cli` 之后才出现。`npm test` 抓不到这件事，因为它测的是源码不是二进制。
+**一处真实的坑，记下来：** `crates/server` 在 build.rs 时把 `web/dist` **编进二进制**（`crates/server/src/http/server.rs:42`）。所以改完前端只跑 `npm run build`，用旧 `agent-evolution.exe` 起服务，看到的仍是旧界面——第一次截图就没有徽标，重编 `cargo build -p agent-evolution-cli` 之后才出现。`npm test` 抓不到这件事，因为它测的是源码不是二进制。
 
 ### 5.4 缓存卫生旗标与显式断点（2026-11-30）
 

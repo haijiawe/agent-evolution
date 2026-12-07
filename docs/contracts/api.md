@@ -25,8 +25,8 @@ the Rust signatures live in the crates' README.md files.
 >
 > 改动时必须同步四处：① `crates/protocol/src/protocol.rs` 的 wire 类型；
 > ② `web/src/api/core/protocol.ts`——**没有生成器**，是手工维护的镜像，必须同一次提交改；
-> ③ `crates/server/src/server.rs` 的 handler；
-> ④ `crates/server/src/routes.rs` 的 `ROUTES` 表——`crates/server/tests/routes_table.rs` 会逐行发真请求，
+> ③ `crates/server/src/http/server.rs` 的 handler；
+> ④ `crates/server/src/http/routes.rs` 的 `ROUTES` 表——`crates/server/tests/routes_table.rs` 会逐行发真请求，
 > 声明了却服务不了会红，服务得了却没声明没人发现。再加一条 `tests/conformance/cases/http/` 用例。
 
 > **Implemented.** Protocol 1 shipped in M3 and is served today by

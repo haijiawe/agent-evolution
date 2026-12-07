@@ -79,7 +79,7 @@
    `target-dir = "D:/agent-evolution-target/agent-evolution"`——那是源码路径含非 ASCII 字符时 MSVC 报
    `D8050` 的绕法。在 Linux 上那是一段含冒号的路径，于是 ubuntu 作业死在
    `failed to join paths from $LD_LIBRARY_PATH together`。现在配置里完全不钉 target 目录；`check.ps1` 只在 checkout 路径需要时才推一个 ASCII 的出来，而工作流自己设 `CARGO_TARGET_DIR`。
-2. **两个比开发工具链更新的 clippy lint**：`crates/session/src/fork.rs` 里的 `needless_late_init`，以及 `crates/server/src/server.rs` 里的 `chunks_exact_to_as_chunks`。两处都改写成 lint 偏好的形式。
+2. **两个比开发工具链更新的 clippy lint**：`crates/session/src/fork.rs` 里的 `needless_late_init`，以及 `crates/server/src/http/server.rs` 里的 `chunks_exact_to_as_chunks`。两处都改写成 lint 偏好的形式。
 3. **一个只在 `#[cfg(windows)]` 下用到的变量**（`crates/cli/src/admin/doctor.rs`）让非 Windows 构建产生警告（`unused variable: stderr`），而 `-D warnings` 把它变成失败。
 4. **清单路径在两个平台上不是一个意思。**
    `C:\evil.js` 在 Windows 上是绝对路径，在 Unix 上只是个普通文件名，于是包含性检查在那边接受了它。一份 bundle 会因此指向两个不同的文件，取决于它装在哪。`entry_stays_inside` 现在在每个平台上都拒绝反斜杠和盘符前缀；`/` 是清单唯一可用的分隔符。
@@ -115,7 +115,7 @@ cargo run --release -q -p agent-evolution-bench -- -out "baseline-<os>.json" -ba
 
 `tests/e2e/tests/acceptance.rs` 里的
 `http_surface_matches_oracle_protocol_and_event_contract` 失败过两次，之后连续六次以上完整运行都通过，且没有捕获到 `left`/`right` 的值。这个断言比较 `page["lastSeq"]` 与 `page["events"].len()`。两者都出自
-`handle_events`（`crates/server/src/server.rs`），它在同一个请求内先调 `fold_session`（读整个日志）再调 `read_raw_events`（又读一遍）——所以落在两次读之间的写入会让它们短暂不一致，而契约对不一致的答案是用 `nextAfter` 再翻一页。
+`handle_events`（`crates/server/src/http/server.rs`），它在同一个请求内先调 `fold_session`（读整个日志）再调 `read_raw_events`（又读一遍）——所以落在两次读之间的写入会让它们短暂不一致，而契约对不一致的答案是用 `nextAfter` 再翻一页。
 
 测试现在重新轮询直到两者一致，用它本来就在用的同一个 20 秒期限兜住，一直不一致就以打印两个值的方式失败。那是一个更弱的瞬时断言，和一个更强的关于契约的陈述：`turn/end` 之后日志是静止的，所以一致是永久的，而不一致仍然算失败。
 

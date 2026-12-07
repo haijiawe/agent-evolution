@@ -49,15 +49,23 @@ use crate::teams;
 // failure.
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
+#[path = "server/static_assets.rs"]
 mod static_assets;
+#[path = "server/terminal.rs"]
 mod terminal;
 use self::static_assets::*;
+#[path = "server/http.rs"]
 mod http;
+#[path = "server/runtime.rs"]
 mod runtime;
+#[path = "server/sessions.rs"]
 mod sessions;
+#[path = "server/stream.rs"]
 mod stream;
+#[path = "server/writes.rs"]
 mod writes;
 use self::http::*;
+#[path = "server/session_state.rs"]
 mod session_state;
 use self::session_state::*;
 const TOKEN_COOKIE: &str = "agent_evolution_token";

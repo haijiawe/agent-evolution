@@ -47,7 +47,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | --- | --- | --- | --- |
 | 专家名册 | 有，22 个事业部 | **缺** | `crates/config` 没有 expert 键 |
 | 专家团队 | 有，带一个协调者提示词 | **缺** | 同上 |
-| agent 预设 | 有 | **缺** | `config.profile` 存在，但只认 `"default"`（`crates/server/src/server.rs` 的 `defaultProfile`） |
+| agent 预设 | 有 | **缺** | `config.profile` 存在，但只认 `"default"`（`crates/server/src/http/server.rs` 的 `defaultProfile`） |
 | Office 文档 | 有，通过技能 | **缺** | `crates/tool` 里没有 docx/xlsx/pptx 路径 |
 | 图像生成 | 有，通过 MCP | 可达 | MCP 客户端已经存在；树内不需要加东西 |
 
