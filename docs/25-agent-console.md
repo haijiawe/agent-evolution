@@ -32,7 +32,7 @@
 | 验收台 | 交付清单 master-detail；文本、Markdown、JSON、CSV/TSV、HTML 可直接预览；远端路径与工作区内本地路径都能进预览；仍保留「在工作台打开」 | `web/src/components/delivery/Presents.tsx`、`web/src/components/delivery/ArtifactPreview.tsx` |
 | 上下文账 | 统计条新增可展开的上下文卡：最近请求的模型/消息数/工具数/系统提示字节、窗口、输入占用、缓存与输出；没有记录就写「—」 | `web/src/components/transcript/ContextLedger.tsx`、`web/src/components/transcript/ChatStatsBar.tsx`、`web/src/state/transcript/sessionStats.ts` |
 | 等待通知 | 有会话等审批时，标签页标题前面带数量；列表刷新后自动消失 | `web/src/App.tsx` |
-| 契约小改 | `request/context` 增加可选 `contextWindow`；只在操作者配置了窗口时写入，不猜默认值 | `crates/agent/src/payload.rs`、`crates/agent/src/agent.rs`、`docs/contracts/events-v1*.md`、`web/src/api/core/events.ts` |
+| 契约小改 | `request/context` 增加可选 `contextWindow`；只在操作者配置了窗口时写入，不猜默认值 | `crates/agent/src/context/payload.rs`、`crates/agent/src/loop/agent.rs`、`docs/contracts/events-v1*.md`、`web/src/api/core/events.ts` |
 
 ### 2.2 这一版明确不做
 

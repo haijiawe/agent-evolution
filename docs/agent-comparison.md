@@ -43,7 +43,7 @@
 | 状态机 | `idle \| maintenance \| running`，`setPhase` 时 emit `agent/status` | 无 phase；只有两个原子计数器 |
 | 驱动方式 | `kick()` = `while (await this.turn()) {}`；`whenIdle()` 等活动稳定 | 一次 `run()` 驱动一个 user turn，跑完返回 |
 | 维护任务 | `runMaintenance(job)` 在 idle 跑，**不进模型** | 无独立维护通道 |
-| 源码 | `deepseek-harness-master/packages/core/agent-loop/src/agent.ts`（751 行） | `agent-evolution/crates/agent/src/agent.rs`（790 行） |
+| 源码 | `deepseek-harness-master/packages/core/agent-loop/src/agent.ts`（751 行） | `agent-evolution/crates/agent/src/loop/agent.rs`（790 行） |
 
 **后果**：DSH 可以在回合之间做后台维护、接受 wakeup、被外部驱动；代价是必须处理
 phase 竞争、activity 生命周期、dispose。agent-evolution 完全没有这类状态，代价是"回合之间"
@@ -329,9 +329,9 @@ agent-evolution 用一条事件 + 隐藏区间做到同样的"少发旧消息"�
 - DSH 仓库的 `docs/architecture.md` —— everything-is-a-plugin / ctx.* seam
 
 **agent-evolution**（相对 `agent-evolution/`）
-- `crates/agent/src/agent.rs`（790 行）—— Agent::run、hooks、steps/step/stream/run_tools
-- `crates/agent/src/history.rs`（153 行）—— to_llm_messages_hiding、两遍配对闭合
-- `crates/agent/src/payload.rs`（131 行）—— STOP_*、normalize_stop、usage_payload
+- `crates/agent/src/loop/agent.rs`（790 行）—— Agent::run、hooks、steps/step/stream/run_tools
+- `crates/agent/src/context/history.rs`（153 行）—— to_llm_messages_hiding、两遍配对闭合
+- `crates/agent/src/context/payload.rs`（131 行）—— STOP_*、normalize_stop、usage_payload
 - `crates/subagent/src/runner/runner.rs`（360 行）—— 单槽 Semaphore、depth 链、Approver 不继承
 - `crates/goal/src/lib.rs`（304 行）—— next_action()、轮预算语义、fold
 - `crates/team/src/run.rs`（670 行）—— scope/catch_unwind/CAS claims/permits

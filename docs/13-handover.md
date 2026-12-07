@@ -156,8 +156,8 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 参考实现（DSH）的 `executeToolBatch` 会按每个工具的执行模式分组、默认 10 路并发；agent-evolution 原本 `run_tools` 严格一条一条跑。补的方式不是把并发当成默认，而是让**工具自己声明**能不能重叠：
 
-- **声明面**：`crates/tool/src/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
-- **调度**：`crates/agent/src/agent.rs` 的 `run_tools` 把**连续**的 safe 调用切段交给新方法 `run_group`，后者按 `Options::max_parallel`（新常量 `DEFAULT_MAX_PARALLEL = 10`）`chunks` 分块，每块用 `std::thread::scope` 起线程、再按句柄顺序 `join`。不安全的调用是屏障：它两侧的调用不会重叠，所以「写之后读」的顺序一定成立。
+- **声明面**：`crates/tool/src/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/loop/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
+- **调度**：`crates/agent/src/loop/agent.rs` 的 `run_tools` 把**连续**的 safe 调用切段交给新方法 `run_group`，后者按 `Options::max_parallel`（新常量 `DEFAULT_MAX_PARALLEL = 10`）`chunks` 分块，每块用 `std::thread::scope` 起线程、再按句柄顺序 `join`。不安全的调用是屏障：它两侧的调用不会重叠，所以「写之后读」的顺序一定成立。
 - **顺序是契约不是副产品**：结果按**调用顺序**落日志，而不是完成顺序。有一条测试专门钉这件事（慢 200ms / 中 40ms / 快 1ms 三个读，完成顺序是倒的，日志里的 `callId` 仍是 `slow,fast,fastest`）。
 - **任一条返回错误时**：同组里已经发出的调用不撤回（只有只读工具会被标成 safe，所以代价是「多发了几次读」）；工具 panic 只让那一条变成 `Refused`，不带走整轮。审批仍是串行的——`Approver` 在调用线程上问人，并行组里混进需要审批的调用时它自己排队。
 - **测试**：`crates/agent/tests/parallel_tools.rs` 五条（三条读真的重叠、结果按调用序、不安全调用永不重叠、宽度上限生效、宽度为 1 就是老的串行循环），`crates/tool/src/registry.rs` 两条（声明来自工具本身且未知名是 false；内置工具的声明与副作用一致）。整个 workspace 从 1633 涨到 1640 通过 / 119 套。
@@ -170,11 +170,11 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 模型偶尔会拿一模一样的参数反复调同一个工具。参考实现在第 3/5/8 次给一句提示，不拒绝任何调用；这一版原来什么都没有，于是它可能一路重复到步数上限。
 
-- **提示从哪来**：`crates/agent/src/repeat.rs`。`RepeatGuard::note(name, args)` 按「工具名 + canonical JSON 参数」计数，第 3/5/8 次返回一句英文提示；`annotate(&mut [Message])` 扫一遍**从日志重建出来的**消息列表，把提示附在对应工具结果的末尾。
+- **提示从哪来**：`crates/agent/src/loop/repeat.rs`。`RepeatGuard::note(name, args)` 按「工具名 + canonical JSON 参数」计数，第 3/5/8 次返回一句英文提示；`annotate(&mut [Message])` 扫一遍**从日志重建出来的**消息列表，把提示附在对应工具结果的末尾。
 - **为什么不写成事件**：这棵树的不变量 I1 是「历史每轮都从日志重建」。提示若只进内存，重启就没了；若写成事件，就多了一种只为显示服务的记录。做法是让它是日志的**确定性推导**——同一份日志永远得到同一份历史。有一条集成测试专门钉这件事：跑完一轮再在同一份日志上起一个**新 agent**，第二轮发给模型的工具结果里仍然带着那句 #3 提示。
 - **计数什么时候清零**：用户消息（包括 durable 的 steering 行与内存 steering 钩子）都会清零，因为它们意味着新的意图。这与参考实现「按 agent 计数、新用户消息清零」一致。
 - **日志没有被改**：`tool/result` 的 `output` 仍然是工具原样返回的东西；测试里三条结果逐字是 `read:c0`、`read:c1`、`read:c2`，一条提醒都没有。
-- **测试**：`crates/agent/src/repeat.rs` 4 条单测（阈值序列 3/5/8、不同参数与键序、附加位置、用户消息清零），`crates/agent/tests/repeat_reminder.rs` 4 条集成测试（第三条第 #3 带提示且前两条不带、日志里只有工具输出、不同参数不触发、重启后重建仍带提示）。
+- **测试**：`crates/agent/src/loop/repeat.rs` 4 条单测（阈值序列 3/5/8、不同参数与键序、附加位置、用户消息清零），`crates/agent/tests/repeat_reminder.rs` 4 条集成测试（第三条第 #3 带提示且前两条不带、日志里只有工具输出、不同参数不触发、重启后重建仍带提示）。
 
 ### agent 能力补齐：每工具预算（2026-11-23）
 
@@ -230,7 +230,7 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 
 这三项补的是「一次工具步骤里的控制权」，彼此咬合：结算决定这一轮还能不能继续，batch 决定模型能不能一口气说清一串调用，计划模式决定这一轮准不准写。
 
-- **批次结算**：工具结果 `meta.conclude == true`（`crates/agent/src/payload.rs` 的 `CONCLUDE_META`）就宣告整轮结束，同一步里排在后面的调用逐条写成 `tool/result`：`is_error: true`、`code: "skipped"`、`output` 说明是前面哪一条结算了这一轮。没跑不是失败，所以靠 code 区分而不是靠 `is_error`。取消走同一条写结果的路径（`CODE_CANCELLED`）——以前那条路径直接 `return Err`，会把后面的结果丢在日志外，留下有 call 没 result 的孤儿。结果槽位是 `Vec<Option<Result>>`，收尾仍为空就 `Refused`：按构造不可达，但拒绝比编造一条结果好。
+- **批次结算**：工具结果 `meta.conclude == true`（`crates/agent/src/context/payload.rs` 的 `CONCLUDE_META`）就宣告整轮结束，同一步里排在后面的调用逐条写成 `tool/result`：`is_error: true`、`code: "skipped"`、`output` 说明是前面哪一条结算了这一轮。没跑不是失败，所以靠 code 区分而不是靠 `is_error`。取消走同一条写结果的路径（`CODE_CANCELLED`）——以前那条路径直接 `return Err`，会把后面的结果丢在日志外，留下有 call 没 result 的孤儿。结果槽位是 `Vec<Option<Result>>`，收尾仍为空就 `Refused`：按构造不可达，但拒绝比编造一条结果好。
 - **batch 工具**：在**执行器里**展开（`crates/tool/src/batch.rs` + `Executor::expand_batch`），不是注册表里的普通工具。注册表里的工具拿不到执行器，要拿就形成 `Registry → Tool → Registry` 的环；让执行器自己展开，环不存在，而且「每条子调用走同一道门」是结构上成立的：策略、审批、预算、spill 全都照常生效。上限 20 条（`ExecutorOptions::batch_max`，0 表示不提供），嵌套 `batch` 直接拒，子调用串行——它们会触发审批，而一个人只能按顺序回答。
 - **计划模式**：`Options::plan_mode` 是 `Arc<AtomicBool>`（HTTP 线程翻开关、执行线程读），**故意不落日志**：重启回到普通模式，丢一把没执行的锁比显示一把没人执行的锁诚实。开启的回合里 `step` 只广告 `PLAN_TOOLS` 那 7 个读取工具，并临时追加一条 `PLAN_BRIEF` system 消息（不落盘）；`run_tools` 对白名单外的调用不执行，直接写一条 `plan_read_only` 的 `tool/result`。白名单用名字而不是能力查询，没列上的一律拒，失败方向是「不写」；`batch` 故意不在里面，因为它能藏嵌套写。
 - **开关随消息走**：`PostMessageRequest.plan` → `TurnContext.plan` → 宿主 `set_plan_mode`。不做成「单独一条开关路由」的原因是服务端的 runner 只在回合运行期间存在（`shared.runners` 进来又删掉），没有常驻对象可寻；做成每轮设置也顺手解决了一个更难的问题——只读模式不会莫名其妙地延续到下一条消息。前端是 composer 工具条上的「计划模式」胶囊（`aria-pressed`），只在这一条消息上生效。

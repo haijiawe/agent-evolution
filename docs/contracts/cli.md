@@ -3157,7 +3157,7 @@ self repair: ok
   agent:    exit=0 reason=completed steps=6
   change:
     Change: warn before the context window fills.
-    Files: crates/agent/src/budget.rs
+    Files: crates/agent/src/loop/budget.rs
     Architecture: none
     Test: context_warning
     Unverified: live-session pressure
@@ -3191,7 +3191,7 @@ One object:
   "agentExit": 0,
   "agentReason": "completed",
   "steps": 6,
-  "agentSummary": "Change: warn before the context window fills.\nFiles: crates/agent/src/budget.rs\nArchitecture: none\n…",
+  "agentSummary": "Change: warn before the context window fills.\nFiles: crates/agent/src/loop/budget.rs\nArchitecture: none\n…",
   "changed": true,
   "diffstat": " src/lib.rs | 12 ++++++------\n 1 file changed, 6 insertions(+), 6 deletions(-)",
   "patch": "…\\repair.patch",

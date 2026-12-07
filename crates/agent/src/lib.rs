@@ -6,20 +6,36 @@
 //! is consumer-owned so no `agent-evolution-tool` dependency is needed; the W3 tool crate
 //! implements [`ToolRunner`] later.
 
+#[path = "loop/agent.rs"]
 pub mod agent;
+#[path = "loop/budget.rs"]
 pub mod budget;
+#[path = "loop/cancel.rs"]
 pub mod cancel;
-pub mod dispatch;
-pub mod err;
-pub mod facts;
-pub mod history;
-pub mod hooks;
-pub mod inbox;
-pub mod payload;
+#[path = "loop/repeat.rs"]
 pub mod repeat;
-pub mod summarizer;
+#[path = "loop/tool.rs"]
 pub mod tool;
+
+#[path = "context/facts.rs"]
+pub mod facts;
+#[path = "context/history.rs"]
+pub mod history;
+#[path = "context/payload.rs"]
+pub mod payload;
+#[path = "context/summarizer.rs"]
+pub mod summarizer;
+#[path = "context/untrusted.rs"]
 pub mod untrusted;
+
+#[path = "events/dispatch.rs"]
+pub mod dispatch;
+#[path = "events/err.rs"]
+pub mod err;
+#[path = "events/hooks.rs"]
+pub mod hooks;
+#[path = "events/inbox.rs"]
+pub mod inbox;
 
 pub use agent::{
     pending_from_log, plan_allows, Agent, AttachmentHook, Clock, ContextBudget, DeltaHook,
