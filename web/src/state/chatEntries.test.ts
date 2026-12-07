@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { chatFlow, railItemsOf } from './chatEntries';
 import type { Row, AssistantUsage } from './rows';
 
+// 夹具的 seq 必须每个用例从 1 开始：断言里写的是绝对 seq（如 endSeq === 6），
+// 若计数器跨用例累积，结果就取决于执行顺序（--sequence.shuffle 会暴露）。
 let seq = 0;
+beforeEach(() => {
+  seq = 0;
+});
 function base(): { key: string; seq: number; ts: number } {
   seq += 1;
   return { key: `k:${String(seq)}`, seq, ts: 1_700_000_000_000 + seq * 1000 };

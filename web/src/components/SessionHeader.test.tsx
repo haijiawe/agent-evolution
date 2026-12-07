@@ -2,7 +2,7 @@
 //
 // 契约里的每一条都在这里有一条对应：「未记录」不猜、四种状态词、右栏开关的
 // aria-pressed 跟着 rightOpen、switching 时切换器禁用、拒绝理由原样显示。
-// 44px 的身高由 header.css 保证，jsdom 不计算样式，所以这里只断言那个类的存在。
+// 页头高度由 header.css 的响应式规则决定，jsdom 不计算样式，所以这里只断言结构与回调。
 import { describe, expect, it } from 'vitest';
 import type { ReactElement } from 'react';
 import type { WorkbenchInfo } from '../api/protocol';
@@ -55,9 +55,12 @@ function render(overrides: Partial<SessionHeaderProps> = {}) {
     onToggleRight: () => toggled.push(1),
     onSwitch: (slug) => switched.push(slug),
     onOpenSearch: () => opened.push('search'),
+    onOpenDetails: () => opened.push('details'),
     onOpenMemory: () => opened.push('memory'),
-    onOpenSchedules: () => opened.push('schedules'),
     onOpenGoal: () => opened.push('goal'),
+    onOpenSchedules: () => opened.push('schedules'),
+    onOpenInbox: () => opened.push('inbox'),
+    onOpenMaintenance: () => opened.push('maintenance'),
     onBack: () => wentBack.push(1),
   };
   const mounted = mount(<SessionHeader {...Object.assign({}, base, overrides)} />);
@@ -86,7 +89,27 @@ describe('SessionHeader', () => {
     expect(must<HTMLElement>(view.container, '[data-testid="session-header-model"]').className).toContain(
       'hs-model',
     );
-    expect(head.textContent).toContain('会话列表');
+    const back = must<HTMLButtonElement>(head, '.hs-back');
+    expect(back.getAttribute('aria-label')).toBe('返回会话列表');
+    view.unmount();
+  });
+
+  it('groups navigation, title and workbench controls ahead of the session tools', () => {
+    const view = render({
+      onOpenDetails: () => undefined,
+      onOpenInbox: () => undefined,
+      onOpenMaintenance: () => undefined,
+    });
+    const heading = must<HTMLElement>(view.container, '.hs-heading');
+    for (const selector of [
+      '.hs-back', '[data-testid="session-header-title"]',
+      '[data-testid="workbench-picker-button"]', '[data-testid="session-right-toggle"]',
+    ]) {
+      expect(heading.querySelector(selector)).not.toBeNull();
+    }
+    const tools = must<HTMLElement>(view.container, '.hs-tools');
+    expect(heading.nextElementSibling?.contains(tools)).toBe(true);
+    expect(tools.querySelectorAll('button')).toHaveLength(7);
     view.unmount();
   });
 
@@ -156,26 +179,29 @@ describe('SessionHeader', () => {
     view.unmount();
   });
 
-  it('四个工具入口各自回调，且没有入口时不画空按钮', () => {
+  it('七个工具入口各自回调，且没有入口时不画空按钮', () => {
     const view = render();
     interact(() => {
-      must<HTMLButtonElement>(view.container, '[data-testid="session-open-search"]').click();
-      must<HTMLButtonElement>(view.container, '[data-testid="session-open-memory"]').click();
-      must<HTMLButtonElement>(view.container, '[data-testid="session-open-goal"]').click();
-      must<HTMLButtonElement>(view.container, '[data-testid="session-open-schedules"]').click();
+      for (const id of ['search', 'details', 'memory', 'goal', 'schedules', 'inbox', 'maintenance']) {
+        must<HTMLButtonElement>(view.container, `[data-testid="session-open-${id}"]`).click();
+      }
     });
-    expect(view.opened).toEqual(['search', 'memory', 'goal', 'schedules']);
+    expect(view.opened).toEqual([
+      'search', 'details', 'memory', 'goal', 'schedules', 'inbox', 'maintenance',
+    ]);
 
     view.update({
       onOpenSearch: undefined,
+      onOpenDetails: undefined,
       onOpenMemory: undefined,
-      onOpenSchedules: undefined,
       onOpenGoal: undefined,
+      onOpenSchedules: undefined,
+      onOpenInbox: undefined,
+      onOpenMaintenance: undefined,
     });
-    expect(view.container.querySelector('[data-testid="session-open-search"]')).toBeNull();
-    expect(view.container.querySelector('[data-testid="session-open-memory"]')).toBeNull();
-    expect(view.container.querySelector('[data-testid="session-open-schedules"]')).toBeNull();
-    expect(view.container.querySelector('[data-testid="session-open-goal"]')).toBeNull();
+    for (const id of ['search', 'details', 'memory', 'goal', 'schedules', 'inbox', 'maintenance']) {
+      expect(view.container.querySelector(`[data-testid="session-open-${id}"]`)).toBeNull();
+    }
     view.unmount();
   });
 

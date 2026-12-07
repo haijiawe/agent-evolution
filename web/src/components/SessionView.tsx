@@ -881,7 +881,6 @@ export function SessionView({
         onBack={onBack}
       />
       <TaskBar
-        title={headerTitle}
         goal={goal}
         goalError={goalError}
         status={state.status}
@@ -899,11 +898,9 @@ export function SessionView({
             ? ui("dyn.429c843950", { v1: state.blocks.map((block) => block.blockId).join(', ') })
             : null
         }
-        rightOpen={rightOpen}
         rightAvailable
         onOpenPlan={onOpenPlan}
         onOpenChanges={taskChangeOpener}
-        onToggleRight={onToggleRight}
       />
       {agent}
       {dock}

@@ -1,42 +1,57 @@
-/* 会话头与工作台切换器的样式。
- *
- * 出处（参考其版式，不照搬代码）：DSH 0.2.2-rc.5，MIT 许可 ——
- *   @deepseek-ai/dsh-client-ui-conversation  src/client/skeleton/ConversationRoot.module.css
- *       （.header 的单行网格、.titleRow 的省略号标题、.headerCorner 的角落按钮座位）
- *   @deepseek-ai/dsh-client-ui-sidebar-right  src/client/shell/ExpandButton.tsx
- *       （「展开右栏」的按钮坐在会话头自己的角落里，而不是浮在右栏上）
- *   @deepseek-ai/dsh-client-ui-chat           src/client/chat/ChatView.module.css
- *       （会话头与正文的 6px/12px 间距节奏）
- * 没有搬任何品牌资产：Montserrat 字体、running-whale 图、DSH 名称与徽标都不在这里。
- *
- * 颜色只取 styles.css 声明的变量（--bg / --bg-raised / --bg-sunken / --border /
- * --border-strong / --text / --text-muted / --accent / --good / --warn / --bad），
- * 因此主题负责人把变量指到亮色配色时，这个文件不用改一行。
- */
-
-/* 一行 44px：返回、状态、标题、工作台、模型、右栏开关。标题是唯一的弹性项，
- * 其余都不收缩 —— 一个 24 字的工作台名不该把返回按钮挤出屏幕。 */
+/* 会话标题、工作台操作和工具行共用同一个页头。 */
 .hs-head {
-  display: flex;
+  display: grid;
+  flex: none;
   align-items: center;
-  /* The session screen is a column flex container. A header with the default
-   * flex-shrink:1 is squeezed to its 54px min-height when the transcript plus
-   * composer overflow, which pushes the wrapped tool rail below the header's
-   * own box. The header owns its height; nothing below it may take that away. */
-  flex: 0 0 auto;
-  gap: 10px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0 14px;
+  gap: 4px;
+  padding: 7px var(--session-gutter, 16px) 5px;
   border-bottom: 1px solid var(--border);
-  /* 会话头不再是独立的一条色带：它现在坐在阅读列那张卡片里，
-     所以底色交出去（DSH 实测：标题行与卡片同色，只有一条细线）。 */
-  background: transparent;
+  background: var(--bg-raised);
   color: var(--text);
 }
 
-.hs-back {
+.hs-heading,
+.hs-identity,
+.hs-connection {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.hs-heading {
+  gap: 8px;
+}
+
+.hs-identity {
+  flex: 1 1 0;
+  gap: 4px;
+}
+
+.hs-connection {
+  gap: 7px;
+}
+
+.hs-head .hs-back,
+.hs-head .hs-rename,
+.hs-head .hs-right {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+}
+
+.hs-head .hs-back {
+  font-size: 17px;
+}
+
+.hs-head .hs-rename {
+  min-width: 24px;
+  padding: 0 2px;
+  font-size: 14px;
 }
 
 /* 状态点 + 中文状态词。点只是强调，词永远在：分不清绿与琥珀色的读者读到的
@@ -91,42 +106,34 @@
   color: var(--text-muted);
 }
 
-.hs-title {
-  flex: 1 1 auto;
+.hs-title,
+.hs-title-input {
   min-width: 0;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.hs-title {
   margin: 0;
-  font-size: 13px;
-  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .hs-title-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 22px;
+  width: 100%;
+  height: 30px;
   padding: 0 6px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-
-.hs-rename {
-  flex: 0 0 auto;
-  padding: 0 4px;
-  font-size: 12px;
-  color: var(--text-muted);
+  font-family: inherit;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--ui-radius-sm);
 }
 
 .hs-model {
-  flex: 0 1 auto;
   min-width: 0;
-  max-width: 14ch;
+  max-width: 16ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -135,62 +142,93 @@
   color: var(--text-muted);
 }
 
-/* The three promoted panels: text, not icons, because each opens a different
- * surface and a bare glyph would make the reader hover to learn which one.
- * They sit behind one hairline as a small tool rail; the rail is quieter than
- * a segmented control and keeps the 44px session header from growing a second
- * toolbar. */
 .hs-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  flex: 0 0 auto;
-  gap: 2px;
-  padding-left: 5px;
-  border-left: 1px solid var(--border);
+  gap: 2px 6px;
+  min-width: 0;
 }
 
-.hs-tool {
-  padding: 1px 6px;
-  color: var(--text-muted);
-  border-radius: 999px;
-  font-size: 11px;
+.hs-head .hs-tool {
+  min-height: 28px;
+  padding: 2px 7px;
   white-space: nowrap;
 }
 
-.hs-tool:hover {
-  background: var(--bg-sunken);
-  color: var(--accent);
+.hs-head .hs-right {
+  border-color: var(--border);
+  background: var(--bg);
+  color: var(--text);
+  white-space: nowrap;
 }
 
-.hs-right {
-  flex: none;
-}
-
-.hs-right[aria-pressed='true'] {
+.hs-head .hs-right[aria-pressed='true'] {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.hs-right-icon {
+  width: 14px;
+  height: 11px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: linear-gradient(to left, currentColor 1px, transparent 1px) right 4px center / 1px 100% no-repeat;
+}
+
+@container chat-column (min-width: 1000px) {
+  .hs-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 14px;
+    min-height: 50px;
+  }
+}
+
+@container chat-column (max-width: 700px) {
+  .hs-model,
+  .hs-right-label {
+    display: none;
+  }
+}
+
+@container chat-column (max-width: 460px) {
+  .hs-connection {
+    display: none;
+  }
+
+  .hs-tools {
+    gap: 2px;
+  }
+
+  .hs-head .hs-tool {
+    padding-inline: 5px;
+  }
+}
+
+/* The closed sidebar drawer's button remains in the leading corner. */
+.frame-drawer .hs-heading {
+  padding-left: 34px;
 }
 
 /* --- 工作台切换器 --- */
 
 .hs-picker {
   position: relative;
-  /* The current workbench is the one label here that must stay readable; the
-   * model beside it is background and already repeated in the status bar. Let
-   * the model take the truncation, not the picker. */
   flex: 0 0 auto;
+  max-width: min(20ch, 42%);
   min-width: 0;
 }
 
 .hs-picker-button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 26ch;
-  padding: 3px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-sunken);
+  gap: 5px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--bg);
   color: var(--text);
   font: inherit;
   font-size: 12px;
@@ -198,7 +236,8 @@
 }
 
 .hs-picker-button:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--border-strong);
+  background: var(--bg-raised);
 }
 
 .hs-picker-button:disabled {
@@ -226,17 +265,16 @@
   white-space: nowrap;
 }
 
-/* 下拉与拒绝理由都绝对定位：44px 的会话头不能被一张 8 行的错误文本顶高。 */
+/* 给面板右侧的停靠开关留出空间，窄列里的下拉也能完整显示。 */
 .hs-picker-panel {
   position: absolute;
   z-index: 20;
   top: calc(100% + 4px);
-  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 100%;
-  max-width: min(360px, 80vw);
+  width: min(340px, calc(100cqw - 2 * var(--session-gutter, 16px) - 42px));
 }
 
 .hs-picker-error {

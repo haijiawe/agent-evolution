@@ -35,7 +35,6 @@ describe('TaskBar', () => {
     const onOpenChanges = vi.fn();
     const mounted = mount(
       <TaskBar
-        title="设置页改造"
         goal={goal}
         status="running"
         tone="busy"
@@ -45,11 +44,9 @@ describe('TaskBar', () => {
         removedLines={3}
         workspace="agent-evolution-master"
         workspacePath="E:\\GitHub\\我的项目\\agent-evolution-master"
-        rightOpen
         rightAvailable
         onOpenPlan={onOpenPlan}
         onOpenChanges={onOpenChanges}
-        onToggleRight={() => undefined}
       />,
     );
 
@@ -63,7 +60,7 @@ describe('TaskBar', () => {
 
     // Facts are readouts; the one action slot follows from them. Here the
     // changes outrank the plan, so "查看改动" is the only button.
-    expect(mounted.container.querySelector('.task-bar-fact-button')).toBeNull();
+    expect(mounted.container.querySelectorAll('.task-bar-facts button')).toHaveLength(0);
     const action = mounted.container.querySelector<HTMLButtonElement>('.task-bar-action');
     expect(action?.textContent).toBe('查看改动');
     interact(() => action?.click());
@@ -77,7 +74,6 @@ describe('TaskBar', () => {
     const onOpenPlan = vi.fn();
     const mounted = mount(
       <TaskBar
-        title="设置页改造"
         goal={goal}
         status="idle"
         tone="good"
@@ -86,10 +82,8 @@ describe('TaskBar', () => {
         addedLines={0}
         removedLines={0}
         workspace="agent-evolution-master"
-        rightOpen
         rightAvailable
         onOpenPlan={onOpenPlan}
-        onToggleRight={() => undefined}
       />,
     );
 
@@ -102,11 +96,9 @@ describe('TaskBar', () => {
     mounted.unmount();
   });
 
-  it('does not print the session title twice when there is no goal, and offers the workspace instead', () => {
-    const onToggleRight = vi.fn();
+  it('shows the workspace without a placeholder headline or a second dock toggle', () => {
     const mounted = mount(
       <TaskBar
-        title="未命名会话"
         goal={null}
         status="idle"
         tone="good"
@@ -115,25 +107,16 @@ describe('TaskBar', () => {
         addedLines={0}
         removedLines={0}
         workspace="agent-evolution-master"
-        rightOpen={false}
         rightAvailable
         onOpenPlan={() => undefined}
-        onToggleRight={onToggleRight}
       />,
     );
 
-    expect(mounted.container.querySelector('.task-bar-title')?.textContent).toBe('还没有记录目标');
-    expect(mounted.container.querySelector('.task-bar-title')?.getAttribute('title')).toBe('未命名会话');
-    expect(mounted.container.querySelector('[data-testid="task-bar-state"]')?.textContent).toContain(
-      '准备开始',
-    );
-    // An empty evidence row is not a fact: the facts row is absent.
+    expect(mounted.container.querySelector('.task-bar-workspace')?.textContent).toBe('agent-evolution-master');
+    expect(mounted.container.querySelector('.task-bar-title')).toBeNull();
+    expect(mounted.container.querySelector('[data-testid="task-bar-state"]')).toBeNull();
     expect(mounted.container.querySelector('.task-bar-facts')).toBeNull();
-
-    const action = mounted.container.querySelector<HTMLButtonElement>('.task-bar-action');
-    expect(action?.textContent).toBe('展开工作现场');
-    interact(() => action?.click());
-    expect(onToggleRight).toHaveBeenCalledTimes(1);
+    expect(mounted.container.querySelector('.task-bar-action')).toBeNull();
 
     mounted.unmount();
   });
@@ -141,7 +124,6 @@ describe('TaskBar', () => {
   it('does not offer to open a plan the narrow layout cannot show', () => {
     const mounted = mount(
       <TaskBar
-        title="窄窗会话"
         goal={null}
         status="running"
         tone="busy"
@@ -150,25 +132,22 @@ describe('TaskBar', () => {
         addedLines={0}
         removedLines={0}
         workspace=""
-        rightOpen={false}
         rightAvailable={false}
         onOpenPlan={() => undefined}
-        onToggleRight={() => undefined}
       />,
     );
 
     // The plan itself stays visible in the transcript's PlanStrip; the task
     // bar prints it as a fact, not as a button whose click would reveal nothing.
     expect(mounted.container.querySelector('.task-bar-action')).toBeNull();
-    expect(mounted.container.querySelector('.task-bar-fact-button')).toBeNull();
+    expect(mounted.container.querySelectorAll('.task-bar-facts button')).toHaveLength(0);
     expect(mounted.container.textContent).toContain('1/3');
     mounted.unmount();
   });
 
-  it('does not offer to expand a workspace the narrow layout cannot show', () => {
+  it('omits the bar when the session has no task or workspace to show', () => {
     const mounted = mount(
       <TaskBar
-        title="窄窗会话"
         goal={null}
         status="idle"
         tone="good"
@@ -177,21 +156,18 @@ describe('TaskBar', () => {
         addedLines={0}
         removedLines={0}
         workspace=""
-        rightOpen={false}
         rightAvailable={false}
         onOpenPlan={() => undefined}
-        onToggleRight={() => undefined}
       />,
     );
 
-    expect(mounted.container.querySelector('.task-bar-action')).toBeNull();
+    expect(mounted.container.querySelector('.task-bar')).toBeNull();
     mounted.unmount();
   });
 
   it('does not call a completed turn done while its own plan is unfinished', () => {
     const mounted = mount(
       <TaskBar
-        title="真实会话"
         goal={goal}
         status="idle"
         lastTurnReason="completed"
@@ -201,11 +177,9 @@ describe('TaskBar', () => {
         addedLines={3}
         removedLines={1}
         workspace="agent-evolution-master"
-        rightOpen
         rightAvailable
         onOpenPlan={() => undefined}
         onOpenChanges={() => undefined}
-        onToggleRight={() => undefined}
       />,
     );
 
@@ -222,7 +196,6 @@ describe('TaskBar', () => {
     // that says this idle is a failure, not an empty log.
     const mounted = mount(
       <TaskBar
-        title="真实会话"
         goal={goal}
         status="idle"
         lastTurnReason="error"
@@ -232,10 +205,8 @@ describe('TaskBar', () => {
         addedLines={0}
         removedLines={0}
         workspace="agent-evolution-master"
-        rightOpen
         rightAvailable
         onOpenPlan={() => undefined}
-        onToggleRight={() => undefined}
       />,
     );
 
@@ -251,7 +222,6 @@ describe('TaskBar', () => {
   it('says a stopped turn stopped, not that it is ready to start', () => {
     const mounted = mount(
       <TaskBar
-        title="真实会话"
         goal={goal}
         status="idle"
         lastTurnReason="cancelled"
@@ -261,10 +231,8 @@ describe('TaskBar', () => {
         addedLines={0}
         removedLines={0}
         workspace="agent-evolution-master"
-        rightOpen
         rightAvailable
         onOpenPlan={() => undefined}
-        onToggleRight={() => undefined}
       />,
     );
 

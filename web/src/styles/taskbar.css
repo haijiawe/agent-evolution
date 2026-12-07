@@ -1,89 +1,34 @@
-/* Task bar: the top of the conversation column.
- *
- * Three facts, in this order: what the session is working toward, what the
- * agent is doing now, what evidence exists. The action is the one next step
- * that follows from those facts, not a general toolbar.
- *
- * Colours come from the existing semantic tokens; no new palette is introduced
- * here. The bar must stay quiet: it is a heading, not a second dashboard.
- */
-
 .task-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    'main action'
-    'facts facts';
-  gap: 7px 12px;
-  align-items: start;
-  padding: 10px 16px 11px;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 5px var(--session-gutter, 16px);
   border-bottom: 1px solid var(--border);
-  background: var(--bg);
-}
-
-/* An empty evidence row is not evidence. Without facts the bar is one row, so
- * a fresh session loses 29px of chrome instead of printing "还没有改动". */
-.task-bar[data-has-facts='false'] {
-  grid-template-areas: 'main action';
-}
-
-.task-bar[data-has-facts='false'] .task-bar-action-slot {
-  align-self: center;
-  padding-top: 0;
-}
-
-/* One column fewer when there is no next action: an empty auto track still
- * eats the column gap and makes the task text narrower than it needs to be. */
-.task-bar[data-has-action='false'] {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.task-bar[data-has-action='false'][data-has-facts='true'] {
-  grid-template-areas:
-    'main'
-    'facts';
-}
-
-.task-bar[data-has-action='false'][data-has-facts='false'] {
-  grid-template-areas: 'main';
-}
-
-.task-bar-main {
-  grid-area: main;
-  min-width: 0;
-}
-
-.task-bar-kicker {
-  display: block;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.13em;
-  line-height: 1;
-  text-transform: uppercase;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.task-bar-goal {
+  display: flex;
+  flex: 1 1 16ch;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .task-bar-title {
-  margin: 3px 0 0;
+  margin: 0;
+  min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.task-bar-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  min-width: 0;
-  margin-top: 5px;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.3;
 }
 
 .task-bar-state {
@@ -103,71 +48,35 @@
   background: var(--text-muted);
 }
 
-.task-bar-activity {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.task-bar-state-good {
-  color: var(--text-muted);
-}
-
-.task-bar-state-good .task-bar-dot {
-  background: var(--good);
-}
-
-.task-bar-state-busy {
-  color: var(--accent);
-}
-
-.task-bar-state-busy .task-bar-dot {
-  background: var(--accent);
-}
-
-.task-bar-state-wait {
-  color: var(--warn);
-}
-
-.task-bar-state-wait .task-bar-dot {
-  background: var(--warn);
-}
-
-.task-bar-state-bad {
-  color: var(--bad);
-}
-
-.task-bar-state-bad .task-bar-dot {
-  background: var(--bad);
-}
-
-.task-bar-state-muted {
-  color: var(--text-muted);
-}
-
+.task-bar-activity,
 .task-bar-workspace {
-  max-width: 18ch;
   overflow: hidden;
-  color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* The task bar repeats the goal as its headline; keep only the budget chip
- * beside the state instead of printing the same sentence twice. */
-.task-bar .goal-pill {
+.task-bar-state-good .task-bar-dot { background: var(--good); }
+.task-bar-state-busy { color: var(--accent); }
+.task-bar-state-busy .task-bar-dot { background: var(--accent); }
+.task-bar-state-wait { color: var(--warn); }
+.task-bar-state-wait .task-bar-dot { background: var(--warn); }
+.task-bar-state-bad { color: var(--bad); }
+.task-bar-state-bad .task-bar-dot { background: var(--bad); }
+
+.task-bar-workspace {
+  min-width: 0;
   max-width: 24ch;
+}
+
+.task-bar .goal-pill {
+  flex: none;
   padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  font-size: 11px;
 }
 
 .task-bar-facts {
-  grid-area: facts;
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px 10px;
   min-width: 0;
 }
 
@@ -175,87 +84,34 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--bg-sunken);
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.task-bar-fact-label {
-  color: var(--text-muted);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.task-bar-fact-number {
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .task-bar-fact b {
   color: var(--text);
-  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.task-bar-add {
-  color: var(--good);
+.task-bar-progress {
+  width: 32px;
+  height: 5px;
+  accent-color: var(--accent);
 }
 
-.task-bar-del {
-  color: var(--bad);
-}
+.task-bar-add { color: var(--good); }
+.task-bar-del { color: var(--bad); }
 
-.task-bar-fact-quiet {
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-muted);
-}
-
-.task-mini-rail {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: 2px;
-}
-
-.task-mini-seg {
-  width: 7px;
-  height: 3px;
-  border-radius: 99px;
-  background: var(--border-strong);
-}
-
-.task-mini-seg-completed {
-  background: var(--good);
-}
-
-.task-mini-seg-in_progress {
-  background: var(--accent);
-}
-
-.task-bar-action-slot {
-  grid-area: action;
-  align-self: center;
-  padding-top: 11px;
-}
-
-.task-bar-action {
-  border-color: var(--border-strong);
-  background: var(--bg-raised);
-  font-size: 11px;
+.task-bar .task-bar-action {
+  margin-left: auto;
+  padding: 2px 7px;
   white-space: nowrap;
 }
 
-.task-bar-action:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+@container chat-column (max-width: 560px) {
+  .task-bar-goal {
+    flex-basis: 100%;
+  }
 }
 
 /* --- work surface details: collapsed evidence above the file tree --- */
@@ -462,39 +318,5 @@
 @container work-surface (max-width: 700px) {
   .cv-sections-body {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* At the narrow end of the three-column frame the action drops below the facts
- * instead of shrinking the task text to a few characters. */
-@container chat-column (max-width: 560px) {
-  .task-bar {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'main'
-      'facts'
-      'action';
-    gap: 7px;
-  }
-
-  .task-bar[data-has-facts='false'] {
-    grid-template-areas:
-      'main'
-      'action';
-  }
-
-  .task-bar[data-has-action='false'][data-has-facts='true'] {
-    grid-template-areas:
-      'main'
-      'facts';
-  }
-
-  .task-bar[data-has-action='false'][data-has-facts='false'] {
-    grid-template-areas: 'main';
-  }
-
-  .task-bar-action-slot {
-    align-self: start;
-    padding-top: 0;
   }
 }

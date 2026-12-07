@@ -127,7 +127,9 @@ describe('App', () => {
     expect(text).toContain('未记录');
     // jsdom has no matchMedia, so useWideLayout answers false: the dock is a
     // slide-over and is not mounted until the reader opens it.
-    expect(view.container.querySelector('[data-testid="session-right-toggle"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="session-header-title"]')?.textContent).toBe('未命名会话');
+    expect(view.container.querySelectorAll('[data-testid="session-right-toggle"]')).toHaveLength(1);
+    expect(view.container.querySelector('.task-bar-action')).toBeNull();
     expect(view.container.querySelector('[data-testid="dock-panel"]')).toBeNull();
     view.unmount();
   });
