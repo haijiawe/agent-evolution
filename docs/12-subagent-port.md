@@ -25,7 +25,7 @@ DSH 的 S5 是让 `SubagentProvider` 能接**进程外**后端（`out-of-process
 
 | 波次 | 提交 | 交付 | 证据 |
 | --- | --- | --- | --- |
-| S5 进程外后端 | 本提交 | `crates/subagent/src/backend.rs`：`Backend` trait + `BackendRequest`/`BackendOutcome`（stdio 一行 JSON，`v=1`，op=run/resume）+ `ProcessBackend`（spawn、写一行、带超时读一行、stderr 继承）；`Options::backend` 路由 `run_child`/`resume`（有后端则 child 归 worker、不写本地 log；父侧仍占名/回填 catalog）；CLI `agent-evolution subagent worker`（读 stdin 一行、本进程跑、写一行，失败也写 `ok:false`）与 `agent-evolution subagent prompt <child> --text`（跨进程 resume） | `backend` 6 单测（含跨平台 spawn）；`agent-evolution-subagent` lib 36 passed；`agent-evolution-cli` 15 集成（含 list 正/负例） |
+| S5 进程外后端 | 本提交 | `crates/subagent/src/runner/backend.rs`：`Backend` trait + `BackendRequest`/`BackendOutcome`（stdio 一行 JSON，`v=1`，op=run/resume）+ `ProcessBackend`（spawn、写一行、带超时读一行、stderr 继承）；`Options::backend` 路由 `run_child`/`resume`（有后端则 child 归 worker、不写本地 log；父侧仍占名/回填 catalog）；CLI `agent-evolution subagent worker`（读 stdin 一行、本进程跑、写一行，失败也写 `ok:false`）与 `agent-evolution subagent prompt <child> --text`（跨进程 resume） | `backend` 6 单测（含跨平台 spawn）；`agent-evolution-subagent` lib 36 passed；`agent-evolution-cli` 15 集成（含 list 正/负例） |
 
 **边界（诚实）**：worker 只跑 one-shot child——一个需要**更晚的进程**去 resume 的
 continuable child 走本地路径，因为 worker 的进程在这行写完时就没了。跨进程 `interrupt`

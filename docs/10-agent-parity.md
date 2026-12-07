@@ -81,9 +81,9 @@
 - `crates/subagent/src/` 新增 `structured.rs`：定义 `structured_output` 终结工具，参数
   schema 由 `Options.structured_schema` 携带；子代理注册该工具，调用即视为"完成"，其后
   再调任何工具由"已终结"守卫拒绝。
-- `crates/subagent/src/options.rs`：`Options` 加 `structured_schema: Option<serde_json::Value>`。
-- `crates/subagent/src/tool.rs`：`subagent` 工具的 `spec()` 参数表加可选 `schema`。
-- `crates/subagent/src/runner.rs`：`ChildRun` 增 `structured: Option<serde_json::Value>`，从子
+- `crates/subagent/src/lifecycle/options.rs`：`Options` 加 `structured_schema: Option<serde_json::Value>`。
+- `crates/subagent/src/tool/tool.rs`：`subagent` 工具的 `spec()` 参数表加可选 `schema`。
+- `crates/subagent/src/runner/runner.rs`：`ChildRun` 增 `structured: Option<serde_json::Value>`，从子
   日志里那次 `tool/result` 的 args 取。
 
 **契约变更**：**无新事件类型**。结构化结果是子代理自己日志里的一条 `tool/result`，父侧从
