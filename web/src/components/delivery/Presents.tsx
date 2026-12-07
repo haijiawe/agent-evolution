@@ -37,7 +37,7 @@ import { ArtifactPreview } from './ArtifactPreview';
 
 export interface PresentsProps {
   /**
-   * Reads `GET /api/delivery/presents.ts` from the client. The component owns the request
+   * Reads `GET /api/presents` from the client. The component owns the request
    * so the failure state is always the contract's: the error code, plus the
    * command that still answers. May resolve to the report or a raw body --
    * `parseReport` accepts either.

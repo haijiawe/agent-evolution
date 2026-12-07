@@ -118,7 +118,7 @@ type SectionId = (typeof SECTION_LINKS)[number]['id'];
 
 export interface SettingsPageProps {
   /**
-   * 工作台清单。传了就用传进来的；没传就从 GET /api/workspace/workbenches.ts 读一次，
+   * 工作台清单。传了就用传进来的；没传就从 GET /api/workbenches 读一次，
    * 失败给消息和重试。两种来源都在页面上标明，读者分辨得出这是谁说的事实。
    */
   packs?: readonly WorkbenchInfo[];

@@ -1,7 +1,7 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
 //
 // 技能面板（只读），结构搬自 Morrow 的 features/skills.tsx。
-// 数据来自 GET /api/control/capabilities.ts 的 skills 一组 —— 那份快照是进程启动时算好的，
+// 数据来自 GET /api/capabilities 的 skills 一组 —— 那份快照是进程启动时算好的，
 // 一个进程生命周期内不会变，所以这里只读一次，不轮询、不重扫。
 //
 // 五条规矩：

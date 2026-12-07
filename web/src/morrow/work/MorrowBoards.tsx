@@ -1,10 +1,10 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
 //
 // 团队工作板（搬自 Morrow 的 features/superagent.tsx 与 activity.tsx 里的板面一节）。
-// 数据来自 GET /api/collaboration/teams.ts，是 agent-evolution team run 留在磁盘上的记录：
+// 数据来自 GET /api/teams，是 agent-evolution team run 留在磁盘上的记录：
 // board.json 的任务与 workers/{name}.jsonl 的结束行。
 //
-// 三条规矩（与 web/src/api/collaboration/teams.ts 的注释一致）：
+// 三条规矩（与 web/src/api/teams 的注释一致）：
 //   1. 没跑过团队不是错误，是一块空板。
 //   2. worker 的三态（finished / failed / unknown）不许压成布尔：
 //      unknown 表示转录里没有 worker/end 行，既不是成功也不是失败。

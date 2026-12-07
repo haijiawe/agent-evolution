@@ -1,7 +1,7 @@
 // The workbench routes: which capability packs this process offers, starting a
 // session under one, and changing the pack a live session runs under.
 //
-//   GET  /api/workspace/workbenches.ts
+//   GET  /api/workbenches
 //   POST /api/sessions                  {workspace, model?, workbench?}
 //   POST /api/sessions/{id}/workbench   {workbench}  + Idempotency-Key
 //

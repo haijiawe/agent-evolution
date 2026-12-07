@@ -27,7 +27,7 @@ import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
 export interface WorkbenchPickerProps {
   /** 日志里记录的包 slug；null 表示这份日志没写过这个字段。 */
   value: string | null;
-  /** GET /api/workspace/workbenches.ts 的清单，顺序即展示顺序。 */
+  /** GET /api/workbenches 的清单，顺序即展示顺序。 */
   packs: WorkbenchInfo[];
   /** 一次切换还在飞：按钮禁用，也不打开列表。 */
   disabled: boolean;

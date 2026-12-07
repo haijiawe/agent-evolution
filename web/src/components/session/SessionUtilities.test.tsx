@@ -1,4 +1,4 @@
-// The production adapter's one non-trivial job: `GET /api/delivery/schedules.ts` returns a
+// The production adapter's one non-trivial job: `GET /api/schedules` returns a
 // registry report, while the panel takes flat rows plus registry diagnostics.
 // This test pins that split and the scrim's close callback.
 import { describe, expect, it, vi } from 'vitest';

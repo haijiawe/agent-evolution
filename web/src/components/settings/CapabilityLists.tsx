@@ -1,6 +1,6 @@
 // 技能与专家清单：只读。
 //
-// 数据来自 GET /api/control/capabilities.ts（api/control/capabilities.ts 的 parseReport），那一份报告
+// 数据来自 GET /api/capabilities（api/control/capabilities.ts 的 parseReport），那一份报告
 // 已经替我们做了防御式解码：认不出的条目直接丢掉，active 只有显式 true 才算提供。
 //
 // 三种状态分开画，这是这个文件最重要的部分：

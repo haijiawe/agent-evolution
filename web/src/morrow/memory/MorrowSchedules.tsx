@@ -1,7 +1,7 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
 //
 // 定时任务面板（搬自 Morrow 的 features/schedules.tsx）。
-// 数据来自 GET /api/delivery/schedules.ts —— 读的是 <dataDir>/schedule/tasks.json。
+// 数据来自 GET /api/schedules —— 读的是 <dataDir>/schedule/tasks.json。
 //
 // 四条规矩：
 //   1. 空列表不是错误：没排过任务是一个事实。
@@ -16,7 +16,7 @@ import { t as ui } from '../../i18n';
 export interface MorrowSchedulesProps {
   schedules: readonly MorrowSchedule[];
   /**
-   * Registry-level diagnostics from `GET /api/delivery/schedules.ts`. They belong to the
+   * Registry-level diagnostics from `GET /api/schedules`. They belong to the
    * whole file, not to one row, so they get one note above the list instead of
    * being copied onto every task.
    */

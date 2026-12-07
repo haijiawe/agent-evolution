@@ -8,7 +8,7 @@
 //
 //   * `names` comes from the session's own event log (state/session/capabilities.ts) and
 //     answers "what reached the model in the last request".
-//   * `report` comes from `GET /api/control/capabilities.ts` and answers the question the
+//   * `report` comes from `GET /api/capabilities` and answers the question the
 //     log cannot: "what is installed but was not offered" — the plugin the
 //     operator forgot to enable, the expert the roster marks disabled.
 //
@@ -25,7 +25,7 @@ import { t as ui } from '../../../i18n';
 export interface CapabilityPanelProps {
   /** Names from the newest `llm/call` event; empty before the first request. */
   names: readonly string[];
-  /** Configured set from `GET /api/control/capabilities.ts`; null until it answers. */
+  /** Configured set from `GET /api/capabilities`; null until it answers. */
   report?: CapabilityReport | null;
   /** Why the configured set is missing, when it is. */
   reportError?: string | null;

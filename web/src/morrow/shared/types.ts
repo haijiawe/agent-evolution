@@ -94,13 +94,13 @@ export interface MorrowShellModel {
    */
   presents: readonly MorrowPresent[];
   /**
-   * 定时任务（`GET /api/delivery/schedules.ts`）。空数组表示没有排过任务，
+   * 定时任务（`GET /api/schedules`）。空数组表示没有排过任务，
    * 不是「还没读」。
    */
   schedules: readonly MorrowSchedule[];
 }
 
-/** 与 `GET /api/delivery/schedules.ts` 的一行同形。`nextMs` 为 null 是「这条规则没有下一次」。 */
+/** 与 `GET /api/schedules` 的一行同形。`nextMs` 为 null 是「这条规则没有下一次」。 */
 export interface MorrowSchedule {
   id: string;
   rule: string;
@@ -116,7 +116,7 @@ export interface MorrowSchedule {
   diagnostics: readonly string[];
 }
 
-/** 与 web/src/api/delivery/presents.ts 的 Present 同形。 */
+/** 与 web/src/api/presents 的 Present 同形。 */
 export interface MorrowPresent {
   ts: number;
   path: string;
@@ -124,7 +124,7 @@ export interface MorrowPresent {
   description: string;
 }
 
-/** 与 web/src/api/collaboration/teams.ts 的 TeamBoard 同形，只带画布要显示的字段。 */
+/** 与 web/src/api/teams 的 TeamBoard 同形，只带画布要显示的字段。 */
 export interface MorrowBoard {
   board: string;
   team: string;

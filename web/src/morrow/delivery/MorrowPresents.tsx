@@ -1,7 +1,7 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
 //
 // 交付清单（Morrow 的 activity.tsx 里「成品」那一节）：模型用 present 工具交给
-// 操作者的文件。数据来自 GET /api/delivery/presents.ts，读的是 <dataDir>/presented.jsonl。
+// 操作者的文件。数据来自 GET /api/presents，读的是 <dataDir>/presented.jsonl。
 //
 // 两条规矩：
 //   1. 空清单不是错误：没交过文件是一个事实，画一个空壳比不画更糟。

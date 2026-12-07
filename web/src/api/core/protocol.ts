@@ -239,7 +239,7 @@ export interface CreateSessionRequest {
 }
 
 /**
- * WorkbenchInfo is one capability pack as GET /api/workspace/workbenches.ts lists it: what it
+ * WorkbenchInfo is one capability pack as GET /api/workbenches lists it: what it
  * is called, which dock page it opens, and which tools it may reach. The prompt
  * body is deliberately absent — a browser picks a pack, it does not read the
  * instructions the model will be given.

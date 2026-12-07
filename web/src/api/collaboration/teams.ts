@@ -1,4 +1,4 @@
-// `GET /api/collaboration/teams.ts` and `GET /api/teams/{board}`: the team boards this machine
+// `GET /api/teams` and `GET /api/teams/{board}`: the team boards this machine
 // has run, as the server read them off `board.json` and `workers/*.jsonl`.
 //
 // The endpoint is newer than the frozen protocol module, so this file follows
@@ -61,7 +61,7 @@ export interface TeamBoard {
   diagnostics: string[];
 }
 
-/** The whole `GET /api/collaboration/teams.ts` answer. */
+/** The whole `GET /api/teams` answer. */
 export interface TeamBoardReport {
   boards: TeamBoard[];
 }
@@ -180,7 +180,7 @@ export function parseBoard(value: unknown): TeamBoard | null {
 }
 
 /**
- * Decode `GET /api/collaboration/teams.ts`.
+ * Decode `GET /api/teams`.
  *
  * An answer that is not an object, or has no `boards` array, reads as "no
  * boards": a page about boards must not fail because a proxy answered HTML.

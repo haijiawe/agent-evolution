@@ -74,14 +74,14 @@ describe('MorrowConnectors', () => {
     const report = {
       ...BARE,
       tools: [{ name: 'shell', detail: 'run a command', active: true }],
-      routes: [{ name: 'GET /api/control/capabilities.ts', detail: '', active: true }],
+      routes: [{ name: 'GET /api/capabilities', detail: '', active: true }],
       events: ['turn/start', 'turn/end'],
     };
     const view = mount(<MorrowConnectors source={sourceOf(report)} onClose={() => undefined} />);
     await waitFor(() => view.container.querySelectorAll('.mo-conn-row').length === 4);
     const text = view.container.textContent ?? '';
     expect(text).toContain('shell');
-    expect(text).toContain('GET /api/control/capabilities.ts');
+    expect(text).toContain('GET /api/capabilities');
     expect(text).toContain('turn/start');
     view.unmount();
   });

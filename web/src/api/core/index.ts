@@ -1,4 +1,4 @@
-// `GET /api/core/index.ts` and `POST /api/index/rebuild`: the derived search index.
+// `GET /api/index` and `POST /api/index/rebuild`: the derived search index.
 //
 // `available:false` is a normal answer on a fresh install, so it is a field and
 // not an HTTP error. Every other field is decoded defensively: a panel that
