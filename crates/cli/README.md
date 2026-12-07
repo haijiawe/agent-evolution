@@ -46,6 +46,29 @@ ADR-0007。
 API 失败时，分支仍在远端，报告的 `pushed` 与 `error` 不互相掩盖。`--json` 给稳定对象，
 Markdown 在 `markdown` 字段里。
 
+## 目录
+
+`src/` 根只放 `lib.rs`、`main.rs`，以及原本就按目录组织的 `habit/`、`selfcmd/`。功能模块按用户能叫出的命令分目录；`lib.rs` 是唯一的模块清单，`#[path]` 只负责把文件映射到功能目录，模块路径仍是 `crate::chat` 这类平面名字，外部 `agent_evolution_cli::evalcmd` 等路径不用改。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/chat/` | `chat`、`session`、`trace`、常驻队列、项目指令和旧会话导入 |
+| `src/memory/` | 记忆检索、prompt 注入、记忆工具和 `memory` 命令 |
+| `src/office/` | DOCX/XLSX/PPTX 的原生读写 |
+| `src/collaboration/` | Team、子代理、专家和它们的进程句柄 |
+| `src/market/` | 插件、技能、市场、MCP server 与 MCP OAuth |
+| `src/admin/` | doctor、index、provider、grants、capabilities、telemetry |
+| `src/delivery/` | verify 报告、PR 草稿、GitHub 凭据与发布 |
+| `src/eval/` | 确定性 eval、通用 eval、cache probe 与 cache 策略 |
+| `src/remote/` | SSH shell、远端文件面、终端和 sandbox 桥 |
+| `src/goal/` | 目标、目标围栏、后台 job 与定时任务 |
+| `src/shared/` | 跨命令附件、context wire 与 flag 解析 |
+| `src/auth/` | OAuth 登录与 token 解析 |
+| `src/workspace/` | 能力包解析与 workbench 切换 |
+| `src/web/` | `agent-evolution web` 浏览器服务命令 |
+
+新增文件先选功能目录，再在 `lib.rs` 里加一条 `#[path = "<dir>/<file>.rs"]`；不要重新把 `.rs` 放回 `src/` 根。测试跟着源文件放在同一个文件里，集成测试仍在 `crates/cli/tests/`。
+
 ## 公开面
 
 - `run(&[String], &mut dyn Write, &mut dyn Write) -> i32`：完整 CLI 分派；返回 0/1/2 退出码。

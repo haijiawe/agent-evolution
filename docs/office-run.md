@@ -7,7 +7,7 @@
 日期：2026-11-20。主机：Windows，MSVC 构建，`python` = 3.14.5
 （`C:\Users\Administrator\AppData\Local\Python\pythoncore-3.14-64\python.exe`）。
 
-这是 `skills/office/SKILL.md` 的验证记录。它背后的探针（`agent-evolution doctor`、`crates/cli/src/office.rs`）早就知道是好的；从没被验证过的，是**那些指令本身**能不能产出一份真正的文档。答案是五处不能，而这五处现在都修了。下面每一条都在本机跑过，没有一条是从代码里推的。
+这是 `skills/office/SKILL.md` 的验证记录。它背后的探针（`agent-evolution doctor`、`crates/cli/src/office/office.rs`）早就知道是好的；从没被验证过的，是**那些指令本身**能不能产出一份真正的文档。答案是五处不能，而这五处现在都修了。下面每一条都在本机跑过，没有一条是从代码里推的。
 
 ## 1. 探针
 

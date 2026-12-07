@@ -304,7 +304,7 @@ fn the_report_names_every_event_type() {
 
     // `tools` is filled by whoever wired the tools, which in this fixture is
     // nobody -- so it is present and empty, and the names are asserted where the
-    // names are known (`crates/cli/src/capabilities.rs`).
+    // names are known (`crates/cli/src/admin/capabilities.rs`).
     assert!(
         report["tools"].is_array(),
         "tools must be an array even when nothing filled it: {}",

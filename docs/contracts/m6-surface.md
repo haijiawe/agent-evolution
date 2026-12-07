@@ -261,7 +261,7 @@ bin/agent-evolution.exe chat --sandbox=read-only "写一个文件到 /tmp"   # �
   读不到启动目录，凡是要 home 目录的工具会失败。这条不再只是写在 `Support.Detail` 里
   让操作者自己撞：`Spec.extra_read` / `extra_write` 让宿主显式授予少数工具自有路径
   （`~/.gitconfig`、`~/.cargo`、`~/.npmrc`、`%APPDATA%\npm`、`%APPDATA%\pip`、`~/.config`
-  只读，`%TEMP%` 读写），CLI 在 `crates/cli/src/grants.rs` 里算出默认清单，`config.json` 的
+  只读，`%TEMP%` 读写），CLI 在 `crates/cli/src/admin/grants.rs` 里算出默认清单，`config.json` 的
   `sandboxAccess.read` / `.write` 可整份替换（显式空数组＝什么都不额外授予，这是唯一能要到
   最严格行为的方式）。本机实测：容器内能读到 `~/.gitconfig`，读同一目录下未授予的文件被拒
   （`windows_reads_are_granted_only_where_asked`）；用真实 `git config --global --get user.name`

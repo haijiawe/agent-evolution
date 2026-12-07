@@ -53,11 +53,11 @@ agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、
 | Agent 循环 | 常驻 `Agent`、持久 inbox、hooks、取消原因、目标与定时任务 | `crates/agent`、`crates/goal`、`crates/schedule` |
 | 工具面 | 18 个无条件工具，另有 browser、computer、pty、lsp、job、subagent、team 等条件工具 | `crates/tool/src/builtin/`、`GET /api/control/capabilities.ts` |
 | 扩展 | 技能、专家、MCP（含 resources/prompts/OAuth）、插件、市场安装 | `crates/skill`、`crates/mcp`、`crates/plugin`、`crates/market` |
-| 记忆 | 词法检索与可选 embedding 召回、记忆工具、分层 `AGENTS.md` | `crates/cli/src/memory_*`、`crates/agent` |
+| 记忆 | 词法检索与可选 embedding 召回、记忆工具、分层 `AGENTS.md` | `crates/cli/src/memory/`、`crates/agent` |
 | 多代理 | 子代理目录/续跑/中断/工时投影、团队任务板与 worker | `crates/subagent`、`crates/team` |
-| 工作区 | checkpoint、worktree、verify、PR 草稿/发布、远端 SSH 与远端文件面 | `crates/tool/src/builtin/`、`crates/cli/src/prcmd.rs` |
+| 工作区 | checkpoint、worktree、verify、PR 草稿/发布、远端 SSH 与远端文件面 | `crates/tool/src/builtin/`、`crates/cli/src/delivery/prcmd.rs` |
 | 界面 | 会话、转录、审批、工作台、文件、终端、浏览器、交付验收、目标/定时 | `web/src`、`docs/25-agent-console.md` |
-| 运维 | 单二进制、事件日志、SQLite 可重建索引、trace/eval、doctor | `crates/session`、`crates/store`、`crates/cli/src/doctor.rs` |
+| 运维 | 单二进制、事件日志、SQLite 可重建索引、trace/eval、doctor | `crates/session`、`crates/store`、`crates/cli/src/admin/doctor.rs` |
 
 ### 1.2 仍然不完整的部分
 
@@ -96,7 +96,7 @@ Python 脚本；把 Python 删掉，这份 md 就没有可执行的落点。所�
 
 ### 1.4 原生 Office 切片（2026-12-02，已落地）
 
-`agent-evolution office` 已经接进 CLI，底层是 `crates/cli/src/officefmt.rs`：用 `zip` 读写
+`agent-evolution office` 已经接进 CLI，底层是 `crates/cli/src/office/officefmt.rs`：用 `zip` 读写
 OOXML 包，XML 直接生成与解析，不启动 Python、LibreOffice 或 Office。
 
 - **DOCX**：写段落、标题和表格；读段落和表格。
@@ -244,7 +244,7 @@ baseline 文件保留的是单轮 8/8；因为 repeat 轮没有全过，按“�
 这是“通用”的前提：任务要能跨进程活着，模型要能安全切换。
 
 1. **持久执行**
-   - **已落地第一切片**：`crates/cli/src/resident.rs` 的 `SessionLease` 用
+   - **已落地第一切片**：`crates/cli/src/chat/resident.rs` 的 `SessionLease` 用
      `<dataDir>/leases/<sessionId>.lease` 上的 OS 文件锁认领会话，并把单调
      `epoch` 写在同一文件里。`WebRunner` 在构建常驻宿主、压缩或调用模型之前认领；
      第二个宿主得到 `Conflict`，不构建 agent；宿主被淘汰或进程死亡后锁由内核释放，

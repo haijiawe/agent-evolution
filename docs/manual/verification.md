@@ -12,11 +12,11 @@
 - 压缩在两条表面上都接了线（`agent-evolution chat` 每轮之前、`agent-evolution web` 在轮次的顶部，都沿用 Go 原版的
   200 条底线）。web 表面只折叠已经关闭的轮次，所以摘要覆盖的是用户已经看不见的历史、
   并且落在触发它的那一轮之内——待处理的提示在摘要之后被投影，和 CLI 上的顺序完全一致。
-  回来的摘要是空的会被拒绝而不是追加（`crates/cli/src/web.rs` 的
+  回来的摘要是空的会被拒绝而不是追加（`crates/cli/src/web/web.rs` 的
   `web_compaction_refuses_an_empty_summary`）：一次空的折叠会删掉历史，却不在原地记录任何东西。
 
 - 附件正文既被**存下**也被**看懂**。POST /messages 把上传写进 `<dataDir>/blobs/`，事件里留一个引用
-  （从不留字节：日志只追加，分叉会逐字复制它），而 `crates/cli/src/attachments.rs` 在构造一轮时
+  （从不留字节：日志只追加，分叉会逐字复制它），而 `crates/cli/src/shared/attachments.rs` 在构造一轮时
   把一个 `image`/`audio`/`video` 引用变回 `ContentPart::Image`/`Audio`/`Video`，于是模型收到
   `data:` URI、能看见图片或听到/看到音视频。单附件解码后 ≤8 MiB（编码后 ≤11 MiB 字符），
   整条消息合计 ≤8 MiB。字节每轮都从 blob 存储重读，而不是缓存进历史，所以日志里没有 base64、
@@ -43,7 +43,7 @@
   （对工作区的写权限，只有当 `allow_net` 时才有 `internetClient`）。本机实测：容器里的命令能写自己的
   工作区、写同级目录被操作系统拒绝、loopback 连接被拒。代价是真的——容器里的进程可能读不到它被启动时
   所在的构建目录，而且启动时**别的什么都不许读**，于是那些依赖 home 目录的工具（git、npm、pip）
-  会在原本能用的地方失败。修法是一张清单而不是一个洞：`crates/cli/src/grants.rs` 授予机器上真的存在的、
+  会在原本能用的地方失败。修法是一张清单而不是一个洞：`crates/cli/src/admin/grants.rs` 授予机器上真的存在的、
   属于工具的路径的读权限（`~/.gitconfig`、`~/.cargo`、`~/.npmrc`、`%APPDATA%\npm`、`%APPDATA%\pip`、
   `~/.config`）与 `%TEMP%` 的读写，`config.json` 里的 `sandboxAccess.read` / `sandboxAccess.write`
   替换这张清单（显式空数表示「不额外授予任何东西」），而 `sandboxAccess.network: true` 是第二个开关：
