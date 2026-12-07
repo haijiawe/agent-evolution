@@ -2,7 +2,8 @@
 //!   1. every dependency edge points to a lower or equal layer;
 //!   2. every crate has a README that states the boundary the edge crosses;
 //!   3. every path the help text promises exists (see `docs`);
-//!   4. every container directory carries the page that explains it (see `dirs`).
+//!   4. every container directory carries the page that explains it (see `dirs`);
+//!   5. every crate's `src/` stays a map, not a pile (see `layout`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,6 +11,7 @@ use std::path::Path;
 use crate::arch::Architecture;
 use crate::dirs;
 use crate::docs;
+use crate::layout;
 use crate::manifest::Crate;
 use crate::readme;
 use crate::report::Finding;
@@ -126,6 +128,11 @@ pub fn run(root: &Path, architecture: &Architecture, crates: &[Crate]) -> Vec<Fi
     // A directory with no page of its own is the same broken promise one level
     // up: the names inside it are visible and their purpose is not.
     findings.extend(dirs::check(root, &architecture.documented_dirs));
+
+    // A crate can pass the dependency gate while its own `src/` has turned
+    // back into a pile. The root-file ceiling and the per-domain note keep the
+    // inside of a crate as legible as its boundary.
+    findings.extend(layout::check(root, crates));
 
     findings
 }

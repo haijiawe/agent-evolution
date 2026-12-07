@@ -65,6 +65,12 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | `docs/` | 决策、记录、对比、运维 | 哪份是哪类见 `docs/README.md` |
 | `bin/` | 发布用的二进制，手工重建 | 不是 cargo 产物——见 `docs/13-handover.md` |
 
+### 源码目录怎么读
+
+- 每个 crate 的 `src/` 内部按功能域分；总览见 `crates/README.md` 的「crate 内的源码目录」。
+- 新文件先读该 crate 的 `AGENTS.md`。有 2 个以上源码域的 crate 必须同时有 `AGENTS.md` 和 README 的 `## 目录`，否则 `archcheck` 报 `layout.agents` / `layout.readme_dir`。
+- `src/` 根目录直接放的 `.rs` 文件不超过 8 个，`archcheck` 会拦 `layout.root_files`。超了就按域收，不要继续平铺。
+
 ### 我要加东西，该放哪
 
 | 你想 | 放这 | 因为 |

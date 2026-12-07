@@ -43,6 +43,11 @@ cargo run -q -p archcheck --offline -- -root <路径>  # 检查另一棵树
 | `dirs.empty` | README 存在但只是占位（没有标题，或不足五行内容） |
 | `dirs.unknown` | `documented_dirs` 里写了一个不存在的目录 |
 | `dirs.unreadable` | 那个 README 读不出来 |
+| `layout.root_files` | 一个 crate 的 `src/` 根目录直接放了超过 8 个 `.rs` 文件 |
+| `layout.empty_dir` | `src/` 下的域目录没有直接 `.rs` 文件，只是一个空名字 |
+| `layout.agents` | 一个有 2 个以上源码域的 crate 缺 `AGENTS.md`，或它只是占位 |
+| `layout.readme_dir` | 一个有 2 个以上源码域的 crate，README 缺 `## 目录` |
+| `layout.unreadable` | 某个 crate 的 `src/` 读不出来 |
 
 ## 为什么判据在 YAML 里而不是代码里
 

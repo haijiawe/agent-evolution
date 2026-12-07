@@ -9,6 +9,7 @@ mod arch;
 mod check;
 mod dirs;
 mod docs;
+mod layout;
 mod manifest;
 mod readme;
 mod report;
