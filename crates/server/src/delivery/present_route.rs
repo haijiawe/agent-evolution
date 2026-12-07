@@ -1,6 +1,6 @@
 //! The files the model handed to the operator, read back as a wire value.
 //!
-//! Layer L3. `present` (`crates/tool/src/builtin/present.rs`) does not copy a
+//! Layer L3. `present` (`crates/tool/src/builtin/workspace/present.rs`) does not copy a
 //! file and does not put it in the conversation: it appends one JSON line to
 //! `<dataDir>/presented.jsonl`, and the operator's interface is what turns that
 //! line into "open this file". Nothing read that manifest before this module

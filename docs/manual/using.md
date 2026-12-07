@@ -129,7 +129,7 @@ start/kill 就提交给它，后续 harness 能看到 running→killed 的真实
 `wait`/`click`/`type`/`press`，把截图写到工作区内的路径，并返回控制台错误；默认控制台
 有一条 error 就失败，可用 `allowConsole` 放行已知噪声。它在 shell 沙箱之外启动浏览器，
 所以在 `read-only` 与 `workspace-write` 下策略是 `ask`，`full-access` 才直接放行。
-Node helper 嵌入在二进制里（`crates/tool/src/builtin/browser_helper.mjs`），不依赖
+Node helper 嵌入在二进制里（`crates/tool/src/builtin/web/browser_helper.mjs`），不依赖
 Playwright/Puppeteer；`check.ps1 -Browser` 会在 Agent Evolution 自己的界面门禁之后再跑一次
 `cargo run -p agent-evolution-tool --example browser_check`，证明 Rust 包装、Node helper 与本机
 浏览器真的能一起工作。设 `AGENT_EVOLUTION_BROWSER_REMOTE_URL` 时同一条示例会额外打开一个真实

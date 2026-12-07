@@ -59,7 +59,7 @@ node tests/browser/check.mjs --browser "C:\Program Files\Google\Chrome\Applicati
 
 ## Agent 工具
 
-同一套 CDP 能力已经产品化为内置 `browser_check`（`crates/tool/src/builtin/browser.rs`，
+同一套 CDP 能力已经产品化为内置 `browser_check`（`crates/tool/src/builtin/web/browser.rs`，
 helper 是同目录的 `browser_helper.mjs`）。它默认只接受 loopback `http(s)` 或工作区内
 `file://` URL，`allowRemote:true` 时才接受普通 `http(s)` 站点；支持 selector/文本核对、
 `wait`/`click`/`type`/`press`、工作区内截图和控制台错误；每次调用都是新的无头 profile。

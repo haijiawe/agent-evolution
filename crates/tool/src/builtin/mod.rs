@@ -9,34 +9,67 @@
 //! than a tool that fails at call time, so the tool list is a truthful answer
 //! to "what can this turn do".
 
+#[path = "session/ask.rs"]
 pub mod ask;
-pub mod browser;
-pub mod browser_session;
-pub mod checkpoint;
-pub mod computer;
+#[path = "session/danger.rs"]
 pub mod danger;
-pub mod environment;
+#[path = "session/final_answer.rs"]
 pub mod final_answer;
-pub mod fs;
+#[path = "session/goal.rs"]
 pub mod goal;
-pub mod image;
-pub mod job;
-pub mod lines;
-pub mod lsp;
-pub mod media;
-pub mod patch;
-pub mod pdf;
-pub mod present;
+#[path = "session/progress.rs"]
 pub mod progress;
-pub mod pty;
-pub mod remote_fs;
-pub mod repo_map;
+#[path = "session/session.rs"]
 pub mod session;
-pub mod shell;
+#[path = "session/todo.rs"]
 pub mod todo;
+
+#[path = "files/fs.rs"]
+pub mod fs;
+#[path = "files/lines.rs"]
+pub mod lines;
+#[path = "files/lsp.rs"]
+pub mod lsp;
+#[path = "files/patch.rs"]
+pub mod patch;
+#[path = "files/repo_map.rs"]
+pub mod repo_map;
+
+#[path = "workspace/checkpoint.rs"]
+pub mod checkpoint;
+#[path = "workspace/environment.rs"]
+pub mod environment;
+#[path = "workspace/present.rs"]
+pub mod present;
+#[path = "workspace/remote_fs.rs"]
+pub mod remote_fs;
+#[path = "workspace/verify.rs"]
 pub mod verify;
-pub mod web;
+#[path = "workspace/worktree.rs"]
 pub mod worktree;
+
+#[path = "runtime/computer.rs"]
+pub mod computer;
+#[path = "runtime/job.rs"]
+pub mod job;
+#[path = "runtime/pty.rs"]
+pub mod pty;
+#[path = "runtime/shell.rs"]
+pub mod shell;
+
+#[path = "media/image.rs"]
+pub mod image;
+#[path = "media/media.rs"]
+pub mod media;
+#[path = "media/pdf.rs"]
+pub mod pdf;
+
+#[path = "web/browser.rs"]
+pub mod browser;
+#[path = "web/browser_session.rs"]
+pub mod browser_session;
+#[path = "web/web.rs"]
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;
