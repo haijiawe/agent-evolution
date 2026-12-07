@@ -10,7 +10,7 @@
       "session": "s_01jya7c9q3r5t7v9w1x3y5z7",
       "type": "file/revert",
       "payload": {
-        "path": "crates/agent/src/agent.rs",
+        "path": "crates/agent/src/loop/agent.rs",
         "bytes": 28719,
         "sha256": "4d1e2f3a5b6c7d8e9f0011223344556677889900aabbccddeeff001122334455"
       }
@@ -39,7 +39,7 @@
       "session": "s_01jya7c9q3r5t7v9w1x3y5z7",
       "type": "file/revert",
       "payload": {
-        "path": "crates/agent/src/agent.rs",
+        "path": "crates/agent/src/loop/agent.rs",
         "bytes": 28719,
         "sha256": "4d1e2f3a5b6c7d8e9f0011223344556677889900aabbccddeeff001122334455"
       }

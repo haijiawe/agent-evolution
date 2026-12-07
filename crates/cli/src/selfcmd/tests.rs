@@ -22,7 +22,7 @@ fn args(values: &[&str]) -> Vec<String> {
 #[test]
 fn child_report_keeps_plain_language_summary() {
     let value: Value = serde_json::from_str(
-        r#"{"reason":"done","steps":17,"text":"Change: warn before compaction.\nFiles: crates/agent/src/budget.rs\nArchitecture: none\nTest: context_warning\nUnverified: live sessions"}"#,
+        r#"{"reason":"done","steps":17,"text":"Change: warn before compaction.\nFiles: crates/agent/src/loop/budget.rs\nArchitecture: none\nTest: context_warning\nUnverified: live sessions"}"#,
     )
     .expect("valid chat report");
     let report = child_report_from_chat(&value, 0).expect("child report");

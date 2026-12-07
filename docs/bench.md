@@ -128,7 +128,7 @@ Rust 的架构名在文档里映射成 Go 的名字（`x86_64` → `amd64`、`aa
 
 同一轮里，`compact_now` 和 web compaction 也改成两遍流式：第一遍用 `CompactionPlanner` 只保留 turn 边界和 tool call/result 配对，第二遍只把计划覆盖的 `seq` 范围克隆进 `covered`。这样 compaction 不再持有整份日志；代价是两遍 I/O/解析，而不是一遍。`plan_compaction_from_store` 与旧的切片规划有等价性测试（`streaming_plan_matches_the_slice_plan`）。
 
-`turn_facts` 之前是三次全量扫描（用量、审批、no-approver）；现在 `agent_evolution_agent::turn_facts` 一次扫描同时收集三者，CLI 只做 JSON 映射。它的语义测试在 CLI，折叠逻辑的单测在 `crates/agent/src/facts.rs`。
+`turn_facts` 之前是三次全量扫描（用量、审批、no-approver）；现在 `agent_evolution_agent::turn_facts` 一次扫描同时收集三者，CLI 只做 JSON 映射。它的语义测试在 CLI，折叠逻辑的单测在 `crates/agent/src/context/facts.rs`。
 
 `call_turn_step` 和 `Agent::pending` 的冷启动仍然要读完前缀：前者第一次定位一次 call 会全扫，后者第一次折叠一次收件箱会全扫。区别在稳定态：`CallLocator` 从文件尾部开始，只解析上次定位之后追加的 `tool/call` 行，并缓存 `callId -> (turn, step)`；每次定位仍先做一次 tail 检查，所以缓存命中是亚毫秒级，而不是零。`Agent::pending` 的 `InboxCursor` 只应用 `read_after` 交回的新行。10k × 4KB 日志上的 debug 探针（单进程，非 `-strict` 基线）：`CallLocator::locate` 冷启动 0.55 ms、旧全扫 246 ms；`InboxCursor::pending` 冷启动 248 ms、稳定态 0.04 ms，旧 `pending_from_log` 299 ms。稳定态数字含一次 `tail_offset` 元数据查询，所以不是零，但不再随日志长度增长。
 

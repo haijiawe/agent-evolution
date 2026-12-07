@@ -448,7 +448,7 @@ experts 77、team 48），而 `agent-evolution plugin|expert|team|market` 是 CL
 - 一个块是**一个封闭的 `seq` 区间加一份摘要**，写成一条
   `context/compressed` 事件（`crates/context/src/block.rs`、`wire.rs`）。区间必须已经在日志里存在——块不能指向还没写下的记录——而且块不能重叠，所以"哪些块覆盖这个 seq"是单一答案而不是一条策略；
 - **账本**把这些事件折回成区间（`ledger.rs`），这正是块能活过重启的原因：轮次之间内存里什么都不留；
-- `to_llm_messages_hiding`（`crates/agent/src/history.rs`）丢掉被隐藏的记录，
+- `to_llm_messages_hiding`（`crates/agent/src/context/history.rs`）丢掉被隐藏的记录，
   **并在工具配对关系上取闭包**——隐藏一次调用也隐藏它的结果，反之亦然，因为带着一条没有对应调用的工具消息的请求，会被每个 provider 拒绝。正是这一部分，本来会让第一个长会话的用户撞上一个 400；
 - `compress` / `decompress` / `search_context` 住在 `crates/cli` 里并且永不写入：循环是唯一的写者，所以 `compress` 把载荷放在
   `result.meta.contextBlock` 里返回，循环去追加它，跟审批者返回一个决策完全一样。恢复是读；日志从不缩小。

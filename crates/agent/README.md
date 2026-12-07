@@ -12,6 +12,18 @@ gate: cargo run -q -p archcheck --offline
 
 从已退役的 Go 树移植过来的单轮 agent 循环与转录摘要器。`Agent::run` 驱动一个 user 轮次：它通过 agent-evolution-session 重新投影那份只追加日志（不变量 I1），按冻结的 events-v1 顺序发事件（信封里的 step 从 1 开始，payload 里的 index 从 0 开始），只在第一个文本片段到达之前重试 provider 失败，取消时恰好关闭一次流，同时仍然写下 `turn/end`，并把工具调用结果送回模型。`ProviderSummarizer` 把一段有序事件折叠成消息并对其摘要——不用工具、不重试、不回退，且剥掉思考标记。
 
+## 目录
+
+`src/lib.rs` 仍是唯一模块清单；实现按“主循环、上下文投影、事件分发”分目录，模块名保持平面路径。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/loop/` | `Agent` 主循环、token 预算、取消、重复调用防护和 `ToolRunner` 钩子 |
+| `src/context/` | 历史重建、wire payload、turn facts、摘要器和不可信输出包装 |
+| `src/events/` | `Dispatch` 观察者、`Hooks` 改写、持久 inbox 和错误元数据 |
+
+新增文件先选目录，再在 `lib.rs` 里加 `#[path = "<dir>/<file>.rs"] pub mod <name>;`；`Agent`、`Options`、`RunResult` 等公开面仍从 crate 根导出。
+
 ## 公开面
 
 `Agent`、`Options`、`RunResult`、`Cancel`，`ToolRunner` 与 `EventLog` 两个 trait 和 `ToolResult` 形状（这就是那个刻意收窄、由消费方提供的工具钩子，如今由 `agent-evolution-tool` 实现），payload 常量与 stop/reason 助手，`history` 助手，`err` 元数据助手，两个扩展面——`Hooks`/`Hook`/`HookCall`/`HookOutcome`/`HOOK_PHASES`（五个相位：`pre-step`/`request`/`post-tool` 改写、`request-error` 决定重试、`pre-tool` 否决，见 `docs/11-adr-agent-hooks.md`；装了任一 hook 时 `batch` 被拒，`CODE_BATCH_WITH_HOOKS`）与 `Dispatch`/`EventView`/`Listener`/`Problem`（纯观察：每追加一行就 `emit`、在轮次边界 `serial`），常驻面——`Agent::pending`/`enqueue`/`kick`/`when_idle`/`run_maintenance`/`phase` 建在 `inbox` 里的持久队列上（`Inbox`/`Msg`/`Target`，其行是 `agent/inbox`，其维护窗口是 `agent/status`）——以及 `ProviderSummarizer` / `Summary` / 摘要器的错误常量。

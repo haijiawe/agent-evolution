@@ -21,8 +21,8 @@
 | --- | --- |
 | `Usage` 已带 `cache_read_tokens`、`cache_write_tokens`、`uncached_input_tokens`，且注释写清了「OpenAI 的 input 含命中、Messages API 不含」这个分歧 | `crates/llm/src/contract.rs` |
 | 三种上游字段都解析：`prompt_cache_hit_tokens`、`cache_read_input_tokens`、`prompt_tokens_details.cached_tokens` | `crates/llm/src/sse.rs` |
-| 历史 = system 在前 + 按 seq 顺序投影；计划模式的 brief 追加在**尾部**，不插进前缀 | `crates/agent/src/history.rs`、`crates/agent/src/agent.rs` |
-| `request/context` 每步记录 `systemFingerprint`、`systemBytes`、`messages`、`tools`、`temperature`、`maxTokens`、`stop`；2026-11-29 起另加 `toolsFingerprint`（整张工具表的摘要，见 W5） | `crates/agent/src/payload.rs` |
+| 历史 = system 在前 + 按 seq 顺序投影；计划模式的 brief 追加在**尾部**，不插进前缀 | `crates/agent/src/context/history.rs`、`crates/agent/src/loop/agent.rs` |
+| `request/context` 每步记录 `systemFingerprint`、`systemBytes`、`messages`、`tools`、`temperature`、`maxTokens`、`stop`；2026-11-29 起另加 `toolsFingerprint`（整张工具表的摘要，见 W5） | `crates/agent/src/context/payload.rs` |
 | `agent-evolution trace` 汇总 `cacheRead` / `cacheWrite` / `uncachedInput` | `crates/cli/src/chat/tracecmd.rs` |
 | Web 的回合尾巴显示 `cacheReadTokens` | `web/src/components/transcript/ChatTurnTail.tsx` |
 | 有一个**未接线**的纯计划 `prune_tool_outputs`，只在测试里被调用 | `crates/context/src/prune.rs` |
@@ -33,9 +33,9 @@
 
 不是假想。这三个都在当前代码里：
 
-1. **计划模式收窄工具表。** `crates/agent/src/agent.rs` 在 plan 时执行 `specs.retain(|spec| plan_allows(&spec.name))`。工具表变一次，`request/context` 的 `tools` 数就变一次——这是一次真实的、必然发生的前缀断裂，而现在没有任何地方记这笔账。它是产品行为，不是 bug；但它有价格。
+1. **计划模式收窄工具表。** `crates/agent/src/loop/agent.rs` 在 plan 时执行 `specs.retain(|spec| plan_allows(&spec.name))`。工具表变一次，`request/context` 的 `tools` 数就变一次——这是一次真实的、必然发生的前缀断裂，而现在没有任何地方记这笔账。它是产品行为，不是 bug；但它有价格。
 2. **hook 改写。** `pre-step` 与 `request` 两个缝可以改消息列表与工具描述。改写是瞬时的（不进历史），但发出去的字节变了，前缀就断了。这是设计意图，同样需要可见。**2026-11-29 起可见**：`request/context` 的两个摘要都在两个缝之后计算，所以改写系统块或工具描述会记成一次 break（W6/W5）。
-3. **压缩把 summary 作为 system 消息插进历史中间。** `crates/agent/src/history.rs` 的 `MESSAGE_SUMMARY => out.push(Message::system(...))`。压缩本身是一次性重建（不可避免），但它在日志里现在没有「我刚刚让后面每一步多付了一次全价」的痕迹。
+3. **压缩把 summary 作为 system 消息插进历史中间。** `crates/agent/src/context/history.rs` 的 `MESSAGE_SUMMARY => out.push(Message::system(...))`。压缩本身是一次性重建（不可避免），但它在日志里现在没有「我刚刚让后面每一步多付了一次全价」的痕迹。
 
 ## 4. 工作项
 
@@ -242,12 +242,12 @@ gate off   7915 input,    0 cacheRead  (four workers, four cold starts)
 - 新增本文件；[docs/README.md](README.md) 的决策表加一行，目录计数从 28 改成 29。
 - W1：新增 `crates/llm/src/cache.rs`（能力表与 `policy_for`，四个单测）；`crates/llm/src/lib.rs` 导出。
 - W2/W4：`crates/cli/src/chat/tracecmd.rs` 加 `Prefix`/`Break`/`LastRequest`/`tools_change` 与 `Tokens::hit`；`crates/cli/tests/cli.rs` 加两个用例。
-- W5：`cache.rs` 加 `tools_fingerprint` 与四个单测；`crates/agent/src/payload.rs` 的 `request_context` 多一个参数与可选成员；`crates/agent/src/agent.rs` 在发出前算一次；`crates/cli/src/chat/tracecmd.rs` 比较两份摘要；契约两份同步；`crates/agent/tests/golden/two_step_turn.json` 显式更新。
-- W6：`crates/agent/src/agent.rs` 的两个 `systemBytes`/`systemFingerprint` 参数改从请求本身取；`crates/agent/tests/agent.rs` 加一例改写用例；`crates/agent/src/payload.rs` 的文档注释与契约两份说明「摘要描述实发」。golden 不变（无 hook 时两个值本来就相等）。
-- W3：`crates/agent/src/agent.rs` 加 `PruneOptions`/`Pruned`、`Options.cache`、`Options.prune` 与 `prune_snapshot`（修剪在快照上、闸门在调用点、不省字节的修剪不施加）；`Options::steps`/`step` 多带一个 `Pruned`；`crates/agent/Cargo.toml` 加 `agent-evolution-context` 依赖；`crates/agent/src/payload.rs` 的 `request_context` 多三个可选成员；`crates/cli/src/chat/tracecmd.rs` 加 `summary.prune` 与两行人话。
+- W5：`cache.rs` 加 `tools_fingerprint` 与四个单测；`crates/agent/src/context/payload.rs` 的 `request_context` 多一个参数与可选成员；`crates/agent/src/loop/agent.rs` 在发出前算一次；`crates/cli/src/chat/tracecmd.rs` 比较两份摘要；契约两份同步；`crates/agent/tests/golden/two_step_turn.json` 显式更新。
+- W6：`crates/agent/src/loop/agent.rs` 的两个 `systemBytes`/`systemFingerprint` 参数改从请求本身取；`crates/agent/tests/agent.rs` 加一例改写用例；`crates/agent/src/context/payload.rs` 的文档注释与契约两份说明「摘要描述实发」。golden 不变（无 hook 时两个值本来就相等）。
+- W3：`crates/agent/src/loop/agent.rs` 加 `PruneOptions`/`Pruned`、`Options.cache`、`Options.prune` 与 `prune_snapshot`（修剪在快照上、闸门在调用点、不省字节的修剪不施加）；`Options::steps`/`step` 多带一个 `Pruned`；`crates/agent/Cargo.toml` 加 `agent-evolution-context` 依赖；`crates/agent/src/context/payload.rs` 的 `request_context` 多三个可选成员；`crates/cli/src/chat/tracecmd.rs` 加 `summary.prune` 与两行人话。
 - W3 接线：`crates/config/src/lib.rs` 加 `CacheConfig`/`CacheProviderConfig`/`PruneConfig`、六个常量、`RawConfig.cache` 与 `validate()` 四处校验；`crates/llm/src/cache.rs` 把 host 归一化提为 `pub fn host_key`；新增 `crates/cli/src/eval/cachewire.rs`（`policy`/`prune`/`apply` 与三条单测）；`chat.rs`、`web.rs` 各调一次（`apply` 收 provider 标签并自己写 `provider_name`，顺序问题被结构消掉）；`docs/manual/overview.md` 的配置段说明同步。
 - 续热前置：新增 `crates/cli/src/eval/cacheprobe.rs`（`agent-evolution cache probe`，含 `parse_duration`/`parse_marks`/`bracket`/`render_table`/`render_verdict`/`prefix_text` 与七条单测）；`lib.rs` 注册 `cache` 子命令与帮助行；`docs/manual/reference.md` 命令表加一行；两条 CLI 用例（不带 `--yes` 拒绝、窗口必须递增）。
-- W7：`crates/agent/src/payload.rs` 的 `request_context` 多一个 `&agent_evolution_llm::CachePolicy` 参数与 `cacheMode`/`cacheScope`/`cacheRewrite` 三个成员；`crates/agent/src/agent.rs` 传入 `self.opt.cache`；`crates/llm/src/cache.rs` 给两个枚举加 `label()`；`crates/cli/src/chat/tracecmd.rs` 的 `Summary` 加三个可选字段，渲染优先读日志、只有旧日志才回落到 `policy_for`；契约两份同步（目录表行、语法行、成员表行）。`crates/agent/tests/golden/two_step_turn.json` 因此显式更新——这是写入方的契约变更，不是为让测试变绿。
+- W7：`crates/agent/src/context/payload.rs` 的 `request_context` 多一个 `&agent_evolution_llm::CachePolicy` 参数与 `cacheMode`/`cacheScope`/`cacheRewrite` 三个成员；`crates/agent/src/loop/agent.rs` 传入 `self.opt.cache`；`crates/llm/src/cache.rs` 给两个枚举加 `label()`；`crates/cli/src/chat/tracecmd.rs` 的 `Summary` 加三个可选字段，渲染优先读日志、只有旧日志才回落到 `policy_for`；契约两份同步（目录表行、语法行、成员表行）。`crates/agent/tests/golden/two_step_turn.json` 因此显式更新——这是写入方的契约变更，不是为让测试变绿。
 - 端到端测试台：`crates/cli/tests/cli.rs` 加进程内 `FakeLlm`（SSE + 可预测的 `usage`，可脚本化一次工具调用）与四个用例：`a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace`、`a_declared_cache_policy_reaches_the_trace`、`a_trim_on_a_line_that_allows_it_reaches_the_wire_and_the_trace`、`web_turns_apply_the_declared_cache_policy`（后者的工具函数是 `web_request`/`free_loopback_port`/`WebChild`：一个最小 HTTP 客户端、一个随机回环端口、一个负责杀子进程的 `Drop`）。第二条在 W7 之前是红的；第三条是 W3 允许分支第一次端到端跑通；第四条是 `web` 唯一一次被真起起来。
 - 测试：agent 两条（修好/被拒）、CLI 一条 trace 用例 + 两条探针用例、config 三条（读取与默认、拼写拒绝、重复 host 与零字节上限）、cachewire 三条、cacheprobe 七条。未新增事件类型（只加可选成员），`crates/context` 未改。
 - W8（界面）：`web/src/api/core/events.ts` 镜像七个成员；`web/src/state/transcript/rows.ts` 透传并保持缺席；`web/src/state/transcript/sessionStats.ts` 加 `cacheFactsOf`；`web/src/components/transcript/ChatStatsBar.tsx` 加只读徽标；`web/src/i18n.ts` 与 `web/src/i18n.en.ts` 各 16 条；`web/src/styles/chat/chat.css` 一处；测试 `web/src/state/transcript/sessionStats.test.ts`、`web/src/components/transcript/ChatStatsBar.test.tsx`、`web/src/state/transcript/rows.test.tsx`。
