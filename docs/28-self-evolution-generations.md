@@ -118,7 +118,7 @@ self habit: this is my work log, not a scorecard.
 - **H1 回合预算（`crates/cli/src/chat/chat.rs`）**：交互式 stderr 下每 15 秒打印
   `elapsed/turn/step/tool`，60 秒打印一次 `CHECKPOINT`，并明确说没有 deadline 会取消
   这一轮。它在 `!json && stderr.is_terminal()` 时才启动，所以脚本和测试输出保持安静。
-- **H2 路径拼写（`crates/tool/src/path.rs`、`policy.rs`）**：把 Git Bash 的
+- **H2 路径拼写（`crates/tool/src/safety/path.rs`、`crates/tool/src/safety/policy.rs`）**：把 Git Bash 的
   `/C:/...` 归一化成 `C:/...` 再判工作区；同时修了 `clean_slash` 给盘符路径错误加前导
   `/` 的问题。真正越界的路径现在返回“改用工作区相对路径，或 `escalate:true`”，不再是
   一句无法执行的 `no rule matched`。

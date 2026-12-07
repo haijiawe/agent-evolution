@@ -43,6 +43,17 @@ gate: cargo run -q -p archcheck --offline
 
 ## 目录
 
+`src/lib.rs` 只保留模块清单和公开 re-export；协作者按“边界、执行、安全、内建工具”分目录：
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/boundary/` | `Tool`/`Call`/`Result`/`Meta` 的冻结契约和参数解码 |
+| `src/execution/` | 审批、asker、batch、executor、registry、远端 shell 和输出截断 |
+| `src/safety/` | 工作区路径解析、策略规则和幂等 receipt |
+| `src/lsp/` | LSP 帧协议、客户端和 server 管理 |
+
+内建工具另有独立分层：
+
 `src/builtin/mod.rs` 仍是内建工具的唯一清单；工具实现按“文件与代码、运行时、媒体、网络、工作区、会话”分目录。`#[path]` 只改变文件位置，模块名仍是 `crate::builtin::fs`、`crate::builtin::browser` 这些平面路径，`all()` 和外部引用不用改。
 
 | 目录 | 负责什么 |
