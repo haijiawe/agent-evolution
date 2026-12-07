@@ -1,20 +1,18 @@
 //! What a sandboxed tool process is allowed to touch outside its workspace, and
 //! whether it may use the network.
 //!
-//! Three facts force this file to exist:
-//!
-//! * On Windows an AppContainer starts with *nothing* readable, so a contained `git`
-//!   cannot open `~/.gitconfig`, `npm` cannot read `%APPDATA%\npm`, and a build that
-//!   wants a scratch file cannot write to `%TEMP%`. The sandbox is then working
-//!   exactly as designed and the tools are still unusable.
-//! * The set that fixes this is a product decision, not a kernel detail, so it has to
-//!   be visible, reviewable and replaceable. `sandboxAccess.read` / `.write` in
-//!   `config.json` replaces the defaults; an explicit empty list means "grant nothing
-//!   extra", which is the only way to ask for the strict behaviour.
-//! * Network access is the same kind of decision and travels with the other two, so
-//!   one call answers all of it: [`Grants`]. Splitting it into two calls would let a
-//!   caller set the paths and forget the switch, which is the bug this file exists to
-//!   avoid.
+//! * The Windows backend is a write-restricted token, not an AppContainer. It
+//!   intersects **writes** with the workspace and a private temp SID; reads,
+//!   sockets and process visibility are not confined. `sandboxAccess.read` is
+//!   therefore retained for config compatibility but currently produces no
+//!   grant on any platform (`extra_read` is a no-op in the sandbox crate).
+//! * The set that does matter is `sandboxAccess.write`: `%TEMP%` is the one
+//!   directory tools genuinely need to write. The enforcer maps it to a
+//!   per-run scratch directory under `%LOCALAPPDATA%` rather than rewriting the
+//!   shared `%TEMP%` root, whose inherited AppContainer ACEs reject Low tokens.
+//! * Network access travels with the paths so one call answers all of it:
+//!   [`Grants`]. Splitting it into two calls would let a caller set the paths
+//!   and forget the switch, which is the bug this file exists to avoid.
 //!
 //! Paths that do not exist are dropped rather than refused (see `resolve.rs`): the
 //! lists below name what a *typical* machine has, and a machine without `.npmrc` must
@@ -86,22 +84,30 @@ pub struct Grants {
 /// [`Config::sandbox_allow_net`], which is `false` unless the file says `true`.
 pub fn effective(cfg: &Config) -> Grants {
     let home = home_dir();
-    let read = match &cfg.sandbox_access.read {
-        Some(explicit) => expand_all(explicit, home.as_deref()),
-        None => candidates(home.as_deref(), READ_CANDIDATES)
-            .into_iter()
-            .filter(|path| {
-                let cheap = default_read_is_cheap(Path::new(path), MAX_DEFAULT_READ_ENTRIES);
-                if !cheap {
-                    eprintln!(
-                        "agent-evolution: sandbox: skipping default read grant {path}: more than \
-                         {MAX_DEFAULT_READ_ENTRIES} entries; add it to sandboxAccess.read to \
-                         grant it explicitly"
-                    );
-                }
-                cheap
-            })
-            .collect(),
+    let read = if cfg!(windows) {
+        // The Windows backend is `WRITE_RESTRICTED`, not an AppContainer: it
+        // confines writes only, so every read grant is dead weight. Skipping the
+        // walk also removes the misleading ">5000 entries" warning that belonged
+        // to the retired AppContainer backend.
+        Vec::new()
+    } else {
+        match &cfg.sandbox_access.read {
+            Some(explicit) => expand_all(explicit, home.as_deref()),
+            None => candidates(home.as_deref(), READ_CANDIDATES)
+                .into_iter()
+                .filter(|path| {
+                    let cheap = default_read_is_cheap(Path::new(path), MAX_DEFAULT_READ_ENTRIES);
+                    if !cheap {
+                        eprintln!(
+                            "agent-evolution: sandbox: skipping default read grant {path}: more than \
+                             {MAX_DEFAULT_READ_ENTRIES} entries; add it to sandboxAccess.read to \
+                             grant it explicitly"
+                        );
+                    }
+                    cheap
+                })
+                .collect(),
+        }
     };
     let write = match &cfg.sandbox_access.write {
         Some(explicit) => expand_all(explicit, home.as_deref()),
@@ -326,7 +332,15 @@ mod tests {
         let grants = effective(&cfg);
         assert!(grants.allow_net, "an explicit true must be honoured");
         // And it does not disturb the paths: one member's presence is not a
-        // statement about the other two.
+        // statement about the other two. On Windows the write-restricted token
+        // does not confine reads, so `effective` deliberately returns no read
+        // grants; on the platforms that do confine reads the defaults survive.
+        #[cfg(windows)]
+        assert!(
+            grants.read.is_empty(),
+            "Windows reads are unconfined, so no read grant should be resolved"
+        );
+        #[cfg(not(windows))]
         assert!(
             !grants.read.is_empty(),
             "the default read grants must survive `network: true`"

@@ -24,8 +24,12 @@ mod noop;
 mod resolve;
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 #[path = "platform/appcontainer.rs"]
 mod appcontainer;
+#[cfg(target_os = "windows")]
+#[path = "platform/windows_acl.rs"]
+mod windows_acl;
 #[cfg(target_os = "windows")]
 #[path = "platform/job_windows.rs"]
 mod job_windows;
@@ -370,27 +374,34 @@ fn current_platform() -> &'static dyn Platform {
     &unsupported::PLATFORM
 }
 
-/// The child side of the Landlock enforcer and of the Windows AppContainer
+/// The child side of the Landlock enforcer and of the Windows restricted-token
 /// enforcer, and a no-op everywhere else.
 ///
 /// The harness's `main` must call this as its first statement. When the process
 /// was started as a wrapper, this does not return: on Linux it restricts the
 /// current thread and replaces the process image with the real command; on
-/// Windows it starts the real command inside an AppContainer, waits for it, and
-/// exits with its status (a primary token cannot be lowered in place, so there is
-/// no exec that could carry the container).
+/// Windows it creates the write-restricted token, starts the real command with
+/// `CreateProcessAsUserW`, waits for it, and exits with its status (a primary
+/// token cannot be lowered in place, so there is no exec that could carry it).
 pub fn maybe_exec_helper() {
     #[cfg(target_os = "linux")]
     linux::maybe_exec_helper();
     #[cfg(target_os = "windows")]
-    if let Some(code) = appcontainer::helper_code() {
+    if let Some(code) = windows_acl::helper_code() {
         std::process::exit(code);
     }
 }
 
-/// Whether this host can actually install an AppContainer. Consulted by the
-/// Windows enforcer so `support()` describes the machine, not a constant, and by
-/// `agent-evolution doctor`.
+/// Whether this host can create the Windows write-restricted token. Consulted by
+/// the Windows enforcer so `support()` describes the machine, not a constant, and
+/// by `agent-evolution doctor`.
+#[cfg(target_os = "windows")]
+pub fn windows_acl_available() -> bool {
+    windows_acl::available()
+}
+
+/// Legacy AppContainer probe. The runtime no longer uses AppContainer; this stays
+/// for the cleanup command that removes profiles left by older builds.
 #[cfg(target_os = "windows")]
 pub fn appcontainer_available() -> bool {
     appcontainer::available()
@@ -679,17 +690,15 @@ mod tests {
     }
 
     /// Enforcement may be claimed only when the mechanism behind it exists on this
-    /// host. This used to be `assert!(!support.enforced)` — the honest answer while the
-    /// Windows side enforced nothing. Now that an AppContainer is the mechanism, the
-    /// invariant is the one that matters: no claim without the thing that backs it.
+    /// host. On Windows the mechanism is the write-restricted token.
     #[test]
     fn enforcement_is_claimed_only_when_the_mechanism_exists() {
         let support = available();
         #[cfg(target_os = "windows")]
         assert_eq!(
             support.enforced,
-            appcontainer_available(),
-            "windows must claim enforcement exactly when an AppContainer can be built"
+            windows_acl_available(),
+            "windows must claim enforcement exactly when a restricted token can be built"
         );
         // Whatever the host, a claim of enforcement that contains nothing would be
         // the kind of lie a fail-closed sandbox exists to avoid.

@@ -1,14 +1,15 @@
 //! Behaviour tests for the sandbox crate on the host that runs them.
 //!
-//! The mode matrix is asserted against the real platform. On this Windows host an
-//! AppContainer makes `read-only` and `workspace-write` both enforceable, and the
-//! job object adds the process tree and memory caps on top. The measured job-object
-//! tests start the helper binary so a grandchild is a real grandchild, not a mock.
+//! The mode matrix is asserted against the real platform. On this Windows host a
+//! write-restricted token plus a Low integrity label makes `read-only` and
+//! `workspace-write` enforceable for writes, and the job object adds the process
+//! tree and memory caps on top. The measured job-object tests start the helper
+//! binary so a grandchild is a real grandchild, not a mock.
 //!
-//! Every child here runs inside the container, so a path it writes has to be a path
-//! the container may write: the markers live in the workspace, and the program
-//! itself is copied into the workspace first, because a binary under the build
-//! directory is not readable from inside a package identity.
+//! Every child here runs inside the sandbox, so a path it writes has to be a path
+//! the sandbox may write: the markers live in the workspace, and the program
+//! itself is copied into the workspace first, because the build directory is
+//! outside the granted root.
 //!
 //! Each test gets its own scratch directory. Sharing one would make the profile
 //! (named after the workspace) and the copied helper common property, and two tests
@@ -32,7 +33,13 @@ fn scratch(name: &str) -> PathBuf {
     // workspace path, so a stable path keeps the grants (and the profile) across
     // runs: a random one would pay the one-time ACL cost of its ancestors every
     // single run, which measured tens of seconds per directory.
-    let path = std::env::temp_dir()
+    // `%TEMP%` carries hundreds of inherited AppContainer ACEs on this host,
+    // and a Low restricted token cannot create files under it even with an
+    // Everyone full-control ACE. `%LOCALAPPDATA%` does not carry that ACL.
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = base
         .join("agent-evolution-sandbox-it")
         .join(name);
     let _ = std::fs::remove_dir_all(&path);
@@ -55,8 +62,8 @@ fn helper() -> &'static str {
     env!("CARGO_BIN_EXE_agent-evolution-sandbox-helper")
 }
 
-/// The helper as the *container* sees it: a copy inside the workspace, because a
-/// package identity may not read the build directory it was started from.
+/// The helper as the *sandbox* sees it: a copy inside the workspace, because the
+/// build directory is outside the granted root and may not be writable.
 #[cfg(windows)]
 fn contained_helper(workspace: &Path) -> String {
     let source = Path::new(helper());
@@ -114,17 +121,20 @@ fn invalid_spec_is_an_invalid_error() {
 #[cfg(windows)]
 #[test]
 fn windows_mode_matrix_on_this_host() {
-    // The claim and the mechanism must agree. Before the AppContainer landed this
-    // test asserted `!support.filesystem` — the honest answer while the job object
-    // was the whole story — and a Windows box without package identities still has
-    // to say exactly that.
+    // The claim and the mechanism must agree. The Windows backend is a
+    // write-restricted token, not an AppContainer; a host that cannot create
+    // one has to say filesystem=false rather than claim a boundary.
     let support = available();
     assert_eq!(
         support.filesystem,
-        agent_evolution_sandbox::appcontainer_available(),
-        "filesystem containment must be claimed exactly when a container can be built"
+        agent_evolution_sandbox::windows_acl_available(),
+        "filesystem containment must be claimed exactly when a restricted token can be built"
     );
     assert!(support.process_tree, "job objects always contain the tree");
+    assert!(
+        !support.network,
+        "the restricted-token backend does not confine network I/O"
+    );
 
     let workspace = scratch("matrix");
     if !support.filesystem {
@@ -141,13 +151,14 @@ fn windows_mode_matrix_on_this_host() {
         return;
     }
 
-    assert!(support.network, "capabilities name the network");
     let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None)
         .expect("workspace-write is enforcible");
     let installed = enforcer.support();
     assert!(installed.enforced);
     assert!(installed.filesystem);
     assert!(installed.process_tree);
+    assert!(!installed.network);
+    assert!(installed.detail.contains("NOT confined"));
     assert!(enforcer.close().is_ok());
 
     let read_only =
@@ -306,321 +317,143 @@ fn windows_abort_apply_releases_the_queued_job() {
     let _ = child.wait();
 }
 
-/// Run the contained helper in `connect` mode against `address` and return what it
-/// wrote into its marker: `connected`, or `refused: <kind>`.
-#[cfg(windows)]
-fn connect_outcome(spec: Spec, workspace: &Path, address: &str, name: &str) -> String {
-    let marker = marker(workspace, name);
-    let enforcer = new(spec, None).expect("install");
-    let mut command = std::process::Command::new(contained_helper(workspace));
-    command.args(["connect", address, marker.to_str().expect("marker path")]);
-    enforcer.apply(&mut command).expect("apply");
-    let mut child = command.spawn().expect("spawn");
-    enforcer.after_start(child.id()).expect("adopt");
-    assert!(
-        wait_for(&marker, Duration::from_secs(30)),
-        "the contained child never reported a connect result"
-    );
-    let outcome = std::fs::read_to_string(&marker).expect("read marker");
-    let _ = enforcer.close();
-    let _ = child.kill();
-    let _ = child.wait();
-    outcome
-}
-
-/// Whether this *host* (outside any sandbox) can open a TCP connection to `address`.
-///
-/// The positive half of [`windows_network_follows_the_spec_switch`] needs a target
-/// that is reachable at all; a machine behind a network that drops it cannot tell a
-/// working capability grant from a dead route, and inventing a pass there would be a
-/// fixture that changes what is asserted.
-#[cfg(windows)]
-fn host_reaches(address: &str) -> bool {
-    std::net::TcpStream::connect_timeout(
-        &address.parse().expect("socket address"),
-        Duration::from_secs(3),
-    )
-    .is_ok()
-}
-
 #[cfg(windows)]
 #[test]
-fn windows_network_is_absent_without_the_capability() {
-    // A listener on loopback is the cheapest target, and an AppContainer without
-    // `internetClient` may not reach it either: Windows treats loopback as network.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let address = listener.local_addr().expect("listener address").to_string();
-
-    let workspace = scratch("network");
-    let marker = marker(&workspace, "network");
-
-    let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
-    assert!(
-        enforcer.support().detail.contains("no capability"),
-        "the spec under test must not grant the network: {}",
-        enforcer.support().detail
-    );
-    let mut command = std::process::Command::new(contained_helper(&workspace));
-    command.args(["connect", &address, marker.to_str().expect("marker path")]);
-    enforcer.apply(&mut command).expect("apply");
-    let mut child = command.spawn().expect("spawn");
-    enforcer.after_start(child.id()).expect("adopt");
-
-    assert!(
-        wait_for(&marker, Duration::from_secs(20)),
-        "the contained child never reported a connect result"
-    );
-    let outcome = std::fs::read_to_string(&marker).expect("read marker");
-    assert!(
-        outcome.starts_with("refused"),
-        "a contained child reached {address} with no network capability: {outcome}"
-    );
-
-    let _ = enforcer.close();
-    let _ = child.kill();
-    let _ = child.wait();
-    drop(listener);
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_network_follows_the_spec_switch() {
-    // `Spec::allow_net` has to change behaviour, not only the support string. This
-    // test runs the same contained child against the same targets twice, and the only
-    // difference between the runs is the switch.
-    //
-    // Measured on this host (2026-11-18, Windows 11, job object + AppContainer):
-    //   * loopback 127.0.0.1 with `allow_net: false` → `refused: timed out`
-    //   * 8.8.8.8:53 with `allow_net: false` → `refused: permission denied`
-    //   * 8.8.8.8:53 with `allow_net: true`  → `connected`
-    // Loopback stays refused even with the capability: reaching it also needs a
-    // loopback exemption (`NetworkIsolationSetAppContainerConfig` in Firewallapi.dll,
-    // administrator, process-wide), which this crate deliberately does not create, so
-    // loopback is only usable as the deny direction here.
-    if !agent_evolution_sandbox::appcontainer_available() {
-        eprintln!("SKIPPED: no AppContainer identity on this host, so nothing to grant");
-        return;
-    }
-
-    let workspace = scratch("network-switch");
-
-    // First, the two support strings. Cheap, deterministic, and they prove the switch
-    // reached the platform layer rather than being dropped between spec and enforcer.
-    let denied_enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
-    let denied_detail = denied_enforcer.support().detail.clone();
-    assert!(
-        denied_detail.contains("no capability, so no outbound sockets"),
-        "a spec with the network off must say so: {denied_detail}"
-    );
-    let _ = denied_enforcer.close();
-
-    let mut granted_spec = spec_in(Mode::WorkspaceWrite, &workspace);
-    granted_spec.allow_net = true;
-    let granted_enforcer = new(granted_spec, None).expect("install");
-    let granted_detail = granted_enforcer.support().detail.clone();
-    assert!(
-        granted_detail.contains("internetClient capability allows outbound sockets"),
-        "a spec with the network on must say so: {granted_detail}"
-    );
-    let _ = granted_enforcer.close();
-
-    // Loopback, switch off: refused. Windows counts loopback as network, and no
-    // exemption is installed here, so this direction is observable.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let loopback = listener.local_addr().expect("listener address").to_string();
-    let refused = connect_outcome(
-        spec_in(Mode::WorkspaceWrite, &workspace),
-        &workspace,
-        &loopback,
-        "switch-loopback",
-    );
-    assert!(
-        refused.starts_with("refused"),
-        "a contained child with the network off reached {loopback}: {refused}"
-    );
-    drop(listener);
-
-    // Then the discriminating pair: one public target, both directions. A plain DNS
-    // port rather than a named host, so the probe needs no resolver of its own.
-    //
-    // The pair is retried because this test crosses the real network: on this host one
-    // run reported `refused: host unreachable` for the granted case while the plain
-    // host connection to the same address had just succeeded — a transient route, not
-    // a policy decision. `host_reaches` is re-measured per attempt, so a skipped host
-    // is reported as a skip and never mistaken for a denial. The requirement is the
-    // discrimination itself: with the host able to reach the target, the child without
-    // the capability is refused and the child with it connects. A `permission denied`
-    // on the granted run is a real failure and never retried away.
-    const PUBLIC_TARGET: &str = "8.8.8.8:53";
-    let mut attempts: Vec<String> = Vec::new();
-    let mut success = false;
-    for attempt in 1..=3 {
-        if !host_reaches(PUBLIC_TARGET) {
-            eprintln!(
-                "SKIPPED: this host cannot reach {PUBLIC_TARGET}, so a capability \
-                 grant is unobservable"
-            );
-            return;
-        }
-        let denied = connect_outcome(
-            spec_in(Mode::WorkspaceWrite, &workspace),
-            &workspace,
-            PUBLIC_TARGET,
-            "switch-denied",
-        );
-        let mut granted = spec_in(Mode::WorkspaceWrite, &workspace);
-        granted.allow_net = true;
-        let connected = connect_outcome(granted, &workspace, PUBLIC_TARGET, "switch-granted");
-        attempts.push(format!(
-            "attempt {attempt}: deny={denied} grant={connected}"
-        ));
-        if denied.starts_with("refused") && connected == "connected" {
-            success = true;
-            break;
-        }
-        assert!(
-            !connected.contains("permission denied"),
-            "the internetClient capability was not granted to a spec with allow_net: \
-             true: {attempts:?}"
-        );
-    }
-    assert!(
-        success,
-        "with the network on the child never reached {PUBLIC_TARGET} while this host could: \
-         {attempts:?}"
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_reads_are_granted_only_where_asked() {
-    // An AppContainer starts with nothing readable, so a tool cannot even open its
-    // own `~/.gitconfig` unless the host grants that path. This test proves the grant
-    // is what makes the difference: the same child, the same directory, one spec with
-    // the grant and one without.
-    //
-    // The granted file also sits three directories down, none of them granted on its
-    // own: reaching it means walking those components, which is why the grant has to
-    // include traverse on the ancestors. A real `git` failed with
-    // `failed to stat 'C:/Users/.../AppData/Local': Permission denied` until it did.
-    //
-    // This is the one test that pays Windows' one-time price: rewriting the DACL of a
-    // big directory above %TEMP% re-evaluates inheritance across its whole subtree
-    // (9-32 s per level, measured). It is paid once per machine because the paths and
-    // therefore the identity are stable, and every later run is milliseconds.
+fn windows_reads_are_not_confined() {
+    // `WRITE_RESTRICTED` intersects writes only. A child must still be able to
+    // read its own toolchain, `~/.gitconfig`, and the repository it is editing.
     let workspace = scratch("reads");
     let outside = scratch("reads-outside");
-    let deep = outside.join("a").join("b").join("c");
-    std::fs::create_dir_all(&deep).expect("create deep directory");
-    let allowed = deep.join("allowed.txt");
-    let withheld = outside.join("withheld.txt");
-    std::fs::write(&allowed, "allowed-contents").expect("write allowed file");
-    std::fs::write(&withheld, "withheld-contents").expect("write withheld file");
+    let allowed = outside.join("allowed.txt");
+    std::fs::write(&allowed, "outside-contents").expect("write outside file");
 
-    let run = |path: &Path, granted: bool, name: &str| -> String {
-        let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
-        if granted {
-            spec.extra_read = vec![path.display().to_string()];
-        }
-        let enforcer = new(spec, None).expect("install");
-        let marker = marker(&workspace, name);
+    let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
+    let marker = marker(&workspace, "read-outside");
+    let mut command = std::process::Command::new(contained_helper(&workspace));
+    command.args([
+        "read",
+        allowed.to_str().expect("read path"),
+        marker.to_str().expect("marker path"),
+    ]);
+    enforcer.apply(&mut command).expect("apply");
+    let mut child = command.spawn().expect("spawn");
+    enforcer.after_start(child.id()).expect("adopt");
+    assert!(
+        wait_for(&marker, Duration::from_secs(20)),
+        "the contained child never reported a read result"
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read marker");
+    assert!(
+        outcome.starts_with("read: outside-contents"),
+        "reads outside the workspace are supposed to stay unconfined: {outcome}"
+    );
+    let _ = enforcer.close();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_writes_outside_the_workspace_are_denied() {
+    let workspace = scratch("write-denied");
+    let outside = scratch("write-denied-outside");
+    let denied = outside.join("should-not-exist.txt");
+    let allowed = marker(&workspace, "write-inside");
+
+    let run = |path: &Path| -> bool {
+        let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
         let mut command = std::process::Command::new(contained_helper(&workspace));
-        command.args([
-            "read",
-            path.to_str().expect("read path"),
-            marker.to_str().expect("marker path"),
-        ]);
+        command.args(["write", path.to_str().expect("write path")]);
         enforcer.apply(&mut command).expect("apply");
         let mut child = command.spawn().expect("spawn");
         enforcer.after_start(child.id()).expect("adopt");
-        // Generous on purpose: the first run on a machine pays Windows' one-time
-        // inheritance re-evaluation for the directories above %TEMP% (tens of seconds
-        // each). Stable paths mean that cost is paid once, then runs are milliseconds.
-        assert!(
-            wait_for(&marker, Duration::from_secs(300)),
-            "the contained child never reported a read result"
-        );
-        let outcome = std::fs::read_to_string(&marker).expect("read marker");
+        let status = child.wait().expect("wait");
         let _ = enforcer.close();
-        let _ = child.kill();
-        let _ = child.wait();
-        outcome
+        status.success()
     };
 
-    let granted = run(&allowed, true, "granted");
     assert!(
-        granted.starts_with("read: allowed-contents"),
-        "a granted path was still unreadable: {granted}"
+        !run(&denied),
+        "a write outside the workspace succeeded: {}",
+        denied.display()
     );
-
-    let ungranted = run(&withheld, false, "ungranted");
+    assert!(!denied.exists(), "the denied write created a file anyway");
     assert!(
-        ungranted.starts_with("denied"),
-        "an ungranted path outside the workspace was readable: {ungranted}"
+        run(&allowed),
+        "a write inside the workspace was denied: {}",
+        allowed.display()
     );
 }
 
 #[cfg(windows)]
 #[test]
-fn a_fresh_workspace_does_not_pay_the_ancestors_again() {
-    // The traverse ACEs on the directories above %TEMP% used to name each workspace's
-    // own package SID, which is derived from the workspace path: every new workspace
-    // rewrote those DACLs before its first command could run (12 s + 21 s + 28 s
-    // measured, 70-90 s in total). They now name a capability every container this
-    // crate starts carries, so the rewrite is paid once per machine.
-    //
-    // This is the acceptance test for that claim, and it is a timing test on purpose:
-    // the bug was a pause, not a wrong answer. The bound is loose enough for a loaded
-    // machine (one container start) and far below what a second rewrite costs.
-    let outside = scratch("shared-traverse-outside");
-    let deep = outside.join("a").join("b").join("c");
-    std::fs::create_dir_all(&deep).expect("create deep directory");
-    let allowed = deep.join("allowed.txt");
-    std::fs::write(&allowed, "shared-contents").expect("write allowed file");
+fn windows_existing_files_are_writable() {
+    // Files that existed before the sandbox was installed must become writable.
+    // The root grant is inheritable, but Windows does not propagate the Low label
+    // through a second security-descriptor call, so the backend labels the
+    // existing tree explicitly when it had to add the user's FullControl ACE.
+    let workspace = scratch("existing");
+    let flat = workspace.join("existing.txt");
+    let nested_dir = workspace.join("nested").join("deep");
+    std::fs::create_dir_all(&nested_dir).expect("create nested directory");
+    let nested = nested_dir.join("nested.txt");
+    std::fs::write(&flat, "before").expect("create existing file");
+    std::fs::write(&nested, "nested-before").expect("create nested file");
 
-    let run = |workspace: &Path, name: &str| -> (String, Duration) {
-        let mut spec = spec_in(Mode::WorkspaceWrite, workspace);
-        spec.extra_read = vec![allowed.display().to_string()];
-        let enforcer = new(spec, None).expect("install");
-        let marker = marker(workspace, name);
-        let mut command = std::process::Command::new(contained_helper(workspace));
-        command.args([
-            "read",
-            allowed.to_str().expect("read path"),
-            marker.to_str().expect("marker path"),
-        ]);
+    let run = |path: &Path| -> bool {
+        let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
+        let mut command = std::process::Command::new(contained_helper(&workspace));
+        command.args(["write", path.to_str().expect("write path")]);
         enforcer.apply(&mut command).expect("apply");
-        let started = Instant::now();
         let mut child = command.spawn().expect("spawn");
         enforcer.after_start(child.id()).expect("adopt");
-        if !wait_for(&marker, Duration::from_secs(300)) {
-            panic!("the contained child never reported a read result");
-        }
-        let elapsed = started.elapsed();
-        let outcome = std::fs::read_to_string(&marker).expect("read marker");
+        let status = child.wait().expect("wait");
         let _ = enforcer.close();
-        let _ = child.kill();
-        let _ = child.wait();
-        (outcome, elapsed)
+        status.success()
     };
 
-    let first = scratch("shared-traverse-first");
-    let (first_outcome, first_elapsed) = run(&first, "first");
-    assert!(
-        first_outcome.starts_with("read: shared-contents"),
-        "a granted path was unreadable from the first workspace: {first_outcome}"
+    assert!(run(&flat), "an existing top-level file stayed read-only");
+    assert_eq!(std::fs::read_to_string(&flat).expect("read flat"), "written");
+    assert!(run(&nested), "an existing nested file stayed read-only");
+    assert_eq!(
+        std::fs::read_to_string(&nested).expect("read nested"),
+        "written"
     );
+}
 
-    let second = scratch("shared-traverse-second");
-    let (second_outcome, elapsed) = run(&second, "second");
+#[cfg(windows)]
+#[test]
+fn windows_temp_is_private_and_writable() {
+    // The child's TMP/TEMP point at a per-run scratch directory under
+    // %LOCALAPPDATA%, never the ambient %TEMP% (whose inherited AppContainer
+    // ACEs make it unwritable under a Low token).
+    let workspace = scratch("temp");
+    let marker = marker(&workspace, "temp");
+
+    let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
+    spec.extra_write = vec![std::env::temp_dir().display().to_string()];
+    let enforcer = new(spec, None).expect("install");
+    let mut command = std::process::Command::new(contained_helper(&workspace));
+    command.args(["temp", marker.to_str().expect("marker path")]);
+    enforcer.apply(&mut command).expect("apply");
+    let mut child = command.spawn().expect("spawn");
+    enforcer.after_start(child.id()).expect("adopt");
     assert!(
-        second_outcome.starts_with("read: shared-contents"),
-        "a granted path was unreadable from the second workspace: {second_outcome}"
+        wait_for(&marker, Duration::from_secs(20)),
+        "the contained child never reported a temp result"
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read marker");
+    assert!(
+        outcome.contains("agent-evolution-scratch"),
+        "the child did not get a private scratch TEMP: {outcome}"
     );
     assert!(
-        elapsed < Duration::from_secs(5),
-        "a fresh workspace paid the ancestor DACLs again: {elapsed:?}, and the first workspace took {first_elapsed:?}"
+        outcome.starts_with("wrote:"),
+        "the child could not write its private TEMP: {outcome}"
     );
+    let _ = enforcer.close();
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(windows)]

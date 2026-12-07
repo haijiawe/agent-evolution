@@ -86,6 +86,18 @@ fn main() {
                 std::process::exit(3);
             }
         }
+        "temp" => {
+            // Report where TMP/TEMP actually point and whether that directory is
+            // writable. The sandbox rewrites both variables to its private scratch
+            // root before spawning the child.
+            let directory = std::env::temp_dir();
+            let path = directory.join("temp-marker.txt");
+            let outcome = match std::fs::write(&path, b"temp-ok") {
+                Ok(()) => format!("wrote: {}", path.display()),
+                Err(error) => format!("denied: {}: {error}", path.display()),
+            };
+            let _ = std::fs::write(&args[2], outcome);
+        }
         "connect" => {
             // Network containment is only observable from inside: the test listens
             // on loopback, and this child reports whether the connect was allowed.

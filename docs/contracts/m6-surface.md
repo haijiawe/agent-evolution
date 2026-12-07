@@ -102,6 +102,12 @@ func Available() Support
 
 ### 平台实现与诚实标注
 
+> **2026-12-08 修订**：Windows 后端已从 AppContainer 换成
+> `WRITE_RESTRICTED` 受限令牌 + Low 完整性标签（`platform/windows_acl.rs`）。
+> 下表与后面的 AppContainer 段落保留的是已退役 Go 树的历史契约，不再是当前行为；
+> 当前行为以 `crates/sandbox/README.md` 为准：只限制写，读、网络和进程可见性不限制，
+> `Support.network` 必须是 `false`。
+
 | 平台 | 文件 | 手段 | 状态 |
 | --- | --- | --- | --- |
 | Windows | `windows.go` | 两层环：Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`、`JOB_OBJECT_LIMIT_PROCESS_MEMORY`、`JOB_OBJECT_LIMIT_ACTIVE_PROCESS`、`JOB_OBJECT_LIMIT_JOB_MEMORY`；`AssignProcessToJobObject` 在 `cmd.Start` 之后由 `exec` 回调）+ AppContainer（`CreateAppContainerProfile` 得到 package SID，给它一条继承式 ACE 授予 workspace 写权限，用 `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` 在容器里起进程；`allow_net` 才追加 `internetClient` 能力）；因为 `CreateProcessW` 的 attribute list 无法由 `std::process::Command` 表达，`Apply` 把命令改写成 `agent-evolution <program> <args…>`，wrapper 在 `main` 第一句回答 `maybe_exec_helper()` | **本机实测**（写工作区成功、写同级目录被 OS 拒绝、无能力时 loopback 连接被拒） |

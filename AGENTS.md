@@ -27,7 +27,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | L0 | `crates/core` | 事件信封、id、规范 JSON、错误种类、摘要 |
 | L0 | `crates/config` | 配置文件、home 目录、默认值、校验 |
 | L1 | `crates/exec` | 起进程、杀进程树、沙箱钩子 |
-| L1 | `crates/sandbox` | job object / Landlock / sandbox-exec / AppContainer |
+| L1 | `crates/sandbox` | job object / Landlock / sandbox-exec / write-restricted token |
 | L1 | `crates/mcp` | MCP 客户端：stdio 与 HTTP 两种传输 |
 | L1 | `crates/skill` | 技能发现、frontmatter、扫描 |
 | L1 | `crates/net` | HTTP GET/POST、TLS 根证书、HTML→文本 |

@@ -1,4 +1,4 @@
-//! Windows containment: an AppContainer inside a job object.
+//! Windows containment: a write-restricted token inside a job object.
 //!
 //! Two rings, and each answers a question the other cannot.
 //!
@@ -6,20 +6,17 @@
 //!   kills every process in the job when its last handle closes
 //!   (KILL_ON_JOB_CLOSE), and it caps commit memory per process, commit memory for
 //!   the whole job, and the number of live processes.
-//! * The **AppContainer** (`appcontainer.rs`) owns what the process may touch: the
-//!   token carries a package SID that holds no rights except the ACEs granted to
-//!   it by name, plus whatever capabilities name a network scope.
-//!
-//! No job-object flag can name a directory, and no AppContainer can guarantee that
-//! a grandchild dies with its parent, so neither is decoration. What is still not
-//! covered is spelled out in `support()`: the container bounds writes to the paths
-//! we granted, and the job bounds lifetime.
+//! * The **restricted token** (`windows_acl.rs`) owns writes: a
+//!   `WRITE_RESTRICTED` token intersects the child's write access with the
+//!   workspace and private-temp capability SIDs. Reads, network and process
+//!   visibility are not restricted; `support()` says so instead of claiming a
+//!   boundary the kernel was not given.
 //!
 //! Because a primary token cannot be lowered in place, the restriction is installed
 //! by re-executing the harness as a wrapper and letting *it* start the real command
-//! inside the container — the same shape `linux.rs` uses for Landlock. The wrapper
-//! is adopted into this execution's job before it runs, so the container's child is
-//! born inside the job.
+//! with the restricted token — the same shape `linux.rs` uses for Landlock. The
+//! wrapper is adopted into this execution's job before it runs, so the restricted
+//! child is born inside the job.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -27,11 +24,11 @@ use std::sync::Mutex;
 
 use agent_evolution_core::{Error, ErrorKind, Result as CoreResult};
 
-use crate::appcontainer::{self, WrapperSpec, HELPER_ENV};
 use crate::job_windows::{
     self, close_handle, create_job, empty_limits_error, format_bytes, set_limits, Limits,
     CREATE_SUSPENDED, DEFAULT_LIMITS,
 };
+use crate::windows_acl::{self, WrapperSpec, HELPER_ENV};
 use crate::{Enforcer, Spec, Support, ERR_CLOSED, ERR_UNAVAILABLE};
 
 pub(crate) static PLATFORM: WindowsPlatform = WindowsPlatform;
@@ -40,45 +37,41 @@ pub(crate) struct WindowsPlatform;
 
 impl crate::Platform for WindowsPlatform {
     fn support(&self) -> Support {
-        // A machine that cannot create a package profile must say so here rather
-        // than at the first command, so `agent-evolution doctor` and the refusal agree.
-        if !appcontainer::available() {
+        if !windows_acl::available() {
             return Support {
                 filesystem: false,
                 network: false,
                 process_tree: true,
                 enforced: false,
-                detail: format!(
-                    "windows: no AppContainer is available for this process, so only the job object \
-                     applies — process tree, per-process and per-job commit memory and a \
-                     process-count cap. Filesystem and network are NOT confined, so read-only \
-                     is refused and workspace-write reports filesystem=false rather than \
-                     silently downgrading to 'process limits only'{}",
-                    appcontainer::unavailable_hint()
-                ),
+                detail: "windows: no restricted-token backend is available for this process, so only \
+                         the job object applies — process tree, per-process and per-job commit memory \
+                         and a process-count cap. Filesystem and network are NOT confined, so \
+                         read-only is refused and workspace-write reports filesystem=false rather \
+                         than silently downgrading to 'process limits only'"
+                    .to_string(),
             };
         }
         Support {
             filesystem: true,
-            network: true,
+            // `WRITE_RESTRICTED` intersects writes only. There is no package
+            // capability and no network namespace here; claiming network confinement
+            // would be a lie.
+            network: false,
             process_tree: true,
             enforced: true,
-            detail: "windows: AppContainer available (write access is granted to the workspace by \
-                     package SID; no internetClient capability means no outbound sockets) inside a \
-                     job object that owns lifetime and memory"
+            detail: "windows: write-restricted token (workspace and private temp only; reads, \
+                     network and process visibility are NOT confined) inside a job object that \
+                     owns lifetime and memory"
                 .to_string(),
         }
     }
 
     fn install(&self, spec: &Spec, _logger: &dyn crate::Logger) -> CoreResult<Box<dyn Enforcer>> {
-        if !appcontainer::available() {
-            // Unreachable through `new` — `support()` already refused — but the
-            // contract is "a platform that claims a capability and cannot install it
-            // is an error, never a silent downgrade", so the branch is spelled out.
+        if !windows_acl::available() {
             return Err(Error::new(
                 ErrorKind::Refused,
-                "sandbox: windows: this host cannot create an AppContainer, so the requested mode \
-                 cannot be enforced",
+                "sandbox: windows: this host cannot create a restricted token, so the requested \
+                 mode cannot be enforced",
             ));
         }
         let self_path = match spec.wrapper.as_deref() {
@@ -172,30 +165,25 @@ impl JobEnforcer {
 
 impl Enforcer for JobEnforcer {
     fn name(&self) -> &str {
-        "windows-job-object+appcontainer"
+        "windows-job-object+acl-restricted-token"
     }
 
     fn support(&self) -> Support {
         Support {
             filesystem: true,
-            network: true,
+            network: false,
             process_tree: true,
             enforced: true,
             detail: format!(
-                "windows: AppContainer (package SID, {} write access to the workspace, {} outbound \
-                 sockets, {} extra read and {} extra write paths) inside a job object (process tree \
-                 via KILL_ON_JOB_CLOSE, process memory {}, job memory {}, active processes {})",
+                "windows: write-restricted token ({} write to the workspace; reads, network and \
+                 process visibility are NOT confined; {} extra write paths; extra_read is ignored \
+                 because reads are unrestricted) inside a job object (process tree via \
+                 KILL_ON_JOB_CLOSE, process memory {}, job memory {}, active processes {})",
                 if self.spec.mode == "workspace-write" {
                     "read and"
                 } else {
                     "no"
                 },
-                if self.spec.allow_net {
-                    "internetClient capability allows"
-                } else {
-                    "no capability, so no"
-                },
-                self.spec.extra_read.len(),
                 self.spec.extra_write.len(),
                 format_bytes(self.limits.process_memory_bytes),
                 format_bytes(self.limits.job_memory_bytes),
@@ -239,14 +227,14 @@ impl Enforcer for JobEnforcer {
 
         // The confinement is installed by the wrapper, which is why the command is
         // rewritten here rather than merely flagged: a primary token cannot be
-        // lowered in place, so the only way to hand a child an AppContainer token is
+        // lowered in place, so the only way to hand a child a restricted token is
         // to have a process start it. The wrapper is what lands in the job and is
         // resumed above; its child inherits the job, so the tree still dies whole.
         let payload = serde_json::to_string(&spec).map_err(|error| {
             let _ = close_handle(job);
             Error::new(
                 ErrorKind::Invalid,
-                format!("sandbox: windows: cannot encode the container spec: {error}"),
+                format!("sandbox: windows: cannot encode the ACL spec: {error}"),
             )
         })?;
         command.env(HELPER_ENV, payload);
