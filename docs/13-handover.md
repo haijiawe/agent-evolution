@@ -189,7 +189,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 原来只有截断：超限就丢中间，模型再也拿不回被丢掉的部分。现在大输出会整份落到磁盘上，transcript 里留开头和一句指路。
 
 - **落点**：`crates/tool/src/executor.rs` 的 `spill`，在 `Executor::run` 里**截断之前**调用——截断之后就没有原文可写了。文件是 `<工作区>/.agent-evolution/spill/<callId>-<毫秒>.txt`，transcript 里是前 4 KiB 加一句「完整内容在 `…`，用 fs_read 分页读」，meta 记 `spillPath` 与 `spillBytes`。
-- **为什么必须在工作区内**：`fs_read` 对工作区外的路径一律以 `outside_workspace` 拒绝（`crates/tool/src/builtin/fs.rs` 的 `resolve_path`）。把原文写进数据目录更干净，但模型读不到——给一个读不到的引用等于没给。
+- **为什么必须在工作区内**：`fs_read` 对工作区外的路径一律以 `outside_workspace` 拒绝（`crates/tool/src/builtin/files/fs.rs` 的 `resolve_path`）。把原文写进数据目录更干净，但模型读不到——给一个读不到的引用等于没给。
 - **写盘失败不撒谎**：保留完整输出，meta 记 `spillError`，不写 `spillPath`。错误输出根本不落盘：错误本来就短，搬进文件只会让失败更难读。
 - **教训（这里已经踩过一次）**：`spill` 的预览按**字符边界**切（`head()`），不能按字节切——半个中文字符不是文本。
 - **测试**：`crates/tool/src/lib.rs` 3 条 —— 5 KB 输出落盘且文件逐字节相同、引用路径能在工作区里读回；500 字节输出低于阈值时连 `.agent-evolution/spill` 目录都不建；工作区被占成一个普通文件时保留 5 KB 原文并记 `spillError`。`cargo test -p agent-evolution-tool --lib` 105 passed。
@@ -214,7 +214,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 - **空问题与空答案不是同一件事**：空问题直接 `bad arguments` 拒掉、不送达宿主；空答案是答案（返回 `the user answered without typing anything`），因为交给循环会把空输出换成 `(no output)`，等于替人编了一句话。宿主失败时带 `ask_unanswered` 码，错误文字就是宿主的原话（`no answer in 600s` / `the question was skipped` / `stdin closed`），模型只能对具体原因行动。
 - **前端按工具名分支**：审批框看到 `ask_user` 就换成「代理在问你」，按钮是「回答 / 不回答」，备注框变成必填，空回答不许提交。协议层 `PendingApproval` 没有 `kind` 字段，所以判据是工具名而不是 payload 里的成员——读者不该为一个可选成员赌上界面。
 - **真机**：假 provider 在 8899 上对第一轮请求回一个 `ask_user` 调用，浏览器里发出「请告诉我迁移该用哪个数据库」→ 对话框标题「代理在问你」，按钮「回答 / 不回答」，备注框标「回答（必填）」。空回答点「回答」被前端拦下（`请先写下回答，再提交。`），不产生网络请求。填 `postgres，读副本` 提交后对话框关闭，模型第二次请求里拿到的工具结果就是这句话；会话日志逐条为 `tool/call` → `approval/request{kind:"question"}` → `approval/decision{decision:"allow",note:"postgres，读副本"}` → `tool/result{ok:true,output:"postgres，读副本",meta.durationMs:1815}`。另一轮点「不回答」→ `approval/decision{decision:"deny"}`（无 note）→ `tool/result{ok:false,code:"ask_unanswered",output:"ask_user: the user did not answer"}`，回合照常结束。12 条浏览器断言 + 11 条（拒绝路径）全 PASS；截图 `D:\tmp-shots\shell\ask-01-dialog.png`、`ask-02-empty-answer.png`、`ask-03-answered.png`、`ask-04-denied.png`。
-- **测试**：`crates/tool/src/builtin/ask.rs` 4 条单测（答案原样、空答案仍成功、失败带码、空问题不送达）；`crates/tool/src/lib.rs` 1 条（没有 asker 就没有这个工具，有 asker 时经 `Executor` 真跑一次拿到答案）；`policy.rs` 2 条断言（read-only/workspace-write 都允许）；`crates/session/tests/session_tests.rs` 1 条（`note` 经 `poll_full` 回读，缺省是 `None` 而不是空串）；`ApprovalDialog.test.tsx` 2 条（问题措辞、空回答被拦）。
+- **测试**：`crates/tool/src/builtin/session/ask.rs` 4 条单测（答案原样、空答案仍成功、失败带码、空问题不送达）；`crates/tool/src/lib.rs` 1 条（没有 asker 就没有这个工具，有 asker 时经 `Executor` 真跑一次拿到答案）；`policy.rs` 2 条断言（read-only/workspace-write 都允许）；`crates/session/tests/session_tests.rs` 1 条（`note` 经 `poll_full` 回读，缺省是 `None` 而不是空串）；`ApprovalDialog.test.tsx` 2 条（问题措辞、空回答被拦）。
 ### agent 能力的真机证据（2026-11-23）
 
 ask_user 是唯一能从界面看到的，其余五项的行为都发生在循环内部，所以真机不是在浏览器里截图，而是让假 provider 逼真地制造场景，再读会话日志与 provider 实际收到的请求体。

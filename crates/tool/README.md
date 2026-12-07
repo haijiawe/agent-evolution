@@ -35,11 +35,26 @@ gate: cargo run -q -p archcheck --offline
 
 `repo_map` 是只读启发式结构图：按源码扩展名扫描，跳过 `.git`/`target`/`node_modules`/`bin`/`.agent-evolution`/`dist`/`build`/`.cache`/`vendor`，跳过二进制与超过 1 MiB 的单文件；用 regex 抽定义，按引用计数与 `focus` 邻近度排序。`maxFiles` 只限制展示，不提前停止扫描；扫描总预算 64 MiB / 20 秒，输出在 `Limits` 之外再有 16 KiB 默认上限。策略在三种模式都 `allow`，声明 20 秒 deadline，`parallel_safe=true`。
 
-`lsp` 的客户端在 `src/lsp/{protocol,client}.rs`：Content-Length 帧、initialize/initialized、同步请求、超时与 server 请求应答；`LspManager` 最多 4 个客户端、10 分钟空闲回收。`builtin/lsp.rs` 提供 `symbols`/`definition`/`references`/`hover`/`diagnostics`，位置是 1-based 行与 UTF-16 列。语言服务器只来自 `Options.lsp`（CLI 从 `lsp.servers` 的可用项构造），`read-only`/`workspace-write` 为 `ask`，`full-access` 为 `allow`；`diagnostics` 只走 pull，不支持就返回 `lsp_unsupported`。stderr 当前丢弃，不进日志。
+`lsp` 的客户端在 `src/lsp/{protocol,client}.rs`：Content-Length 帧、initialize/initialized、同步请求、超时与 server 请求应答；`LspManager` 最多 4 个客户端、10 分钟空闲回收。`builtin/files/lsp.rs` 提供 `symbols`/`definition`/`references`/`hover`/`diagnostics`，位置是 1-based 行与 UTF-16 列。语言服务器只来自 `Options.lsp`（CLI 从 `lsp.servers` 的可用项构造），`read-only`/`workspace-write` 为 `ask`，`full-access` 为 `allow`；`diagnostics` 只走 pull，不支持就返回 `lsp_unsupported`。stderr 当前丢弃，不进日志。
 
 `pty` 只在 `Options.pty`（CLI 仅在 Windows `full-access` 设置）注册，`agent-evolution-exec` 的 ConPTY 会话提供 `start`/`write`/`resize`/`kill`/`status`。工具层维护最多 4 个进程内会话，输出写到 `<workspace>/.agent-evolution/pty/<id>.log`，8 MiB 封顶并按字节偏移分页；`parallel_safe=false`、无 deadline。Unix 上 `PtySession::start` 返回 typed unsupported。Windows enforcer 无法装进 pseudoconsole 的 `CreateProcessW`，所以受限模式不注册它，策略里还显式 `deny`，避免手写包把它放回来。
 
 `computer` 与 `pty` 同一道门：只有 Windows `full-access` 且没有远端文件面时注册。它把 Win32 的 GDI 抓屏、窗口枚举/聚焦和 `SendInput`/`mouse_event` 放在 `agent-evolution-exec::computer`（本 crate `forbid(unsafe_code)`），自己只做参数检查与报告。`windows` 列出可见顶层窗口的 handle、标题、进程号、矩形和最小化状态；`focus` 按 handle 尝试切前台，Windows 拒绝时如实报错。`screenshot` 写主屏 32 位 BMP 到 `<workspace>/.agent-evolution/screenshots/` 并返回 `path`/`width`/`height`，可交给 `read_image`；`move`/`click`/`scroll`/`type`/`key` 坐标是主屏物理像素，越界或 GDI/SendInput 失败都如实报错。多显示器与按窗口截图未实现。
+
+## 目录
+
+`src/builtin/mod.rs` 仍是内建工具的唯一清单；工具实现按“文件与代码、运行时、媒体、网络、工作区、会话”分目录。`#[path]` 只改变文件位置，模块名仍是 `crate::builtin::fs`、`crate::builtin::browser` 这些平面路径，`all()` 和外部引用不用改。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/builtin/files/` | `fs_*`、`fs_apply_patch`、行号映射、repo map、LSP |
+| `src/builtin/runtime/` | `shell`、`pty`、后台 `job`、桌面 `computer` |
+| `src/builtin/media/` | 图片、音视频、PDF 读取 |
+| `src/builtin/web/` | `web_fetch`/`web_search`、浏览器检查与会话，以及内嵌的 `browser_helper.mjs` |
+| `src/builtin/workspace/` | checkpoint、worktree、present、verify、environment 和远端文件面 |
+| `src/builtin/session/` | ask、danger、final_answer、goal、progress、session_trace、todo |
+
+新增工具先选目录，再在 `builtin/mod.rs` 里加 `#[path = "<dir>/<file>.rs"] pub mod <name>;`；模块名不要跟着目录改。`browser_helper.mjs` 必须和 `browser.rs`、`browser_session.rs` 留在同一个目录，`include_str!` 才不需要额外路径。
 
 ## 公开面
 

@@ -72,7 +72,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | `web_fetch`、`web_search`、市场抓取 | **Rust**，新的 L1 crate `agent-evolution-net` | TLS 已经在预算里了（`rustls`+`ring`+`webpki-roots`）。把 `crates/llm/src/openai.rs` 里那个阻塞 HTTP 客户端的通用部分抽出来。*落败：* 单独一个 Go 辅助程序——没有吞吐量论据，而且会把工具链翻倍 |
 | `web_search` 后端 | **可配置端点 + 可选内置 DuckDuckGo/Bing HTML** | 通用端点仍是 `search.endpoint`/`search.key`；额外提供免 key 的 `search.provider:"duckduckgo"` 或 `"bing"`，但默认不启用——无 key 的 HTML 抓取会随页面改版静默坏掉，而且查询会离开本机，必须由操作者显式打开。JSON 端点、DDG 页面、Bing 页面、非 JSON 回复、无结果链接都有测试 |
 | `read_image` | **Rust**，P4 完成 | `Message` 多了 `parts: Vec<ContentPart>`（`serde(skip)`，所以冻结的契约 JSON 逐字节不变），OpenAI 构造器发出带 `data:` URI 的 `{"type":"image_url"}`，`read_image` 通过 `Result.parts` 返回字节——永不走日志，日志里留的是 `meta.imagePath`/`mediaType`/`bytes`，后续轮次重新读文件。端到端实测：第二个请求体里含 `data:image/png;base64,…`，21 行的日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片 |
-| `worktree` | **Rust**，shell 出去调 `git` | `crates/tool/src/builtin/shell.rs` 已经通过 `agent-evolution-exec` spawn，所以树杀和沙箱免费继承 |
+| `worktree` | **Rust**，shell 出去调 `git` | `crates/tool/src/builtin/runtime/shell.rs` 已经通过 `agent-evolution-exec` spawn，所以树杀和沙箱免费继承 |
 | `present` | **Rust**，很小 | 写一份 Web UI 会读的 manifest；没有新依赖 |
 | 附件（文件/图片） | **Rust**，P1 完成 | 正文住在 `<dataDir>/blobs/`（`crates/session/src/blobs.rs`），事件只保留一个引用，`GET /api/sessions/{id}/attachments/{id}` 提供字节。像素在 P4 到达模型：同一份 `Attachment` 列表通过 `crates/cli/src/shared/attachments.rs` 读回来，以 `ContentPart::Image` 交给 `agent_evolution_llm` |
 | `schedule` | **Rust**，新的 L2 crate `agent-evolution-schedule` | rrule 是解析，不是算力。写一个**子集**（FREQ/INTERVAL/BYDAY/BYHOUR/BYMINUTE/COUNT/UNTIL），不要依赖。*落败：* 拉一个完整的 rrule crate（新依赖、新依赖边） |
