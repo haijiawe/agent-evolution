@@ -54,15 +54,35 @@
 | [`runtime/`](runtime/README.md) | L3 | 可复用 agent 装配层：桥、上下文工具与 tool wiring |
 | [`cli/`](cli/README.md) | L3 | `agent-evolution` 这个可执行文件 |
 
+## crate 内的源码目录
+
+分层决定 crate 边界；功能域决定 crate 内的目录。`src/lib.rs` 只放模块清单和公开 re-export，实现按功能域收进子目录，`#[path]` 保持 `crate::<module>` 的平面路径不变。每个改过目录的 crate 在自己的 `README.md` 有目录表，在同目录 `AGENTS.md` 写新文件该放哪。
+
+| crate | 源码目录 |
+| --- | --- |
+| `web/src` | `components/`、`morrow/`、`state/`、`api/`、`styles/`，共享解析层 `markdown/` 与测试 harness `test/` 留在根 |
+| `cli/src` | `chat/`、`memory/`、`office/`、`collaboration/`、`market/`、`admin/`、`delivery/`、`eval/`、`remote/`、`goal/`、`shared/`、`auth/`、`workspace/`、`web/` |
+| `server/src` | `http/`、`admin/`、`session/`、`collaboration/`、`workspace/`、`delivery/`、`knowledge/`；`api.rs` 仍是冻结契约 |
+| `tool/src` | `boundary/`、`execution/`、`safety/`、`lsp/`，内建工具在 `builtin/{files,runtime,media,web,workspace,session}/` |
+| `agent/src` | `loop/`、`context/`、`events/` |
+| `exec/src` | `process/`、`desktop/` |
+| `subagent/src` | `catalog/`、`lifecycle/`、`runner/`、`tool/` |
+| `market/src` | `archive/`、`install/`；`error.rs` 是共用拒绝词表 |
+| `llm/src` | `providers/`、`routing/`、`contract/` |
+| `team/src` | `board/`、`execution/` |
+| `sandbox/src` | `platform/`、`policy/` |
+
+小 crate（`session`、`core`、`mcp`、`net` 等）根下不超过 8 个 `.rs`，本身就是一个功能域，不强行再拆。
+
 ## 我想做 X，去哪
 
 | 想干的事 | 改这里 | 顺手要动的 |
 | --- | --- | --- |
-| 加一个模型能调用的工具 | `tool/src/builtin/` 新文件 + `builtin/mod.rs` 注册 | `tool/src/policy.rs` 给它一个三档决策，否则它会被静默拒绝 |
-| 加一个 HTTP 路由 | `server/src/<名字>_route.rs` | `server/src/server.rs` 的 `handle_api` 加一个分支 + `docs/contracts/api.md` |
+| 加一个模型能调用的工具 | `tool/src/builtin/<域>/` 新文件 + `builtin/mod.rs` 注册 | `tool/src/safety/policy.rs` 给它一个三档决策，否则它会被静默拒绝 |
+| 加一个 HTTP 路由 | `server/src/<域>/<名字>_route.rs` | `server/src/http/server.rs` 的 `handle_api` 加一个分支 + `docs/contracts/api.md` |
 | 加一种事件类型 | `core/src/event.rs` 的 `EventType::ALL` | 契约表格 + `tests/conformance/cases/events/` 一个用例；三处缺一不可 |
 | 加一种 wire 形状 | `protocol/src/protocol.rs` | `web/src/api/core/protocol.ts`（没有生成器，漂移是静默的） |
-| 换一个沙箱后端 | `sandbox/src/` | `docs/contracts/m6-surface.md` 的平台表；做不到就写 `false`，不要声称做到了 |
+| 换一个沙箱后端 | `sandbox/src/platform/` | `docs/contracts/m6-surface.md` 的平台表；做不到就写 `false`，不要声称做到了 |
 | 改系统的说话方式 | `cli/src/lib.rs` 的 `USAGE` | `docs/contracts/cli.md`；`cli/tests/cli.rs` 逐字比对 usage |
 | 改界面 | `web/src/`（`components/` 放屏幕，`state/` 放 reducer） | `web/README.md`；没有 npm 依赖预算，加库要先问 |
 | 加一个平台集成 | 新建一个 L1 或 L2 crate | `architecture.yaml` 分层 + 七键 frontmatter + 四个中文小节 |
