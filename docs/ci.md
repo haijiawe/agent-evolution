@@ -80,7 +80,7 @@
    `D8050` 的绕法。在 Linux 上那是一段含冒号的路径，于是 ubuntu 作业死在
    `failed to join paths from $LD_LIBRARY_PATH together`。现在配置里完全不钉 target 目录；`check.ps1` 只在 checkout 路径需要时才推一个 ASCII 的出来，而工作流自己设 `CARGO_TARGET_DIR`。
 2. **两个比开发工具链更新的 clippy lint**：`crates/session/src/fork.rs` 里的 `needless_late_init`，以及 `crates/server/src/server.rs` 里的 `chunks_exact_to_as_chunks`。两处都改写成 lint 偏好的形式。
-3. **一个只在 `#[cfg(windows)]` 下用到的变量**（`crates/cli/src/doctor.rs`）让非 Windows 构建产生警告（`unused variable: stderr`），而 `-D warnings` 把它变成失败。
+3. **一个只在 `#[cfg(windows)]` 下用到的变量**（`crates/cli/src/admin/doctor.rs`）让非 Windows 构建产生警告（`unused variable: stderr`），而 `-D warnings` 把它变成失败。
 4. **清单路径在两个平台上不是一个意思。**
    `C:\evil.js` 在 Windows 上是绝对路径，在 Unix 上只是个普通文件名，于是包含性检查在那边接受了它。一份 bundle 会因此指向两个不同的文件，取决于它装在哪。`entry_stays_inside` 现在在每个平台上都拒绝反斜杠和盘符前缀；`/` 是清单唯一可用的分隔符。
 5. **`TEMP` 可能是 8.3 短名。** 托管 Windows runner 给的是
@@ -90,7 +90,7 @@
 8. **一个在读请求之前就先应答的 fixture。** `crates/net` 的测试服务器读了请求头就回话，没有把 POST 正文读干净。在 Windows 上，关闭一个还握有未读输入的 socket 会发 RST，而 RST 可能丢掉落客户端还没读的响应；ubuntu 作业过了，windows 以 `os error 10054` 失败。
 9. **一个把握手也包进去的期限。** 插件超时测试在 `load` 之前就设了 200 ms，所以启动 Node 也得挤在里面。在托管 Windows runner 上挤不进去。现在这个期限只覆盖那个本该卡住的调用，也就是测试名字所指的那个调用。
 10. **一个断言比较的拼写和代码打印的不一样。** 新的 Landlock 测试第一次真正在 Ubuntu 上跑，五个里过了四个；第五个以 `got "refused: permission denied"` 失败——内核*确实*拒绝了连接，但断言找的是 Rust 的 Debug 拼写 `PermissionDenied`，而辅助函数打印的是 Display 形式。现在比较对文本大小写不敏感。它值得留在名单里，因为产品是对的而测试是错的：CI 红是一次要调查的主张，不是一个判决。
-11. **一个只有一个平台需要的 `mut`。** `crates/cli/src/office.rs` 把解释器候选列表写成 `let mut candidates = vec![...]`，并在 `#[cfg(windows)]` 后面 push Windows 的启动器 `py -3`。在其他每个平台上都没有东西改这个绑定，于是 `-D warnings` 把 `unused_mut` 变成构建失败——`lint` 和 `ubuntu` 两个作业都死了，而 `windows` 和 `macos` 过了、本地门禁是绿的。现在每个平台都整体构造自己的列表，所以 `mut` 恰好只出现在有 push 的地方。需要留意的通用形状是：**一个 `#[cfg]` 守卫的修改，在不进入该分支的每个平台上都是 `unused_mut`。**
+11. **一个只有一个平台需要的 `mut`。** `crates/cli/src/office/office.rs` 把解释器候选列表写成 `let mut candidates = vec![...]`，并在 `#[cfg(windows)]` 后面 push Windows 的启动器 `py -3`。在其他每个平台上都没有东西改这个绑定，于是 `-D warnings` 把 `unused_mut` 变成构建失败——`lint` 和 `ubuntu` 两个作业都死了，而 `windows` 和 `macos` 过了、本地门禁是绿的。现在每个平台都整体构造自己的列表，所以 `mut` 恰好只出现在有 push 的地方。需要留意的通用形状是：**一个 `#[cfg]` 守卫的修改，在不进入该分支的每个平台上都是 `unused_mut`。**
 
 缺陷 4–9 是同一类：**第二台机器就是第二个读者。** 一个在 Windows 上因为删除悄悄失败、因为反斜杠有特殊含义、或者因为磁盘够快而通过的测试，不是它名字所指那个东西的测试。缺陷 11 属于第二类：**一个 `#[cfg]` 是在主张两份构建有差别，而编译器两份都查。**
 

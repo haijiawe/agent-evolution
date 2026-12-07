@@ -345,7 +345,7 @@ sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的�
 
 - `crates/server/src/schedule_route.rs`（新）：读 `<dataDir>/schedule/tasks.json`，
   每条任务带上 `next_after_ms()` 算出的下一次触发时刻。**目录名是单数 `schedule`**，
-  与 `crates/cli/src/schedulecmd.rs:208` 一致——第一版写成复数 `schedules`，
+  与 `crates/cli/src/goal/schedulecmd.rs:208` 一致——第一版写成复数 `schedules`，
   路由读的是一个永远没人写的目录，空列表看着完全合理。
 - `crates/server/src/server.rs`：`GET /api/delivery/schedules.ts`，与 `teams`、`presents` 并排。
   **只读，不触发**：一个会开启回合的 GET 是没人要求的调度器。
@@ -642,7 +642,7 @@ raw 这条线）仍然没做。
 | 前端 | `web/src/api/delivery/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` |
 
 **两个坑值得记。** 第一，registry 的目录名是**单数** `schedule`
-（`crates/cli/src/schedulecmd.rs:208`）；我第一版写成复数 `schedules`，路由读的是
+（`crates/cli/src/goal/schedulecmd.rs:208`）；我第一版写成复数 `schedules`，路由读的是
 一个永远没人写的目录，返回空列表看着完全合理。第二，新依赖不写进 README 的
 `may_import` 时 `archcheck` 会红，报的是「a boundary narrower than the manifest
 teaches the next reader the wrong thing」。

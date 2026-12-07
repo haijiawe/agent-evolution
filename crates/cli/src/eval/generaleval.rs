@@ -31,14 +31,14 @@ use crate::{one_line, EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 const CARDS: [&str; 8] = [
-    include_str!("../../../tests/golden/general/g1-research.json"),
-    include_str!("../../../tests/golden/general/g2-document.json"),
-    include_str!("../../../tests/golden/general/g3-operation.json"),
-    include_str!("../../../tests/golden/general/g4-data.json"),
-    include_str!("../../../tests/golden/general/g5-long-task.json"),
-    include_str!("../../../tests/golden/general/g6-spreadsheet.json"),
-    include_str!("../../../tests/golden/general/g7-reconcile.json"),
-    include_str!("../../../tests/golden/general/g8-missing-input.json"),
+    include_str!("../../../../tests/golden/general/g1-research.json"),
+    include_str!("../../../../tests/golden/general/g2-document.json"),
+    include_str!("../../../../tests/golden/general/g3-operation.json"),
+    include_str!("../../../../tests/golden/general/g4-data.json"),
+    include_str!("../../../../tests/golden/general/g5-long-task.json"),
+    include_str!("../../../../tests/golden/general/g6-spreadsheet.json"),
+    include_str!("../../../../tests/golden/general/g7-reconcile.json"),
+    include_str!("../../../../tests/golden/general/g8-missing-input.json"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]

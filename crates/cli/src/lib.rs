@@ -20,72 +20,162 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-pub mod attachments;
-pub use agent_evolution_runtime::bridges;
-pub mod cacheprobe;
-pub mod cachewire;
-pub mod capabilities;
+// Module paths stay flat (`crate::chat`, `crate::memorycmd`, ...) because the
+// CLI surface, examples and tests already name them. `#[path]` only decides
+// which feature folder owns the file; moving a file means updating one path.
+//
+// chat: one turn, session log, trace, resident drain, prompt instructions, import
+#[path = "chat/chat.rs"]
 pub mod chat;
-pub use agent_evolution_runtime::context_tools;
-pub mod contextwire;
+#[path = "chat/importcmd.rs"]
+pub mod importcmd;
+#[path = "chat/instructions.rs"]
+pub mod instructions;
+#[path = "chat/resident.rs"]
+pub mod resident;
+#[path = "chat/runtime_host.rs"]
+pub mod runtime_host;
+#[path = "chat/sessioncmd.rs"]
+pub mod sessioncmd;
+#[path = "chat/tracecmd.rs"]
+pub mod tracecmd;
+
+// memory: notebook retrieval, prompt injection and the memory command
+#[path = "memory/memory_extract.rs"]
+pub mod memory_extract;
+#[path = "memory/memory_prompt.rs"]
+pub mod memory_prompt;
+#[path = "memory/memory_retriever.rs"]
+pub mod memory_retriever;
+#[path = "memory/memory_tool.rs"]
+pub mod memory_tool;
+#[path = "memory/memorycmd.rs"]
+pub mod memorycmd;
+
+// office: native DOCX/XLSX/PPTX reads and writes
+#[path = "office/office.rs"]
+pub mod office;
+#[path = "office/officecmd.rs"]
+pub mod officecmd;
+#[path = "office/officefmt.rs"]
+pub mod officefmt;
+
+// collaboration: teams, subagents, experts and their process handles
+#[path = "collaboration/control.rs"]
 pub mod control;
-pub mod delivery;
+#[path = "collaboration/expertcmd.rs"]
+pub mod expertcmd;
+#[path = "collaboration/subagentcmd.rs"]
+pub mod subagentcmd;
+#[path = "collaboration/teamcmd.rs"]
+pub mod teamcmd;
+
+// market: plugins, skills, markets and MCP servers
+#[path = "market/marketcmd.rs"]
+pub mod marketcmd;
+#[path = "market/mcp_oauth.rs"]
+pub mod mcp_oauth;
+#[path = "market/mcpcmd.rs"]
+pub mod mcpcmd;
+#[path = "market/plugincmd.rs"]
+pub mod plugincmd;
+#[path = "market/pluginscaffold.rs"]
+pub mod pluginscaffold;
+#[path = "market/skillcmd.rs"]
+pub mod skillcmd;
+
+// admin: doctor, index, providers, grants, capabilities and telemetry
+#[path = "admin/capabilities.rs"]
+pub mod capabilities;
+#[path = "admin/doctor.rs"]
 pub mod doctor;
 /// The `GET /api/doctor` adapter: the same report `agent-evolution doctor --json` prints.
+#[path = "admin/doctoradmin.rs"]
 pub mod doctoradmin;
-pub mod evalcmd;
-pub mod exec_sandbox;
-pub mod expertcmd;
-mod flags;
-pub mod generaleval;
-pub mod github_credential;
-pub mod githubcmd;
-pub mod goalcmd;
-pub mod goalfence;
+#[path = "admin/grants.rs"]
 pub mod grants;
-pub mod habit;
-pub mod importcmd;
 /// The `GET /api/index` and `POST /api/index/rebuild` adapter: the same totals
 /// `agent-evolution index --json` prints.
+#[path = "admin/indexadmin.rs"]
 pub mod indexadmin;
+#[path = "admin/indexcmd.rs"]
 pub mod indexcmd;
-pub mod instructions;
-pub mod jobcmd;
+#[path = "admin/maintenance.rs"]
 pub mod maintenance;
-pub mod marketcmd;
-pub mod mcp_oauth;
-pub mod mcpcmd;
-pub mod memory_extract;
-pub mod memory_prompt;
-pub mod memory_retriever;
-pub mod memory_tool;
-pub mod memorycmd;
-pub mod oauth;
-pub mod office;
-pub mod officecmd;
-pub mod officefmt;
-pub mod plugincmd;
-pub mod pluginscaffold;
-pub mod prcmd;
+#[path = "admin/provideradmin.rs"]
 pub mod provideradmin;
+#[path = "admin/providers.rs"]
 pub mod providers;
-pub mod remote;
-pub mod remote_workspace;
-pub mod resident;
-pub mod runtime_host;
-pub mod schedulecmd;
-pub mod selfcmd;
-pub mod sessioncmd;
-pub mod skillcmd;
-pub mod subagentcmd;
-pub mod teamcmd;
+#[path = "admin/telemetry.rs"]
 pub mod telemetry;
-pub mod terminal;
-pub mod tracecmd;
+
+// delivery: verify reports, PR drafts, GitHub credentials and publish
+#[path = "delivery/delivery.rs"]
+pub mod delivery;
+#[path = "delivery/github_credential.rs"]
+pub mod github_credential;
+#[path = "delivery/githubcmd.rs"]
+pub mod githubcmd;
+#[path = "delivery/prcmd.rs"]
+pub mod prcmd;
+#[path = "delivery/verifycmd.rs"]
 pub mod verifycmd;
-pub mod web;
-pub use agent_evolution_runtime::wiring;
+
+// eval: deterministic loop eval, general eval and cache probing
+#[path = "eval/cacheprobe.rs"]
+pub mod cacheprobe;
+#[path = "eval/cachewire.rs"]
+pub mod cachewire;
+#[path = "eval/evalcmd.rs"]
+pub mod evalcmd;
+#[path = "eval/generaleval.rs"]
+pub mod generaleval;
+
+// remote: SSH shell flags, remote filesystem and terminal
+#[path = "remote/exec_sandbox.rs"]
+pub mod exec_sandbox;
+#[path = "remote/remote.rs"]
+pub mod remote;
+#[path = "remote/remote_workspace.rs"]
+pub mod remote_workspace;
+#[path = "remote/terminal.rs"]
+pub mod terminal;
+
+// goal: goals, goal fences, background jobs and schedules
+#[path = "goal/goalcmd.rs"]
+pub mod goalcmd;
+#[path = "goal/goalfence.rs"]
+pub mod goalfence;
+#[path = "goal/jobcmd.rs"]
+pub mod jobcmd;
+#[path = "goal/schedulecmd.rs"]
+pub mod schedulecmd;
+
+// shared: cross-command adapters and parsers
+#[path = "shared/attachments.rs"]
+pub mod attachments;
+#[path = "shared/contextwire.rs"]
+pub mod contextwire;
+#[path = "shared/flags.rs"]
+mod flags;
+
+// auth: OAuth provider login and token resolution
+#[path = "auth/oauth.rs"]
+pub mod oauth;
+
+// workspace: capability-pack resolution and workbench switches
+#[path = "workspace/workbenches.rs"]
 pub mod workbenches;
+
+// web: the browser server command
+#[path = "web/web.rs"]
+pub mod web;
+
+pub use agent_evolution_runtime::bridges;
+pub use agent_evolution_runtime::context_tools;
+pub use agent_evolution_runtime::wiring;
+pub mod habit;
+pub mod selfcmd;
 
 /// The four exit codes of the frozen contract (`docs/contracts/cli.md` §2.1):
 /// success, runtime failure, usage mistake, and interrupted.

@@ -6,7 +6,7 @@
 //! console's code page (GBK on a Chinese host is the common case). Treating
 //! those bytes as UTF-8 turns every Chinese line into U+FFFD. This module is
 //! the one-shot decoder for a stream that has already ended; the terminal's
-//! streaming decoder in `crates/cli/src/terminal.rs` stays separate because it
+//! streaming decoder in `crates/cli/src/remote/terminal.rs` stays separate because it
 //! has to carry half a character across pipe reads.
 //!
 //! The rule is conservative: pure ASCII and valid UTF-8 pass through byte for

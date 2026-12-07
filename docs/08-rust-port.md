@@ -204,7 +204,7 @@ Web UI **没有**移植。它是 TypeScript，讲 HTTP：原封不动搬过来�
 | 把"唯一性"当成全局的 | 同样的混淆会让 `import` 拒绝一份 id 来自其他工具的旧日志，或者让 W5 的索引键在 `(session, id)` 而不是 `(session, seq)` 上。 | events-v1 §9 |
 | 一个"看起来已完成"的占位 | `crates/{llm,protocol,server,tool}` 里只有一句点名自己属于哪一波的文档注释。它们的 README 写着 `public: []` 并说明**计划**做什么，因为半成品比空的更难被发现。 | AGENTS.md 法则 3 |
 | 一个投影出空的 fixture | `web_compaction_folds_closed_turns_into_one_summary` 的第一版给每条记录都塞了 `{"turn": n}`。摘要器投影的是 `text`，所以历史出来是空的，`summarize_messages` 走了它那条"一条消息（系统提示词）"的分支，**返回了空字符串且没有报错**——测试败在载荷上，不是败在压缩上。塞产品真正会写的东西，否则 fixture 什么都没量。 | m4 表面（`text` 才是被投影的字段） |
-| 两个写者，一道守卫 | `agent_evolution_session::compact` 拒绝空摘要（`ERR_EMPTY_SUMMARY`），而 `agent-evolution chat` 通过 `compact_log` 继承了这道守卫。`agent-evolution web` 自己手工拼摘要事件并直接调摘要器，所以它没有守卫：一份记录投影不出任何消息的日志，会把几百条记录换成一个空摘要。现在守卫也在 `crates/cli/src/web.rs` 里，由
+| 两个写者，一道守卫 | `agent_evolution_session::compact` 拒绝空摘要（`ERR_EMPTY_SUMMARY`），而 `agent-evolution chat` 通过 `compact_log` 继承了这道守卫。`agent-evolution web` 自己手工拼摘要事件并直接调摘要器，所以它没有守卫：一份记录投影不出任何消息的日志，会把几百条记录换成一个空摘要。现在守卫也在 `crates/cli/src/web/web.rs` 里，由
 `web_compaction_refuses_an_empty_summary` 钉住（前后日志字节完全相同）。一个共用的 helper 本可以让这不可能发生；对同一个库的两次调用不是一条代码路径。 | 会话压缩不变量 |
 | 一个把被它守的 bug 编码进去的测试 | 握手测试断言 RFC 样例的 `Sec-WebSocket-Accept` 时**不带**它末尾的 `=`，而 WebSocket 语料在比较前把两边的 `=` 都裁掉了。于是一个丢掉填充的服务端能通过 100% 的套件，却对每个浏览器都失败：浏览器是逐字节比较 accept 的。SHA-1 是 20 字节，所以正确的值永远以单个 `=` 结尾。现在两处断言都要求它。当一个测试比较某种编码时，就比整个编码。 | RFC 6455 §4.2.2、api.md §3 |
 | 一个真实客户端做不出来的流程 | `api.md` 描述了一个浏览器：在 WebSocket 升级时发 `X-Agent-Evolution-Protocol`，并出示一个"带外设好的" cookie。页面两样都做不到：它不能设置握手头，而产品里也从来没有任何东西设过那个 cookie。所有测试都过了，因为测试自己写裸握手、想设什么头就设什么头。这个问题是靠把发出去的 bundle 放进真实浏览器驱动才发现的；见 `docs/web-ui.md`。一个只有手写客户端才能执行的协议步骤，等于没实现，只是被写进了文档。 | api.md §2、§3 |
@@ -222,7 +222,7 @@ Windows AppContainer 又带来四个陷阱，全都对编译检查和只检查�
 | 包装层丢掉了让它安全的那面旗 | `crates/sandbox/src/lib.rs:wrap_command` 为 re-exec 路径重建命令（`*command = wrapped`），而 `CREATE_SUSPENDED` 标志挂在旧命令上。于是子进程在 `after_start` 把它收进 job 之前就跑了，`AssignProcessToJobObject` 以 `ERROR_ACCESS_DENIED`（5）失败。`CommandExt` 只有 setter 没有 getter，所以标志必须在包装**之后**应用。 | 顺序：构造 → 包装 → 设标志。 |
 | re-exec 上的 `env_clear()` 是个 bug | 包装层被以净化过的环境启动，于是它没有 `SystemRoot`，它自己的 `CreateProcessW` 以 `ERROR_ENVVAR_NOT_FOUND`（203）失败——而手工跑同一条命令却好的，因为手工的 shell 有环境。`env_clear` 的意思是"没有环境"，不是"没有额外变量"：改为复制调用方显式的 `env`/`env_remove` 调用。 | 先继承，再减。 |
 | 一个没有工具能用的正确沙箱 | 遏制生效了，而 `git` 坏了，因为 AppContainer 起来时什么都不能读，而 Go 树从来不需要授予**读**权限。内核层的修复（一个 `extra_read` 列表，按 `extra_write` 的方式解析）本身不够：得有人决定**哪些**路径，而那个决定属于一个可审的文件，不属于一个 C struct。 | 机制在
-`crates/sandbox`，策略在 `crates/cli/src/grants.rs`，外加一个能替换它的配置键。 |
+`crates/sandbox`，策略在 `crates/cli/src/admin/grants.rs`，外加一个能替换它的配置键。 |
 | 悄悄禁用了严格路径的残留物 | 攒了 106 个 `agent-evolution.sandbox.*` profile，profile 服务开始拒绝新名字——沙箱于是退到共享身份，那比完全访问**窄**，但不再是每 workspace 一份。profile 服务没有枚举调用，所以这些残留物直到去数目录才被发现。 | `agent-evolution doctor --prune-profiles`，以及一个被公告出来而不是悄悄采取的退路。 |
 | 一个正确但不可用的授权 | 只给 `~/.gitconfig` 授读仍然失败：工具会先 stat 路径的每一段，所以 `AppData\Local` 上缺一个 `FILE_TRAVERSE`，就在 `git` 打开任何东西之前把它杀了。缺的那个权限在**另一个对象**上，不是被授权的那个。 | 授权要走上层目录，而测试的文件放在三层之下。 |
 | 一次要花几分钟的权限变更 | 让那次上行在**写**的时候变便宜才是陷阱：设置 DACL 会让 Windows 重新评估整个子树的继承——`%TEMP%` 9 s，`AppData` 20 s，profile 根 25 s，`E:\` 160 s。每条命令要花几分钟的正确代码，是一个带着合理借口的坏产品。 | 跳过 ACL 已经给了权限的目录（通过 `GetEffectiveRightsFromAclW` 询问）、永不碰卷根、把 workspace 授权限制在目录本身，并且当真发生停顿时把停顿打印出来。 |

@@ -45,7 +45,7 @@ windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     # doctor asks for free space (above); the terminal and the shell tool ask the
     # console what code page the child wrote in, and convert it
-    # (crates/cli/src/terminal.rs, crates/exec/src/encoding.rs).
+    # (crates/cli/src/remote/terminal.rs, crates/exec/src/encoding.rs).
     "Win32_Globalization",
     # ...and that console is asked for its output code page (GetConsoleOutputCP).
     "Win32_System_Console",
@@ -57,10 +57,10 @@ windows-sys = { version = "0.52", features = [
     "Win32_System_IO",
     "Win32_Security",
     # OAuth token files are encrypted with the current Windows user's DPAPI key
-    # (crates/cli/src/oauth.rs); CryptProtectData lives here.
+    # (crates/cli/src/auth/oauth.rs); CryptProtectData lives here.
     "Win32_Security_Cryptography",
     # The GitHub token lives in the OS credential manager, not in a file
-    # (crates/cli/src/github_credential.rs); CredWriteW/CredReadW live here.
+    # (crates/cli/src/delivery/github_credential.rs); CredWriteW/CredReadW live here.
     "Win32_Security_Credentials",
 ] }
 

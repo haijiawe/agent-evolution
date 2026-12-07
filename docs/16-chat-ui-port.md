@@ -748,7 +748,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | `npx tsc --noEmit`（workdir `web`） | exit 0 |
 | `npx vitest run` | **65 files / 727 passed**（+16：思考 6 条、用量拆分 10 条） |
 | `pwsh .\check.ps1` | exit 0，`check: ok`（68.8s），Rust 聚合 **1633 passed / 0 failed / 118 套**，日志 `D:\tmp-shots\check-reasoning2.log` |
-| 首轮 `check.ps1` | **红**：`cargo fmt` 有差异 + clippy `clone_on_copy`（`crates/cli/src/chat.rs:1474`）。`cargo fmt --all`、去掉 `reported.clone()` 后重跑才绿 |
+| 首轮 `check.ps1` | **红**：`cargo fmt` 有差异 + clippy `clone_on_copy`（`crates/cli/src/chat/chat.rs:1474`）。`cargo fmt --all`、去掉 `reported.clone()` 后重跑才绿 |
 | `bin/agent-evolution.exe` 与 `target/release/agent-evolution.exe` | SHA-256 同为 `41E8B1CD28BDAFD8E591459D07710A8A4478316F71B880190280C56B65A21063` |
 | 真机（Edge headless + CDP，端口 9530，**14 PASS / 0 FAIL**） | 思考披露 `[data-variant="think"]` 1 处、默认收起、`data-state=ok`；点开后 `data-expanded=true` 且正文含「再决定要不要重排」 |
 | 真机用量条 | `[data-composer-stat="usage"]` 文本 `120 tokens·缓存命中 40%`；点开 `role=dialog`「用量」四行：`输入（未命中缓存） 60 tokens` / `缓存读取 40 tokens` / `输出 20 tokens` / `缓存命中 40%` |

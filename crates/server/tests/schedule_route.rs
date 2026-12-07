@@ -159,7 +159,7 @@ fn a_missing_registry_is_an_empty_list_and_still_names_the_path() {
 #[test]
 fn a_recorded_task_reports_its_rule_and_a_next_occurrence() {
     let fixture = Fixture::start("one");
-    // 与 CLI 一致：单数 `schedule`（crates/cli/src/schedulecmd.rs:208）。
+    // 与 CLI 一致：单数 `schedule`（crates/cli/src/goal/schedulecmd.rs:208）。
     let registry = Registry::open(fixture.data_dir.join("schedule"));
     let task = Task::new(
         "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",

@@ -150,7 +150,7 @@ checkpoint 重校验的 race fence**（`goal-round-driver/src/index.ts` `validRe
 **范围**：
 - `crates/goal/src/lib.rs`：`Goal` 加 `revision: u64`；`next_action()` 带上当前 revision；
   fold 时从 `goal/created|continued|ended` 的 payload 恢复 revision；新增 `RoundIdentity`。
-- `crates/cli/src/goalcmd.rs`/`chat.rs`：续跑前写 `goal/continued{round, revision: n}` 时用
+- `crates/cli/src/goal/goalcmd.rs` / `crates/cli/src/chat/chat.rs`：续跑前写 `goal/continued{round, revision: n}` 时用
   CAS——只有日志里最新 revision 与本地一致才继续，否则放弃本轮（另一个入口已经推进了）。
 - `crates/agent`：暴露一个取消钩子（已有 `Cancel`），供运行时在收到 pause 时触发。
 

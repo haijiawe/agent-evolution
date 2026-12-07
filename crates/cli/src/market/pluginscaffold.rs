@@ -24,9 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-const NODE_TEMPLATE: &str = include_str!("../templates/plugin/node.js.tmpl");
-const PYTHON_TEMPLATE: &str = include_str!("../templates/plugin/python.py.tmpl");
-const README_TEMPLATE: &str = include_str!("../templates/plugin/README.md.tmpl");
+const NODE_TEMPLATE: &str = include_str!("../../templates/plugin/node.js.tmpl");
+const PYTHON_TEMPLATE: &str = include_str!("../../templates/plugin/python.py.tmpl");
+const README_TEMPLATE: &str = include_str!("../../templates/plugin/README.md.tmpl");
 
 /// Which runtime the entry file and template come from.
 pub struct Kind {

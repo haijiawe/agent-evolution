@@ -33,7 +33,7 @@ diff、以及 `agent-evolution self history` 读出的账本。没有第四样�
 `office read --sheet Budget: command exited 2 ... unknown flag "--sheet"`。这个失败不是
 “模型不会写文件”，而是“产品没有这个 CLI 能力”；命令检查把这两件事分开了。
 
-`self repair` 在隔离工作树里只改了 `crates/cli/src/officecmd.rs`：解析 `--sheet`，按名字
+`self repair` 在隔离工作树里只改了 `crates/cli/src/office/officecmd.rs`：解析 `--sheet`，按名字
 筛选 `summary.sheets`，未知名字返回退出码 2，并补了两个单测。修复后的全量是 `9/9`，
 旧卡没有退步，`--apply` 合并并打了 `evolve/gen-0001`。
 
@@ -115,7 +115,7 @@ self habit: this is my work log, not a scorecard.
 
 改动按摩擦编号：
 
-- **H1 回合预算（`crates/cli/src/chat.rs`）**：交互式 stderr 下每 15 秒打印
+- **H1 回合预算（`crates/cli/src/chat/chat.rs`）**：交互式 stderr 下每 15 秒打印
   `elapsed/turn/step/tool`，60 秒打印一次 `CHECKPOINT`，并明确说没有 deadline 会取消
   这一轮。它在 `!json && stderr.is_terminal()` 时才启动，所以脚本和测试输出保持安静。
 - **H2 路径拼写（`crates/tool/src/path.rs`、`policy.rs`）**：把 Git Bash 的
@@ -207,7 +207,7 @@ brief         ...\habit-1796478527746-29348-000\brief.md
 web 测试抖动”逐条变成了编排器或环境修复。
 
 1. **`repair-failed`，补丁已写出。** H1 的 brief 让模型改了
-   `crates/cli/src/chat.rs`（101 行：把 60 秒 checkpoint 通过 steering 送到模型，
+   `crates/cli/src/chat/chat.rs`（101 行：把 60 秒 checkpoint 通过 steering 送到模型，
    不只打印到 stderr）。门禁在 `check.ps1` 的 web 段失败：
    `'tsc' is not recognized`、`'vitest'`、`'vite'`，因为隔离工作树只有源码，
    没有 `web/node_modules`。证据：
@@ -240,7 +240,7 @@ web 测试抖动”逐条变成了编排器或环境修复。
    日志 `E:\agent-evolution-build\habit-evolve-apply-7.log`，门禁
    `...\2026-12-05T15-31-23Z-10760-000\verify.log`。
 
-这一代真正新增的代码是 `crates/cli/src/chat.rs` 的 `TURN_LANDING_MS = 120_000`：
+这一代真正新增的代码是 `crates/cli/src/chat/chat.rs` 的 `TURN_LANDING_MS = 120_000`：
 回合越过两分钟时打印一次 `LANDING`，要求“把手上的活收尾，不要再开新步骤”，并补了
 `a_turn_past_two_minutes_gets_one_landing_notice`。`habit.rs` 的 H1 证据与 feature
 也改成描述这条通知。它仍然是 advisory：不会取消回合，也不会替模型做决定。

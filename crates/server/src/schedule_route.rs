@@ -105,7 +105,7 @@ pub enum Problem {
 /// the route still explains itself, and the operator still learns the path.
 pub fn report(data_dir: &std::path::Path, now_ms: i64) -> Report {
     // 目录名必须是单数 `schedule`：`agent-evolution schedule` 的 CLI 写的是
-    // `crates/cli/src/schedulecmd.rs:208` 的 `dir.join("schedule")`。我第一版
+    // `crates/cli/src/goal/schedulecmd.rs:208` 的 `dir.join("schedule")`。我第一版
     // 写成复数 `schedules`，于是路由读的是一个永远没人写的目录 —— 空列表看着
     // 合理，实际是读错了地方。
     let registry = Registry::open(data_dir.join("schedule"));

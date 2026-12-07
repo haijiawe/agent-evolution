@@ -74,7 +74,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | `read_image` | **Rust**，P4 完成 | `Message` 多了 `parts: Vec<ContentPart>`（`serde(skip)`，所以冻结的契约 JSON 逐字节不变），OpenAI 构造器发出带 `data:` URI 的 `{"type":"image_url"}`，`read_image` 通过 `Result.parts` 返回字节——永不走日志，日志里留的是 `meta.imagePath`/`mediaType`/`bytes`，后续轮次重新读文件。端到端实测：第二个请求体里含 `data:image/png;base64,…`，21 行的日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片 |
 | `worktree` | **Rust**，shell 出去调 `git` | `crates/tool/src/builtin/shell.rs` 已经通过 `agent-evolution-exec` spawn，所以树杀和沙箱免费继承 |
 | `present` | **Rust**，很小 | 写一份 Web UI 会读的 manifest；没有新依赖 |
-| 附件（文件/图片） | **Rust**，P1 完成 | 正文住在 `<dataDir>/blobs/`（`crates/session/src/blobs.rs`），事件只保留一个引用，`GET /api/sessions/{id}/attachments/{id}` 提供字节。像素在 P4 到达模型：同一份 `Attachment` 列表通过 `crates/cli/src/attachments.rs` 读回来，以 `ContentPart::Image` 交给 `agent_evolution_llm` |
+| 附件（文件/图片） | **Rust**，P1 完成 | 正文住在 `<dataDir>/blobs/`（`crates/session/src/blobs.rs`），事件只保留一个引用，`GET /api/sessions/{id}/attachments/{id}` 提供字节。像素在 P4 到达模型：同一份 `Attachment` 列表通过 `crates/cli/src/shared/attachments.rs` 读回来，以 `ContentPart::Image` 交给 `agent_evolution_llm` |
 | `schedule` | **Rust**，新的 L2 crate `agent-evolution-schedule` | rrule 是解析，不是算力。写一个**子集**（FREQ/INTERVAL/BYDAY/BYHOUR/BYMINUTE/COUNT/UNTIL），不要依赖。*落败：* 拉一个完整的 rrule crate（新依赖、新依赖边） |
 | `goal` | **Rust**，新的 L2 crate `agent-evolution-goal` | 一个状态机加一个续跑循环；持久化成事件，所以重启后还在 |
 | 插件运行时 | **Rust 宿主 + 进程外插件，走 stdio JSON-RPC** | MCP 客户端（`crates/mcp`，L1）已经在做完全一样的事，而且 §2.3 在这套栈上测过往返开销：空载荷 37 µs / 4 KiB 56 µs，对照 1,203 ms 的模型调用。一个插件 = MCP 形状的服务器 + 生命周期钩子。*构造上*就与语言无关，零新依赖，而且沙箱已经能容住子进程。*落败：* 见 §2.4——嵌入引擎那几个选项被真正构建了一次重新定价，而当初用来反对它们的体积论据是错的 |
@@ -463,7 +463,7 @@ experts 77、team 48），而 `agent-evolution plugin|expert|team|market` 是 CL
 | 项目 | 实际错在哪 | 改了什么 |
 | --- | --- | --- |
 | `read_image` | 不存在，而它的阻塞点是传输：工具结果是一条文本消息 | `Message.parts`（`ContentPart::{Text, Image}`，`serde(skip)` 所以冻结契约的 JSON 不动）、OpenAI 数组形式编码器、`Result.parts`，以及每批图片一条后续用户消息 |
-| 附件到达模型 | 记录了、可下载了，但从未被看见 | `crates/cli/src/attachments.rs` 为投影后的消息以及 `tool/result` 的 `meta.imagePath` 读 blob 存储 |
+| 附件到达模型 | 记录了、可下载了，但从未被看见 | `crates/cli/src/shared/attachments.rs` 为投影后的消息以及 `tool/result` 的 `meta.imagePath` 读 blob 存储 |
 | 浏览器知道工具集 | 没有端点，也不读日志 | `web/src/state/session/capabilities.ts` 读最新 `llm/call` 的 `tools` 并分组，而 `GET /api/control/capabilities.ts` 让面板也能列出"配置了但没提供"的那批 |
 | `sandboxAccess.network` | `Spec.allow_net` 存在，但从来没被设过 | 认 `sandboxAccess.network`，在 Windows 上双向测过 |
 
