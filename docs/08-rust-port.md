@@ -144,7 +144,7 @@ Go 树写的它，这棵树在测试里读它。Go 树现在已经没了，所�
 
 ### W2 的边界，在派活之前就钉死
 
-`crates/llm/src/contract.rs` 归消费方所有，不归写 provider 的那一波。它在三个 agent 并行开工之前就冻结了 `Role`、`Message`、`ToolCall`、`ToolSpec`、
+`crates/llm/src/contract/contract.rs` 归消费方所有，不归写 provider 的那一波。它在三个 agent 并行开工之前就冻结了 `Role`、`Message`、`ToolCall`、`ToolSpec`、
 `Request::validate`、`Usage`、`Delta`、`Stream`、`Provider`、`ProviderError` 和
 `Aggregator`，好让 agent 循环和 SSE 客户端对着同一批形状编译。`agent-evolution-agent` 同样定义了自己那个窄的 `ToolRunner` trait；W3 的 `agent-evolution-tool` 后来去实现它，而不是两个 crate 互相等。`agent-evolution-agent` 在
 `architecture.yaml` 里声明为 L2，这次拆分没有给 workspace 加任何新依赖。

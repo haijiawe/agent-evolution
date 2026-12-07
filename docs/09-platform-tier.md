@@ -25,7 +25,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | --- | --- | --- | --- |
 | `web_search` | 有 | **缺** | 没有任何工具叫这个名字；`crates/tool/src/builtin/` 里只有 5 个文件 |
 | `web_fetch` | 有 | **缺** | 同上 |
-| `read_image` | 有（`read_image`、`acp_read_original_image`） | **缺** | `crates/llm/src/contract.rs` 的 `Message.content` 是 `String`，所以发不了图片部分 |
+| `read_image` | 有（`read_image`、`acp_read_original_image`） | **缺** | `crates/llm/src/contract/contract.rs` 的 `Message.content` 是 `String`，所以发不了图片部分 |
 | `worktree` | 有（`create_worktree`） | **缺** | 全树没有一处调 `git worktree` |
 | `present`（交付一个文件） | 有 | **缺** | 没有这个工具 |
 | `POST /messages` 上的附件 | 有 | **已声明，比丢掉还糟** | 服务端校验了 `kind`/大小，然后把**整段 base64 正文写进 `user/message` 事件**：每个日志读取器都要为它付费，`GET /events` 会返回它，分叉会逐字复制它，而只追加日志永远忘不掉它——同时没有任何东西投影它，所以没有任何模型看见过一个字节。P1 已修：正文进 `<dataDir>/blobs/`，事件只留 `{kind,id,mediaType,name,bytes,path}` |
@@ -69,7 +69,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 
 | 缺口 | 决策 | 理由（以及落败的备选） |
 | --- | --- | --- |
-| `web_fetch`、`web_search`、市场抓取 | **Rust**，新的 L1 crate `agent-evolution-net` | TLS 已经在预算里了（`rustls`+`ring`+`webpki-roots`）。把 `crates/llm/src/openai.rs` 里那个阻塞 HTTP 客户端的通用部分抽出来。*落败：* 单独一个 Go 辅助程序——没有吞吐量论据，而且会把工具链翻倍 |
+| `web_fetch`、`web_search`、市场抓取 | **Rust**，新的 L1 crate `agent-evolution-net` | TLS 已经在预算里了（`rustls`+`ring`+`webpki-roots`）。把 `crates/llm/src/providers/openai.rs` 里那个阻塞 HTTP 客户端的通用部分抽出来。*落败：* 单独一个 Go 辅助程序——没有吞吐量论据，而且会把工具链翻倍 |
 | `web_search` 后端 | **可配置端点 + 可选内置 DuckDuckGo/Bing HTML** | 通用端点仍是 `search.endpoint`/`search.key`；额外提供免 key 的 `search.provider:"duckduckgo"` 或 `"bing"`，但默认不启用——无 key 的 HTML 抓取会随页面改版静默坏掉，而且查询会离开本机，必须由操作者显式打开。JSON 端点、DDG 页面、Bing 页面、非 JSON 回复、无结果链接都有测试 |
 | `read_image` | **Rust**，P4 完成 | `Message` 多了 `parts: Vec<ContentPart>`（`serde(skip)`，所以冻结的契约 JSON 逐字节不变），OpenAI 构造器发出带 `data:` URI 的 `{"type":"image_url"}`，`read_image` 通过 `Result.parts` 返回字节——永不走日志，日志里留的是 `meta.imagePath`/`mediaType`/`bytes`，后续轮次重新读文件。端到端实测：第二个请求体里含 `data:image/png;base64,…`，21 行的日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片 |
 | `worktree` | **Rust**，shell 出去调 `git` | `crates/tool/src/builtin/runtime/shell.rs` 已经通过 `agent-evolution-exec` spawn，所以树杀和沙箱免费继承 |

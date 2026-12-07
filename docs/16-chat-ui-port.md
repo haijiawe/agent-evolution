@@ -358,7 +358,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 上一轮留下两个件在树里但没有数据：`ReasoningRow`（DSH 把模型的思考过程画成一条可展开的披露）与 `UsagePill` / `TurnUsagePanel`（会话与回合两级的 token 账）。它们缺的不是组件，是日志。这一轮从契约往下补：
 
-**A. 思考文本。** `crates/llm/src/sse.rs` 一直在解 `delta.reasoning`（`reasoning_content` 与旧式 `reasoning` 两种拼写），但 `crates/agent` 从不落盘。现在：
+**A. 思考文本。** `crates/llm/src/providers/sse.rs` 一直在解 `delta.reasoning`（`reasoning_content` 与旧式 `reasoning` 两种拼写），但 `crates/agent` 从不落盘。现在：
 
 | 层 | 改动 |
 | --- | --- |

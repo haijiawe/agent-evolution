@@ -19,8 +19,8 @@
 
 | 已经有的 | 在哪 |
 | --- | --- |
-| `Usage` 已带 `cache_read_tokens`、`cache_write_tokens`、`uncached_input_tokens`，且注释写清了「OpenAI 的 input 含命中、Messages API 不含」这个分歧 | `crates/llm/src/contract.rs` |
-| 三种上游字段都解析：`prompt_cache_hit_tokens`、`cache_read_input_tokens`、`prompt_tokens_details.cached_tokens` | `crates/llm/src/sse.rs` |
+| `Usage` 已带 `cache_read_tokens`、`cache_write_tokens`、`uncached_input_tokens`，且注释写清了「OpenAI 的 input 含命中、Messages API 不含」这个分歧 | `crates/llm/src/contract/contract.rs` |
+| 三种上游字段都解析：`prompt_cache_hit_tokens`、`cache_read_input_tokens`、`prompt_tokens_details.cached_tokens` | `crates/llm/src/providers/sse.rs` |
 | 历史 = system 在前 + 按 seq 顺序投影；计划模式的 brief 追加在**尾部**，不插进前缀 | `crates/agent/src/context/history.rs`、`crates/agent/src/loop/agent.rs` |
 | `request/context` 每步记录 `systemFingerprint`、`systemBytes`、`messages`、`tools`、`temperature`、`maxTokens`、`stop`；2026-11-29 起另加 `toolsFingerprint`（整张工具表的摘要，见 W5） | `crates/agent/src/context/payload.rs` |
 | `agent-evolution trace` 汇总 `cacheRead` / `cacheWrite` / `uncachedInput` | `crates/cli/src/chat/tracecmd.rs` |
@@ -41,7 +41,7 @@
 
 ### W1 —— 缓存能力表（先声明，再启用）
 
-- **改动面：** `agent-evolution-llm` 新增 `crates/llm/src/cache.rs`，导出 `CachePolicy { mode, scope, ttl_ms, static_prefix, allows_history_rewrite }`；`mode ∈ {Automatic, Explicit, Unknown}`，`scope ∈ {Shared, Account, Unknown}`。键是**操作者配置的那个 authority**（`api.openai.com`、`api.openai.com:443`、`https://api.deepseek.com/v1` 都归一到主机名），因为 harness 对一个 provider 真正知道的只有它连的那个地址。未知一律 `Unknown` + `allows_history_rewrite = false`。
+- **改动面：** `agent-evolution-llm` 新增 `crates/llm/src/contract/cache.rs`，导出 `CachePolicy { mode, scope, ttl_ms, static_prefix, allows_history_rewrite }`；`mode ∈ {Automatic, Explicit, Unknown}`，`scope ∈ {Shared, Account, Unknown}`。键是**操作者配置的那个 authority**（`api.openai.com`、`api.openai.com:443`、`https://api.deepseek.com/v1` 都归一到主机名），因为 harness 对一个 provider 真正知道的只有它连的那个地址。未知一律 `Unknown` + `allows_history_rewrite = false`。
 - **判据：** 「有 cache read 计数」不构成「支持缓存」的证据——第三方那份实现的原话是「一个 cache read 计数器并不证明这条线路支持 cache key、账号亲和或续热流量」。本树同样只认显式声明。
 - **验收：** `cargo test -p agent-evolution-llm --offline` 新增四例（未登记主机 → `Unknown` 且不许改历史；同名主机的大小写/端口/URL 拼法归一到同一行；所有声明了 `static_prefix` 的线路一律 `allows_history_rewrite = false`；空串与垃圾输入 → `Unknown`）。`cargo run -q -p archcheck --offline` 仍绿（不新增依赖）。
 - **成本：** 小。一张二十行的表加三个枚举。
@@ -93,7 +93,7 @@
 - **契约：** `docs/contracts/events-v1.md` §4.0.9 与目录表同步加了这个成员（`zh` 译文同改）。这是**可加的**成员：法则 2 允许新成员，读者不得强制，旧日志照旧可读。
 - **验收：** `agent-evolution-llm` 四例（改描述 → 指纹变而名字不变；schema 键序不同 → 指纹相同；换序 → 指纹不同；空表 → 仍然是 16 位摘要）；`agent-evolution-cli` 一例（名字相同、摘要从 `t1` 变 `t2` → 1 次 break 且原因为 `tools edited`，随后一行缺摘要 → 不新增 break）。
 - **成本：** 小。一次每步几十 KB 的哈希，量级是微秒。
-- **已交付（2026-11-29）。** 同时更新了 `crates/agent/tests/golden/two_step_turn.json`——这份 golden 是逐字节比对，`request/context` 多一个成员就必须显式改它；这是契约变更的可见成本，不是为了让测试变绿而改。测试：`crates/llm/src/cache.rs` 的四个新例、`crates/cli/tests/cli.rs` 的 `trace_sees_an_edited_tool_description_and_stays_silent_when_it_cannot`。
+- **已交付（2026-11-29）。** 同时更新了 `crates/agent/tests/golden/two_step_turn.json`——这份 golden 是逐字节比对，`request/context` 多一个成员就必须显式改它；这是契约变更的可见成本，不是为了让测试变绿而改。测试：`crates/llm/src/contract/cache.rs` 的四个新例、`crates/cli/tests/cli.rs` 的 `trace_sees_an_edited_tool_description_and_stays_silent_when_it_cannot`。
 
 ### W6 —— 发送前的系统指纹
 
@@ -108,7 +108,7 @@
 
 - **不做账号池与缓存亲和。** 那是「同一线路多个账号各有一份缓存」的问题；本树是一个 provider 一个凭据，没有可亲和的池。
 - **不做续热 / keepalive。** 它需要一条实测出来的 TTL（第三方那份是 25 分钟：25 分钟 3/3 全热、30 分钟 1/3、35 分钟 0/3），而本树没有任何真实线路的 TTL 测量。没有测量就做续热，等于按猜出来的寿命花钱。
-- **原不做、现已做：显式 `cache_control` 断点。** 当时的理由是 provider 只有 OpenAI Chat Completions 一条 wire（`crates/llm/src/openai.rs`），显式断点是 Messages 语义；2026-11-30 Messages wire 进来后，这条按 §5.1 交付，见那一行。
+- **原不做、现已做：显式 `cache_control` 断点。** 当时的理由是 provider 只有 OpenAI Chat Completions 一条 wire（`crates/llm/src/providers/openai.rs`），显式断点是 Messages 语义；2026-11-30 Messages wire 进来后，这条按 §5.1 交付，见那一行。
 - **不做工具结果的「预览 + 引用」预算。** 那是产品层的上下文治理，属于另一个决定；本文只关心「前缀别断」。
 - **不照抄那份实现的 27 条线路、688 KB changelog、duck typing 的跨代兼容。** 那些是为「一个插件要同时活在四个 harness 代际上」付的代价；本树是 harness 本身，不需要。
 
@@ -120,7 +120,7 @@
 | --- | --- | --- | --- |
 | W3 的接线 | `[cache]` 配置段（每 host 覆盖 + `prune` 参数）+ `chat.rs`、`web.rs` 两个入口（`evalcmd.rs` 是评测台，不读配置，不接） | 小到中 | 已交付 |
 | 续热 keepalive | 每条线路一条**实测** TTL + 常驻宿主的空闲计时器 + 一次真实的续热请求 | 中 | **TTL 已量出下界**：`agent-evolution cache probe` 在 deepseek-v4.1-flash 上 25/30/35m 全热（`ttl >= 35m`，上界未测）；空闲计时器与续热请求未做 |
-| 显式 `cache_control` | 一条新的 provider wire（Messages API 语义），`crates/llm` 新增客户端与 SSE 事件映射，`Client::Options` 携带策略 | 大（跨 crate） | **已交付（2026-11-30）**：Messages wire 已在 `crates/llm/src/anthropic.rs`；`CachePolicy.mode = explicit` 时在 system、最后一个工具、最后一条消息的最后一个内容块各打一个 `ephemeral` 断点，最多三个。Anthropic 的 `api.anthropic.com` 有内置显式声明；MiniMax 等尚未实测的 Messages 线路保持 `unknown`，不发断点 |
+| 显式 `cache_control` | 一条新的 provider wire（Messages API 语义），`crates/llm` 新增客户端与 SSE 事件映射，`Client::Options` 携带策略 | 大（跨 crate） | **已交付（2026-11-30）**：Messages wire 已在 `crates/llm/src/providers/anthropic.rs`；`CachePolicy.mode = explicit` 时在 system、最后一个工具、最后一条消息的最后一个内容块各打一个 `ephemeral` 断点，最多三个。Anthropic 的 `api.anthropic.com` 有内置显式声明；MiniMax 等尚未实测的 Messages 线路保持 `unknown`，不发断点 |
 
 顺序的理由：接线让已经写好的闸门可用；续热要先把 TTL 量出来（它还会真实花 token）；显式断点必须等 wire 存在，否则抽象的是空气。
 
@@ -240,16 +240,16 @@ gate off   7915 input,    0 cacheRead  (four workers, four cold starts)
 ## 7. 这次改动本身
 
 - 新增本文件；[docs/README.md](README.md) 的决策表加一行，目录计数从 28 改成 29。
-- W1：新增 `crates/llm/src/cache.rs`（能力表与 `policy_for`，四个单测）；`crates/llm/src/lib.rs` 导出。
+- W1：新增 `crates/llm/src/contract/cache.rs`（能力表与 `policy_for`，四个单测）；`crates/llm/src/lib.rs` 导出。
 - W2/W4：`crates/cli/src/chat/tracecmd.rs` 加 `Prefix`/`Break`/`LastRequest`/`tools_change` 与 `Tokens::hit`；`crates/cli/tests/cli.rs` 加两个用例。
 - W5：`cache.rs` 加 `tools_fingerprint` 与四个单测；`crates/agent/src/context/payload.rs` 的 `request_context` 多一个参数与可选成员；`crates/agent/src/loop/agent.rs` 在发出前算一次；`crates/cli/src/chat/tracecmd.rs` 比较两份摘要；契约两份同步；`crates/agent/tests/golden/two_step_turn.json` 显式更新。
 - W6：`crates/agent/src/loop/agent.rs` 的两个 `systemBytes`/`systemFingerprint` 参数改从请求本身取；`crates/agent/tests/agent.rs` 加一例改写用例；`crates/agent/src/context/payload.rs` 的文档注释与契约两份说明「摘要描述实发」。golden 不变（无 hook 时两个值本来就相等）。
 - W3：`crates/agent/src/loop/agent.rs` 加 `PruneOptions`/`Pruned`、`Options.cache`、`Options.prune` 与 `prune_snapshot`（修剪在快照上、闸门在调用点、不省字节的修剪不施加）；`Options::steps`/`step` 多带一个 `Pruned`；`crates/agent/Cargo.toml` 加 `agent-evolution-context` 依赖；`crates/agent/src/context/payload.rs` 的 `request_context` 多三个可选成员；`crates/cli/src/chat/tracecmd.rs` 加 `summary.prune` 与两行人话。
-- W3 接线：`crates/config/src/lib.rs` 加 `CacheConfig`/`CacheProviderConfig`/`PruneConfig`、六个常量、`RawConfig.cache` 与 `validate()` 四处校验；`crates/llm/src/cache.rs` 把 host 归一化提为 `pub fn host_key`；新增 `crates/cli/src/eval/cachewire.rs`（`policy`/`prune`/`apply` 与三条单测）；`chat.rs`、`web.rs` 各调一次（`apply` 收 provider 标签并自己写 `provider_name`，顺序问题被结构消掉）；`docs/manual/overview.md` 的配置段说明同步。
+- W3 接线：`crates/config/src/lib.rs` 加 `CacheConfig`/`CacheProviderConfig`/`PruneConfig`、六个常量、`RawConfig.cache` 与 `validate()` 四处校验；`crates/llm/src/contract/cache.rs` 把 host 归一化提为 `pub fn host_key`；新增 `crates/cli/src/eval/cachewire.rs`（`policy`/`prune`/`apply` 与三条单测）；`chat.rs`、`web.rs` 各调一次（`apply` 收 provider 标签并自己写 `provider_name`，顺序问题被结构消掉）；`docs/manual/overview.md` 的配置段说明同步。
 - 续热前置：新增 `crates/cli/src/eval/cacheprobe.rs`（`agent-evolution cache probe`，含 `parse_duration`/`parse_marks`/`bracket`/`render_table`/`render_verdict`/`prefix_text` 与七条单测）；`lib.rs` 注册 `cache` 子命令与帮助行；`docs/manual/reference.md` 命令表加一行；两条 CLI 用例（不带 `--yes` 拒绝、窗口必须递增）。
-- W7：`crates/agent/src/context/payload.rs` 的 `request_context` 多一个 `&agent_evolution_llm::CachePolicy` 参数与 `cacheMode`/`cacheScope`/`cacheRewrite` 三个成员；`crates/agent/src/loop/agent.rs` 传入 `self.opt.cache`；`crates/llm/src/cache.rs` 给两个枚举加 `label()`；`crates/cli/src/chat/tracecmd.rs` 的 `Summary` 加三个可选字段，渲染优先读日志、只有旧日志才回落到 `policy_for`；契约两份同步（目录表行、语法行、成员表行）。`crates/agent/tests/golden/two_step_turn.json` 因此显式更新——这是写入方的契约变更，不是为让测试变绿。
+- W7：`crates/agent/src/context/payload.rs` 的 `request_context` 多一个 `&agent_evolution_llm::CachePolicy` 参数与 `cacheMode`/`cacheScope`/`cacheRewrite` 三个成员；`crates/agent/src/loop/agent.rs` 传入 `self.opt.cache`；`crates/llm/src/contract/cache.rs` 给两个枚举加 `label()`；`crates/cli/src/chat/tracecmd.rs` 的 `Summary` 加三个可选字段，渲染优先读日志、只有旧日志才回落到 `policy_for`；契约两份同步（目录表行、语法行、成员表行）。`crates/agent/tests/golden/two_step_turn.json` 因此显式更新——这是写入方的契约变更，不是为让测试变绿。
 - 端到端测试台：`crates/cli/tests/cli.rs` 加进程内 `FakeLlm`（SSE + 可预测的 `usage`，可脚本化一次工具调用）与四个用例：`a_second_chat_turn_reports_its_provider_cache_hits_in_the_trace`、`a_declared_cache_policy_reaches_the_trace`、`a_trim_on_a_line_that_allows_it_reaches_the_wire_and_the_trace`、`web_turns_apply_the_declared_cache_policy`（后者的工具函数是 `web_request`/`free_loopback_port`/`WebChild`：一个最小 HTTP 客户端、一个随机回环端口、一个负责杀子进程的 `Drop`）。第二条在 W7 之前是红的；第三条是 W3 允许分支第一次端到端跑通；第四条是 `web` 唯一一次被真起起来。
 - 测试：agent 两条（修好/被拒）、CLI 一条 trace 用例 + 两条探针用例、config 三条（读取与默认、拼写拒绝、重复 host 与零字节上限）、cachewire 三条、cacheprobe 七条。未新增事件类型（只加可选成员），`crates/context` 未改。
 - W8（界面）：`web/src/api/core/events.ts` 镜像七个成员；`web/src/state/transcript/rows.ts` 透传并保持缺席；`web/src/state/transcript/sessionStats.ts` 加 `cacheFactsOf`；`web/src/components/transcript/ChatStatsBar.tsx` 加只读徽标；`web/src/i18n.ts` 与 `web/src/i18n.en.ts` 各 16 条；`web/src/styles/chat/chat.css` 一处；测试 `web/src/state/transcript/sessionStats.test.ts`、`web/src/components/transcript/ChatStatsBar.test.tsx`、`web/src/state/transcript/rows.test.tsx`。
-- W9（并发冷启动）：新增 `crates/llm/src/gate.rs`（`GatedProvider`/`PrefixGate`/`Lease`/`prefix_group_key` 与 9 条单测）；`crates/llm/src/lib.rs` 导出；`crates/cli/src/lib.rs` 的 `gated_route` 按 `cachewire::policy` 包装 primary 与每条 fallback，`staticPrefix=false` 或 `mode=unknown` 不包，并加一条 `only_a_declared_static_prefix_is_gated` 接线单测。没有新增依赖、没有改 wire 字节、没有新增事件类型。
+- W9（并发冷启动）：新增 `crates/llm/src/routing/gate.rs`（`GatedProvider`/`PrefixGate`/`Lease`/`prefix_group_key` 与 9 条单测）；`crates/llm/src/lib.rs` 导出；`crates/cli/src/lib.rs` 的 `gated_route` 按 `cachewire::policy` 包装 primary 与每条 fallback，`staticPrefix=false` 或 `mode=unknown` 不包，并加一条 `only_a_declared_static_prefix_is_gated` 接线单测。没有新增依赖、没有改 wire 字节、没有新增事件类型。
 - 没有改 `crates/context`、没有新增依赖、没有改事件类型（`agent-evolution trace` 的 JSON 只增了 `summary.prefix`、`summary.provider`、`summary.tokens.hit`、`summary.prune` 与三个 `summary.cache*`；日志只增了七个可选成员：`toolsFingerprint`、`pruned`、`prunedBytes`、`pruneBlocked`、`cacheMode`、`cacheScope`、`cacheRewrite`）。

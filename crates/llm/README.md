@@ -34,6 +34,18 @@ Anthropic 适配器把 system 消息提到顶层 `system`，把连续 tool resul
 
 `gate.rs` 的 `GatedProvider` 只在 `static_prefix` 为真且 mode 已知时包住线路：同 `provider + model + system 指纹 + tools 指纹` 的并发请求，第一个当 leader，后来者最多等 2.5 秒；leader 首个流事件到达即放行。它不改变 wire 字节，也不把 user message 放进分组键；`ttl_ms` 缺失时只协调当前一波。CLI 的 `build_provider` 用 `cachewire::policy` 逐条线路决定包不包，未声明的线路完全不受影响。分组键是完整的 system+tools：team worker 目前两者为空，所有 worker 会同组；能否命中取决于首条 user message 共享多少前缀，异构专家没有实测。
 
+## 目录
+
+`src/lib.rs` 只保留模块清单和公开 re-export；实现按“线格式、路由、契约”分目录，模块名保持平面路径。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/providers/` | OpenAI 兼容、Anthropic、Gemini、Responses 的请求/事件映射和共用 SSE 传输 |
+| `src/routing/` | fallback 轮转和前缀闸门 |
+| `src/contract/` | `Provider`/`Stream`/`Request` 等冻结契约与缓存策略 |
+
+`crates/llm/tests/openai.rs` 直接按路径包含 provider 源文件；移动 provider 后要同步那组 `#[path]`。
+
 ## 公开面
 
 冻结的 `contract.rs` 面（`Provider`、`Stream`、`Request`、`Message`、`ToolSpec`、`Delta`、`Usage`、`Aggregator`、`ProviderError`），加上 `openai::Client`：四种 `Api` 共用一个阻塞传输，`Options` 选线格式，`openai::OpenAiStream` 解码 SSE，`openai::Canceller` 从另一个线程关掉阻塞读者。`Client::stream_open` 返回具体流类型，好让调用方拿到 `Canceller`。
