@@ -21,13 +21,21 @@ use std::time::{Duration, Instant};
 use agent_evolution_core::Result as CoreResult;
 pub use agent_evolution_core::{Error, ErrorKind};
 
+#[path = "process/buffer.rs"]
 mod buffer;
+#[path = "process/cmdline.rs"]
 mod cmdline;
+#[path = "desktop/computer.rs"]
 pub mod computer;
+#[path = "process/encoding.rs"]
 mod encoding;
+#[path = "process/env.rs"]
 mod env;
+#[path = "process/process.rs"]
 pub mod process;
+#[path = "process/pty.rs"]
 mod pty;
+#[path = "process/tree.rs"]
 mod tree;
 
 pub use encoding::{decode_console_bytes, decode_console_text};
