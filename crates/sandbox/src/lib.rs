@@ -18,22 +18,30 @@ use std::path::{Component, Path, PathBuf};
 use agent_evolution_core::Result as CoreResult;
 pub use agent_evolution_core::{Error, ErrorKind};
 
+#[path = "platform/noop.rs"]
 mod noop;
+#[path = "policy/resolve.rs"]
 mod resolve;
 
 #[cfg(target_os = "windows")]
+#[path = "platform/appcontainer.rs"]
 mod appcontainer;
 #[cfg(target_os = "windows")]
+#[path = "platform/job_windows.rs"]
 mod job_windows;
 #[cfg(target_os = "linux")]
+#[path = "platform/linux.rs"]
 mod linux;
 #[cfg(target_os = "windows")]
+#[path = "platform/windows.rs"]
 mod windows;
 
 #[cfg(target_os = "macos")]
+#[path = "platform/darwin.rs"]
 mod darwin;
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[path = "platform/unsupported.rs"]
 mod unsupported;
 
 /// Stable text for an invalid [`Spec`].

@@ -22,6 +22,17 @@ AppContainer 管这个进程能摸到哪些文件和网络（workspace 的写权
 Linux 用 Landlock（必要时把 harness 自己 re-exec 成限制器）；macOS 用
 `sandbox-exec` 的 Seatbelt profile。没有实现的平台一律拒绝非 full-access。
 
+## 目录
+
+`src/lib.rs` 保留 `Mode`/`Spec`/`Support`/`Enforcer` 这些公开面和 fail-closed 装配；实现按“平台执行器、策略解析”分目录。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/platform/` | Windows Job Object/AppContainer、Linux Landlock、macOS Seatbelt、no-op 和不支持平台 |
+| `src/policy/` | 把配置里的模式与路径解析成一个可安装的 `Spec` |
+
+平台文件用 `cfg(target_os)` 选一个；不要在 `lib.rs` 之外按平台写 `match`，也不要把某个平台的细节泄漏到公开面。
+
 ## 公开面
 
 - `Mode`：`ReadOnly` / `WorkspaceWrite` / `FullAccess`；`as_str()` 返回配置拼写
