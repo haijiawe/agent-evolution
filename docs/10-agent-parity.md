@@ -239,9 +239,9 @@ missing/duplicate/cycle 依赖校验）+ `journal.ts`（per-Lead 事务序）；
 mailbox + permits，但缺依赖图校验与 journal。
 
 **范围**：
-- `crates/team/src/task-graph.rs`（新文件）：对 `Plan` 里的任务依赖做 missing/duplicate/cycle
+- `crates/team/src/board/task-graph.rs`（新文件）：对 `Plan` 里的任务依赖做 missing/duplicate/cycle
   校验，plan 提交前跑。
-- `crates/team/src/journal.rs`（新文件）：per-Lead 的事务序记录（落 board 目录），保证同一
+- `crates/team/src/board/journal.rs`（新文件）：per-Lead 的事务序记录（落 board 目录），保证同一
   Lead 的多次操作有序。
 
 **契约变更**：无新事件类型（团队状态在 board 目录，非事件日志）；若 journal 要进日志另议。

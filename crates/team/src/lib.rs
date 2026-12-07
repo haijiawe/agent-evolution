@@ -45,13 +45,19 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "board/board.rs"]
 pub mod board;
+#[path = "board/journal.rs"]
 pub mod journal;
+#[path = "board/mailbox.rs"]
 pub mod mailbox;
+#[path = "execution/run.rs"]
 pub mod run;
-#[path = "task-graph.rs"]
+#[path = "board/task-graph.rs"]
 pub mod task_graph;
+#[path = "board/view.rs"]
 pub mod view;
+#[path = "execution/worker.rs"]
 pub mod worker;
 
 pub use board::{

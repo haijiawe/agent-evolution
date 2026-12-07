@@ -220,7 +220,11 @@ fn overlapping_write_scopes_warn_without_blocking_the_claim() {
         .add_task(NewTask::new("a").id("a").scope("crates/team/src"))
         .expect("add a");
     board
-        .add_task(NewTask::new("b").id("b").scope("crates/team/src/board.rs"))
+        .add_task(
+            NewTask::new("b")
+                .id("b")
+                .scope("crates/team/src/board/board.rs"),
+        )
         .expect("add b");
 
     // Both claims succeed: a warning is a hint, not a lock. If this ever starts
@@ -236,7 +240,7 @@ fn overlapping_write_scopes_warn_without_blocking_the_claim() {
         warnings[0].scopes,
         vec![
             "crates/team/src".to_string(),
-            "crates/team/src/board.rs".to_string()
+            "crates/team/src/board/board.rs".to_string()
         ]
     );
 }
