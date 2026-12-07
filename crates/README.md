@@ -74,6 +74,8 @@
 
 小 crate（`session`、`core`、`mcp`、`net` 等）根下不超过 8 个 `.rs`，本身就是一个功能域，不强行再拆。
 
+`archcheck` 的 `layout.*` 规则会拦住三类回退：`src/` 根下超过 8 个 `.rs`（`layout.root_files`）、空域目录（`layout.empty_dir`）、有 2 个以上源码域却缺 `AGENTS.md` 或 README `## 目录`（`layout.agents` / `layout.readme_dir`）。
+
 ## 我想做 X，去哪
 
 | 想干的事 | 改这里 | 顺手要动的 |

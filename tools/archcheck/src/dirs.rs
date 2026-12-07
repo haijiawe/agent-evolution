@@ -81,7 +81,7 @@ pub fn check(root: &Path, declared: &[(String, usize)]) -> Vec<Finding> {
     findings
 }
 
-fn has_substance(text: &str) -> bool {
+pub(crate) fn has_substance(text: &str) -> bool {
     let mut headings = 0;
     let mut lines = 0;
     for line in text.lines() {
