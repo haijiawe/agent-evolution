@@ -175,7 +175,7 @@ mod tests {
     /// longer than 100 bytes, so the payload exercises both the dynamic Huffman
     /// block and the pax long-name entry. The sha256 is pinned in the market
     /// integration test; here the point is that the bytes decompress at all.
-    pub(crate) const TARBALL_GZ: &[u8] = include_bytes!("../tests/fixtures/fixture.tar.gz");
+    pub(crate) const TARBALL_GZ: &[u8] = include_bytes!("../../tests/fixtures/fixture.tar.gz");
 
     #[test]
     fn the_embedded_fixture_is_a_gzip_stream() {
