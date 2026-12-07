@@ -147,8 +147,9 @@ JSON-RPC 方法名不会被误判；指向已退役的 Go 树或 DSH 仓库的�
 
 ## 推送
 
-在这张网络上 `git push` 和 `git fetch` 打 github.com:443 都会死（连接被重置），
-所以 `origin/master` 是靠 REST API 维护的。一条命令做完整个循环：
+2026-12-07 实测：`git push` / `git fetch` 走 HTTPS 到 github.com:443 已可用。
+`origin/master` 仍可以用 REST API 维护；`sync.cjs` 保留为那条路径的备用流程，不是唯一路径。
+API 流程：
 
 ```powershell
 node scripts/sync.cjs "提交信息"                      # 提交、推送、对齐

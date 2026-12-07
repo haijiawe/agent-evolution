@@ -10,7 +10,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const rustPath = path.join(root, 'crates', 'protocol', 'src', 'protocol.rs');
-const tsPath = path.join(root, 'web', 'src', 'api', 'protocol.ts');
+const tsPath = path.join(root, 'web', 'src', 'api', 'core', 'protocol.ts');
 
 function read(file) {
   try {

@@ -281,7 +281,7 @@ async function align(remoteHead) {
       process.exit(2);
     }
     git(['add', '-A']);
-    git(['-c', 'user.name=forge', '-c', 'user.email=forge@local', 'commit', '-m', message, '--quiet']);
+    git(['-c', 'user.name=agent-evolution', '-c', 'user.email=agent-evolution@local', 'commit', '-m', message, '--quiet']);
     console.log(`committed ${gitText(['rev-parse', '--short', 'HEAD'])}: ${message.split('\n')[0]}`);
   } else if (dirty()) {
     console.log(`  (working tree has uncommitted changes; they are not part of this push)`);

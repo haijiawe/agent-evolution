@@ -58,6 +58,8 @@ const ACCESS_WRITE: u32 = 0x0013_01FF; // +  FILE_GENERIC_WRITE | DELETE | FILE_
 /// stat it, not enough to list it. Granted on the ancestors of every allowed path.
 const ACCESS_TRAVERSE: u32 = 0x0000_0020 | 0x0000_0080;
 const NO_INHERITANCE: u32 = 0x0;
+/// `EXPLICIT_ACCESS_W.AccessMode` values: 1 grant, 2 set, 3 deny.
+const DENY_ACCESS: u32 = 3;
 
 const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
@@ -98,12 +100,77 @@ const INTERNET_CLIENT: &str = "S-1-15-3-1";
 /// SID instead and the rewrite is paid once per machine.
 ///
 /// It buys no access on its own. Only traverse ACEs name it, and traverse reaches a
-/// path without listing or reading it; the workspace and every extra path are still
-/// granted to the per-workspace package SID. What it does share is one thing worth
-/// knowing: any container this crate starts can now *traverse* the ancestors of
-/// another workspace's extra paths — the shared profile directory and the user's
-/// `AppData` — without gaining read or write access to anything under them.
+/// path without listing or reading it; the workspace and every extra write path are
+/// still granted to the per-workspace package SID, while read-only extras use the
+/// read-set capability below. What it does share is one thing worth knowing: any
+/// container this crate starts can now *traverse* the ancestors of another
+/// workspace's extra paths — the shared profile directory and the user's `AppData` —
+/// without gaining read or write access to anything under them.
 const TRAVERSE_CAPABILITY: &str = "S-1-15-3-2048-40";
+
+/// Capability namespace for the read-only path-set capability. Kept separate from
+/// `TRAVERSE_CAPABILITY` so a hash can never turn a read grant into a traverse
+/// grant (or the other way around).
+const READ_CAPABILITY_NAMESPACE: u32 = 4096;
+
+/// The names of the read-only extras have to be stable across processes because
+/// the ACE has to survive a restart. Normalize only spelling that Windows itself
+/// treats as equivalent: slash direction, case, and trailing separators. Do not
+/// canonicalize: an extra path may not exist yet, and resolving it would make the
+/// identity depend on the current directory or a junction target.
+fn normalize_read_path(path: &str) -> String {
+    let mut normalized = path.replace('/', "\\").to_ascii_lowercase();
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    normalized
+}
+
+/// Derive one capability SID from the *set* of read-only extra paths.
+///
+/// The old implementation granted every extra path to the workspace's own package
+/// SID. A new workspace is a new package SID, so every workspace rewrote the DACL
+/// of every extra path. For `~/.rustup` that is a 284,063-file subtree; the first
+/// `shell` paid for it and often timed out. A read set is the same set of paths for
+/// many workspaces, so it gets one capability: the first workspace pays the DACL
+/// rewrite, the next one only adds the SID to its token.
+///
+/// `None` means there is nothing to grant, so the token carries no read capability.
+fn read_capability_text(extra_read: &[String]) -> Option<String> {
+    if extra_read.is_empty() {
+        return None;
+    }
+
+    let mut paths: Vec<String> = extra_read
+        .iter()
+        .map(|path| normalize_read_path(path))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    // FNV-1a over the sorted set. This is an identity, not a security hash: the
+    // paths are local configuration, and an accidental collision only makes two
+    // read sets share a read grant. Windows accepts exactly one 32-bit capability
+    // value after the namespace (`S-1-15-3-<namespace>-<value>`); a fourth
+    // subauthority is rejected with "the security ID structure is invalid". SID
+    // subauthorities are decimal, so the value is formatted as decimal, not hex.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for path in &paths {
+        for byte in path.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        // A separator that cannot appear in the encoded paths keeps ["ab", "c"]
+        // and ["a", "bc"] from hashing to the same stream.
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    Some(format!(
+        "S-1-15-3-{READ_CAPABILITY_NAMESPACE}-{}",
+        hash as u32
+    ))
+}
 
 // No capability is dedicated to `%TEMP%`. A shared capability on that directory
 // would give every container read and write on every other workspace's scratch
@@ -245,13 +312,21 @@ extern "system" {
         old_acl: Acl,
         new_acl: *mut Acl,
     ) -> u32;
-    /// Answers "what does this DACL already allow *this* trustee", so a repeat grant
-    /// can be skipped. Skipping is not an optimisation: rewriting a directory's DACL
-    /// makes Windows re-evaluate inheritance across the whole subtree, which measured
-    /// 9 s for `%TEMP%`, 11 s for `AppData\Local`, 20 s for `AppData` and 32 s for the
-    /// profile root on this host. Paying that on every command would make the sandbox
-    /// unusable, and the ACE is already on disk after the first one.
+    /// Returns the explicit ACEs in an ACL. Unlike `GetEffectiveRightsFromAclW`, this
+    /// does not let a broad `Everyone` allow ACE stand in for a grant to an unknown
+    /// AppContainer capability SID: Windows' access check does not treat that SID as
+    /// a member of `Everyone`, so "effective rights" would answer yes while the child
+    /// is still denied.
+    fn GetExplicitEntriesFromAclW(
+        acl: Acl,
+        count: *mut u32,
+        entries: *mut *mut ExplicitAccessW,
+    ) -> u32;
+    /// Answers "what does this DACL already allow *this* trustee" for the package and
+    /// traverse identities, where the answer can come from an inherited or broad ACE.
+    /// The read-set capability is checked with `GetExplicitEntriesFromAclW` instead.
     fn GetEffectiveRightsFromAclW(acl: Acl, trustee: *const TrusteeW, rights: *mut u32) -> u32;
+    fn EqualSid(sid1: Sid, sid2: Sid) -> i32;
     fn InitializeProcThreadAttributeList(
         list: *mut c_void,
         count: u32,
@@ -630,7 +705,13 @@ fn is_temp_dir(path: &Path) -> bool {
     }
 }
 
-fn grant_path(path: &Path, sid: Sid, access: u32, inheritable: bool) -> CoreResult<()> {
+fn grant_path(
+    path: &Path,
+    sid: Sid,
+    access: u32,
+    inheritable: bool,
+    explicit_only: bool,
+) -> CoreResult<()> {
     // The ancestors are shared real estate: they get the capability (one ACE for every
     // container this crate ever starts) while the path itself gets the workspace's own
     // package SID. See TRAVERSE_CAPABILITY for the cost this avoids and what it shares.
@@ -656,7 +737,7 @@ fn grant_path(path: &Path, sid: Sid, access: u32, inheritable: bool) -> CoreResu
         // container, and the target grant below is what decides whether the command
         // runs at all. Say so, then continue.
         let started = std::time::Instant::now();
-        let step = grant_entry(directory, traverse, ACCESS_TRAVERSE, false);
+        let step = grant_entry(directory, traverse, ACCESS_TRAVERSE, false, false);
         let elapsed = started.elapsed();
         debug_log(&format!(
             "traverse {} -> {} in {} ms",
@@ -688,7 +769,7 @@ fn grant_path(path: &Path, sid: Sid, access: u32, inheritable: bool) -> CoreResu
     }
     let started = std::time::Instant::now();
     debug_log(&format!("grant target {}", path.display()));
-    let result = grant_entry(path, sid, access, inheritable);
+    let result = grant_entry(path, sid, access, inheritable, explicit_only);
     debug_log(&format!(
         "grant target {} -> {} in {} ms",
         path.display(),
@@ -705,13 +786,19 @@ fn grant_path(path: &Path, sid: Sid, access: u32, inheritable: bool) -> CoreResu
 /// copy of it, so the owner keeps their own rights. Nothing is revoked — the
 /// container's token is what makes this a restriction, not the ACL.
 fn grant(path: &Path, sid: Sid, access: u32) -> CoreResult<()> {
-    grant_path(path, sid, access, true)
+    grant_path(path, sid, access, true, false)
 }
 
-/// Whether `path`'s DACL already lets `sid` do `access`.
-///
-/// This asks the ACL, not a cache of our own: the grant is durable, so the answer
-/// has to survive a restart, and only the ACL knows that.
+/// Grant a read-only target to the shared read-set capability. This uses the explicit
+/// ACE check because an `Everyone` read ACE is not a grant to a capability SID; the
+/// ancestors still use the cheaper effective-rights check.
+fn grant_read_set(path: &Path, sid: Sid) -> CoreResult<()> {
+    grant_path(path, sid, ACCESS_READ, true, true)
+}
+
+/// Whether `path`'s DACL already lets `sid` do `access` through the effective-rights
+/// view. This is the cheap check used for the package and traverse identities, whose
+/// access can legitimately come from an inherited or broad ACE.
 fn already_granted(path: &Path, sid: Sid, access: u32) -> bool {
     let mut object = wide(path.as_os_str());
     let mut dacl: Acl = std::ptr::null_mut();
@@ -746,11 +833,78 @@ fn already_granted(path: &Path, sid: Sid, access: u32) -> bool {
     status == 0 && (rights & access) == access
 }
 
-fn grant_entry(path: &Path, sid: Sid, access: u32, inheritable: bool) -> CoreResult<()> {
+/// Whether `path`'s DACL already contains an explicit allow ACE for `sid`/`access`.
+///
+/// This is deliberately stricter than [`already_granted`]: an `Everyone` allow ACE
+/// gives a human reader access, but it does not give an AppContainer capability SID
+/// access. Treating the first as the second is exactly how the read-set grant was
+/// skipped and the child was denied while the ACL still "looked fine" on paper.
+fn explicitly_granted(path: &Path, sid: Sid, access: u32) -> bool {
+    let mut object = wide(path.as_os_str());
+    let mut dacl: Acl = std::ptr::null_mut();
+    let mut descriptor: *mut c_void = std::ptr::null_mut();
+    let read = unsafe {
+        GetNamedSecurityInfoW(
+            object.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if read != 0 {
+        return false;
+    }
+
+    let mut count: u32 = 0;
+    let mut entries: *mut ExplicitAccessW = std::ptr::null_mut();
+    let status = unsafe { GetExplicitEntriesFromAclW(dacl, &mut count, &mut entries) };
+    let mut found = false;
+    if status == 0 && !entries.is_null() {
+        for index in 0..count as usize {
+            let entry = unsafe { &*entries.add(index) };
+            if entry.access_mode == DENY_ACCESS {
+                continue;
+            }
+            if entry.trustee.trustee_form != TRUSTEE_IS_SID {
+                continue;
+            }
+            let entry_sid = entry.trustee.name.cast::<c_void>();
+            if unsafe { EqualSid(sid, entry_sid) } == 0 {
+                continue;
+            }
+            if entry.access_permissions & access == access {
+                found = true;
+                break;
+            }
+        }
+        unsafe { LocalFree(entries.cast::<c_void>()) };
+    }
+    if !descriptor.is_null() {
+        unsafe { LocalFree(descriptor) };
+    }
+    found
+}
+
+fn grant_entry(
+    path: &Path,
+    sid: Sid,
+    access: u32,
+    inheritable: bool,
+    explicit_only: bool,
+) -> CoreResult<()> {
     // Already granted by an earlier command on this machine: leave the DACL alone.
-    // The write itself is what costs seconds per directory (see
-    // `GetEffectiveRightsFromAclW`'s comment), and the ACE survives process restarts.
-    if already_granted(path, sid, access) {
+    // Reading and copying the ACL is cheap; the write itself is what costs seconds per
+    // directory, and the explicit ACE survives process restarts.
+    let granted = if explicit_only {
+        explicitly_granted(path, sid, access)
+    } else {
+        already_granted(path, sid, access)
+    };
+    if granted {
         return Ok(());
     }
     let mut object = wide(path.as_os_str());
@@ -978,6 +1132,21 @@ pub fn run_in_container(
     let sid = package_sid(&spec.workspace)?;
     debug_log("profile: obtained");
 
+    // One capability for the whole read set. The path itself is no longer granted
+    // to the workspace's package SID, so a second workspace with the same read set
+    // does not rewrite the DACL again.
+    let read_capability = read_capability_text(&spec.extra_read);
+    let read_sid = match read_capability.as_deref() {
+        Some(text) => match capability_sid(text) {
+            Ok(read) => Some(read),
+            Err(error) => {
+                unsafe { LocalFree(sid) };
+                return Err(error);
+            }
+        },
+        None => None,
+    };
+
     let outcome = (|| -> CoreResult<()> {
         debug_log("grant: workspace");
         // The workspace itself gets the package SID, and every ancestor gets a
@@ -991,6 +1160,7 @@ pub fn run_in_container(
             sid,
             if writable { ACCESS_WRITE } else { ACCESS_READ },
             true,
+            false,
         )?;
         debug_log("grant: extras");
         if writable {
@@ -1017,13 +1187,14 @@ pub fn run_in_container(
                             "sandbox: windows appcontainer: temp grant without a scratch directory",
                         )
                     })?;
-                    grant_path(directory, sid, ACCESS_WRITE, true)
+                    grant_path(directory, sid, ACCESS_WRITE, true, false)
                 } else {
                     grant(path, sid, ACCESS_WRITE)
                 };
                 result?;
             }
         }
+        let read_trustee = read_sid.unwrap_or(sid);
         for extra in &spec.extra_read {
             let path = Path::new(extra);
             if !path.is_absolute() {
@@ -1034,7 +1205,7 @@ pub fn run_in_container(
                     ),
                 ));
             }
-            grant(path, sid, ACCESS_READ)?;
+            grant_read_set(path, read_trustee)?;
         }
         Ok(())
     })();
@@ -1044,11 +1215,25 @@ pub fn run_in_container(
     ));
     if let Err(error) = outcome {
         unsafe { LocalFree(sid) };
+        if let Some(read) = read_sid {
+            unsafe { LocalFree(read) };
+        }
         return Err(error);
     }
 
-    let exit = spawn(spec, sid, program, args, raw_cmd_line, scratch.as_deref());
+    let exit = spawn(
+        spec,
+        sid,
+        read_sid,
+        program,
+        args,
+        raw_cmd_line,
+        scratch.as_deref(),
+    );
     unsafe { LocalFree(sid) };
+    if let Some(read) = read_sid {
+        unsafe { LocalFree(read) };
+    }
     exit
 }
 
@@ -1086,6 +1271,7 @@ fn environment_block(scratch: &Path) -> Vec<u16> {
 fn spawn(
     spec: &WrapperSpec,
     sid: Sid,
+    read_capability: Option<Sid>,
     program: &OsStr,
     args: &[String],
     raw_cmd_line: Option<&str>,
@@ -1100,6 +1286,12 @@ fn spawn(
         sid: capability_sid(TRAVERSE_CAPABILITY)?,
         attributes: 0x0000_0004, // SE_GROUP_ENABLED
     });
+    if let Some(read) = read_capability {
+        capabilities.push(SidAndAttributes {
+            sid: read,
+            attributes: 0x0000_0004, // SE_GROUP_ENABLED
+        });
+    }
     if spec.allow_net {
         capabilities.push(SidAndAttributes {
             sid: capability_sid(INTERNET_CLIENT)?,
@@ -1217,8 +1409,13 @@ fn spawn(
     };
     unsafe { DeleteProcThreadAttributeList(list) };
     // The token kept what it needed; the wrapper is about to exit, but freeing the
-    // SIDs is still the correct end to their story.
+    // SIDs is still the correct end to their story. The read capability is owned by
+    // `run_in_container`, which frees it after this function returns: freeing it here
+    // as well would be a double free.
     for capability in &capabilities {
+        if Some(capability.sid) == read_capability {
+            continue;
+        }
         unsafe { LocalFree(capability.sid) };
     }
     for inherit in &inherits {
@@ -1478,8 +1675,9 @@ fn delete_profile(name: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        already_granted, available, child_command_line, package_sid, quote_argument,
-        run_in_container, scratch_dir, PruneReport, WrapperSpec, ACCESS_WRITE,
+        already_granted, available, capability_sid, child_command_line, explicitly_granted,
+        package_sid, quote_argument, read_capability_text, run_in_container, scratch_dir,
+        LocalFree, PruneReport, WrapperSpec, ACCESS_READ, ACCESS_WRITE,
     };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
@@ -1521,6 +1719,98 @@ mod tests {
             quote_argument(r#"echo x> "C:\a b\c.txt""#),
             "\"echo x> \\\"C:\\a b\\c.txt\\\"\""
         );
+    }
+
+    #[test]
+    fn a_read_set_has_one_stable_capability_whatever_its_order() {
+        let first = vec![
+            r"C:\Users\Ann\.rustup".to_string(),
+            r"C:\Users\Ann\.cargo".to_string(),
+        ];
+        let same = vec![
+            r"c:/users/ann/.cargo/".to_string(),
+            r"C:\USERS\ANN\.RUSTUP".to_string(),
+            r"C:\Users\Ann\.cargo".to_string(),
+        ];
+        let different = vec![
+            r"C:\Users\Ann\.rustup".to_string(),
+            r"C:\Users\Ann\.npm".to_string(),
+        ];
+
+        let one = read_capability_text(&first).expect("a non-empty read set has a capability");
+        let two = read_capability_text(&same).expect("a non-empty read set has a capability");
+        let other =
+            read_capability_text(&different).expect("a non-empty read set has a capability");
+
+        assert_eq!(
+            one, two,
+            "order, case, slashes and duplicate paths are one set"
+        );
+        assert_ne!(
+            one, other,
+            "a different read set must get a different capability"
+        );
+        assert!(
+            one.starts_with("S-1-15-3-4096-"),
+            "the read-set namespace must stay separate from traverse: {one}"
+        );
+        assert_eq!(
+            one.split('-').count(),
+            6,
+            "Windows rejects a capability SID with more than one value after the namespace: {one}"
+        );
+        assert!(
+            one.rsplit('-')
+                .next()
+                .is_some_and(|value| value.chars().all(|c| c.is_ascii_digit())),
+            "SID subauthorities are decimal; a hex digit makes ConvertStringSidToSidW reject it: {one}"
+        );
+        assert_eq!(read_capability_text(&[]), None);
+    }
+
+    #[test]
+    fn a_read_set_grant_is_recognized_on_the_second_visit() {
+        if !available() {
+            eprintln!("skipping: this host cannot create an AppContainer");
+            return;
+        }
+        let source_root = scratch("read-set-source");
+        let source = source_root.join("shared.txt");
+        std::fs::write(&source, "shared-read").expect("write read-set source");
+
+        let run = |workspace: &Path, name: &str| {
+            let mut spec = spec(workspace);
+            spec.extra_read = vec![source.display().to_string()];
+            // This test is about which trustee the grant names; the behavioural
+            // read is covered by `windows_reads_are_granted_only_where_asked`.
+            let code = run_in_container(
+                &spec,
+                OsStr::new(&cmd_exe()),
+                &["/c".to_string(), "exit 0".to_string()],
+                None,
+            )
+            .expect("spawn inside the container");
+            assert_eq!(code, 0, "{name}: cmd should succeed");
+        };
+
+        let first = scratch("read-set-first");
+        run(&first, "first");
+        let text = read_capability_text(&[source.display().to_string()])
+            .expect("the non-empty read set has a capability");
+        let read_sid = capability_sid(&text).expect("resolve the read-set capability");
+        assert!(
+            already_granted(&source, read_sid, ACCESS_READ),
+            "the read target must be granted to the read-set capability, not the workspace SID"
+        );
+        assert!(
+            explicitly_granted(&source, read_sid, ACCESS_READ),
+            "the ACL must contain an explicit ACE for the read-set capability, not just a broad Everyone ACE"
+        );
+        unsafe { LocalFree(read_sid) };
+
+        let second = scratch("read-set-second");
+        run(&second, "second");
+        let _ = std::fs::remove_dir_all(&source_root);
     }
 
     fn scratch(name: &str) -> PathBuf {

@@ -184,7 +184,10 @@ Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID�
 默认的只读授权只覆盖小的工具配置目录。一个目录超过 5000 个条目时不会被默认递归授权：
 给整棵树写继承 ACE 的代价会落在命令启动之前，实测 `~/.rustup` 有 284,063 个文件，
 足以让一次 `shell` 在真正执行前超时。需要它时在 `sandboxAccess.read` 里显式写出，
-代价由你按名字承担；`workspace-write` 下命令能读写工作区，但不会自动获得宿主工具链目录。
+代价由你按名字承担。Windows 会把同一组读路径算成一个共享 capability：第一次授权后，
+同一组路径的后续工作区不再重写 DACL；换一组路径仍会重新付一次。旧的 per-workspace
+读 ACE 不会自动清理，但不会继续增长。`workspace-write` 下命令能读写工作区，但不会
+自动获得宿主工具链目录。
 
 审批三档：`web`（在界面里点）、`never`、`always`。命中危险清单、或策略要求人裁决的动作，
 会先写 `approval/request` 再等人；`never` 下没人可等，于是这类动作直接拒绝。
