@@ -128,14 +128,14 @@ fn two_workers_with_disjoint_scopes_both_complete_and_the_board_moves_by_transit
         .add_task(
             NewTask::new("board")
                 .id("t-board")
-                .scope("crates/team/src/board.rs"),
+                .scope("crates/team/src/board/board.rs"),
         )
         .expect("add task");
     board
         .add_task(
             NewTask::new("mailbox")
                 .id("t-mail")
-                .scope("crates/team/src/mailbox.rs"),
+                .scope("crates/team/src/board/mailbox.rs"),
         )
         .expect("add task");
     let before = board.revision();
@@ -554,7 +554,7 @@ fn overlapping_write_scopes_are_reported_without_stopping_the_run() {
         .add_task(
             NewTask::new("two")
                 .id("t2")
-                .scope("crates/team/src/board.rs"),
+                .scope("crates/team/src/board/board.rs"),
         )
         .expect("add task");
     let runner = RecordingRunner::succeeding().with_delay(Duration::from_millis(30));
@@ -569,7 +569,7 @@ fn overlapping_write_scopes_are_reported_without_stopping_the_run() {
     assert_eq!(report.scopes[0].tasks, ["t1", "t2"]);
     assert_eq!(
         report.scopes[0].scopes,
-        ["crates/team/src", "crates/team/src/board.rs"]
+        ["crates/team/src", "crates/team/src/board/board.rs"]
     );
 }
 

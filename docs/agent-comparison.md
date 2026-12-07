@@ -223,7 +223,7 @@ names/options/providers/runner/structured/tool`），DSH 是 22 个文件 4,784 
 ## 8. 团队与目标：事件驱动 race-fence vs 纯函数决策 + CLI 循环
 
 **团队**：DSH 的 `packages/team/agent-team` 有 task-board / task-graph / task-view /
-journal / projection 等一整套；agent-evolution 的 `crates/team/src/run.rs`（670 行）把并发收敛成
+journal / projection 等一整套；agent-evolution 的 `crates/team/src/execution/run.rs`（670 行）把并发收敛成
 四条硬规则：① 所有线程在 `std::thread::scope` 内 join（panic 只影响本 worker）；② panic 用
 `catch_unwind` 计为 failed worker 并重开 task；③ report 有序（worker 按名排序、problems
 排序去重）；④ **claims 在任何 worker 启动前按名字顺序发生**，靠 board 的 CAS 排除其他
@@ -334,6 +334,6 @@ agent-evolution 用一条事件 + 隐藏区间做到同样的"少发旧消息"�
 - `crates/agent/src/context/payload.rs`（131 行）—— STOP_*、normalize_stop、usage_payload
 - `crates/subagent/src/runner/runner.rs`（360 行）—— 单槽 Semaphore、depth 链、Approver 不继承
 - `crates/goal/src/lib.rs`（304 行）—— next_action()、轮预算语义、fold
-- `crates/team/src/run.rs`（670 行）—— scope/catch_unwind/CAS claims/permits
+- `crates/team/src/execution/run.rs`（670 行）—— scope/catch_unwind/CAS claims/permits
 - `crates/context/src/wire.rs`（110 行）—— context/compressed 事件
 - `crates/runtime/src/wiring.rs` —— 静态接线（插件/MCP/技能/团队工具）

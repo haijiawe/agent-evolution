@@ -24,9 +24,9 @@ use serde_json::Value;
 
 /// Directory under the data dir that `agent-evolution team run` writes into.
 const TEAMS_DIR: &str = "teams";
-/// The board inside a run directory (`crates/team/src/board.rs`).
+/// The board inside a run directory (`crates/team/src/board/board.rs`).
 const BOARD_FILE: &str = "board.json";
-/// Worker transcripts inside a run directory (`crates/team/src/run.rs`).
+/// Worker transcripts inside a run directory (`crates/team/src/execution/run.rs`).
 const WORKERS_DIR: &str = "workers";
 /// The only board format this build understands. A newer version is reported,
 /// not guessed at: unknown versions are errors, unknown data is not.

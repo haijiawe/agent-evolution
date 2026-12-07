@@ -96,7 +96,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | --- | --- | --- |
 | 顶层目录 | 小写单词，如 `crates/`、`web/`、`tests/` | 无 |
 | crate 目录 | `crates/<短名>`，如 `crates/session`；package 名是 `agent-evolution-<短名>`，以 `Cargo.toml` 和 `architecture.yaml` 为准 | 目录名与 package 名故意不同，例如 `crates/cli` 的 package 是 `agent-evolution-cli` |
-| Rust 模块 | 新文件用 snake_case；二进制目标可用 kebab-case，因为文件名就是 target 名 | `crates/team/src/task-graph.rs` 通过 `#[path]` 接成 `task_graph`；`src/bin/agent-evolution-*.rs` 对应二进制名；`crates/cli/src` 有一批历史连写名（如 `doctoradmin.rs`、`evalcmd.rs`），保留不动 |
+| Rust 模块 | 新文件用 snake_case；二进制目标可用 kebab-case，因为文件名就是 target 名 | `crates/team/src/board/task-graph.rs` 通过 `#[path]` 接成 `task_graph`；`src/bin/agent-evolution-*.rs` 对应二进制名；`crates/cli/src` 有一批历史连写名（如 `doctoradmin.rs`、`evalcmd.rs`），保留不动 |
 | Web 组件 | 组件文件 PascalCase；hook/工具模块 camelCase；测试 `<Component>.test.tsx` | `web/src/components/transcript/chatSeats.tsx` 是插槽/渲染模块；`morrow/shared/icons.tsx`、`inline.tsx` 是工具模块；`vendor/` 保留上游命名 |
 | CSS | 自有 CSS 用 kebab-case；CSS Module 跟随组件名 | `web/src/vendor/**` 保留上游 PascalCase |
 | 文档 | `docs/` 下用两位编号加 kebab-case（如 `docs/08-rust-port.md`），也允许纯 kebab-case；目录入口 `README.md`；契约原文与 `.zh.md` 成对 | 根目录 `AGENTS.md`/`README.md`/`LICENSE` 等约定文件 |

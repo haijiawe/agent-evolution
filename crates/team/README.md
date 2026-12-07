@@ -30,6 +30,17 @@ gate: cargo test -p agent-evolution-team --offline
 
 **`<root>/workers/<name>.jsonl` 不是会话日志。** 法则 1 是"一个日志只有一个写者"：会话事件只能由 `agent-evolution-session` 的 `Store` 追加，本 crate 一个字节都不写。worker 转录是**团队文件**——路径里没有会话 id，`agent-evolution-session` 从不打开它，也没有任何事件投影到它上面；它每个 worker 一个文件、由那个 worker 的线程独占写，所以"一个日志一个写者"对它同样成立，只是"日志"指的不是会话日志。把团队转录塞进 `sessions/` 会同时破坏两件事：会话日志的读者会看到不认识的记录，而本 crate 会以为自己被允许写事件。
 
+## 目录
+
+`src/lib.rs` 保留模块清单、公开 re-export 和名字长度约束；实现按“共享状态、调度执行”分目录。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/board/` | 任务板 CAS、mailbox、Lead journal、任务图预检和只读投影 |
+| `src/execution/` | `run` 调度器、并发上界、worker 规格和 runner 接缝 |
+
+`task-graph.rs` 文件名带连字符，`lib.rs` 用 `#[path = "board/task-graph.rs"]` 指向它，模块名仍是 `task_graph`。
+
 ## 公开面
 
 `view::project(root) -> View` 把 board 与 journal 折成一份只读投影：任务按 id 排序（同一块板两次读必须是同样的字节），每任务带 `waiting_on`（未完成的阻塞者）、`missing`（阻塞者根本不在板上）与 `is_ready()`；`Counts` 给三态计数；`leads` 给每个 Lead 的条目数。`View::render()` 是稳定文本，`agent-evolution team view <board>` 直接打印它。
@@ -55,7 +66,7 @@ gate: cargo test -p agent-evolution-team --offline
 
 - **不要在这里跑模型。** `WorkerRunner` 是接缝，模型支持的 runner 属于调用方（lead 的接线工作）。本 crate 只提供 trait、一个测试替身和一个起进程的实现；`CommandRunner` 是"今天就能用"的诚实退路，不是最终形态。
 - **不要把写作用域警告变成锁。** 两个 worker 动相邻文件经常没问题、有时是故意的（一个写测试、一个写实现）。因为一条警告就拒绝认领，会教会所有调用方忽略警告，那么真正要紧的那一次就没人读了。所以它只出现在报告里。
-- **不要用 `warned_scopes` 当"并发安全"的证明。** 它是前缀比较的**提示**：`crates/team/src` 与 `crates/team/src/board.rs` 会命中，`src/a` 与 `src/ab` 不会（按路径分量比较，不是字符串前缀）；非 Windows 上大小写敏感，Windows 上不敏感。它读不懂真正的文件、也不做任何解析。
+- **不要用 `warned_scopes` 当"并发安全"的证明。** 它是前缀比较的**提示**：`crates/team/src` 与 `crates/team/src/board/board.rs` 会命中，`src/a` 与 `src/ab` 不会（按路径分量比较，不是字符串前缀）；非 Windows 上大小写敏感，Windows 上不敏感。它读不懂真正的文件、也不做任何解析。
 - **不要指望任务板是跨机器的。** 它靠"临时文件 + rename"原子替换，加上进程内的 `Mutex`；对同一台机器上的多个进程成立（CAS 在每次迁移里重新读文件），对网络共享不承诺。
 - **不要把 journal 当锁，也不要拿它当状态源。** journal 只回答"某个 Lead 的操作按什么顺序发生"，它不排他、不阻止并发写、也不是任务当前状态的真相（真相在 board）。同理，**不要指望 journal 的 `seq` 在跨进程时唯一**：同一进程内每个 Lead 一把锁，`seq` 严格递增；两个进程同时给同一 Lead 记录可能挑到同一个 `seq`——这与任务板对跨进程不做仲裁是同一个诚实边界。
 - **不要以为认领发生在 worker 线程里。** `run` 在起线程**之前**按名字顺序替整个 roster 认领，然后才并发跑；否则同一份 plan 每次会给不同的 worker 拿到那件任务，团队结果就依赖线程调度了。CAS 的竞态在它该被测的地方测——`Board::claim` 上两个线程抢同一 revision，恰好一个 `Ok` 一个 `conflict`。跨进程同时 `run` 仍然会撞在 CAS 上，`conflict` 会进报告，但没有任何退避或重试。

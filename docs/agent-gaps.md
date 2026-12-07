@@ -148,12 +148,12 @@ interrupt、能冷恢复的子系统；agent-evolution 是一个刻意最小的�
 
 | 能力 | DSH 在哪 | agent-evolution 现状 | 状态 |
 |---|---|---|---|
-| task-board（任务板） | `team/agent-team/src/task-board.ts` | `crates/team/src/board.rs`(849 行，CAS 排他) | 已实现 |
-| task-graph 依赖校验（missing/duplicate/cycle） | `team/agent-team/src/task-graph.ts` `TeamTaskGraphError` | `crates/team/src/task-graph.rs`：`TeamTaskGraphError{Missing,Duplicate,Cycle}`、`validate_plan`（duplicate→self/missing→DFS 查环，点名两端） | 已实现（W6 `fedd8fe`） |
-| journal 事务（per-Lead 顺序 + 提交） | `team/agent-team/src/journal.ts` | `crates/team/src/journal.rs`：`Journal{open,record,transact,entries,last_seq}` + `LeadTxn`（事务 Err 整笔丢弃、重开续号） | 已实现（W6 `fedd8fe`） |
-| projection 状态 | `team/agent-team/src/projection.ts` | `crates/team/src/view.rs` 的 `project(root)`：把 board + journal 折成一份 `View`（任务按 id 排序、每任务带 `waiting_on`/`missing` 与 `is_ready()`、`Counts` 三态计数、`leads` 每个 Lead 的条目数、board 自己报的 problems），`View::render()` 是稳定文本 | 已实现（G8） |
+| task-board（任务板） | `team/agent-team/src/task-board.ts` | `crates/team/src/board/board.rs`(849 行，CAS 排他) | 已实现 |
+| task-graph 依赖校验（missing/duplicate/cycle） | `team/agent-team/src/task-graph.ts` `TeamTaskGraphError` | `crates/team/src/board/task-graph.rs`：`TeamTaskGraphError{Missing,Duplicate,Cycle}`、`validate_plan`（duplicate→self/missing→DFS 查环，点名两端） | 已实现（W6 `fedd8fe`） |
+| journal 事务（per-Lead 顺序 + 提交） | `team/agent-team/src/journal.ts` | `crates/team/src/board/journal.rs`：`Journal{open,record,transact,entries,last_seq}` + `LeadTxn`（事务 Err 整笔丢弃、重开续号） | 已实现（W6 `fedd8fe`） |
+| projection 状态 | `team/agent-team/src/projection.ts` | `crates/team/src/board/view.rs` 的 `project(root)`：把 board + journal 折成一份 `View`（任务按 id 排序、每任务带 `waiting_on`/`missing` 与 `is_ready()`、`Counts` 三态计数、`leads` 每个 Lead 的条目数、board 自己报的 problems），`View::render()` 是稳定文本 | 已实现（G8） |
 | task-view 呈现 | `team/agent-team/src/task-view.ts` | `agent-evolution team view <board>`（`crates/cli/src/collaboration/teamcmd.rs`）打 `View::render()`，`--json` 给结构化形状；web `TeamBoards.tsx` 面板读 `/api/collaboration/teams.ts` | 已实现（G8，CLI 面） |
-| mailbox（成员通信） | （DSH 经 inbox/control） | `crates/team/src/mailbox.rs`(250 行) | 已实现（agent-evolution 自有的） |
+| mailbox（成员通信） | （DSH 经 inbox/control） | `crates/team/src/board/mailbox.rs`(250 行) | 已实现（agent-evolution 自有的） |
 | 并行度由 permits 控制（worker 各一线程） | — | `run.rs` `Plan{workers,max_parallel}` + `RecordingRunner::max_inside` 实测 | 已实现 |
 
 **代价**：agent-evolution 的团队是一个「共享板 + CAS + permits」的实干工具，缺的是 DSH 那套依赖图

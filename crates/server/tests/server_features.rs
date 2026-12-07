@@ -1418,13 +1418,13 @@ fn write_board(
     dir
 }
 
-/// `board.json` as `crates/team/src/board.rs` writes it: camelCase, with the
+/// `board.json` as `crates/team/src/board/board.rs` writes it: camelCase, with the
 /// fields a board view does not show still present.
 fn board_json(tasks: Value) -> String {
     json!({ "version": 1, "revision": 3, "tasks": tasks }).to_string()
 }
 
-/// The transcript `crates/team/src/run.rs` leaves: a start line, an end line.
+/// The transcript `crates/team/src/execution/run.rs` leaves: a start line, an end line.
 fn transcript(worker: &str, ok: bool, note: &str) -> Vec<Value> {
     vec![
         json!({
