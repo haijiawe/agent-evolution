@@ -12,25 +12,47 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "lifecycle/archive.rs"]
 pub mod archive;
+#[path = "catalog/authority.rs"]
 pub mod authority;
-pub mod backend;
-pub mod cancel_file;
+#[path = "catalog/catalog.rs"]
 pub mod catalog;
-pub mod child;
-pub mod continuation;
+#[path = "catalog/descriptor.rs"]
 pub mod descriptor;
-pub mod error_code;
+#[path = "catalog/list.rs"]
 pub mod list;
-pub mod lock;
+#[path = "catalog/names.rs"]
 pub mod names;
+
+#[path = "lifecycle/cancel_file.rs"]
+pub mod cancel_file;
+#[path = "lifecycle/child.rs"]
+pub mod child;
+#[path = "lifecycle/continuation.rs"]
+pub mod continuation;
+#[path = "lifecycle/lock.rs"]
+pub mod lock;
+#[path = "lifecycle/options.rs"]
 pub mod options;
+
+#[path = "runner/backend.rs"]
+pub mod backend;
+#[path = "runner/providers.rs"]
 pub mod providers;
+#[path = "runner/runner.rs"]
 pub mod runner;
-pub mod structured;
+#[path = "runner/timing.rs"]
 pub mod timing;
-pub mod tool;
+#[path = "runner/worktree.rs"]
 pub mod worktree;
+
+#[path = "tool/error_code.rs"]
+pub mod error_code;
+#[path = "tool/structured.rs"]
+pub mod structured;
+#[path = "tool/tool.rs"]
+pub mod tool;
 
 pub use archive::{admit, is_archived};
 pub use authority::{ancestry, check, describe_ancestry, Caller, Verdict};

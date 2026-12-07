@@ -185,7 +185,7 @@ run/controller 且**不支持 follow-up**（`requireLocalActivation` 报 `NOT_CO
 子 agent 一条 promise 链串行）。有 **4 种后端**，从本地子 agent 到外部产品委派，接口统一
 `startActivation`。
 
-**agent-evolution**（`crates/subagent/src/runner.rs`，360 行）：模块头一句
+**agent-evolution**（`crates/subagent/src/runner/runner.rs`，360 行）：模块头一句
 `one serial slot, one tool, fresh child logs`。`Semaphore` 用 `Mutex<bool>` + `Condvar`，
 acquire 时每次唤醒都重查 `Cancel`，无轮询 sleep。`run()`：
 open_child_log → child_tools（父工具按名包成 `AdaptedTool`，并在 depth+1 处挂嵌套 subagent
@@ -332,7 +332,7 @@ agent-evolution 用一条事件 + 隐藏区间做到同样的"少发旧消息"�
 - `crates/agent/src/agent.rs`（790 行）—— Agent::run、hooks、steps/step/stream/run_tools
 - `crates/agent/src/history.rs`（153 行）—— to_llm_messages_hiding、两遍配对闭合
 - `crates/agent/src/payload.rs`（131 行）—— STOP_*、normalize_stop、usage_payload
-- `crates/subagent/src/runner.rs`（360 行）—— 单槽 Semaphore、depth 链、Approver 不继承
+- `crates/subagent/src/runner/runner.rs`（360 行）—— 单槽 Semaphore、depth 链、Approver 不继承
 - `crates/goal/src/lib.rs`（304 行）—— next_action()、轮预算语义、fold
 - `crates/team/src/run.rs`（670 行）—— scope/catch_unwind/CAS claims/permits
 - `crates/context/src/wire.rs`（110 行）—— context/compressed 事件

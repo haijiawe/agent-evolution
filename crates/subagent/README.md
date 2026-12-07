@@ -59,6 +59,19 @@ gate: cargo test -p agent-evolution-subagent --offline
 - **多后端（G7）**：`Providers` 是具名注册表，`Options.backend_name` 选默认那一个；`config.json` 的 `subagent.providers[]` 让操作员把任意讲这套单行协议的程序注册成后端，`agent-evolution subagent worker` 只是默认的那一个。重名注册被拒（`Conflict`）——「哪份代码跑了我」不该取决于注册顺序。
 - **进程外后端（S5）**：`Options::backend: Option<Arc<dyn Backend>>` 决定 child **在哪**跑。`None`（默认）就是上面这套进程内路径；`Some(ProcessBackend)` 则把 child 交给另一个进程——目前唯一实现是 `spawn` **我们自己的二进制**的 `agent-evolution subagent worker`，一行请求 JSON 进、一行响应 JSON 出（`BackendRequest`/`BackendOutcome`，`v=1`，op=`run`/`resume`）。它不调用任何 DSH/DS 服务，是一个真正独立的第二进程（自己的内存、崩溃域、环境）。选后端时**不写本地 child log**——那份 transcript 归 worker 所有；父侧仍照旧预留 sibling 名并回填 catalog 行，因为那是父日志的事。并发池与深度上限仍在这一侧生效，后端只决定合法的 child 跑在哪。嵌套 child 强制 `backend: None`（不自我递归）。
 
+## 目录
+
+`src/lib.rs` 仍是唯一模块清单；实现按“目录与身份、生命周期、执行、工具契约”分目录。`#[path]` 只改变文件位置，模块名仍是 `crate::subagent::runner`、`crate::subagent::tool` 这些平面路径。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/catalog/` | 子代理目录、名字/路径、descriptor、树遍历和 interrupt 权限 |
+| `src/lifecycle/` | child id 与日志路径、归档、续跑消息、选项、锁和取消 marker |
+| `src/runner/` | `Runner`、进程内/进程外后端、provider 注册表、worktree 和 timing |
+| `src/tool/` | `subagent` 工具 schema、结构化结果和错误码词表 |
+
+新增文件先选目录，再在 `lib.rs` 里加 `#[path = "<dir>/<file>.rs"] pub mod <name>;`；模块名不要跟着目录改，`Runner`、`Options`、`run` 等公开面仍从 crate 根导出。
+
 ## 公开面
 
 ```rust
