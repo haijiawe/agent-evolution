@@ -1,7 +1,7 @@
 // Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
 //
 // 连接器面板（只读），搬自 Morrow 的右画布轨道。
-// 数据来自 GET /api/control/capabilities.ts —— 那份快照是进程启动时算好的，一个进程生命周期
+// 数据来自 GET /api/capabilities —— 那份快照是进程启动时算好的，一个进程生命周期
 // 内不会变（插件在服务器绑定端口之前就加载完了），所以这里只读一次，不轮询。
 //
 // 四条规矩，前三条直接来自 crates/server/src/capabilities.rs 的模块注释：

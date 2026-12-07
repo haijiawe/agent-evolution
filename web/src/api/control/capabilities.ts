@@ -1,5 +1,5 @@
 // (no i18n import: this API module returns keys, and the rendering layer translates them)
-// `GET /api/control/capabilities.ts`: what this process was configured with.
+// `GET /api/capabilities`: what this process was configured with.
 //
 // The tools-in-the-last-request panel reads the session's own event log and so
 // answers "what reached the model". It cannot answer "what is installed but was

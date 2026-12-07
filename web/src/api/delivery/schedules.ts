@@ -1,4 +1,4 @@
-// `GET /api/delivery/schedules.ts`: the scheduled tasks this process can see, with each
+// `GET /api/schedules`: the scheduled tasks this process can see, with each
 // rule's next occurrence. The route is newer than the frozen protocol module,
 // so this follows `teams` and `presents`: nothing throws, a missing member
 // degrades, and one unreadable row never takes the others off the screen.
@@ -11,7 +11,7 @@
 //   * `diagnostics` are the server's own sentences. They are shown, never
 //     parsed: a diagnostic is a message to a person.
 
-/** One scheduled task, as `GET /api/delivery/schedules.ts` lists it. */
+/** One scheduled task, as `GET /api/schedules` lists it. */
 export interface ScheduleTask {
   id: string;
   /** The rrule exactly as the operator typed it. */

@@ -22,15 +22,15 @@ export interface MorrowSidebarProps {
   query: string;
   onQueryChange: (next: string) => void;
   searchRef: RefObject<HTMLInputElement | null>;
-  /** 工作板数量来自 GET /api/collaboration/teams.ts，是磁盘上真有的记录数。 */
+  /** 工作板数量来自 GET /api/teams，是磁盘上真有的记录数。 */
   boardCount: number;
   onOpenBoards: () => void;
-  /** 交付清单数量来自 GET /api/delivery/presents.ts。 */
+  /** 交付清单数量来自 GET /api/presents。 */
   presentCount: number;
   onOpenPresents: () => void;
   /** 命令面板（Ctrl K）。 */
   onOpenPalette: () => void;
-  /** 定时任务数量来自 GET /api/delivery/schedules.ts。 */
+  /** 定时任务数量来自 GET /api/schedules。 */
   scheduleCount: number;
   onOpenSchedules: () => void;
   /**

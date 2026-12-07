@@ -66,7 +66,7 @@ export interface MorrowShellProps {
   canvasMinWidth?: number;
   canvasMaxWidth?: number;
   /**
-   * 连接器面板的数据源：GET /api/control/capabilities.ts 的一次读取。
+   * 连接器面板的数据源：GET /api/capabilities 的一次读取。
    * 不给时面板自己用页面 token 现建一个客户端；测试直接给一个假的。
    * 做成注入而不是让面板自己找，是因为渲染路径只认 props（docs/18 §6）。
    */

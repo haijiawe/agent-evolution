@@ -78,7 +78,7 @@ describe('capability snapshot', () => {
       skills: [],
       mcp: [],
       tools: [{ name: 'shell', detail: '', active: true }],
-      routes: [{ name: 'GET /api/control/capabilities.ts', detail: '', active: true }],
+      routes: [{ name: 'GET /api/capabilities', detail: '', active: true }],
       events: ['turn/start'],
     };
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(snapshot));

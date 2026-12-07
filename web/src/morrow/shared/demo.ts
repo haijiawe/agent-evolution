@@ -78,7 +78,7 @@ const SPECS: DemoSessionSpec[] = [
   },
 ];
 
-/** 合成的定时任务，形状与 GET /api/delivery/schedules.ts 的一行一致。 */
+/** 合成的定时任务，形状与 GET /api/schedules 的一行一致。 */
 const DEMO_SCHEDULES: MorrowSchedule[] = [
   {
     id: '1c9f0d6ee0aa4b1f9d7a3c5e2b8460f1',
@@ -100,13 +100,13 @@ const DEMO_SCHEDULES: MorrowSchedule[] = [
   },
 ];
 
-/** 合成的交付清单，形状与 GET /api/delivery/presents.ts 的 Present 一致。 */
+/** 合成的交付清单，形状与 GET /api/presents 的 Present 一致。 */
 const DEMO_PRESENTS: MorrowPresent[] = [
   { ts: 1795624331713, path: 'docs/18-morrow-shell-execution.md', size: 21402, description: '移植执行单：七个波次与验收' },
   { ts: 1795624300000, path: 'docs/17-morrow-shell-port.md', size: 18877, description: '视觉规格与组件 props' },
 ];
 
-/** 一块合成的工作板，形状与 GET /api/collaboration/teams.ts 的 TeamBoard 一致。 */
+/** 一块合成的工作板，形状与 GET /api/teams 的 TeamBoard 一致。 */
 const DEMO_BOARD: MorrowBoard[] = [
   {
     board: 'review-20261126-093000',

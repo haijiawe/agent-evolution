@@ -1,6 +1,6 @@
 // Morrow 预览壳里的多智能体协作面板：两条 GET 的只读投影。
 //
-// 数据来自 crates/server 的 /api/sessions/{id}/subagents 与 /api/collaboration/teams.ts。前者 fold
+// 数据来自 crates/server 的 /api/sessions/{id}/subagents 与 /api/teams。前者 fold
 // 父会话的 subagent/catalog，后者读磁盘上的 board.json。两条路由都只读，所以这里
 // 一个写按钮也不画：参考实现里的 stop / retry / reactivate / 插话 / 验收操作的是
 // Electron 主进程，Agent Evolution 的运行由 CLI 的 agent-evolution team 管理，画一个点了没用的按钮

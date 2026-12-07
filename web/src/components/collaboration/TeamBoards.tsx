@@ -35,7 +35,7 @@ import type { TeamDispatchReply, TeamLog, TeamRoster, TeamStopReply } from '../.
 
 export interface TeamBoardsProps {
   /**
-   * Reads `GET /api/collaboration/teams.ts` (or the unwrapped `GET /api/teams/{board}`) straight
+   * Reads `GET /api/teams` (or the unwrapped `GET /api/teams/{board}`) straight
    * from the client. The component owns the request so the failure state is
    * always the one the contract describes: the error code, plus where the CLI
    * can still answer. It may return the decoded report or the raw body —

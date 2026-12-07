@@ -1,7 +1,7 @@
 // 工作台清单：只是清单。
 //
 // 两句话必须出现在屏幕上，否则读者会在这里找「启用」：
-//   * 提示词正文不在这里发布——GET /api/workspace/workbenches.ts 只给出名称、坞、标签与工具范围，
+//   * 提示词正文不在这里发布——GET /api/workbenches 只给出名称、坞、标签与工具范围，
 //     正文是模型收到的东西，浏览器拿不到（api/core/protocol.ts:223-228 写明了这份省略）。
 //   * 切换在会话头部做，这里是清单不是开关——选中一个包是 POST /api/sessions/{id}/workbench，
 //     那是某个会话的事；设置页没有会话，所以这里一个开关都不放。
@@ -13,7 +13,7 @@ import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
 export interface PacksListProps {
   packs: readonly WorkbenchInfo[];
   /**
-   * 这份清单是谁给的（「外面传进来的」/「从 GET /api/workspace/workbenches.ts 读到的」）。
+   * 这份清单是谁给的（「外面传进来的」/「从 GET /api/workbenches 读到的」）。
    * 两个来源的事实不该长得一模一样：一个是调用方塞进 props 的，一个是这个进程
    * 自己答的，读者要能分辨。
    */

@@ -1,4 +1,4 @@
-// `GET /api/providers/providers.ts`: the model line this process started with.
+// `GET /api/providers`: the model line this process started with.
 //
 // This is a snapshot, not a live query. `available:false` means the server was
 // embedded without a provider report, not that the route is missing; the pane

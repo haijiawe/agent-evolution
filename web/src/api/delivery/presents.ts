@@ -1,5 +1,5 @@
 import { t as tx } from '../../i18n';
-// `GET /api/delivery/presents.ts`: the files the model handed over with the `present` tool,
+// `GET /api/presents`: the files the model handed over with the `present` tool,
 // as the server read them off `<dataDir>/presented.jsonl`.
 //
 // The endpoint is newer than the frozen protocol module, so this file parses

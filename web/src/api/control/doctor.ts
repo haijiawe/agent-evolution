@@ -1,4 +1,4 @@
-// `GET /api/control/doctor.ts`: the read-only environment report.
+// `GET /api/doctor`: the read-only environment report.
 //
 // The server returns the CLI's `--json` object verbatim, so every field is
 // decoded defensively: a panel must render "not reported" instead of failing
