@@ -853,7 +853,7 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     // Decoded through parseReport rather than cast: this endpoint is newer than
     // the frozen protocol module, so an older or partial server must degrade to
     // empty groups instead of handing the panel `undefined`.
-    return this.request<unknown>('/api/control/capabilities.ts').then(parseReport);
+    return this.request<unknown>('/api/capabilities').then(parseReport);
   }
 
   /**
@@ -862,24 +862,24 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
    * that type. Callers that must draw all nine read this instead.
    */
   capabilitySnapshot(): Promise<unknown> {
-    return this.request<unknown>('/api/control/capabilities.ts');
+    return this.request<unknown>('/api/capabilities');
   }
 
   providers(): Promise<ProviderReport> {
     // Same reason as `capabilities`: the route is newer than the frozen
     // protocol, and `available:false` is a fact the pane renders, not an error.
-    return this.request<unknown>('/api/providers/providers.ts').then(parseProviders);
+    return this.request<unknown>('/api/providers').then(parseProviders);
   }
 
   doctor(): Promise<DoctorReport> {
     // The doctor runs on demand and may take a second; the panel owns the
     // loading state. A 501 from a server embedded without a CLI is an error
     // here because there is no report to degrade to.
-    return this.request<unknown>('/api/control/doctor.ts').then(parseDoctorReport);
+    return this.request<unknown>('/api/doctor').then(parseDoctorReport);
   }
 
   indexStats(): Promise<IndexReport> {
-    return this.request<unknown>('/api/core/index.ts').then(parseIndexReport);
+    return this.request<unknown>('/api/index').then(parseIndexReport);
   }
 
   rebuildIndex(): Promise<IndexReport> {
@@ -936,7 +936,7 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     // Same reason as `capabilities`: newer than the protocol module, so the
     // answer is parsed defensively. A raise here would read as "the routes are
     // broken" when the truth is "nothing has run a team yet".
-    return this.request<unknown>('/api/collaboration/teams.ts').then(parseBoards);
+    return this.request<unknown>('/api/teams').then(parseBoards);
   }
 
   getGoal(id: string): Promise<Goal | null> {
@@ -1011,14 +1011,14 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     // Same reason as `teams`: newer than the frozen protocol module, so the
     // answer is parsed defensively. Raising here would read as "the route is
     // broken" when the truth is "nothing has been presented yet".
-    return this.request<unknown>('/api/delivery/presents.ts').then(parsePresentReport);
+    return this.request<unknown>('/api/presents').then(parsePresentReport);
   }
 
   schedules(): Promise<ScheduleReport> {
     // Same reason as `teams` and `presents`: the route is newer than the frozen
     // protocol module, so the answer is parsed defensively. Raising here would
     // read as "the route is broken" when the truth is "nothing is scheduled".
-    return this.request<unknown>('/api/delivery/schedules.ts').then(parseSchedules);
+    return this.request<unknown>('/api/schedules').then(parseSchedules);
   }
 
   /** Add one task; the answer is the whole registry, already re-read. */
@@ -1028,7 +1028,7 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     target?: string;
     startMs?: number;
   }): Promise<ScheduleReport> {
-    return this.request<unknown>('/api/delivery/schedules.ts', {
+    return this.request<unknown>('/api/schedules', {
       method: 'POST',
       body: JSON.stringify(input),
     }).then(parseSchedules);
@@ -1257,7 +1257,7 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
   }
 
   dispatchTeam(team: string, maxParallel?: number): Promise<TeamDispatchReply> {
-    return this.request<unknown>('/api/collaboration/teams.ts', {
+    return this.request<unknown>('/api/teams', {
       method: 'POST',
       body: JSON.stringify(
         maxParallel === undefined ? { team } : { team, maxParallel },
@@ -1351,7 +1351,7 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
   }
 
   workbenches(): Promise<WorkbenchCatalog> {
-    return this.request<WorkbenchCatalog>('/api/workspace/workbenches.ts');
+    return this.request<WorkbenchCatalog>('/api/workbenches');
   }
 
   todos(id: string): Promise<Plan> {

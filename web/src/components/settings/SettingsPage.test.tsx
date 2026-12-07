@@ -46,7 +46,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** 装上 /healthz 与 /api/control/capabilities.ts 的假应答。返回调用计数，测试用来验证重试。 */
+/** 装上 /healthz 与 /api/capabilities 的假应答。返回调用计数，测试用来验证重试。 */
 function stubServer(
   options: {
     health?: () => Promise<Response>;
@@ -64,12 +64,12 @@ function stubServer(
         ? Promise.resolve(jsonResponse({ status: 'ok', protocol: 1, version: '0.4.0', uptimeMs: 1 }))
         : options.health();
     }
-    if (url.includes('/api/control/capabilities.ts')) {
+    if (url.includes('/api/capabilities')) {
       return options.capabilities === undefined
         ? Promise.resolve(jsonResponse({ skills: [{ name: 'office', detail: '文档读写', active: true }] }))
         : options.capabilities();
     }
-    if (url.includes('/api/providers/providers.ts')) {
+    if (url.endsWith('/api/providers')) {
       return options.providers === undefined
         ? Promise.resolve(
             jsonResponse({
@@ -350,13 +350,13 @@ describe('SettingsPage model line', () => {
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
-    expect(server.calls.some((url) => url.includes('/api/providers/providers.ts'))).toBe(false);
+    expect(server.calls.some((url) => url.endsWith('/api/providers'))).toBe(false);
 
     interact(() => {
       button(container, 'settings-nav-provider').click();
     });
     await waitFor(() => container.querySelector('[data-testid="settings-provider"]') !== null);
-    expect(server.calls.some((url) => url.includes('/api/providers/providers.ts'))).toBe(true);
+    expect(server.calls.some((url) => url.endsWith('/api/providers'))).toBe(true);
     expect(container.textContent).toContain('Claude subscription');
     expect(container.textContent).toContain('api.anthropic.com');
     expect(container.textContent).toContain('令牌文件');
@@ -551,7 +551,7 @@ describe('SettingsPage workbenches', () => {
     const original = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('/api/workspace/workbenches.ts')) {
+      if (url.includes('/api/workbenches')) {
         attempt += 1;
         return attempt === 1
           ? Promise.resolve(jsonResponse({ error: { code: 'boom', message: '磁盘读不出来' } }, 500))
