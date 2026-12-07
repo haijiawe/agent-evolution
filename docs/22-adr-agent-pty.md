@@ -8,8 +8,8 @@
 
 PTY 是 `agent-evolution-exec` 的会话原语，不是 `shell` 的另一种参数：
 
-- `crates/exec/src/pty.rs` 定义 `PtyOptions`、`PtySession`、`PtyStatus`；
-- Windows 由 `pty_windows.rs` 使用真实 ConPTY：`CreatePipe` 两对、`CreatePseudoConsole`、带 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 的 `STARTUPINFOEXW`、`CreateProcessW`、`ResizePseudoConsole`、`ClosePseudoConsole`、`TerminateProcess`；
+- `crates/exec/src/process/pty.rs` 定义 `PtyOptions`、`PtySession`、`PtyStatus`；
+- Windows 由 `crates/exec/src/process/pty_windows.rs` 使用真实 ConPTY：`CreatePipe` 两对、`CreatePseudoConsole`、带 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 的 `STARTUPINFOEXW`、`CreateProcessW`、`ResizePseudoConsole`、`ClosePseudoConsole`、`TerminateProcess`；
 - 一个 reader 线程把合并输出交给 `Observer`；`status` 用 `WaitForSingleObject(process, 0)`，`kill` 先 terminate 再 close；
 - `crates/tool/src/builtin/runtime/pty.rs` 在其上提供 `start`/`read`/`write`/`resize`/`kill`/`status`/`list`；
 - 输出写到 `<workspace>/.agent-evolution/pty/<id>.log`，8 MiB 封顶，`read` 按字节偏移分页；最多 4 个会话，启动前清理已退出记录；

@@ -19,6 +19,17 @@ gate: make arch
 非零退出码不是错误：`exit 3` 会得到 `exit_code = 3` 和 `Ok(Result)`。只有启动
 失败、超时、取消、非法参数和 sandbox 拒绝才返回 `Error`。
 
+## 目录
+
+`src/lib.rs` 保留 `Command`、`Result`、`Runner`、`Pipe`、`Sandbox` 这些公开面；实现按“进程执行、桌面控制”分目录。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/process/` | 子进程启动、stdin、受限输出捕获、编码、环境、进程树/进程组、PTY 和跨平台实现 |
+| `src/desktop/` | 桌面截图、窗口枚举/聚焦和键鼠输入 |
+
+`cmdline.rs`、`pty.rs`、`tree.rs` 用 `#[path]` 选择同目录的 `*_windows.rs` / `*_unix.rs` / `*_unsupported.rs`，平台文件必须和选择器留在 `process/` 同一层。
+
 ## 公开面
 
 - `Command { path, args, dir, env, stdin, timeout, max_output_bytes, cmd_line, sandbox }`
