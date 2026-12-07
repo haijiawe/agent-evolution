@@ -18,8 +18,7 @@
   width: 100%;
   min-height: 0;
   height: 100%;
-  /* 与画布同色（DSH 实测 27,27,28）；它曾经是 --bg-sunken(35)，比 DSH 亮一档。 */
-  background: var(--bg-nav);
+  background: transparent;
   color: var(--text);
   font-size: 13px;
   overflow: hidden;
@@ -34,25 +33,38 @@
 .nav-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 14px 10px;
+  min-height: 54px;
+  height: 54px;
+  gap: 9px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
 }
 
 .nav-brand-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 25px;
+  height: 25px;
   flex: 0 0 auto;
-  border-radius: 6px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  color: var(--accent);
-  font-size: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: linear-gradient(
+    145deg,
+    var(--action-primary),
+    color-mix(in srgb, var(--accent) 58%, var(--action-primary))
+  );
+  color: var(--action-primary-text);
+  font-size: 13px;
+  font-weight: 700;
   line-height: 1;
+}
+
+.nav-brand-text {
+  color: var(--text);
 }
 
 .nav-collapsed .nav-brand {
@@ -69,15 +81,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 6px;
-  background: var(--bg-raised);
+  background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -85,6 +97,7 @@
 .nav-toggle:hover,
 .nav-toggle:focus-visible {
   border-color: var(--accent);
+  background: var(--bg-raised);
   color: var(--text);
 }
 
@@ -99,7 +112,7 @@
 }
 
 .nav-actions {
-  padding: 0 8px 10px;
+  padding: 12px 10px 8px;
 }
 
 .nav-action {
@@ -107,13 +120,12 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  /* DSH 的「+ 新会话」是一枚整宽、无描边的 raised 药丸：描边在这张同色底上
-     会同时画出四条黑框，看上去像一块拼上去的补丁。 */
+  min-height: 32px;
   border: 1px solid transparent;
-  background: var(--bg-raised);
+  border-radius: 4px;
+  background: transparent;
   color: var(--text);
-  border-radius: 8px;
-  padding: 7px 10px;
+  padding: 6px 9px;
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -123,15 +135,33 @@
   border-color: var(--accent);
 }
 
+.nav-new {
+  background: var(--action-primary);
+  border-color: var(--action-primary);
+  color: var(--action-primary-text);
+  font-weight: 600;
+}
+
+.nav-new:hover {
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
+  color: var(--action-primary-text);
+}
+
 .nav-glyph {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
-  font-size: 15px;
+  color: var(--text-muted);
+  font-size: 14px;
   line-height: 1;
+}
+
+.nav-new .nav-glyph {
+  color: var(--action-primary-text);
 }
 
 .nav-action-text {
@@ -146,6 +176,10 @@
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 11px;
+}
+
+.nav-new .nav-action-hint {
+  color: color-mix(in srgb, var(--action-primary-text) 62%, transparent);
 }
 
 .nav-collapsed .nav-actions {
@@ -180,7 +214,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 8px 8px;
+  padding: 2px 6px 10px;
 }
 
 .nav-collapsed .nav-scroll {
@@ -188,20 +222,20 @@
 }
 
 .nav-group + .nav-group {
-  margin-top: 10px;
+  margin-top: 14px;
 }
 
+/* Keep the workspace label in one line above its session rows. */
 .nav-group-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 6px 0 4px;
-  padding: 0 6px;
-  /* DSH 的工作区名是能读的名字，不是分区小标题：比会话行略小、比说明文字亮。
-     11px 灰字的读法像「分类标签」，那会让读者以为下面挂的是次要内容。 */
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
+  margin: 8px 0 3px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -246,6 +280,7 @@
 
 .nav-count {
   margin-left: auto;
+  color: var(--text-muted);
   font-family: var(--mono);
   font-weight: 400;
 }
@@ -515,20 +550,21 @@
 .nav-session {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
+  min-height: 30px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text);
-  border-radius: 8px;
-  padding: 6px 8px;
+  border-radius: 3px;
+  padding: 6px 9px;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
 .nav-session:hover {
-  background: var(--bg-raised);
+  background: color-mix(in srgb, var(--bg-raised) 56%, transparent);
 }
 
 .nav-session:focus-visible {
@@ -536,21 +572,22 @@
   outline-offset: -1px;
 }
 
-/* 选中的会话是整行圆角高亮块（DSH 实测 rgb(44,44,46) 的实心块，没有描边）。 */
+/* The inset rule marks the active session even when it is hovered. */
 .nav-session-active {
   background: var(--bg-raised);
   border-color: transparent;
+  border-radius: 0 3px 3px 0;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
-/* 每行一枚小圆。常态是描边空心环（DSH 的会话行就是一个中性小圆），
-   只有「等审批」与「正在跑」上色——颜色只留给需要看第二眼的那一行。 */
+/* 每行一枚小圆。常态是描边空心环，运行状态会改变底色。 */
 .nav-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   flex: 0 0 auto;
   border-radius: 50%;
   background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .nav-dot-wait {
@@ -561,24 +598,24 @@
   background: var(--accent);
 }
 
-.nav-dot-good {
-  box-shadow: inset 0 0 0 1.5px var(--border-strong);
-}
-
 .nav-dot-muted {
   background: var(--border-strong);
 }
 
-/* 会话标题是读者扫视的主角：正文字体、13px、单行省略。
-   等宽只留给「没有标题、退回 id」的那一档（.nav-session-id），因为一串 id
-   用正文字体读起来会被误当成一句话。 */
+/* 会话标题使用正文字体并在一行内省略。 */
 .nav-session-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 450;
+}
+
+.nav-session-untitled {
+  color: var(--text-muted);
+  font-weight: 400;
 }
 
 .nav-session-id {
@@ -588,7 +625,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
@@ -596,6 +633,7 @@
   flex: 0 0 auto;
   color: var(--text-muted);
   font-size: 11px;
+  letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
@@ -665,13 +703,22 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px;
+  padding: 7px 10px;
   border-top: 1px solid var(--border);
 }
 
 .nav-foot .nav-action {
   flex: 0 0 auto;
   width: auto;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.nav-foot .nav-action:hover {
+  background: var(--bg-raised);
+  color: var(--text);
 }
 
 .nav-version {
@@ -679,6 +726,7 @@
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 11px;
+  letter-spacing: 0.02em;
 }
 
 .nav-collapsed .nav-foot {
@@ -691,29 +739,54 @@
 .nav-new-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 760px;
+  gap: 22px;
+  width: 100%;
+  max-width: 900px;
   margin: 0 auto;
-  padding: 24px 20px 40px;
+  padding: 38px 32px 56px;
   overflow-y: auto;
   min-height: 0;
 }
 
+.nav-new-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.nav-new-kicker {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 .nav-new-head h1 {
-  margin: 0 0 4px;
-  font-size: 18px;
+  margin: 0;
+  color: var(--text);
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.18;
 }
 
 .nav-new-head p {
+  max-width: 630px;
   margin: 0;
   font-size: 12px;
+  line-height: 1.8;
+  color: var(--text-muted);
 }
 
 .nav-note-standalone {
   margin: 0;
   padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--bg-raised);
   color: var(--text-muted);
 }
@@ -726,45 +799,115 @@
 
 .nav-pack-group legend {
   padding: 0;
-  margin-bottom: 8px;
+  margin-bottom: 9px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.05em;
 }
 
 .nav-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 11px;
 }
 
 .nav-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   border: 1px solid var(--border);
   background: var(--bg-raised);
   color: var(--text);
-  border-radius: 8px;
-  padding: 10px 12px;
+  border-radius: 5px;
+  padding: 13px 14px;
   font: inherit;
   text-align: left;
   cursor: pointer;
   min-width: 0;
+  min-height: 152px;
+  box-shadow: 0 1px 0 var(--paper-rule);
+  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
 }
 
 .nav-card:hover {
   border-color: var(--border-strong);
+  transform: translateY(-1px);
 }
 
 .nav-card:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
 .nav-card-selected {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--action-primary);
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  box-shadow: none;
+}
+
+.nav-card-selected:hover {
+  border-color: var(--action-primary-hover);
+  background: var(--action-primary-hover);
+}
+
+.nav-card-selected::after {
+  content: '✓';
+  position: absolute;
+  top: 11px;
+  right: 13px;
+  color: var(--action-primary-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nav-card-selected .nav-card-emoji {
+  border-color: color-mix(in srgb, var(--action-primary-text) 30%, transparent);
+  color: var(--action-primary-text);
+}
+
+.nav-card-selected .nav-card-desc,
+.nav-card-selected .nav-card-slug {
+  color: color-mix(in srgb, var(--action-primary-text) 70%, transparent);
+}
+
+.nav-card-selected .nav-card-badge {
+  border-color: color-mix(in srgb, var(--action-primary-text) 35%, transparent);
+  color: color-mix(in srgb, var(--action-primary-text) 80%, transparent);
+}
+
+/* In light mode the forest border and check mark identify the selected card. */
+html[data-theme='light'] .nav-card-selected {
+  border-color: var(--action-primary);
+  background: color-mix(in srgb, var(--action-primary) 7%, var(--alias-bg-layer-2));
+  color: var(--alias-label-primary);
+  box-shadow: inset 0 0 0 1px var(--action-primary);
+}
+
+html[data-theme='light'] .nav-card-selected:hover {
+  border-color: var(--action-primary-hover);
+  background: color-mix(in srgb, var(--action-primary) 10%, var(--alias-bg-layer-2));
+}
+
+html[data-theme='light'] .nav-card-selected::after {
+  color: var(--action-primary);
+}
+
+html[data-theme='light'] .nav-card-selected .nav-card-emoji {
+  color: var(--action-primary);
+  border-color: var(--alias-border-l3);
+}
+
+html[data-theme='light'] .nav-card-selected .nav-card-desc,
+html[data-theme='light'] .nav-card-selected .nav-card-slug {
+  color: var(--alias-label-secondary);
+}
+
+html[data-theme='light'] .nav-card-selected .nav-card-badge {
+  border-color: var(--alias-border-l3);
+  color: var(--alias-label-secondary);
 }
 
 .nav-card-head {
@@ -772,11 +915,21 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  padding-right: 22px;
 }
 
 .nav-card-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
-  font-size: 15px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .nav-card-name {
@@ -785,22 +938,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .nav-card-badge {
   flex: 0 0 auto;
   border: 1px solid var(--accent);
   color: var(--accent);
-  border-radius: 4px;
+  border-radius: 2px;
   padding: 0 4px;
-  font-size: 10px;
-  line-height: 16px;
+  font-size: 11px;
+  line-height: 14px;
 }
 
 .nav-card-slug {
   flex: 0 0 auto;
-  font-size: 10px;
 }
 
 /* Four lines, then an ellipsis; the full text is on the card's title. */
@@ -810,43 +964,59 @@
   -webkit-line-clamp: 4;
   line-clamp: 4;
   overflow: hidden;
+  margin-top: 2px;
   color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 11.5px;
+  line-height: 1.65;
   white-space: normal;
 }
 
 .nav-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 4px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 13px 14px;
+  margin-top: 4px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-raised);
+  box-shadow: 0 1px 0 var(--paper-rule);
 }
 
 .nav-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .nav-field-label {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11px;
+  letter-spacing: 0.03em;
 }
 
 .nav-input {
-  border: 1px solid var(--border-strong);
-  background: var(--bg-sunken);
+  min-height: 34px;
+  border: 1px solid var(--border);
+  background: var(--bg);
   color: var(--text);
-  border-radius: 6px;
-  padding: 6px 9px;
+  border-radius: 3px;
+  padding: 7px 9px;
   font-family: var(--mono);
-  font-size: 12px;
+}
+
+.nav-input:hover {
+  border-color: var(--border-strong);
+}
+
+.nav-input::placeholder {
+  color: var(--text-muted);
 }
 
 .nav-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .nav-workspace-recent {
@@ -897,37 +1067,97 @@
 
 .nav-form-foot {
   display: flex;
+  grid-column: 1 / -1;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
 }
 
 .nav-create {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--bg-sunken);
-  border-radius: 6px;
-  padding: 6px 14px;
+  min-height: 34px;
+  border: 1px solid var(--action-primary);
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  border-radius: 3px;
+  padding: 6px 15px;
   font: inherit;
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   cursor: pointer;
 }
 
+.nav-create:hover:not(:disabled) {
+  border-color: var(--action-primary-hover);
+  background: var(--action-primary-hover);
+}
+
 .nav-create:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: default;
 }
 
 .nav-form-hint {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .nav-create-error {
+  grid-column: 1 / -1;
   margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--bad);
   border-radius: 6px;
   color: var(--bad);
-  font-size: 12px;
+  font-size: 11px;
   word-break: break-word;
+}
+
+@media (max-width: 1100px) {
+  .nav-new-page {
+    padding: 30px 24px 48px;
+  }
+}
+
+@media (max-width: 900px) {
+  .nav-new-page {
+    max-width: none;
+    padding: 26px 18px 44px;
+  }
+
+  .nav-new-head h1 {
+    font-size: 24px;
+  }
+
+  .nav-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  /* A full row per pack keeps the description readable on narrow viewports. */
+  .nav-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nav-card {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 560px) {
+  .nav-new-head h1 {
+    font-size: 21px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-card {
+    transition: none;
+  }
+
+  .nav-card:hover {
+    transform: none;
+  }
 }

@@ -20,8 +20,7 @@
      pushed the centre column off-screen. `clip` forbids that scroll outright. */
   overflow: hidden;
   overflow: clip;
-  /* 画布是导航面（DSH 实测 rgb(27,27,28)），中列是浮在它上面的一张卡片。 */
-  background: var(--bg-nav);
+  background: var(--ocean-sheen), var(--bg-nav);
   color: var(--text);
 }
 
@@ -51,12 +50,11 @@
   grid-row: 1;
   min-width: 0;
   overflow: hidden;
-  /* 侧栏与画布同色：DSH 的侧栏和窗口底色都是 27,27,28，两者之间没有第二条线，
-     分界由中列卡片的边缘自己画出来。 */
-  background: var(--bg-nav);
-  border-right: none;
+  background: transparent;
+  border-right: 1px solid var(--border);
 }
 
+/* 中列铺满轨道，右侧用一道细边分隔。 */
 .frame-centre {
   grid-column: 2;
   grid-row: 1;
@@ -65,14 +63,12 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* 阅读列是卡片：DSH 实测左上角在 (288,48) 起、圆角半径约 8px，
-     卡片底色 #151517，画布 27,27,28。外边距即卡片与窗口边缘的留白。 */
+  margin: 0;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
   background: var(--bg);
-  border-radius: 8px;
-  margin: 8px 10px 8px 0;
 }
 
-/* The right column never clips: its occupant anchors content to the right edge. */
 .frame-right {
   grid-column: 3;
   grid-row: 1;
@@ -82,8 +78,8 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-left: 1px solid var(--border);
-  background: var(--bg-nav);
+  border-left: 0;
+  background: transparent;
   /* The work surface can be dragged to 300px while the window stays wide; its
    * own evidence strip needs the panel width, not the viewport width. */
   container: work-surface / inline-size;
@@ -91,13 +87,13 @@
 
 /* ---- drag grip -------------------------------------------------------- */
 
-/* A 6px hit strip straddling the right column's left border. Invisible at rest;
+/* A 5px hit strip straddling the right column's left border. Invisible at rest;
    a faint accent appears on hover/focus so a keyboard user can see it. */
 .frame-grip {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 6px;
+  width: 5px;
   margin-left: 0;
   cursor: col-resize;
   z-index: 11;
@@ -110,7 +106,7 @@
 .frame-grip:hover,
 .frame-grip:focus-visible {
   background: var(--accent);
-  opacity: 0.35;
+  opacity: 0.5;
   outline: none;
 }
 
@@ -129,10 +125,14 @@
   left: 0;
   z-index: 71;
   box-sizing: border-box;
-  border-right: 1px solid var(--border-strong);
   box-shadow: var(--shadow-drawer);
   overflow-y: auto;
   transition: transform 180ms ease-in-out, visibility 0s;
+}
+
+/* The drawer needs an opaque surface while it overlays the centre. */
+.frame-sidebar.frame-sidebar-drawer {
+  background: var(--bg-nav);
 }
 
 /* A closed drawer is OUT OF SIGHT, not just un-masked. It stays mounted (so the
@@ -181,6 +181,11 @@
 .frame-drawer .frame-centre {
   grid-column: 1;
   padding-left: 44px;
+  border-right: 0;
+}
+
+.frame-drawer .frame-centre:has(> .screen-session) {
+  padding-left: 0;
 }
 
 /* Below the drawer breakpoint there is no room for a right column, but the

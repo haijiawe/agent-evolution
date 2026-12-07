@@ -1855,17 +1855,6 @@ textarea.input {
   min-height: 0;
 }
 
-/* Workspace, goal pill and the compression count: facts about the session that
-   are not the connection state, so they sit under the header rather than in it. */
-.session-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--border);
-}
-
 /* Docked in the app frame's right column: the track supplies the height, so
    100vh here would push the terminal drawer below the bottom of the window. */
 .wb-shell.wb-dock {

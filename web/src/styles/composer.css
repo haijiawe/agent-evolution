@@ -1,37 +1,24 @@
-/* 会话底部三件套的覆盖层：composer、状态栏、能力面板。
- *
- * 为什么单独一个文件而不改 styles.css：styles.css 是共享文件，中列版式另有任务
- * 在并行改。这一层由 main.tsx 在 styles.css 之后 import（接线归主理人），用层叠
- * 覆盖既有规则，旧文件一行不动。
- *
- * 覆盖特意带上元素名（form.composer / footer.status-bar / section.capabilities）：
- * 特异性比 styles.css 的裸类名高一档，将来即使加载顺序变了，覆盖也不会被静默
- * 翻回去——顺序是约定，特异性是保险。
- *
- * 颜色只取 styles.css 声明的应用层令牌（--bg* / --border* / --text* / --accent /
- * --good / --warn / --bad / --mono），亮暗两套由 <html data-theme> 驱动，这里零
- * 硬编码颜色。圆角用 var(--ui-radius-sm) 或沿用既有 px。
+/* Composer、状态栏与能力面板。此文件在 styles.css 之后加载；元素名限定底部控件的规则。
+ * 颜色沿用应用主题的共享变量。
  *
  * 版式出处（参考其版式，不照搬代码）：DSH，MIT 许可 ——
  *   @deepseek-ai/dsh-client-ui-attachment  src/client/ComposerAttachments.module.css
- *       （.rail 的注释写明 composer 是一张逐行排布的卡片，行与行之间靠 gap 分隔）
  *   @deepseek-ai/dsh-client-ui-conversation  src/client/input/editor/ComposerContentEditable.tsx
- *       （输入区是独立一块，不与附件、发送按钮同排）
- * 没有搬任何品牌资产。
  */
 
-/* --- composer：整宽卡片，上下两段 ---
- * 旧版式把 textarea 和两个按钮排在同一行（styles.css 的 .composer 是横向 flex），
- * 右栏开着、中列只剩约 480px 时输入框被挤到约 190px，占位文字折成两行。
- * 改成纵向：输入区独占一行，工具条（附件在左、发送在右）在下面一行。
- * 320px 宽时工具条自己换行，输入框永远整宽——被挤扁的必须是工具条，不是输入。 */
-
+/* 输入区在纸卡上独占一行，工具条（附件在左、发送在右）在下方按需换行。 */
 form.composer {
   flex-direction: column;
   align-items: stretch;
-  /* 横向版式靠 wrap 把附件条挤到单独一行；纵向版式里每一块天然就是一行，
-   * wrap 反而可能在高度受限时把工具条折出去。 */
   flex-wrap: nowrap;
+  width: calc(100% - 40px);
+  max-width: var(--chat-content-width);
+  margin: 5px auto 9px;
+  padding: 8px 10px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--text) 5%, transparent);
 }
 
 /* 附件条与拒绝提示条：横向版式用 flex-basis:100% 强制换行，纵向里 basis 指的
@@ -44,9 +31,25 @@ form.composer > .composer-strip {
 form.composer > .composer-input {
   flex: 0 0 auto;
   width: 100%;
-  /* 44px 是触摸目标的下限，也容得下一行 14px 文字加上下 padding；
-   * 纵向拉伸（resize:vertical）与 40vh 上限沿用 styles.css，不重复声明。 */
-  min-height: 44px;
+  min-height: 42px;
+  padding: 5px 5px 4px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+form.composer > .composer-input:focus {
+  outline: none;
+}
+
+form.composer > .composer-input::placeholder {
+  /* The previous 78% mix dropped the placeholder under 4.5:1 on the paper
+     background; it is still guidance the reader has to be able to read, so use
+     the muted label colour whole. */
+  color: var(--text-muted);
 }
 
 .composer-toolbar {
@@ -82,23 +85,35 @@ form.composer > .composer-input {
   flex: none;
 }
 
+form.composer .composer-toolbar-right .button,
+form.composer .composer-toolbar-right .button-primary {
+  border-radius: 4px;
+}
+
+form.composer .composer-toolbar-right .button-primary {
+  padding: 5px 14px;
+  font-size: 11.5px;
+}
+
 /* 完整快捷键说明的小字副本（textarea 的 title 里还有一份全文）。 */
 .composer-hint {
-  font-size: 11px;
-  color: var(--text-muted);
   white-space: nowrap;
 }
 
-/* 计划模式开关：一个能按下去的胶囊，开启时用强调色描边。
- * 它是「这条消息只看不改」的意图，不是权限——真正的门在服务端与循环里，
- * 这里只负责让用户看得见自己按下去了。 */
+form.composer .composer-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* 计划模式开关用强调色标出开启状态。 */
 form.composer .composer-plan {
   flex: none;
   padding: 2px 10px;
   font-size: 11px;
-  line-height: 18px;
+  line-height: 17px;
+  letter-spacing: 0.02em;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: 3px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -158,7 +173,11 @@ form.composer .composer-attach-input {
 footer.status-bar {
   flex-wrap: nowrap;
   gap: 10px;
-  padding: 3px 14px;
+  padding: 2px 18px 7px;
+  background: transparent;
+  border-top: none;
+  font-size: 11px;
+  color: var(--text-muted);
   /* 永远一行：放不下时让模型名与错误文本省略，而不是折成第二行。 */
   overflow: hidden;
 }
@@ -204,7 +223,10 @@ footer.status-bar .status-error {
  * 与解释。用原生 details/summary，键盘可达性不花一行 JS。 */
 
 section.capabilities {
-  padding: 6px 14px;
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  padding: 4px 0;
 }
 
 .capability-disclosure > summary.capability-summary {
@@ -212,7 +234,8 @@ section.capabilities {
   margin: 0;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text);
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
   /* 摘要行是一眼扫过的东西，不该一拖就选中一片文字。 */
   user-select: none;
 }
@@ -225,61 +248,8 @@ section.capabilities {
   font-weight: 400;
 }
 
-
-/* --- 第三段：composer 是一张圆角卡片（对齐 DSH 实测） ---
- * DSH 的输入区是阅读列里一张浮起来的圆角盒子（实测 rgb(44,44,46)、圆角约 12px，
- * 左右各留一段白），盒子内部左下是附件、右下是圆角发送键。旧版是整宽的一条色带
- * 顶着一条 1px 上边框，像日志窗口的输入栏。这一段只加外观，不改 DOM：
- * 工具条与输入框的上下两段版式仍由上面那些规则负责。 */
-
-form.composer {
-  background: var(--bg-raised);
-  border-top: none;
-  border-radius: 12px;
-  margin: 6px auto 10px;
-  /* 卡片两侧留白用外边距做（宽度留 28px），这样窄列里它也不会贴满。 */
-  width: calc(100% - 28px);
-  max-width: var(--chat-content-width);
-  padding: 8px 10px 6px;
+@media (max-width: 560px) {
+  form.composer {
+    width: calc(100% - 20px);
+  }
 }
-
-/* 盒子里的输入区不再自己画边框与底色：它已经是卡片的一部分。 */
-form.composer > .composer-input {
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  padding: 4px 4px 6px;
-}
-
-form.composer > .composer-input:focus {
-  outline: none;
-}
-
-/* 发送键收成药丸（DSH 是圆形箭头键；文字键保持可读，所以走药丸）。 */
-form.composer .composer-toolbar-right .button-primary {
-  border-radius: 999px;
-  padding: 4px 14px;
-  font-size: 12px;
-}
-
-/* 停止键与次要控件同样圆角，免得一行里两种外形。 */
-form.composer .composer-toolbar-right .button {
-  border-radius: 999px;
-}
-
-/* --- 状态栏：卡片底部的细字，不再是一条独立的横带 --- */
-footer.status-bar {
-  background: transparent;
-  border-top: none;
-  padding-bottom: 6px;
-}
-
-
-/* 能力面板收进阅读列：它是中列的一部分，不该横贯整张卡片。
-   整宽横条是日志面板的语汇，DSH 的下方控件都在同一列宽里。 */
-section.capabilities {
-  width: 100%;
-  max-width: var(--chat-content-width);
-  margin: 0 auto;
-}
-
