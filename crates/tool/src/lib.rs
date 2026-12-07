@@ -6,18 +6,29 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "execution/approval.rs"]
 pub mod approval;
+#[path = "execution/asker.rs"]
 pub mod asker;
+#[path = "execution/batch.rs"]
 pub mod batch;
 pub mod builtin;
+#[path = "boundary/contract.rs"]
 pub mod contract;
+#[path = "execution/executor.rs"]
 pub mod executor;
 pub mod lsp;
+#[path = "safety/path.rs"]
 pub mod path;
+#[path = "safety/policy.rs"]
 pub mod policy;
+#[path = "safety/receipt.rs"]
 mod receipt;
+#[path = "execution/registry.rs"]
 pub mod registry;
+#[path = "execution/remote.rs"]
 pub mod remote;
+#[path = "execution/truncate.rs"]
 pub mod truncate;
 
 pub use approval::{

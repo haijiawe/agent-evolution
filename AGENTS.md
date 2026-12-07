@@ -69,7 +69,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 
 | 你想 | 放这 | 因为 |
 | --- | --- | --- |
-| 加一个 agent 工具 | `crates/tool/src/builtin/`，然后在 `policy.rs` 里点名 | 没被点名的工具会被兜底规则静默拒绝 |
+| 加一个 agent 工具 | `crates/tool/src/builtin/`，然后在 `crates/tool/src/safety/policy.rs` 里点名 | 没被点名的工具会被兜底规则静默拒绝 |
 | 加一个 HTTP 路由 | `crates/server/src/<domain>/<x>_route.rs` + `handle_api` 里一个分支 | 路由表刻意就是一个函数 |
 | 加一个 wire 类型 | `crates/protocol/src/protocol.rs` **和** `web/src/api/core/protocol.ts` | 没有生成器；漂移是静默的 |
 | 加一个事件类型 | 五处，缺一处就有一条谎：`EventType::ALL`、`docs/contracts/events-v1.md` 的目录表行与 §4 小节、`tests/conformance/cases/events/` 一个用例、`crates/core/tests/conformance.rs` 的用例计数、`docs/README.md` 的语料计数 | 法则 2 让类型可加，而用例才是证明；`crates/core/tests/contract.rs` 会替你核对表格与计数 |

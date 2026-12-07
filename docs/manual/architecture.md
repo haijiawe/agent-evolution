@@ -47,7 +47,7 @@
    工具表 + 日志投影（含压缩块）+ 技能与专家名册 + 目标。
 2. **调模型**：`llm/call`，流式回包；请求头与上下文摘要记成 `request/header`、`request/context`。
 3. **决断**：写 `assistant/message`。没有工具调用就 `turn/end`；有就走下一步。
-4. **过策略**：`crates/tool/src/policy.rs` 是点名制——没被点名的工具会被兜底规则静默拒绝。
+4. **过策略**：`crates/tool/src/safety/policy.rs` 是点名制——没被点名的工具会被兜底规则静默拒绝。
    命中危险清单的（`rm`、`del`、`format`、`mkfs`、`shutdown`、`curl`、`bash` 之类）转成待批。
 5. **执行**：在沙箱里跑，产生 `tool/call` → `tool/result`；输出受截断限制，超限内容溢写到文件。
 6. **回到第 2 步**，直到这一轮没有更多工具调用。

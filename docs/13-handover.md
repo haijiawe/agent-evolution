@@ -156,11 +156,11 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 参考实现（DSH）的 `executeToolBatch` 会按每个工具的执行模式分组、默认 10 路并发；agent-evolution 原本 `run_tools` 严格一条一条跑。补的方式不是把并发当成默认，而是让**工具自己声明**能不能重叠：
 
-- **声明面**：`crates/tool/src/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/loop/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
+- **声明面**：`crates/tool/src/boundary/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/loop/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
 - **调度**：`crates/agent/src/loop/agent.rs` 的 `run_tools` 把**连续**的 safe 调用切段交给新方法 `run_group`，后者按 `Options::max_parallel`（新常量 `DEFAULT_MAX_PARALLEL = 10`）`chunks` 分块，每块用 `std::thread::scope` 起线程、再按句柄顺序 `join`。不安全的调用是屏障：它两侧的调用不会重叠，所以「写之后读」的顺序一定成立。
 - **顺序是契约不是副产品**：结果按**调用顺序**落日志，而不是完成顺序。有一条测试专门钉这件事（慢 200ms / 中 40ms / 快 1ms 三个读，完成顺序是倒的，日志里的 `callId` 仍是 `slow,fast,fastest`）。
 - **任一条返回错误时**：同组里已经发出的调用不撤回（只有只读工具会被标成 safe，所以代价是「多发了几次读」）；工具 panic 只让那一条变成 `Refused`，不带走整轮。审批仍是串行的——`Approver` 在调用线程上问人，并行组里混进需要审批的调用时它自己排队。
-- **测试**：`crates/agent/tests/parallel_tools.rs` 五条（三条读真的重叠、结果按调用序、不安全调用永不重叠、宽度上限生效、宽度为 1 就是老的串行循环），`crates/tool/src/registry.rs` 两条（声明来自工具本身且未知名是 false；内置工具的声明与副作用一致）。整个 workspace 从 1633 涨到 1640 通过 / 119 套。
+- **测试**：`crates/agent/tests/parallel_tools.rs` 五条（三条读真的重叠、结果按调用序、不安全调用永不重叠、宽度上限生效、宽度为 1 就是老的串行循环），`crates/tool/src/execution/registry.rs` 两条（声明来自工具本身且未知名是 false；内置工具的声明与副作用一致）。整个 workspace 从 1633 涨到 1640 通过 / 119 套。
 - **还差的**：参考实现能在批次里记录「跳过」（中止后未执行的调用各留一行）与「提前结束」（某一工具宣告整轮收工），agent-evolution 这两件都没有——中止时未开始的调用直接不跑、不留行。这一条写进了 `docs/agent-gaps.md` 的 I 节，与 `ask_user`、重复调用提醒、每工具超时、spill、自动压缩并列。
 ### agent 能力补齐：重复调用提醒（2026-11-23）
 
@@ -181,14 +181,14 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 一个工具能不能被时间打断，取决于它能不能在安全的地方停下。这一版原来没有任何按工具的时间约束：`shell` 有自己的进程超时，HTTP 有 20s 客户端超时，其余读工具想跑多久就跑多久。
 
 - **为什么不写看门狗**：`Tool` 是 `&dyn Tool`，没有 `static` 生命周期，`std::thread::scope` 会在作用域结束时 join 掉那个线程——等于没超时；换成 detach，写工具就会在后台继续写盘，而日志里已经记了一条超时，那是对读者的谎。所以这里只做**协作式**：工具声明预算，执行器盖截止时刻，工具在能停的地方看它。不能自己停的工具（写盘、起进程）一律不声明，`None` 是唯一诚实的答案。
-- **形状**：`crates/tool/src/contract.rs` 的 `Tool::timeout() -> Option<Duration>` 默认 `None`；`Call` 多一个 `#[serde(skip)] deadline: Option<Instant>` 与 `remaining()`。`skip` 是关键：截止时刻是这一次运行的调度事实，不该进日志、也不该进重放——测试逐字断言序列化出来的 JSON 里没有 `deadline`。
+- **形状**：`crates/tool/src/boundary/contract.rs` 的 `Tool::timeout() -> Option<Duration>` 默认 `None`；`Call` 多一个 `#[serde(skip)] deadline: Option<Instant>` 与 `remaining()`。`skip` 是关键：截止时刻是这一次运行的调度事实，不该进日志、也不该进重放——测试逐字断言序列化出来的 JSON 里没有 `deadline`。
 - **谁在用**：`fs_grep` 声明 30s，在每个文件之间检查；跑完预算就把**已经找到的匹配**一起交回，并说明「可能不完整」——悄悄返回半份结果比报错更坏。`fs_glob` 声明 20s，逐文件检查，报出已收集的条数。`shell` 不声明预算（长命令就是它的用途），但外层若给了截止时刻，它把命令超时夹到剩余时间里，`timeoutMs` 记生效值，`timeoutBudgetMs` 记是预算把它压下来的。
 - **测试**：`crates/tool/src/lib.rs` 3 条（声明预算的工具真的读到截止时刻、不声明就永远没有、序列化里没有 `deadline`），`registry.rs` 1 条（只有 fs_grep/fs_glob 声明，fs_read/fs_write/fs_edit/shell/todo_write/present 都不声明），`fs.rs` 2 条（零预算的搜索与遍历各自报自己的预算秒数），`shell.rs` 2 条（外层截止压过模型请求的 60s、没有截止时不改模型请求）。`cargo test -p agent-evolution-tool --lib` 102 passed。
 ### agent 能力补齐：spill（2026-11-23）
 
 原来只有截断：超限就丢中间，模型再也拿不回被丢掉的部分。现在大输出会整份落到磁盘上，transcript 里留开头和一句指路。
 
-- **落点**：`crates/tool/src/executor.rs` 的 `spill`，在 `Executor::run` 里**截断之前**调用——截断之后就没有原文可写了。文件是 `<工作区>/.agent-evolution/spill/<callId>-<毫秒>.txt`，transcript 里是前 4 KiB 加一句「完整内容在 `…`，用 fs_read 分页读」，meta 记 `spillPath` 与 `spillBytes`。
+- **落点**：`crates/tool/src/execution/executor.rs` 的 `spill`，在 `Executor::run` 里**截断之前**调用——截断之后就没有原文可写了。文件是 `<工作区>/.agent-evolution/spill/<callId>-<毫秒>.txt`，transcript 里是前 4 KiB 加一句「完整内容在 `…`，用 fs_read 分页读」，meta 记 `spillPath` 与 `spillBytes`。
 - **为什么必须在工作区内**：`fs_read` 对工作区外的路径一律以 `outside_workspace` 拒绝（`crates/tool/src/builtin/files/fs.rs` 的 `resolve_path`）。把原文写进数据目录更干净，但模型读不到——给一个读不到的引用等于没给。
 - **写盘失败不撒谎**：保留完整输出，meta 记 `spillError`，不写 `spillPath`。错误输出根本不落盘：错误本来就短，搬进文件只会让失败更难读。
 - **教训（这里已经踩过一次）**：`spill` 的预览按**字符边界**切（`head()`），不能按字节切——半个中文字符不是文本。
@@ -214,7 +214,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 - **空问题与空答案不是同一件事**：空问题直接 `bad arguments` 拒掉、不送达宿主；空答案是答案（返回 `the user answered without typing anything`），因为交给循环会把空输出换成 `(no output)`，等于替人编了一句话。宿主失败时带 `ask_unanswered` 码，错误文字就是宿主的原话（`no answer in 600s` / `the question was skipped` / `stdin closed`），模型只能对具体原因行动。
 - **前端按工具名分支**：审批框看到 `ask_user` 就换成「代理在问你」，按钮是「回答 / 不回答」，备注框变成必填，空回答不许提交。协议层 `PendingApproval` 没有 `kind` 字段，所以判据是工具名而不是 payload 里的成员——读者不该为一个可选成员赌上界面。
 - **真机**：假 provider 在 8899 上对第一轮请求回一个 `ask_user` 调用，浏览器里发出「请告诉我迁移该用哪个数据库」→ 对话框标题「代理在问你」，按钮「回答 / 不回答」，备注框标「回答（必填）」。空回答点「回答」被前端拦下（`请先写下回答，再提交。`），不产生网络请求。填 `postgres，读副本` 提交后对话框关闭，模型第二次请求里拿到的工具结果就是这句话；会话日志逐条为 `tool/call` → `approval/request{kind:"question"}` → `approval/decision{decision:"allow",note:"postgres，读副本"}` → `tool/result{ok:true,output:"postgres，读副本",meta.durationMs:1815}`。另一轮点「不回答」→ `approval/decision{decision:"deny"}`（无 note）→ `tool/result{ok:false,code:"ask_unanswered",output:"ask_user: the user did not answer"}`，回合照常结束。12 条浏览器断言 + 11 条（拒绝路径）全 PASS；截图 `D:\tmp-shots\shell\ask-01-dialog.png`、`ask-02-empty-answer.png`、`ask-03-answered.png`、`ask-04-denied.png`。
-- **测试**：`crates/tool/src/builtin/session/ask.rs` 4 条单测（答案原样、空答案仍成功、失败带码、空问题不送达）；`crates/tool/src/lib.rs` 1 条（没有 asker 就没有这个工具，有 asker 时经 `Executor` 真跑一次拿到答案）；`policy.rs` 2 条断言（read-only/workspace-write 都允许）；`crates/session/tests/session_tests.rs` 1 条（`note` 经 `poll_full` 回读，缺省是 `None` 而不是空串）；`ApprovalDialog.test.tsx` 2 条（问题措辞、空回答被拦）。
+- **测试**：`crates/tool/src/builtin/session/ask.rs` 4 条单测（答案原样、空答案仍成功、失败带码、空问题不送达）；`crates/tool/src/lib.rs` 1 条（没有 asker 就没有这个工具，有 asker 时经 `Executor` 真跑一次拿到答案）；`crates/tool/src/safety/policy.rs` 2 条断言（read-only/workspace-write 都允许）；`crates/session/tests/session_tests.rs` 1 条（`note` 经 `poll_full` 回读，缺省是 `None` 而不是空串）；`ApprovalDialog.test.tsx` 2 条（问题措辞、空回答被拦）。
 ### agent 能力的真机证据（2026-11-23）
 
 ask_user 是唯一能从界面看到的，其余五项的行为都发生在循环内部，所以真机不是在浏览器里截图，而是让假 provider 逼真地制造场景，再读会话日志与 provider 实际收到的请求体。
@@ -231,7 +231,7 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 这三项补的是「一次工具步骤里的控制权」，彼此咬合：结算决定这一轮还能不能继续，batch 决定模型能不能一口气说清一串调用，计划模式决定这一轮准不准写。
 
 - **批次结算**：工具结果 `meta.conclude == true`（`crates/agent/src/context/payload.rs` 的 `CONCLUDE_META`）就宣告整轮结束，同一步里排在后面的调用逐条写成 `tool/result`：`is_error: true`、`code: "skipped"`、`output` 说明是前面哪一条结算了这一轮。没跑不是失败，所以靠 code 区分而不是靠 `is_error`。取消走同一条写结果的路径（`CODE_CANCELLED`）——以前那条路径直接 `return Err`，会把后面的结果丢在日志外，留下有 call 没 result 的孤儿。结果槽位是 `Vec<Option<Result>>`，收尾仍为空就 `Refused`：按构造不可达，但拒绝比编造一条结果好。
-- **batch 工具**：在**执行器里**展开（`crates/tool/src/batch.rs` + `Executor::expand_batch`），不是注册表里的普通工具。注册表里的工具拿不到执行器，要拿就形成 `Registry → Tool → Registry` 的环；让执行器自己展开，环不存在，而且「每条子调用走同一道门」是结构上成立的：策略、审批、预算、spill 全都照常生效。上限 20 条（`ExecutorOptions::batch_max`，0 表示不提供），嵌套 `batch` 直接拒，子调用串行——它们会触发审批，而一个人只能按顺序回答。
+- **batch 工具**：在**执行器里**展开（`crates/tool/src/execution/batch.rs` + `Executor::expand_batch`），不是注册表里的普通工具。注册表里的工具拿不到执行器，要拿就形成 `Registry → Tool → Registry` 的环；让执行器自己展开，环不存在，而且「每条子调用走同一道门」是结构上成立的：策略、审批、预算、spill 全都照常生效。上限 20 条（`ExecutorOptions::batch_max`，0 表示不提供），嵌套 `batch` 直接拒，子调用串行——它们会触发审批，而一个人只能按顺序回答。
 - **计划模式**：`Options::plan_mode` 是 `Arc<AtomicBool>`（HTTP 线程翻开关、执行线程读），**故意不落日志**：重启回到普通模式，丢一把没执行的锁比显示一把没人执行的锁诚实。开启的回合里 `step` 只广告 `PLAN_TOOLS` 那 7 个读取工具，并临时追加一条 `PLAN_BRIEF` system 消息（不落盘）；`run_tools` 对白名单外的调用不执行，直接写一条 `plan_read_only` 的 `tool/result`。白名单用名字而不是能力查询，没列上的一律拒，失败方向是「不写」；`batch` 故意不在里面，因为它能藏嵌套写。
 - **开关随消息走**：`PostMessageRequest.plan` → `TurnContext.plan` → 宿主 `set_plan_mode`。不做成「单独一条开关路由」的原因是服务端的 runner 只在回合运行期间存在（`shared.runners` 进来又删掉），没有常驻对象可寻；做成每轮设置也顺手解决了一个更难的问题——只读模式不会莫名其妙地延续到下一条消息。前端是 composer 工具条上的「计划模式」胶囊（`aria-pressed`），只在这一条消息上生效。
 - **测试**：`crates/agent/tests/batch_settle.rs` 3 条（结算停住同批、取消后三条结果齐全且第三条 `cancelled`、普通批次不受影响）；`crates/agent/tests/plan_mode.rs` 3 条（写工具不广告也不执行、同一回合不开就照旧写、`PLAN_BRIEF` 不进日志）；`crates/tool/src/lib.rs` 6 条 batch 用例（两条跑通带行头、未接线时工具不存在、spec 只在确有工具时出现、三种畸形参数、嵌套拒、一条失败不牵连其他）；`crates/server/tests/server_features.rs` 1 条（`plan:true` 到达 runner，省略即 false）；`web/src/components/session/Composer.test.tsx` 1 条（胶囊默认关、按下后发送带 `plan:true`）。

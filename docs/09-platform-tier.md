@@ -89,7 +89,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 
 对进程边界最直接的反问是延迟，所以在选定它之前先测了——然后又正经测了一遍，因为第一次测的是代理指标。
 
-**已作废：** 这里原来的数字（空载 80.6 µs / 4 KB 118.3 µs / 64 KB 343.7 µs）来自两个*Node* 进程互相通话。那测的是 Node 的管道，不是这个宿主的。工具结果上的 `durationMs` 字段也不是替代品：`crates/tool/src/executor.rs:74` 记的是 `as_millis()`，所以每一次亚毫秒调用都读成 0 或 1。
+**已作废：** 这里原来的数字（空载 80.6 µs / 4 KB 118.3 µs / 64 KB 343.7 µs）来自两个*Node* 进程互相通话。那测的是 Node 的管道，不是这个宿主的。工具结果上的 `durationMs` 字段也不是替代品：`crates/tool/src/execution/executor.rs:74` 记的是 `as_millis()`，所以每一次亚毫秒调用都读成 0 或 1。
 
 真正的测量是 `crates/plugin/examples/ipc_cost.rs`：Rust 宿主启动一个 Node 插件，然后对每种载荷大小做 2,000 次串行 `tools/call` 往返（先丢掉 100 次预热），用 `Instant` 计时。进程内的那些行是对照组——同样的 `serde_json` 编码/解码，但没有边界——所以管道那些行读出来是*地板 + 边界*。
 
