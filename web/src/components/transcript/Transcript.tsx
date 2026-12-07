@@ -2,7 +2,7 @@
 //
 // Per docs/02-architecture.md §10.1.1 only the viewport plus one screen of
 // overscan is in the DOM, whatever the transcript length. The math lives in
-// src/virtual/virtualizer.ts; this component owns the three things a DOM
+// ./virtual/virtualizer.ts; this component owns the three things a DOM
 // virtualizer must do for it:
 //
 //   1. Feed the height of every rendered row back into the measurement cache
@@ -29,7 +29,7 @@ import { PROCESS_DETAILS, preferencesStore } from '../../state/preferences/prefe
 import type { ProcessDetail } from '../../state/preferences/preferences';
 import type { Row } from '../../state/transcript/rows';
 import { chatFlow, entryFirstRow, entryLastRow, railItemsOf } from '../../state/transcript/chatEntries';
-import { Virtualizer } from '../../virtual/virtualizer';
+import { Virtualizer } from './virtual/virtualizer';
 import { ChatFlowEntry } from './ChatFlow';
 import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 import { t } from './chatSeats';

@@ -36,7 +36,8 @@ components/
 │  ├─ ChatStatsBar.tsx           统计条
 │  ├─ ContextLedger.tsx          上下文账
 │  ├─ chatSeats.tsx              插槽/文案/共享渲染
-│  └─ ToolCard.tsx               工具调用卡
+│  ├─ ToolCard.tsx               工具调用卡
+│  └─ virtual/                   转录专用虚拟滚动：偏移索引、行高测量、锚点恢复
 │
 ├─ goals/                        GoalPanel、GoalPill、PlanPanel、PlanStrip
 ├─ collaboration/                TeamBoards、SubagentPanel、SubagentWindow
@@ -47,7 +48,7 @@ components/
 ├─ frame/                        AppFrame、列宽与外壳
 ├─ nav/                          Sidebar、NewSessionPage、导航格式
 ├─ dock/                         右栏停靠：DockPanel、BrowserPanel
-├─ ide/                          工作台：Workbench、EditorPane、DiffList、终端
+├─ ide/                          工作台：Workbench、EditorPane、DiffList、终端；monaco-editor-internal.d.ts 是 Monaco 内部入口的类型补丁
 ├─ manuscript/                   手稿页
 └─ vendor/                       上游代码，保留原命名；不要按本地规则改名
 ```
