@@ -58,7 +58,7 @@ chunk 和语法文件单独算作**懒加载**那一组。两个数字每次运�
 脚本里，所以抬高其中任何一个是可见的编辑，而不是悄悄漂移。
 
 三条上限里只有一条是承诺，另外两条不是同一类数字，脚本头部逐条写明了来历。**600 KiB
-gzip 是承诺，也是浏览器实际收到的传输量**：`crates/server/src/server/static_assets.rs`
+gzip 是承诺，也是浏览器实际收到的传输量**：`crates/server/src/http/server/static_assets.rs`
 对 `/assets/*` 与 `index.html` 做 gzip 协商，客户端接受时发 `Content-Encoding: gzip`
 并带 `Vary: Accept-Encoding`；不接受时退回未压缩。raw 是内嵌/磁盘体积，仍要看，因为
 它能在压缩把增长藏起来之前抓住膨胀。**`eagerRaw` 是从承诺反推出来的派生上限**：

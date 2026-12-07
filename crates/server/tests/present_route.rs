@@ -11,7 +11,7 @@
 //! no server. `allow(dead_code)` is for the items the library compiles and this
 //! binary happens not to call.
 
-#[path = "../src/present_route.rs"]
+#[path = "../src/delivery/present_route.rs"]
 #[allow(dead_code)]
 mod present_route;
 

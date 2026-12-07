@@ -70,7 +70,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 | 你想 | 放这 | 因为 |
 | --- | --- | --- |
 | 加一个 agent 工具 | `crates/tool/src/builtin/`，然后在 `policy.rs` 里点名 | 没被点名的工具会被兜底规则静默拒绝 |
-| 加一个 HTTP 路由 | `crates/server/src/<x>_route.rs` + `handle_api` 里一个分支 | 路由表刻意就是一个函数 |
+| 加一个 HTTP 路由 | `crates/server/src/<domain>/<x>_route.rs` + `handle_api` 里一个分支 | 路由表刻意就是一个函数 |
 | 加一个 wire 类型 | `crates/protocol/src/protocol.rs` **和** `web/src/api/core/protocol.ts` | 没有生成器；漂移是静默的 |
 | 加一个事件类型 | 五处，缺一处就有一条谎：`EventType::ALL`、`docs/contracts/events-v1.md` 的目录表行与 §4 小节、`tests/conformance/cases/events/` 一个用例、`crates/core/tests/conformance.rs` 的用例计数、`docs/README.md` 的语料计数 | 法则 2 让类型可加，而用例才是证明；`crates/core/tests/contract.rs` 会替你核对表格与计数 |
 | 加一个平台集成 | 新的 L1 或 L2 crate | crate 才是边界；模块不是 |
@@ -82,7 +82,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 不要从仓库根递归读所有文件，也不要一次把所有 crate 塞进上下文。按边界读，读到的每个结论都落到 `file:line`：
 
 1. 先读本页的「三条法则」「东西都在哪」「我要加东西，该放哪」，再看 `architecture.yaml` 和 `docs/README.md`。它们分别回答“不能违反什么”“边界在哪”“文档从哪进”。
-2. 服务端和 CLI 从入口读：`crates/cli/src/lib.rs` 的 `run`/`USAGE`，`crates/server/src/routes.rs` 的路由声明，`crates/server/src/server.rs` 的实际 `handle_api`，以及 `crates/runtime/src/wiring.rs` 的工具装配。
+2. 服务端和 CLI 从入口读：`crates/cli/src/lib.rs` 的 `run`/`USAGE`，`crates/server/src/http/routes.rs` 的路由声明，`crates/server/src/http/server.rs` 的实际 `handle_api`，以及 `crates/runtime/src/wiring.rs` 的工具装配。
 3. 会话事实从事件定义读到存储和回合循环：`crates/core/src/event.rs` -> `crates/session/src/lib.rs`（配合 `compact.rs`/`projection.rs`）-> `crates/agent/src/agent.rs`（配合 `history.rs`/`tool.rs`）。协议改动同时看 `crates/protocol/src/protocol.rs` 和 `web/src/api/core/protocol.ts`。
 4. Web 从 `web/src/main.tsx` -> `App.tsx` -> `components/session/SessionView.tsx` -> `session/SessionHeader`、`session/TaskBar`、`session/Composer`、`transcript/Transcript` 读；目录职责先读 `web/src/components/AGENTS.md` 与 `web/src/components/README.md`。`#/morrow` 预览从 `web/src/morrow/shell/MorrowPreviewPage.tsx` 进，目录见 `web/src/morrow/README.md`。样式在 `web/src/styles/`（目录见 `web/src/styles/README.md`；全局入口仍是 `web/src/styles.css`）和组件旁的 CSS；API 客户端在 `web/src/api/`（目录见 `web/src/api/README.md`），状态在 `web/src/state/`（目录见 `web/src/state/README.md`）。
 5. 测试是契约：先看 `tests/conformance/cases/` 和对应 crate 的 `tests/`；不要改用例迁就实现。改动完成以 `check.ps1` 或对应门禁为准。

@@ -7,7 +7,7 @@
 //!
 //! The reader here parses each line into the shared event envelope with
 //! `agent_evolution_core` (`Event` is the format this crate already owns) but reads
-//! payload members as `serde_json::Value`, exactly as `crates/server/src/teams.rs` does and
+//! payload members as `serde_json::Value`, exactly as `crates/server/src/collaboration/teams.rs` does and
 //! for the same reason: the payload is described by the contract and never
 //! enforced by the reader, so a message written by a build that added a member
 //! must still be searchable here. Three rules follow, and they are the whole

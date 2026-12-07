@@ -71,13 +71,13 @@
 
 ### 4.3 复跑冒出来的两个：判明为瞬时，但顺带修了一个真缺口
 
-after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而同一会话服务端 `detail.workbench=writing`；停靠的文件树里出现 `Failed to fetch`。两个带 Network 抓包的诊断探针（对已有会话开关右栏 5 轮、完整新建流程再开关 3 轮）都是 **0 失败请求、0 console 错误**，切换器在 **294ms** 后落定——那两条是瞬时的，不是确定性缺陷。限流也排除了：`crates/server/src/ratelimit.rs` 只对写事件的轮次 POST 计费，且返回正规 429 带 retry_after，不会掐连接。
+after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而同一会话服务端 `detail.workbench=writing`；停靠的文件树里出现 `Failed to fetch`。两个带 Network 抓包的诊断探针（对已有会话开关右栏 5 轮、完整新建流程再开关 3 轮）都是 **0 失败请求、0 console 错误**，切换器在 **294ms** 后落定——那两条是瞬时的，不是确定性缺陷。限流也排除了：`crates/server/src/http/ratelimit.rs` 只对写事件的轮次 POST 计费，且返回正规 429 带 retry_after，不会掐连接。
 
 但顺着查出一个真缺口，两处都修了：
 
 | 位置 | 问题 | 修法 |
 | --- | --- | --- |
-| `web/src/state/workspace/workbench.ts` 的六条读路径 | `isTransientFailure`（`web/src/api/core/client.ts:69`）只被会话 store 用，工作台 store 一次都不重试。服务器每个响应都 `Connection: close`（`crates/server/src/server.rs:541`），浏览器从池里挑到已被关掉的 socket 就抛 TypeError，面板从此死在 `Failed to fetch` | 六条读（listDir、readFile、listDiff、readDiff 两处、searchFiles）全部包进 `attempt()`，阶梯 400、1200、3000ms，可经 `WorkbenchOptions.retry` 注入假时钟；只有可自愈的失败才重试，404 立刻报 |
+| `web/src/state/workspace/workbench.ts` 的六条读路径 | `isTransientFailure`（`web/src/api/core/client.ts:69`）只被会话 store 用，工作台 store 一次都不重试。服务器每个响应都 `Connection: close`（`crates/server/src/http/server.rs:541`），浏览器从池里挑到已被关掉的 socket 就抛 TypeError，面板从此死在 `Failed to fetch` | 六条读（listDir、readFile、listDiff、readDiff 两处、searchFiles）全部包进 `attempt()`，阶梯 400、1200、3000ms，可经 `WorkbenchOptions.retry` 注入假时钟；只有可自愈的失败才重试，404 立刻报 |
 | 会话头部与切换器 | 详情还没读回来就写「未记录」，是一句过早的断言（`connecting` 说的是 socket，不是详情） | `SessionView` 用 `session === null && loadError === null` 当 loading，两处写「读取中…」；**切换的 201 已经给了事实时不许被盖回去**（`pending = loading && !recorded`） |
 
 判据：`state/workspace/workbench.ts` 新增 4 条（树重置一次后自愈、404 不等延迟、文件读重置一次仍打开、改动列表也重试）；两条旧用例改成注入零延迟阶梯，断言没放松，还多钉了「读 4 次」。`WorkbenchPicker` +2、`SessionHeader` +2。组件用例「失败的 diff 读要留下消息＋重试按钮」的等待从 2000ms 放宽到 6000ms：500 现在先走约 4.6s 的阶梯，消息才落到面板；那条现在真跑 4685ms，断言一条没减。
@@ -91,7 +91,7 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 | 位置 | 问题 | 修法 |
 | --- | --- | --- |
 | `web/src/components/settings/SettingsPage.tsx` | 从 `../api/core/types.ts` 取 `HeaderVersion`，而它导出自 `../api/core/protocol.ts`；另有一个只当依赖用、从不被 set 的 `healthSeq` 状态。`tsc` 报 TS2305 与 TS6133，`vite build` 报 MISSING_EXPORT——构造期就断，页面根本跑不起来 | 拆成两行 import（值从 protocol、类型从 types）；删掉那个状态，`health` 初值直接 loading，effect 依赖写 `[]` 并注明「版本没有重试按钮，加一个永远不会被调的 setState 只是噪音」 |
-| `web/src/state/manuscript/manuscript.ts` | 新建手稿到不存在的目录时，页面原样显示服务器的 `not_found: no such file or directory`。准确，但对着写小说的人没法照着做——服务端是有意不替新文件造目录的（`crates/server/src/workspace_route.rs:409` 注明往不存在的目录存盘多是路径打错） | 新增 `createErrorMessage(path, error)`：404 时先说「目标目录不存在（<dir/>）」，再说服务器不会替新文件建目录、可以先在「文件」页建好目录或换一个已有目录，最后**把原始错误原样留在括号里**（判据钉住三件事，包括原文不许丢） |
+| `web/src/state/manuscript/manuscript.ts` | 新建手稿到不存在的目录时，页面原样显示服务器的 `not_found: no such file or directory`。准确，但对着写小说的人没法照着做——服务端是有意不替新文件造目录的（`crates/server/src/workspace/workspace_route.rs:409` 注明往不存在的目录存盘多是路径打错） | 新增 `createErrorMessage(path, error)`：404 时先说「目标目录不存在（<dir/>）」，再说服务器不会替新文件建目录、可以先在「文件」页建好目录或换一个已有目录，最后**把原始错误原样留在括号里**（判据钉住三件事，包括原文不许丢） |
 | `web/src/state/workspace/workbenches.ts` + `SettingsPage` + `App` | 工作台目录的读**一次都不重试**，而设置页把空清单直接画成「这个服务器没有内置工作台」。服务器每个响应都 `Connection: close`，一次 socket 重置就把网络失败说成服务器的事实——与 store 里 `loaded: false` 存在的理由正好相反 | 目录读接上与会话 store 同形的重试阶梯（400、1200、3000ms，可经 `WorkbenchesOptions.retry` 注入假时钟，401/404 这类不会自愈的立刻报）；`SettingsPage` 加 `packsError` 与 `onRetryPacks`，空清单**且有原因**时画错误 + 重试，空清单**无原因**时才说还没读到 |
 
 真机上这两条探针现在全过：停靠与手稿 **31 PASS / 0 FAIL**，设置页与过程三档 **22 PASS / 0 FAIL**。第一轮各有一次失败，都是探针自己的问题：退出全屏后立刻量中列，读到 180ms 过渡中的 0 宽（改成等中列有宽度）；`data-fullscreen` 为假时属性是被**移除**而不是写成 `'false'`（改成判断不等于 `'true'`）。
@@ -477,7 +477,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 这两件原来被写进诚实清单的缺口，现在都接上了；没有另起一套服务，改的是 `agent-evolution web` 这个本地进程自己的 HTTP 面。
 
 - **首屏不再读完整日志**。`GET /api/sessions/{id}/events?after=0&limit=N&before=lastSeq+1` 取最后 N 条，`EventsPage.from > 1` 就是「还有更早」。`web/src/state/session/sessionStore.ts` 用 `initialHistory: 'tail'` 走这条；老 `Transcript` 回退路径（`agent-evolution.chatView='off'`）仍用 `initialHistory: 'all'`，因为它没有「加载更早」的入口，不能只给它一截。
-- **向前翻页是契约的一部分，不是前端假按钮**。`crates/server/src/server.rs::handle_events` 增加 `before`（与 `after>0` 互斥），`read_raw_events_before` 取 `seq < before` 的最后 `limit` 条；客户端 `events(id, after, limit, before)` 只在这一个参数存在时拼进查询。新页 `from/to` 保持升序，`before` 用当前第一条的 seq 自然接着往前翻。
+- **向前翻页是契约的一部分，不是前端假按钮**。`crates/server/src/http/server.rs::handle_events` 增加 `before`（与 `after>0` 互斥），`read_raw_events_before` 取 `seq < before` 的最后 `limit` 条；客户端 `events(id, after, limit, before)` 只在这一个参数存在时拼进查询。新页 `from/to` 保持升序，`before` 用当前第一条的 seq 自然接着往前翻。
 - **投影层能 prepend**。`web/src/api/core/stream.ts` 新增 `initial-page` / `older-page`：首屏替换事件并把游标落在尾页，旧页只在 `page.to + 1 === 当前第一条` 时前插；不满足就报 `streamError`，不硬拼一份时间线。`SessionStore.loadOlder()` 成功后重建 `RowAccumulator` / `blockScan` 重放一次，这是为了不让每个行遍历器都学「前插」；代价是加载那一页时整列重投影一次。
 - **UI 用的是 DSH 原件自己的翻页口**。`ChatViewHost` 把 `hasOlder/loadingOlder/historyError` 映射成 `SessionSnapshot.hasMore/loadingOlder/historyLoadStatus`，`onLoadOlder` 接到 `ChatView` 的 `loadOlder`；`historyLoadStatus` 只有 `idle|complete|error` 三态，所以「还有更早」是 `idle + hasMore`，不是编一个不存在的 `more` 枚举。
 - **回合尾的分叉按钮真的有路由**。`POST /api/sessions/{id}/fork` 接收 `{atSeq}`，调用已有的 `agent_evolution_session::fork::fork`，返回 201 和新会话；`atSeq=0` 表示最后一个完整回合。`ChatTurnTail` 原来把 `data.seq` 填成时间戳、把 `branchUnavailable` 恒 true，所以按钮要么不在、要么切在日志里不存在的 seq；现在 `state/transcript/chatEntries.ts` 的 `TurnTail.endSeq` 来自 `turn/end`，`ChatTurnTail` 用它做切点，`useAccess('session/fork')` 只在 `onForkAt` 存在时放行。

@@ -175,7 +175,7 @@ Web UI **没有**移植。它是 TypeScript，讲 HTTP：原封不动搬过来�
   `scripts/bench/baseline.json`：version start 5.14 ms、append fsync 4,501/s、append batch 76,942/s、replay 10k 159,766/s、projection 10k 92,313/s、event roundtrip 2,843 ns/op。之后一次 `-strict` 运行六项指标全过（fsync 摆动了 18%，在它刻意设的 35% 存储容差之内）。debug 测试台的数字被丢弃了：它们量的是测试台，不是 release 构建。
 - `.github/workflows/release.yml` 用三个**原生** runner（Windows、
   Ubuntu、macOS arm64），因为这里没有交叉链接器；docs/release.md 写明了哪些产物不产出，以及这个工作流在这台主机上从没跑过。Go 树那六个交叉检查产物，仍然是额外目标仅有的纯编译证据。
-- WebSocket golden 语料在两棵树里逐字节镜像，它抓到了 Rust 服务端的三处偏差：合成的 delta `seq`、用 JSON 文本 keepalive 而不是 RFC6455 控制 ping、以及 ping 超时时用关闭码 1011。三处都在 `crates/server/src/server.rs` 里修好了；golden 没有被削弱。Go 的 `TestWS`（8 个子测试）和 Rust 的 `golden_ws_transcripts` 都过。
+- WebSocket golden 语料在两棵树里逐字节镜像，它抓到了 Rust 服务端的三处偏差：合成的 delta `seq`、用 JSON 文本 keepalive 而不是 RFC6455 控制 ping、以及 ping 超时时用关闭码 1011。三处都在 `crates/server/src/http/server.rs` 里修好了；golden 没有被削弱。Go 的 `TestWS`（8 个子测试）和 Rust 的 `golden_ws_transcripts` 都过。
 - 整个 workspace：`cargo fmt --all -- --check`、`cargo clippy --workspace
   --all-targets -- -D warnings`、`archcheck`、以及 `cargo test --workspace
   --offline` 全部退出 0。沙箱套件那句

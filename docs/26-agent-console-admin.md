@@ -220,7 +220,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 ## 6. 完成定义
 
 - `POST /goal`、`POST /goal/end`、`POST /schedules`、`DELETE /schedules/{id}` 在
-  `crates/server/src/routes.rs` 有行，`crates/server/tests/routes_table.rs` 全部能问到。
+  `crates/server/src/http/routes.rs` 有行，`crates/server/tests/routes_table.rs` 全部能问到。
 - 目标：空文本、0 轮、重复开始、无目标结束、未知原因都有测试；成功路径读回
   的事件与 `GET /goal` 一致。
 - 定时任务：非法规则不落盘、创建后列表出现、删除后列表消失、删除不存在的 id

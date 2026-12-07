@@ -343,13 +343,13 @@ sessionStore），但「逐字增长」这个观感在本机这条 120ms/帧的�
 表驱动测试），但 `crates/server` 从来没有暴露过它——所以界面上「定时任务」这一块一直是空的。
 本轮补上：
 
-- `crates/server/src/schedule_route.rs`（新）：读 `<dataDir>/schedule/tasks.json`，
+- `crates/server/src/session/schedule_route.rs`（新）：读 `<dataDir>/schedule/tasks.json`，
   每条任务带上 `next_after_ms()` 算出的下一次触发时刻。**目录名是单数 `schedule`**，
   与 `crates/cli/src/goal/schedulecmd.rs:208` 一致——第一版写成复数 `schedules`，
   路由读的是一个永远没人写的目录，空列表看着完全合理。
-- `crates/server/src/server.rs`：`GET /api/delivery/schedules.ts`，与 `teams`、`presents` 并排。
+- `crates/server/src/http/server.rs`：`GET /api/delivery/schedules.ts`，与 `teams`、`presents` 并排。
   **只读，不触发**：一个会开启回合的 GET 是没人要求的调度器。
-- `crates/server/src/routes.rs`：路由表加一行（`crates/server/tests/routes_table.rs` 会真的去请求它）。
+- `crates/server/src/http/routes.rs`：路由表加一行（`crates/server/tests/routes_table.rs` 会真的去请求它）。
 - `crates/server/README.md`：`may_import` 加 `agent-evolution-schedule`，否则 `archcheck` 会红。
 - 前端：`web/src/api/delivery/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` 面板、
   左栏「定时任务」入口。
@@ -634,9 +634,9 @@ raw 这条线）仍然没做。
 
 | 改动 | 位置 |
 | --- | --- |
-| 只读路由模块 | `crates/server/src/schedule_route.rs` |
-| `GET /api/delivery/schedules.ts` | `crates/server/src/server.rs`，与 `teams`、`presents` 并排 |
-| 路由表一行 | `crates/server/src/routes.rs`（`crates/server/tests/routes_table.rs` 会真的请求它） |
+| 只读路由模块 | `crates/server/src/session/schedule_route.rs` |
+| `GET /api/delivery/schedules.ts` | `crates/server/src/http/server.rs`，与 `teams`、`presents` 并排 |
+| 路由表一行 | `crates/server/src/http/routes.rs`（`crates/server/tests/routes_table.rs` 会真的请求它） |
 | 架构面声明 | `crates/server/README.md` 的 `may_import` 加 `agent-evolution-schedule` |
 | 集成测试 | `crates/server/tests/schedule_route.rs`，3 条 |
 | 前端 | `web/src/api/delivery/schedules.ts`（防御式解析）、`MorrowSchedules.tsx` |
@@ -663,7 +663,7 @@ teaches the next reader the wrong thing」。
 | 契约 | `events-v1.md` 目录表加一行、「三十八」改「三十九」、新增 §4.0.18；`.zh.md` 同步 |
 | 投影 | `crates/session/src/projection.rs`：`renamed_to`，最后一条赢 |
 | 索引 | `crates/store/src/rebuild.rs`：改名压过第一条用户消息，重启后不变 |
-| 路由 | `crates/server/src/server.rs` 的 `handle_rename`：幂等键、422 拒空标题、重放答 200 |
+| 路由 | `crates/server/src/http/server.rs` 的 `handle_rename`：幂等键、422 拒空标题、重放答 200 |
 | 协议 | `RenameSessionRequest/Response`，`protocol.rs` 与 `web/src/api/core/protocol.ts` 同一次改 |
 | 前端 | 左栏双击就地编辑 → `client.renameSession()` |
 

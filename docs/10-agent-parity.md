@@ -115,7 +115,7 @@ validator 依赖更小、更好审。"
 **基于一个错误前提**——"agent-evolution 运行中追加输入会丢"。核对源码后，前提不成立：
 
 - 运行中 `POST /api/sessions/{id}/messages` **本来就是 202 + 为它开一个新的自有 turn**：
-  `crates/server/src/server.rs` 的 `accept_message` 只在 `ended`/`aborted`/`awaiting_approval`
+  `crates/server/src/http/server.rs` 的 `accept_message` 只在 `ended`/`aborted`/`awaiting_approval`
   时返回 409，其余（含 `running`）落到 `_ => {}` 继续 `let turn = state.max_turn.max(state.turns)+1`
   并起跑；`handle_post_message` 对非去重结果回 202。冻结契约与语料都已钉住这一点：
   `tests/conformance/cases/http/messages_second_while_running_202.json`（描述原文"accepted with
