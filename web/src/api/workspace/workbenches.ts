@@ -102,7 +102,7 @@ export function parseInfo(value: unknown): WorkbenchInfo | null {
 
 /** The packs this process offers, in the order it listed them. */
 export async function catalog(): Promise<WorkbenchInfo[]> {
-  const value = await http().getJson<unknown>('/api/workspace/workbenches.ts');
+  const value = await http().getJson<unknown>('/api/workbenches');
   const body = asRecord(value);
   const rows = body === null ? null : body.workbenches;
   if (!Array.isArray(rows)) return [];

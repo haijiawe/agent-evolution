@@ -249,3 +249,26 @@ describe('isTransientFailure', () => {
   });
 });
 
+describe('client route paths', () => {
+  // The web tree is organized by feature, but the wire contract is not: every
+  // endpoint below is flat under /api. A directory-shaped URL still compiles
+  // and still gets mocked by a matching test, so pin the strings here.
+  it.each([
+    ['capabilities', (client: AgentEvolutionClient) => client.capabilities(), '/api/capabilities'],
+    ['providers', (client: AgentEvolutionClient) => client.providers(), '/api/providers'],
+    ['doctor', (client: AgentEvolutionClient) => client.doctor(), '/api/doctor'],
+    ['index', (client: AgentEvolutionClient) => client.indexStats(), '/api/index'],
+    ['teams', (client: AgentEvolutionClient) => client.teams(), '/api/teams'],
+    ['presents', (client: AgentEvolutionClient) => client.presents(), '/api/presents'],
+    ['schedules', (client: AgentEvolutionClient) => client.schedules(), '/api/schedules'],
+    ['workbenches', (client: AgentEvolutionClient) => client.workbenches(), '/api/workbenches'],
+  ])('reads %s from %s', async (_name, call, path) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({}));
+    const client = new AgentEvolutionClient({ token: 'tok', fetchImpl });
+
+    await Promise.resolve(call(client)).catch(() => undefined);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(path);
+  });
+});
+
