@@ -235,7 +235,7 @@ ctx.with(|ctx| {
 
 所以有**两套主要栈——Rust 与 TypeScript**——而 JS/Python 是同一套协议的两个参照实现。因此"加 JS 插件"不算明显多了第三套栈，但它*确实*是前端 TypeScript 旁边的第二种编写语言，而这个代价是真的。
 
-**分发曾经是硬约束；它已经被解除了。** 原来的 `crates/market/src/index.rs` 把 bundle 描述成
+**分发曾经是硬约束；它已经被解除了。** 原来的 `crates/market/src/install/index.rs` 把 bundle 描述成
 `name/version/description/author/keywords/homepage/tarball/sha256/size/engines`，**没有 `os`/`arch` 字段**，并且要求 `name` + `version` 唯一，于是 `myplugin 1.0.0` 的六个平台构建连列都列不上去——一个原生插件根本没法分发。现在改了：`Bundle` 带可选的 `os`/`arch`（两者都缺 = 平台无关源码，两者都有 = 原生构建，只声明一半的拒绝），唯一键是
 name + version + os + arch，`resolve` 在选版本之前先按宿主平台过滤。接受的拼写就是发布流水线的那些
 （`windows`/`linux`/`darwin`、`amd64`/`arm64`），所以市场不会拒绝这个项目自己构建的产物。
@@ -244,7 +244,7 @@ name + version + os + arch，`resolve` 在选版本之前先按宿主平台过�
 `market install native` → `plugin list` 看得到它 → `plugin call native echo` 有回答；一个 linux-only 的 bundle 在 Windows 上被拒，并点名已发布的平台。源码插件仍然是"一个 tarball，在它运行时存在的地方都能装"。
 
 **发布那一半现在也有了，所以环路闭合了。** `market` 以前没法*产出* bundle——它能装一个，而没有任何东西能造一个。`pack_dir`
-（`crates/market/src/pack.rs`）用消费者读的同一套编解码写 tarball：读取器会检查的 ustar 头，包在 stored-block gzip 里，用索引校验器用的同一个 `sha256_hex` 算哈希。这是刻意的，不是为了方便——一个单独的打包器会是第二个实现，得靠人手跟第一个保持一，而往返测试把
+（`crates/market/src/install/pack.rs`）用消费者读的同一套编解码写 tarball：读取器会检查的 ustar 头，包在 stored-block gzip 里，用索引校验器用的同一个 `sha256_hex` 算哈希。这是刻意的，不是为了方便——一个单独的打包器会是第二个实现，得靠人手跟第一个保持一，而往返测试把
 `pack_dir` 的输出直接喂给 `install_bytes`，所以漂移会让测试挂掉，而不是让发布者挂掉。
 
 命令是 `agent-evolution market pack <dir>`：它读 `plugin.json`，写出

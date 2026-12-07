@@ -45,18 +45,31 @@
 
 #![forbid(unsafe_code)]
 
-pub mod crc32;
-pub mod download;
 pub mod error;
+
+#[path = "archive/crc32.rs"]
+pub mod crc32;
+#[path = "archive/gzip.rs"]
 pub mod gzip;
+#[path = "archive/hash.rs"]
 pub mod hash;
-pub mod index;
+#[path = "archive/inflate.rs"]
 pub mod inflate;
-pub mod install;
-pub mod pack;
-pub mod store;
+#[path = "archive/tar.rs"]
 pub mod tar;
+#[path = "archive/unpack.rs"]
 pub mod unpack;
+
+#[path = "install/download.rs"]
+pub mod download;
+#[path = "install/index.rs"]
+pub mod index;
+#[path = "install/install.rs"]
+pub mod install;
+#[path = "install/pack.rs"]
+pub mod pack;
+#[path = "install/store.rs"]
+pub mod store;
 
 pub use download::{download, verify_file};
 pub use error::*;

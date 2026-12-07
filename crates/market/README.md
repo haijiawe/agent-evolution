@@ -34,6 +34,17 @@ gate: cargo test -p agent-evolution-market --offline
 
 **一个 bundle 可以是平台特定的。** `os` 与 `arch` 是可选成员，但它们必须同行：两个都缺席表示平台无关的源码 bundle（一个 tarball，所有平台通用），两个都在表示恰好针对那一对的原生构建，而只声明一半会被拒绝而不是取默认值——「windows，任意 arch」不是编译器能产出的东西。接受的写法就是 `.github/workflows/release.yml` 发布的那几种（`windows`/`linux`/`darwin`，`amd64`/`arm64`），不是 Rust 内部的目标名，所以市场不会拒绝本项目自己构建出来的产物。唯一性键是 name + version + os + arch，正因如此，一个版本的六个平台构建才可能同时存在。`resolve` 在挑版本之前先按宿主平台过滤，于是「你的平台没有构建」会点名**确实**发布了的那些平台，而不是伪装成「没有这个版本」；`resolve_for(name, requirement, &Platform)` 把平台当参数接收，测试就能在 Windows 上问 `linux/arm64` 会拿到什么。当一个源码 bundle 与一个原生构建都适配同一个平台时，解析拒绝而不是猜测操作员指的是哪一个。
 
+## 目录
+
+`src/lib.rs` 保留模块清单和公开 re-export；实现按“包格式、安装流程”分目录，`error.rs` 是两个目录共用的拒绝词表。
+
+| 目录 | 负责什么 |
+| --- | --- |
+| `src/archive/` | CRC/SHA-256、DEFLATE/gzip、tar 读写和落地目录的安全解包 |
+| `src/install/` | 索引解析、下载与摘要校验、打包、安装/卸载和 `installed.json` 记录 |
+
+`gzip.rs` 的测试夹具在 `crates/market/tests/fixtures/`，移动后 `include_bytes!` 使用 `../../tests/...`。
+
 ## 公开面
 
 `Index::parse` / `resolve(name, requirement)` / `resolve_for(name, requirement, &Platform)` / `versions_of` / `validate`；`Bundle`（带 `fits(&Platform)` 与 `platform_label()`）与 `Engines` 作为索引的线上类型；`Platform` / `host_platform()` / `KNOWN_OS` / `KNOWN_ARCH` 用于平台感知的解析；`INDEX_VERSION`。
