@@ -103,7 +103,7 @@ source map 保持关闭（它们会把源码也打进二进制）。
 | `src/state/workspace/workbench.ts` | 工作台 store：打开的标签、草稿、每个标签读到时的摘要、保存与冲突状态 |
 | `src/state/` | 按功能域分：`session/`、`transcript/`、`composer/`、`workspace/`、`preferences/`、`app/`、`media/`、`manuscript/`；边界和文件树见 `src/state/README.md` |
 | `src/api/workspace/workbench.ts` | `files`/`file`/`diff`/`PUT file`——列目录、读、存，以及那些「宁可拒绝也不渲染」的解析器 |
-| `src/virtual/` | 虚拟滚动：Fenwick 偏移索引、按行键测量的高度、锚点恢复 |
+| `src/components/transcript/virtual/` | 转录专用虚拟滚动：Fenwick 偏移索引、按行键测量的高度、锚点恢复 |
 | `src/components/` | 按功能域分：`session/`（壳与输入）、`transcript/`（消息流）、`goals/`、`collaboration/`、`delivery/`、`ui/`、`command/`、`settings/`、`frame/`、`nav/`、`dock/`、`ide/`、`manuscript/`；职责和文件树见 `src/components/README.md` |
 | `src/components/ide/` | 三栏工作台：`Workbench`、`FileTree`、`Tabs`、`EditorPane`（Monaco，懒加载）、`DiffList` |
 | `src/morrow/` | `#/morrow` 派生预览壳：`shell/`（入口与三栏）、`shared/`（类型/字体/adapter）、`conversation/`、`workspace/`、`work/`、`memory/`、`delivery/`；职责和文件树见 `src/morrow/README.md` |
