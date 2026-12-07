@@ -126,7 +126,7 @@ Markdown 在 `markdown` 字段里。
   SSH 连接参数；`agent-evolution web --ssh-fs` 还用 `remote_workspace::remote_backend` 把它包成
   `WorkspaceBackend` 交给 server，附件历史钩子在远端模式下也按同一组参数重读图片。
 - `capabilities` 模块：`report(&Config, &Facts) -> agent_evolution_server::Report` 把"这个进程此刻能提供
-  什么"整理成一份只读快照，供 `GET /api/capabilities` 与浏览器面板使用。它只发现、不启动：
+  什么"整理成一份只读快照，供 `GET /api/control/capabilities.ts` 与浏览器面板使用。它只发现、不启动：
   插件走 `Host::discover`，名册与 market 走磁盘扫描，MCP 与技能读配置。做不出结论的项落一行
   诊断而不是让整个报告失败——报告缺席比报告说"没配置"更误导人。
 - `attachments` 模块：`parts_hook(&Path)` 把日志里的附件引用读成 `ContentPart`，让

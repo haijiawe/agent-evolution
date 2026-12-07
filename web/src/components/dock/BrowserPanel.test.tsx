@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { interact, mount, typeInto, flush } from '../../test/render';
 import { BrowserPanel } from './BrowserPanel';
-import { readBrowserUrl } from '../../state/browser';
+import { readBrowserUrl } from '../../state/workspace/browser';
 
 let live: ReturnType<typeof mount> | null = null;
 

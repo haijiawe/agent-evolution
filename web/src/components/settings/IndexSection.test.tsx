@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvolutionClient } from '../../api/client';
-import type { IndexReport } from '../../api/index';
+import type { AgentEvolutionClient } from '../../api/core/client';
+import type { IndexReport } from '../../api/core/index';
 import { interact, mount, waitFor, type Mounted } from '../../test/render';
 import { IndexSection } from './IndexSection';
 

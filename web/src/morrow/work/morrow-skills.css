@@ -1,0 +1,245 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
+ *
+ * 分片：技能面板 —— 工具条（搜索 / 筛选 / 排序）、行、展开详情、空态、读失败。
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close）由
+ * morrow-canvas.css 提供，这里只画这一层自己的东西，免得把右画布的骨架复制第二份。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+.morrow-root .mo-skill-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.morrow-root .mo-skill-search {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+}
+
+.morrow-root .mo-skill-search::placeholder {
+  color: var(--text-3);
+}
+
+.morrow-root .mo-skill-search:focus-visible {
+  outline: 1px solid var(--line-gold);
+  outline-offset: 1px;
+}
+
+/* 筛选是三档互斥的开关组，画成一枚枚小胶囊：按下去的状态必须一眼看得出来 */
+.morrow-root .mo-skill-filters {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-skill-filter {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: calc(var(--r-sm) - 2px);
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.morrow-root .mo-skill-filter:hover {
+  color: var(--text-2);
+}
+
+.morrow-root .mo-skill-filter.is-on {
+  background: var(--gold-dim);
+  color: var(--gold);
+}
+
+.morrow-root .mo-skill-sort {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.morrow-root .mo-skill-sort-label {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-skill-sort-select {
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-skill-summary {
+  margin: 0 0 6px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一行技能：左边线是状态色，展开时整块变成卡片 —— 展开与未展开必须长得不一样 */
+.morrow-root .mo-skill-row {
+  border: 1px solid var(--line);
+  border-left-width: 2px;
+  border-left-color: var(--gold-deep);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.morrow-root .mo-skill-row.is-open {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+  border-left-color: var(--gold);
+}
+
+.morrow-root .mo-skill-head {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-skill-head:hover {
+  background: var(--surface-hover);
+}
+
+.morrow-root .mo-skill-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--gold-deep);
+}
+
+.morrow-root .mo-skill-row.is-open .mo-skill-icon {
+  color: var(--gold);
+}
+
+.morrow-root .mo-skill-name {
+  color: var(--text);
+  font-size: var(--fs-ui);
+}
+
+/* 详情横跨整行：一条说明往往比名字长，挤在名字右边只会被截掉 */
+.morrow-root .mo-skill-detail {
+  grid-column: 2 / -1;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-skill-state {
+  color: var(--gold);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* 展开的正文：说明、路径、文件清单三栏都用同一套标签，读者能横向对照 */
+.morrow-root .mo-skill-more {
+  padding: 0 7px 7px 27px;
+}
+
+.morrow-root .mo-skill-more-label {
+  margin: 6px 0 2px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-label);
+}
+
+.morrow-root .mo-skill-more-text {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-skill-path {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* 空态：一句陈述，不是一处留白 —— 它和「还在读」「读失败」必须各画各的 */
+.morrow-root .mo-skill-empty {
+  margin: 0 0 8px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+
+.morrow-root .mo-skill-loading {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+/* 读失败：锈色边 + 底纹，和空态、加载态在颜色上就分得开 */
+.morrow-root .mo-skill-error,
+.morrow-root .mo-skill-root-error {
+  margin: 0 0 8px;
+  padding: 10px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-skill-error-title {
+  margin: 0 0 4px;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-skill-error-body {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-skill-note {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-skill-error .mo-skill-note,
+.morrow-root .mo-skill-root-error .mo-skill-note {
+  margin: 0;
+}

@@ -7,7 +7,7 @@
 
 ### 5.1 内置工具
 
-本构建在本地无条件注册的固定十八件（`GET /api/capabilities` 返回这份无条件清单）；`--ssh-fs` 把文件工具换成远端实现，成员另算：
+本构建在本地无条件注册的固定十八件（`GET /api/control/capabilities.ts` 返回这份无条件清单）；`--ssh-fs` 把文件工具换成远端实现，成员另算：
 
 | 工具 | 做什么 |
 | --- | --- |
@@ -355,7 +355,7 @@ git 工作树，在工作树里跑一个 `agent-evolution chat` 修复回合，�
   `agent-evolution subagent list|tree|resolve|timing|prompt|interrupt`，
   也可以进程外 worker 模式。设计见 [12-subagent-port.md](../12-subagent-port.md)。
 - **团队**：共享任务板 + 并行 worker，每个 worker 一个信箱；看板通过
-  `GET /api/teams`、`GET /api/teams/{board}` 读。它不依赖某个 provider，也不依赖异步运行时。
+  `GET /api/collaboration/teams.ts`、`GET /api/teams/{board}` 读。它不依赖某个 provider，也不依赖异步运行时。
 
 ### 5.7 上下文压缩
 

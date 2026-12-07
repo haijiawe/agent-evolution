@@ -13,9 +13,9 @@
 // the list.
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type { DiffEntry, FileDiff } from '../../api/workbench';
-import type { FileDiffState } from '../../state/workbench';
-import { sideBySide } from '../../state/diff';
+import type { DiffEntry, FileDiff } from '../../api/workspace/workbench';
+import type { FileDiffState } from '../../state/workspace/workbench';
+import { sideBySide } from '../../state/workspace/diff';
 import { fileUnit, t as ui } from '../../i18n';
 
 
@@ -102,7 +102,7 @@ function DiffText({ body }: { body: FileDiff }): ReactElement {
 /**
  * 同一段改动摆成左右两列。
  *
- * 对齐由 `state/diff.ts` 决定，这里只负责画：左列是磁盘上现在的样子，右列是
+ * 对齐由 `state/workspace/diff.ts` 决定，这里只负责画：左列是磁盘上现在的样子，右列是
  * 提交里的样子。留白的格子是真的没有对应行——一行被拆成两行时，并排视图本来
  * 就没有正确答案，假装有比承认没有更糟。
  */

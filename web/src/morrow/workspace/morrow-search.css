@@ -1,0 +1,247 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
+ *
+ * 分片：搜索面板 —— 搜索框、作用域那句、按文件分组的结果、行号、命中高亮、统计行、三态。
+ * 来源：Morrow src/renderer/features/search.css（那是一个悬浮对话框；这里搬的是它的
+ * 视觉语言——海玻璃高亮、大写小字的分组标题、等宽路径、底部统计——不是它的浮层布局：
+ * 本面板住在右画布里，是一个 360px 宽的列，没有遮罩也没有关闭浮层的点击区）。
+ *
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close）由
+ * morrow-canvas.css 提供，这里只画这一层自己的东西，免得把右画布的骨架复制第二份。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 搜索框：图标 + 输入，合成一条边。focus-within 点亮海玻璃而不是给输入框单独描边，
+   因为读者看到的是「这一条在收键盘」，不是那个无边框的 input。 */
+.morrow-root .mo-srch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--gold);
+}
+
+.morrow-root .mo-srch-bar:focus-within {
+  border-color: var(--field-frame-border-focus);
+  box-shadow: var(--field-frame-focus-shadow);
+}
+
+.morrow-root .mo-srch-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body-lg);
+}
+
+.morrow-root .mo-srch-input::placeholder {
+  color: var(--text-3);
+}
+
+/* 浏览器给 type=search 画的那个原生清除叉在暗色下是一块白，去掉；键盘照旧能用 */
+.morrow-root .mo-srch-input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.morrow-root .mo-srch-input:disabled {
+  color: var(--text-3);
+}
+
+/* 在搜哪个工作区：它是查询的一部分，所以必须看得见，而且不能挤成两行糊掉标题 */
+.morrow-root .mo-srch-scope {
+  margin: 6px 0 12px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 三态：说明 / 搜索中 / 读失败 ---------- */
+
+.morrow-root .mo-srch-idle,
+.morrow-root .mo-srch-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-srch-idle-title,
+.morrow-root .mo-srch-empty-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-base-plus);
+}
+
+.morrow-root .mo-srch-idle-hint,
+.morrow-root .mo-srch-empty-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-srch-loading {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+
+/* 读失败：锈色边框 + 底色，和上面的虚线空态是两种画法。
+   空态说的是「扫过了，没有」，这一块说的是「这次没扫成」——把两者画成一样，
+   读者就会把一次失败的搜索当成「这个工作区里没有」。 */
+.morrow-root .mo-srch-error {
+  padding: 10px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-srch-error-title {
+  margin: 0 0 4px;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-srch-error-body {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-srch-note {
+  margin: 0 0 8px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-srch-retry {
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-srch-retry:hover {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+/* ---------- 一组 = 一个文件 ---------- */
+
+/* 分组之间用上边线分节，不用 margin：收起来的时候不会连成一片 */
+.morrow-root .mo-srch-file {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.morrow-root .mo-srch-file-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 文件名用正文色、半粗：分组标题是这一块的「身份」，得比它下面的行更靠前 */
+.morrow-root .mo-srch-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-ui);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-srch-file-count {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+
+.morrow-root .mo-srch-file-dir {
+  margin: 1px 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+
+.morrow-root .mo-srch-hits {
+  margin: 4px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一行命中：行号占固定宽度，正文占剩下的。行号右对齐，个位数与三位数才对得齐。 */
+.morrow-root .mo-srch-hit {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 8px;
+  padding: 2px 0 2px 6px;
+  border-left: 1px solid transparent;
+}
+
+.morrow-root .mo-srch-hit:hover {
+  border-left-color: var(--line-gold);
+  background: var(--surface-hover);
+}
+
+.morrow-root .mo-srch-lineno {
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  text-align: right;
+  user-select: none;
+  line-height: var(--lh-copy);
+}
+
+/* 命中那一行按磁盘上的原文显示，所以用等宽：缩进和空格本身也是信息 */
+.morrow-root .mo-srch-text {
+  min-width: 0;
+  color: var(--text-2);
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+  line-height: var(--lh-copy);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 高亮：搬自 Morrow 的 .search-snippet mark —— 海玻璃底、更亮的字。
+   不用 <mark> 的浏览器默认底色：那个亮黄在暗色主题上会把整行烧穿。 */
+.morrow-root .mo-srch-text mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: var(--gold-dim);
+  color: var(--gold-bright);
+}
+
+/* ---------- 统计行 ---------- */
+
+/* 「扫描 N 个文件，命中 M 条」是这块面板里最容易被跳过、又最不能少的一行：
+   它回答的是「这次找得有多全」。所以它用分隔线和正文分开，常驻在结果下面。 */
+.morrow-root .mo-srch-stats {
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-copy);
+}
+
+/* 截断那句不能和「命中 M 条」一个颜色：它说的是「这个数字不是全部」 */
+.morrow-root .mo-srch-truncated {
+  color: var(--amber);
+}

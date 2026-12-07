@@ -602,7 +602,7 @@ const EN_BY_ZH: Record<string, string> = {
   "工作台决定一个会话能用哪些工具、开哪个坞、带哪些标签。": "A workbench decides which tools, docks, and tabs a session gets.",
   "提示词正文不在这里发布：浏览器只拿到名称、坞、标签与工具范围，拿不到模型会读到的指令。\n              切换工作台在会话头部做——这里是清单，不是开关。": "The prompt body is not published here: the browser only receives the name, docks, tabs, and tool scope, never the instructions the model reads.\n              Switch workbenches in the session header — this is a manifest, not a control.",
   "读不到工作台清单：": "Cannot read the workbench manifest: ",
-  "从 GET /api/workbenches 读到的": "Read from GET /api/workbenches",
+  "从 GET /api/workspace/workbenches.ts 读到的": "Read from GET /api/workspace/workbenches.ts",
   "这个进程配置了哪些技能、专家与团队。上面三组是从启动时的配置与工作区文件读出的只读快照；下面的技能与 MCP 控件会把改动写进工作区。": "Which skills, experts, and teams this process has configured. The three groups above are a read-only snapshot of startup configuration and workspace files; the skill and MCP controls below write changes to the workspace.",
   "沙箱与审批": "Sandbox and approval",
   "这一节只读。上面没有、也不会有任何能改策略的控件。": "This section is read-only. There is not, and will not be, any control here that changes policy.",

@@ -37,9 +37,9 @@ unknowns:   Morrow 源码/截图的当前可用路径；Morrow 许可证；
 
 - React 19.3.1、Vite 8、TypeScript 7，无 UI 框架、无 CSS 框架。
 - `web/src/App.tsx` 的三栏 `AppFrame`，左栏 `Sidebar`，中列 `SessionView`，右栏 `DockPanel`。
-- `web/src/state/sessionStore.ts`：会话状态、WebSocket、事件投影。
-- `web/src/components/SessionView.tsx`：Transcript、Composer、ApprovalDialog、状态栏。
-- `web/src/components/SettingsPage.tsx`：上一版 Morrow 式 1080×820 设置 dialog。
+- `web/src/state/session/sessionStore.ts`：会话状态、WebSocket、事件投影。
+- `web/src/components/session/SessionView.tsx`：Transcript、Composer、ApprovalDialog、状态栏。
+- `web/src/components/settings/SettingsPage.tsx`：上一版 Morrow 式 1080×820 设置 dialog。
 - 可选 Tauri 2 桌面壳 `apps/desktop`。
 
 ### 1.2 Morrow 的偶合面
@@ -349,7 +349,7 @@ export interface MorrowShellModel {
 - `demo.ts` 和 `agent-evolutionAdapter.ts` 必须输出同一个 `MorrowShellModel`；这样静态预览和真实会话只有数据源不同。
 - 真实 adapter 不直接依赖 `window.morrow`；所有 Agent Evolution 访问走 `AgentEvolutionClient` / `SessionStore`。
 - 预览页默认 `demo`；只有显式 `?source=agent-evolution` 或路由开关才接真实 session。
-- 不要为了 demo 在 `sessionStore` 里加假事件；demo 数据只存在于 `web/src/morrow/demo.ts`。
+- 不要为了 demo 在 `sessionStore` 里加假事件；demo 数据只存在于 `web/src/morrow/shared/demo.ts`。
 
 ## 7. 实施步骤
 
@@ -476,8 +476,8 @@ cargo build -p agent-evolution-cli
 ```text
 你在 E:\GitHub\我的项目\agent-evolution-master 工作。先读
 docs/17-morrow-shell-port.md、docs/16-chat-ui-port.md、
-web/src/App.tsx、web/src/components/SessionView.tsx、
-web/src/components/Composer.tsx。
+web/src/App.tsx、web/src/components/session/SessionView.tsx、
+web/src/components/session/Composer.tsx。
 
 任务：在 web/src/morrow/ 做 Morrow 风格预览壳，先挂 #/morrow，
 不要替换现有 AppFrame。保留 Agent Evolution 的 React 19 + Vite + Rust 服务，

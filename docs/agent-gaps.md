@@ -117,7 +117,7 @@ DSH 的 `subagent/subagent` 有 22 个源文件；agent-evolution 的 `crates/su
 | 子代理树遍历 `listDescendants`（任意层，带 corrupt/unsupported/unavailable 诊断） | `subagent/src/list-children.ts` `listDescendants` | `crates/subagent/src/list.rs` 的 `descendants(data_dir, root)` 前序遍历、`Node{entry,path,depth,children,diagnostic}`、`Diagnostic{Corrupt,Unsupported,Unavailable}`、`render_tree`；CLI 是 `agent-evolution subagent tree <root>`。缺日志的子级保留为 `unavailable` 行而不是消失 | 已实现（2026-11-20） |
 | 按名字解析到会话 `resolveAgentPath`（`lead/agent-1/agent-2`） | `subagent/src/list-children.ts` `resolveAgentPath`、`names.ts` `agentAddress` | `crates/subagent/src/list.rs` 的 `resolve_name(data_dir, root, name)` 逐段走 catalog，`lead/` 前缀等价；`names.rs` 补 `is_agent_path`/`agent_path_segments`；CLI 是 `agent-evolution subagent resolve <root> <name>` | 已实现（2026-11-20） |
 | 归档祖先拒收 `archive-admission` | `subagent/src/archive-admission.ts` | `crates/subagent/src/archive.rs` 的 `is_archived`/`admit`：`session/archived` 事件 + `agent-evolution session archive`；runner 的两扇门（起子代理、续跑子代理）逐跳查祖先，命中即 `Refused` 并点名被归档的那个会话；已在跑的一轮不回头查 | 已实现（H5；比 DSH 多一条可回放的日志记录，少一个否决面） |
-| `subagentTiming` 投影（`settledMs`/`active`/`lastTurnCompleted`） | `subagent/src/projection.ts` `subagentTimingProjectionDefinition` | `crates/subagent/src/timing.rs` 的 `Timing{child_id,settled_ms,active,last_turn_completed,turns}` + `of_log`/`of_child`/`children`（时钟倒退计 0、`session/end` 后 `active` 恒 false）；CLI 是 `agent-evolution subagent timing`，HTTP 是 `GET /api/sessions/{id}/subagents`（`crates/server/src/subagent_route.rs` 把它与 `list::descendants` 的树拼在一起），面板是 `web/src/components/SubagentPanel.tsx` | 已实现（2026-11-20，库 + CLI + HTTP + 面板） |
+| `subagentTiming` 投影（`settledMs`/`active`/`lastTurnCompleted`） | `subagent/src/projection.ts` `subagentTimingProjectionDefinition` | `crates/subagent/src/timing.rs` 的 `Timing{child_id,settled_ms,active,last_turn_completed,turns}` + `of_log`/`of_child`/`children`（时钟倒退计 0、`session/end` 后 `active` 恒 false）；CLI 是 `agent-evolution subagent timing`，HTTP 是 `GET /api/sessions/{id}/subagents`（`crates/server/src/subagent_route.rs` 把它与 `list::descendants` 的树拼在一起），面板是 `web/src/components/collaboration/SubagentPanel.tsx` | 已实现（2026-11-20，库 + CLI + HTTP + 面板） |
 | `SubagentErrorCode` 词表（约 35 个具名错误码） | `subagent/src/error.ts` | `crates/subagent/src/error_code.rs` 的 `Code`（**28** 个变体）+ `ALL` + `from_kind`（9 臂穷尽、无 `_ =>`）+ `from_error`（先按文案、后按 kind）。DSH 35 个里 7 个在本 crate 无对应概念（`preset_*`、`model_selection_*`、`subagent_control_*`、`draining`），未硬造；`DUPLICATE_PROVIDER`→`provider_changed`、`LLM_PROVIDER_NOT_FOUND`→`no_provider` | 已实现（2026-11-20） |
 | `interrupt` 的祖先权限校验（只允许 user 或同树 live ancestor） | `subagent/src/manager.ts` `interrupt(target, authority)` | `crates/subagent/src/authority.rs` 的 `Caller{User,Session}`/`Verdict{Allow,Deny}`/`check`/`ancestry`/`describe_ancestry`：禁止停自己、禁止停祖先、禁止跨树；链路读不出即拒绝（fail closed）；`MAX_ANCESTRY=64` 且遇环 `Refused`。CLI `agent-evolution subagent interrupt --as <id|user>`，默认 user。检查在写 marker **之前**。**仍缺** DSH 的 live 约束（已 `session/end` 的祖先仍算祖先） | 已实现（2026-11-20） |
 
@@ -152,7 +152,7 @@ interrupt、能冷恢复的子系统；agent-evolution 是一个刻意最小的�
 | task-graph 依赖校验（missing/duplicate/cycle） | `team/agent-team/src/task-graph.ts` `TeamTaskGraphError` | `crates/team/src/task-graph.rs`：`TeamTaskGraphError{Missing,Duplicate,Cycle}`、`validate_plan`（duplicate→self/missing→DFS 查环，点名两端） | 已实现（W6 `fedd8fe`） |
 | journal 事务（per-Lead 顺序 + 提交） | `team/agent-team/src/journal.ts` | `crates/team/src/journal.rs`：`Journal{open,record,transact,entries,last_seq}` + `LeadTxn`（事务 Err 整笔丢弃、重开续号） | 已实现（W6 `fedd8fe`） |
 | projection 状态 | `team/agent-team/src/projection.ts` | `crates/team/src/view.rs` 的 `project(root)`：把 board + journal 折成一份 `View`（任务按 id 排序、每任务带 `waiting_on`/`missing` 与 `is_ready()`、`Counts` 三态计数、`leads` 每个 Lead 的条目数、board 自己报的 problems），`View::render()` 是稳定文本 | 已实现（G8） |
-| task-view 呈现 | `team/agent-team/src/task-view.ts` | `agent-evolution team view <board>`（`crates/cli/src/teamcmd.rs`）打 `View::render()`，`--json` 给结构化形状；web `TeamBoards.tsx` 面板读 `/api/teams` | 已实现（G8，CLI 面） |
+| task-view 呈现 | `team/agent-team/src/task-view.ts` | `agent-evolution team view <board>`（`crates/cli/src/teamcmd.rs`）打 `View::render()`，`--json` 给结构化形状；web `TeamBoards.tsx` 面板读 `/api/collaboration/teams.ts` | 已实现（G8，CLI 面） |
 | mailbox（成员通信） | （DSH 经 inbox/control） | `crates/team/src/mailbox.rs`(250 行) | 已实现（agent-evolution 自有的） |
 | 并行度由 permits 控制（worker 各一线程） | — | `run.rs` `Plan{workers,max_parallel}` + `RecordingRunner::max_inside` 实测 | 已实现 |
 
@@ -205,7 +205,7 @@ safe，所以「多发了几次读」是可接受的代价，而写工具永远�
 
 | DSH 做过的事 | 出处 | 本树 | 状态 |
 |---|---|---|---|
-| 斜杠命令（`/plan` 之类） | `packages/commands` | `web/src/state/slash.ts`：`/plan` 翻转这条消息的计划模式、`/help` 列出命令；未知命令拒发并提示「前面加一个空格」发字面量。命令只活在浏览器里，一个字节都不发送 | 已交付两条，不做假命令 |
+| 斜杠命令（`/plan` 之类） | `packages/commands` | `web/src/state/composer/slash.ts`：`/plan` 翻转这条消息的计划模式、`/help` 列出命令；未知命令拒发并提示「前面加一个空格」发字面量。命令只活在浏览器里，一个字节都不发送 | 已交付两条，不做假命令 |
 | 权限预设（会话中途切换审批的宽松度） | `interaction/permission-presets` | 无。`--approve` 只有 `web`/`never`/`always`，是启动时操作者的一次决定（`crates/cli/src/web.rs` 的 `web_approve_mode`） | **故意不做**，理由见下 |
 
 **为什么不给界面一个「放宽审批」的开关**：`--approve=never` 是操作者在启动时签的字，界面上再出现一个
@@ -244,7 +244,7 @@ environment + sandbox + verify + PR/artifact。DSH 没有这些对应物，所�
 | P0 | 编码 Agent 后端：environment、shell/文件工具权限升级、工具 hooks、trace/eval、verify、PR/浏览器验证、远程 sandbox | **已交付** environment、shell 与文件工具 escalation、工具 hooks、`agent-evolution trace`、`agent-evolution eval`、`agent-evolution verify`、`agent-evolution pr` 草稿与 `--publish`（2026-11-28）；浏览器验收门禁为 `tests/browser/check.mjs`，本地/远端 `browser_check` 均已落地（2026-11-29）；**远端 shell（SSH）**：`--ssh`/`--ssh-workspace`/`--ssh-port`/`--ssh-identity` 把 `shell`、`verify` 与 `pr --verify` 的命令送到远端；**远端文件工具**（ADR-0007）：`chat --ssh-fs` 把五个 `fs_*`、`read_image`、`environment`、`present`、`worktree`、`browser_check` 换成远端实现，不要求共享树；`web --ssh-fs` 把文件树、编辑器、diff、搜索、终端与交付面板接到同一棵远端树；**`--ssh-sandbox`** 用远端 bubblewrap 把 `shell` 限制为 workspace-write 并加远端超时，探测失败即拒绝。Firefox/Safari 仍未实现；持久浏览器会话已落地（`browser_session`，进程本地）（§K） |
 | — | B 输入队列 | **已交付**双持久队列 `agent/inbox` + `Agent::kick`/`enqueue`/`pending`（G3/G4）；`/steer` 与运行中 POST 早已持久落日志（`03ab35d`） |
 | P1 | agent 动作面：checkpoint、repo map、只读 LSP、持久浏览器、PTY | **已交付**（2026-11-29）：`checkpoint` 写盘前自动快照；`repo_map` 启发式结构图；`lsp` 只读五动作、服务器仅来自 `lsp.servers`；`browser_session` 进程本地持久页面；`pty` Windows ConPTY、仅 `full-access`。见 [ADR-0008](22-adr-agent-pty.md) 与 [manual/using.md](manual/using.md) §5.1 |
-| — | J 界面动作：斜杠命令 | **已交付** `/plan` 与 `/help`（`web/src/state/slash.ts`，命令不出浏览器）；未知命令拒发并提示用前导空格发字面量 |
+| — | J 界面动作：斜杠命令 | **已交付** `/plan` 与 `/help`（`web/src/state/composer/slash.ts`，命令不出浏览器）；未知命令拒发并提示用前导空格发字面量 |
 | — | J 界面动作：权限预设 | **故意不做**。`--approve` 是启动时操作者的签字，界面里放宽它就是后门；只有「这一条消息更严」的方向可做，与计划模式效果重叠而未做（`docs/agent-gaps.md` §J） |
 | ~~P1~~ | F 目标续跑 revision/CAS + 打断 | **已交付** revision/CAS（W3 `d6c98b2`）+ per-step race fence（`agent_evolution_goal::fence` + `goalfence::hook`，B 波 `30e760c`）；steer 也已补（G5：`next-step` 队列在每步前被 claim 并记录） |
 | ~~P1~~ | H 压缩 surfaceOp + pruner + 事务 | **已交付** surfaceOp 与 tool-result-pruner（W4 `6150b27`）+ 三事件事务/孤儿检测/summary-error 失败不隐藏（C 波）；image-offload 在此设计下无对象可卸 |

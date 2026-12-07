@@ -1,0 +1,383 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
+ *
+ * 分片：记忆面板 —— 作用域切换、条目列表、新增框、改写、忘记、三态。
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close）由
+ * morrow-canvas.css 提供，这里只画这一层自己的东西。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 作用域的说明句：这一句是这块面板存在的前提，不是装饰 */
+.morrow-root .mo-mem-note {
+  margin: 0 0 8px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+}
+
+/* 切换器：两个按钮排成一条，中间不留缝 —— 它们互斥，看起来就该是一件事的两面 */
+.morrow-root .mo-mem-scopes {
+  display: flex;
+  gap: 0;
+  margin: 0 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.morrow-root .mo-mem-scope {
+  flex: 1 1 0;
+  padding: 5px 8px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  text-align: center;
+  background: var(--surface);
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.morrow-root .mo-mem-scope + .mo-mem-scope {
+  border-left: 1px solid var(--line);
+}
+
+.morrow-root .mo-mem-scope:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+/* 选中的那一侧：海玻璃正文色 + 实心底，读者一眼看得出请求打的是哪个 scope */
+.morrow-root .mo-mem-scope.is-on {
+  color: var(--text-on-gold);
+  background: var(--gold);
+  font-weight: var(--fw-medium);
+}
+
+/* 项目作用域点名的工作区。它是查询的一部分，所以必须看得见 */
+.morrow-root .mo-mem-workspace {
+  margin: 0 0 10px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+/* 整理入口：只有预览和确认，点一下不会落盘 */
+.morrow-root .mo-mem-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.morrow-root .mo-mem-compact-btn {
+  padding: 2px 10px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+}
+
+.morrow-root .mo-mem-compact-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.morrow-root .mo-mem-compact-btn:disabled {
+  opacity: 0.45;
+}
+
+/* 预览块里的清单：一行一条“旧 → 保留”，序号和正文都不可省 */
+.morrow-root .mo-mem-compact-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+/* 记忆文件的路径：操作者要能去盘上找它 */
+.morrow-root .mo-mem-path {
+  margin: 0 0 10px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
+}
+
+/* 列表：行与行之间留一点缝，忘记按钮才不会串行 */
+.morrow-root .mo-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一条记忆：正文 + 序号/时间 + 忘记 */
+.morrow-root .mo-mem-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-left-width: 2px;
+  border-left-color: var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.morrow-root .mo-mem-text {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-copy);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-mem-meta {
+  grid-column: 1 / -1;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--ls-label);
+}
+
+.morrow-root .mo-mem-forget {
+  align-self: start;
+  padding: 1px 6px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-edit {
+  align-self: start;
+  padding: 1px 6px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-edit:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.morrow-root .mo-mem-row-actions {
+  display: flex;
+  align-self: start;
+  gap: 4px;
+}
+
+.morrow-root .mo-mem-editor {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 6px;
+}
+
+.morrow-root .mo-mem-edit-input {
+  min-height: 56px;
+}
+
+.morrow-root .mo-mem-editor-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.morrow-root .mo-mem-save {
+  padding: 3px 12px;
+  color: var(--text-on-gold);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  background: var(--gold);
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-save:disabled {
+  opacity: 0.45;
+}
+
+.morrow-root .mo-mem-forget:hover {
+  color: var(--rust);
+  border-color: var(--rust);
+}
+
+/*
+ * 确认删除。记忆一旦忘记就没有撤销 —— 折叠里那一行已经不在了 —— 所以这一块
+ * 必须看起来像一道闸门，而不是一行提示：锈色边、正文色的问句、两个明确的选择。
+ */
+.morrow-root .mo-mem-ask {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-mem-ask-text {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-mem-ask-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.morrow-root .mo-mem-confirm,
+.morrow-root .mo-mem-cancel {
+  padding: 3px 10px;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+}
+
+.morrow-root .mo-mem-confirm {
+  color: var(--text-invert);
+  background: var(--rust);
+  border-color: var(--rust);
+}
+
+.morrow-root .mo-mem-confirm:disabled {
+  opacity: 0.6;
+}
+
+.morrow-root .mo-mem-cancel {
+  color: var(--text-2);
+}
+
+.morrow-root .mo-mem-cancel:hover {
+  color: var(--text);
+}
+
+/* 新增框 */
+.morrow-root .mo-mem-add {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.morrow-root .mo-mem-input {
+  width: 100%;
+  min-height: 60px;
+  padding: 6px 8px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-copy);
+  background: var(--surface-inset);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  resize: vertical;
+}
+
+.morrow-root .mo-mem-input:focus-visible {
+  border-color: var(--line-gold);
+  box-shadow: var(--field-frame-focus-shadow);
+}
+
+.morrow-root .mo-mem-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.morrow-root .mo-mem-submit {
+  padding: 3px 12px;
+  color: var(--text-on-gold);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  background: var(--gold);
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .mo-mem-submit:disabled {
+  opacity: 0.45;
+}
+
+.morrow-root .mo-mem-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-copy);
+}
+
+/*
+ * 读失败：与空态是两件事，而且必须长得像两件事。
+ * 空态说的是「这里什么都没有」，这一块说的是「这一次没读到」，所以它占着锈色边框，
+ * 并且从来不和列表同时出现。
+ */
+.morrow-root .mo-mem-error {
+  padding: 10px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-mem-error-title {
+  margin: 0 0 4px;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-mem-error-body {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-mem-retry {
+  padding: 2px 10px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+}
+
+.morrow-root .mo-mem-retry:hover {
+  color: var(--text);
+}
+
+/* 写失败：加进去或忘记没成。它不改变列表，只在列表下面说一句 */
+.morrow-root .mo-mem-action-error {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  color: var(--rust);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+  overflow-wrap: anywhere;
+}
+
+/* 空态：一句话说清「这个作用域确实一条都没有」，并指出另一个作用域 */
+.morrow-root .mo-mem-empty {
+  margin: 0;
+  padding: 10px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-sm);
+}
+
+/* 读着：一句话，不画空表 —— 空表会把「还没读到」读成「没有」 */
+.morrow-root .mo-mem-loading {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}

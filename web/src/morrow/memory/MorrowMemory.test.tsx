@@ -1,0 +1,327 @@
+// 记忆面板：三态不许压成两态，作用域切换必须改变查询，忘记必须先问一句。
+//
+// 这几条不是界面偏好，而是 crates/server/src/memory_route.rs 的三条不变式在界面上的
+// 投影：读坏了不是空、作用域没有「全部」、忘记之后那一行再也折不出来。
+import { describe, expect, it, vi } from 'vitest';
+import { MorrowMemory, type MemoryApi } from './MorrowMemory';
+import { interact, mount, typeInto, waitFor } from '../../test/render';
+
+const WORKSPACE = 'D:/agent-evolution';
+
+function entry(id: string, text: string, scope = 'global', seq = 1, supersedes?: string) {
+  return {
+    v: 1,
+    seq,
+    id,
+    ts: 1_760_000_000_000,
+    scope,
+    workspace: scope === 'global' ? '' : WORKSPACE,
+    text,
+    ...(supersedes === undefined ? {} : { supersedes }),
+  };
+}
+
+function memoryApi(entries: ReturnType<typeof entry>[], path = 'D:/data/memory/memory.jsonl'): MemoryApi {
+  return {
+    memory: vi.fn(async () => ({ entries, path })),
+    remember: vi.fn(async () => entry('new', '')),
+    forget: vi.fn(async () => ({ v: 1, seq: 9, id: 'row', ts: 0, scope: 'global', workspace: '', forget: 'x' })),
+    compact: vi.fn(async (_scope, _workspace, dryRun) => ({
+      dryRun,
+      considered: entries.length,
+      kept: entries.length,
+      forgotten: [],
+      path,
+    })),
+  };
+}
+
+describe('MorrowMemory', () => {
+  it('renders one row per live entry, with its seq', async () => {
+    const api = memoryApi([entry('a', '先跑 tsc', 'global', 1), entry('b', '提交信息用中文', 'global', 4)]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelectorAll('.mo-mem-row').length === 2);
+
+    const text = view.container.textContent ?? '';
+    expect(text).toContain('先跑 tsc');
+    expect(text).toContain('提交信息用中文');
+    // seq 是从盘上原样带过来的：没有它，两条记忆的先后就没法解释。
+    expect(text).toContain('#4');
+    view.unmount();
+  });
+
+  it('marks an entry that replaced an older one', async () => {
+    const api = memoryApi([entry('new', '提交信息用中文', 'global', 9, 'old')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    expect(view.container.textContent ?? '').toContain('已合并旧记忆');
+    view.unmount();
+  });
+
+  it('switches the query when the scope switch is used, and never asks for "all"', async () => {
+    const api = memoryApi([]);
+    const view = mount(<MorrowMemory source={api} workspace={WORKSPACE} onClose={() => undefined} />);
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 1);
+
+    // 缺省是全局：那是服务端的缺省，也是跨会话的那一份。
+    expect(api.memory).toHaveBeenCalledWith('global', '');
+
+    const project = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-mem-scope')).find(
+      (button) => (button.textContent ?? '').includes('项目记忆'),
+    );
+    if (project === undefined) throw new Error('missing project scope button');
+    interact(() => project.click());
+
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    // 项目记忆只有在点名工作区时才查得出来：这正是服务端刻意没有「全部」的后果。
+    expect(api.memory).toHaveBeenLastCalledWith('project', WORKSPACE);
+    expect(view.container.querySelector('.mo-mem-scope.is-on')?.textContent).toContain('项目记忆');
+    // 查的是哪个工作区必须写在面板上：同一个路径下没有记忆，和根本没在查，是两件事。
+    expect(view.container.querySelector('.mo-mem-workspace')?.textContent).toContain(WORKSPACE);
+    view.unmount();
+  });
+
+  it('shows a failure with its message, and no empty list', async () => {
+    const api: MemoryApi = {
+      memory: vi.fn(async () => {
+        throw new Error('the memory log is not readable as memory');
+      }),
+      remember: vi.fn(async () => entry('new', '')),
+      forget: vi.fn(async () => ({ v: 1, seq: 9, id: 'row', ts: 0, scope: 'global', workspace: '', forget: 'x' })),
+    };
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-error') !== null);
+
+    expect(view.container.textContent ?? '').toContain('the memory log is not readable as memory');
+    // 关键的一条：失败时绝不出现空态，否则「没读到」会被读成「什么都没记住」。
+    expect(view.container.querySelector('.mo-mem-empty')).toBeNull();
+    expect(view.container.querySelectorAll('.mo-mem-row').length).toBe(0);
+    // 作用域切换器仍然在：读者第一眼要知道自己在看哪一边。
+    expect(view.container.querySelectorAll('.mo-mem-scope').length).toBe(2);
+    view.unmount();
+  });
+
+  it('says "empty" only when the store really is empty, and points at the other scope', async () => {
+    const api = memoryApi([]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-empty') !== null);
+
+    expect(view.container.querySelector('.mo-mem-error')).toBeNull();
+    expect(view.container.textContent ?? '').toContain('一条记忆都没有');
+    expect(view.container.textContent ?? '').toContain('项目记忆');
+    view.unmount();
+  });
+
+  it('asks for confirmation before forgetting, and only then calls the server', async () => {
+    const api = memoryApi([entry('mem-a', '这一条要忘掉')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const forget = view.container.querySelector<HTMLButtonElement>('.mo-mem-forget');
+    if (forget === null) throw new Error('missing forget button');
+    interact(() => forget.click());
+
+    // 第一下只是问：记忆没有撤销，点了就没了。
+    expect(api.forget).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.mo-mem-ask')).not.toBeNull();
+    expect(view.container.textContent ?? '').toContain('没有撤销');
+
+    const confirm = view.container.querySelector<HTMLButtonElement>('.mo-mem-confirm');
+    if (confirm === null) throw new Error('missing confirm button');
+    interact(() => confirm.click());
+
+    await waitFor(() => (api.forget as ReturnType<typeof vi.fn>).mock.calls.length === 1);
+    expect(api.forget).toHaveBeenCalledWith('mem-a');
+    view.unmount();
+  });
+
+  it('keeps the row when the confirm step is cancelled', async () => {
+    const api = memoryApi([entry('mem-a', '这一条先留着')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const forget = view.container.querySelector<HTMLButtonElement>('.mo-mem-forget');
+    if (forget === null) throw new Error('missing forget button');
+    interact(() => forget.click());
+    const cancel = view.container.querySelector<HTMLButtonElement>('.mo-mem-cancel');
+    if (cancel === null) throw new Error('missing cancel button');
+    interact(() => cancel.click());
+
+    expect(api.forget).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.mo-mem-ask')).toBeNull();
+    expect(view.container.querySelector('.mo-mem-row')).not.toBeNull();
+    view.unmount();
+  });
+
+  it('appends through the add box, then re-reads instead of guessing the new order', async () => {
+    const api = memoryApi([]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-empty') !== null);
+
+    const box = view.container.querySelector<HTMLTextAreaElement>('.mo-mem-input');
+    if (box === null) throw new Error('missing add box');
+    typeInto(box, '  记住这条  ');
+    const submit = view.container.querySelector<HTMLButtonElement>('.mo-mem-submit');
+    if (submit === null) throw new Error('missing submit button');
+    interact(() => submit.click());
+
+    await waitFor(() => (api.remember as ReturnType<typeof vi.fn>).mock.calls.length === 1);
+    expect(api.remember).toHaveBeenCalledWith('global', '记住这条', '');
+    // 写完重读：seq 与折叠后的顺序只有磁盘说得准。
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    view.unmount();
+  });
+
+  it('rewrites by appending the new text and then forgetting the old row', async () => {
+    const api = memoryApi([entry('mem-a', '旧的写法')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+
+    const box = view.container.querySelector<HTMLTextAreaElement>('.mo-mem-edit-input');
+    if (box === null) throw new Error('missing edit box');
+    expect(box.value).toBe('旧的写法');
+    typeInto(box, '新的写法');
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    await waitFor(() => (api.forget as ReturnType<typeof vi.fn>).mock.calls.length === 1);
+    // 只追加，不覆盖：先写新条目，再忘旧条目，旧行本身永远不被改写。
+    expect(api.remember).toHaveBeenCalledWith('global', '新的写法', '');
+    expect(api.forget).toHaveBeenCalledWith('mem-a');
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    view.unmount();
+  });
+
+  it('does not write when a rewrite leaves the text unchanged', async () => {
+    const api = memoryApi([entry('mem-a', '原样')]);
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    expect(api.remember).not.toHaveBeenCalled();
+    expect(api.forget).not.toHaveBeenCalled();
+    await waitFor(() => view.container.querySelector('.mo-mem-edit-input') === null);
+    view.unmount();
+  });
+
+  it('says the old row may remain when the forget half of a rewrite fails', async () => {
+    const api: MemoryApi = {
+      memory: vi.fn(async () => ({ entries: [entry('mem-a', '旧的写法')], path: 'D:/data/memory/memory.jsonl' })),
+      remember: vi.fn(async () => entry('new', '新的写法')),
+      forget: vi.fn(async () => {
+        throw new Error('the memory lock is gone');
+      }),
+    };
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+    const box = view.container.querySelector<HTMLTextAreaElement>('.mo-mem-edit-input');
+    if (box === null) throw new Error('missing edit box');
+    typeInto(box, '新的写法');
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    await waitFor(() => view.container.querySelector('.mo-mem-action-error') !== null);
+    // 第二步失败时不能只说「保存失败」：新条目可能已经在盘上了，旧条目也还在。
+    expect(view.container.textContent ?? '').toContain('旧条目没有忘记');
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    view.unmount();
+  });
+
+  it('does not forget twice when remember already merged the old row', async () => {
+    const api: MemoryApi = {
+      memory: vi.fn(async () => ({ entries: [entry('mem-a', '旧的写法')], path: 'D:/data/memory/memory.jsonl' })),
+      remember: vi.fn(async () => entry('new', '新的写法', 'global', 9, 'mem-a')),
+      forget: vi.fn(async () => {
+        throw new Error('the old row is already gone');
+      }),
+    };
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const edit = view.container.querySelector<HTMLButtonElement>('.mo-mem-edit');
+    if (edit === null) throw new Error('missing edit button');
+    interact(() => edit.click());
+    const box = view.container.querySelector<HTMLTextAreaElement>('.mo-mem-edit-input');
+    if (box === null) throw new Error('missing edit box');
+    typeInto(box, '新的写法');
+    const save = view.container.querySelector<HTMLButtonElement>('.mo-mem-save');
+    if (save === null) throw new Error('missing save button');
+    interact(() => save.click());
+
+    await waitFor(() => (api.memory as ReturnType<typeof vi.fn>).mock.calls.length === 2);
+    expect(api.forget).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.mo-mem-action-error')).toBeNull();
+    view.unmount();
+  });
+
+  it('previews a compaction before it appends any forget row', async () => {
+    const api = memoryApi([entry('old', '报告固定四段', 'global', 1), entry('new', '报告固定四段', 'global', 2)]);
+    const plan = {
+      dryRun: true,
+      considered: 2,
+      kept: 1,
+      forgotten: [
+        {
+          id: 'old',
+          seq: 1,
+          text: '报告固定四段',
+          keptId: 'new',
+          keptSeq: 2,
+          keptText: '报告固定四段',
+        },
+      ],
+      path: 'D:/data/memory/memory.jsonl',
+    };
+    const compact = vi
+      .fn()
+      .mockResolvedValueOnce(plan)
+      .mockResolvedValueOnce({ ...plan, dryRun: false, forgotten: [] });
+    api.compact = compact;
+    const view = mount(<MorrowMemory source={api} onClose={() => undefined} />);
+    await waitFor(() => view.container.querySelector('.mo-mem-row') !== null);
+
+    const tidy = view.container.querySelector<HTMLButtonElement>('.mo-mem-compact-btn');
+    if (tidy === null) throw new Error('missing compact button');
+    interact(() => tidy.click());
+    await waitFor(() => view.container.querySelector('.mo-mem-compact-plan') !== null);
+    expect(compact).toHaveBeenNthCalledWith(1, 'global', '', true);
+    expect(view.container.textContent ?? '').toContain('会整理掉 1 条');
+
+    const confirm = view.container.querySelector<HTMLButtonElement>('.mo-mem-compact-plan .mo-mem-confirm');
+    if (confirm === null) throw new Error('missing compact confirm');
+    interact(() => confirm.click());
+    await waitFor(() => compact.mock.calls.length === 2);
+    expect(compact).toHaveBeenNthCalledWith(2, 'global', '', false);
+    await waitFor(() => view.container.querySelector('.mo-mem-compact-plan') === null);
+    view.unmount();
+  });
+
+  it('does not pretend a project scope with no workspace is an empty store', async () => {
+    const api = memoryApi([]);
+    const view = mount(<MorrowMemory source={api} scope="project" onClose={() => undefined} />);
+    await waitFor(() => (view.container.textContent ?? '').includes('没有查'));
+
+    // 没有工作区就不发这个请求：那个「空」是假的空。
+    expect(api.memory).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.mo-mem-empty')).toBeNull();
+    expect(view.container.textContent ?? '').toContain('没有查');
+    view.unmount();
+  });
+});

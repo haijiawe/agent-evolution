@@ -205,12 +205,12 @@ context/compressed, …
 | MCP | `packages/mcp/*`（4 个） | `agent-evolution-mcp`，stdio + HTTP |
 | 技能 | `packages/skill/*`（5 个）、`ui-skill` | `agent-evolution-skill` + `agent-evolution skill` 命令 + Office skill |
 | 子代理 | `packages/subagent/*`（9 个）、4 种后端 | `agent-evolution-subagent` + `agent-evolution-team`，单一本地 runner |
-| 团队 | `team/agent-team` + 共享任务板 + `ui-agent-team` | `agent-evolution-team` + 共享板 + `GET /api/teams` + 浏览器面板 |
+| 团队 | `team/agent-team` + 共享任务板 + `ui-agent-team` | `agent-evolution-team` + 共享板 + `GET /api/collaboration/teams.ts` + 浏览器面板 |
 | 目标 | `goal/goal` + event-sourced + CAS revision | `agent-evolution-goal`，事件+续跑循环 |
 | 定时 | `schedule/*`（2 个） | `agent-evolution-schedule`，rrule 子集 |
 | 压缩 | 4 个 compaction 包 | `agent-evolution-context` 单 crate + 3 工具 |
 | 附件 | `packages/attachment/*`（2 个）、`ui-attachment` | 存 `blobs/` + 引用进日志 + 模型可见 + 浏览器上传 |
-| present | `deliverables/tool-present` + `ui-deliverables` + git 工作树差异 | `present` 工具 + `GET /api/presents` + 浏览器面板 |
+| present | `deliverables/tool-present` + `ui-deliverables` + git 工作树差异 | `present` 工具 + `GET /api/delivery/presents.ts` + 浏览器面板 |
 | worktree | `experimental/tool-worktree` + worktree service | `agent-evolution worktree` 工具，经 `agent-evolution-exec` |
 | Web UI | 62 个 `ui-*` 包 | 少量组件：transcript、能力面板、团队板、goal 药丸、交接面板、附件 |
 | 桌面壳 | Electron 应用 + Desktop Host | 无，只有 CLI + 本地 Web |

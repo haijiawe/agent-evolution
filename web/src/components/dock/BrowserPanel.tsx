@@ -19,9 +19,9 @@ import {
   readBrowserUrl,
   stepBrowserHistory,
   writeBrowserUrl,
-} from '../../state/browser';
-import type { BrowserHistory } from '../../state/browser';
-import '../../styles/browser.css';
+} from '../../state/workspace/browser';
+import type { BrowserHistory } from '../../state/workspace/browser';
+import '../../styles/panels/browser.css';
 import { t as ui } from '../../i18n';
 
 

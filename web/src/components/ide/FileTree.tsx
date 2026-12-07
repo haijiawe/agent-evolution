@@ -8,8 +8,8 @@
 //
 // Sorting is the server's job (directories first, then by name) because the
 // contract says so; re-sorting here would hide a server that got it wrong.
-import type { DirListing, FileEntry } from '../../api/workbench';
-import type { DirState } from '../../state/workbench';
+import type { DirListing, FileEntry } from '../../api/workspace/workbench';
+import type { DirState } from '../../state/workspace/workbench';
 import { t as ui } from '../../i18n';
 
 

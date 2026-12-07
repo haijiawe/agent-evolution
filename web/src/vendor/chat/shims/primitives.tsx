@@ -3,7 +3,7 @@
 // primitives.module.css 的令牌。MarkdownText 复用 agent-evolution 自己的零依赖 markdown
 // 解析器，只把 DSH 的 fence 工具条标签接进去——不引第二个解析器、不加 npm 依赖。
 import { memo, useEffect, useRef, useState, type HTMLAttributes, type MutableRefObject, type ReactNode } from 'react';
-import { Markdown, type FenceLabels } from '../../../components/Markdown';
+import { Markdown, type FenceLabels } from '../../../components/ui/Markdown';
 import css from './primitives.module.css';
 
 export interface MarkdownLabels {

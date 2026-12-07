@@ -7,14 +7,14 @@
 // store's own tests cover that, and a component test that invents a fourth state
 // would prove nothing about the real one.
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../../api/client';
-import type { DiffEntry, DirListing, FileText } from '../../api/workbench';
+import { ApiError } from '../../api/core/client';
+import type { DiffEntry, DirListing, FileText } from '../../api/workspace/workbench';
 import { interact, mount, waitFor } from '../../test/render';
 import { Workbench, WIDE_QUERY, useWideLayout } from './Workbench';
-import { openInWorkbench } from '../../state/openInWorkbench';
-import type { WorkbenchApi } from '../../state/workbench';
-import type { TurnChangeTurn } from '../../state/turnChanges';
-import { TerminalStore } from '../../state/terminal';
+import { openInWorkbench } from '../../state/workspace/openInWorkbench';
+import type { WorkbenchApi } from '../../state/workspace/workbench';
+import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
+import { TerminalStore } from '../../state/workspace/terminal';
 
 const SESSION = 's1';
 

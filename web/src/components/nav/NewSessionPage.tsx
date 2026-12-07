@@ -11,9 +11,9 @@
 // page never calls the server itself, so "creating" and "createError" are shown
 // exactly as the owner reports them.
 import { useState } from 'react';
-import type { WorkbenchInfo } from '../../api/protocol';
-import { packGlyph } from '../PackGlyph';
-import '../../styles/nav.css';
+import type { WorkbenchInfo } from '../../api/core/protocol';
+import { packGlyph } from '../ui/PackGlyph';
+import '../../styles/shell/nav.css';
 import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
 import { workspaceName } from './format';
 

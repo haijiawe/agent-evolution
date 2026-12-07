@@ -6,7 +6,7 @@
 // EditorPane.test.tsx 里那套一样，只是这里的模型不再是 null。
 import { describe, expect, it, vi } from 'vitest';
 import { interact, mount, waitFor } from '../../test/render';
-import type { SelectionAsk } from '../../state/ask';
+import type { SelectionAsk } from '../../state/composer/ask';
 import { EditorPane } from './EditorPane';
 
 const fake = vi.hoisted(() => {

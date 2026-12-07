@@ -25,14 +25,14 @@ the Rust signatures live in the crates' README.md files.
 > **「不只是 GET」** ——同一路径不同方法常常对应不同能力（`/file` 的 GET 读、PUT 存），405 是真实答案。
 >
 > 改动时必须同步四处：① `crates/protocol/src/protocol.rs` 的 wire 类型；
-> ② `web/src/api/protocol.ts`——**没有生成器**，是手工维护的镜像，必须同一次提交改；
+> ② `web/src/api/core/protocol.ts`——**没有生成器**，是手工维护的镜像，必须同一次提交改；
 > ③ `crates/server/src/server.rs` 的 handler；
 > ④ `crates/server/src/routes.rs` 的 `ROUTES` 表——`crates/server/tests/routes_table.rs` 会逐行发真请求，
 > 声明了却服务不了会红，服务得了却没声明没人发现。再加一条 `tests/conformance/cases/http/` 用例。
 
 > **已实现。** 协议 1 在 M3 发布，今天由 `agent-evolution web`（`docs/contracts/cli.md` §2.7）提供服务，
 > 它同时从同一个源提供浏览器 UI。`internal/server` 是实现；`web/` 是协议 1 的客户端，
-> 而 `internal/protocol` + `web/src/api/protocol.ts`（由它生成）是共享的 wire 类型。
+> 而 `internal/protocol` + `web/src/api/core/protocol.ts`（由它生成）是共享的 wire 类型。
 >
 > 这份文档写在代码之前，它同时仍然是兼容性承诺：一旦有客户端按协议 1 发布，服务端就不能
 > 单方面改它。在已发布的服务器与这段文本仍然不一致的地方，那是缺陷，并且它已经在与其相关的
@@ -138,10 +138,10 @@ the Rust signatures live in the crates' README.md files.
 | 9 | `POST` | `/api/sessions/{id}/cancel` | 停止正在运行的那一轮 | `202` |
 | 10 | `POST` | `/api/sessions/{id}/steer` | 把文本注入正在运行的那一轮 | `202` |
 | 11 | `GET` | `/api/sessions/{id}/attachments/{attachmentId}` | 一个附件的字节 | `200` |
-| 12 | `GET` | `/api/capabilities` | 这个进程能提供什么，与会话无关 | `200` |
-| 13 | `GET` | `/api/teams`, `/api/teams/{board}` | 这台机器跑过的团队看板 | `200` |
+| 12 | `GET` | `/api/control/capabilities.ts` | 这个进程能提供什么，与会话无关 | `200` |
+| 13 | `GET` | `/api/collaboration/teams.ts`, `/api/teams/{board}` | 这台机器跑过的团队看板 | `200` |
 | 14 | `GET` | `/api/sessions/{id}/goal` | 这个会话仍在努力达成的目标 | `200` |
-| 15 | `GET` | `/api/presents` | 模型交给操作者的文件，最新的在前 | `200` |
+| 15 | `GET` | `/api/delivery/presents.ts` | 模型交给操作者的文件，最新的在前 | `200` |
 | 16 | `GET` | `/api/sessions/{id}/subagents` | 这个会话委派出去的子代理 | `200` |
 | 17 | `GET` | `/api/sessions/{id}/files` | 会话工作区里的一个目录 | `200` |
 | 18 | `GET` | `/api/sessions/{id}/file` | 那个工作区里的一个文件，以文本形式 | `200` |
@@ -150,14 +150,14 @@ the Rust signatures live in the crates' README.md files.
 | 21 | `POST` | `/api/sessions/{id}/revert` | 把一个文件恢复到提交时的字节 | `200` |
 | 22 | `GET` | `/api/sessions/{id}/search` | 那个工作区里包含 ?q= 的行 | `200` |
 | 23 | `GET` | `/api/sessions/{id}/terminal` | WebSocket：跑一行命令，把它的输出实时回传 | `101` |
-| 24 | `GET` | `/api/workbenches` | 本进程能让会话跑在哪些能力包下 | `200` |
+| 24 | `GET` | `/api/workspace/workbenches.ts` | 本进程能让会话跑在哪些能力包下 | `200` |
 | 25 | `POST` | `/api/sessions/{id}/workbench` | 换下一轮要跑的能力包 | `201` |
 | 26 | `POST` | `/api/sessions/{id}/fork` | 把已完成回合的前缀复制成新会话 | `201` |
 | 27 | `POST` | `/api/sessions/{id}/command` | 记录界面接受的一条斜杠命令 | `201` |
 | 28 | `POST` | `/api/sessions/{id}/rename` | 给会话改名；折叠时取最后一条 | `201` |
 | 29 | `POST` | `/api/sessions/{id}/archive` | 声明它不再开始新工作；幂等 | `201` |
 | 30 | `POST` | `/api/sessions/{id}/delete` | 删掉日志本身；唯一一条破坏性路由 | `200` |
-| 31 | `GET` | `/api/schedules` | 这台机器上的定时任务；读不会创建注册表 | `200` |
+| 31 | `GET` | `/api/delivery/schedules.ts` | 这台机器上的定时任务；读不会创建注册表 | `200` |
 | 32 | `GET` | `/api/memory` | 某一个作用域下的跨会话记忆 | `200` |
 | 33 | `POST` | `/api/memory` | 追加一条记忆 | `201` |
 | 34 | `POST` | `/api/memory/forget` | 追加一行忘记某条记忆 | `200` |
@@ -167,13 +167,13 @@ the Rust signatures live in the crates' README.md files.
 | 38 | `GET` | `/api/search` | 在**所有**会话日志里找提到 `?q=` 的消息 | `200` |
 | 39 | `POST` | `/api/sessions/{id}/goal` | 记录这个会话要持续追的目标 | `201` |
 | 40 | `POST` | `/api/sessions/{id}/goal/end` | 用操作者给的 reason 结束当前目标 | `200` |
-| 41 | `POST` | `/api/schedules` | 先解析规则，再新增一条定时任务 | `201` |
+| 41 | `POST` | `/api/delivery/schedules.ts` | 先解析规则，再新增一条定时任务 | `201` |
 | 42 | `DELETE` | `/api/schedules/{id}` | 删掉一条定时任务 | `200` |
 | 43 | `POST` | `/api/providers/select` | 切换到一条已有凭据的内置线路 | `200` |
 | 44 | `POST` | `/api/providers/key` | 为一条线路写入 API key 并切过去 | `200` |
 | 45 | `POST` | `/api/providers/oauth` | 启动浏览器登录，返回轮询句柄 | `202` |
 | 46 | `GET` | `/api/providers/oauth/{id}` | 读取登录地址、用户码与状态 | `200` |
-| 47 | `GET` | `/api/providers` | 本进程启动时使用的模型线路；只读快照 | `200` |
+| 47 | `GET` | `/api/providers/providers.ts` | 本进程启动时使用的模型线路；只读快照 | `200` |
 | 48 | `GET` | `/api/sessions/{id}/worktrees` | 会话工作区与 harness 根下的工作树 | `200` |
 | 49 | `POST` | `/api/sessions/{id}/worktrees` | 创建、删除、合并或回收一个工作树 | `200` |
 | 50 | `GET` | `/api/sessions/{id}/checkpoints` | 工作区下的文件级恢复点 | `200` |
@@ -184,7 +184,7 @@ the Rust signatures live in the crates' README.md files.
 | 55 | `POST` | `/api/sessions/{id}/inbox/move` | 在同一条队列里移动一条待处理消息 | `200` |
 | 56 | `POST` | `/api/sessions/{id}/inbox/pause` | 暂停或恢复两条队列的投递 | `200` |
 | 57 | `GET` | `/api/sessions/{id}/delivery` | CLI 最近为这个会话记录的 verify 与 PR 报告 | `200` |
-| 58 | `POST` | `/api/teams` | 用名册里的一支队伍开一块新板并派工 | `202` |
+| 58 | `POST` | `/api/collaboration/teams.ts` | 用名册里的一支队伍开一块新板并派工 | `202` |
 | 59 | `POST` | `/api/teams/{board}/stop` | 停止这个服务进程启动的团队 | `200` |
 | 60 | `POST` | `/api/sessions/{id}/subagents/{child}/prompt` | 给可续的子代理追加一轮 | `202` |
 | 61 | `POST` | `/api/sessions/{id}/subagents/{child}/interrupt` | 写子代理轮询的取消标记 | `200` |
@@ -206,8 +206,8 @@ the Rust signatures live in the crates' README.md files.
 | 77 | `GET` | `/api/github/credential` | 是否已保存 GitHub 令牌；永远不回传令牌本身 | `200` |
 | 78 | `POST` | `/api/github/credential` | 把一个 GitHub 令牌写进系统凭据存储 | `200` |
 | 79 | `DELETE` | `/api/github/credential` | 删除已保存的 GitHub 令牌 | `200` |
-| 80 | `GET` | `/api/doctor` | 与 `agent-evolution doctor` 相同的只读环境检查 | `200` |
-| 81 | `GET` | `/api/index` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
+| 80 | `GET` | `/api/control/doctor.ts` | 与 `agent-evolution doctor` 相同的只读环境检查 | `200` |
+| 81 | `GET` | `/api/core/index.ts` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
 | 82 | `POST` | `/api/index/rebuild` | 从会话日志丢弃并重建索引 | `200` |
 | 83 | `POST` | `/api/sessions/{id}/retry` | 把最后一条失败的回合作为新尝试重跑 | `202` |
 
@@ -593,7 +593,7 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
   不是命中：“不在本会话里”与“从不存在”之间的差别描述的是别人的数据。
 - `404 not_found` ——没有这个会话、没有这个引用、或没有这个文件。
 
-### 4.12 `GET /api/capabilities`
+### 4.12 `GET /api/control/capabilities.ts`
 
 描述的是**这个进程**，而不是某一个会话，所以它在任何会话存在之前就能回答。它是进程启动时
 拍下的快照，不是一次查询：插件在监听器绑定之前只加载一次，所以模型能触及的东西在进程运行
@@ -612,7 +612,7 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
   "mcp": [],
   "tools": [{ "name": "fs_read", "detail": "reads a file in the workspace", "active": true }],
   "events": ["session/start", "session/end", "turn/start"],
-  "routes": [{ "name": "GET /api/capabilities", "detail": "…", "active": true }]
+  "routes": [{ "name": "GET /api/control/capabilities.ts", "detail": "…", "active": true }]
 }
 ```
 
@@ -643,7 +643,7 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
 - `detail` 字符串是给人看的，不是稳定的机器接口。机器可读的字段是 `name` 与 `active`；
   其他一切都可能变化。
 
-### 4.13 `GET /api/teams` 与 `GET /api/teams/{board}`
+### 4.13 `GET /api/collaboration/teams.ts` 与 `GET /api/teams/{board}`
 
 描述的是**这台机器**上的团队看板，而不是某一个会话。`agent-evolution team run` 把一次运行写进
 `<dataDir>/teams/<slug>-<YYYYMMDD-HHMMSS>/`，这个路由是浏览器看它的窗口。它只读文件，
@@ -780,7 +780,7 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
 - `agent-evolution goal status --json` 折叠同样的记录，但把 id 叫作 `goalId`，且不带 `nextRound`。
   这个路由是 HTTP 形状；在两者之间移植的客户端要重命名字段，而不是假设它们逐字节相同。
 
-### 4.15 `GET /api/presents`
+### 4.15 `GET /api/delivery/presents.ts`
 
 模型用 `present` 工具交给操作者的文件。一次交接是一个指针，不是一次传输：工具什么都不复制，
 也不往对话里放任何东西，它往 `<dataDir>/presented.jsonl` 追加一行 JSON。这个路由是那份清单
@@ -1145,7 +1145,7 @@ socket 上成立、在这个 socket 上被忘掉。`agent-evolution.v1` 被提�
 ---
 ---
 
-### 4.24 `GET /api/workbenches`
+### 4.24 `GET /api/workspace/workbenches.ts`
 
 本进程能让会话跑在哪些能力包下。与 §4.12 一样是进程级的：不带会话 id，答案也不依赖
 任何会话。
@@ -1311,7 +1311,7 @@ socket 上成立、在这个 socket 上被忘掉。`agent-evolution.v1` 被提�
 `200`，内容 `{sessionId, deleted: true}`。这里不清任何索引——这个 crate 不依赖
 `agent-evolution-store`，列表路由直接折叠它在磁盘上找到的日志。自己维护索引的调用方要自己重建。
 
-### 4.31 `GET /api/schedules`
+### 4.31 `GET /api/delivery/schedules.ts`
 
 这台机器上的定时任务，以及每条规则算出的下一次触发时刻。它从 `<dataDir>/schedule/`
 读——**单数**，与 `agent-evolution schedule` 写的那个目录一致；写成复数会去读一个没人写的
@@ -1561,7 +1561,7 @@ active，也不带 `nextRound`。
 - 未知会话是 `404 not_found`；读失败是 `500 log_read_failed`，追加失败是
   `500 internal`。`405 method_not_allowed` 的 `Allow` 是 `POST`。
 
-### 4.41 `POST /api/schedules`
+### 4.41 `POST /api/delivery/schedules.ts`
 
 新增一条任务，返回 `201` 和写入后 §4.31 会给出的完整报告。
 
@@ -1631,7 +1631,7 @@ active，也不带 `nextRound`。
 - 折叠与追加在同一把会话写锁下，所以两个并发撤回不会都按同一份 splice 前索引
   去删。
 
-### 4.45 `GET /api/providers`
+### 4.45 `GET /api/providers/providers.ts`
 
 本进程**启动时**使用的模型线路，加上凭据来源与内置线路目录。它是进程事实，不是
 会话事实，而且是一份快照：之后改 `config.json` 不会反映在这里，直到进程重启。
@@ -1962,12 +1962,12 @@ CLI 最近为这个会话记录的验证报告与 PR 报告。`agent-evolution v
 会话日志不存在是 `404`。包装层版本不认识，或文件不是 JSON，是 `500 log_read_failed`，
 消息里带上版本号——绝不能把它显示成一个空面板。
 
-### 4.59 `POST /api/teams`
+### 4.59 `POST /api/collaboration/teams.ts`
 
 用名册里的一支队伍开一块新板派工。请求体：
 `{"team":"<slug>","maxParallel":2}`；`maxParallel` 可省略，给定时至少为 1。CLI 进程启动后
 `202` 回答 `{"team","board","pid","log"}`，不等团队跑完。板随后出现在
-`<dataDir>/teams/<board>` 与 `GET /api/teams` 里。
+`<dataDir>/teams/<board>` 与 `GET /api/collaboration/teams.ts` 里。
 
 slug 是单个路径段，只含小写字母、数字、`-` 与 `_`；空、含大写、含点或含分隔符都是
 `422`。没有进程运行器的服务回答 `501 not_implemented`。服务不会先建板再启动进程：回执里
@@ -2169,7 +2169,7 @@ Manager），永远不写 `config.json`、argv 或日志。响应里永远没有
 回答删除后的状态；本来就没有保存时也是 `200` 且 `saved:false`。`501` 表示没有
 CLI；存储失败是 `500`。
 
-### 4.81 `GET /api/doctor`
+### 4.81 `GET /api/control/doctor.ts`
 
 与 `agent-evolution doctor --json` 相同的只读环境报告。检查不由服务器实现：CLI 在启动时装入一个
 句柄，这条路由只负责把它的回答序列化。
@@ -2199,7 +2199,7 @@ CLI；存储失败是 `500`。
 }
 ```
 
-### 4.82 `GET /api/index`
+### 4.82 `GET /api/core/index.ts`
 
 派生 SQLite 索引的总数，通过与 `agent-evolution index` 相同的 CLI 句柄读取。服务器自己从不打开
 数据库。

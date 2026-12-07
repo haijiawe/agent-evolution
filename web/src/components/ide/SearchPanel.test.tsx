@@ -1,13 +1,13 @@
 // 搜索面板的纯组件测试：给 props，看它画了什么、点了回调什么。
 //
 // 搜索的**状态机**（发起、晚到的答案被丢掉、reveal 只给记录它的文件）由
-// `state/workbench.test.ts` 守着；这里只管渲染与手势。两者分开是因为把组件
+// `state/workspace/workbench.test.ts` 守着；这里只管渲染与手势。两者分开是因为把组件
 // 测试写成一个异步管线，会让「画错了」和「等错了」混在同一个断言里。
 import { describe, expect, it, vi } from 'vitest';
 
 import { interact, mount } from '../../test/render';
-import type { SearchState } from '../../state/workbench';
-import type { SearchAnswer } from '../../api/workbench';
+import type { SearchState } from '../../state/workspace/workbench';
+import type { SearchAnswer } from '../../api/workspace/workbench';
 import { SearchPanel } from './SearchPanel';
 
 function answer(over: Partial<SearchAnswer> = {}): SearchAnswer {

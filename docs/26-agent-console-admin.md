@@ -20,8 +20,8 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 | 缺口 | 现在有什么 | 本批 | 为什么 |
 | --- | --- | --- | --- |
 | 目标创建 / 结束 | `GET /api/sessions/{id}/goal` 只读；`agent-evolution goal start/end` 能写日志 | **做** | 目标本来就是 `goal/*` 事件，写路径可以复用日志锁与现有折叠，不需要新的信任边界 |
-| 定时任务创建 / 修改 / 删 / 暂停 / 排队运行 | `GET /api/schedules` 只读；`agent-evolution schedule add/remove` 能写注册表；面板已能创建、编辑、暂停/恢复、删除、为下一 tick 排队一次运行 | **已做** | 注册表仍是 `agent-evolution-schedule` 的 `tasks.json`；浏览器只排队，不自己开回合，触发仍归 `agent-evolution schedule run` |
-| Provider / 模型账号管理 | CLI 有登录、密钥、OAuth；`GET /api/providers` 读快照；设置页可切换已有线路/账号、写 API key、启动浏览器登录；`POST /api/providers/probe` 发一次最小真实请求 | **读写与探测都已做** | 写路径复用按线路与账号的受保护令牌文件与 `agent-evolution auth` 的 OAuth 流程；切换前核对 token 的 `preset`，请求时再核对一次，避免把上一条线路的 bearer 发给新 host；探测只打当前或内置线路，失败仍是 200，只回状态与固定说明 |
+| 定时任务创建 / 修改 / 删 / 暂停 / 排队运行 | `GET /api/delivery/schedules.ts` 只读；`agent-evolution schedule add/remove` 能写注册表；面板已能创建、编辑、暂停/恢复、删除、为下一 tick 排队一次运行 | **已做** | 注册表仍是 `agent-evolution-schedule` 的 `tasks.json`；浏览器只排队，不自己开回合，触发仍归 `agent-evolution schedule run` |
+| Provider / 模型账号管理 | CLI 有登录、密钥、OAuth；`GET /api/providers/providers.ts` 读快照；设置页可切换已有线路/账号、写 API key、启动浏览器登录；`POST /api/providers/probe` 发一次最小真实请求 | **读写与探测都已做** | 写路径复用按线路与账号的受保护令牌文件与 `agent-evolution auth` 的 OAuth 流程；切换前核对 token 的 `preset`，请求时再核对一次，避免把上一条线路的 bearer 发给新 host；探测只打当前或内置线路，失败仍是 200，只回状态与固定说明 |
 | Provider 已见模型 | `GET /api/providers/models` 扫会话日志头部，按模型数不同会话 | **已做（工作区口径）** | `agent_evolution_llm` 没有 `/models` 列表 API，内置线路目录也没有模型字段；因此只报告本机真正用过的模型，不联网、不冒充供应商目录 |
 | 成本 / 上下文视图 | `GET /api/sessions/{id}/usage` 折出上游回报的 token 与最后一次上下文；会话头「详情」打开右栏后，在「成本」分面查看 | **已做（只报已知）** | 没有价格表就不算钱；`reportedMessages` 为零时明确显示“不可知”，不是 0 元 |
 | 会话详情右栏 | 工具、子代理、交付、成本、团队五个分面收进右栏「详情」页；页内一行小页签，只有访问过的分面挂载 | **已做** | 不再占对话底部五行；交付表单和成本刷新在切页签后仍保留；没有计划或团队时各自说“没有”，不画空板 |
@@ -29,7 +29,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 | 工作台 `skills:` / `experts:` | 包字段早已解析并上报，但装配层不过滤 | **已做** | 装配层按非空列表裁剪 `skill` / `expert` 工具；空列表表示不限制；缺失 slug 进启动诊断；团队只在全员保留时留下 |
 | PR / CI / review queue | CLI 的 `agent-evolution pr`/`verify` 把结果写进 `<dataDir>/reports/sessions/<id>/`；`GET …/delivery` 只读；会话页有结果面板与创建 PR 表单；`POST …/pr/publish` 启动写入进程，令牌可随请求走 stdin，也可用系统凭据 | **已做** | 令牌不进 argv、环境变量、日志或回执；spawn 后的结果归 `reports/pull-requests/<session>.log`。`GET/POST/DELETE /api/github/credential` 把**一个**令牌存进 Windows Credential Manager（`agent-evolution:github:token`），状态路由只回 `available/saved/backend/note`，永不回 token；没有内置 GitHub App，也没有仓库级审批队列 |
 | 每会话 worktree | `worktree` 工具可由 agent 调用；会话级路由与面板已接 | **已做** | 路由复用同一 `WorktreeTool`，工作区来自 `session/start`；写动作受 `workspace_write` 约束 |
-| Team 控制 | `GET /api/teams`、`GET /api/teams/{board}` 只读；`GET /api/teams/roster` 名册、`GET /api/teams/{board}/log` 后台日志；`POST /api/teams` 派工、`POST /api/teams/{board}/stop` 停止、`POST /api/teams/{board}/retry` 重跑；板 JSON 带 `blockedBy`，前端有“依赖”列与“重试待办” | **已做（runner 级）** | 派工进程带 `--cancel-file`，停止先写取消文件，运行器在下一个 worker 边界停住并把未开始 worker 的任务退回 pending；3 秒内没退出才杀进程树。重跑复用同一板，跳过 `completed`，重新认领 `pending`/`failed`。旧板停止只写取消文件并回 `requested:true`，服务不猜 pid |
+| Team 控制 | `GET /api/collaboration/teams.ts`、`GET /api/teams/{board}` 只读；`GET /api/teams/roster` 名册、`GET /api/teams/{board}/log` 后台日志；`POST /api/collaboration/teams.ts` 派工、`POST /api/teams/{board}/stop` 停止、`POST /api/teams/{board}/retry` 重跑；板 JSON 带 `blockedBy`，前端有“依赖”列与“重试待办” | **已做（runner 级）** | 派工进程带 `--cancel-file`，停止先写取消文件，运行器在下一个 worker 边界停住并把未开始 worker 的任务退回 pending；3 秒内没退出才杀进程树。重跑复用同一板，跳过 `completed`，重新认领 `pending`/`failed`。旧板停止只写取消文件并回 `requested:true`，服务不猜 pid |
 | Team 名册与日志 | CLI 的 `agent-evolution team list --json` 被同步调用，日志来自 `<dataDir>/reports/teams/<board>.log` | **已做** | 名册只读 Markdown 扫描；日志最多 1 MiB，超长标 `truncated`，缺失 404，板名拒绝路径穿越 |
 | Checkpoint / 文件级回滚 | `checkpoint` 工具写 `.agent-evolution/checkpoints`；会话级 `/fork` 已有；列出/恢复/丢弃已接 | **已做** | 复用 `checkpoint::list/restore/discard`，不另写一套快照规则；部分恢复如实返回 `partial` |
 | Memory / 子代理控制 | 记忆读写路由已有；子代理只读树、追加一轮、取消标记；`POST /api/sessions/{id}/subagents` 新建纯对话子代理，服务端先写目录行 | **已做** | 派工对 `continuable` 子代理启动 `agent-evolution subagent prompt` 进程；停止写 `<child>.cancel`，运行器在下一次轮询时停；新建的 child 是 one-shot 且没有工具，浏览器不伪造 runner 协议 |
@@ -67,7 +67,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 
 | 方法 | 路径 | 请求 | 成功 | 失败 |
 | --- | --- | --- | --- | --- |
-| `POST` | `/api/schedules` | `{ "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "...", "target": "s_..." }`（`target`、`startMs` 可省） | `201` + 完整 `GET /api/schedules` 报告 | 422 规则解析失败、规则或提示为空、`startMs` 为负；409 注册表拒绝；500 注册表读写失败 |
+| `POST` | `/api/delivery/schedules.ts` | `{ "rule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "prompt": "...", "target": "s_..." }`（`target`、`startMs` 可省） | `201` + 完整 `GET /api/delivery/schedules.ts` 报告 | 422 规则解析失败、规则或提示为空、`startMs` 为负；409 注册表拒绝；500 注册表读写失败 |
 | `DELETE` | `/api/schedules/{id}` | 无 | `200` + 完整报告 | 404 没有这个任务；500 注册表读写失败 |
 | `PATCH` | `/api/schedules/{id}` | `{ "rule"?: "...", "prompt"?: "...", "startMs"?: 0, "paused"?: true }` | `200` + 完整报告 | 422 空对象、规则解析失败、空提示、负 `startMs`；404 没有这个任务；500 注册表读写失败 |
 | `POST` | `/api/schedules/{id}/run` | 无 | `200` + 带 `runRequestedMs` 的完整报告 | 404 没有这个任务；500 注册表读写失败 |
@@ -125,7 +125,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
 
 | 方法 | 路径 | 请求 | 成功 | 失败 |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/providers` | 无 | `200` + 线路、账号、模型、协议、端点、凭据来源、备用线路与内置线路/账号目录 | 405 非 GET；内嵌服务器返回 `available:false`，不是错误 |
+| `GET` | `/api/providers/providers.ts` | 无 | `200` + 线路、账号、模型、协议、端点、凭据来源、备用线路与内置线路/账号目录 | 405 非 GET；内嵌服务器返回 `available:false`，不是错误 |
 | `POST` | `/api/providers/select` | `{ "provider": "anthropic", "account": "work", "model": "..." }`（`account`、`model` 可省或为空） | `200` + `{ provider, account, label, model, restartRequired:true, message }` | 400 不是内置线路或账号名非法；409 目标线路/账号没有自己的凭据或 token 属于别的线路；501 没有写入口 |
 | `POST` | `/api/providers/key` | `{ "provider": "relayone", "account": "work", "key": "...", "model": "..." }` | `200` + 同上写响应 | 400 空 key、超过 16 KiB、含控制字符或账号名非法；409 该线路不接受 key；501 没有写入口 |
 | `POST` | `/api/providers/oauth` | `{ "provider": "anthropic", "account": "work" }` | `202` + `{ id, provider, account, state:"starting" }` | 400 未知线路或账号名非法；409 API-key 线路或同一线路/账号已有进行中的登录；501 没有写入口 |
@@ -225,7 +225,7 @@ Provider。写路径的共同前提没有变：**界面上的每个按钮，都�
   的事件与 `GET /goal` 一致。
 - 定时任务：非法规则不落盘、创建后列表出现、删除后列表消失、删除不存在的 id
   是 404；注册表损坏仍是诊断而不是 500/空列表混淆。
-- Provider：`GET /api/providers`、`POST /api/providers/select`、`POST /api/providers/key`、
+- Provider：`GET /api/providers/providers.ts`、`POST /api/providers/select`、`POST /api/providers/key`、
   `POST /api/providers/oauth`、`GET /api/providers/oauth/{id}`、`POST /api/providers/probe`
   在 `ROUTES` 有行，`routes_table` 全部能问到；快照携带当前线路、模型、协议、端点、
   凭据来源、备用线路与目录；内嵌服务器是 `available:false`，写路由与探测没有 admin 时是
@@ -380,7 +380,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 | 服务端 inbox 路由 | `cargo test --offline -p agent-evolution-server --test inbox_route -- --test-threads=1` | 8 条通过；上移/下移/跨队列隔离/拒绝不落行，加暂停保持可见、二次暂停不落行、缺 flag 与未知会话不落行 |
 | Agent inbox 折叠 | `cargo test --offline -p agent-evolution-agent inbox -- --test-threads=1` | 12 条通过；新增 `a_pause_row_is_folded_and_does_not_touch_either_queue`、`move_reorders_in_one_splice_without_losing_or_duplicating_a_message` |
 | Agent kick 暂停 | `cargo test --offline -p agent-evolution-agent --test agent a_paused_queue -- --test-threads=1` | 1 条通过；暂停时 kick 不领取、不落 `turn/start`，恢复后从队头跑一次 |
-| 路由表 | `cargo test --offline -p agent-evolution-server --test routes_table -- --test-threads=1` | 3 条通过；`/inbox/move`、`/inbox/pause` 都可被 `GET /api/capabilities` 问到 |
+| 路由表 | `cargo test --offline -p agent-evolution-server --test routes_table -- --test-threads=1` | 3 条通过；`/inbox/move`、`/inbox/pause` 都可被 `GET /api/control/capabilities.ts` 问到 |
 | 前端 | `cd web; npx vitest run` | 122 个文件、1165 条测试全绿；`InboxPanel.test.tsx` 5 条 |
 | 前端类型与构建 | `npm run typecheck`、`npm run build`、`npm run budget` | 通过；eager 693341 raw / 215383 gzip，total 1487568 gzip，未超预算 |
 | 浏览器门禁 | `node tests/browser/check.mjs --binary D:\agent-evolution-target\debug\agent-evolution.exe` | 15/15 PASS；`inbox panel open close` 内包含暂停、横幅、恢复三段断言 |
@@ -441,7 +441,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 默认收起，展开只展示 verify 计数/命令/失败输出和 PR 标题/分支/改动数/发布状态；它
 不运行命令，也不创建 PR。
 
-**Team 与子代理控制。** `POST /api/teams` 用 `--board` 把名册里的队伍派到一块新板，
+**Team 与子代理控制。** `POST /api/collaboration/teams.ts` 用 `--board` 把名册里的队伍派到一块新板，
 `POST /api/teams/{board}/stop` 只停止这个服务进程启动且尚未结束的团队；已结束或不是
 本进程启动的板返回 409，绝不猜 pid。子代理侧，`POST …/subagents/{child}/prompt` 对
 父会话目录里的 `continuable` 子代理启动 `agent-evolution subagent prompt`，
@@ -525,7 +525,7 @@ agent-evolution-sandbox` 的其余 workspace 全部通过。不要把整仓全�
 | 凭据模块 | `cargo test --offline -p agent-evolution-cli --lib github_credential` | 2 条通过；真实 Windows Credential Manager 用唯一 target 做读不存在 → 写 → 读回 → 状态 saved → 删除 → 读回 None |
 | CLI 集成 | `cargo test --offline -p agent-evolution-cli --test cli` | 51 条通过；新增 help、缺命令、`save` 缺 `--token-stdin`、`status` 误带 `--token-stdin` |
 | 控制路由 | `cargo test --offline -p agent-evolution-server --test control_route` | 16 条通过；凭据路由保存/读取/删除且不回显令牌、无 CLI 501 |
-| 路由表 | `cargo test --offline -p agent-evolution-server --test routes_table` | 3 条通过；三条凭据路由都能被 `GET /api/capabilities` 问到 |
+| 路由表 | `cargo test --offline -p agent-evolution-server --test routes_table` | 3 条通过；三条凭据路由都能被 `GET /api/control/capabilities.ts` 问到 |
 | 真实 CLI A/B | `agent-evolution github save --token-stdin --json` 后 `status`、`remove` | 保存后 `saved:true`，`cmdkey /list:agent-evolution:github:token` 能看到目标；删除后回到 `saved:false`；测试令牌用完即删 |
 | 真实 Web A/B | 临时 `AGENT_EVOLUTION_HOME` 启动 `agent-evolution web`，GET/POST/GET/DELETE 凭据路由 | `before=False saved=True after=True removed=False`；响应正文 `token_leaked=False`，说明服务端确实落到同一个系统凭据；过短令牌返回 422 且 `saved` 仍为 false |
 | 前端 | `cd web; npm run typecheck`、`npx vitest run DeliveryPanel/SessionView` | typecheck 通过；两文件 17 条通过（DeliveryPanel 7、SessionView 10） |

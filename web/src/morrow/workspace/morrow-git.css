@@ -1,0 +1,379 @@
+/* Derived from youyuwangzi0001/Morrow@1cc508d (MIT). See ../LICENSE.
+ *
+ * 分片：改动面板 —— tab、改动行、状态片、unified diff 的按行着色、确认条、空态与读失败。
+ * 轨道与画布头（.mo-canvas-track / .mo-canvas-head / .mo-canvas-close / .mo-canvas-empty）
+ * 由 morrow-canvas.css 提供，这里只画这一层自己的东西。
+ *
+ * 作用域是唯一的硬约束：每条规则都以 .morrow-root 开头。
+ */
+
+/* 这一层自己滚：差异可以很长，滚动条应当贴着差异，而不是把整个面板顶开 */
+.morrow-root .mo-git-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+}
+
+.morrow-root .mo-git-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.morrow-root .mo-git-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 22px;
+  transition:
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
+}
+
+.morrow-root .mo-git-tab:hover {
+  border-color: var(--line);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.morrow-root .mo-git-tab.is-active {
+  border-color: var(--line-gold);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* 条数只在有改动时出现：0 不画，因为「没有改动」由空态那一整块说 */
+.morrow-root .mo-git-count {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* ---------- 改动列表 ---------- */
+
+.morrow-root .mo-git-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  flex: 0 0 auto;
+  /* 列表自己有上限：一个大改动的工作区不该把差异区挤到看不见 */
+  max-height: 42%;
+  overflow: auto;
+}
+
+.morrow-root .mo-git-file {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-left-width: 2px;
+  border-left-color: transparent;
+  border-radius: var(--r-sm);
+  text-align: left;
+}
+
+.morrow-root .mo-git-file:hover {
+  background: var(--surface-hover);
+}
+
+/* 选中行：左边线是唯一在缩进很窄时也看得见的标记 */
+.morrow-root .mo-git-row.is-active .mo-git-file {
+  border-color: var(--line);
+  border-left-color: var(--gold);
+  background: var(--surface);
+}
+
+.morrow-root .mo-git-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-xs);
+  font-family: var(--font-code);
+  font-size: var(--fs-micro);
+  background: var(--surface-active);
+  color: var(--text-2);
+}
+
+/* 状态片的五种色调。色值全部取自令牌，不新造颜色。 */
+.morrow-root .mo-git-chip.is-mod {
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+
+.morrow-root .mo-git-chip.is-new {
+  background: var(--patina-dim);
+  color: var(--patina);
+}
+
+.morrow-root .mo-git-chip.is-del {
+  background: var(--rust-dim);
+  color: var(--rust);
+}
+
+.morrow-root .mo-git-chip.is-move {
+  background: var(--mauve-dim);
+  color: var(--mauve);
+}
+
+.morrow-root .mo-git-chip.is-conflict {
+  background: var(--rust-dim);
+  color: var(--rust);
+}
+
+.morrow-root .mo-git-chip.is-untracked {
+  background: var(--gold-dim);
+  color: var(--gold);
+}
+
+.morrow-root .mo-git-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.morrow-root .mo-git-path {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  min-width: 0;
+}
+
+/* 状态词是人话，不是字母：字母已经在片子里了，再重复一次没有信息 */
+.morrow-root .mo-git-state {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-git-stat {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* +N −M 的上色与下面的差异行同一套：加是青，减是锈 */
+.morrow-root .mo-git-plus {
+  color: var(--patina);
+}
+
+.morrow-root .mo-git-minus {
+  color: var(--rust);
+}
+
+/* ---------- 单文件差异 ---------- */
+
+.morrow-root .mo-git-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 0 12px 12px;
+}
+
+.morrow-root .mo-git-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.morrow-root .mo-git-diff-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-git-action {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-git-action:hover:not(:disabled) {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+.morrow-root .mo-git-action:disabled {
+  opacity: 0.45;
+}
+
+/* 差异区：整块可滚，横向不换行 —— 一个被折行的 diff 行号对不齐就没有意义了 */
+.morrow-root .mo-git-diff-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+}
+
+.morrow-root .mo-git-diff {
+  font-family: var(--font-code);
+  font-size: var(--fs-code);
+  line-height: var(--lh-tight);
+  white-space: pre;
+  min-width: max-content;
+}
+
+.morrow-root .mo-git-line {
+  padding: 0 6px;
+  color: var(--text-2);
+}
+
+/* 文件头：`--- a/x` / `+++ b/x`。暗底 + 正文色 —— 它描述文件，不是文件内容 */
+.morrow-root .mo-git-line.is-file {
+  color: var(--text);
+  background: var(--surface-active);
+}
+
+/* hunk 头：`@@ -1,3 +1,4 @@`。金色是这一层用来标「结构」的颜色 */
+.morrow-root .mo-git-line.is-hunk {
+  color: var(--gold);
+  background: var(--gold-ghost);
+}
+
+.morrow-root .mo-git-line.is-add {
+  color: var(--patina);
+  background: var(--patina-dim);
+}
+
+.morrow-root .mo-git-line.is-del {
+  color: var(--rust);
+  background: var(--rust-dim);
+}
+
+/* git 的元信息（index / mode / rename）：比上下文更弱，它不是文件内容 */
+.morrow-root .mo-git-line.is-meta {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.morrow-root .mo-git-line.is-ctx {
+  color: var(--text-2);
+}
+
+/* ---------- 确认条与提示 ---------- */
+
+.morrow-root .mo-git-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-git-confirm-text {
+  flex: 1 1 100%;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-git-mini {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.morrow-root .mo-git-mini:hover {
+  border-color: var(--line-gold);
+  color: var(--text);
+}
+
+.morrow-root .mo-git-mini.is-danger {
+  border-color: var(--rust);
+  color: var(--rust);
+}
+
+/* ---------- 三种状态各自一张脸 ---------- */
+
+/* 加载：一句话，不占满一屏，也绝不长得像空态 */
+.morrow-root .mo-git-loading {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+/* 读失败：锈色边框 + 原文。它必须和「没有改动」的虚线空态一眼分得开 */
+.morrow-root .mo-git-error {
+  margin: 0 12px;
+  padding: 10px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-sm);
+  background: var(--rust-dim);
+}
+
+.morrow-root .mo-git-error-title {
+  margin: 0 0 4px;
+  color: var(--rust);
+  font-size: var(--fs-base-plus);
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-git-error-body {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-copy);
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-git-error .mo-git-action {
+  border-color: var(--rust);
+  color: var(--rust);
+}
+
+.morrow-root .mo-git-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-git-notice {
+  margin: 0;
+  color: var(--patina);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.morrow-root .mo-git-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}

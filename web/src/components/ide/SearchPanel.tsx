@@ -12,7 +12,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
-import type { SearchState } from '../../state/workbench';
+import type { SearchState } from '../../state/workspace/workbench';
 import { fileUnit, t as ui } from '../../i18n';
 
 

@@ -5,8 +5,8 @@
 // 能分辨「这次没读到」和「索引里就是 0 行」。
 
 import { useEffect, useState } from 'react';
-import type { AgentEvolutionClient } from '../../api/client';
-import type { IndexReport } from '../../api/index';
+import type { AgentEvolutionClient } from '../../api/core/client';
+import type { IndexReport } from '../../api/core/index';
 import { t as ui } from '../../i18n';
 
 interface IndexState {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvolutionClient } from '../../api/client';
-import type { DoctorReport } from '../../api/doctor';
+import type { AgentEvolutionClient } from '../../api/core/client';
+import type { DoctorReport } from '../../api/control/doctor';
 import { flush, interact, mount, waitFor, type Mounted } from '../../test/render';
 import { DoctorSection } from './DoctorSection';
 

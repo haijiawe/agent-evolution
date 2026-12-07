@@ -103,7 +103,7 @@ web UI 可以调用三个 Tauri command：`browser_open(url)`、`browser_close()
 
 服务器是子进程，退出处理里会 kill 并 wait 它，所以关掉窗口不会在回环端口上留下
 一个监听者。这是实测的，不是假设：窗口关掉后，对旧端口的
-`GET /api/capabilities` 返回 `000`（没有东西在监听），`agent-evolution.exe` 进程也没了。
+`GET /api/control/capabilities.ts` 返回 `000`（没有东西在监听），`agent-evolution.exe` 进程也没了。
 
 ## 这个 crate 不做什么
 

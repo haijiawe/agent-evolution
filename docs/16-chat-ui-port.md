@@ -11,7 +11,7 @@
 
 一个实测坑：PowerShell 的 `Test-Path` 对 asar 内路径返回 False（asar 是归档），但 Electron 的 fs 把它当目录，用 node 的 `fs.readdirSync` 能直接读；手工解析 asar 头反而会踩 Electron 的 fs 拦截报 ENOENT。
 
-许可是 MIT，Copyright (c) 2026 DeepSeek，全文附在 §8——搬用实质部分必须带版权与许可声明。搬过来的文件各自在头部注明源包与版本（例如 `web/src/components/frame/columns.ts` 第 4 行、`web/src/styles/tokens.css` 第 1 行）。
+许可是 MIT，Copyright (c) 2026 DeepSeek，全文附在 §8——搬用实质部分必须带版权与许可声明。搬过来的文件各自在头部注明源包与版本（例如 `web/src/components/frame/columns.ts` 第 4 行、`web/src/styles/base/tokens.css` 第 1 行）。
 
 ## 2. 搬了什么（逐件，含差异）
 
@@ -19,12 +19,12 @@
 | --- | --- | --- | --- |
 | `web/src/components/frame/columns.ts` | dsh-client-ui-layout 的 columns.ts | 11 个常量与 `computeColumns`/`clampWidth` 两个签名逐字保留 | 无。让位顺序照搬：右栏先缩到 RIGHTBAR_MIN，再让占用者自己关（rightbar 变 0），最后才允许中列低于 CENTER_MIN；左栏不在这里让位 |
 | `web/src/components/frame/AppFrame.tsx`、`web/src/components/frame/frame.css` | dsh-client-ui-layout 的 AppFrame.tsx（344 行）与 AppFrame.module.css（373 行） | 三列 grid、56px rail、<768 模态抽屉（点 a/button 自动关）、<1024 自动收起、拖拽时 `transition: none`、prefers-reduced-motion 关过渡 | agent-evolution 版是**受控组件**：collapsed 与两个宽度由 App 持有，因为切会话/切路由要复位；DSH 版自己管 store。没有 shell.bottom / shell.overlay / shell.leading 三个插槽（还没有占用者，不留空接口）。右列加 `data-right-open`，0px 轨道不画那条 1px 边线 |
-| `web/src/styles/tokens.css` | dsh-client-ui-theme 的 design-platform.css（512 行）与 base.css（40 行） | 只搬用得到的子集：静态色板 → 语义别名 → 亮/暗两块，外加 `@media (prefers-color-scheme)` 兜底；圆角阶梯 4/8/12/16/20/28px、动效 0.2s/0.1s/0.3s、ease `cubic-bezier(0.4,0,0.2,1)`、字体三族 | 不照抄 512 行；没有属性时跟随系统并同步 `color-scheme`，原生控件才不会串色 |
+| `web/src/styles/base/tokens.css` | dsh-client-ui-theme 的 design-platform.css（512 行）与 base.css（40 行） | 只搬用得到的子集：静态色板 → 语义别名 → 亮/暗两块，外加 `@media (prefers-color-scheme)` 兜底；圆角阶梯 4/8/12/16/20/28px、动效 0.2s/0.1s/0.3s、ease `cubic-bezier(0.4,0,0.2,1)`、字体三族 | 不照抄 512 行；没有属性时跟随系统并同步 `color-scheme`，原生控件才不会串色 |
 | `web/src/styles.css` | 同上 | `:root` 的 12 个应用变量改指别名（--bg→bg-base、--bg-raised→bg-layer-2、--bg-sunken→bg-layer-1、--border/--border-strong→border-l2/l3、--text/--text-muted→label-primary/secondary、--mono→代码字体族） | **旧类名与布局一行未动**；原来散在 `:root` 之外的 14 处硬编码颜色收编成 --on-accent/--scrim/--shadow-*/--overlay-*/--hl-*/--diff-* |
-| `web/src/state/theme.ts` | dsh-client-ui-theme 的 theme-settings.ts（179 行） | light/dark/system 默认 system、字号 10..22 默认 14、三角色 text/code/terminal | DSH 走带 schema 校验的偏好传输（namespace ui-theme），agent-evolution 没有插件偏好层，存 localStorage 键 `agent-evolution.ui-theme`；单例 `themeStore()` 让启动与设置页共用一个实例——两个实例会在系统亮暗变化时按各自旧状态覆盖 DOM |
-| `web/src/components/nav/Sidebar.tsx`、`web/src/components/nav/NewSessionPage.tsx`、`web/src/styles/nav.css` | dsh-client-ui-sidebar 的 README 与 locales.ts 键集 | 品牌 + 新建会话 + 工作区/会话分组 + 底部固定设置与版本号；zh 键集是真相 | 没有 seats（功能插件位）、没有 pin/unpin、没有会话搜索框（agent-evolution 的搜索在工作区文件层） |
-| `web/src/components/SessionHeader.tsx`、`web/src/components/WorkbenchPicker.tsx`、`web/src/styles/header.css` | dsh-client-ui-agent-preset 的选择语义 + dsh-client-ui-sidebar-right 的「展开按钮放在会话头部」 | 头部 44px：状态点与词、标题、包切换器、模型、右栏开关；listbox 键盘导航（上下环形、Home/End、Enter/Space、Escape 还焦点） | agent-evolution 的包是 Markdown 能力包，不是 Cordis YAML 子插件；没有「查看配置」的插件清单页；**日志没记录工作台时显示「未记录」，即使清单里有 general 也不选**——缺失不是默认值 |
-| `web/src/components/SettingsPage.tsx`、`web/src/components/settings/SectionShell.tsx`、`web/src/styles/settings.css` | dsh-client-ui-settings 的分节形状；Morrow `SettingsModal` 的窗口级 dialog 组件壳（只借 DOM 结构与交互，不借命名与视觉） | 设置是覆盖在当前路由上的 dialog：1080×820 窗口壳、标题栏 + 关闭、184px 图标分类栏、单滚动面板、面板页头、设置卡、底栏说明 + 完成。六节仍是 Agent Evolution 的外观/过程/工作台/能力/沙箱/关于；`App` 保留最后一个非设置路由，所以底下会话继续挂着，关闭回到打开前的 hash | DSH 的 settings 包只管偏好传输与扩展点、自己不渲染界面；agent-evolution 没有插件层，所以这一页自己渲染，且字号三行禁用（见 §5）。不引入 Morrow 的 21 个 tab、`st-*` 类名、黑金配色、serif 标题、lucide 图标、Zustand/Electron 依赖；左栏字形用 Agent Evolution 自己的单字符线标 |
+| `web/src/state/preferences/theme.ts` | dsh-client-ui-theme 的 theme-settings.ts（179 行） | light/dark/system 默认 system、字号 10..22 默认 14、三角色 text/code/terminal | DSH 走带 schema 校验的偏好传输（namespace ui-theme），agent-evolution 没有插件偏好层，存 localStorage 键 `agent-evolution.ui-theme`；单例 `themeStore()` 让启动与设置页共用一个实例——两个实例会在系统亮暗变化时按各自旧状态覆盖 DOM |
+| `web/src/components/nav/Sidebar.tsx`、`web/src/components/nav/NewSessionPage.tsx`、`web/src/styles/shell/nav.css` | dsh-client-ui-sidebar 的 README 与 locales.ts 键集 | 品牌 + 新建会话 + 工作区/会话分组 + 底部固定设置与版本号；zh 键集是真相 | 没有 seats（功能插件位）、没有 pin/unpin、没有会话搜索框（agent-evolution 的搜索在工作区文件层） |
+| `web/src/components/session/SessionHeader.tsx`、`web/src/components/session/WorkbenchPicker.tsx`、`web/src/styles/shell/header.css` | dsh-client-ui-agent-preset 的选择语义 + dsh-client-ui-sidebar-right 的「展开按钮放在会话头部」 | 头部 44px：状态点与词、标题、包切换器、模型、右栏开关；listbox 键盘导航（上下环形、Home/End、Enter/Space、Escape 还焦点） | agent-evolution 的包是 Markdown 能力包，不是 Cordis YAML 子插件；没有「查看配置」的插件清单页；**日志没记录工作台时显示「未记录」，即使清单里有 general 也不选**——缺失不是默认值 |
+| `web/src/components/settings/SettingsPage.tsx`、`web/src/components/settings/SectionShell.tsx`、`web/src/styles/panels/settings.css` | dsh-client-ui-settings 的分节形状；Morrow `SettingsModal` 的窗口级 dialog 组件壳（只借 DOM 结构与交互，不借命名与视觉） | 设置是覆盖在当前路由上的 dialog：1080×820 窗口壳、标题栏 + 关闭、184px 图标分类栏、单滚动面板、面板页头、设置卡、底栏说明 + 完成。六节仍是 Agent Evolution 的外观/过程/工作台/能力/沙箱/关于；`App` 保留最后一个非设置路由，所以底下会话继续挂着，关闭回到打开前的 hash | DSH 的 settings 包只管偏好传输与扩展点、自己不渲染界面；agent-evolution 没有插件层，所以这一页自己渲染，且字号三行禁用（见 §5）。不引入 Morrow 的 21 个 tab、`st-*` 类名、黑金配色、serif 标题、lucide 图标、Zustand/Electron 依赖；左栏字形用 Agent Evolution 自己的单字符线标 |
 
 常量表（`web/src/components/frame/columns.ts`，与 DSH 同值）：CENTER_MIN 400、SIDEBAR_MIN 264、SIDEBAR_MAX 420、SIDEBAR_DEFAULT 280、SIDEBAR_COLLAPSED 56、SIDEBAR_DRAWER_BREAKPOINT 768、SIDEBAR_AUTO_COLLAPSE 1024、RIGHTBAR_MIN 300、RIGHTBAR_MAX_RATIO 0.7、RIGHTBAR_DEFAULT_RATIO 0.45。
 
@@ -41,7 +41,7 @@
 
 任务书原本让 `--accent` 指 `--alias-brand-primary`。实测 DSH 的 design-platform.css：brand-primary 亮色是 bluish-1000（近黑）、暗色是 bluish-50（近白）——它是**中性主色**，不是品牌蓝。DSH 自己的链接色是 `--alias-link`：亮色第 264 行 = deepseek-500 `rgb(65,118,230)`，暗色第 416 行 = deepseek-400 `rgb(122,170,255)`。照搬的结果是饱和蓝底上写近黑字，读不了。
 
-修法：`web/src/styles/tokens.css` 静态层补 deepseek-400/500，三个主题块各加 `--alias-link`，`web/src/styles.css` 的 `--accent` 指它，`--on-accent` 固定 bluish-00（不跟 label-primary-foreground 一起翻色）。
+修法：`web/src/styles/base/tokens.css` 静态层补 deepseek-400/500，三个主题块各加 `--alias-link`，`web/src/styles.css` 的 `--accent` 指它，`--on-accent` 固定 bluish-00（不跟 label-primary-foreground 一起翻色）。
 
 ### 4.1 真机探针抓到的另外四个（已修）
 
@@ -52,7 +52,7 @@
 | 侧栏没有可见的收起/展开开关 | 56px rail 里找不到任何 toggle，只有 Ctrl+B；窄屏自动收起后鼠标用户回不去 | `web/src/components/nav/Sidebar.tsx` 品牌行加 `onToggleCollapsed` 与 «/» 按钮，title 写明 Ctrl+B；`web/src/App.tsx` 接上 |
 | 抽屉关闭时仍压住中列 | 700px 视口下 `elementFromPoint(12,450)` 命中 `nav-scroll`：抽屉 `absolute left:0 z-index:71` 且 visibility 仍是 visible，没有遮罩也没有入口 | `web/src/components/frame/frame.css`：关闭态 `translateX(-100%)` + `visibility:hidden`（visibility 延迟 180ms 等滑出走完），**保持挂载**所以草稿与滚动不丢；`web/src/components/frame/AppFrame.tsx` 在关闭态渲染可见的 ☰ 入口 |
 | 抽屉模式中列被挤歪 | 中列 x=12 w=688，而不是 0/700：`.frame-centre` 沿用 `grid-column:2`，单列网格里生成隐式轨道，空的 1fr 第 1 列抢走自由空间 | 抽屉模式下中列改占第 1 列并留 44px 给入口按钮；右栏移出网格流（absolute、宽 0、hidden）但**不卸载**，portal 目标常驻 |
-| 导航列露底 + 双边框 | 导航写死 232px，外壳轨道 280px，右侧露出 48px 底色，且导航与列各画一条边线 | `web/src/styles/nav.css` 宽度改 100%、去掉自己的 border-right（边线归 `.frame-sidebar`）；修后实测 nav 279px + 1px 列边线 = 280px，导航自身 border 0 |
+| 导航列露底 + 双边框 | 导航写死 232px，外壳轨道 280px，右侧露出 48px 底色，且导航与列各画一条边线 | `web/src/styles/shell/nav.css` 宽度改 100%、去掉自己的 border-right（边线归 `.frame-sidebar`）；修后实测 nav 279px + 1px 列边线 = 280px，导航自身 border 0 |
 
 第一轮另外三条 FAIL 是**探针自己写错了期望**，产品是对的，记下来免得下一个人重犯：开右栏后立刻量宽度会量到 180ms 过渡的中途（要等两次相等且 ≥300 的读数）；右栏手柄是右栏的**左**边缘，所以 ArrowRight 是把分隔线往右推＝右栏变窄 24px，ArrowLeft 才是加宽；拖拽加宽有封顶 `viewport - sidebar - CENTER_MIN`（1400-280-400=720），这正是搬过来的让位规则，不是拖拽失灵。
 
@@ -77,10 +77,10 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 
 | 位置 | 问题 | 修法 |
 | --- | --- | --- |
-| `web/src/state/workbench.ts` 的六条读路径 | `isTransientFailure`（`web/src/api/client.ts:69`）只被会话 store 用，工作台 store 一次都不重试。服务器每个响应都 `Connection: close`（`crates/server/src/server.rs:541`），浏览器从池里挑到已被关掉的 socket 就抛 TypeError，面板从此死在 `Failed to fetch` | 六条读（listDir、readFile、listDiff、readDiff 两处、searchFiles）全部包进 `attempt()`，阶梯 400、1200、3000ms，可经 `WorkbenchOptions.retry` 注入假时钟；只有可自愈的失败才重试，404 立刻报 |
+| `web/src/state/workspace/workbench.ts` 的六条读路径 | `isTransientFailure`（`web/src/api/core/client.ts:69`）只被会话 store 用，工作台 store 一次都不重试。服务器每个响应都 `Connection: close`（`crates/server/src/server.rs:541`），浏览器从池里挑到已被关掉的 socket 就抛 TypeError，面板从此死在 `Failed to fetch` | 六条读（listDir、readFile、listDiff、readDiff 两处、searchFiles）全部包进 `attempt()`，阶梯 400、1200、3000ms，可经 `WorkbenchOptions.retry` 注入假时钟；只有可自愈的失败才重试，404 立刻报 |
 | 会话头部与切换器 | 详情还没读回来就写「未记录」，是一句过早的断言（`connecting` 说的是 socket，不是详情） | `SessionView` 用 `session === null && loadError === null` 当 loading，两处写「读取中…」；**切换的 201 已经给了事实时不许被盖回去**（`pending = loading && !recorded`） |
 
-判据：`state/workbench` 新增 4 条（树重置一次后自愈、404 不等延迟、文件读重置一次仍打开、改动列表也重试）；两条旧用例改成注入零延迟阶梯，断言没放松，还多钉了「读 4 次」。`WorkbenchPicker` +2、`SessionHeader` +2。组件用例「失败的 diff 读要留下消息＋重试按钮」的等待从 2000ms 放宽到 6000ms：500 现在先走约 4.6s 的阶梯，消息才落到面板；那条现在真跑 4685ms，断言一条没减。
+判据：`state/workspace/workbench.ts` 新增 4 条（树重置一次后自愈、404 不等延迟、文件读重置一次仍打开、改动列表也重试）；两条旧用例改成注入零延迟阶梯，断言没放松，还多钉了「读 4 次」。`WorkbenchPicker` +2、`SessionHeader` +2。组件用例「失败的 diff 读要留下消息＋重试按钮」的等待从 2000ms 放宽到 6000ms：500 现在先走约 4.6s 的阶梯，消息才落到面板；那条现在真跑 4685ms，断言一条没减。
 
 探针也改了两处自己的毛病：创建后等切换器落定再断言（头部标题来自路由 id，「header 存在」不等于「详情已落地」），开右栏后等树真的列出文件再断言，并加一条「树里不许留下 Failed to fetch」。
 
@@ -90,9 +90,9 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 
 | 位置 | 问题 | 修法 |
 | --- | --- | --- |
-| `web/src/components/SettingsPage.tsx` | 从 `../api/types` 取 `HeaderVersion`，而它导出自 `../api/protocol`；另有一个只当依赖用、从不被 set 的 `healthSeq` 状态。`tsc` 报 TS2305 与 TS6133，`vite build` 报 MISSING_EXPORT——构造期就断，页面根本跑不起来 | 拆成两行 import（值从 protocol、类型从 types）；删掉那个状态，`health` 初值直接 loading，effect 依赖写 `[]` 并注明「版本没有重试按钮，加一个永远不会被调的 setState 只是噪音」 |
-| `web/src/state/manuscript.ts` | 新建手稿到不存在的目录时，页面原样显示服务器的 `not_found: no such file or directory`。准确，但对着写小说的人没法照着做——服务端是有意不替新文件造目录的（`crates/server/src/workspace_route.rs:409` 注明往不存在的目录存盘多是路径打错） | 新增 `createErrorMessage(path, error)`：404 时先说「目标目录不存在（<dir/>）」，再说服务器不会替新文件建目录、可以先在「文件」页建好目录或换一个已有目录，最后**把原始错误原样留在括号里**（判据钉住三件事，包括原文不许丢） |
-| `web/src/state/workbenches.ts` + `SettingsPage` + `App` | 工作台目录的读**一次都不重试**，而设置页把空清单直接画成「这个服务器没有内置工作台」。服务器每个响应都 `Connection: close`，一次 socket 重置就把网络失败说成服务器的事实——与 store 里 `loaded: false` 存在的理由正好相反 | 目录读接上与会话 store 同形的重试阶梯（400、1200、3000ms，可经 `WorkbenchesOptions.retry` 注入假时钟，401/404 这类不会自愈的立刻报）；`SettingsPage` 加 `packsError` 与 `onRetryPacks`，空清单**且有原因**时画错误 + 重试，空清单**无原因**时才说还没读到 |
+| `web/src/components/settings/SettingsPage.tsx` | 从 `../api/core/types.ts` 取 `HeaderVersion`，而它导出自 `../api/core/protocol.ts`；另有一个只当依赖用、从不被 set 的 `healthSeq` 状态。`tsc` 报 TS2305 与 TS6133，`vite build` 报 MISSING_EXPORT——构造期就断，页面根本跑不起来 | 拆成两行 import（值从 protocol、类型从 types）；删掉那个状态，`health` 初值直接 loading，effect 依赖写 `[]` 并注明「版本没有重试按钮，加一个永远不会被调的 setState 只是噪音」 |
+| `web/src/state/manuscript/manuscript.ts` | 新建手稿到不存在的目录时，页面原样显示服务器的 `not_found: no such file or directory`。准确，但对着写小说的人没法照着做——服务端是有意不替新文件造目录的（`crates/server/src/workspace_route.rs:409` 注明往不存在的目录存盘多是路径打错） | 新增 `createErrorMessage(path, error)`：404 时先说「目标目录不存在（<dir/>）」，再说服务器不会替新文件建目录、可以先在「文件」页建好目录或换一个已有目录，最后**把原始错误原样留在括号里**（判据钉住三件事，包括原文不许丢） |
+| `web/src/state/workspace/workbenches.ts` + `SettingsPage` + `App` | 工作台目录的读**一次都不重试**，而设置页把空清单直接画成「这个服务器没有内置工作台」。服务器每个响应都 `Connection: close`，一次 socket 重置就把网络失败说成服务器的事实——与 store 里 `loaded: false` 存在的理由正好相反 | 目录读接上与会话 store 同形的重试阶梯（400、1200、3000ms，可经 `WorkbenchesOptions.retry` 注入假时钟，401/404 这类不会自愈的立刻报）；`SettingsPage` 加 `packsError` 与 `onRetryPacks`，空清单**且有原因**时画错误 + 重试，空清单**无原因**时才说还没读到 |
 
 真机上这两条探针现在全过：停靠与手稿 **31 PASS / 0 FAIL**，设置页与过程三档 **22 PASS / 0 FAIL**。第一轮各有一次失败，都是探针自己的问题：退出全屏后立刻量中列，读到 180ms 过渡中的 0 宽（改成等中列有宽度）；`data-fullscreen` 为假时属性是被**移除**而不是写成 `'false'`（改成判断不等于 `'true'`）。
 
@@ -106,16 +106,16 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 | --- | --- | --- |
 | 左栏十几条会话全是截断的 `s_…` | `crates/protocol/src/protocol.rs` 的 `SessionSummary` **没有 title 字段**，`Sidebar.tsx` 直接把 id 当标题画 | 服务端从日志折标题：第一条**压完空白后非空**的 `user/message`，空白压成一个空格、按 **60 个 Unicode 字符**截断补 `…`；`title` 带 `skip_serializing_if`，**只进 HTTP 面**——WS 快照的 session 冻成八键 `StreamSession`（见下），所以 `tests/conformance/cases/ws/` 一个字节没改；左栏与头部画标题，无标题才退回 id。契约 §4.2/§4.4/§4.8 双语同步 |
 | 没发过消息的会话，中列只有一句「这个过程档位下没有可显示的内容——共 1 行事件都收在更细的档位里」 | `Transcript.tsx` 的空态判据是「有没有事件」而不是「有没有消息」，`session/start` 也算一行，于是「会话还没消息」被说成「档位藏了内容」 | 拆成纯函数 `emptyStateOf(rows, shownCount)` → `no-events / no-messages / detail-hidden`，第二种说「这个会话还没有消息。在下面发一条开始。」 |
-| 输入框只剩约 190px、占位文字折两行 | `styles.css` 的 `.composer{display:flex}` 把 textarea 与两个按钮塞在同一行，右栏一开中列只剩 480px | `styles/composer.css` 覆盖成上下两段：textarea 整宽独占一行，工具条左附件右发送；占位改短，快捷键全文进 title 与小字 |
+| 输入框只剩约 190px、占位文字折两行 | `styles.css` 的 `.composer{display:flex}` 把 textarea 与两个按钮塞在同一行，右栏一开中列只剩 480px | `styles/chat/composer.css` 覆盖成上下两段：textarea 整宽独占一行，工具条左附件右发送；占位改短，快捷键全文进 title 与小字 |
 | 「工具」面板常驻底部一大段「本次会话还没有 llm/call 事件…这里不做任何猜测」 | 写给调试者的解释被当成了界面主体 | 默认收起成一行摘要（「工具 · N 个」/「工具 · 还没有发起请求」），长解释与清单**一句未删**，折进 details |
 | 右栏空态也是一整段说明书 | 同上 | 一句话 + 折起的「保存与改动是怎么回事」 |
-| 每行都有分隔线、行首是等宽小字，整体像日志表格 | `.row{border-bottom:1px solid …;max-width:1100px}` | `styles/chat.css`：内容列 **748px 居中**、去分隔线、行距分级 **4/12/16px**（同组/响应段/用户新请求与轮边界）、用户气泡右对齐上限 `min(列宽×0.702, 82%)`；序号与事件类型只在详细档出现 |
+| 每行都有分隔线、行首是等宽小字，整体像日志表格 | `.row{border-bottom:1px solid …;max-width:1100px}` | `styles/chat/chat.css`：内容列 **748px 居中**、去分隔线、行距分级 **4/12/16px**（同组/响应段/用户新请求与轮边界）、用户气泡右对齐上限 `min(列宽×0.702, 82%)`；序号与事件类型只在详细档出现 |
 
 顺带修掉一个既有 bug：`StatusBar.tsx` 原来拼 `conn-在线` 这种中文类名，`styles.css` 的 `.conn-live/.conn-connecting/.conn-resyncing` 一条都匹配不上——连接颜色从未生效。改用英文键后那三条规则第一次真正起作用。
 
 两个刻意的取舍要说清：行距落在 `.row-wrap` 的 inline `paddingTop` 而不是 `.transcript` 容器的 padding，因为 `maxScrollTop()=totalHeight−viewportHeight`，容器 padding 在 totalHeight 之外会把贴底与锚定算错；DSH 的 steering 批次 44px 间距**没有挂点**——agent-evolution 的 row kind 里没有这个概念，要做得先在投影层引入，属后续。
 
-还有一处是修标题时撞出来的契约问题：WS 快照与 HTTP 列表原本共用 `SessionSummary`，加 `title` 会让 `tests/conformance/cases/ws/` 八份冻结语料的逐字节比对全红。语料按法则是只读的，所以**不重录语料**，而是把快照的会话对象单独冻成 `StreamSession`（id/createdAt/updatedAt/status/lastSeq/turns/workspace/model 八键，`crates/protocol/src/protocol.rs`），HTTP 面继续用带 title 的 `SessionSummary`/`SessionDetail`。代价是两个面两种形状，收益是冻结判据继续冻着它该冻的东西；新判据 `tests/ws/src/lib.rs` 的 `snapshot_session_stays_frozen_while_http_gains_title` 同时断言快照无 title 而 HTTP 列表有。客户端因此必须**合并**快照而不是整体替换（`web/src/api/stream.ts` 的 `applySnapshot`），否则会把 HTTP 读到的 title/workbench 冲掉；标题的新鲜度靠 `sessionStore` 见到首条 `user/message` 且当前无标题时补读一次 detail。
+还有一处是修标题时撞出来的契约问题：WS 快照与 HTTP 列表原本共用 `SessionSummary`，加 `title` 会让 `tests/conformance/cases/ws/` 八份冻结语料的逐字节比对全红。语料按法则是只读的，所以**不重录语料**，而是把快照的会话对象单独冻成 `StreamSession`（id/createdAt/updatedAt/status/lastSeq/turns/workspace/model 八键，`crates/protocol/src/protocol.rs`），HTTP 面继续用带 title 的 `SessionSummary`/`SessionDetail`。代价是两个面两种形状，收益是冻结判据继续冻着它该冻的东西；新判据 `tests/ws/src/lib.rs` 的 `snapshot_session_stays_frozen_while_http_gains_title` 同时断言快照无 title 而 HTTP 列表有。客户端因此必须**合并**快照而不是整体替换（`web/src/api/core/stream.ts` 的 `applySnapshot`），否则会把 HTTP 读到的 title/workbench 冲掉；标题的新鲜度靠 `sessionStore` 见到首条 `user/message` 且当前无标题时补读一次 detail。
 
 
 ### 4.6 把 DSH 的聊天呈现组件真搬进来（切片，已修）
@@ -124,7 +124,7 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 
 逐字搬进 `web/src/vendor/chat/`（MIT，LICENSE 随目录）：`chat/AssistantMarkdown.tsx`、`chat/ReasoningRow.tsx`、`chat/UserContent.tsx` 与它们的 `*.module.css`、`chat/MessageItem.module.css`、`chat/accessibility.module.css`、`markdown-labels.ts`、`reasoning-text.ts`。只重写 import specifier，组件逻辑一行没改。
 
-重写的缝（都在 `web/src/vendor/chat/` 下，文件头写明是 shim 不是原版）：`shims/primitives.tsx`（MarkdownText 复用 agent-evolution 自己的零依赖 markdown 解析器、JsonBlock、TextShimmer、DisclosureRow、FileTypeIcon、fileSizeText、UserMessageBubble——最后一个是 `display:contents` 的空壳，因为气泡的 chrome 归 agent-evolution 的 `.user-bubble`）、`shims/slots-types.ts`、`shims/workspace-path.ts`（`fileMediaUrl` 只认 http(s)/data/blob，本地路径返回 undefined，不假装能取）、`contract/nodes.ts`/`contract/slots.ts`/`contract/snapshot.ts`（裁到切片用得到的子集；DSH 原版 snapshot 是 observable store 中心，搬不动也没必要）。agent-evolution 侧的接线在 `web/src/components/chatSeats.tsx`（稳定的 `t` 中文字典、`useDisclosure`、`usePresentation`、`renderSlot`、`renderFactorySlot`、`loadImage`）与 `web/src/state/chatNodes.ts`（row → DSH 节点形状的适配器）。
+重写的缝（都在 `web/src/vendor/chat/` 下，文件头写明是 shim 不是原版）：`shims/primitives.tsx`（MarkdownText 复用 agent-evolution 自己的零依赖 markdown 解析器、JsonBlock、TextShimmer、DisclosureRow、FileTypeIcon、fileSizeText、UserMessageBubble——最后一个是 `display:contents` 的空壳，因为气泡的 chrome 归 agent-evolution 的 `.user-bubble`）、`shims/slots-types.ts`、`shims/workspace-path.ts`（`fileMediaUrl` 只认 http(s)/data/blob，本地路径返回 undefined，不假装能取）、`contract/nodes.ts`/`contract/slots.ts`/`contract/snapshot.ts`（裁到切片用得到的子集；DSH 原版 snapshot 是 observable store 中心，搬不动也没必要）。agent-evolution 侧的接线在 `web/src/components/transcript/chatSeats.tsx`（稳定的 `t` 中文字典、`useDisclosure`、`usePresentation`、`renderSlot`、`renderFactorySlot`、`loadImage`）与 `web/src/state/transcript/chatNodes.ts`（row → DSH 节点形状的适配器）。
 
 刻意没搬：`ChatView`、`use-chat-viewport.ts`（51KB）、`@tanstack/react-virtual`。agent-evolution 已有手写虚拟化与滚动锚定且被测试钉住，换容器层风险大收益小；切片的组件是纯 props 驱动，正好能坐在 agent-evolution 现有的 `.row` 外壳里。集成点只有 `TranscriptRow.tsx` 的 user/assistant 两个分支。
 
@@ -146,9 +146,9 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 
 框架缝的增量都在 shim 里，不在搬进来的文件里：`shims/primitives.tsx` 补了 7 个 16×16 自绘图标（复制/对勾/分支/API/上下箭头）、`Tooltip`（用原生 `title` 承载，`openOnClick` 只记成 data 属性——没有浮层定位层）、`useClipboardCopy`（`navigator.clipboard.writeText`，1.5s 复位，失败不假装成功）；`shims/slots-types.ts` 把 DSH 的 `ClockTranslate` 换成本地的 `Translate<K>`（原版参数是 `Record<string,string|number>`，用 `Readonly<Record<string,unknown>>` 会在 `t('chat.deepDivingFor', { duration })` 上 TS2345）；`contract/nodes.ts` 加 `CompactionSummaryNode`。
 
-接线三处：`web/src/components/TranscriptRow.tsx` 在用户气泡后与助手正文后各挂一条 `MessageIconActions`（`data-clock="start"/"end"`，`text` 是这一行的原文，**不传 time**——时刻仍由 `row-meta` 画，避免同一行出现两个时钟）；压缩行原来的 `<details class="compressed-summary">` 换成 `CompactionItem`，外层「摘要已替换 序号 …（N 条记录）」那条 note 保留（被既有测试钉住）；`web/src/components/SessionView.tsx` 从 `state.rows` 倒序找最后一个 `kind==='turn' && phase==='start'` 的 ts 作为 `startTime`，在 `Transcript` **之后**渲染 `RunningStatus`——刻意放在虚拟化列表外，因为它不是日志里的一行，塞进去会打乱「第 n 行 = 第 n 条记录」的对应。断开连接时 `paused`，时钟停住而不是继续走。
+接线三处：`web/src/components/transcript/TranscriptRow.tsx` 在用户气泡后与助手正文后各挂一条 `MessageIconActions`（`data-clock="start"/"end"`，`text` 是这一行的原文，**不传 time**——时刻仍由 `row-meta` 画，避免同一行出现两个时钟）；压缩行原来的 `<details class="compressed-summary">` 换成 `CompactionItem`，外层「摘要已替换 序号 …（N 条记录）」那条 note 保留（被既有测试钉住）；`web/src/components/session/SessionView.tsx` 从 `state.rows` 倒序找最后一个 `kind==='turn' && phase==='start'` 的 ts 作为 `startTime`，在 `Transcript` **之后**渲染 `RunningStatus`——刻意放在虚拟化列表外，因为它不是日志里的一行，塞进去会打乱「第 n 行 = 第 n 条记录」的对应。断开连接时 `paused`，时钟停住而不是继续走。
 
-这一轮真机探针抓到一个真缺陷（我自己的 CSS，不是搬来的组件）：`[data-chat-running]` 原本只写了 `max-width` 加 `margin: 0 auto`。`.screen` 是 flex 容器，**交叉轴上的 auto 外边距会让这一项按内容收缩**——实测盒子只有 90×40 并居中（x=480），而 DSH 里它占满整列、内容贴列左、顶部那条分隔线横贯整列。修法是显式 `width: 100%` 再加列宽上限（`web/src/styles/chat.css`，注释写清为什么不能只靠 auto 外边距）。修后同一份探针读数：盒子 490×40 与列同宽同左（x=280）、内容 x=280、分隔线宽 490、a11y 标签 1×1、可见标签只有一条「正在思考 1秒」。
+这一轮真机探针抓到一个真缺陷（我自己的 CSS，不是搬来的组件）：`[data-chat-running]` 原本只写了 `max-width` 加 `margin: 0 auto`。`.screen` 是 flex 容器，**交叉轴上的 auto 外边距会让这一项按内容收缩**——实测盒子只有 90×40 并居中（x=480），而 DSH 里它占满整列、内容贴列左、顶部那条分隔线横贯整列。修法是显式 `width: 100%` 再加列宽上限（`web/src/styles/chat/chat.css`，注释写清为什么不能只靠 auto 外边距）。修后同一份探针读数：盒子 490×40 与列同宽同左（x=280）、内容 x=280、分隔线宽 490、a11y 标签 1×1、可见标签只有一条「正在思考 1秒」。
 
 ### 4.8 第三切片：回合结构、过程折叠与回合尾（已修）
 
@@ -156,12 +156,12 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 
 | 文件 | 是什么 | 做的决定 |
 | --- | --- | --- |
-| `web/src/state/chatEntries.ts`（新） | 把行投影成条目：`row` 或 `process`，附带该轮的回合尾 | 纯函数，无 DOM；`turn/start`、`turn/end` 只作结构，非详细档不画；同一轮的 `tool`、`event` 行折成一个 `process`，key 取该组第一行的 key（追加工具不换 key，虚拟化不会重挂）；回合尾只挂在该轮最后一条上 |
-| `web/src/components/ChatFlow.tsx`（新） | 按条目渲染 | 过程头按工具动词去重（`读取文件、编辑文件 · 3 次`），动词表收 agent-evolution 真实工具名（`fs_*`）与 DSH 风格别名；未收录的工具露原名，不猜；展开体 `max-height: min(400px, 50vh)` 可滚 |
-| `web/src/state/rows.ts` | `AssistantRow` 加 `usage`、`durationMs` | 从 `assistant/message` 的 payload 解析，缺失就不写字段——不编 0 |
-| `web/src/components/Transcript.tsx` | 虚拟化单位从「行」改成「条目」 | `chatFlow(rows, detail)` 的结果进虚拟化器；行距仍由条目的首/末行算，所以 4/12/16 分级不变 |
-| `web/src/components/TranscriptRow.tsx` | 非详细档不再画「你/助手 + 时间」那行 | DSH 的用户气泡没有标签也没有时间戳；附件名改挂在气泡下方（详细档仍在 meta 里）；助手非详细档只在 `stopReason` 不是 `end_turn` 或流式未完成时画备注 |
-| `web/src/styles/chat.css` | 追加 `.chat-process*` 与 `.chat-turn-tail` | 过程头 24px 行高、`--alias-label-tertiary` 色、hover 变 secondary、呼吸点在跑动时替代箭头、展开体 4px 子间距；回合尾 12px muted |
+| `web/src/state/transcript/chatEntries.ts`（新） | 把行投影成条目：`row` 或 `process`，附带该轮的回合尾 | 纯函数，无 DOM；`turn/start`、`turn/end` 只作结构，非详细档不画；同一轮的 `tool`、`event` 行折成一个 `process`，key 取该组第一行的 key（追加工具不换 key，虚拟化不会重挂）；回合尾只挂在该轮最后一条上 |
+| `web/src/components/transcript/ChatFlow.tsx`（新） | 按条目渲染 | 过程头按工具动词去重（`读取文件、编辑文件 · 3 次`），动词表收 agent-evolution 真实工具名（`fs_*`）与 DSH 风格别名；未收录的工具露原名，不猜；展开体 `max-height: min(400px, 50vh)` 可滚 |
+| `web/src/state/transcript/rows.ts` | `AssistantRow` 加 `usage`、`durationMs` | 从 `assistant/message` 的 payload 解析，缺失就不写字段——不编 0 |
+| `web/src/components/transcript/Transcript.tsx` | 虚拟化单位从「行」改成「条目」 | `chatFlow(rows, detail)` 的结果进虚拟化器；行距仍由条目的首/末行算，所以 4/12/16 分级不变 |
+| `web/src/components/transcript/TranscriptRow.tsx` | 非详细档不再画「你/助手 + 时间」那行 | DSH 的用户气泡没有标签也没有时间戳；附件名改挂在气泡下方（详细档仍在 meta 里）；助手非详细档只在 `stopReason` 不是 `end_turn` 或流式未完成时画备注 |
+| `web/src/styles/chat/chat.css` | 追加 `.chat-process*` 与 `.chat-turn-tail` | 过程头 24px 行高、`--alias-label-tertiary` 色、hover 变 secondary、呼吸点在跑动时替代箭头、展开体 4px 子间距；回合尾 12px muted |
 
 真机探针（`verify-slice3.mjs`，Edge headless + CDP，端口 9487）按「先跑起来再断言」的顺序抓到三处真缺陷，每一处都是先读到数字才判明的：
 
@@ -190,15 +190,15 @@ after4 复跑 **54 PASS、2 FAIL**：头部切换器读到「未记录」，而�
 | `contract/{chat-nodes,group-tree,turn-process,store,snapshot,assistant-content,process-groups,conversation,chat-business}.ts` | 前四个逐字复制；`conversation.ts` 与 `chat-business.ts` 是手写子集（DSH 那两份来自完整会话包，含我们没有的投影引擎） |
 | `shims/{store,values}.ts` | 手写：`defineStore`/`createSnapshotStore`/`useSnapshots` 与 `assertNever`。DSH 的 `dsh-client-store` 与 `dsh-util-values` 不在 asar 里 |
 | `shims/primitives.tsx` | 追加 11 个图标（`IconChevronUp`/`Browse`/`Search`/`Edit`/`Code`/`Globe`/`AgentPreset`/`Plan`/`Question`/`Sparkle`/`ContextInjection`，均 Outline 后缀）。`dsh-client-ui-primitives` 整个包不在 asar 里，设计系统只能是我们的 |
-| `web/src/components/ChatProcessGroup.tsx`（新） | 适配层：把一轮的工具/事件行包成 `ProcessGroupData` 加 `members`，给 `ChatGroupSeat` 喂四个钩子替身（`useChatNodeProcess` 恒 `undefined`、`useChatNodeBottom` 恒 `false`、`useStore` 读常量 `{turnProcesses: []}`、`actions.setTurnProcessOpen` 空实现），`renderSlot(conversation.chat.node)` 用 `node.key` 取回本树的行 |
-| `web/src/components/ChatFlow.tsx` | 删掉自己写的 `ProcessDisclosure`/`processLabel`/`TOOL_VERB`（约 1550 字符）；过程分支改为渲染 `ChatProcessGroup` |
-| `web/src/styles/chat.css` | 删掉复刻的 `.chat-process*` 一整块（过程头/体/呼吸点/展开间距），只留三件原件做不到的事 |
+| `web/src/components/transcript/ChatProcessGroup.tsx`（新） | 适配层：把一轮的工具/事件行包成 `ProcessGroupData` 加 `members`，给 `ChatGroupSeat` 喂四个钩子替身（`useChatNodeProcess` 恒 `undefined`、`useChatNodeBottom` 恒 `false`、`useStore` 读常量 `{turnProcesses: []}`、`actions.setTurnProcessOpen` 空实现），`renderSlot(conversation.chat.node)` 用 `node.key` 取回本树的行 |
+| `web/src/components/transcript/ChatFlow.tsx` | 删掉自己写的 `ProcessDisclosure`/`processLabel`/`TOOL_VERB`（约 1550 字符）；过程分支改为渲染 `ChatProcessGroup` |
+| `web/src/styles/chat/chat.css` | 删掉复刻的 `.chat-process*` 一整块（过程头/体/呼吸点/展开间距），只留三件原件做不到的事 |
 
 三处只能是我们写的适配，写清理由：
 
 1. **收起状态的替身**。DSH 用 `flow-motion` 的高度动画把 body 折掉；我们没搬那个引擎，所以用一条 CSS：`[data-step-process]:has(> div > button[aria-expanded=true]) > [data-step-process-body] { display: block }`，其余情况 `display: none`。**代价**：收起的组 body 仍在 DOM 里（真机读数 `bodyRows:1` 而 `bodyVisible:false` 就是这个组合）。这与 DSH 一致（它也不卸载 body），但意味着「DOM 里有」不再等于「读者看得见」——`Transcript.test.tsx` 因此改成顺 `aria-expanded` 判可见性，不能再拿 `querySelector(.row-tool) === null` 当收起判据。
 2. **详细档改成 DSH 的 flat**。DSH 的 `stepGrouping` 有 `collapsed`/`history`/`flat` 三态，flat 就是「不折、成员直接铺开」。agent-evolution 的详细档承诺「画出日志里每一行」，再折一层与承诺相反，所以 `ChatFlow` 在 verbose 下不走 `ChatProcessGroup`。标准档仍是 `collapsed`。
-3. **整回合折叠不接**。DSH 的 `foldCompletedTurns` 与过程折叠是两套机制，agent-evolution 的档位在 `state/rows.ts` 里已经做完，两层同时生效会互相打架。适配层把 `useChatNodeProcess` 恒返回 `undefined`，让 `ChatNodeSeat` 的 `processWindowReady` 为 false、成员永远渲染——这正是「只借它的过程组，不借它的回合折叠」。
+3. **整回合折叠不接**。DSH 的 `foldCompletedTurns` 与过程折叠是两套机制，agent-evolution 的档位在 `state/transcript/rows.ts` 里已经做完，两层同时生效会互相打架。适配层把 `useChatNodeProcess` 恒返回 `undefined`，让 `ChatNodeSeat` 的 `processWindowReady` 为 false、成员永远渲染——这正是「只借它的过程组，不借它的回合折叠」。
 
 标题措辞也随之换成 DSH 的 `processTitle`：它只报**活动**（读/写/编辑/命令/搜索等），不报次数。§4.8 里「写入文件 · 1 次」那个「· 1 次」是我们自己加的，DSH 没有，这一轮去掉了。
 
@@ -232,9 +232,9 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 **接线（这一批唯一改了产品行为的地方）**：
 
-`web/src/components/ChatTurnTail.tsx` 新建，把「本轮的条目」投影成原件要的两样东西：一个 `turn-tail` 节点（带 `closing` 与 `tokenUsage`）和一份只覆盖这一轮的最小 `ChatSnapshot`。快照是投影的另一种形状，不是第二份真相——它只回答原件问的两个问题：这一轮有哪些节点、最后一条是什么。
+`web/src/components/transcript/ChatTurnTail.tsx` 新建，把「本轮的条目」投影成原件要的两样东西：一个 `turn-tail` 节点（带 `closing` 与 `tokenUsage`）和一份只覆盖这一轮的最小 `ChatSnapshot`。快照是投影的另一种形状，不是第二份真相——它只回答原件问的两个问题：这一轮有哪些节点、最后一条是什么。
 
-`components/ChatFlow.tsx` 里原来那行 `<div className="chat-turn-tail">` 改成原件的宿主槽内容：小结文案仍是我们写的（`conversation.chat.turnTail` 槽就是给宿主填的），动作条与用量面板归原件。
+`components/transcript/ChatFlow.tsx` 里原来那行 `<div className="chat-turn-tail">` 改成原件的宿主槽内容：小结文案仍是我们写的（`conversation.chat.turnTail` 槽就是给宿主填的），动作条与用量面板归原件。
 
 **顺手纠正一个说法**：之前把 `dsh-client-ui-conversation` 等包判成「asar 里没有」，是错的——它们在。错的是结论：从 chat 契约做 import 闭包 BFS 会拉到 **299 个文件 / 2.47M 字符**（各包的 `index.ts` 桶文件把整个平台拽进来）。契约层继续用手写子集是选择，不是无奈。
 
@@ -257,8 +257,8 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 **接线**：
 
-- `web/src/components/ChatUserMessage.tsx`：用户行翻成 `user` 节点交给 `UserMessageNodeView`。气泡、动作条、时间都由原件画；之前手写的那一版多出「你 + 时间」两条元信息，现在只在详细档保留（那是调试信息，不是聊天内容）。
-- `web/src/components/ChatAssistantMessage.tsx`：助手行翻成 `assistant-step` 节点交给 `AssistantNodeView`。`usage`/`durationMs` 只在日志里真有的时候交出去，没有就不编 0。
+- `web/src/components/transcript/ChatUserMessage.tsx`：用户行翻成 `user` 节点交给 `UserMessageNodeView`。气泡、动作条、时间都由原件画；之前手写的那一版多出「你 + 时间」两条元信息，现在只在详细档保留（那是调试信息，不是聊天内容）。
+- `web/src/components/transcript/ChatAssistantMessage.tsx`：助手行翻成 `assistant-step` 节点交给 `AssistantNodeView`。`usage`/`durationMs` 只在日志里真有的时候交出去，没有就不编 0。
 
 **两处诚实的缺口**（写在代码注释里，也记在 §7）：
 
@@ -277,7 +277,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | `--dsh-chat-*` / `--dsh-*` | `--chat-*` |
 | `--dsh-content-*` | `--content-*` |
 | `--dsw-static-*` / `--dsw-alias-*` / `--dsw-*` | `--static-*` / `--alias-*` / `--ui-*` |
-| `styles/dsh-bridge.css` | `styles/chat-bridge.css` |
+| `styles/dsh-bridge.css` | `styles/chat/chat-bridge.css` |
 | `DshChatGroup` / `DshUserMessage` / `DshAssistantMessage` / `DshTurnTail` | `ChatProcessGroup` / `ChatUserMessage` / `ChatAssistantMessage` / `ChatTurnTail` |
 | 本文旧名 `16-dsh-ui-port.md` | `docs/16-chat-ui-port.md` |
 
@@ -288,16 +288,16 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 前十二节都是搬移与单测。这一轮换了个判据：让 agent 真的干一轮活（见 `docs/13-handover.md` 的能力验证），然后用那台会话在新界面上截图。**在真数据上，前一批代码立刻露了两处**。
 
 **缺陷 A：一轮 12 次工具调用被画成八组「运行命令」，每组一次。**
-根因在 `web/src/state/chatEntries.ts` 的 `chatFlow`：不可见行的分支先 `flush()` 收掉当前过程组、再 `hidden += 1`。而标准档把 `step/start`、`step/end`、`llm/call` 都收起来了——于是每一步都成了一个切分点，一轮的工具被切成每组一次。修法是把那个 `flush()` 删掉：不可见的行只记数、不打断过程组。读者要看的是「这一轮干了什么」，步骤边界是他的实现细节。回归用例钉在 `web/src/state/chatEntries.test.ts`：「这个档位看不见的行不会把同一条过程切碎」。修完真机重截，过程头从八组「运行命令」变成一组「运行命令、读取文件、编辑文件」。
+根因在 `web/src/state/transcript/chatEntries.ts` 的 `chatFlow`：不可见行的分支先 `flush()` 收掉当前过程组、再 `hidden += 1`。而标准档把 `step/start`、`step/end`、`llm/call` 都收起来了——于是每一步都成了一个切分点，一轮的工具被切成每组一次。修法是把那个 `flush()` 删掉：不可见的行只记数、不打断过程组。读者要看的是「这一轮干了什么」，步骤边界是他的实现细节。回归用例钉在 `web/src/state/transcript/chatEntries.test.ts`：「这个档位看不见的行不会把同一条过程切碎」。修完真机重截，过程头从八组「运行命令」变成一组「运行命令、读取文件、编辑文件」。
 
 **缺陷 B：用户消息的气泡皮没了——右对齐的一行裸字，没有底色、没有圆角。**
-两段根因叠在一起：① `web/src/components/chatSeats.tsx` 的 `renderFactorySlot` 对 `conversation.chat.user.content` 只回一个 `<p class="user-text">`，把 DSH 的气泡链整条跳过了；② `UserMessageBubble` 在我们这层的样式是 `.bubble { display: contents }`——一个占位，等于没有壳（真正的 design primitives 包不在 asar 里，只能自己写）。修法：槽返回逐字搬进来的 `UserContent`，让气泡链路恢复；`.bubble` 换成真的壳（圆角 10px、内边距 8px 11px、accent 14% 底色、accent 30% 描边）。截图复核：两条用户消息都回到了气泡形态。
+两段根因叠在一起：① `web/src/components/transcript/chatSeats.tsx` 的 `renderFactorySlot` 对 `conversation.chat.user.content` 只回一个 `<p class="user-text">`，把 DSH 的气泡链整条跳过了；② `UserMessageBubble` 在我们这层的样式是 `.bubble { display: contents }`——一个占位，等于没有壳（真正的 design primitives 包不在 asar 里，只能自己写）。修法：槽返回逐字搬进来的 `UserContent`，让气泡链路恢复；`.bubble` 换成真的壳（圆角 10px、内边距 8px 11px、accent 14% 底色、accent 30% 描边）。截图复核：两条用户消息都回到了气泡形态。
 
 两处的共同教训：**单测绿与「画对了」是两件事**。A 在单测里每条用例都只塞两三个工具，永远不会暴露切碎；B 在单测里只断言文案出现，从不问那行有没有壳。
 
 ### 4.14 回合导航轨：接上了，但点击不滚动（两个根因，已修）
 
-`TurnNavigator` 是右侧那条刻度轨：两轮以上才出现，点一个刻度跳到那一轮，悬停给出该轮提问的预览。搬进来、接进 `web/src/components/Transcript.tsx` 之后，真机上刻度画出来了（`nav` 28px 宽、垂直居中、两个刻度 y=459/469），**点下去 scrollTop 一直是 0**。
+`TurnNavigator` 是右侧那条刻度轨：两轮以上才出现，点一个刻度跳到那一轮，悬停给出该轮提问的预览。搬进来、接进 `web/src/components/transcript/Transcript.tsx` 之后，真机上刻度画出来了（`nav` 28px 宽、垂直居中、两个刻度 y=459/469），**点下去 scrollTop 一直是 0**。
 
 **第一层根因：我测的是一个旧进程。** 页面加载的是 `/assets/index-B0Jra0JC.js`，而磁盘上 `web/dist` 里的哈希是 `index-BYQJZydE.js`——服务器还在跑重建之前那个进程。先怀疑 `crates/server/build.rs` 的 `rerun-if-changed` 失效，读下来没问题（它把 `web/dist` 递归写进 `OUT_DIR/embedded_assets.rs`，重建后那张表确实是新哈希）。真因就是旧进程：停掉、重拷、重启后新包里 `onNavigate` 确实被调用了。教训写在下面「两条操作教训」里。
 
@@ -323,7 +323,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | --- | --- | --- |
 | `useSession` 的 `openState` / `hasMore` / `loadingOlder` / `historyLoadStatus` / `historyWasPartial` | 没有 | 服务端没有分页接口，日志是一次性全量推的 |
 | `loadOlder` / `consumeOlder` / `loadThrough(seq)` | 没有 | 同上；没有「按 seq 回补窗口」的通路 |
-| `useConversation` 的分组视图 `views.grouped('chat')` | 没有 | agent-evolution 的投影是 `state/rows.ts` 的行数组，没有 DSH 的 Conversation 分组树 |
+| `useConversation` 的分组视图 `views.grouped('chat')` | 没有 | agent-evolution 的投影是 `state/transcript/rows.ts` 的行数组，没有 DSH 的 Conversation 分组树 |
 | `useProjection('turnOutline')` / `('inbox')` | 没有 | 没有整日志投影服务，也没有 Inbox |
 | `useInteractionIds` / `dispatchInteraction`（划词交互） | 没有 | 没有 Conversation 插件注册表 |
 | `chatScroll.save/read`（跨重挂载的阅读位置） | 没有 | 没有会话级滚动位置存储 |
@@ -336,7 +336,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 ### 4.16 统计条接上了：活动条用真时间戳，用量条按契约缺口挂着
 
-`StatsPills` 搬进来时只有数字的形状，没有数字的来源。这一轮把它接到实际上：新增 `web/src/state/sessionStats.ts` 把行投影折成原件认得的两种节点（已落定的助手消息、已结束的工具调用），新增 `web/src/components/ChatStatsBar.tsx` 提供三个座位并把它挂在 composer 上方（DSH 的 dock 位置）。
+`StatsPills` 搬进来时只有数字的形状，没有数字的来源。这一轮把它接到实际上：新增 `web/src/state/transcript/sessionStats.ts` 把行投影折成原件认得的两种节点（已落定的助手消息、已结束的工具调用），新增 `web/src/components/transcript/ChatStatsBar.tsx` 提供三个座位并把它挂在 composer 上方（DSH 的 dock 位置）。
 
 **只折算日志真记下来的东西。**
 
@@ -365,7 +365,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | 流读取 | `Consumed` 与 `StreamOut` 各加 `reasoning: String`，`consume` 里与正文一起累加 |
 | 落盘 | `assistant/message` 的 payload 在正文之外另加可选成员 `reasoning`（契约 §4.0.15）；**永不并进 `text`** |
 | 重试 | 「已流出正文就不重试」扩成「正文或思考任一流出就不重试」——否则同一段思考会写两遍 |
-| 前端 | `web/src/api/events.ts` 与 `state/rows.ts` 解析 `reasoning`（空白当作没有）；`state/chatNodes.ts` 的 `assistantBlocksOf` 把它作为 `kind:'reasoning'` 块放在正文前 |
+| 前端 | `web/src/api/core/events.ts` 与 `state/transcript/rows.ts` 解析 `reasoning`（空白当作没有）；`state/transcript/chatNodes.ts` 的 `assistantBlocksOf` 把它作为 `kind:'reasoning'` 块放在正文前 |
 | 渲染 | 无需新代码：`AssistantMarkdown` 自己认 `reasoning` 块并渲染 `ReasoningRow` |
 
 **B. 用量拆分。** 原来是「`inputTokens` 含不含缓存命中」说不清，两种方言在同一个字段名下并存（OpenAI 的 `prompt_tokens` 含命中，Messages 的 `input_tokens` 不含；旧 Go 树的导入语料里还能看到命中数大于输入数的日志）。不猜的办法是把方言翻译在唯一知道方言的地方，再让它显式落盘：
@@ -376,10 +376,10 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | SSE | `prompt_tokens > 0` 时 `uncached = max(0, prompt_tokens − cacheRead)`，否则 `None`；缓存写入不参与减法（见过的方言都不把它算进 `prompt_tokens`，将来若算，本字段偏大不会偏小） |
 | 落盘 | `usage_payload` 对 `Some(0)` 也写出成员（与别的桶「非零才写」不同，理由同上） |
 | CLI | `--json` 的 usage 在多步都报了它时才出现；**只要一步没报就整轮不给**（把报了的几步加起来会给出一个看起来精确的下界） |
-| 前端会话级 | `state/sessionStats.ts` 的 `tokenUsageOf`：三个互斥桶相加等于计费输入；老日志「有缓存桶却没有未命中桶」＝拆不开 → 整份返回 `undefined`，用量条不画 |
-| 前端回合级 | `state/chatEntries.ts` 的 `TurnTail` 报三个桶，但本轮任一条拆不开就一个桶都不给；`ChatTurnTail` 因此没有 `tokenUsage`（不画用量对话框），`ChatFlow` 的回合尾文字改按「未命中 + 命中 + 写入 + 输出」算，避免命中被数两遍 |
+| 前端会话级 | `state/transcript/sessionStats.ts` 的 `tokenUsageOf`：三个互斥桶相加等于计费输入；老日志「有缓存桶却没有未命中桶」＝拆不开 → 整份返回 `undefined`，用量条不画 |
+| 前端回合级 | `state/transcript/chatEntries.ts` 的 `TurnTail` 报三个桶，但本轮任一条拆不开就一个桶都不给；`ChatTurnTail` 因此没有 `tokenUsage`（不画用量对话框），`ChatFlow` 的回合尾文字改按「未命中 + 命中 + 写入 + 输出」算，避免命中被数两遍 |
 
-顺带修掉一个真缺陷：`t` 的兜底是「找不到就回原始键名」，而字典里一条 `message.turnUsage.*` 都没有——用量对话框一打开，标题与每行标签全是 `message.turnUsage.input` 这种东西。已用脚本扫出 vendor 用到而字典没有的 53 条键全部补齐（`web/src/components/chatSeats.tsx`），其中 `message.turnUsage.input` 的中文是「输入（未命中缓存）」。
+顺带修掉一个真缺陷：`t` 的兜底是「找不到就回原始键名」，而字典里一条 `message.turnUsage.*` 都没有——用量对话框一打开，标题与每行标签全是 `message.turnUsage.input` 这种东西。已用脚本扫出 vendor 用到而字典没有的 53 条键全部补齐（`web/src/components/transcript/chatSeats.tsx`），其中 `message.turnUsage.input` 的中文是「输入（未命中缓存）」。
 
 **D. 已搬但没有挂点的 17 件，逐件写清缺的是什么。** 这不是「以后做」清单，是一张对照表：左边是组件，右边是它要读的那份数据在本树里为什么还不存在。
 
@@ -405,8 +405,8 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 | 文件 | 作用 |
 | --- | --- |
-| `web/src/state/chatSnapshot.ts` | `chatSnapshotOf(entries)` 把一个 `ChatEntry` 折成一个节点（`kind:'entry'`、`data.entryKey` 指回条目、`anchorSeq` 取条目首行）；`navigation.items()` 由既有的 `railItemsOf` 生成；`locations`/`timeline`/`legacy` 给空。同文件的 `ChatSnapshotSource` 是广播源：座位是 memo 的、props 全是稳定引用，没有 `useSyncExternalStore` 新内容进不去；`sameSession`/`sameList` 逐字段比，避免每个事件都广播成整列重渲 |
-| `web/src/components/ChatViewHost.tsx` | 把 23 个 props 喂满，并实现两级插槽：`conversation.chat.flow`（`display:contents` 的锚点包住真 `vendor/chat/chat/ChatFlow`）与 `conversation.chat.node`（按 `entryKey` 回查条目，渲染我们自己的行）。空态按三种事实分开说；档位条沿用 `transcript-detail-{brief,standard,verbose}` 同一批 testid，所以既有用例与探针不用改选择器 |
+| `web/src/state/transcript/chatSnapshot.ts` | `chatSnapshotOf(entries)` 把一个 `ChatEntry` 折成一个节点（`kind:'entry'`、`data.entryKey` 指回条目、`anchorSeq` 取条目首行）；`navigation.items()` 由既有的 `railItemsOf` 生成；`locations`/`timeline`/`legacy` 给空。同文件的 `ChatSnapshotSource` 是广播源：座位是 memo 的、props 全是稳定引用，没有 `useSyncExternalStore` 新内容进不去；`sameSession`/`sameList` 逐字段比，避免每个事件都广播成整列重渲 |
+| `web/src/components/transcript/ChatViewHost.tsx` | 把 23 个 props 喂满，并实现两级插槽：`conversation.chat.flow`（`display:contents` 的锚点包住真 `vendor/chat/chat/ChatFlow`）与 `conversation.chat.node`（按 `entryKey` 回查条目，渲染我们自己的行）。空态按三种事实分开说；档位条沿用 `transcript-detail-{brief,standard,verbose}` 同一批 testid，所以既有用例与探针不用改选择器 |
 
 4. **默认换过来了**：`SessionView` 的 `chatViewEnabled()` 默认真，只有 `localStorage['agent-evolution.chatView'] === 'off'` 才回到老的虚拟化 `Transcript`。ChatView 自带运行时钟（`ChatFlow` 在 `running` 时插 `RunningStatus`），所以新路径不再另画一遍。
 
@@ -416,8 +416,8 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 | 通道 | 落点 | 为什么原来不通 |
 | --- | --- | --- |
-| 正文里的路径 → 右栏文件 | `web/src/state/openInWorkbench.ts`（会话内广播）+ `ide/Workbench.tsx` 的订阅（有 `line` 走 `store.openHit`，否则 `openFile`）+ `Markdown.tsx` 的 `setFileLinkOpener`/`looksLikeFilePath` | `openFile` 在 ChatView 里只有两个调用方（打开失败重试、回合尾的 `fileMentions`），而我们的助手行没传 `fileMentions`，所以那条通道没有可见入口。于是给 Markdown 加了文件链接：过不了 `SAFE_URL` 但像路径的 `href` 渲染成 `a.md-file-link`。**踩到的坑**：`BlockView` 是 memo 的，opener 是挂载后 effect 才注册，只在渲染时读模块变量会让首屏段落永远停在纯文本——必须 `useSyncExternalStore` 订阅 |
-| 阅读位置 → 刷新后还在 | `web/src/state/chatScroll.ts`（`agent-evolution.chatScroll.<sessionId>`）+ 宿主实现 `chatScroll.save/read` | 原先是模块级 Map，刷新即丢；DSH 存会话设置，我们存浏览器本地存储。**踩到的真缺陷**：宿主原来只在 `useLayoutEffect` 里 `source.update(...)`，而子组件的 layout effect 先跑 ⇒ ChatView 首帧读到空快照 ⇒ 列表一行都没有 ⇒ `restore()` 的兜底把 raw `scrollTop` 写回、被 clamp、`nearBottom` 恒真 ⇒ `commit` 执行 `store.save(null)`，把读者存的位置当成「按了回到底部」抹掉。修法三处：`source.update` 移到渲染期、新增 `announce()` 在 `useLayoutEffect` 里只广播、`use-chat-reading.restore()` 里「兜底落点一律不算贴底」 |
+| 正文里的路径 → 右栏文件 | `web/src/state/workspace/openInWorkbench.ts`（会话内广播）+ `ide/Workbench.tsx` 的订阅（有 `line` 走 `store.openHit`，否则 `openFile`）+ `Markdown.tsx` 的 `setFileLinkOpener`/`looksLikeFilePath` | `openFile` 在 ChatView 里只有两个调用方（打开失败重试、回合尾的 `fileMentions`），而我们的助手行没传 `fileMentions`，所以那条通道没有可见入口。于是给 Markdown 加了文件链接：过不了 `SAFE_URL` 但像路径的 `href` 渲染成 `a.md-file-link`。**踩到的坑**：`BlockView` 是 memo 的，opener 是挂载后 effect 才注册，只在渲染时读模块变量会让首屏段落永远停在纯文本——必须 `useSyncExternalStore` 订阅 |
+| 阅读位置 → 刷新后还在 | `web/src/state/transcript/chatScroll.ts`（`agent-evolution.chatScroll.<sessionId>`）+ 宿主实现 `chatScroll.save/read` | 原先是模块级 Map，刷新即丢；DSH 存会话设置，我们存浏览器本地存储。**踩到的真缺陷**：宿主原来只在 `useLayoutEffect` 里 `source.update(...)`，而子组件的 layout effect 先跑 ⇒ ChatView 首帧读到空快照 ⇒ 列表一行都没有 ⇒ `restore()` 的兜底把 raw `scrollTop` 写回、被 clamp、`nearBottom` 恒真 ⇒ `commit` 执行 `store.save(null)`，把读者存的位置当成「按了回到底部」抹掉。修法三处：`source.update` 移到渲染期、新增 `announce()` 在 `useLayoutEffect` 里只广播、`use-chat-reading.restore()` 里「兜底落点一律不算贴底」 |
 
 两处都另有一个「点了看不见」的坑：右栏收起时是 **0px 宽的轨道**（`App.tsx` 的 `effectiveRight = dockVisible ? rightWidth : 0`），文件面板 portal 在里面、标签也确实开了，只是宽 0。所以 `SessionView` 在 `wide && filesSlot !== null` 时订阅同一个广播，`!rightOpen` 就 `onToggleRight()` 把右栏展开；窄窗口不订阅，于是 ChatViewHost 照旧如实拒绝并说「右栏的文件面板没打开，跳不过去。」
 
@@ -437,7 +437,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | composer 盒 | `rgb(44, 44, 46)`，圆角 | `rgb(35, 35, 36)`，无圆角、`border-top` 分隔 | `rgb(44, 44, 46)`，`border-radius: 12px`，748 宽居中 |
 | 工具面板 | —（DSH 无此面板） | 1646px 通栏横条 | 748px，与阅读列同宽 |
 
-根因是**我们只有一个底色层级可用**：`web/src/styles.css` 的 `:root` 把应用变量一次性指到 DSH 的别名（`--bg`→bluish-950 即 21；`--bg-raised`→bluish-850 即 44；`--bg-sunken`→bluish-875 即 35），而 `web/src/styles/tokens.css` 的静态色板里**没有 27 这一档**。侧栏于是借用了 875，顶部条借用了 850——都不是 DSH 的那两个值。
+根因是**我们只有一个底色层级可用**：`web/src/styles.css` 的 `:root` 把应用变量一次性指到 DSH 的别名（`--bg`→bluish-950 即 21；`--bg-raised`→bluish-850 即 44；`--bg-sunken`→bluish-875 即 35），而 `web/src/styles/base/tokens.css` 的静态色板里**没有 27 这一档**。侧栏于是借用了 875，顶部条借用了 850——都不是 DSH 的那两个值。
 
 修法不是改 875 的值（它还被别处用），而是补一档并给一个语义名：`tokens.css` 加 `--static-neutral-bluish-900: rgb(27, 27, 28)`，三层主题各加 `--alias-bg-nav`（亮色 = bluish-100，暗色 = bluish-900），`styles.css` 的 `:root` 暴露成 `--bg-nav`。`frame.css` 让窗口与左右两栏都用 `--bg-nav`，中列卡片浮在上面；`header.css` 的会话头改透明；`composer.css` 把输入区改成卡片。这样「哪一层是什么」在令牌层就说清楚了，组件不需要知道 DSH 的具体色号。
 
@@ -455,32 +455,32 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 刷新原本会把右栏的开合、页签和宽度一起丢掉，左栏版本号也一直画 `—`；这两件事都属于「每次回来都要重新找位置」，不是功能本身。
 
-- `web/src/state/dock.ts` 的 `DockStore` 新增可选 `DockStorage`（默认真实 `localStorage`，测试可注入内存实现）。每个会话一个 `agent-evolution.dock.<sessionId>`，存 `{v:1, open, active}`；读回后把该会话记成已初始化，能力包不能再把它盖回默认页。全屏**不持久化**：刷新后回到普通网格，避免一次刷新把整窗让给右栏；收起右栏时也会显式退出全屏，否则下一次打开会直接占满窗口。包详情还没回来时，App 会把恢复出来的当前页临时并进可见页签；否则写作包的手稿会在包到达前被 DockPanel 的纠偏改成工作区，刷新一次就丢掉。
-- `web/src/state/frame.ts` 存右栏宽度 `agent-evolution.frame.rightWidth`。App 初始化时读一次，拖拽期间不落盘，停 250ms 再写；读回只按右栏下限和一个硬上限收窄，实际轨道仍由 `AppFrame` 按视口封顶——不能在窄窗口打开一次就把 800 的偏好改写成 717 并保存。这个宽度是窗口偏好，不分会话；开合和页签才分会话。
-- `web/src/api/health.ts` 把 `/healthz` 的收窄逻辑从设置页抽出来，App 启动时读一次版本，传给左栏；设置页继续共用同一个 `readHealth`。读不到时保持空串，Sidebar 仍画 `—`，不编版本，也不阻塞路由。
+- `web/src/state/workspace/dock.ts` 的 `DockStore` 新增可选 `DockStorage`（默认真实 `localStorage`，测试可注入内存实现）。每个会话一个 `agent-evolution.dock.<sessionId>`，存 `{v:1, open, active}`；读回后把该会话记成已初始化，能力包不能再把它盖回默认页。全屏**不持久化**：刷新后回到普通网格，避免一次刷新把整窗让给右栏；收起右栏时也会显式退出全屏，否则下一次打开会直接占满窗口。包详情还没回来时，App 会把恢复出来的当前页临时并进可见页签；否则写作包的手稿会在包到达前被 DockPanel 的纠偏改成工作区，刷新一次就丢掉。
+- `web/src/state/app/frame.ts` 存右栏宽度 `agent-evolution.frame.rightWidth`。App 初始化时读一次，拖拽期间不落盘，停 250ms 再写；读回只按右栏下限和一个硬上限收窄，实际轨道仍由 `AppFrame` 按视口封顶——不能在窄窗口打开一次就把 800 的偏好改写成 717 并保存。这个宽度是窗口偏好，不分会话；开合和页签才分会话。
+- `web/src/api/control/health.ts` 把 `/healthz` 的收窄逻辑从设置页抽出来，App 启动时读一次版本，传给左栏；设置页继续共用同一个 `readHealth`。读不到时保持空串，Sidebar 仍画 `—`，不编版本，也不阻塞路由。
 - 验证：右栏切到「终端」、宽度从 800 调到 776、刷新后仍是终端且 776；再收起右栏、刷新后仍关着；左栏版本从 `v0.0.0-dev` 显示，和 `/healthz` 一致。
 
 ### 4.21 自建浏览器页签、工具卡档位与附件图片（已修）
 
 这一轮没有搬 DSH 的 `@deepseek-ai/dsh-client-ui-sidebar-browser`。那个包的产品行为可以保留，代码不必成为我们的依赖：右栏网页的核心是 iframe、应用自己记的历史、地址归一化与「站点拒绝嵌入时在系统浏览器打开」，这些在本树都能独立实现；搬一个带插件运行时假设的包反而要多解释一层。
 
-- `web/src/state/browser.ts` 只认 `http(s)`。裸地址按本机/局域网站点补 `http://`（`localhost`、`127.*`、`10.*`、`192.168.*`、`172.16..31.*`、`[::1]`、`.local`），其余补 `https://`；`javascript:`、`data:`、`file:`、`blob:`、`about:`、`mailto:`、`tel:` 以及带用户名/密码的 URL 一律拒绝。历史最多 40 条，每会话一个 `agent-evolution.browser.<encoded sessionId>`；地址栏只显示最后一次由本页提交的地址，不假装知道跨源页面内部的重定向。
+- `web/src/state/workspace/browser.ts` 只认 `http(s)`。裸地址按本机/局域网站点补 `http://`（`localhost`、`127.*`、`10.*`、`192.168.*`、`172.16..31.*`、`[::1]`、`.local`），其余补 `https://`；`javascript:`、`data:`、`file:`、`blob:`、`about:`、`mailto:`、`tel:` 以及带用户名/密码的 URL 一律拒绝。历史最多 40 条，每会话一个 `agent-evolution.browser.<encoded sessionId>`；地址栏只显示最后一次由本页提交的地址，不假装知道跨源页面内部的重定向。
 - `web/src/components/dock/BrowserPanel.tsx` 默认 `sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox"`、`referrerPolicy="no-referrer"`。关沙箱只对当前页临时生效并显示警告；刷新时用 `key={current + reloadKey}` 重新挂载 iframe，因为跨源后读不到 iframe 的 location。站点返回 `X-Frame-Options` / CSP 拒绝嵌入时，界面说「用『在浏览器打开』」而不是假装加载成功。
 - 浏览器是**全局页签**，不来自能力包声明：`withGlobalDockTabs` 把跨包的计划插在工作区之后、把浏览器追加在最后；后端 pack 的 `tabs` 白名单仍只允许 files / terminal / manuscript，界面不因为加了一个页签去放宽它。
 - `ToolCard` 不再在标准/精简档露内部工具名与调用 id：`toolLabel` 仍把 `fs_write` 说成「写入文件」，`tool-name` 与 `tool-call-id` 只在 `detail='verbose'` 出现。展开参数与输出不受档位影响。
-- `state/rows.ts` 把 `user/message.attachments` 保留成 `attachmentItems`（`kind/file|image|diff`、`id`、`name`、`path`、`bytes`、`mediaType`），不再只折成标签。`ChatUserMessage` 用这份结构把图片交给 `conversation.chat.user.images`，文件/ diff 仍走文件卡。
-- 图片不是拿一个公开 URL 直链：`state/imageLoader.ts` 每会话建一个 loader，用带 `Authorization` 的 fetch 读 `/api/sessions/{id}/attachments/{id}`，把响应当 blob 包成 object URL 再交给 `<img>`；token 不进图片 URL，`Content-Disposition: attachment` 与 `nosniff` 仍在服务端生效。loader 按 id 缓存、在换会话/卸载时撤销 object URL；读取失败显示「读取失败」，不画一张永远转圈的图。
+- `state/transcript/rows.ts` 把 `user/message.attachments` 保留成 `attachmentItems`（`kind/file|image|diff`、`id`、`name`、`path`、`bytes`、`mediaType`），不再只折成标签。`ChatUserMessage` 用这份结构把图片交给 `conversation.chat.user.images`，文件/ diff 仍走文件卡。
+- 图片不是拿一个公开 URL 直链：`state/media/imageLoader.ts` 每会话建一个 loader，用带 `Authorization` 的 fetch 读 `/api/sessions/{id}/attachments/{id}`，把响应当 blob 包成 object URL 再交给 `<img>`；token 不进图片 URL，`Content-Disposition: attachment` 与 `nosniff` 仍在服务端生效。loader 按 id 缓存、在换会话/卸载时撤销 object URL；读取失败显示「读取失败」，不画一张永远转圈的图。
 - 验证：`npx tsc --noEmit` exit 0；`npx vitest run` **77 files / 817 passed**（上一轮 74 / 796；新增 browser 8、BrowserPanel 5、工具卡档位 1、`attachmentItems` 1、图片 loader 3、用户图片端到端 1，DockPanel 与 dock 各 1）。
 
 ### 4.22 长会话分页与回合尾分叉（已修）
 
 这两件原来被写进诚实清单的缺口，现在都接上了；没有另起一套服务，改的是 `agent-evolution web` 这个本地进程自己的 HTTP 面。
 
-- **首屏不再读完整日志**。`GET /api/sessions/{id}/events?after=0&limit=N&before=lastSeq+1` 取最后 N 条，`EventsPage.from > 1` 就是「还有更早」。`web/src/state/sessionStore.ts` 用 `initialHistory: 'tail'` 走这条；老 `Transcript` 回退路径（`agent-evolution.chatView='off'`）仍用 `initialHistory: 'all'`，因为它没有「加载更早」的入口，不能只给它一截。
+- **首屏不再读完整日志**。`GET /api/sessions/{id}/events?after=0&limit=N&before=lastSeq+1` 取最后 N 条，`EventsPage.from > 1` 就是「还有更早」。`web/src/state/session/sessionStore.ts` 用 `initialHistory: 'tail'` 走这条；老 `Transcript` 回退路径（`agent-evolution.chatView='off'`）仍用 `initialHistory: 'all'`，因为它没有「加载更早」的入口，不能只给它一截。
 - **向前翻页是契约的一部分，不是前端假按钮**。`crates/server/src/server.rs::handle_events` 增加 `before`（与 `after>0` 互斥），`read_raw_events_before` 取 `seq < before` 的最后 `limit` 条；客户端 `events(id, after, limit, before)` 只在这一个参数存在时拼进查询。新页 `from/to` 保持升序，`before` 用当前第一条的 seq 自然接着往前翻。
-- **投影层能 prepend**。`web/src/api/stream.ts` 新增 `initial-page` / `older-page`：首屏替换事件并把游标落在尾页，旧页只在 `page.to + 1 === 当前第一条` 时前插；不满足就报 `streamError`，不硬拼一份时间线。`SessionStore.loadOlder()` 成功后重建 `RowAccumulator` / `blockScan` 重放一次，这是为了不让每个行遍历器都学「前插」；代价是加载那一页时整列重投影一次。
+- **投影层能 prepend**。`web/src/api/core/stream.ts` 新增 `initial-page` / `older-page`：首屏替换事件并把游标落在尾页，旧页只在 `page.to + 1 === 当前第一条` 时前插；不满足就报 `streamError`，不硬拼一份时间线。`SessionStore.loadOlder()` 成功后重建 `RowAccumulator` / `blockScan` 重放一次，这是为了不让每个行遍历器都学「前插」；代价是加载那一页时整列重投影一次。
 - **UI 用的是 DSH 原件自己的翻页口**。`ChatViewHost` 把 `hasOlder/loadingOlder/historyError` 映射成 `SessionSnapshot.hasMore/loadingOlder/historyLoadStatus`，`onLoadOlder` 接到 `ChatView` 的 `loadOlder`；`historyLoadStatus` 只有 `idle|complete|error` 三态，所以「还有更早」是 `idle + hasMore`，不是编一个不存在的 `more` 枚举。
-- **回合尾的分叉按钮真的有路由**。`POST /api/sessions/{id}/fork` 接收 `{atSeq}`，调用已有的 `agent_evolution_session::fork::fork`，返回 201 和新会话；`atSeq=0` 表示最后一个完整回合。`ChatTurnTail` 原来把 `data.seq` 填成时间戳、把 `branchUnavailable` 恒 true，所以按钮要么不在、要么切在日志里不存在的 seq；现在 `state/chatEntries.ts` 的 `TurnTail.endSeq` 来自 `turn/end`，`ChatTurnTail` 用它做切点，`useAccess('session/fork')` 只在 `onForkAt` 存在时放行。
+- **回合尾的分叉按钮真的有路由**。`POST /api/sessions/{id}/fork` 接收 `{atSeq}`，调用已有的 `agent_evolution_session::fork::fork`，返回 201 和新会话；`atSeq=0` 表示最后一个完整回合。`ChatTurnTail` 原来把 `data.seq` 填成时间戳、把 `branchUnavailable` 恒 true，所以按钮要么不在、要么切在日志里不存在的 seq；现在 `state/transcript/chatEntries.ts` 的 `TurnTail.endSeq` 来自 `turn/end`，`ChatTurnTail` 用它做切点，`useAccess('session/fork')` 只在 `onForkAt` 存在时放行。
 - **分叉后由 App 换路由**：`SessionStore.forkAt(seq)` 调 `api.forkSession`，成功后 `SessionView` 的 `onForked` 调 App 的 `open`，地址切到 `#/s/<child>`；失败走既有 `actionError`，不吞。
 - 验证：`npx tsc --noEmit` exit 0；`npx vitest run` **77 files / 820 passed**（本刀新增 3 条：`client` 的 `before`/fork 请求 2 条、`sessionStore` 的尾页 + prepend 1 条；`chatEntries` 补了 `endSeq` 断言）；`cargo test -p agent-evolution-server --test session_title` 6/6（含新加的向后读页与 fork 路由）；`npm run build` 1385 modules；`cargo build --bin agent-evolution` 通过。真机 560 事件会话首屏 500 条、第一条是 `history message 61`，点「加载更早」后变成 559 条用户消息、第一条变成 `history message 2`；真机点回合尾分支后地址从父会话切到子会话，子会话只保留被点的完整回合。
 
@@ -488,17 +488,17 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 - **分叉不再只在回合尾**：`ChatFlowEntry` 拿到本轮最后一个完整 `turn/end` 的 `endSeq` 后传给 `TranscriptRow`；`AssistantRowView` 的 `MessageIconActions` 多一颗「从这里分支」，点击走同一个 `onForkAt`。流式中的助手行没有切点，不画这颗按钮；没有 `onForkAt` 的旧回退路径仍只画复制。
 - **压缩摘要有自己的卡**：`compaction/summary` 的 `SummaryRowView` 改成 `CompactionItem`，默认收起，点开才读摘要；`context/compressed` 继续用同一张卡，两种压缩事件现在共享同一种披露形态。标题写「上下文压缩」，不把旧式摘要假装成新的 `context/compressed` 块。
-- **词条**：渲染路径里 `t('…')` 用到的 117 个键全部能在 `web/src/components/chatSeats.tsx` 找到；补上原先漏掉的 `chat.loadingHistory`、`chat.loadError`、`chat.loadOlder`、`chat.loadingOlder`、`chat.processingOlder`、`chat.retryOlder`、`chat.historyStart`、`image.open/loading/failed/dialog/close`。审计脚本 `D:\tmp-shots\audit-i18n.mjs` 输出 `missing: []`。
+- **词条**：渲染路径里 `t('…')` 用到的 117 个键全部能在 `web/src/components/transcript/chatSeats.tsx` 找到；补上原先漏掉的 `chat.loadingHistory`、`chat.loadError`、`chat.loadOlder`、`chat.loadingOlder`、`chat.processingOlder`、`chat.retryOlder`、`chat.historyStart`、`image.open/loading/failed/dialog/close`。审计脚本 `D:\tmp-shots\audit-i18n.mjs` 输出 `missing: []`。
 - 验证：`npx tsc --noEmit` exit 0；`npx vitest run` **77 files / 822 passed**（本刀新增 `ChatFlow` 助手分叉 1 条、`TranscriptRow` 压缩卡 1 条）；真机暗色点第一颗助手分叉，父会话 `s_7e6…` 切到子会话 `fb1c…`，子会话 1 个助手、1 个回合尾；亮色同一会话 4 颗分叉按钮（2 助手 + 2 回合尾），截图 `studio-message-fork-light-1600.png`。测试子会话日志已从 `C:\Users\Administrator\.agent-evolution\sessions` 删除。
 
 ### 4.24 命令与上下文八件接真实事件面（不再只是能编译）
 
-- **终端命令有真实行**：`web/src/api/events.ts` 新增 `terminal/run`、`terminal/end` 的 payload 与 `KNOWN_EVENT_TYPES`；`web/src/state/rows.ts` 生成 `TerminalRow`。`terminal/end` 没有 commandId，按「同一 command + cwd 的最后一条未完成终端行」合并；空 cwd 归一成 `undefined`，不把 `""` 当成一个真实目录。
+- **终端命令有真实行**：`web/src/api/core/events.ts` 新增 `terminal/run`、`terminal/end` 的 payload 与 `KNOWN_EVENT_TYPES`；`web/src/state/transcript/rows.ts` 生成 `TerminalRow`。`terminal/end` 没有 commandId，按「同一 command + cwd 的最后一条未完成终端行」合并；空 cwd 归一成 `undefined`，不把 `""` 当成一个真实目录。
 - **压缩事务有真实行**：`compaction/start`、`compaction/summary-error`、`compaction/end` 按最后一条未结束的 compaction 行合并成 `CompactionTxnRow`；成功态的 `compaction/end` 让位给已有的 `CompactionItem` 摘要行，只有失败或进行中才画事务卡，避免同一件事画两遍。
 - **请求上下文只报日志里有的事实，正文另有真实来源**：`request/context` 的 payload 只有 `provider/model/messages/tools/temperature/maxTokens/stop/systemBytes/systemFingerprint`，正文不进每条请求；HTTP 创建的 `session/start` 也不知道下一轮用哪个能力包，所以 resident loop 在首条 `request/context` 前写一次 `session/system`（`system`、完整字节数、指纹、截断标记）。`ContextInjectionRow` 报 provider/model/messages/tools/bytes/fingerprint；`SystemPromptRow` 展开的是 `session/system.system` 或 CLI 日志 `session/start.system` 的真实正文，两者都没有时才写「正文未写入日志」，不伪造正文。
 - **命令节点来自命令日志**：`command/run` 的 payload 是 `{command,name,outcome,idempotencyKey}`，只接受 `/plan`、`/help`，`outcome` 为 `handled`，只进日志、不进模型历史。`POST /api/sessions/{id}/command` 要求 `Idempotency-Key`（201 新建、200 重放、422 未知命令、428 缺键），Composer 先等日志写入成功再清草稿；`CommandRunRow` 只渲染真实 `command/run`。
 - **审批行用真实工具参数**：审批卡的命令从 `tool args` 的 `commandOf` 提取，不再从摘要或标题猜。
-- **QuotaNoticeHost 接到帧级**：`web/src/state/notice.ts` 是全局一份通知；`AgentEvolutionClient` 的 `onError` 只在 429/402 或错误码含 `QUOTA` 时抬提示，其他失败仍归调用点。`App.tsx` 根节点渲染宿主，离开聊天页不会丢掉这条账号级事实。
+- **QuotaNoticeHost 接到帧级**：`web/src/state/app/notice.ts` 是全局一份通知；`AgentEvolutionClient` 的 `onError` 只在 429/402 或错误码含 `QUOTA` 时抬提示，其他失败仍归调用点。`App.tsx` 根节点渲染宿主，离开聊天页不会丢掉这条账号级事实。
 - 真机：IDE 终端在 `s_2jnxzc5fzym8xc6mb4pesdwasw` 执行 `echo agent-evolution-terminal-probe`，日志写入 `terminal/run` seq 45、`terminal/end` seq 46，界面显示回显与退出码 0（`D:\tmp-shots\studio-terminal-run-light-1600.png`）。现有日志没有 compaction 事务与真实 429/402，因此这两条只有组件/投影测试，没有假装有真机截图。
 
 ### 4.25 全站文案外置与中英双语（源码级，不是只补渲染词条）
@@ -522,7 +522,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 
 - **问题不是投影，是日志缺字段**：HTTP 层创建 `session/start` 时 resident loop 还没出现，它不知道下一轮会用哪个能力包，所以 seq 1 只有 `workspace/model/startedBy/workbench`，没有 `system`；`Agent::ensure_session` 看到 `last_seq > 0` 又直接返回，Web 路径永远拿不到 CLI 路径才有的 `session/start.system`。原来的上下文节点只能一直显示「系统提示正文未写入日志」——真实，但空。
 - **新增一次性事件 `session/system`**：`EventType::SESSION_SYSTEM = "session/system"`，payload `{system, systemBytes, systemFingerprint, systemTruncated, workbench?}`。`ensure_system_logged()` 对已有 `session/start` 的日志先扫是否已有 `session/start.system` 或 `session/system`；没有就用与 `session/start` 相同的 128 KiB 裁剪规则写一条，`systemBytes` 是完整长度，`system` 是裁剪后的正文。CLI 日志已有 `system` 时绝不重复写；`workbench/switch` 后的新 Agent 会重新写，投影遇切换先清旧正文再等新事件，避免旧正文配新指纹。
-- **不改 `request/context` 的既有契约**：每条请求仍然只记 `systemBytes/systemFingerprint`，不复制整段提示词进历史；正文由 `session/system` 提供。`web/src/state/rows.ts` 的 `RowAccumulator` 捕获 `session/start` 与 `session/system` 的 `system`，填给后续 `request/context`；`session/system` 自身返回 `null`，不在转录里重复显示整段提示词。
+- **不改 `request/context` 的既有契约**：每条请求仍然只记 `systemBytes/systemFingerprint`，不复制整段提示词进历史；正文由 `session/system` 提供。`web/src/state/transcript/rows.ts` 的 `RowAccumulator` 捕获 `session/start` 与 `session/system` 的 `system`，填给后续 `request/context`；`session/system` 自身返回 `null`，不在转录里重复显示整段提示词。
 - **真机顺序（新会话 `s_e0xyej3z0bepcjgknf4w3yhwmg`）**：`1 session/start → 2 turn/start → 3 user/message → 4 session/system → 5 command/run → 6 step/start → 7 request/header → 8 request/context → 9 llm/call → ...`。seq 4 的 `system` 以 `<!-- workbench:general -->` 开头，`systemBytes=1635`，`systemFingerprint=7926158c3820e68b`；seq 8 的 `request/context` 报同一组字节与指纹。浏览器详细档展开 `System prompt` 后显示这段真实中文提示词，不是 UI 拼出来的。
 - **验收截图**：`D:\tmp-shots\audit-context-live-en-final.png`（1280×960 英文亮色详细档，同一屏可见 `/plan Done` 命令节点、Context injection 的 1635 bytes / 指纹、System prompt 的真实正文、统计条 `1 turn · 1 step`、`Sequence 14 Online`）；`D:\tmp-shots\audit-turn-tail-en-final.png` 滚到回合尾，证明英文标点为 `turn 1 ended (error)` 而不是中文全角括号。`D:\tmp-shots\audit-command-live-en.png` 是标点修复前的对照图。
 - **测试**：`crates/agent/tests/agent.rs` 的 `http_start_without_system_gets_one_session_system_row` 从真实 HTTP 入口断言只写一次；`tests/e2e/tests/acceptance.rs` 的 HTTP 面契约把 `session/system` 放进合法顺序，同时保留 CLI 路径的 `assert_plain_turn` 不含该行，证明两条路径没有互相污染。
@@ -555,7 +555,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 - **左栏的分组标题只写项目名**（路径最后一段），完整路径在 title 属性上；`D:` 这种只有盘符的情况退回 shortWorkspace 的「…/前一段/末段」。DSH 的分组是用户可命名的工作区，agent-evolution 的工作区是启动参数里的一个路径，所以这一格只能是推导出来的名字，不是读者自己起的。
 - **颜色是照 DSH 实测值对上的，不是照设计规范推的**：侧栏 rgb(27, 27, 28)、卡片 rgb(21, 21, 23)、composer rgb(44, 44, 46) 三个值来自 DSH 真窗口的像素取样。DSH 换主题时这三个值不必跟着变——agent-evolution 有自己的三层令牌，--bg-nav 在亮色主题下走 bluish-100。`web/src/styles.css` 当前 2647 行，没有逐行读完；这一轮做的是静态声明级颜色审计（16 个文件 / 1038 条声明，`lowContrast` 与 `hardcoded` 都为空，§4.26），加上运行时六面可见文本对比度审计。静态审计覆盖 token 与真实 tint，但不等于逐条阅读布局规则：隐藏态、未进入截图的错误态与极端窄屏仍需后续按需补。
 - 左栏版本号现在和设置页共用 `/healthz` 的 `version`；读不到仍画 `—`，不按协议版本编一个。它显示的是构建版本（本机为 `v0.0.0-dev`），不用于开关特性。
-- 字号已接线，但**只覆盖主要文字表面**：`web/src/styles/typography.css` 让正文、composer、工具参数与输出、代码块、编辑器文本、终端与错误码跟着 `--agent-evolution-font-size-*` 变（真机实测设为 18 后 `body` 与 `.composer-input` 的计算字号都是 18px）。侧栏的 13/12/11px、状态栏、设置页自身、按钮与头部标题仍写死 px——它们是次要标签，不是读书的地方；文件头列明了这张清单，没有假装全站都跟着变。
+- 字号已接线，但**只覆盖主要文字表面**：`web/src/styles/base/typography.css` 让正文、composer、工具参数与输出、代码块、编辑器文本、终端与错误码跟着 `--agent-evolution-font-size-*` 变（真机实测设为 18 后 `body` 与 `.composer-input` 的计算字号都是 18px）。侧栏的 13/12/11px、状态栏、设置页自身、按钮与头部标题仍写死 px——它们是次要标签，不是读书的地方；文件头列明了这张清单，没有假装全站都跟着变。
 - 新建会话快捷键是 **Alt+N** 不是 Ctrl+N：Chrome/Edge 保留 Ctrl+N，页面抢不回来；DSH 是桌面壳所以能用 Mod+N。左栏提示与 App 的 keydown 都已按 Alt+N 落实。
 - 沙箱与审批在设置页只读：它们由启动参数决定，界面上能放宽沙箱的开关是后门。
 - **dock 与 tabs 现在生效；三个包声明页之外另有跨包计划页与全局浏览器页**：`dock` 决定进会话时右栏默认开哪一页（none 不开、files、terminal、manuscript），`tabs` 决定 tab 条上有哪些包声明页。文件、终端、手稿三页已接；包里写这三个以外的东西仍会被过滤掉，tab 条退回「至少文件」而不是画一个点不开的页。「计划」不来自包声明：它读会话日志里最新一次成功的 `todo_write`，任何工作台都能看到；页签由前端插在工作区之后，空计划也如实写「还没有计划」。浏览器页同样不来自包声明，`withGlobalDockTabs` 把它追加在所有包页签之后，任何会话都能用；它不改变后端的 `tabs` 白名单。工作区与终端页上方另有一条计划摘要：完成数 / 总数、当前步和进度，换页签时不消失；点它打开整页计划，计划页自己激活时摘要让位，不重复两块同样的数字。停靠状态的开合与当前页按会话存在本机浏览器里，右栏宽度按窗口存在本机浏览器里；刷新后恢复。全屏仍是瞬态，刷新回到普通网格——把整窗让给右栏不该成为默认。`skills` 与 `experts` 字段已生效：非空时装配层只把列出的技能/专家交给对应工具（见 [15-workbenches.md](15-workbenches.md) §8）。
@@ -568,7 +568,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 - **消息动作条现在有「复制」与「从这里分支」**：回合尾的 `MessageIconActions` 接上了真实 `forkAt`，切点来自 `turn/end` 的 `endSeq`，不是时间戳；压缩标记也只在日志里真有压缩事件时出现。压缩事件本身还没有单独的事件卡，`context/compressed` 仍走既有的 `CompactionItem`。
 - **运行时钟不是日志里的一行**：它由 `state.rows` 里最后一个 turn/start 折出 `startTime`，渲染在虚拟化列表之外，所以不参与「第 n 行 = 第 n 条记录」的对应，也不进滚动锚定的行索引；会话断开时`paused` 让读数停住。
 - **过程折叠的三条取舍**：`turn/start`、`turn/end` 在精简/标准档只算结构（计入「已收起 N 行过程记录」，不画行），详细档照画；没有工具行的过程组不折，事件行直接铺开（否则 `session/start` 会得到一个只有一行的折叠头）；回合尾只在**非精简档**出现，且只报有根据的字段——provider 没给用量就不写 token。
-- **过程组的活动词表是本地维护的**：过程头由 DSH 的 `processTitle` 生成，词表在 `web/src/components/ChatProcessGroup.tsx` 的 `TOOL_ACTIVITY`，收 `fs_*` 与 DSH 风格别名，未收录的工具归到 `tools`（显示「调用工具」）而不是露出 `fs_xxx`。它不会自动跟着新工具走：加内置工具时顺手补一行，否则读者看到的是「调用工具」。
+- **过程组的活动词表是本地维护的**：过程头由 DSH 的 `processTitle` 生成，词表在 `web/src/components/transcript/ChatProcessGroup.tsx` 的 `TOOL_ACTIVITY`，收 `fs_*` 与 DSH 风格别名，未收录的工具归到 `tools`（显示「调用工具」）而不是露出 `fs_xxx`。它不会自动跟着新工具走：加内置工具时顺手补一行，否则读者看到的是「调用工具」。
 - **过程组的收起是 CSS 替身，body 留在 DOM 里**：DSH 用 `flow-motion.ts`（22.9KB）的高度动画折 body；我们只用 `[data-step-process]:has(> div > button[aria-expanded=true]) > [data-step-process-body]` 控显隐。代价是收起的组里那些行仍然在 DOM 中（真机读数 `bodyRows:1` / `bodyVisible:false`），所以「DOM 里有」不等于「读者看得见」——测试判可见性要顺 `aria-expanded`，不能拿 `querySelector` 是否为空当判据。
 - **标准档的过程头不带次数**：DSH 只报活动（「写入文件」），§4.8 里那个「· 1 次」是自己加的，已去掉。
 - **整回合折叠没有接**：`foldCompletedTurns` 与 agent-evolution 自己的三档是两套机制，同时生效会打架；适配层让 `useChatNodeProcess` 恒返回 `undefined`，`ChatNodeSeat` 因此永远渲染成员。
@@ -591,7 +591,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | `cargo build --release -p agent-evolution-cli --offline` + 拷进 `bin/agent-evolution.exe` | exit 0，38.25s；两份 SHA-256 同为 `29CA775BC9B91E8F4F81146B14739C132D26474EA7253B92AA4DF8F39A3ABB63` |
 | `pwsh .\check.ps1` | exit 0，69.3s，`check: ok`；Rust 聚合 **1621 passed / 0 failed / 117 套件**（本轮没有改 Rust）；links 287 相对链接 + 521 反引号路径 / 112 文件 |
 
-新增或重写的测试（按文件）：columns 13、AppFrame 25、Sidebar 9、NewSessionPage 9、SessionHeader 12、WorkbenchPicker 17、theme 14、api/workbenches 12、state/workbenches 15、state/dock 12、DockPanel 7、state/manuscript 20、ManuscriptPage 13、state/preferences 8、state/rows 28、Transcript 13、SettingsPage 20、App 4（重写）、state/workbench 46。后端判据见 [15-workbenches.md](15-workbenches.md) §9（1621 passed / 117 套件，check.ps1 ok）。
+新增或重写的测试（按文件）：columns 13、AppFrame 25、Sidebar 9、NewSessionPage 9、SessionHeader 12、WorkbenchPicker 17、theme 14、api/workspace/workbenches.ts 12、state/workspace/workbenches.ts 15、state/workspace/dock.ts 12、DockPanel 7、state/manuscript/manuscript.ts 20、ManuscriptPage 13、state/preferences/preferences.ts 8、state/transcript/rows.ts 28、Transcript 13、SettingsPage 20、App 4（重写）、state/workspace/workbench.ts 46。后端判据见 [15-workbenches.md](15-workbenches.md) §9（1621 passed / 117 套件，check.ps1 ok）。
 
 真机探针覆盖的链路（每条都有截图与读数落在临时目录）：新建页三张包卡按 general/coding/writing 排序且 general 预选带「默认」→ 空工作区时创建按钮 disabled → 填路径选「写作」→ 创建后 hash 进会话、头部切换器显示 ✒写作、服务端 detail.workbench=writing → 发一条消息，假 provider 实收 **12 个工具、没有 shell/worktree**，system 头部带 `<!-- workbench:writing -->` → 头部切「编程」→ detail 跟着变，下一轮 system 换成 coding 标记、**14 个工具、shell 与 worktree 回来了**，roles 是 system,user,assistant,user（历史重放而不是重启）→ 右栏开合、手柄键盘与拖拽、关闭后编辑器仍是同一个 DOM 节点 → 设置页换亮色真的重绘背景（rgb(21,21,23) → rgb(249,250,251)）、偏好写进 localStorage 的 agent-evolution.ui-theme、字号三行禁用并写明原因、恢复默认回到 system → Alt+N 回新建页、Ctrl+B 收 rail、900px 自动收、700px 抽屉开合、回 1400px 恢复展开。
 
@@ -813,7 +813,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | 检查 | 结果 |
 | --- | --- |
 | `npx tsc --noEmit`（workdir `web`） | exit 0（`D:\tmp-shots\web-tsc-frame-final.log`） |
-| `npx vitest run` | **74 files / 796 passed**（上一轮 73 / 789；新增 `state/frame.test.ts` 3 条、`DockStore` 持久化 4 条、App 版本 1 条） |
+| `npx vitest run` | **74 files / 796 passed**（上一轮 73 / 789；新增 `state/app/frame.test.ts` 3 条、`DockStore` 持久化 4 条、App 版本 1 条） |
 | `npm run build` | exit 0，**1380 modules**，`D:\tmp-shots\web-build-frame2.log` |
 | `cargo build --bin agent-evolution` | exit 0，`D:\tmp-shots\agent-evolution-build-frame2.log` |
 | 编程包持久化 | 初始 `files / 800`；切终端并把宽度调到 `776` 后刷新，仍是 `terminal / 776`；再收起右栏刷新，仍关着（`open:false`） |

@@ -1,19 +1,19 @@
 // 手稿页：左边章节目录，右边正文，底部字数/行数，保存与冲突处理。
 //
 // 这是给写小说用的界面，不是代码编辑器 —— 所以右边是没有行号的 textarea，
-// line-height 1.8，正文列约 72ch 居中。所有读写都走 state/manuscript.ts；
+// line-height 1.8，正文列约 72ch 居中。所有读写都走 state/manuscript/manuscript.ts；
 // 这个组件只负责画和把用户动作转成 store 调用。
 //
 // 契约：export interface ManuscriptPageProps { sessionId: string; api?: ManuscriptApi }
-// api 缺省时用 state/manuscript.ts 的 defaultManuscriptApi（它转发到 api/workbench.ts
+// api 缺省时用 state/manuscript/manuscript.ts 的 defaultManuscriptApi（它转发到 api/workspace/workbench.ts
 // 里已有的函数），测试注入假实现。
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import {
   ManuscriptStore,
   type ManuscriptApi,
-} from '../../state/manuscript';
-import '../../styles/manuscript.css';
+} from '../../state/manuscript/manuscript';
+import '../../styles/panels/manuscript.css';
 import { t as ui } from '../../i18n';
 
 

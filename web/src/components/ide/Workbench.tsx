@@ -2,7 +2,7 @@
 // agent on the right.
 //
 // This component owns layout and nothing else. Every read goes through
-// state/workbench.ts, every piece of chat markup arrives already rendered as
+// state/workspace/workbench.ts, every piece of chat markup arrives already rendered as
 // `agent` (from SessionView, which owns the session store), and the editor is
 // EditorPane's business — Monaco when the environment can host it, a textarea
 // when it cannot. That split is what lets the same session screen degrade to one
@@ -13,11 +13,11 @@
 // answers false, and the caller keeps the plain single-column screen it always
 // had.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { subscribeOpenInWorkbench } from '../../state/openInWorkbench';
+import { subscribeOpenInWorkbench } from '../../state/workspace/openInWorkbench';
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react';
-import { askAboutSelection } from '../../state/ask';
-import { WorkbenchStore } from '../../state/workbench';
-import type { FileTab, WorkbenchApi } from '../../state/workbench';
+import { askAboutSelection } from '../../state/composer/ask';
+import { WorkbenchStore } from '../../state/workspace/workbench';
+import type { FileTab, WorkbenchApi } from '../../state/workspace/workbench';
 import { DiffList } from './DiffList';
 import { EditorPane } from './EditorPane';
 import { FileTree } from './FileTree';
@@ -25,9 +25,9 @@ import { SearchPanel } from './SearchPanel';
 import { Tabs } from './Tabs';
 import { TerminalDock, TerminalPanel } from './TerminalPanel';
 import type { TerminalConnect } from './TerminalPanel';
-import type { TerminalStore } from '../../state/terminal';
+import type { TerminalStore } from '../../state/workspace/terminal';
 import { TurnChanges } from './TurnChanges';
-import type { TurnChangeTurn } from '../../state/turnChanges';
+import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 import { useWideLayout } from './layout';
 import { t as ui } from '../../i18n';
 

@@ -5,7 +5,7 @@
  * overflowing element, otherwise the virtualizer's scroll container is not the
  * element whose clientHeight it measures. */
 
-/* 应用层变量只做一次指向：值来自 ./styles/tokens.css 里的 DSH 语义别名，亮/暗两套
+/* 应用层变量只做一次指向：值来自 ./styles/base/tokens.css 里的 DSH 语义别名，亮/暗两套
  * 由 <html data-theme> 决定。旧类名与布局规则一律不动；这一块是唯一允许改的配色入口。 */
 :root {
   --bg: var(--alias-bg-base);
