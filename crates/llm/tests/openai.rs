@@ -8,15 +8,15 @@
 
 use agent_evolution_llm::*;
 
-#[path = "../src/anthropic.rs"]
+#[path = "../src/providers/anthropic.rs"]
 mod anthropic;
-#[path = "../src/gemini.rs"]
+#[path = "../src/providers/gemini.rs"]
 mod gemini;
-#[path = "../src/openai.rs"]
+#[path = "../src/providers/openai.rs"]
 mod openai;
-#[path = "../src/responses.rs"]
+#[path = "../src/providers/responses.rs"]
 mod responses;
-#[path = "../src/sse.rs"]
+#[path = "../src/providers/sse.rs"]
 mod sse;
 
 use std::io::{Read, Write};

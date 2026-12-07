@@ -7,14 +7,23 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+#[path = "providers/anthropic.rs"]
 mod anthropic;
+#[path = "contract/cache.rs"]
 mod cache;
+#[path = "contract/contract.rs"]
 mod contract;
+#[path = "routing/fallback.rs"]
 mod fallback;
+#[path = "routing/gate.rs"]
 mod gate;
+#[path = "providers/gemini.rs"]
 mod gemini;
+#[path = "providers/openai.rs"]
 mod openai;
+#[path = "providers/responses.rs"]
 mod responses;
+#[path = "providers/sse.rs"]
 mod sse;
 
 pub use cache::*;
