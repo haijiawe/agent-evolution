@@ -116,7 +116,42 @@ impl SearchingRunner {
             || self.loaded().iter().any(|loaded| loaded == name)
     }
 
+    fn list(&self) -> agent_evolution_core::Result<ToolResult> {
+        let mut rows: Vec<Value> = self
+            .catalog
+            .iter()
+            .filter(|spec| !self.core.iter().any(|core| core == &spec.name))
+            .map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "description": clip(&spec.description, 80),
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            a.get("name")
+                .and_then(Value::as_str)
+                .cmp(&b.get("name").and_then(Value::as_str))
+        });
+        let output = json!({
+            "tools": rows,
+            "note": "names only; nothing is loaded. Call tool_search with a query or an exact name to load one.",
+        });
+        Ok(ToolResult {
+            output: serde_json::to_string_pretty(&output).unwrap_or_default(),
+            ..ToolResult::default()
+        })
+    }
+
     fn search(&self, call: &ToolCall) -> agent_evolution_core::Result<ToolResult> {
+        if call
+            .args
+            .get("list")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return self.list();
+        }
         let query = call
             .args
             .get("query")
@@ -296,10 +331,10 @@ fn search_spec() -> ToolSpec {
     ToolSpec {
         name: SEARCH_TOOL.to_string(),
         description:
-            "Search the long-tail tool catalog by keyword. Matching tools are added to your \
-                      tool list on the next step; call them directly then. Core tools are already \
-                      available and do not need a search. Built-in tools also accept Chinese \
-                      capability words such as 仓库结构, 看图 or 联网搜索."
+            "Search the long-tail tool catalog by keyword, or list it. Matching tools are added \
+                      to your tool list on the next step; call them directly then. Core tools are \
+                      already available and do not need a search. Built-in tools also accept \
+                      Chinese capability words such as 仓库结构, 看图 or 联网搜索."
                 .to_string(),
         schema: json!({
             "type": "object",
@@ -307,7 +342,11 @@ fn search_spec() -> ToolSpec {
                 "query": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Capability words, English or Chinese, e.g. \"repo map\", \"仓库结构\", \"browser\", \"pdf\""
+                    "description": "Capability words, English or Chinese, e.g. \"repo map\", \"仓库结构\", \"browser\", \"pdf\". Required unless `list` is true."
+                },
+                "list": {
+                    "type": "boolean",
+                    "description": "Return every long-tail tool name with a one-line description, without loading anything. Does not need `query`."
                 },
                 "limit": {
                     "type": "integer",
@@ -316,7 +355,10 @@ fn search_spec() -> ToolSpec {
                     "description": "How many matches to load (default 5)"
                 }
             },
-            "required": ["query"],
+            "anyOf": [
+                { "required": ["query"] },
+                { "properties": { "list": { "const": true } }, "required": ["list"] }
+            ],
             "additionalProperties": false
         }),
     }
@@ -436,6 +478,38 @@ mod tests {
             .expect("search");
         assert!(!result.is_error, "{}", result.output);
         assert!(result.output.contains("repo_map"), "{}", result.output);
+        let names: Vec<String> = runner.specs().into_iter().map(|spec| spec.name).collect();
+        assert_eq!(names, ["fs_read", SEARCH_TOOL, "repo_map"]);
+    }
+
+    #[test]
+    fn a_list_returns_the_catalog_without_loading_anything() {
+        let runner = SearchingRunner::new(fake(), vec!["fs_read".into()]);
+        let result = runner
+            .run(ToolCall {
+                id: "s1".into(),
+                name: SEARCH_TOOL.into(),
+                args: json!({"list": true}),
+            })
+            .expect("list");
+        assert!(!result.is_error, "{}", result.output);
+        assert!(result.output.contains("repo_map"), "{}", result.output);
+        assert!(
+            result.output.contains("browser_session"),
+            "{}",
+            result.output
+        );
+        let names: Vec<String> = runner.specs().into_iter().map(|spec| spec.name).collect();
+        assert_eq!(names, ["fs_read", SEARCH_TOOL]);
+
+        let result = runner
+            .run(ToolCall {
+                id: "s2".into(),
+                name: SEARCH_TOOL.into(),
+                args: json!({"query": "repo_map"}),
+            })
+            .expect("search");
+        assert!(!result.is_error, "{}", result.output);
         let names: Vec<String> = runner.specs().into_iter().map(|spec| spec.name).collect();
         assert_eq!(names, ["fs_read", SEARCH_TOOL, "repo_map"]);
     }
