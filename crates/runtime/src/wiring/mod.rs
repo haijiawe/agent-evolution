@@ -289,6 +289,16 @@ impl WiredTools {
         self.registry.names()
     }
 
+    /// Every advertised tool with its description, sorted by name.
+    ///
+    /// This is the registry view a host turns into the workbench's native-tool
+    /// catalog. It is deliberately the registry, not a hand-written list: a
+    /// tool that disappears on this platform must disappear from the catalog in
+    /// the same build.
+    pub fn catalog(&self) -> Vec<ToolSpec> {
+        self.registry.specs()
+    }
+
     /// The plugin host, if any plugin was loaded.
     ///
     /// The field exists to keep the host alive: dropping it unloads every plugin
@@ -331,27 +341,100 @@ impl Drop for WiredTools {
 // Wiring
 // ---------------------------------------------------------------------------
 
-/// The system prompt for a turn under `pack`.
+/// The system prompt for a turn under `pack`, without a native-tool catalog.
 ///
-/// The pack's body goes first and the caller's own prompt after a rule, because
-/// the body is the standing instruction ("you are in the writing workbench") and
-/// the caller's text is this invocation's addition. The marker is an HTML
-/// comment: it is invisible to a renderer and greppable in a log, so a reader can
-/// tell which pack produced a request without a second copy of the prompt.
-///
-/// Pure: no clock, no filesystem, no randomness. Two calls with the same pack and
-/// the same base produce the same bytes, which is what makes the prompt
-/// fingerprint in `request/context` a stable identity.
+/// Most callers want [`system_for_with_tools`]: a search workbench needs the
+/// registry's long-tail names in the prompt. This wrapper keeps the old
+/// signature for prompts that do not carry tools.
 pub fn system_for(pack: Option<&agent_evolution_workbench::Workbench>, base: &str) -> String {
+    system_for_with_tools(pack, base, &[])
+}
+
+/// The system prompt for a turn under `pack`, with the native-tool catalog.
+///
+/// The pack body goes first, then a catalog generated from `tools`, then the
+/// caller's own prompt after a rule. The catalog is only for packs with
+/// `search: true`: those are the packs whose `tools` array contains the core
+/// set, so a list of long-tail names is the missing half. A pack that
+/// advertises every schema does not need the duplicate.
+///
+/// Pure: no clock, no filesystem, no randomness. Two calls with the same pack,
+/// base and tool list produce the same bytes, which is what makes the prompt
+/// fingerprint in `request/context` a stable identity.
+pub fn system_for_with_tools(
+    pack: Option<&agent_evolution_workbench::Workbench>,
+    base: &str,
+    tools: &[ToolSpec],
+) -> String {
     let Some(pack) = pack else {
         return base.to_string();
     };
     let mut out = format!("<!-- workbench:{} -->\n\n{}", pack.slug, pack.prompt);
+    let catalog = native_catalog(pack, tools);
+    if !catalog.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&catalog);
+    }
     if !base.trim().is_empty() {
         out.push_str("\n\n---\n\n");
         out.push_str(base);
     }
     out
+}
+
+/// The long-tail half of a search workbench, rendered from registry specs.
+///
+/// Core tools are already in the `tools` array every step, so repeating them
+/// here only spends tokens. `batch` and `tool_search` are adapter mechanics,
+/// not native tools the model should try to load. Everything else is listed
+/// with a one-line description; the model still has to load a schema before it
+/// can call one, because a name alone is not an argument contract.
+fn native_catalog(pack: &agent_evolution_workbench::Workbench, tools: &[ToolSpec]) -> String {
+    if !pack.search {
+        return String::new();
+    }
+    let mut rows: Vec<&ToolSpec> = tools
+        .iter()
+        .filter(|spec| spec.name != "batch" && spec.name != "tool_search")
+        // This catalog is the native half. MCP tools carry the `mcp__` prefix
+        // and plugin tools carry the plugin name plus `.`, so both stay behind
+        // `tool_search {"list": true}`: their set is dynamic and can be large.
+        .filter(|spec| {
+            !spec.name.starts_with(MCP_NAME_PREFIX)
+                && !spec.name.contains(bridges::PLUGIN_NAME_SEPARATOR)
+        })
+        .filter(|spec| !pack.core.iter().any(|core| core == &spec.name))
+        .filter(|spec| {
+            (pack.unrestricted() || pack.tools.iter().any(|name| name == &spec.name))
+                && !pack.deny.iter().any(|name| name == &spec.name)
+        })
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut out = String::from(
+        "## 原生工具目录\n\n\
+         这些工具不在当前 `tools` 数组里。按名字发 `tool_search` 加载完整 schema，\
+         下一步再调用；`core` 工具已经直接可用，不在这里重复。\n\n",
+    );
+    for spec in rows {
+        let description = one_line(&spec.description, 120);
+        out.push_str(&format!("- `{}` — {}\n", spec.name, description));
+    }
+    out
+}
+
+/// Collapse a description to one line and clip it on a character boundary.
+fn one_line(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let clipped: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        format!("{clipped}…")
+    } else {
+        clipped
+    }
 }
 
 // The system prompt with the repository's standing instructions and the

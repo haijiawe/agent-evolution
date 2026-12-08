@@ -1838,6 +1838,48 @@ fn required_prompt_arguments_are_named_before_the_server_is_called() {
 }
 
 #[test]
+fn a_search_pack_lists_registry_long_tail_without_core_tools() {
+    fn spec(name: &str, description: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            schema: json!({"type": "object"}),
+        }
+    }
+
+    let set = agent_evolution_workbench::builtin().expect("builtin packs");
+    let coding = set.get("coding").expect("coding");
+    let tools = vec![
+        spec("fs_read", "read a file"),
+        spec("repo_map", "Map definitions in the workspace"),
+        spec("read_pdf", "Extract text from a PDF"),
+        spec("batch", "adapter wrapper"),
+        spec("mcp__files__read", "remote file"),
+        spec("reference.echo", "plugin echo"),
+    ];
+    let prompt = system_for_with_tools(Some(coding), "base", &tools);
+    assert!(prompt.contains("## 原生工具目录"), "{prompt}");
+    assert!(prompt.contains("`repo_map` — Map definitions"), "{prompt}");
+    assert!(prompt.contains("`read_pdf` — Extract text"), "{prompt}");
+    assert!(!prompt.contains("`fs_read` —"), "{prompt}");
+    assert!(!prompt.contains("`batch` —"), "{prompt}");
+    assert!(!prompt.contains("`mcp__files__read` —"), "{prompt}");
+    assert!(!prompt.contains("`reference.echo` —"), "{prompt}");
+    assert!(
+        prompt.find("`read_pdf`").expect("read_pdf") < prompt.find("`repo_map`").expect("repo_map"),
+        "the catalog is sorted by name: {prompt}"
+    );
+    assert!(prompt.ends_with("base"), "{prompt}");
+
+    let general = set.get("general").expect("general");
+    let prompt = system_for_with_tools(Some(general), "base", &tools);
+    assert!(
+        !prompt.contains("## 原生工具目录"),
+        "a pack that advertises every schema must not pay for a catalog: {prompt}"
+    );
+}
+
+#[test]
 fn the_desktop_tool_exists_only_on_windows_full_access() {
     let cfg = Config::defaults();
     let data_dir = std::env::temp_dir();

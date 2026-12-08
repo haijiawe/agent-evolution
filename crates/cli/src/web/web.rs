@@ -864,6 +864,10 @@ struct ResidentHost {
     /// The pack and base system are kept so the host can rebuild the prompt with
     /// memory ranked against each turn's message without rebuilding the agent.
     pack: agent_evolution_workbench::Workbench,
+    /// The registry view the prompt's native-tool catalog is rendered from.
+    /// Kept beside the pack so a rebuild cannot pair a new pack with an old
+    /// catalog.
+    tool_catalog: Vec<agent_evolution_llm::ToolSpec>,
     base_system: String,
     workspace: String,
     /// The post-turn extractor, built with the same provider and model as the
@@ -909,12 +913,13 @@ impl ResidentHost {
         // Memory ranking depends on the message being answered, so the resident
         // host recomputes the prompt for this turn only. The agent keeps its
         // configured prompt; `run_with_system` takes this string for one run.
-        let system = crate::memory_prompt::system_with_memory_query(
+        let system = crate::memory_prompt::system_with_memory_query_and_tools(
             Some(&self.pack),
             &self.base_system,
             data_dir,
             &self.workspace,
             text,
+            &self.tool_catalog,
         );
         let (run, run_error) = self.agent.run_with_system(text, Some(&system));
         // A session can accumulate work while this turn ran: a background
@@ -1117,6 +1122,10 @@ impl WebRunner {
             )
         })?;
         note_diagnostics(&self.env.data_dir, &wired.notes);
+        // The catalog must come from the same registry the executor will
+        // advertise. A hand-written list would keep naming a tool this platform
+        // dropped, and the model would search for something that cannot exist.
+        let tool_catalog = wired.catalog();
         let executor = wired.executor();
         let auto_verify = (self.env.cfg.verify.after_edit
             && executor.specs().iter().any(|spec| spec.name == "verify"))
@@ -1195,11 +1204,13 @@ impl WebRunner {
         // The web surface sent no system prompt at all before workbenches existed;
         // the pack's body is the first one it sends. `system_for` keeps any base
         // prompt below a separator so neither half can be read as the other.
-        opts.system = crate::memory_prompt::system_with_memory(
+        opts.system = crate::memory_prompt::system_with_memory_query_and_tools(
             Some(pack),
             &self.env.system,
             &self.env.data_dir,
             &self.workspace,
+            "",
+            &tool_catalog,
         );
         opts.workbench = slug.clone();
 
@@ -1220,6 +1231,7 @@ impl WebRunner {
             lock: Mutex::new(()),
             workbench: slug,
             pack: pack.clone(),
+            tool_catalog,
             base_system: self.env.system.clone(),
             workspace: self.workspace.clone(),
             memory_extract: crate::memory_extract::MemoryExtractor::from_config(
@@ -2632,6 +2644,15 @@ mod tests {
             .map(|message| message.content.as_str())
             .unwrap_or("");
         assert!(system.contains("工具分两层"), "{system}");
+        assert!(system.contains("## 原生工具目录"), "{system}");
+        assert!(
+            system.contains("`repo_map` —"),
+            "the catalog must come from the registry: {system}"
+        );
+        assert!(
+            !system.contains("`fs_read` —"),
+            "core tools are already advertised and must not be repeated: {system}"
+        );
         drop(requests);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -2293,6 +2293,17 @@ fn execute_turn(
     for note in &wired.notes {
         let _ = writeln!(stderr, "agent-evolution chat: {note}");
     }
+    // The catalog is rendered from the registry this process just built, so
+    // the prompt cannot list a tool that the platform dropped. The earlier
+    // `system` is still what subagents inherit; the main turn gets the catalog.
+    let system = crate::memory_prompt::system_with_memory_query_and_tools(
+        Some(pack),
+        &opts.system,
+        &data_dir,
+        workspace,
+        prompt,
+        &wired.catalog(),
+    );
     // A workbench that asks for no tools is a conversation pack. The executor
     // would still advertise its `batch` wrapper, so the adapter must not be
     // installed at all; otherwise a pure chat turn pays for a one-tool schema.

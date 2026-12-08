@@ -42,7 +42,22 @@ pub fn system_with_memory_query(
     workspace: &str,
     query: &str,
 ) -> String {
-    let mut out = agent_evolution_runtime::wiring::system_for(pack, base);
+    system_with_memory_query_and_tools(pack, base, data_dir, workspace, query, &[])
+}
+
+/// The same prompt, with the workbench's native-tool catalog generated from the
+/// registry. A search workbench needs this: its `tools` array carries only the
+/// core set, so the prompt is the only place the model can learn which long-tail
+/// native tools exist before deciding to load one.
+pub fn system_with_memory_query_and_tools(
+    pack: Option<&agent_evolution_workbench::Workbench>,
+    base: &str,
+    data_dir: &Path,
+    workspace: &str,
+    query: &str,
+    tools: &[agent_evolution_llm::ToolSpec],
+) -> String {
+    let mut out = agent_evolution_runtime::wiring::system_for_with_tools(pack, base, tools);
     out.push_str("\n\n");
     out.push_str(TRUST_RULE);
     // A pack that grants no tools is a conversation pack. Repository
