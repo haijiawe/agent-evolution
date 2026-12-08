@@ -24,6 +24,15 @@ gate: cargo test -p agent-evolution-workbench --offline
 3. **组装是纯函数。** `missing_tools` 与 `effective_tools` 吃名字吐名字，没有时钟、
    没有文件系统、没有注册表句柄，所以「同一个包产生同一个 agent」是一条测试。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `support/` | 共享的 frontmatter 解析、文件读取、错误和引用工具 |
+| 根目录 | `pack`：读取 `WORKBENCH.md`、内置包、工具收窄 |
+
+`src/lib.rs` 只放模块清单和 re-export。
+
 ## 公开面
 
 | 项 | 是什么 |

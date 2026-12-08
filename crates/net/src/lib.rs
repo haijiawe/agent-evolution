@@ -15,19 +15,21 @@
 
 #![forbid(unsafe_code)]
 
-pub mod client;
 pub mod html;
-pub mod http;
-pub mod proxy;
-pub mod tls;
-pub mod url;
+pub mod transport;
 
-pub use client::{
+// Flat aliases keep the old `agent_evolution_net::<module>` paths working;
+// the directories are the map, not a breaking change to the public surface.
+pub use transport::{client, http, proxy, tls, url};
+
+pub use html::to_text;
+pub use transport::client::{
     read_bounded, Client, ClientOptions, Response, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT,
     MAX_REDIRECTS,
 };
-pub use html::to_text;
-pub use http::{parse_status, read_head, status_slug, Body, BodyMode, Head};
-pub use proxy::Proxy;
-pub use tls::{connect, connect_via, parse_pem_certificates, Connection, Roots, ERR_ABORTED};
-pub use url::{host_without_port, port_from_authority, Url};
+pub use transport::http::{parse_status, read_head, status_slug, Body, BodyMode, Head};
+pub use transport::proxy::Proxy;
+pub use transport::tls::{
+    connect, connect_via, parse_pem_certificates, Connection, Roots, ERR_ABORTED,
+};
+pub use transport::url::{host_without_port, port_from_authority, Url};

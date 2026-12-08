@@ -39,6 +39,15 @@ gate: cargo test -p agent-evolution-experts --offline
 - **正文是字节。** `Expert::prompt` 与 `Team::prompt` 就是文件正文原样，包括 `\r\n`、制表符、一行看起来像结束围栏的文本，以及结尾换行。任何做规范化的加载器，都会让提示与审阅者批准过的那份文件不一致。
 - **一个命名空间。** team slug 与 expert slug 共用一个命名空间，两个文件定义同一个 slug 时被拒，消息里带上两条路径。「哪一个赢」正是一份名册绝不能有的歧义。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `support/` | 共享的 frontmatter 解析、文件读取、错误和引用工具 |
+| 根目录 | `roster`：专家/团队文件怎么读成 `Set`，以及提示词怎么拼 |
+
+`src/lib.rs` 只放模块清单和 re-export。
+
 ## 公开面
 
 - `scan(&Path) -> Result<Set>`；`Set::empty()`。

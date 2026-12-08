@@ -3,11 +3,10 @@
 //! Standard library only. See `README.md` for the layer boundary and the
 //! contract this crate mirrors.
 
-mod error;
-mod frontmatter;
-mod fsio;
 mod scanner;
-mod util;
+mod support;
 
-pub use crate::error::{Error, ErrorKind, Result};
-pub use crate::scanner::{scan, Scan, Set, Skill, SkillError, SkillErrorKind};
+pub(crate) use support::{error, frontmatter, fsio, util};
+
+pub use support::error::{Error, ErrorKind, Result};
+pub use scanner::{scan, Scan, Set, Skill, SkillError, SkillErrorKind};

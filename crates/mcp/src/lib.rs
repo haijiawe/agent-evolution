@@ -14,15 +14,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-mod http;
-mod jsonrpc;
 mod process;
-#[cfg(not(windows))]
-mod process_unix;
-#[cfg(windows)]
-mod process_windows;
-mod sse;
-mod stdio;
+mod transport;
+
+pub(crate) use transport::{http, jsonrpc, sse, stdio};
 
 /// The revision this client implements.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

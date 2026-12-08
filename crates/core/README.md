@@ -25,6 +25,16 @@ gate: cargo test -p agent-evolution-core --offline
 
 所有「必须由不止一个 crate 达成一致」的东西：事件信封（33 种事件类型）、id 格式、规范 JSON 编码，以及错误词汇表。它没有任何 I/O。`parse_log` 接收一个 `&str` 并返回 `Vec<Event>`——它从不打开文件，因为一个会打开文件的读者，没法给「字节早已在手里」的 HTTP 层使用。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `contract/` | 事件信封（`event`）与 id 规则（`ids`） |
+| `encoding/` | 规范 JSON（`json`）与 base64 形状（`codec`） |
+| `primitives/` | SHA-256（`digest`）、错误词汇（`error`）、UTF-8/时钟（`text`） |
+
+`src/lib.rs` 只放模块清单和 re-export；旧的平面模块名仍由 `lib.rs` 重导出，外部路径不变。
+
 ## 公开面
 
 `Event`（v/seq/id/ts/session/turn/step/type/payload），带 `parse_line`、`from_value`、`validate`、`canonical`；`EventType` 及其 `ALL` 列表；`new_id` 与 `SessionId`；`canonical`/`canonical_line`；`Error`+`ErrorKind`+`Result`；`parse_log`，它执行单行记录看不出来的两条跨记录规则（序号连续、id 唯一）。

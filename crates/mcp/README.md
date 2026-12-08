@@ -33,6 +33,15 @@ gate: cargo test -p agent-evolution-mcp --offline
 
 一个阻塞的、基于线程的 MCP 客户端，覆盖两种传输：走子进程的 JSON-RPC 2.0（一行一个 JSON 对象）和 Streamable HTTP（POST 一份 JSON 文档，读回一份 JSON 文档或一条 SSE 流）。`Dial` 只负责连上，握手指 `initialize`。进程/会话不存在与协议版本不支持，是刻意分开的两种失败。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `process/` | 起子进程、平台树句柄（`process_unix` / `process_windows`） |
+| `transport/` | JSON-RPC 编解码（`jsonrpc`）、stdio 传输（`stdio`）、HTTP/SSE 传输（`http`、`sse`） |
+
+`src/lib.rs` 只放模块清单、公开类型和客户端循环；旧的顶层模块名由 `lib.rs` 重导出。
+
 ## 公开面
 
 `Transport::{Stdio,Http}` 与 `Server` 描述对端；`dial`/`Dial` 接收一个 `&Server` 和一个 `Arc<dyn Logger>`，返回 `Box<dyn Client>`。`Client` 有 `initialize`、`tools`、`call`、`subscribe`、`unsubscribe`、`notifications`、`close` 和 `clone_handle`（同一条连接上的第二个持有者，好让 `close` 能打断一次在飞的调用）。结果用 `ServerInfo`、`ToolDef`、`CallResult`、`Content` 和 `Notification`。`subscribe` 只在服务器声明 `resources.subscribe` 时发请求；未声明是带名字的协议错误，不是静默失败。通知按到达顺序进一个有界队列（128 条，最旧先丢；单条参数超过 64 KiB 会被替换成截断标记），`notifications()` 一次取走并清空。`Error` 是带类型的；`ErrServerGone` 与 `ErrProtocolVersion` 是两个哨兵字符串。`Logger` 接收 stderr 与诊断信息——它永远收不到协议字节。

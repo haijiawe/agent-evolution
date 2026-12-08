@@ -24,6 +24,15 @@ gate: make arch
 `compaction/summary` 事件，其 payload 用 `replaces: {from, to}` 声明它替身覆盖的范围。
 原始事件一条不删，projection 读到该事件后清空消息、只显示摘要及其后的内容。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `log/` | 唯一事实来源的写入侧：`store`、附件块 `blobs`、`fork`、压缩计划与追加 `compact` |
+| `history/` | 从日志前缀导出的只读视图：`projection`、`view`、审批跟踪 `decision` |
+
+`src/lib.rs` 只放模块清单和 re-export；旧的平面模块名仍由 `lib.rs` 重导出，外部路径不变。
+
 ## 公开面
 
 - `Store`：`open(path, Options)`, `append(&Event) -> Result<u64>`, `read_from(after_seq, f)`,

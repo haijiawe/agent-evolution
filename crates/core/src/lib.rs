@@ -1,10 +1,11 @@
 //! The frozen vocabulary every other crate shares.
 //!
-//! Six things live here, and nothing else may: the [`event`] envelope, the
-//! [`ids`] that name things, [`json`]'s canonical encoding, [`digest`]'s SHA-256,
-//! [`codec`]'s base64 shapes, and [`text`]'s UTF-8 truncation/clock. They are
-//! here because a second definition of any of them is a second truth, and the
-//! whole design of this harness rests on there being exactly one.
+//! Six things live here, and nothing else may: the [`contract::event`] envelope,
+//! the [`contract::ids`] that name things, [`encoding::json`]'s canonical
+//! encoding, [`primitives::digest`]'s SHA-256, [`encoding::codec`]'s base64
+//! shapes, and [`primitives::text`]'s UTF-8 truncation/clock. They are here
+//! because a second definition of any of them is a second truth, and the whole
+//! design of this harness rests on there being exactly one.
 //!
 //! Rules this crate keeps, and that its tests hold it to:
 //!
@@ -18,17 +19,19 @@
 
 #![forbid(unsafe_code)]
 
-pub mod codec;
-pub mod digest;
-pub mod error;
-pub mod event;
-pub mod ids;
-pub mod json;
-pub mod text;
+pub mod contract;
+pub mod encoding;
+pub mod primitives;
 
-pub use digest::{fingerprint, sha256_bytes, sha256_hex, Sha256};
-pub use error::{Error, ErrorKind, Result};
-pub use event::{Event, EventType};
-pub use ids::{new_id, SessionId};
-pub use json::canonical;
-pub use text::{now_millis, truncate_utf8};
+// Flat aliases keep the old `agent_evolution_core::<module>` paths working;
+// the directories are the map, not a breaking change to the public surface.
+pub use contract::{event, ids};
+pub use encoding::{codec, json};
+pub use primitives::{digest, error, text};
+
+pub use contract::event::{Event, EventType};
+pub use contract::ids::{new_id, SessionId};
+pub use encoding::json::canonical;
+pub use primitives::digest::{fingerprint, sha256_bytes, sha256_hex, Sha256};
+pub use primitives::error::{Error, ErrorKind, Result};
+pub use primitives::text::{now_millis, truncate_utf8};

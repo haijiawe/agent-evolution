@@ -1,0 +1,8 @@
+# session/src 的放置规则
+
+`session` 拥有唯一事实来源（只追加日志）和从它导出的视图。`src/lib.rs` 只放模块清单和 re-export。
+
+- `log/`：所有会写日志或只操作日志字节的东西。`store` 是追加/读取/锁；`blobs` 是附件块；`fork` 复制完整前缀；`compact` 生成计划并追加摘要。
+- `history/`：所有只读折叠。`projection` 把事件折成 `Snapshot`；`view` 生成会话标题和状态；`decision` 跟踪审批决定。这里不许写文件，也不许引入新的状态。
+
+旧平面模块名由 `lib.rs` 重导出，外部调用方仍可用 `agent_evolution_session::store` 等路径。新文件先判断它“写日志”还是“读日志”：写进 `log/`，读进 `history/`。

@@ -17,6 +17,15 @@ gate: cargo test -p agent-evolution-net --offline
 
 `to_text` 把 HTML 页面变成散文：丢掉从不承载文本的元素（`script`、`style`、`noscript`、`template`、`svg`、`iframe`），把块级标签变成换行，解码散文里真的会出现的实体，并折叠连续空行。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `transport/` | HTTP 客户端循环（`client`）、响应 framing（`http`）、代理（`proxy`）、TLS（`tls`）、URL 规则（`url`） |
+| 根目录 | `html`：HTML 到文本的转换，不属于传输层 |
+
+`src/lib.rs` 只放模块清单和 re-export；旧的顶层模块名由 `lib.rs` 重导出。
+
 ## 公开面
 
 `Client` 的 `get`/`post`/`post_json`/`post_json_with_headers`；`ClientOptions`（`timeout`、`max_bytes`、`user_agent`、`max_redirects`、`ca_file`、`proxy`）；`Proxy`（`parse`、`address`、`authorization`）；`Response`（`status`、`headers`、`url`、`body`、`truncated`、`text()`、`header()`、`is_success()`、`error_summary()`）；`Url`（`parse`、`join`、`origin`、`request_target`、`absolute_target`）；信任根 `Roots`；`to_text`；`status_slug`；以及给需要直接讲线格式的测试用的底层 `connect`/`connect_via`/`read_head`/`Body`。

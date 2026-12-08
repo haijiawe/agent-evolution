@@ -9,13 +9,18 @@ use std::process::{Child, Command, Stdio};
 use crate::{Error, Server};
 
 #[cfg(not(windows))]
-use crate::process_unix as platform;
+pub(crate) mod process_unix;
+#[cfg(windows)]
+pub(crate) mod process_windows;
+
 #[cfg(not(windows))]
-pub(crate) use crate::process_unix::TreeHandle;
+use process_unix as platform;
+#[cfg(not(windows))]
+pub(crate) use process_unix::TreeHandle;
 #[cfg(windows)]
-use crate::process_windows as platform;
+use process_windows as platform;
 #[cfg(windows)]
-pub(crate) use crate::process_windows::TreeHandle;
+pub(crate) use process_windows::TreeHandle;
 
 pub(crate) const BASELINE_ENV_NAMES: &[&str] = &[
     "PATH",

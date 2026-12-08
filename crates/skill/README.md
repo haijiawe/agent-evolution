@@ -23,6 +23,15 @@ gate: cargo test -p agent-evolution-skill --offline
 
 所有没能产出技能的东西都是数据：`Set::skipped` 与 `Set::warnings` 携带排好序的、给人读的原因。`Scan` 从不因为文件系统问题返回错误；`Skill::load` 会，因为一个要某个具体正文的调用方需要知道那次失败了。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `support/` | 共享的 frontmatter 解析、文件读取、错误和引用工具 |
+| 根目录 | `scanner`：扫描 `SKILL.md`、去重并构造 `Set` |
+
+`src/lib.rs` 只放模块清单和 re-export。
+
 ## 公开面
 
 `Skill { name, description, dir, path, body, files }` 是 `Clone + Debug + PartialEq`，所以渲染出来的 `Set` 可以和金样逐字节比对。`Set { skills, skipped, warnings }` 有相同的 derive。

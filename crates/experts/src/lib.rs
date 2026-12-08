@@ -42,14 +42,13 @@
 
 #![forbid(unsafe_code)]
 
-mod error;
-mod frontmatter;
-mod fsio;
 mod roster;
-mod util;
+mod support;
 
-pub use crate::error::{Error, ErrorKind, Result};
-pub use crate::roster::{prompt_for, scan, team_prompt, Expert, Set, Team, TeamMember};
+pub(crate) use support::{error, frontmatter, fsio, util};
+
+pub use support::error::{Error, ErrorKind, Result};
+pub use roster::{prompt_for, scan, team_prompt, Expert, Set, Team, TeamMember};
 
 /// The stable code strings this crate can report, for a caller that wants to
 /// document or test the whole set at once.

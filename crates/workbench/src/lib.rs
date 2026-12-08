@@ -24,13 +24,12 @@
 
 #![forbid(unsafe_code)]
 
-mod error;
-mod frontmatter;
-mod fsio;
 mod pack;
-mod util;
+mod support;
 
-pub use error::{Error, ErrorKind, Result};
+pub(crate) use support::{error, frontmatter, fsio, util};
+
+pub use support::error::{Error, ErrorKind, Result};
 pub use pack::{
     builtin, effective_tools, missing_tools, prompt_for, scan, valid_slug, CatalogEntry, Dock, Set,
     Tab, Workbench, DOCKS, KEYS, PACK_FILE, TABS,
