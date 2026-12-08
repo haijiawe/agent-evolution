@@ -431,7 +431,10 @@ struct ServerState {
     cancel: HashMap<String, CancelToken>,
     runners: HashMap<String, Arc<dyn TurnRunner>>,
     steering: HashMap<String, VecDeque<String>>,
-    deltas: HashMap<String, VecDeque<(u32, u32, String)>>,
+    /// Batched `(turn, step, text, reasoning)` advisories in arrival order.
+    /// The two strings are separate channels: a frame may carry either or both,
+    /// and never turns a thought into answer text.
+    deltas: HashMap<String, VecDeque<(u32, u32, String, String)>>,
 }
 
 struct Shared {

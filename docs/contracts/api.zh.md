@@ -500,16 +500,19 @@ opcode），`1011` 服务器失败（包括“客户端太慢”）。服务器�
 {"kind":"event","protocol":1,"event":{"v":1,"seq":16,"id":"…","ts":1794787300000,"session":"…","turn":2,"type":"tool/call","payload":{"callId":"call_03","tool":"shell","args":{"command":"go test ./..."}}}}
 ```
 
-**`delta`** ——流式助手文本，成批发送。token（词元）按 `(turn, step)` 聚合，最多每 **50 ms**
-冲刷一次（以及在一步结束时），所以客户端永远不会每 token 收到一帧：
+**`delta`** ——流式助手输出，成批发送。token（词元）按 `(turn, step)` 聚合，最多每 **50 ms**
+冲刷一次（以及在一步结束时），所以客户端永远不会每 token 收到一帧。`text` 是回答通道；
+可选的 `reasoning` 成员是模型的思考通道，绝不能并进回答：
 
 ```json
-{"kind":"delta","protocol":1,"turn":2,"step":2,"seq":15,"text":"One test fails: the loop "}
+{"kind":"delta","protocol":1,"turn":2,"step":2,"seq":16,"text":"One test fails: the loop "}
+{"kind":"delta","protocol":1,"turn":2,"step":2,"seq":16,"text":"","reasoning":"I should read the failing test first."}
 ```
 
 `seq` 是这个 delta 所属助手消息的 `seq`；某一步的 delta 会在那条 `assistant/message` 事件
 之前到达。delta 只是提示性的：权威文本是 `assistant/message` 的载荷。重连的客户端必须能
-仅凭 `event` 帧重建对话记录。
+仅凭 `event` 帧重建对话记录。`reasoning` 为空时省略，因此从不流式发送思考的服务器保持
+旧的帧形状。
 
 **`error`** ——一个可恢复的流级问题；除非 `fatal` 为 true，连接保持打开：
 
@@ -1171,9 +1174,9 @@ socket 上成立、在这个 socket 上被忘掉。`agent-evolution.v1` 被提�
 }
 ```
 
-- 一个包一条，顺序就是选择器该展示的顺序：先是内置三个（`general`、`coding`、
-  `writing`），再是扫描根加进来的。扫描根**按 slug 覆盖**：用户自己写的 `coding`
-  替换内置那个，而不会把 `general` 弄丢。
+- 一个包一条，顺序就是选择器该展示的顺序：先是内置四个（`general`、`chat`、
+  `coding`、`writing`），再是扫描根加进来的。扫描根**按 slug 覆盖**：用户自己写的
+  `coding` 替换内置那个，而不会把 `general` 弄丢。
 - `dock` 是这个工作台默认打开的面板（`none`、`files`、`terminal`、`manuscript`）；
   `tabs` 是它的停靠面允许展示的集合，除了 `dock` 为 `none` 的情形，它一定包含
   `dock`。两者都是给前端的声明，不是权限。

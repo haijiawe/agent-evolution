@@ -39,6 +39,8 @@ export interface PendingDelta {
   /** Seq of the assistant/message event this text belongs to. */
   seq: number;
   text: string;
+  /** Thinking text for the same step; kept apart from the answer. */
+  reasoning: string;
 }
 
 export type StreamStatus =
@@ -266,22 +268,25 @@ export class StreamMachine {
     if (state.needsResync) return []; // untrusted until the refetch lands
     const seq = typeof frame.seq === 'number' ? frame.seq : 0;
     const text = typeof frame.text === 'string' ? frame.text : '';
-    if (text === '') return [];
+    const reasoning = typeof frame.reasoning === 'string' ? frame.reasoning : '';
+    if (text === '' && reasoning === '') return [];
     // The authoritative event already landed: drop advisory text for it.
     if (seq <= state.lastSeq) return [];
     const key = deltaKey(frame.turn, frame.step);
     const existing = state.deltas.find((delta) => delta.key === key);
     if (existing === undefined) {
-      state.deltas.push({ key, turn: frame.turn, step: frame.step, seq, text });
+      state.deltas.push({ key, turn: frame.turn, step: frame.step, seq, text, reasoning });
       return [];
     }
     if (seq < existing.seq) return []; // stale frame, out of order
     if (seq === existing.seq) {
       existing.text += text;
+      existing.reasoning += reasoning;
     } else {
       // A new step reusing the key: the old text has no event to back it.
       existing.seq = seq;
       existing.text = text;
+      existing.reasoning = reasoning;
     }
     return [];
   }

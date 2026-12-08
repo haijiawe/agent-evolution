@@ -151,6 +151,30 @@ fn a_pack_without_tools_is_refused() {
 }
 
 #[test]
+fn search_requires_a_non_empty_core() {
+    let temp = Temp::new("search-core");
+    temp.pack(
+        "coding",
+        "---\nslug: coding\nname: Title\ntools: [\"*\"]\nsearch: true\n---\nbody\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::MissingField);
+    assert!(err.message().contains("core"));
+}
+
+#[test]
+fn core_without_search_is_refused() {
+    let temp = Temp::new("core-search");
+    temp.pack(
+        "coding",
+        "---\nslug: coding\nname: Title\ntools: [\"*\"]\ncore: [fs_read]\n---\nbody\n",
+    );
+    let err = refusal(temp.root());
+    assert_eq!(err.kind(), ErrorKind::BadToolList);
+    assert!(err.message().contains("search"));
+}
+
+#[test]
 fn tools_as_a_scalar_is_refused() {
     let temp = Temp::new("toolsscalar");
     temp.pack(
@@ -272,7 +296,7 @@ fn the_packs_shipped_in_this_tree_validate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../workbenches");
     let set = scan(&root).expect("the shipped packs must scan");
     let slugs: Vec<&str> = set.workbenches().iter().map(|p| p.slug.as_str()).collect();
-    assert_eq!(slugs, ["coding", "general", "writing"]);
+    assert_eq!(slugs, ["chat", "coding", "general", "writing"]);
     let writing = set.get("writing").expect("writing");
     assert_eq!(writing.dock, Dock::Manuscript);
     assert_eq!(writing.deny, ["shell".to_string(), "worktree".to_string()]);
@@ -346,10 +370,11 @@ fn an_overlay_replaces_only_the_slugs_it_defines() {
     let set = agent_evolution_workbench::builtin()
         .expect("builtin")
         .overlay(user);
-    // general and writing survive: a user who writes their own coding must not
-    // thereby lose the slug a session falls back to.
-    assert_eq!(set.len(), 3);
+    // general, chat and writing survive: a user who writes their own coding
+    // must not thereby lose the slug a session falls back to.
+    assert_eq!(set.len(), 4);
     assert!(set.get("general").is_some());
+    assert!(set.get("chat").is_some());
     assert!(set.get("writing").is_some());
     let coding = set.get("coding").expect("coding");
     assert_eq!(coding.prompt, "my body\n");

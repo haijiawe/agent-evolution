@@ -1,6 +1,6 @@
 # 15 — 工作台：一个会话跑在哪个能力包下
 
-**状态：** 后端已交付；前端停靠 chrome、三个包声明页、跨包的计划页、停靠状态持久化与左栏版本号已接入，见 §8。
+**状态：** 后端已交付；前端停靠 chrome、四个包声明页、跨包的计划页、停靠状态持久化与左栏版本号已接入，见 §8。
 **决策人：** 用户（2026-11-22：通用工作台照 DSH 的界面做，其余工作台再调整）。
 不取代 `docs/14-adr-terminal.md`：终端仍是一次一条命令，工作台不打开交互式终端。
 
@@ -38,8 +38,8 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 
 ## 3. 包从哪来
 
-- 内置三个（general / coding / writing）用 include_str! 编进二进制，永远可达，目录里 builtin 为 true。它们是 `workbenches/general/WORKBENCH.md` 这样的真实文件，不是代码里的字符串常量。
-- 扫描根来自配置的 workbench.roots，默认是数据目录下的 workbenches/，与技能、专家名册同一套规矩。**第一个扫出非空结果的根**按 slug 覆盖内置包，不是替换整个集合：用户自己写一个 coding，替换的是内置 coding，general 与 writing 还在。
+- 内置四个（general / chat / coding / writing）用 include_str! 编进二进制，永远可达，目录里 builtin 为 true。它们是 `workbenches/general/WORKBENCH.md` 这样的真实文件，不是代码里的字符串常量。
+- 扫描根来自配置的 workbench.roots，默认是数据目录下的 workbenches/，与技能、专家名册同一套规矩。**第一个扫出非空结果的根**按 slug 覆盖内置包，不是替换整个集合：用户自己写一个 coding，替换的是内置 coding，general、chat 与 writing 还在。
 - 读不出来的根记一条 note，指名路径与拒绝理由，然后继续下一个根。操作者写了包，就该知道它被拒绝了，而不是看着它安静消失。
 - 仓库里的 workbenches/ 是内置包的**源文件**，不是运行时扫描根。二进制装到别的机器上就没有仓库，运行时也没有「仓库根」这个概念；技能与专家名册同样只认配置根。要改内置包，把改好的包放进配置根。
 
@@ -53,6 +53,8 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 - 装配末尾再核对一次白名单里的每个名字都还在注册表里，抓的是 team / subagent 建失败的情形。
 - **包只减工具，从不授权。** 沙箱与审批仍是进程级的两个开关，deny 不是沙箱：写作包收走 shell 之后，agent 仍然能写文件，那是策略与审批管的事。
 - `--no-tools` 与过滤不冲突：它给 agent 传一个空的执行器，注册表照常装配。
+- **`search: true` + `core: [...]` 是第二层收窄**：只把 `core` 里的工具和 `tool_search` 直接广告给模型；其余工具由模型搜索命中后，在下一步追加到工具列表。`core` 必须是 `tools` 的子集，`search: true` 时不能为空；`batch` 不进入核心，也不进入搜索结果。这样工具定义的前缀在未搜索时保持稳定，搜索只增加本轮后面的工具，不会每轮按用户问题重排整个工具数组。
+- **`coding` 是这条规则的第一个使用者**：核心是文件读写、`fs_glob`/`fs_grep`、`shell`、`environment`、`verify`、`todo_write`、`present`；`repo_map`、`read_image`、`read_pdf`、`web_fetch`、`web_search`、`browser_check`、`worktree`、`lsp` 走 `tool_search`。
 
 ## 5. 提示词怎么组装
 
@@ -60,6 +62,7 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 
 - 组装结果作为**第一条模型消息**发送，并裁剪到 128 KiB 记进 `session/start` 的 system（超长时带 systemTruncated 与 systemBytes）。旧的 CLI 契约写的「不记进日志」与代码不符，这次一并纠正。
 - 每轮从包重建，从不从日志重放。所以改包影响之后的轮次，不改历史。
+- **`tools: []` 的包是纯对话包，不注入项目 `AGENTS.md`/`CLAUDE.md`。** 仓库指令描述的是怎么改这棵树；一轮纯问答既没有工具也不需要它，注入只会把两万 token 的固定开销带回来。`chat` 包就是这条规则的唯一使用者。
 - web 此前完全没有系统提示词；接上工作台之后它有了。这是一个行为变化，不是修 bug。
 
 ## 6. 会话跑在哪个包下：日志说了算
@@ -76,7 +79,8 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 | 包 | dock | tabs | 工具 |
 | --- | --- | --- | --- |
 | general | none | files, terminal | 全量 |
-| coding | files | files, terminal | 全量 |
+| chat | none | 空 | 空 |
+| coding | files | files, terminal | 核心 + `tool_search` |
 | writing | manuscript | manuscript, files | 全量减 shell、worktree |
 
 dock 是这个工作台默认打开的右栏页，tabs 是它的停靠面允许展示的集合。两者都是**给前端的声明，不是权限**：一个包声明了 terminal 不等于这个会话能跑命令。
@@ -88,7 +92,8 @@ dock 是这个工作台默认打开的右栏页，tabs 是它的停靠面允许�
 这一节按时间追加：先列已经补上的，末尾才是仍未做的；不要只看标题就把它当成一张待办清单。
 
 - **已补上的（前端阶段一/二）**（归属与逐件差异见 [16-chat-ui-port.md](16-chat-ui-port.md)）：三列外壳与受控列宽、设计令牌与亮暗主题、左栏导航、新建会话页（按包建会话）、会话头部与工作台切换器、外观设置页、右栏停靠 chrome、文件/终端/手稿三条包声明页、跨包计划页与计划摘要条、改动页的 diff + 终端双区、回合尾的本轮改动摘要与精准定位、旧 Transcript 回退路径的改动行、命令与上下文八件的接线、停靠开合/页签与右栏宽度的本地记忆、左栏版本号、自建全局浏览器页签、结构化附件与图片通路。双区里的整页终端和下区终端同属一个每会话 `TerminalStore`：一条 socket、一份日志，面板卸载不停止共享连接，路由切换才停。**仍未做**：中列对话的完整 DSH 重写（未搬项见 [16-chat-ui-port.md](16-chat-ui-port.md) §7）、词条收编。长会话 older 分页已在 `web/src/api/core/stream.ts` 实现，不再列为未做。
-- **skills 与 experts 已生效**：`pack.skills` / `pack.experts` 非空时，装配层只把列出的技能交给 `skill` 工具、只把列出的专家交给 `expert` 工具；空数组表示「不限制」，不是「全部禁用」。包名了本机没有的 slug 会在启动诊断里报出来，不会被静默当成空名册。团队只有在协调者与全部成员都被保留时才留下，避免提示词点名一个调用不到的成员。内置包三个都没有写这两个字段，因此行为不变。
+- **skills 与 experts 已生效**：`pack.skills` / `pack.experts` 非空时，装配层只把列出的技能交给 `skill` 工具、只把列出的专家交给 `expert` 工具；空数组表示「不限制」，不是「全部禁用」。包名了本机没有的 slug 会在启动诊断里报出来，不会被静默当成空名册。团队只有在协调者与全部成员都被保留时才留下，避免提示词点名一个调用不到的成员。内置包四个都没有写这两个字段，因此行为不变。
+- **`tool_search` 长尾加载已生效（coding）**：`crates/agent/src/loop/search.rs` 的 `SearchingRunner` 只广告 `core` + `tool_search`；搜索命中后在下一步追加完整 `ToolSpec`，模型直接调用，调用仍走原执行器，策略、审批与工具钩子看到的是真实工具名。`batch` 不进入核心，也不进入搜索结果；未加载的工具直接被拒，并提示先搜索。
 - 能力面报告（GET /api/control/capabilities.ts）没有加工作台段；目录走独立的 GET /api/workspace/workbenches.ts（契约 §4.24）。理由：能力面回答「本构建能不能」，目录回答「本进程提供哪些包」，读者不同，少改一处冻结契约。
 - 包不热重载：改配置根里的包要重启进程，改内置包要重新编译。
 - 工作台不改沙箱与审批，也不按工作台加载插件。

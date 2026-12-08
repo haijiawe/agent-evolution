@@ -29,11 +29,11 @@ mod support;
 
 pub(crate) use support::{error, frontmatter, fsio, util};
 
-pub use support::error::{Error, ErrorKind, Result};
 pub use pack::{
     builtin, effective_tools, missing_tools, prompt_for, scan, valid_slug, CatalogEntry, Dock, Set,
     Tab, Workbench, DOCKS, KEYS, PACK_FILE, TABS,
 };
+pub use support::error::{Error, ErrorKind, Result};
 
 /// Every refusal code this crate can produce, in enum order.
 ///
@@ -87,11 +87,21 @@ mod tests {
     #[test]
     fn the_builtin_packs_parse_and_declare_their_docks() {
         let set = builtin().expect("the compiled-in packs must parse");
-        assert_eq!(set.len(), 3);
+        assert_eq!(set.len(), 4);
         let slugs: Vec<&str> = set.workbenches().iter().map(|p| p.slug.as_str()).collect();
-        assert_eq!(slugs, ["general", "coding", "writing"]);
+        assert_eq!(slugs, ["general", "chat", "coding", "writing"]);
         assert_eq!(set.get("general").expect("general").dock, Dock::None);
+        assert_eq!(set.get("chat").expect("chat").dock, Dock::None);
+        assert!(
+            set.get("chat").expect("chat").tools.is_empty(),
+            "chat must not carry tools"
+        );
         assert_eq!(set.get("coding").expect("coding").dock, Dock::Files);
+        let coding = set.get("coding").expect("coding");
+        assert!(coding.search, "coding must load long-tail tools on demand");
+        assert!(coding.core.iter().any(|name| name == "fs_read"));
+        assert!(coding.core.iter().any(|name| name == "shell"));
+        assert!(!coding.core.iter().any(|name| name == "batch"));
         assert_eq!(set.get("writing").expect("writing").dock, Dock::Manuscript);
         for pack in set.workbenches() {
             assert!(pack.builtin);

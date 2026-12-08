@@ -1076,6 +1076,9 @@ impl WebRunner {
             ))),
         };
 
+        // A no-tool workbench must not install the executor adapter: its
+        // `batch` wrapper would still be advertised as a one-tool schema.
+        let tool_less = pack.tools.is_empty();
         let wired = crate::wiring::build(crate::wiring::BuildOptions {
             cfg: self.env.cfg.as_ref(),
             log: Some(log_path.clone()),
@@ -1118,11 +1121,21 @@ impl WebRunner {
         let auto_verify = (self.env.cfg.verify.after_edit
             && executor.specs().iter().any(|spec| spec.name == "verify"))
         .then(|| self.env.cfg.verify.only.clone());
-        let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> =
-            Some(Arc::new(ToolRunnerAdapter {
+        let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> = if tool_less {
+            None
+        } else {
+            let base: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ToolRunnerAdapter {
                 executor,
                 auto_verify,
-            }));
+            });
+            if pack.search {
+                Some(Arc::new(
+                    agent_evolution_agent::search::SearchingRunner::new(base, pack.core.clone()),
+                ))
+            } else {
+                Some(base)
+            }
+        };
 
         let slot: Arc<Mutex<Option<TurnContext>>> = Arc::new(Mutex::new(None));
         let delta_slot = Arc::clone(&slot);
@@ -1132,6 +1145,14 @@ impl WebRunner {
                 ctx.delta(turn, step, text);
             }
         });
+        let reasoning_slot = Arc::clone(&slot);
+        let on_reasoning: agent_evolution_agent::ReasoningHook =
+            Arc::new(move |turn, step, text| {
+                let live = reasoning_slot.lock().ok().and_then(|guard| guard.clone());
+                if let Some(ctx) = live {
+                    ctx.reasoning(turn, step, text);
+                }
+            });
         let steer_slot = Arc::clone(&slot);
         let steering: agent_evolution_agent::SteeringHook = Arc::new(move || {
             steer_slot
@@ -1161,6 +1182,7 @@ impl WebRunner {
         opts.hidden = Some(Arc::new(crate::context_tools::hidden_hook(&log_path)));
         opts.hooks = wired.hooks().clone();
         opts.on_delta = Some(on_delta);
+        opts.on_reasoning = Some(on_reasoning);
         opts.steering = Some(steering);
         opts.cancel = cancel.clone();
         // Same section, same resolution as the CLI turn: a config that turns the
@@ -2060,6 +2082,25 @@ mod tests {
         }
     }
 
+    /// Records every request so a test can inspect the tools and system prompt
+    /// the real wiring produced.
+    struct CapturingProvider {
+        seen: Arc<Mutex<Vec<agent_evolution_llm::Request>>>,
+        text: String,
+    }
+
+    impl Provider for CapturingProvider {
+        fn stream(
+            &self,
+            request: &agent_evolution_llm::Request,
+        ) -> Result<Box<dyn agent_evolution_llm::Stream>> {
+            self.seen.lock().expect("requests").push(request.clone());
+            Ok(Box::new(FixedStream {
+                text: Some(self.text.clone()),
+            }))
+        }
+    }
+
     /// Answers the turn with text, and the post-turn extractor with JSON. The
     /// two calls share a provider in production, so the test uses the same
     /// shape and tells them apart by the extractor's own system prompt.
@@ -2409,6 +2450,189 @@ mod tests {
             "a drained queue must be empty afterwards, saw {left:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat workbench must reach the provider with no tools and without the
+    /// repository's standing instructions. The unit test covers the prompt
+    /// function; this one covers the wiring a real web turn goes through.
+    #[test]
+    fn a_chat_session_sends_no_tools_and_no_repository_instructions() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-evolution-web-chat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::write(
+            workspace.join("AGENTS.md"),
+            "# AGENTS.md\n\nchat-must-not-see-this-project-rule",
+        )
+        .expect("agents file");
+
+        let server = Arc::new(
+            agent_evolution_server::Server::new(ServerOptions {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                version: "test".to_string(),
+                token: "test-token".to_string(),
+                ..ServerOptions::default()
+            })
+            .expect("server"),
+        );
+        let session = "web_chat_session";
+        server
+            .append_event(
+                session,
+                &Event::new(
+                    session,
+                    EventType::SESSION_START,
+                    Some(json!({ "workbench": "chat" })),
+                ),
+            )
+            .expect("session/start");
+        for typ in [EventType::TURN_START, EventType::USER_MESSAGE] {
+            let mut event = Event::new(session, typ, Some(json!({ "text": "解释一下质数" })));
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = CapturingProvider {
+            seen: Arc::clone(&seen),
+            text: "答案".to_string(),
+        };
+        let runner = WebRunner::new(
+            Arc::clone(&server),
+            Arc::new(provider),
+            String::new(),
+            "fixed-model".to_string(),
+            workspace.to_string_lossy().to_string(),
+            SandboxMode::ReadOnly,
+            WebApproveMode::Never,
+            TurnEnv {
+                cfg: Arc::new(Config::default()),
+                data_dir: dir.clone(),
+                system: String::new(),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
+            },
+        );
+        runner
+            .run_turn(&TurnContext::default(), session, "解释一下质数")
+            .expect("turn runs");
+
+        let requests = seen.lock().expect("requests");
+        let first = requests.first().expect("the turn called the provider");
+        let names: Vec<&str> = first.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert!(
+            first.tools.is_empty(),
+            "chat must not send tools: {names:?}"
+        );
+        let system = first
+            .messages
+            .first()
+            .map(|message| message.content.as_str())
+            .unwrap_or("");
+        assert!(
+            !system.contains("chat-must-not-see-this-project-rule"),
+            "chat must not receive AGENTS.md: {system}"
+        );
+        assert!(
+            system.contains("对话工作台"),
+            "chat prompt missing: {system}"
+        );
+        drop(requests);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A coding session must start with the stable core plus `tool_search`,
+    /// not with every schema the build owns.
+    #[test]
+    fn a_coding_session_starts_with_core_tools_and_tool_search() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-web-coding-search-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+
+        let server = Arc::new(
+            agent_evolution_server::Server::new(ServerOptions {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                version: "test".to_string(),
+                token: "test-token".to_string(),
+                ..ServerOptions::default()
+            })
+            .expect("server"),
+        );
+        let session = "web_coding_search";
+        server
+            .append_event(
+                session,
+                &Event::new(
+                    session,
+                    EventType::SESSION_START,
+                    Some(json!({ "workbench": "coding" })),
+                ),
+            )
+            .expect("session/start");
+        for typ in [EventType::TURN_START, EventType::USER_MESSAGE] {
+            let mut event = Event::new(session, typ, Some(json!({ "text": "看一下仓库结构" })));
+            event.turn = 1;
+            server.append_event(session, &event).expect("open turn");
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = CapturingProvider {
+            seen: Arc::clone(&seen),
+            text: "答案".to_string(),
+        };
+        let runner = WebRunner::new(
+            Arc::clone(&server),
+            Arc::new(provider),
+            String::new(),
+            "fixed-model".to_string(),
+            workspace.to_string_lossy().to_string(),
+            SandboxMode::ReadOnly,
+            WebApproveMode::Never,
+            TurnEnv {
+                cfg: Arc::new(Config::default()),
+                data_dir: dir.clone(),
+                system: String::new(),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
+            },
+        );
+        runner
+            .run_turn(&TurnContext::default(), session, "看一下仓库结构")
+            .expect("turn runs");
+
+        let requests = seen.lock().expect("requests");
+        let first = requests.first().expect("the turn called the provider");
+        let names: Vec<&str> = first.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert!(names.contains(&"fs_read"), "{names:?}");
+        assert!(names.contains(&"shell"), "{names:?}");
+        assert!(names.contains(&"tool_search"), "{names:?}");
+        assert!(!names.contains(&"repo_map"), "{names:?}");
+        assert!(!names.contains(&"web_search"), "{names:?}");
+        assert!(!names.contains(&"batch"), "{names:?}");
+        assert!(
+            names.len() < 15,
+            "coding must not advertise the whole registry: {names:?}"
+        );
+        let system = first
+            .messages
+            .first()
+            .map(|message| message.content.as_str())
+            .unwrap_or("");
+        assert!(system.contains("工具分两层"), "{system}");
+        drop(requests);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

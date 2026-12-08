@@ -63,6 +63,7 @@ fn pack(slug: &str, dock: &str, deny: &[&str]) -> agent_evolution_protocol::Work
 fn catalog() -> Vec<agent_evolution_protocol::WorkbenchInfo> {
     vec![
         pack("general", "none", &[]),
+        pack("chat", "none", &[]),
         pack("coding", "files", &[]),
         pack("writing", "manuscript", &["shell", "worktree"]),
     ]
@@ -270,13 +271,13 @@ fn the_catalog_describes_packs_and_never_publishes_their_prompts() {
         .iter()
         .map(|pack| pack["slug"].as_str().expect("slug"))
         .collect();
-    assert_eq!(slugs, vec!["general", "coding", "writing"]);
+    assert_eq!(slugs, vec!["general", "chat", "coding", "writing"]);
     for pack in packs {
         assert!(pack.get("prompt").is_none(), "prompt leaked: {pack}");
         assert!(pack.get("body").is_none(), "body leaked: {pack}");
         assert_eq!(pack["builtin"], true);
     }
-    let writing = &packs[2];
+    let writing = &packs[3];
     assert_eq!(writing["dock"], "manuscript");
     assert_eq!(writing["deny"], json!(["shell", "worktree"]));
     assert!(
@@ -326,7 +327,7 @@ fn an_unknown_pack_at_create_names_the_slugs_it_does_offer() {
     assert_eq!(value["error"]["message"], "unknown workbench");
     assert_eq!(
         value["error"]["details"]["known"],
-        json!(["general", "coding", "writing"])
+        json!(["general", "chat", "coding", "writing"])
     );
     assert_eq!(value["error"]["details"]["workbench"], "nope");
 }
@@ -369,7 +370,7 @@ fn a_switch_needs_a_key_a_slug_and_a_pack_this_server_offers() {
     assert_eq!(status, 400, "unknown slug: {value}");
     assert_eq!(
         value["error"]["details"]["known"],
-        json!(["general", "coding", "writing"])
+        json!(["general", "chat", "coding", "writing"])
     );
 
     let (status, _) = fixture.switch("s_does_not_exist", "coding", "key-missing");

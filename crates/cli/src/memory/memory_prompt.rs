@@ -45,14 +45,22 @@ pub fn system_with_memory_query(
     let mut out = agent_evolution_runtime::wiring::system_for(pack, base);
     out.push_str("\n\n");
     out.push_str(TRUST_RULE);
-    if let Some(project) = crate::instructions::block_all(workspace) {
-        out.push_str(&project);
+    // A pack that grants no tools is a conversation pack. Repository
+    // instructions describe how to change this tree; injecting them into a
+    // pure Q&A turn only adds tokens and biases the model toward acting.
+    let conversation_only = pack.map(|pack| pack.tools.is_empty()).unwrap_or(false);
+    if !conversation_only {
+        if let Some(project) = crate::instructions::block_all(workspace) {
+            out.push_str(&project);
+        }
     }
-    out.push_str(
-        "\n\nMemory: the `memory` tool is available. When the user states a durable preference, \
-         constraint, or project fact that should survive this session, store one short entry. \
-         Never store secrets, tokens, or transient task state.",
-    );
+    if !conversation_only {
+        out.push_str(
+            "\n\nMemory: the `memory` tool is available. When the user states a durable preference, \
+             constraint, or project fact that should survive this session, store one short entry. \
+             Never store secrets, tokens, or transient task state.",
+        );
+    }
     let mut entries = Vec::new();
     for (scope, workspace) in [
         (memory_scope::PROJECT, workspace),
@@ -89,9 +97,12 @@ pub fn system_with_memory_query(
              <memory>\n",
         );
         out.push_str(&lines.join("\n"));
-        out.push_str(
-            "\n</memory>\n\nUse the `memory` tool to recall more, remember a new fact, or forget one.",
-        );
+        out.push_str("\n</memory>\n");
+        if !conversation_only {
+            out.push_str(
+                "\nUse the `memory` tool to recall more, remember a new fact, or forget one.",
+            );
+        }
     }
     out
 }
@@ -172,6 +183,42 @@ mod tests {
         let prompt = system_with_memory(None, "base", &dir, "/tmp/project");
         assert!(prompt.contains("durable preference"), "{prompt}");
         assert!(prompt.contains("Never store secrets"), "{prompt}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_conversation_pack_does_not_receive_repository_instructions() {
+        let dir = scratch("conversation-pack");
+        let workspace = dir.join("workspace");
+        fs::create_dir_all(&workspace).expect("workspace");
+        fs::write(
+            workspace.join("AGENTS.md"),
+            "# AGENTS.md\n\nthis file costs tokens on every question",
+        )
+        .expect("agents file");
+        let set = agent_evolution_workbench::builtin().expect("builtin");
+        let chat = set.get("chat").expect("chat pack");
+        let prompt =
+            system_with_memory_query(Some(chat), "base", &dir, &workspace.to_string_lossy(), "");
+        assert!(!prompt.contains("project instructions"), "{prompt}");
+        assert!(
+            !prompt.contains("costs tokens on every question"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("the `memory` tool is available"),
+            "a tool-less pack must not advertise the memory tool: {prompt}"
+        );
+
+        let general = set.get("general").expect("general pack");
+        let prompt = system_with_memory_query(
+            Some(general),
+            "base",
+            &dir,
+            &workspace.to_string_lossy(),
+            "",
+        );
+        assert!(prompt.contains("project instructions"), "{prompt}");
         let _ = fs::remove_dir_all(dir);
     }
 }

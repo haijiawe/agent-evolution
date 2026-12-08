@@ -462,6 +462,8 @@ const EN_BY_ZH: Record<string, string> = {
   "Agent Evolution 本地界面": "Agent Evolution local UI",
   "通用": "General",
   "不预设行业的助手。答问题、查资料、读代码、改文件都行，右栏按需打开。": "A general-purpose assistant. Answer questions, research, read code, and edit files; the right pane opens as needed.",
+  "对话": "Chat",
+  "纯问答。不带工具，也不读仓库；要改代码、跑命令请切到通用或编程。": "Pure Q&A. No tools and no repository instructions; switch to General or Coding to edit code or run commands.",
   "编程": "Coding",
   "面向一个真实仓库的工程师。默认打开文件页，改动走读—改—验证三步。": "An engineer for a real repository. Opens the file pane by default; changes follow read–edit–verify.",
   "写作": "Writing",

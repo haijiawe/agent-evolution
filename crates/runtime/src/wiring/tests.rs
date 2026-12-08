@@ -1321,6 +1321,8 @@ fn a_workbench_expert_list_filters_the_roster_tool() {
         tabs: Vec::new(),
         tools: vec!["*".into()],
         deny: Vec::new(),
+        search: false,
+        core: Vec::new(),
         skills: Vec::new(),
         experts: vec!["api-reviewer".into()],
         model: None,

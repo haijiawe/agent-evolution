@@ -37,7 +37,7 @@ pub const DOCKS: [&str; 4] = ["none", "files", "terminal", "manuscript"];
 pub const TABS: [&str; 3] = ["files", "terminal", "manuscript"];
 
 /// Every frontmatter key this reader accepts. Closed on purpose.
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 13] = [
     "slug",
     "name",
     "description",
@@ -46,6 +46,8 @@ pub const KEYS: [&str; 11] = [
     "tabs",
     "tools",
     "deny",
+    "search",
+    "core",
     "skills",
     "experts",
     "model",
@@ -142,6 +144,11 @@ pub struct Workbench {
     pub tools: Vec<String>,
     /// Subtracted after the allow list. Deny wins over allow.
     pub deny: Vec<String>,
+    /// When true, only [`core`](Self::core) is advertised up front; the rest is
+    /// loaded on demand through `tool_search`.
+    pub search: bool,
+    /// The tools advertised directly when [`search`](Self::search) is on.
+    pub core: Vec<String>,
     /// Skill slugs this workbench asks for.
     pub skills: Vec<String>,
     /// Expert slugs this workbench asks for.
@@ -367,18 +374,20 @@ fn walk(fs: &dyn Fs, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result
     Ok(())
 }
 
-/// The three packs compiled into the binary, used when no root has any.
+/// The four packs compiled into the binary, used when no root has any.
 ///
 /// Fallible rather than panicking: these files are parsed like any other, and a
 /// broken one is a build bug that must be loud at the call site, not a panic in
-/// a library. The test suite asserts all three parse.
+/// a library. The test suite asserts all four parse.
 pub fn builtin() -> Result<Set> {
     const GENERAL: &str = include_str!("../../../workbenches/general/WORKBENCH.md");
+    const CHAT: &str = include_str!("../../../workbenches/chat/WORKBENCH.md");
     const CODING: &str = include_str!("../../../workbenches/coding/WORKBENCH.md");
     const WRITING: &str = include_str!("../../../workbenches/writing/WORKBENCH.md");
     let mut items = Vec::new();
     for (slug, text) in [
         ("general", GENERAL),
+        ("chat", CHAT),
         ("coding", CODING),
         ("writing", WRITING),
     ] {
@@ -535,6 +544,27 @@ fn optional_list(fm: &frontmatter::Frontmatter, key: &str, source: &str) -> Resu
     }
 }
 
+fn optional_bool(fm: &frontmatter::Frontmatter, key: &str, source: &str) -> Result<bool> {
+    let Some(value) = fm.get(key) else {
+        return Ok(false);
+    };
+    match value.as_str() {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(other) => Err(bad_frontmatter(
+            source,
+            format!("{key} must be true or false, but it is {other:?}"),
+        )),
+        None => Err(bad_frontmatter(
+            source,
+            format!(
+                "{key} must be a scalar true/false, but it is {}",
+                value.shape()
+            ),
+        )),
+    }
+}
+
 /// Parse and validate one pack. `dir_slug` is the directory the file sits in.
 pub(crate) fn parse_pack(
     data: &[u8],
@@ -623,6 +653,47 @@ pub(crate) fn parse_pack(
         }
     }
 
+    let search = optional_bool(&fm, "search", source)?;
+    let core = optional_list(&fm, "core", source)?;
+    for tool in &core {
+        if tool == "*" || tool == "batch" || !valid_tool_name(tool) {
+            return Err(Error::new(
+                ErrorKind::BadToolList,
+                format!(
+                    "{source}: core contains {}, which is not a directly advertised tool name; name concrete tools, not * or batch",
+                    quote(tool)
+                ),
+            ));
+        }
+    }
+    if search {
+        if core.is_empty() {
+            return Err(Error::new(
+                ErrorKind::MissingField,
+                format!(
+                    "{source}: search is true but core is empty; name the tools that stay advertised every step"
+                ),
+            ));
+        }
+        if !tools.iter().any(|tool| tool == "*")
+            && core
+                .iter()
+                .any(|want| !tools.iter().any(|have| have == want))
+        {
+            return Err(Error::new(
+                ErrorKind::BadToolList,
+                format!(
+                    "{source}: core names a tool that tools does not allow; core is a subset of tools"
+                ),
+            ));
+        }
+    } else if !core.is_empty() {
+        return Err(Error::new(
+            ErrorKind::BadToolList,
+            format!("{source}: core is set but search is false; set search: true or remove core"),
+        ));
+    }
+
     let dock_text = optional_scalar(&fm, "dock", source)?.unwrap_or_else(|| "none".to_string());
     let dock = Dock::parse(&dock_text).ok_or_else(|| {
         Error::new(
@@ -684,6 +755,8 @@ pub(crate) fn parse_pack(
         tabs,
         tools,
         deny,
+        search,
+        core,
         skills,
         experts,
         model,

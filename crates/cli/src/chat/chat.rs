@@ -2293,11 +2293,10 @@ fn execute_turn(
     for note in &wired.notes {
         let _ = writeln!(stderr, "agent-evolution chat: {note}");
     }
-    let tool_names = if opts.no_tools {
-        Vec::new()
-    } else {
-        wired.names()
-    };
+    // A workbench that asks for no tools is a conversation pack. The executor
+    // would still advertise its `batch` wrapper, so the adapter must not be
+    // installed at all; otherwise a pure chat turn pays for a one-tool schema.
+    let tool_less = opts.no_tools || pack.tools.is_empty();
     let auto_verify = (cfg.verify.after_edit
         && wired
             .executor()
@@ -2305,20 +2304,30 @@ fn execute_turn(
             .iter()
             .any(|spec| spec.name == "verify"))
     .then(|| cfg.verify.only.clone());
-    let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> = if opts.no_tools {
+    let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> = if tool_less {
         None
     } else {
-        Some(Arc::new(ToolRunnerAdapter {
+        let base: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ToolRunnerAdapter {
             executor: wired.executor(),
             auto_verify,
-        }))
-    };
-    if opts.cache_friendly {
-        let specs = if opts.no_tools {
-            Vec::new()
+        });
+        if pack.search {
+            Some(Arc::new(
+                agent_evolution_agent::search::SearchingRunner::new(base, pack.core.clone()),
+            ))
         } else {
-            wired.executor().specs()
-        };
+            Some(base)
+        }
+    };
+    let tool_names: Vec<String> = tools
+        .as_ref()
+        .map(|runner| runner.specs().into_iter().map(|spec| spec.name).collect())
+        .unwrap_or_default();
+    if opts.cache_friendly {
+        let specs = tools
+            .as_ref()
+            .map(|runner| runner.specs())
+            .unwrap_or_default();
         report_cache_prefix(&log_path, &system, &specs, stderr);
     }
 

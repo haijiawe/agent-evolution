@@ -38,7 +38,7 @@ gate: cargo test -p agent-evolution-workbench --offline
 | 项 | 是什么 |
 | --- | --- |
 | `scan(root)` | 读一棵树。root 不存在 = 空集（正常机器）；root 是文件 = 拒绝 |
-| `builtin()` | 编译进二进制的三个包。**可失败**，不 panic |
+| `builtin()` | 编译进二进制的四个包。**可失败**，不 panic |
 | `Set::get` / `workbenches` / `catalog` | 按 slug 查、按 walk 顺序列、给序列化用的纯数据视图 |
 | `prompt_for(set, slug)` | 正文原样；未知 slug 返回 None |
 | `missing_tools(pack, available)` | 包点名但本构建没有的工具。通配符时为空 |

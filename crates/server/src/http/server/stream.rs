@@ -154,20 +154,25 @@ impl Server {
             // text still arrives as an assistant/message event; losing a delta
             // never changes what is stored.
             if delta_clock.elapsed() >= delta_interval {
-                let pending: Vec<(u32, u32, u64, String)> = {
+                let pending: Vec<(u32, u32, u64, String, String)> = {
                     let mut shared = lock_state(&self.shared.state);
-                    // A delta is advisory, but its seq is not invented: it is the
-                    // last durable seq at flush time (api.md §4.8). The Go server
-                    // stamps ls.lastSeq here, too. The stream's snapshot state is
-                    // deliberately frozen at attach time, so ask the log instead.
-                    let delta_seq = self.last_seq(&state.id);
+                    // A delta is advisory, but its seq is the seq its backing
+                    // assistant/message will take, not the last durable seq. A
+                    // client that is caught up already holds `last_seq`, and the
+                    // stream machine drops any delta with `seq <= lastSeq`; using
+                    // the current last seq therefore dropped every frame until
+                    // the final event arrived. The next seq keeps the delta alive
+                    // and lets the event replace it when it lands (api.md §4.8).
+                    let delta_seq = self.last_seq(&state.id).saturating_add(1);
                     let queue = shared.deltas.entry(state.id.clone()).or_default();
                     queue
                         .drain(..)
-                        .map(|(turn, step, text)| (turn, step, delta_seq, text))
+                        .map(|(turn, step, text, reasoning)| {
+                            (turn, step, delta_seq, text, reasoning)
+                        })
                         .collect()
                 };
-                for (turn, step, seq, text) in pending {
+                for (turn, step, seq, text, reasoning) in pending {
                     let frame = DeltaFrame {
                         kind: kind::DELTA.to_string(),
                         protocol: VERSION,
@@ -175,6 +180,7 @@ impl Server {
                         step,
                         seq,
                         text,
+                        reasoning,
                     };
                     if send_ws_json(stream, &frame).is_err() {
                         return;

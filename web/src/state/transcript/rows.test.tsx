@@ -146,7 +146,7 @@ describe('RowAccumulator', () => {
   it('appends advisory deltas after the events that back them', () => {
     const accumulator = new RowAccumulator();
     accumulator.push(envelope({ type: 'assistant/message', seq: 1, payload: { text: 'partial' } }));
-    accumulator.setDeltas([{ key: '1:1', turn: 1, step: 1, seq: 2, text: 'more' }]);
+    accumulator.setDeltas([{ key: '1:1', turn: 1, step: 1, seq: 2, text: 'more', reasoning: '' }]);
     expect(accumulator.rows.map((row) => row.kind)).toEqual(['assistant', 'assistant']);
     accumulator.setDeltas([]);
     expect(accumulator.rows).toHaveLength(1);
@@ -769,10 +769,10 @@ describe('assistant/message 的思考与用量拆分', () => {
 // 一段长出来的文本，而不是一批一批并列的新行——这正是「逐字增长」看得见的那一半。
 // ---------------------------------------------------------------------------
 describe('流式 delta 行的渲染', () => {
-  function withDelta(text: string): RowAccumulator {
+  function withDelta(text: string, reasoning = ''): RowAccumulator {
     const accumulator = new RowAccumulator();
     accumulator.push(envelope({ type: 'user/message', seq: 1, payload: { text: '写一句话' } }));
-    accumulator.setDeltas([{ key: '1:1', turn: 1, step: 1, seq: 2, text }]);
+    accumulator.setDeltas([{ key: '1:1', turn: 1, step: 1, seq: 2, text, reasoning }]);
     return accumulator;
   }
 
@@ -799,6 +799,16 @@ describe('流式 delta 行的渲染', () => {
     const after = mount(<TranscriptRow row={grown} />);
     expect(after.container.textContent).toContain('逐字增长');
     after.unmount();
+  });
+
+  it('只有思考的流式 delta 也画成思考披露，而不是消失', () => {
+    const row = onlyAssistant(withDelta('', '先查日志，再回答'));
+    expect(row).toMatchObject({ text: '', reasoning: '先查日志，再回答', streaming: true });
+
+    const view = mount(<TranscriptRow row={row} />);
+    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull();
+    expect(view.container.textContent).toContain('先查日志，再回答');
+    view.unmount();
   });
 
   it('事件落地后同一条文本只出现一次，且不再是流式行', () => {

@@ -566,18 +566,23 @@ A client therefore **merges** the snapshot over the detail it read from
 {"kind":"event","protocol":1,"event":{"v":1,"seq":16,"id":"…","ts":1794787300000,"session":"…","turn":2,"type":"tool/call","payload":{"callId":"call_03","tool":"shell","args":{"command":"go test ./..."}}}}
 ```
 
-**`delta`** — streaming assistant text, batched. Tokens are aggregated per
+**`delta`** — streaming assistant output, batched. Tokens are aggregated per
 `(turn, step)` and flushed at most every **50 ms** (and on step end), so a client
-never receives one frame per token:
+never receives one frame per token. `text` is the answer channel; the optional
+`reasoning` member is the model's thinking channel and must stay out of the
+answer:
 
 ```json
-{"kind":"delta","protocol":1,"turn":2,"step":2,"seq":15,"text":"One test fails: the loop "}
+{"kind":"delta","protocol":1,"turn":2,"step":2,"seq":16,"text":"One test fails: the loop "}
+{"kind":"delta","protocol":1,"turn":2,"step":2,"seq":16,"text":"","reasoning":"I should read the failing test first."}
 ```
 
 `seq` is the `seq` of the assistant message the delta belongs to; deltas for a
 step arrive before that `assistant/message` event. Deltas are advisory: the
 authoritative text is the `assistant/message` payload. A client that reconnects
-must be able to rebuild the transcript from `event` frames alone.
+must be able to rebuild the transcript from `event` frames alone. `reasoning`
+is omitted when empty, so a server that never streams thoughts keeps the old
+frame shape.
 
 **`error`** — a recoverable stream-level problem; the connection stays open
 unless `fatal` is true:
@@ -1373,7 +1378,7 @@ The capability packs this process can run a session under. Process-wide like
 ```
 
 - One entry per pack, in the order a chooser should show them: the built-in
-  three (`general`, `coding`, `writing`) first, then whatever a scanned root
+  four (`general`, `chat`, `coding`, `writing`) first, then whatever a scanned root
   added. A scanned root **overlays by slug**: a user-written `coding` replaces
   the built-in one and does not remove `general`.
 - `dock` is the pane the workbench opens by default (`none`, `files`,

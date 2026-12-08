@@ -41,6 +41,11 @@ impl CancelToken {
 /// a lost delta is repaired by replaying the log.
 pub trait DeltaSink: Send + Sync {
     fn delta(&self, turn: u32, step: u32, text: &str);
+
+    /// Advisory thinking text. It is a separate channel from the answer: the
+    /// default no-op keeps every existing sink source-compatible, while the
+    /// WebSocket sink overrides it to send `DeltaFrame.reasoning`.
+    fn reasoning(&self, _turn: u32, _step: u32, _text: &str) {}
 }
 
 /// Text typed while a turn is running: in-memory only, never a second
@@ -65,6 +70,11 @@ impl TurnContext {
     pub fn delta(&self, turn: u32, step: u32, text: &str) {
         if let Some(sink) = &self.delta {
             sink.delta(turn, step, text);
+        }
+    }
+    pub fn reasoning(&self, turn: u32, step: u32, text: &str) {
+        if let Some(sink) = &self.delta {
+            sink.reasoning(turn, step, text);
         }
     }
     pub fn take_steering(&self) -> Vec<String> {

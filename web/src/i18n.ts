@@ -249,6 +249,8 @@ const ZH: Record<string, string> = {
   "app.title": "Agent Evolution 本地界面",
   "workbench.general.name": "通用",
   "workbench.general.description": "不预设行业的助手。答问题、查资料、读代码、改文件都行，右栏按需打开。",
+  "workbench.chat.name": "对话",
+  "workbench.chat.description": "纯问答。不带工具，也不读仓库；要改代码、跑命令请切到通用或编程。",
   "workbench.coding.name": "编程",
   "workbench.coding.description": "面向一个真实仓库的工程师。默认打开文件页，改动走读—改—验证三步。",
   "workbench.writing.name": "写作",
@@ -2111,6 +2113,7 @@ export function useLocale(): Locale {
 
 const BUILTIN_WORKBENCHES: Record<string, { name: string; description: string }> = {
   general: { name: 'workbench.general.name', description: 'workbench.general.description' },
+  chat: { name: 'workbench.chat.name', description: 'workbench.chat.description' },
   coding: { name: 'workbench.coding.name', description: 'workbench.coding.description' },
   writing: { name: 'workbench.writing.name', description: 'workbench.writing.description' },
 };

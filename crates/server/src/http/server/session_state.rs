@@ -437,7 +437,16 @@ impl DeltaSink for ServerDeltaSink {
             .deltas
             .entry(self.session.clone())
             .or_default()
-            .push_back((turn, step, text.to_string()));
+            .push_back((turn, step, text.to_string(), String::new()));
+    }
+
+    fn reasoning(&self, turn: u32, step: u32, text: &str) {
+        let mut state = lock_state(&self.state);
+        state
+            .deltas
+            .entry(self.session.clone())
+            .or_default()
+            .push_back((turn, step, String::new(), text.to_string()));
     }
 }
 

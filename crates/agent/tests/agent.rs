@@ -183,6 +183,49 @@ fn two_step_turn_golden_bytes() {
     );
 }
 
+/// Reasoning is a separate advisory channel: it reaches its hook before the
+/// answer and never lands in `result.text`.
+#[test]
+fn streams_reasoning_before_the_answer() {
+    let path = temp_log("reasoning-stream");
+    let store = open_store(&path);
+    let provider = Arc::new(ScriptedProvider::new(vec![Response::Deltas(vec![
+        Delta {
+            reasoning: "先查日志".into(),
+            ..Default::default()
+        },
+        Delta {
+            reasoning: "，再回答".into(),
+            ..Default::default()
+        },
+        Delta {
+            text: "答案".into(),
+            ..Default::default()
+        },
+        Delta {
+            stop_reason: Some("stop".into()),
+            ..Default::default()
+        },
+    ])]));
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&seen);
+    let mut opt = Options::new(provider, Arc::new(store), MODEL, SESSION, WORKSPACE);
+    opt.system = SYSTEM.into();
+    opt.clock = fixed_clock();
+    opt.on_reasoning = Some(Arc::new(move |_turn, _step, text| {
+        sink.lock().expect("reasoning lock").push(text.to_string());
+    }));
+    let agent = Agent::new(opt).expect("new agent");
+
+    let (result, error) = agent.run("看看日志");
+    assert!(error.is_none(), "turn failed: {:?}", error);
+    assert_eq!(result.text, "答案");
+    assert_eq!(
+        *seen.lock().expect("reasoning lock"),
+        vec!["先查日志", "，再回答"]
+    );
+}
+
 /// `text` keeps the whole transcript for partial rendering, but a caller that
 /// scores an answer must read `last_text`: a narration step must not poison the
 /// final answer (GAIA eval did exactly that before this field existed).

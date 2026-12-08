@@ -1111,6 +1111,7 @@ export class RowAccumulator {
         ts: 0,
         text: delta.text,
         streaming: true,
+        ...(delta.reasoning === '' ? {} : { reasoning: delta.reasoning }),
       };
       // A delta normally sits past every block, but a block whose `to` runs past
       // the head covers seqs this window has not been sent yet — including the

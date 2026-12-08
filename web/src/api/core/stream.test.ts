@@ -36,8 +36,8 @@ function snapshot(lastSeq: number): SnapshotFrame {
   return { kind: 'snapshot', protocol: PROTOCOL, lastSeq, session };
 }
 
-function delta(seq: number, turn: number, step: number, text: string): DeltaFrame {
-  return { kind: 'delta', protocol: PROTOCOL, turn, step, seq, text };
+function delta(seq: number, turn: number, step: number, text: string, reasoning = ''): DeltaFrame {
+  return { kind: 'delta', protocol: PROTOCOL, turn, step, seq, text, ...(reasoning === '' ? {} : { reasoning }) };
 }
 
 function page(from: number, to: number, lastSeq: number): EventsPage {
@@ -73,8 +73,20 @@ describe('StreamMachine ordering', () => {
     expect(m.state.deltas[0]?.text).toBe('lo there');
   });
 
-  it('drops buffered delta text once the authoritative event lands', () => {
+  it('buffers reasoning and answer text on separate fields of one step', () => {
     const m = machine();
+    m.apply({ kind: 'delta', frame: delta(1, 1, 1, '', '先想') });
+    m.apply({ kind: 'delta', frame: delta(1, 1, 1, '', '一下') });
+    expect(m.state.deltas).toHaveLength(1);
+    expect(m.state.deltas[0]?.reasoning).toBe('先想一下');
+    expect(m.state.deltas[0]?.text).toBe('');
+
+    m.apply({ kind: 'delta', frame: delta(1, 1, 1, '答案') });
+    expect(m.state.deltas[0]?.reasoning).toBe('先想一下');
+    expect(m.state.deltas[0]?.text).toBe('答案');
+  });
+
+  it('drops buffered delta text once the authoritative event lands', () => {    const m = machine();
     m.apply({ kind: 'event', frame: eventFrame(1, 'turn/start', { turn: 1 }) });
     m.apply({ kind: 'delta', frame: delta(2, 1, 1, 'partial wor') });
     expect(m.state.deltas).toHaveLength(1);

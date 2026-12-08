@@ -691,6 +691,12 @@ export interface DeltaFrame {
   /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
   seq: number;
   text: string;
+  /**
+   * Advisory thinking text for the same (turn, step). Kept separate from
+   * `text`: a thought is rendered in its own disclosure, never as the answer.
+   * Omitted when empty, so old servers stay compatible.
+   */
+  reasoning?: string;
 }
 
 /**

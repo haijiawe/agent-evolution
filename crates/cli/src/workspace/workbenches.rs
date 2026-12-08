@@ -3,7 +3,7 @@
 //! Two questions, answered in one place so `chat`, `web` and the capability
 //! panel cannot disagree about them:
 //!
-//! 1. **Which packs exist?** The three built-ins are compiled into the binary and
+//! 1. **Which packs exist?** The four built-ins are compiled into the binary and
 //!    always reachable. The first configured root that scans non-empty overlays
 //!    them by slug, so a user's own `coding` replaces the built-in one without
 //!    removing `general`. A root that cannot be read is a note naming the path and

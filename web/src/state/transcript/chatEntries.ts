@@ -224,7 +224,15 @@ export function chatFlow(rows: readonly Row[], detail: ProcessDetail): ChatFlowR
     // stopReason 是 tool_use。它读不出任何内容，而同一件事工具卡已经说清楚了
     // （DSH 也不把它画成一条消息）。留着它会在正文里多一个空气泡，还会被算进
     // 「N 条回复」——真机上是「2 条回复」配一句回答。
-    if (row.kind === 'assistant' && row.text.trim() === '') {
+    //
+    // 流式思考是唯一的例外：思考 delta 先于正文到达，正文还是空的时候它必须
+    // 能画出来，否则用户又只剩「正在思考」。最终事件落定后若仍没有正文，
+    // 这条行照旧不画，避免把「只调用工具」的步骤变成一条空气泡。
+    const streamingThought = row.kind === 'assistant'
+      && row.streaming
+      && row.reasoning !== undefined
+      && row.reasoning.trim() !== '';
+    if (row.kind === 'assistant' && row.text.trim() === '' && !streamingThought) {
       continue;
     }
     if (!rowVisibleAtDetail(row, detail)) {

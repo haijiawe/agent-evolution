@@ -42,6 +42,11 @@ use crate::tool::{EventLog, ToolResult, ToolRunner};
 pub type TextHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// Callback receiving `(turn, step, fragment)` before aggregation.
 pub type DeltaHook = Arc<dyn Fn(u32, u32, &str) + Send + Sync>;
+/// Callback receiving `(turn, step, fragment)` of the model's reasoning stream.
+///
+/// Kept beside [`DeltaHook`] instead of folded into it: a thought is not an
+/// answer, and a caller that wants one usually needs to render it elsewhere.
+pub type ReasoningHook = Arc<dyn Fn(u32, u32, &str) + Send + Sync>;
 /// Steering closure, polled before every step after the first.
 pub type SteeringHook = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
@@ -184,6 +189,9 @@ pub struct Options {
     pub steering: Option<SteeringHook>,
     pub on_text: Option<TextHook>,
     pub on_delta: Option<DeltaHook>,
+    /// Advisory reasoning stream, separate from [`Self::on_delta`]. `None`
+    /// keeps the loop exactly as it was before this channel existed.
+    pub on_reasoning: Option<ReasoningHook>,
     /// Supplies image parts for one projected message, or nothing when the
     /// caller has no bytes for it. `None` is the text-only loop this crate
     /// shipped before attachments could reach the model.
@@ -256,6 +264,7 @@ impl Options {
             steering: None,
             on_text: None,
             on_delta: None,
+            on_reasoning: None,
             attachments: None,
             hidden: None,
             hooks: crate::hooks::Hooks::none(),
@@ -2110,6 +2119,13 @@ impl Agent {
                     }
                     if !delta.reasoning.is_empty() {
                         reasoning.push_str(&delta.reasoning);
+                        if let Some(cb) = &self.opt.on_reasoning {
+                            cb(
+                                self.cur_turn.load(Ordering::SeqCst),
+                                self.cur_step.load(Ordering::SeqCst),
+                                &delta.reasoning,
+                            );
+                        }
                     }
                     if let Some(tc) = delta.tool_call {
                         agg.add(tc);

@@ -14,6 +14,8 @@ pub mod budget;
 pub mod cancel;
 #[path = "loop/repeat.rs"]
 pub mod repeat;
+#[path = "loop/search.rs"]
+pub mod search;
 #[path = "loop/tool.rs"]
 pub mod tool;
 
@@ -39,7 +41,7 @@ pub mod inbox;
 
 pub use agent::{
     pending_from_log, plan_allows, Agent, AttachmentHook, Clock, ContextBudget, DeltaHook,
-    InboxCursor, Options, PruneOptions, Pruned, RunResult, SteeringHook, TextHook,
+    InboxCursor, Options, PruneOptions, Pruned, ReasoningHook, RunResult, SteeringHook, TextHook,
     CODE_BATCH_WITH_HOOKS, CODE_PLAN_READ_ONLY, PLAN_TOOLS,
 };
 pub use cancel::{Cancel, Cause};

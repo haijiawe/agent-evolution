@@ -9,14 +9,19 @@ gate: cargo test -p agent-evolution-workbench --offline
 这里放**内置**的工作台能力包。一个工作台是一个目录，目录里一个 `WORKBENCH.md`：
 frontmatter 声明它是什么，正文就是它交给模型的系统提示词。
 
-三个包随二进制一起编译进去（`crates/workbench` 的 `builtin()`），所以一台从没建过
-`<data>/workbenches` 的机器也能启动，并且拿到的就是这三个。
+四个包随二进制一起编译进去（`crates/workbench` 的 `builtin()`），所以一台从没建过
+`<data>/workbenches` 的机器也能启动，并且拿到的就是这四个。
 
 | slug | 名字 | 默认停靠页 | 允许的页 | 工具 |
 | --- | --- | --- | --- | --- |
 | `general` | 通用 | none | files, terminal | 全量 |
-| `coding` | 编程 | files | files, terminal | 全量 |
+| `chat` | 对话 | none | 空 | 空 |
+| `coding` | 编程 | files | files, terminal | 核心 + `tool_search` |
 | `writing` | 写作 | manuscript | manuscript, files | 全量减去 `shell`、`worktree` |
+
+`coding` 用 `search: true` 和 `core: [...]` 只直接广告常用工具；其余工具由模型调用
+`tool_search` 后，在下一步加入工具列表。`core` 必须是 `tools` 的子集，`search: true`
+时不能为空；`batch` 永远不进入核心或搜索结果。
 
 ## 怎么写一个
 
@@ -27,7 +32,7 @@ frontmatter 声明它是什么，正文就是它交给模型的系统提示词�
 全部工具，而 `tools: ["*"]` 是唯一显式说「全量」的写法。
 
 其余键：`description`、`emoji`、`dock`（`none`/`files`/`terminal`/`manuscript`）、
-`tabs`、`deny`、`skills`、`experts`、`model`。**未知键会被拒绝**，因为把 `tools`
+`tabs`、`deny`、`search`、`core`、`skills`、`experts`、`model`。**未知键会被拒绝**，因为把 `tools`
 打成 `tool` 会静默变成一个不受限制的包。
 
 `dock` 不是 `none` 时必须出现在 `tabs` 里。`deny` 在 `tools` 之后减，deny 赢；

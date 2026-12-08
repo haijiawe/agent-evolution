@@ -533,6 +533,12 @@ pub struct EventFrame {
 }
 
 /// Advisory text: the authoritative text is the `assistant/message` event.
+///
+/// `reasoning` is the same advisory channel for the model's thinking stream.
+/// It is kept out of `text` so a client can render the thought in its own
+/// disclosure instead of mistaking it for the answer. An empty string is
+/// omitted on the wire, which keeps a server that never sends reasoning
+/// byte-compatible with the old frame shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeltaFrame {
     pub kind: String,
@@ -541,6 +547,8 @@ pub struct DeltaFrame {
     pub step: u32,
     pub seq: u64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

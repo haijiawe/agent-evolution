@@ -32,7 +32,7 @@ macro_rules! check {
 }
 
 #[test]
-fn all_60_wire_shapes_round_trip() {
+fn all_61_wire_shapes_round_trip() {
     let mut checked = 0usize;
 
     check!(
@@ -378,6 +378,19 @@ fn all_60_wire_shapes_round_trip() {
     );
     check!(
         checked,
+        DeltaFrame,
+        json!({
+            "kind": "delta",
+            "protocol": 1,
+            "turn": 1,
+            "step": 2,
+            "seq": 3,
+            "text": "",
+            "reasoning": "先想"
+        })
+    );
+    check!(
+        checked,
         ErrorFrame,
         json!({
             "kind": "error",
@@ -586,7 +599,7 @@ fn all_60_wire_shapes_round_trip() {
     );
 
     assert_eq!(
-        checked, 60,
+        checked, 61,
         "the wire surface grew or shrank; update this test and docs/contracts"
     );
 }

@@ -129,7 +129,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 一个会话跑在哪个能力包下，现在是日志里的事实，而不是进程启动时的一个开关：
 
-- **包是 Markdown**：`workbenches/<slug>/WORKBENCH.md`，frontmatter 声明 slug/name/description/emoji/dock/tabs/tools/deny/skills/experts/model，正文就是系统提示词，字节原样（保 CRLF）。新 crate `crates/workbench` 在 L1、只用标准库，解析是拒绝式的：读不懂就报错并指名文件与修法，因为一个漏写的 `tools:` 会让只读评审者变成能跑命令的角色。三个内置包 general/coding/writing 由 `include_str!` 编进二进制，扫描根按 slug **覆盖**而不是替换——否则用户写一个自己的 coding 就丢了 general。
+- **包是 Markdown**：`workbenches/<slug>/WORKBENCH.md`，frontmatter 声明 slug/name/description/emoji/dock/tabs/tools/deny/skills/experts/model，正文就是系统提示词，字节原样（保 CRLF）。新 crate `crates/workbench` 在 L1、只用标准库，解析是拒绝式的：读不懂就报错并指名文件与修法，因为一个漏写的 `tools:` 会让只读评审者变成能跑命令的角色。四个内置包 general/chat/coding/writing 由 `include_str!` 编进二进制，扫描根按 slug **覆盖**而不是替换——否则用户写一个自己的 coding 就丢了 general。
 - **工具装配先白名单再减 deny，deny 赢 allow**，而且过滤发生在 team/subagent 两个桥注册**之前**：那两个桥把同一个注册表交给子代理执行器，晚一步过滤，被收走的工具就会经子代理原样回来。包点名了本构建没有的工具时立刻失败并指名是哪个包要哪个工具，而不是安静地少一个能力。
 - **两个入口都接了**：`agent-evolution chat --workbench <slug>` 与 `agent-evolution web --workbench <slug>`，默认 general。每一轮都从日志重新折叠当前 slug，所以重启之后切换仍然成立；日志记着的包赢过命令行。未知 slug 是退出码 2 **且不留任何会话文件**——这条是 e2e 抓出来的，校验原本排在创建日志目录之后。
 - **服务端三条改动**：`GET /api/workspace/workbenches.ts` 交目录（**不含提示词正文**，那是作者写给模型的话，不是给浏览器的）、`POST /api/sessions` 接受可选 workbench、`POST /api/sessions/{id}/workbench` 换包（要幂等键；有一轮在跑时 409，因为那一轮已经拿着旧工具集与旧提示词；重放读回那一行记录的 body，而不是按今天的状态重算）。契约见 [api.md](contracts/api.md) §4.24/§4.25，双语。

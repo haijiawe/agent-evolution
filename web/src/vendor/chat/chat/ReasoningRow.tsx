@@ -36,8 +36,11 @@ function latestCompletedParagraphFirstLine(text: string): string {
  * Render one assistant reasoning block collapsed until the reader opens it. The
  * collapsed summary omits double-asterisk markers; expanded content renders
  * the complete Markdown with secondary typography. A streaming preview advances
- * when a paragraph's first line completes. Mode changes toggle CSS display without unmounting
- * collapsed summaries. The Body Slot receives both original and display-ready text.
+ * when a paragraph's first line completes, and falls back to the partial first
+ * line before any newline arrives — otherwise the first seconds of a thought
+ * would still show only "thinking" with no text. Mode changes toggle CSS
+ * display without unmounting collapsed summaries. The Body Slot receives both
+ * original and display-ready text.
  * @param props.text - complete or streaming reasoning text.
  * @param props.running - whether this block is the streaming tail.
  * @param props.usePresentation - live display-policy selector for this reasoning row.
@@ -61,7 +64,9 @@ export const ReasoningRow = memo(function ReasoningRow({
     const text = reasoningText(rawText)
     return { text, hidden: text !== rawText && text.trim() === '' }
   }, [rawText])
-  const summaryText = running ? latestCompletedParagraphFirstLine(text) : firstLine(text)
+  const summaryText = running
+    ? (latestCompletedParagraphFirstLine(text) || firstLine(text))
+    : firstLine(text)
   const summary = useMemo(() => summaryText.replaceAll('**', ''), [summaryText])
   const preview = usePresentation(policy => !expanded && summary !== ''
     && (running || policy.settledReasoningPreview))

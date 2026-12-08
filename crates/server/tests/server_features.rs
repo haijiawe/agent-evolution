@@ -262,6 +262,119 @@ fn write_masked_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) {
     stream.flush().expect("flush client frame");
 }
 
+/// Open an authenticated loopback session stream and consume the 101 head.
+/// The caller reads the snapshot and any backlog frames next.
+fn connect_ws(fixture: &Fixture, session: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(&fixture.addr).expect("connect ws");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    let bearer = format!("Bearer {}", fixture.token);
+    let origin = format!("http://{}", fixture.addr);
+    let upgrade = format!(
+        "GET /api/sessions/{session}/stream?after=0 HTTP/1.1\r\n\
+         Host: {}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: keep-alive, Upgrade\r\n\
+         Sec-WebSocket-Key: {key}\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         X-Agent-Evolution-Protocol: 1\r\n\
+         Origin: {origin}\r\n\
+         Authorization: {bearer}\r\n\r\n",
+        fixture.addr
+    );
+    stream.write_all(upgrade.as_bytes()).expect("send upgrade");
+
+    let mut response = Vec::new();
+    let mut byte = [0u8; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).expect("handshake byte");
+        response.push(byte[0]);
+    }
+    let head = String::from_utf8(response).expect("handshake utf8");
+    assert!(
+        head.starts_with("HTTP/1.1 101 Switching Protocols"),
+        "{head}"
+    );
+    stream
+}
+
+/// Emits one reasoning delta, holds the turn open long enough for the test to
+/// inspect the log, then emits one answer delta.
+struct DeltaRunner;
+
+impl TurnRunner for DeltaRunner {
+    fn run_turn(
+        &self,
+        context: &TurnContext,
+        _session: &str,
+        _text: &str,
+    ) -> agent_evolution_core::Result<()> {
+        context.reasoning(1, 1, "思考");
+        thread::sleep(Duration::from_millis(300));
+        context.delta(1, 1, "正文");
+        thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
+    fn cancel(&self) -> agent_evolution_core::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_delta_is_stamped_with_the_seq_its_assistant_event_will_take() {
+    let options = Options {
+        addr: "127.0.0.1:0".to_string(),
+        data_dir: unique_dir("delta-seq"),
+        version: "feature-test".to_string(),
+        poll_interval: Duration::from_millis(2),
+        delta_interval: Duration::from_millis(2),
+        new_runner: Some(Arc::new(|_| Arc::new(DeltaRunner) as Arc<dyn TurnRunner>)),
+        ..Options::default()
+    };
+    let fixture = Fixture::start(options);
+    let workspace =
+        std::env::temp_dir().join(format!("agent-evolution-delta-ws-{}", std::process::id()));
+    let session = fixture.create_session(&workspace);
+
+    let mut stream = connect_ws(&fixture, &session);
+    // Snapshot first, then the session/start backlog row.
+    let _ = read_ws_frame(&mut stream);
+    let _ = read_ws_frame(&mut stream);
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/messages"),
+        Some(&json!({ "text": "stream please" })),
+        &[("Idempotency-Key", "delta-seq-1")],
+    );
+    assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
+
+    // Skip the turn/start and user/message events; the next delta must name the
+    // seq its assistant/message will take, which is one past the durable head.
+    let mut delta: Option<Value> = None;
+    for _ in 0..12 {
+        let (op, payload) = read_ws_frame(&mut stream);
+        assert_eq!(op, 0x1, "expected a text frame");
+        let frame: Value = serde_json::from_slice(&payload).expect("frame json");
+        if frame["kind"] == "delta" {
+            delta = Some(frame);
+            break;
+        }
+    }
+    let delta = delta.expect("a delta frame must arrive before the turn ends");
+    assert_eq!(delta["reasoning"], "思考");
+    assert_eq!(delta["text"], "");
+    let durable = fixture.server.last_seq(&session);
+    assert_eq!(
+        delta["seq"].as_u64(),
+        Some(durable + 1),
+        "delta seq must be the next event seq, not the seq the client already holds"
+    );
+}
+
 #[test]
 fn websocket_snapshot_backlog_live_ping_and_close() {
     let fixture = Fixture::default();
