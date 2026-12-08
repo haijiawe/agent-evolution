@@ -359,7 +359,7 @@ Node 自己的记账对得上，也解释了钱花在哪：`rss 55.9 MB`、
 - **一次协议改动。** 帧需要一个插件 id，因为一条 stdout 流会承载好几个插件的应答。`PROTOCOL.md` 今天没有这个字段。
 
 **启用一个插件就立刻为它付费，不管有没有被调用。**
-`crates/runtime/src/wiring.rs:808-840` 在 wiring 期间加载 `plugins.enabled` 里的每个名字，因为模型在第一次请求之前就需要工具 schema，而那些 schema 来自活管道上的 `tools/list`。延迟 spawn 需要一份带失效故事的缓存工具列表；那是一个设计决策，不是疏忽，本文不做。
+`crates/runtime/src/wiring/mod.rs:808-840` 在 wiring 期间加载 `plugins.enabled` 里的每个名字，因为模型在第一次请求之前就需要工具 schema，而那些 schema 来自活管道上的 `tools/list`。延迟 spawn 需要一份带失效故事的缓存工具列表；那是一个设计决策，不是疏忽，本文不做。
 
 **这对 §2.6 有什么影响。** 建议对一两个插件仍然成立，而上面的内存列现在是它的一部分。它改变的是剩余工作的*优先级*：选 Python 而不是 TypeScript，每个插件省 11.6 MB 私有；而共享一个解释器每插件省约 12.5 MB，原生插件省 18.4 MB——所以**在这条轴上，进程架构压过语言选择**，而一个必须常驻的插件是 `exec` 或 WASM 最强的理由。
 
@@ -389,7 +389,7 @@ Node 自己的记账对得上，也解释了钱花在哪：`rss 55.9 MB`、
   `tools={n}` … is at least seven"；
 - `crates/tool/README.md:16` —— 七个名字，逐个拼出来；
 - `crates/tool/src/builtin/mod.rs:1` 与 `:21` —— 模块文档与 `all()`；
-- `crates/runtime/src/wiring.rs:14` —— "the frozen seven names"。
+- `crates/runtime/src/wiring/mod.rs:14` —— "the frozen seven names"。
 
 ## 4. 为什么事件日志不需要升版本
 
@@ -446,7 +446,7 @@ experts 77、team 48），而 `agent-evolution plugin|expert|team|market` 是 CL
 *状态（2026-11-17）：`agent-evolution-context` 已交付；Office 与文档写出器没有开始。2026-12-02 更新：Office 原生 CLI 已落地 DOCX/XLSX 读写与 PPTX 标题/要点读写，见 [27 号文档](27-general-agent-roadmap.md) §1.4。* 发出去的是 ADR 要求的那个寻址模型，之上的什么都没做：
 
 - 一个块是**一个封闭的 `seq` 区间加一份摘要**，写成一条
-  `context/compressed` 事件（`crates/context/src/block.rs`、`wire.rs`）。区间必须已经在日志里存在——块不能指向还没写下的记录——而且块不能重叠，所以"哪些块覆盖这个 seq"是单一答案而不是一条策略；
+  `context/compressed` 事件（`crates/context/src/compression/block.rs`、`wire.rs`）。区间必须已经在日志里存在——块不能指向还没写下的记录——而且块不能重叠，所以"哪些块覆盖这个 seq"是单一答案而不是一条策略；
 - **账本**把这些事件折回成区间（`ledger.rs`），这正是块能活过重启的原因：轮次之间内存里什么都不留；
 - `to_llm_messages_hiding`（`crates/agent/src/context/history.rs`）丢掉被隐藏的记录，
   **并在工具配对关系上取闭包**——隐藏一次调用也隐藏它的结果，反之亦然，因为带着一条没有对应调用的工具消息的请求，会被每个 provider 拒绝。正是这一部分，本来会让第一个长会话的用户撞上一个 400；

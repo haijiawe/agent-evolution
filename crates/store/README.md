@@ -24,6 +24,15 @@ must_not:
 gate: cargo test -p agent-evolution-store --offline
 ---
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `index/` | SQLite 索引本身：`store` 是连接与查询入口，`schema` 是表与触发器，`rebuild` 是从日志重建 |
+| `search/` | 边界消息的全文检索：`search` 是 FTS5 查询与片段，`cursor` 是游标编解码 |
+
+`src/lib.rs` 只放模块清单和 re-export；`store`、`schema`、`rebuild`、`cursor` 仍以 crate 内部模块名被引用。
+
 ## 做什么
 
 维护 `index.db`，放在 `<dataDir>/sessions/` **旁边**（绝不放在里面）。它是事件日志的缓存：`Rebuild` 在一个事务里清空它，并重新折叠每一个 `*.jsonl`，所以删掉索引再重建会还原出同样的行、同样的搜索命中。一个 WAL 模式的写连接、四个只读连接，加上 FTS5 触发器，让搜索与普通写入保持同步。

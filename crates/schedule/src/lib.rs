@@ -42,10 +42,12 @@
 
 #![forbid(unsafe_code)]
 
-mod civil;
 mod registry;
 mod rule;
-mod task;
+
+// Crate-private aliases keep `crate::civil` and `crate::task` working.
+pub(crate) use registry::task;
+pub(crate) use rule::civil;
 
 pub use civil::from_civil;
 pub use registry::Registry;

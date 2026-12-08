@@ -36,6 +36,17 @@ must_not:
 gate: cargo test -p agent-evolution-plugin --offline
 ---
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `host/` | 子进程生命周期与 JSON-RPC 连接：`host/mod.rs` 是 `Host`，`host/connection.rs` 是 stdio 读写与关闭宽限 |
+| `manifest/` | `plugin.json` 的解析与名称/运行时校验 |
+| `protocol/` | 消息、handshake、hook phase 与协议版本 |
+| `error.rs` | 插件错误的分类与可重试判断，留在根 |
+
+`src/lib.rs` 只放模块清单和 re-export；旧的 `plugin::connection` 路径由重导出保留。
+
 ## 做什么
 
 把一个外部进程变成 harness 的能力来源。插件在自己选的语言里实现 `tools/list`、
@@ -150,7 +161,7 @@ cargo run --release -p agent-evolution-plugin --example memory_cost --offline --
 
 **不要做**：不要把插件工具直接注册进 `agent-evolution-tool`——那会让 `agent-evolution-tool` 依赖宿主
 生命周期。CLI 的接线只把 `<plugin>.<tool>` 名字和 schema 交给注册表，调用时回到
-`Host`，见 `crates/runtime/src/bridges.rs` 的 `PluginTool`。
+`Host`，见 `crates/runtime/src/bridges/mod.rs` 的 `PluginTool`。
 
 ## 不要做
 

@@ -4,6 +4,8 @@
 //! user input must never be interpreted as FTS5 syntax (`" OR 1=1 --` is a
 //! search string, not an expression).
 
+pub(crate) mod cursor;
+
 use agent_evolution_core::Result;
 use rusqlite::params;
 

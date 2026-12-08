@@ -21,6 +21,16 @@ gate: cargo test -p agent-evolution-context --offline
 
 它同时也回答"我之前压缩过什么"：`Ledger::search` 在摘要里按词搜，`Ledger::covering` 给出某个 `seq` 属于哪个块。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `compression/` | 可寻址压缩区间（`block`）和它的事件 wire 形状（`wire`） |
+| `ledger/` | 区间登记、重叠检查与摘要搜索 |
+| `prune/` | 工具输出的裁剪规则（`trim`） |
+
+`src/lib.rs` 只放模块清单和 re-export；旧的 `block`/`wire` 顶层模块名仍由 `lib.rs` 重导出。
+
 ## 公开面
 
 - `Block`：`id`（32 位 hex）、`from`/`to`（闭区间 seq）、`summary`、`messages`（建立时的消息条数，仅作诊断）；`Block::new`/`with_messages`/`validate`/`covers`/`overlaps`/`span`。
@@ -30,7 +40,7 @@ gate: cargo test -p agent-evolution-context --offline
 
 ## 依赖与边界
 
-只依赖 `agent-evolution-core`（事件、错误、id）。不读日志、不读文件、不起进程、不碰模型——把块应用到历史上是调用方的事（CLI 的 `crates/runtime/src/bridges.rs` 附近），因为只有调用方手里有日志。
+只依赖 `agent-evolution-core`（事件、错误、id）。不读日志、不读文件、不起进程、不碰模型——把块应用到历史上是调用方的事（CLI 的 `crates/runtime/src/bridges/mod.rs` 附近），因为只有调用方手里有日志。
 
 三条规则都是"日志是唯一真相"的推论：
 

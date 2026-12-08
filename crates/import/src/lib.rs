@@ -12,10 +12,15 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod detect;
-pub mod error;
-pub(crate) mod jsonx;
 pub mod mapping;
 pub mod write;
+
+mod support;
+
+// Flat aliases keep the old `agent_evolution_import::error` and crate-private
+// `jsonx` paths working.
+pub use support::error;
+pub(crate) use support::jsonx;
 
 pub use detect::{detect, Detect, Source};
 pub use error::{

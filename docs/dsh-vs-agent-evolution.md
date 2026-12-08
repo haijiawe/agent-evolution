@@ -93,7 +93,7 @@ DSH 的核心抽象叫 **capability seam**，一个能力由三个角色组成�
 - **subagent provider 差异极大但接口统一**：从"新建一个子 agent"到"把一轮委派给另一个产品"，都走 `startActivation`。
 - **每个能力一个 `ctx.*` 键**：`ctx.llm`、`ctx.tools`、`ctx.sessions`、`ctx.agents`、`ctx.agentLoop`、`ctx.sandbox`、`ctx.shell`、`ctx.terminals`、`ctx.jobs`、`ctx.goals`、`ctx.workflowEngine`、`ctx.compaction`、`ctx.sessionProjections`、`ctx.webhookRuntime`、`ctx.agent-evolution`……架构文档有一张"新行为放哪里"的表，逐项指明注册到哪个键。
 
-agent-evolution 对应的是 Rust trait：`Tool`、`Provider`、`Runner`、`Sandbox`、`Policy`、`Enforcer`、`AttachmentHook`、`HiddenHook`。这些 trait 是静态分发的，靠 `Arc<dyn Trait>` 做少量动态。`crates/runtime/src/wiring.rs` 是唯一的接线处——好处是所有能力在一个文件里可见，坏处是加一条缝要改代码、重编译、重新发版。
+agent-evolution 对应的是 Rust trait：`Tool`、`Provider`、`Runner`、`Sandbox`、`Policy`、`Enforcer`、`AttachmentHook`、`HiddenHook`。这些 trait 是静态分发的，靠 `Arc<dyn Trait>` 做少量动态。`crates/runtime/src/wiring/mod.rs` 是唯一的接线处——好处是所有能力在一个文件里可见，坏处是加一条缝要改代码、重编译、重新发版。
 
 **插件的含义也不同**：
 

@@ -18,6 +18,8 @@
 //! child's exit status and race the call path for it, which is more machinery
 //! than the information is worth: the caller is about to find out anyway.
 
+pub mod connection;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

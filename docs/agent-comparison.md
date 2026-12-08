@@ -118,7 +118,7 @@ export interface AgentEventDispatch { emit; serial; waterfall }
 1. **回调 hooks**：`TextHook`/`DeltaHook`/`SteeringHook`/`AttachmentHook`/`HiddenHook`/`Clock`/
    `Cancel`，全部在 `Options` 里，编译期定型；
 2. **工具注册表**：`Arc<dyn ToolRunner>` + `agent-evolution-tool` 的 `Registry`；
-3. **接线**：`crates/runtime/src/wiring.rs` 在启动时一次性把插件/MCP/技能/团队工具接进来。
+3. **接线**：`crates/runtime/src/wiring/mod.rs` 在启动时一次性把插件/MCP/技能/团队工具接进来。
 
 **后果**：DSH 能在运行时用配置替换模型适配器、工具注册、甚至 agent loop 本身——这是它的
 "everything is a plugin"（DSH 仓库的 `docs/architecture.md`）。agent-evolution 要改变 agent 行为必须改代码、
@@ -269,7 +269,7 @@ journal / projection 等一整套；agent-evolution 的 `crates/team/src/executi
 - `compaction/summary-error` 是 waterfall，让 image-offload 等插件请求持久的输入恢复——
   监听器只有先记录进展才返回 true；后端重试前重新派生并重计价。
 
-**agent-evolution**（`crates/context/src/wire.rs`，110 行）：压缩是**一条事件**
+**agent-evolution**（`crates/context/src/compression/wire.rs`，110 行）：压缩是**一条事件**
 `context/compressed{blockId, from, to, summary, messages?}`，按 `seq` 闭区间寻址，payload
 **不复制原文**（原文已在日志前几行）。恢复侧 `history.rs` 的 `closed_hidden_set()` 做两遍
 配对闭合——隐藏一次工具调用必须带走它的结果，隐藏结果也要带走调用，否则会发出"有 tool
@@ -335,5 +335,5 @@ agent-evolution 用一条事件 + 隐藏区间做到同样的"少发旧消息"�
 - `crates/subagent/src/runner/runner.rs`（360 行）—— 单槽 Semaphore、depth 链、Approver 不继承
 - `crates/goal/src/lib.rs`（304 行）—— next_action()、轮预算语义、fold
 - `crates/team/src/execution/run.rs`（670 行）—— scope/catch_unwind/CAS claims/permits
-- `crates/context/src/wire.rs`（110 行）—— context/compressed 事件
-- `crates/runtime/src/wiring.rs` —— 静态接线（插件/MCP/技能/团队工具）
+- `crates/context/src/compression/wire.rs`（110 行）—— context/compressed 事件
+- `crates/runtime/src/wiring/mod.rs` —— 静态接线（插件/MCP/技能/团队工具）

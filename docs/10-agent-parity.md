@@ -180,7 +180,7 @@ checkpoint 重校验的 race fence**（`goal-round-driver/src/index.ts` `validRe
 **隐藏**（不是 replace），无事务、无失败恢复、无专用裁剪器。
 
 **范围**（这是最"改法"而非"加法"的一波，风险最高）：
-- `crates/context/src/wire.rs`：`context/compressed` payload 增可选 `surfaceOp`（`op:replace` +
+- `crates/context/src/compression/wire.rs`：`context/compressed` payload 增可选 `surfaceOp`（`op:replace` +
   `startSeq`/`endSeq`），保留现有"隐藏区间"为默认（向下兼容）。
 - `crates/agent/src/context/history.rs`：`to_llm_messages_hiding` 支持两种模式——"hide"（现状）与
   "replace"（用摘要 user 消息替换选中范围，保持 tool 配对闭合）。

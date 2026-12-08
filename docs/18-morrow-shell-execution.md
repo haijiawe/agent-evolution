@@ -662,7 +662,7 @@ teaches the next reader the wrong thing」。
 | 事件 | `crates/core/src/contract/event.rs`：`SESSION_RENAMED` + 进 `ALL` |
 | 契约 | `events-v1.md` 目录表加一行、「三十八」改「三十九」、新增 §4.0.18；`.zh.md` 同步 |
 | 投影 | `crates/session/src/history/projection.rs`：`renamed_to`，最后一条赢 |
-| 索引 | `crates/store/src/rebuild.rs`：改名压过第一条用户消息，重启后不变 |
+| 索引 | `crates/store/src/index/rebuild.rs`：改名压过第一条用户消息，重启后不变 |
 | 路由 | `crates/server/src/http/server.rs` 的 `handle_rename`：幂等键、422 拒空标题、重放答 200 |
 | 协议 | `RenameSessionRequest/Response`，`protocol.rs` 与 `web/src/api/core/protocol.ts` 同一次改 |
 | 前端 | 左栏双击就地编辑 → `client.renameSession()` |

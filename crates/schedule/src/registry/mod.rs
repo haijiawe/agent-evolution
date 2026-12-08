@@ -5,6 +5,8 @@
 //! session log. One file keeps the format inspectable with `cat`, and the
 //! replace-by-rename save keeps a reader from ever seeing half a list.
 
+pub(crate) mod task;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};

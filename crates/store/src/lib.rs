@@ -10,11 +10,12 @@
 
 #![forbid(unsafe_code)]
 
-mod cursor;
-mod rebuild;
-mod schema;
+mod index;
 mod search;
-mod store;
+
+// Crate-private aliases keep the old flat module paths working.
+pub(crate) use index::{schema, store};
+pub(crate) use search::cursor;
 
 pub use store::{is_bad_cursor, is_closed, Hit, Options, Query, Session, Stats, Store};
 

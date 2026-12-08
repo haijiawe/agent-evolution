@@ -105,7 +105,7 @@ DSH 的 `subagent/subagent` 有 22 个源文件；agent-evolution 的 `crates/su
 | 能力 | DSH 在哪 | agent-evolution 现状 | 状态 |
 |---|---|---|---|
 | 容量槽 `ActivationPool.reserve(capacity)` | `subagent/src/activation.ts` | `runner.rs` counting `Semaphore{capacity,free}`，`Options.max_active`（默认 1=Go 串行；>1 可并发）；超限**排队**非拒绝 | 已实现（S2 `cec20ec`） |
-| 进程外后端（another process 的子 agent） | `subagent/src/out-of-process.ts`、`manager.ts` 的 `registerProvider` | `crates/subagent/src/runner/backend.rs`：`Backend` trait + `ProcessBackend`（任意程序，stdio 一行 JSON）；`crates/subagent/src/runner/providers.rs`：`Providers` 具名注册表（重名拒 `Conflict`）；配置 `subagent.providers[{name,program,args,timeoutSecs}]` + `subagent.backend` 由 `crates/runtime/src/wiring.rs` 注册，`agent-evolution subagent providers` 列出并探测程序是否在 PATH 上 | 已实现（S5 `cae8d74` + G7 可配置多后端） |
+| 进程外后端（another process 的子 agent） | `subagent/src/out-of-process.ts`、`manager.ts` 的 `registerProvider` | `crates/subagent/src/runner/backend.rs`：`Backend` trait + `ProcessBackend`（任意程序，stdio 一行 JSON）；`crates/subagent/src/runner/providers.rs`：`Providers` 具名注册表（重名拒 `Conflict`）；配置 `subagent.providers[{name,program,args,timeoutSecs}]` + `subagent.backend` 由 `crates/runtime/src/wiring/mod.rs` 注册，`agent-evolution subagent providers` 列出并探测程序是否在 PATH 上 | 已实现（S5 `cae8d74` + G7 可配置多后端） |
 | `structured_output` 终结工具（子代理按 schema 返回） | `subagent/src/structured.ts` `STRUCTURED_OUTPUT_TOOL` | `crates/subagent/src/tool/structured.rs`：`structured_output` 工具 + `GuardedTool` + 极小校验器；`ChildRun.structured` | 已实现（W1 `5343e28`） |
 | 深度记账 `subagentDepth`（header 权威、只增不减） | `subagent/src/depth.ts` | `runner.rs` max_depth/depth 链，上限返回 `DepthExceeded`；`session/start` 写 `delegationDepth`，冷恢复按 header 取 `max(header, options)` 作权威下限（child.rs `reopen_child_log` → `ChildRun.depth` → `child_tools(child_depth)`） | 已实现 |
 | 生命周期通知（scoped dispatch + 异常隔离） | `subagent/src/lifecycle.ts`、`continuation-messages.ts` | `crates/subagent/src/runner/runner.rs` 的 `Runner::spawn`：子代理跑在后台线程，`leave_settlement` 把结算写成父日志的一条 `next-turn` inbox 消息（`crate::continuation::settlement_notice` 组装文本，含名字、最后一句、结构化结果）；槽位在**线程内** acquire，所以后台子代理与前台一样排队；`subagent` 工具加 `background: true` 暴露给模型，且与 `schema` 互斥（异步结果没有 tool/result 可落） | 已实现（G6，异步形态；无 scoped dispatch 那种订阅者隔离——那是 G2 `Dispatch` 的部分） |
@@ -131,7 +131,7 @@ interrupt、能冷恢复的子系统；agent-evolution 是一个刻意最小的�
 
 | 能力 | DSH 在哪 | agent-evolution 现状 | 状态 |
 |---|---|---|---|
-| 事件驱动 round driver（inject agents/goals/sessions） | `goal/goal-round-driver/src/index.ts` | `crates/goal/src/runtime.rs` 的 `next(Snapshot{events,claim,running}) -> Next`：六值 `NoGoal`/`Ended`/`Running`/`Superseded`/`Busy`/`Open`，每次问都从日志重算，无 `DriverState`、无订阅、无 async | 已实现（H3，形状不同：函数代替监听器） |
+| 事件驱动 round driver（inject agents/goals/sessions） | `goal/goal-round-driver/src/index.ts` | `crates/goal/src/runtime/mod.rs` 的 `next(Snapshot{events,claim,running}) -> Next`：六值 `NoGoal`/`Ended`/`Running`/`Superseded`/`Busy`/`Open`，每次问都从日志重算，无 `DriverState`、无订阅、无 async | 已实现（H3，形状不同：函数代替监听器） |
 | revision + CAS 并发防重 | 同上 `RoundIdentity{goalId,revision,round}` | `Goal.revision`、`RoundIdentity`、`CasOutcome{Written,Stale}`、`next_action_identity()`；CLI 续跑前 `append_continued_if_current` 只有 revision 一致才写 `goal/continued` | 已实现（W3 `d6c98b2`） |
 | `agent/pre-step` waterfall 上校验续跑（race fence，每 checkpoint 重校验） | 同上 `validReservation()` | `agent_evolution_goal::fence(events,&Reservation)->FenceOutcome{Valid,Ended,Stale}`（纯比较，4 单测）；CLI `goalfence::hook` 给每个 goal round 挂 `pre-step` 钩子，每步重读日志比对 revision/round/status，失配则 `hook_failed` 中止本轮（2 端到端单测） | 已实现（per-step fence） |
 | 运行中 pause/steer 打断（`goal/changed` → `agent.cancel`） | 同上 | `execute_goal` 接 Ctrl-C → `cancel_open_goal` 写 `goal/ended{reason:cancelled}`；per-step fence 也会在目标被外部结束时停轮。pause 已实现（Ctrl-C → `goal/ended{reason:cancelled}`）；**steer 已实现**（G5）：`steps()` 每步前从 `agent/inbox` 的 `next-step` 队列取消息，写成 `user/message{steering:true}` 并进入当轮请求，任何进程都可通过写队列行注入 | 已实现 |
@@ -170,7 +170,7 @@ interrupt、能冷恢复的子系统；agent-evolution 是一个刻意最小的�
 | 孤儿锁可检测（start 与 end 间崩溃留痕迹，非虚假成功） | `compaction-basic/src/region.ts` | `crates/session/src/log/compact.rs` 的 `open_compaction(store)->Option<u64>` 报出没有 `compaction/end` 的 `compaction/start`（3 个单测，含手工孤儿 start） | 已实现（C 波） |
 | `compaction/summary-error` waterfall 恢复协议 | `compaction/src/index.ts` | 摘要器报错或返回空白时写 `compaction/summary-error{reason,message}` + `compaction/end{ok:false}`，**不写 summary、不隐藏历史**，且 `compact_log` 返回 `Ok(false)` 不让整轮 turn 失败 | 已实现（C 波，方向=多给） |
 | image-offload（摘要时省略图片） | `compaction-image-offload/` | **不需要**：附件字节存在 `<dataDir>/blobs/`，事件里只有引用（`{kind,id,mediaType,bytes,…}`），摘要本身是纯文本，事件里没有可卸载的图片负载 | 等价（机制上无对象可卸） |
-| tool-result-pruner（裁剪旧工具结果） | `compaction-tool-result-pruner/` | `crates/context/src/prune.rs` 的 `prune_tool_outputs`（按阈值裁旧 tool/result 正文、保配对、UTF-8 边界） | 已实现（W4 `6150b27`） |
+| tool-result-pruner（裁剪旧工具结果） | `compaction-tool-result-pruner/` | `crates/context/src/prune/mod.rs` 的 `prune_tool_outputs`（按阈值裁旧 tool/result 正文、保配对、UTF-8 边界） | 已实现（W4 `6150b27`） |
 | tool-pairing 安全切点（按 tool call/result 内容而非 step 标记） | `compaction/src/tool-pairing.ts` | `history.rs` `closed_hidden_set()` 两遍配对闭合（同类保证，机制不同） | 已实现（等价） |
 | 摘要失败方向 | 拒绝不缩小源内容的摘要 | 失败方向是「不隐藏」（多给） | 已实现（等价，保守） |
 

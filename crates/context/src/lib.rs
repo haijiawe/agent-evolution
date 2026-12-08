@@ -26,18 +26,20 @@
 
 #![forbid(unsafe_code)]
 
-pub mod block;
+pub mod compression;
 pub mod ledger;
 pub mod prune;
-pub mod wire;
 
-pub use block::{
+// Flat aliases keep the old `agent_evolution_context::<module>` paths working.
+pub use compression::{block, wire};
+
+pub use compression::block::{
     is_bad_block, is_block_too_large, is_empty_summary, is_overlap, Block, ERR_BAD_BLOCK,
     ERR_BLOCK_TOO_LARGE, ERR_EMPTY_SUMMARY, ERR_OVERLAP, MAX_SUMMARY_BYTES,
 };
-pub use ledger::{Hit, Ledger};
-pub use prune::{prune_tool_outputs, ToolOutput, Trim};
-pub use wire::{
+pub use compression::wire::{
     context_compressed, context_compressed_with_surface, decode_surface_op, parse_block,
     parse_record, parse_surface_op, CompressedRecord, SurfaceOp, EVENT_TYPE, SURFACE_REPLACE,
 };
+pub use ledger::{Hit, Ledger};
+pub use prune::{prune_tool_outputs, ToolOutput, Trim};

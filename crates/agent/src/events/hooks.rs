@@ -28,7 +28,7 @@ use crate::ToolResult;
 pub type HookFn = Arc<dyn for<'a, 'b> Fn(&'a HookCall<'b>) -> Result<HookOutcome> + Send + Sync>;
 
 /// The closed set of phases a hook may run in. A phase outside this list is
-/// refused by name, the way `crates/plugin/src/protocol.rs` refuses an unknown
+/// refused by name, the way `crates/plugin/src/protocol/mod.rs` refuses an unknown
 /// hook phase rather than ignoring it.
 pub const HOOK_PHASES: &[&str] = &[
     "pre-step",

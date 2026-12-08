@@ -10,6 +10,15 @@ gate: cargo test -p agent-evolution-schedule --offline
 
 # agent-evolution-schedule
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `rule/` | rrule 解析与日历推进：`rule/mod.rs` 是规则引擎，`rule/civil.rs` 是公历算术 |
+| `registry/` | 任务登记与持久化：`registry/mod.rs` 是 JSON 文件读写，`registry/task.rs` 是任务与 due 形状 |
+
+`src/lib.rs` 只放模块清单和 re-export；`civil` 和 `task` 仍以 crate 内部模块名被引用。
+
 ## 做什么
 
 `agent-evolution-schedule` 拥有一件事：**一个计划任务下一次何时发生**。它解析 RFC 5545

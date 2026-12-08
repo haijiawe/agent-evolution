@@ -56,7 +56,7 @@
 
 ## crate 内的源码目录
 
-分层决定 crate 边界；功能域决定 crate 内的目录。`src/lib.rs` 只放模块清单和公开 re-export，实现按功能域收进子目录，`#[path]` 保持 `crate::<module>` 的平面路径不变。每个改过目录的 crate 在自己的 `README.md` 有目录表，在同目录 `AGENTS.md` 写新文件该放哪。
+分层决定 crate 边界；功能域决定 crate 内的目录。`src/lib.rs` 只放模块清单和公开 re-export，实现按功能域收进子目录，旧的 `crate::<module>` 平面路径用模块别名保留。每个改过目录的 crate 在自己的 `README.md` 有目录表，在同目录 `AGENTS.md` 写新文件该放哪。
 
 | crate | 源码目录 |
 | --- | --- |
@@ -78,8 +78,15 @@
 | `experts/src` | `support/`；根级 `roster.rs` |
 | `skill/src` | `support/`；根级 `scanner.rs` |
 | `workbench/src` | `support/`；根级 `pack.rs` |
+| `context/src` | `compression/`、`ledger/`、`prune/` |
+| `goal/src` | `model/`、`fold/`、`runtime/` |
+| `plugin/src` | `host/`、`manifest/`、`protocol/`；`error.rs` 是根级共用错误 |
+| `schedule/src` | `rule/`、`registry/` |
+| `store/src` | `index/`、`search/` |
+| `runtime/src` | `bridges/`、`context_tools/`、`wiring/` |
+| `import/src` | `detect/`、`mapping/`、`write/`、`support/` |
 
-原来那句“小 crate 不强行再拆”现在只适用于真正单域的 crate：`context`、`goal`、`plugin`、`schedule`、`store`、`runtime`、`import` 仍是根级平铺；`core`、`session`、`mcp`、`net`、`experts`、`skill`、`workbench` 已经有明确的第二层职责，按上表拆开。
+原来那句“小 crate 不强行再拆”已经不适用于这 14 个 crate：`core`、`session`、`mcp`、`net`、`experts`、`skill`、`workbench` 有第二层职责，`context`、`goal`、`plugin`、`schedule`、`store`、`runtime`、`import` 也已按功能域拆开。仍保持根级平铺的只剩真正单域的 crate 或文件（例如 `protocol` 的 wire 契约），它们要么一个文件就是一层，要么根下不超过 8 个 `.rs`。
 
 `archcheck` 的 `layout.*` 规则会拦住三类回退：`src/` 根下超过 8 个 `.rs`（`layout.root_files`）、空域目录（`layout.empty_dir`）、有 2 个以上源码域却缺 `AGENTS.md` 或 README `## 目录`（`layout.agents` / `layout.readme_dir`）。
 
@@ -117,7 +124,7 @@ cargo tree --offline -p agent-evolution-cli --edges normal --depth 1
 
 第一条会显示 `agent-evolution-agent` 只依赖 `agent-evolution-context`、`agent-evolution-core`、`agent-evolution-llm`、`agent-evolution-session`
 这几个内部 crate；第二条会显示 `agent-evolution-cli` 直接依赖几乎所有产品 crate。**这意味着“搬 loop”很容易，
-“搬完整产品”不是目录复制，而是要用 `crates/runtime/src/wiring.rs` 的装配层，而不是把 CLI 整个拖走。**
+“搬完整产品”不是目录复制，而是要用 `crates/runtime/src/wiring/mod.rs` 的装配层，而不是把 CLI 整个拖走。**
 
 `crates/runtime` 已经是独立的 L3 装配层；下一步是把它稳定成 `RuntimeOptions`/`Runtime` 门面。
 在门面稳定前，外部宿主可以先依赖这个 crate，但不要依赖 `agent-evolution-cli`：那会把 server、UI 相关

@@ -25,7 +25,7 @@
 | `request/context` 每步记录 `systemFingerprint`、`systemBytes`、`messages`、`tools`、`temperature`、`maxTokens`、`stop`；2026-11-29 起另加 `toolsFingerprint`（整张工具表的摘要，见 W5） | `crates/agent/src/context/payload.rs` |
 | `agent-evolution trace` 汇总 `cacheRead` / `cacheWrite` / `uncachedInput` | `crates/cli/src/chat/tracecmd.rs` |
 | Web 的回合尾巴显示 `cacheReadTokens` | `web/src/components/transcript/ChatTurnTail.tsx` |
-| 有一个**未接线**的纯计划 `prune_tool_outputs`，只在测试里被调用 | `crates/context/src/prune.rs` |
+| 有一个**未接线**的纯计划 `prune_tool_outputs`，只在测试里被调用 | `crates/context/src/prune/mod.rs` |
 
 缺的四样，正好对应第 3 节的工作项：没有能力声明、没有漂移判据、没有命中率、没有「改历史」的许可闸门。
 

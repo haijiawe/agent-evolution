@@ -22,14 +22,16 @@
 
 #![forbid(unsafe_code)]
 
-pub mod connection;
 pub mod error;
 pub mod host;
 pub mod manifest;
 pub mod protocol;
 
-pub use connection::{Connection, Stopped, CLOSE_GRACE};
+// Flat alias keeps the old `agent_evolution_plugin::connection` path working.
+pub use host::connection;
+
 pub use error::{Error, Kind, Result};
+pub use host::connection::{Connection, Stopped, CLOSE_GRACE};
 pub use host::{Host, Loaded};
 pub use manifest::{is_valid_name, Manifest, Runtime};
 pub use protocol::{

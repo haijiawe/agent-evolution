@@ -11,6 +11,8 @@
 //! "now" arrives as `after_ms`, which is what makes the occurrence table a
 //! deterministic oracle.
 
+pub(crate) mod civil;
+
 use agent_evolution_core::{Error, ErrorKind, Result};
 
 use crate::civil::{

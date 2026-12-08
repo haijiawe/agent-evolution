@@ -26,17 +26,19 @@
 
 #![forbid(unsafe_code)]
 
-pub mod domain;
-pub mod events;
 pub mod fold;
+pub mod model;
 pub mod runtime;
 
-pub use domain::{
+// Flat aliases keep the old `agent_evolution_goal::<module>` paths working.
+pub use model::{domain, events};
+
+pub use fold::{check_in, fence, fence_goal, fold, fold_and_decide, validate, CheckIn, GoalFold};
+pub use model::domain::{
     continuation_prompt, Action, CasOutcome, FenceOutcome, Goal, Reservation, RoundIdentity,
     Status, StopReason, CONTINUATION_PROMPT, DEFAULT_MAX_ROUNDS,
 };
-pub use events::{goal_continued, goal_created, goal_ended};
-pub use fold::{check_in, fence, fence_goal, fold, fold_and_decide, validate, CheckIn, GoalFold};
+pub use model::events::{goal_continued, goal_created, goal_ended};
 pub use runtime::{next, reservation_to_open, Next, Snapshot};
 
 #[cfg(test)]

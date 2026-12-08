@@ -47,7 +47,7 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 
 顺序是：本构建注册的工具 → 按 tools 白名单收窄（["*"] 等于全量）→ 按 deny 减。**deny 赢 allow**。
 
-- 过滤发生在 team 与 subagent 两个桥注册**之前**（`crates/runtime/src/wiring.rs`）。那两个桥把同一个注册表交给子代理执行器，晚过滤等于被 deny 的工具经子代理原样回来。
+- 过滤发生在 team 与 subagent 两个桥注册**之前**（`crates/runtime/src/wiring/mod.rs`）。那两个桥把同一个注册表交给子代理执行器，晚过滤等于被 deny 的工具经子代理原样回来。
 - 包点名了本构建没有的工具，这一轮**直接失败**，文案形如 workbench "coding" requires tool "exec", which this build does not provide。不静默少给：一个永远失败的工具比一个缺了的工具更难发现。
 - goal 模式有一个例外：`goal_end` 即使不在白名单里也追加回来，并记一条 note。目标模式下没有它就收不了尾，而「收不了尾」比「多一个工具」更坏。
 - 装配末尾再核对一次白名单里的每个名字都还在注册表里，抓的是 team / subagent 建失败的情形。

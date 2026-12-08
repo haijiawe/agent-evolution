@@ -158,7 +158,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 参考实现（DSH）的 `executeToolBatch` 会按每个工具的执行模式分组、默认 10 路并发；agent-evolution 原本 `run_tools` 严格一条一条跑。补的方式不是把并发当成默认，而是让**工具自己声明**能不能重叠：
 
-- **声明面**：`crates/tool/src/boundary/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/loop/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring.rs` 的 `ExecutorRunner`、`crates/cli/src/chat/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
+- **声明面**：`crates/tool/src/boundary/contract.rs` 的 `Tool::parallel_safe()` 默认 `false`，`crates/agent/src/loop/tool.rs` 的 `ToolRunner::parallel_safe(name)` 也默认 `false`——未声明即不许重叠，这是唯一诚实的默认。`Registry::parallel_safe` 对未知名返回 `false`（fail closed），`Executor::parallel_safe` 转发给三个真实适配器（`crates/runtime/src/wiring/mod.rs` 的 `ExecutorRunner`、`crates/cli/src/chat/chat.rs` 的 `ToolRunnerAdapter`、`crates/subagent/src/runner/runner.rs` 的 `ChildToolRunner`）。只有七个纯观察工具答 `true`：`fs_read`/`fs_glob`/`fs_grep`/`read_image`/`read_pdf`/`web_fetch`/`web_search`；写工具（`fs_write`/`fs_edit`/`shell`/`todo_write`/`present`/`worktree`）全部保持 `false`。
 - **调度**：`crates/agent/src/loop/agent.rs` 的 `run_tools` 把**连续**的 safe 调用切段交给新方法 `run_group`，后者按 `Options::max_parallel`（新常量 `DEFAULT_MAX_PARALLEL = 10`）`chunks` 分块，每块用 `std::thread::scope` 起线程、再按句柄顺序 `join`。不安全的调用是屏障：它两侧的调用不会重叠，所以「写之后读」的顺序一定成立。
 - **顺序是契约不是副产品**：结果按**调用顺序**落日志，而不是完成顺序。有一条测试专门钉这件事（慢 200ms / 中 40ms / 快 1ms 三个读，完成顺序是倒的，日志里的 `callId` 仍是 `slow,fast,fastest`）。
 - **任一条返回错误时**：同组里已经发出的调用不撤回（只有只读工具会被标成 safe，所以代价是「多发了几次读」）；工具 panic 只让那一条变成 `Refused`，不带走整轮。审批仍是串行的——`Approver` 在调用线程上问人，并行组里混进需要审批的调用时它自己排队。
@@ -291,7 +291,7 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 第一次动手改东西之前先读这些。每一条都是真实事故，不是抽象警告。
 
 1. **永远不要用 PowerShell 字符串插值去构造 Rust 或 Markdown 字符串。** 那里反引号和反斜杠是转义符，而且损伤是静默的：一个孤立的 CR、BEL（`0x07`）或 FF（`0x0C`）曾经落进 `agent.rs` 和 `cli/lib.rs` 的注释里，还活过了 fmt、clippy 和 review，因为 `clippy` 不检查那些字节。用编辑器工具或脚本文件。怀疑就查：`Select-String -Pattern '[\x00-\x08\x0b\x0c\x0e-\x1f]' -Path crates -Recurse`。
-2. **Linux 上的 `ETXTBSY`。** 只要有*任何*进程以写方式打开着文件，`exec` 就会被拒，而兄弟线程的 `fork` 会在 `exec` 之前的那一瞬继承写者的描述符。`crates/plugin/src/connection.rs` 里的 `spawn_retrying_busy` 会重试一秒。同样的形状会出现在任何"刚写完二进制就立刻运行"的地方。
+2. **Linux 上的 `ETXTBSY`。** 只要有*任何*进程以写方式打开着文件，`exec` 就会被拒，而兄弟线程的 `fork` 会在 `exec` 之前的那一瞬继承写者的描述符。`crates/plugin/src/host/connection.rs` 里的 `spawn_retrying_busy` 会重试一秒。同样的形状会出现在任何"刚写完二进制就立刻运行"的地方。
 3. **不是 bug 的并行测试抖动。** `agent-evolution-mcp --test http` 与 `agent-evolution-ws --lib` 在 `check.ps1` 里可能失败（端口竞争），单独跑就过。在"修"它们之前先重跑。靠放松断言来修抖动，就是真实回归混进来的方式。
 4. **`Event::new` 会把 `seq = 0` 留下来。** 你手写的日志必须自己给密集的 `seq`、32 位十六进制的 `id` 和毫秒级 `ts`，否则读取器会报 `not dense`，测试看起来像"记录从来没被写下来"。
 5. **`Config::load` 不调用 `validate`。** 负值与自相矛盾的测试必须显式调 `cfg.validate()`。

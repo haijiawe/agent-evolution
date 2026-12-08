@@ -13,7 +13,7 @@
 | 事件日志 v1 | [contracts/events-v1.md](contracts/events-v1.md) | 信封、`seq`、`turn`、时间戳与各事件载荷；读取器必须能重放旧日志 |
 | CLI 文本与退出码 | [contracts/cli.md](contracts/cli.md) | 命令名、帮助文本的可解析部分、`0/1/2/130` 的含义 |
 | HTTP / WebSocket | [contracts/api.md](contracts/api.md) | 路径、状态码、帧形状；前端和外部客户端按它写 |
-| 插件协议 | `crates/plugin/src/protocol.rs` 的 `PROTOCOL_VERSION` | 当前为 `1`；握手、请求/响应、错误码和工具描述都在这个版本内 |
+| 插件协议 | `crates/plugin/src/protocol/mod.rs` 的 `PROTOCOL_VERSION` | 当前为 `1`；握手、请求/响应、错误码和工具描述都在这个版本内 |
 | 技能与工作台 | `agent-evolution-skill`、`agent-evolution-workbench` | `SKILL.md` 的 frontmatter、目录发现顺序、工作台 `workbench.json` 的字段 |
 | 市场包 | `agent-evolution-market` 的 bundle 格式 | `agent-evolution market pack` 产出的目录/清单可被 `install` 读取；安装只落文件，不执行代码 |
 

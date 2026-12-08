@@ -11,6 +11,14 @@ must_not:
 gate: cargo run -q -p archcheck --offline
 ---
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `bridges/` | 把 MCP、插件、子代理等能力桥成工具 |
+| `context_tools/` | 上下文压缩/检索暴露给模型的工具 |
+| `wiring/` | `build` 装配层：选项、MCP 认证、已接线工具的汇总 |
+
 ## 做什么
 
 这里是可复用 agent runtime 的装配层。CLI 仍然拥有命令、OAuth 登录和 memory 的

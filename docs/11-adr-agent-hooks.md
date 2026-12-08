@@ -40,7 +40,7 @@
 
 只要装了至少一个钩子（`Hooks` 目前不区分相位，因此对 `before_turn`-only 的插件也保守适用），`batch` 不再出现在请求的工具表里，`run_tools` 也会把一条迟到的 `batch` 调用写成 `hook_batch_unavailable` 的结果。原因不是保守，而是结构性的：`batch` 由执行器在内部展开，子调用不经过 agent 层的 `pre-tool` / `post-tool`；允许它等于给插件留了一条绕过否决和脱敏的路。要批量执行的模型必须逐个调用工具，这样每一个调用都有一条可审计的 `tool/call` 与钩子机会。
 
-不加别的阶段。这个封闭集合只住在一个地方（`crates/agent` 的 hook 模块，五个名字），集合之外的阶段会按名字被拒，就像 `crates/plugin/src/protocol.rs` 已经在拒绝 `"during_breakfast"` 那样。插件协议只承认其中三个（`before_turn`、`before_tool`、`after_tool`），因为 `request` 与 `request-error` 是宿主传输策略的缝，不是插件要表达的东西。
+不加别的阶段。这个封闭集合只住在一个地方（`crates/agent` 的 hook 模块，五个名字），集合之外的阶段会按名字被拒，就像 `crates/plugin/src/protocol/mod.rs` 已经在拒绝 `"during_breakfast"` 那样。插件协议只承认其中三个（`before_turn`、`before_tool`、`after_tool`），因为 `request` 与 `request-error` 是宿主传输策略的缝，不是插件要表达的东西。
 
 ## 3. 为什么用 Rust 写、放在 `agent-evolution-agent` 里而不是新开 crate
 

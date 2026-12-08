@@ -88,7 +88,7 @@ Go 树定义过的东西现在冻结在 `docs/contracts/` 与 `tests/` 下的语
 不要从仓库根递归读所有文件，也不要一次把所有 crate 塞进上下文。按边界读，读到的每个结论都落到 `file:line`：
 
 1. 先读本页的「三条法则」「东西都在哪」「我要加东西，该放哪」，再看 `architecture.yaml` 和 `docs/README.md`。它们分别回答“不能违反什么”“边界在哪”“文档从哪进”。
-2. 服务端和 CLI 从入口读：`crates/cli/src/lib.rs` 的 `run`/`USAGE`，`crates/server/src/http/routes.rs` 的路由声明，`crates/server/src/http/server.rs` 的实际 `handle_api`，以及 `crates/runtime/src/wiring.rs` 的工具装配。
+2. 服务端和 CLI 从入口读：`crates/cli/src/lib.rs` 的 `run`/`USAGE`，`crates/server/src/http/routes.rs` 的路由声明，`crates/server/src/http/server.rs` 的实际 `handle_api`，以及 `crates/runtime/src/wiring/mod.rs` 的工具装配。
 3. 会话事实从事件定义读到存储和回合循环：`crates/core/src/contract/event.rs` -> `crates/session/src/lib.rs`（配合 `crates/session/src/log/compact.rs` / `crates/session/src/history/projection.rs`）-> `crates/agent/src/loop/agent.rs`（配合 `history.rs`/`tool.rs`）。协议改动同时看 `crates/protocol/src/protocol.rs` 和 `web/src/api/core/protocol.ts`。
 4. Web 从 `web/src/main.tsx` -> `App.tsx` -> `components/session/SessionView.tsx` -> `session/SessionHeader`、`session/TaskBar`、`session/Composer`、`transcript/Transcript` 读；目录职责先读 `web/src/components/AGENTS.md` 与 `web/src/components/README.md`。`#/morrow` 预览从 `web/src/morrow/shell/MorrowPreviewPage.tsx` 进，目录见 `web/src/morrow/README.md`。样式在 `web/src/styles/`（目录见 `web/src/styles/README.md`；全局入口仍是 `web/src/styles.css`）和组件旁的 CSS；API 客户端在 `web/src/api/`（目录见 `web/src/api/README.md`），状态在 `web/src/state/`（目录见 `web/src/state/README.md`）。
 5. 测试是契约：先看 `tests/conformance/cases/` 和对应 crate 的 `tests/`；不要改用例迁就实现。改动完成以 `check.ps1` 或对应门禁为准。

@@ -23,6 +23,17 @@ gate: cargo test -p agent-evolution-import --offline
 
 # crates/import
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `detect/` | 识别旧目录与 session 格式，不写文件 |
+| `mapping/` | 把旧记录映射成 `Plan`，不写文件 |
+| `write/` | 把 `Plan` 落成 v1 日志，唯一有副作用的一步 |
+| `support/` | `error` 错误码与 `jsonx` 旧格式 JSON 读取 |
+
+`src/lib.rs` 只放模块清单和 re-export；`import::error` 仍是公开路径。
+
 ## 做什么
 
 把旧项目（TypeScript 版 agent-evolution）的会话日志 `session[.vN].jsonl` 一次性转换成

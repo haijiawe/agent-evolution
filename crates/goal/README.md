@@ -21,6 +21,16 @@ gate: cargo test -p agent-evolution-goal --offline
 
 `goal/continued` 在那一轮**开跑之前**写。代价昂贵的东西要被记在账上，而不是等它花完了才记。
 
+## 目录
+
+| 目录 | 放什么 |
+| --- | --- |
+| `model/` | 目标本身：`domain` 定义状态与不变量，`events` 定义三种 `goal/*` 事件的 wire 形状 |
+| `fold/` | `log -> Goal` 的状态机，以及围绕它的竞态围栏 |
+| `runtime/` | `(log, liveness) -> Next` 的纯决策，供宿主驱动下一轮 |
+
+`src/lib.rs` 只放模块清单和 re-export；旧的 `goal::domain`、`goal::events` 路径由重导出保留。
+
 ## 三层
 
 H3 起分成三块，各管一件事：
