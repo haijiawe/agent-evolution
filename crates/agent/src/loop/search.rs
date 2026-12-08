@@ -20,6 +20,42 @@ pub const SEARCH_TOOL: &str = "tool_search";
 /// At most this many tools are loaded by one search.
 const MAX_RESULTS: usize = 5;
 
+/// Chinese capability words for the built-in tools. They are search aliases,
+/// not wire names: the model still calls `repo_map`, but a query like
+/// `仓库结构` can find it without relying on the model to translate first.
+fn aliases_for(name: &str) -> &'static [&'static str] {
+    match name {
+        "repo_map" => &["仓库结构", "代码地图", "项目结构", "符号表"],
+        "read_image" => &["看图", "图片", "截图", "图像"],
+        "read_pdf" => &["PDF", "PDF文档", "文档"],
+        "read_media" => &["音视频", "媒体", "视频", "音频"],
+        "web_fetch" => &["抓网页", "网页内容", "读取网页", "链接"],
+        "web_search" => &["联网搜索", "网络搜索", "搜索", "查资料"],
+        "browser_check" => &["浏览器", "打开网页", "网页检查", "截图"],
+        "browser_session" => &["浏览器会话", "浏览器", "网页"],
+        "worktree" => &["工作树", "隔离分支", "临时工作区"],
+        "lsp" => &["语言服务", "跳转定义", "查找引用", "代码补全"],
+        "checkpoint" => &["检查点", "快照", "回滚"],
+        "computer" => &["桌面", "截图", "鼠标", "键盘"],
+        "job" => &["后台任务", "作业"],
+        "pty" => &["终端", "伪终端"],
+        "ask_user" => &["问用户", "确认", "澄清"],
+        "final_answer" => &["最终回答", "提交答案"],
+        "progress" => &["进度", "进展"],
+        "verify" => &["验证", "测试", "门禁"],
+        "present" => &["交付", "展示", "文件"],
+        "environment" => &["环境", "初始化"],
+        "todo_write" => &["待办", "任务清单"],
+        "shell" => &["命令", "终端"],
+        "fs_read" => &["读文件"],
+        "fs_write" => &["写文件"],
+        "fs_edit" => &["改文件"],
+        "fs_glob" => &["找文件"],
+        "fs_grep" => &["搜内容"],
+        _ => &[],
+    }
+}
+
 /// A runner that advertises `core` plus [`SEARCH_TOOL`] up front, and grows the
 /// advertised set when a search finds a long-tail tool.
 pub struct SearchingRunner {
@@ -118,6 +154,21 @@ impl SearchingRunner {
                         } else if name.contains(term) {
                             score += 4;
                         }
+                        let alias_score = aliases_for(&spec.name)
+                            .iter()
+                            .map(|alias| {
+                                let alias = alias.to_lowercase();
+                                if alias == *term {
+                                    6
+                                } else if alias.contains(*term) || term.contains(alias.as_str()) {
+                                    4
+                                } else {
+                                    0
+                                }
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        score += alias_score;
                         if description.contains(term) {
                             score += 2;
                         }
@@ -247,7 +298,8 @@ fn search_spec() -> ToolSpec {
         description:
             "Search the long-tail tool catalog by keyword. Matching tools are added to your \
                       tool list on the next step; call them directly then. Core tools are already \
-                      available and do not need a search."
+                      available and do not need a search. Built-in tools also accept Chinese \
+                      capability words such as 仓库结构, 看图 or 联网搜索."
                 .to_string(),
         schema: json!({
             "type": "object",
@@ -255,7 +307,7 @@ fn search_spec() -> ToolSpec {
                 "query": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Capability words, e.g. \"repo map\", \"browser\", \"pdf\""
+                    "description": "Capability words, English or Chinese, e.g. \"repo map\", \"仓库结构\", \"browser\", \"pdf\""
                 },
                 "limit": {
                     "type": "integer",
@@ -329,6 +381,7 @@ mod tests {
                 spec("shell", "run a command"),
                 spec("browser_session", "open and drive a browser page"),
                 spec("read_pdf", "read a PDF"),
+                spec("repo_map", "map repository definitions"),
                 spec("batch", "executor batch wrapper"),
             ],
             calls: Mutex::new(Vec::new()),
@@ -369,6 +422,22 @@ mod tests {
                 .as_slice(),
             ["browser_session"]
         );
+    }
+
+    #[test]
+    fn a_chinese_alias_finds_the_tool_without_changing_its_wire_name() {
+        let runner = SearchingRunner::new(fake(), vec!["fs_read".into()]);
+        let result = runner
+            .run(ToolCall {
+                id: "s1".into(),
+                name: SEARCH_TOOL.into(),
+                args: json!({"query": "看仓库结构"}),
+            })
+            .expect("search");
+        assert!(!result.is_error, "{}", result.output);
+        assert!(result.output.contains("repo_map"), "{}", result.output);
+        let names: Vec<String> = runner.specs().into_iter().map(|spec| spec.name).collect();
+        assert_eq!(names, ["fs_read", SEARCH_TOOL, "repo_map"]);
     }
 
     #[test]
