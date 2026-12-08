@@ -387,7 +387,7 @@ tsc 从 13 条收到 0 条，其中只有一类是真问题：React 19 把 `useR
 | --- | --- | --- |
 | `CommandNodeView` / `GenericCommandCard` / `CompactionCommandCard` | 斜杠命令节点（`kind:'command'`，含 name/args/outcome） | 投影层没有命令解析；`terminal/command` 是 IDE 终端策略事件，不是一回事 |
 | `ApprovalCommand` | 与命令节点同一族的 outcome 形状 | 同上；审批在我们这里是 `approval/decision` 平铺行 |
-| `ContextInjectionRow` / `ContextBody` / `SystemPromptRow` | 上下文注入与系统提示的正文 | `crates/core/src/event.rs` 的 `request/context` 只记长度与指纹，刻意不记正文 |
+| `ContextInjectionRow` / `ContextBody` / `SystemPromptRow` | 上下文注入与系统提示的正文 | `crates/core/src/contract/event.rs` 的 `request/context` 只记长度与指纹，刻意不记正文 |
 | `QuotaNoticeHost` | provider 的配额/限流事件 | 全树没有配额事件；`message.failure.quota` 只是一条错误文案 |
 | `TurnUsagePanel` | 见 B：已接，随 `ChatTurnTail` 一起挂在回合尾 | 本轮完成 |
 | `ReasoningContent` | 见 A：已接（思考块经 `ReasoningRow` 渲染，`ReasoningContent` 是它的正文子件） | 本轮完成 |

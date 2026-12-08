@@ -23,7 +23,7 @@ the Rust signatures live in the crates' README.md files.
 > 让后面的 `seq` 出现缺口。
 >
 > 改动时必须同步五处，少一处就会有东西对不上：
-> ① `crates/core/src/event.rs`——加常量**并且**加进 `EventType::ALL`；
+> ① `crates/core/src/contract/event.rs`——加常量**并且**加进 `EventType::ALL`；
 > ② 本文 §4 的表格行；③ `tests/conformance/cases/events/` 下一条用例；
 > ④ `crates/core/tests/contract.rs`——它逐字核对本表与 `ALL` 的集合差、拼写出来的数字、
 > 以及 `docs/README.md` 里的语料计数，漏改会红；

@@ -659,9 +659,9 @@ teaches the next reader the wrong thing」。
 
 | 层 | 改动 |
 | --- | --- |
-| 事件 | `crates/core/src/event.rs`：`SESSION_RENAMED` + 进 `ALL` |
+| 事件 | `crates/core/src/contract/event.rs`：`SESSION_RENAMED` + 进 `ALL` |
 | 契约 | `events-v1.md` 目录表加一行、「三十八」改「三十九」、新增 §4.0.18；`.zh.md` 同步 |
-| 投影 | `crates/session/src/projection.rs`：`renamed_to`，最后一条赢 |
+| 投影 | `crates/session/src/history/projection.rs`：`renamed_to`，最后一条赢 |
 | 索引 | `crates/store/src/rebuild.rs`：改名压过第一条用户消息，重启后不变 |
 | 路由 | `crates/server/src/http/server.rs` 的 `handle_rename`：幂等键、422 拒空标题、重放答 200 |
 | 协议 | `RenameSessionRequest/Response`，`protocol.rs` 与 `web/src/api/core/protocol.ts` 同一次改 |
@@ -725,7 +725,7 @@ GitHub `haijiawe/agent-evolution` 返回 404（同接口 `yoyuwangzi0001/Morrow`
 
 **删除刻意做得窄**，三条都是读源码之后才定下来的：
 
-- **不动 blobs。** `crates/session/src/blobs.rs` 的模块注释写明它按随机名存、
+- **不动 blobs。** `crates/session/src/log/blobs.rs` 的模块注释写明它按随机名存、
   不是内容哈希、故意不做去重，所以两个会话可能各有一份内容相同的正文。
   「删会话就删它的 blob」会误删别的会话还引用着的那份，而强制去重会毁掉
   「删一个不会带走另一个」这条独立性。

@@ -1244,7 +1244,7 @@ GET /api/sessions/{id}/search?q=needle&limit=50
   "files": 214,
   "truncated": false,
   "hits": [
-    { "path": "crates/core/src/event.rs", "line": 124, "column": 9, "text": "pub const FILE_REVERT: EventType = ..." }
+    { "path": "crates/core/src/contract/event.rs", "line": 124, "column": 9, "text": "pub const FILE_REVERT: EventType = ..." }
   ]
 }
 ```

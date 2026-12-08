@@ -27,7 +27,7 @@ function countCrates() {
 }
 
 function countEventTypes() {
-  const source = read('crates/core/src/event.rs');
+  const source = read('crates/core/src/contract/event.rs');
   const block = source.match(/pub const ALL:[^=]*=\s*&\[([\s\S]*?)\];/);
   if (!block) throw new Error('EventType::ALL not found');
   return (block[1].match(/EventType::/g) ?? []).length;

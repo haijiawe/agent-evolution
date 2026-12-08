@@ -51,7 +51,7 @@ CLI 命令表、HTTP/WS 路由、协议与认证、构建验证发布、推送�
 - **精确版本只维护一处**：[概述与快速开始 §1.1](manual/overview.md#11-技术栈与版本基线)。
   其他页面提到具体版本时，若与那一节冲突，以那一节为准；历史测量记录会保留当时的版本号。
 - **文件数、crate 数、事件数、语料数由脚本核对**：`scripts/check-doc-counts.cjs` 会读取
-  `architecture.yaml`、`crates/core/src/event.rs` 和 `tests/conformance/cases/`，不从散文里猜。
+  `architecture.yaml`、`crates/core/src/contract/event.rs` 和 `tests/conformance/cases/`，不从散文里猜。
 - **契约是冻结的**：事件格式、CLI 文本、HTTP/WS 协议和 M4–M6 的 crate 表面在
   [contracts/](contracts/README.md)；改它们要同时改译文和语料。
 

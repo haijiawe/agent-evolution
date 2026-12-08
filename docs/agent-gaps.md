@@ -165,9 +165,9 @@ interrupt、能冷恢复的子系统；agent-evolution 是一个刻意最小的�
 
 | 能力 | DSH 在哪 | agent-evolution 现状 | 状态 |
 |---|---|---|---|
-| 三事件锁 `compaction/start`→`summary`→`end` | `compaction/compaction/README.zh.md:95-97`、`src/index.ts` | `crates/session/src/compact.rs` 的 `compact_log` 现在用 `compaction/start`…`compaction/end` 夹住一次压缩（`append_control`），summary 仍是一条 `compaction/summary`；fork 的 `context/compressed` 与 `surfaceOp` 是另一条可寻址压缩路径 | 已实现（C 波） |
+| 三事件锁 `compaction/start`→`summary`→`end` | `compaction/compaction/README.zh.md:95-97`、`src/index.ts` | `crates/session/src/log/compact.rs` 的 `compact_log` 现在用 `compaction/start`…`compaction/end` 夹住一次压缩（`append_control`），summary 仍是一条 `compaction/summary`；fork 的 `context/compressed` 与 `surfaceOp` 是另一条可寻址压缩路径 | 已实现（C 波） |
 | `surfaceOp: {op:'replace',startSeq,endSeq}` 表层改写（唯一表层变更） | `compaction/src/types.ts`、`checkpoint.ts` | `context/compressed` 加可选 `surfaceOp`（`SurfaceOp{Hide,Replace}`）；`agent/history.rs` 的 `to_llm_messages_with_mode` 支持 hide/replace 两模式，仍两遍配对闭合 | 已实现（W4 `6150b27`） |
-| 孤儿锁可检测（start 与 end 间崩溃留痕迹，非虚假成功） | `compaction-basic/src/region.ts` | `crates/session/src/compact.rs` 的 `open_compaction(store)->Option<u64>` 报出没有 `compaction/end` 的 `compaction/start`（3 个单测，含手工孤儿 start） | 已实现（C 波） |
+| 孤儿锁可检测（start 与 end 间崩溃留痕迹，非虚假成功） | `compaction-basic/src/region.ts` | `crates/session/src/log/compact.rs` 的 `open_compaction(store)->Option<u64>` 报出没有 `compaction/end` 的 `compaction/start`（3 个单测，含手工孤儿 start） | 已实现（C 波） |
 | `compaction/summary-error` waterfall 恢复协议 | `compaction/src/index.ts` | 摘要器报错或返回空白时写 `compaction/summary-error{reason,message}` + `compaction/end{ok:false}`，**不写 summary、不隐藏历史**，且 `compact_log` 返回 `Ok(false)` 不让整轮 turn 失败 | 已实现（C 波，方向=多给） |
 | image-offload（摘要时省略图片） | `compaction-image-offload/` | **不需要**：附件字节存在 `<dataDir>/blobs/`，事件里只有引用（`{kind,id,mediaType,bytes,…}`），摘要本身是纯文本，事件里没有可卸载的图片负载 | 等价（机制上无对象可卸） |
 | tool-result-pruner（裁剪旧工具结果） | `compaction-tool-result-pruner/` | `crates/context/src/prune.rs` 的 `prune_tool_outputs`（按阈值裁旧 tool/result 正文、保配对、UTF-8 边界） | 已实现（W4 `6150b27`） |

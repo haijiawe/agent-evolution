@@ -71,8 +71,15 @@
 | `llm/src` | `providers/`、`routing/`、`contract/` |
 | `team/src` | `board/`、`execution/` |
 | `sandbox/src` | `platform/`、`policy/` |
+| `core/src` | `contract/`、`encoding/`、`primitives/` |
+| `session/src` | `log/`、`history/` |
+| `mcp/src` | `process/`、`transport/` |
+| `net/src` | `transport/`；`html.rs` 是根级内容转换 |
+| `experts/src` | `support/`；根级 `roster.rs` |
+| `skill/src` | `support/`；根级 `scanner.rs` |
+| `workbench/src` | `support/`；根级 `pack.rs` |
 
-小 crate（`session`、`core`、`mcp`、`net` 等）根下不超过 8 个 `.rs`，本身就是一个功能域，不强行再拆。
+原来那句“小 crate 不强行再拆”现在只适用于真正单域的 crate：`context`、`goal`、`plugin`、`schedule`、`store`、`runtime`、`import` 仍是根级平铺；`core`、`session`、`mcp`、`net`、`experts`、`skill`、`workbench` 已经有明确的第二层职责，按上表拆开。
 
 `archcheck` 的 `layout.*` 规则会拦住三类回退：`src/` 根下超过 8 个 `.rs`（`layout.root_files`）、空域目录（`layout.empty_dir`）、有 2 个以上源码域却缺 `AGENTS.md` 或 README `## 目录`（`layout.agents` / `layout.readme_dir`）。
 

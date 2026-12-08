@@ -200,7 +200,7 @@ Web UI **没有**移植。它是 TypeScript，讲 HTTP：原封不动搬过来�
 
 | 陷阱 | 发生了什么 | 它破了哪条规则 |
 | --- | --- | --- |
-| 在契约要复制 id 的地方重新铸造 id | `fork` 给每条被复制的记录一个新的 `id`，还配了一句听起来合理的注释（"两份日志不能共用一个 id"）。events-v1 §4.1 只允许每条被复制记录有**两处**信封改动——`session` 和 `seq`——而 §9 把唯一性定为**每日志**的不变量，所以共用一个 id 不是撞车，而是读取器赖以关联的句柄。已在 `crates/session/src/fork.rs` 修好，并由一条对父记录的逐记录 id/ts/turn/step/payload 比较钉住。 | events-v1 §4.1、§9 |
+| 在契约要复制 id 的地方重新铸造 id | `fork` 给每条被复制的记录一个新的 `id`，还配了一句听起来合理的注释（"两份日志不能共用一个 id"）。events-v1 §4.1 只允许每条被复制记录有**两处**信封改动——`session` 和 `seq`——而 §9 把唯一性定为**每日志**的不变量，所以共用一个 id 不是撞车，而是读取器赖以关联的句柄。已在 `crates/session/src/log/fork.rs` 修好，并由一条对父记录的逐记录 id/ts/turn/step/payload 比较钉住。 | events-v1 §4.1、§9 |
 | 把"唯一性"当成全局的 | 同样的混淆会让 `import` 拒绝一份 id 来自其他工具的旧日志，或者让 W5 的索引键在 `(session, id)` 而不是 `(session, seq)` 上。 | events-v1 §9 |
 | 一个"看起来已完成"的占位 | `crates/{llm,protocol,server,tool}` 里只有一句点名自己属于哪一波的文档注释。它们的 README 写着 `public: []` 并说明**计划**做什么，因为半成品比空的更难被发现。 | AGENTS.md 法则 3 |
 | 一个投影出空的 fixture | `web_compaction_folds_closed_turns_into_one_summary` 的第一版给每条记录都塞了 `{"turn": n}`。摘要器投影的是 `text`，所以历史出来是空的，`summarize_messages` 走了它那条"一条消息（系统提示词）"的分支，**返回了空字符串且没有报错**——测试败在载荷上，不是败在压缩上。塞产品真正会写的东西，否则 fixture 什么都没量。 | m4 表面（`text` 才是被投影的字段） |

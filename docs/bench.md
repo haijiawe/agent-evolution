@@ -296,7 +296,7 @@ Windows 开发机（rustc 1.100.0，windows/amd64）在同一天复测了同一�
 
 `store.fsync` 是回退开关：`turn`（默认）/ `every`。跑了 `agent-evolution doctor` 验证两条路径——`every` 报 `OK config valid`，`sometimes` 报 `FAIL config: invalid store.fsync "sometimes" (want turn|every)`。
 
-**借用编码。** `append_to` 原来先 `event.clone()`（连 payload 的 `Value` 树），再走 `canonical()` 里的 `to_value` 建第二棵树，再序列化成 `String`。现在 `RecordRef` 借用 `&str`/`&Value`，按 `canonical` 的键序手写序列化进 `Inner.line` 这个复用缓冲。`canonical` 的排序来自 `BTreeMap`，这里的排序是手写的，所以 `crates/core/src/event.rs` 里有一个测试逐个 `EventType` 比对两种编码的字节，另外覆盖三个省略成员（`turn`/`step`/`payload` 缺席而不是 null）。
+**借用编码。** `append_to` 原来先 `event.clone()`（连 payload 的 `Value` 树），再走 `canonical()` 里的 `to_value` 建第二棵树，再序列化成 `String`。现在 `RecordRef` 借用 `&str`/`&Value`，按 `canonical` 的键序手写序列化进 `Inner.line` 这个复用缓冲。`canonical` 的排序来自 `BTreeMap`，这里的排序是手写的，所以 `crates/core/src/contract/event.rs` 里有一个测试逐个 `EventType` 比对两种编码的字节，另外覆盖三个省略成员（`turn`/`step`/`payload` 缺席而不是 null）。
 
 同一台 Windows 开发机（rustc 1.100.0，release）：
 
@@ -319,7 +319,7 @@ Windows 开发机（rustc 1.100.0，windows/amd64）在同一天复测了同一�
 
 `session_replay_10k` 一直稳定在 135k–148k events/sec，看上去没有可动的地方。把它拆开才看到这个数字有一半不在解析上：`Store::open` 会把整个文件读进内存、逐行 `serde_json::from_str::<Value>`，只为了得到两个数——`last_seq` 和「最后一条完整记录的结束偏移」。在 10,000 × 4 KiB 的日志上，那是开一次 39–41 ms；而把它读回十个事件只要 45 ms。也就是说，「重新打开一份会话」有一半时间花在回答一个尾部一行就能回答的问题。
 
-改动在 `crates/session/src/store.rs`：
+改动在 `crates/session/src/log/store.rs`：
 
 - `scan_log` 先从文件末尾读一个 64 KiB 窗口，找最后一个完整行，用与从前完全相同的包封检查（版本、`seq`/`id`/`session`/`type`/`ts`）解析它，得到 `last_seq` 与 good 偏移。窗口装不下一整行（记录可以比 64 KiB 大）就翻倍，直到装下或者到达文件头。
 - 尾部读不懂时回落到原来那份从头扫描的实现（`scan_from_the_front`），逐字节找最后一个好前缀。所以「被撕裂的尾行会被截断」这条语义没有变，`unsupported_version_in_the_middle_also_refuses` 也仍然在 open 时拒绝，而不是等到读的时候。
@@ -332,7 +332,7 @@ Windows 开发机（rustc 1.100.0，windows/amd64）在同一天复测了同一�
 | `Store::open` | 38.6–40.9 ms | 0.32–0.72 ms |
 | `read_from` 每条 | 4.5–4.6 µs | 4.0–4.1 µs |
 
-第二处改动在 `crates/core/src/event.rs`：`Event::parse_line` 先走一遍 `serde_json::from_str::<Event>`，成功且 `v` 对就直接返回；否则回落到原来的「先建 `Value` 再 `from_value`」——版本错误的 kind 与文案是契约的一部分，只有那条路能原样产出。4 KiB 记录上 1.64 → 0.92 µs（`from_slice` 口径）。
+第二处改动在 `crates/core/src/contract/event.rs`：`Event::parse_line` 先走一遍 `serde_json::from_str::<Event>`，成功且 `v` 对就直接返回；否则回落到原来的「先建 `Value` 再 `from_value`」——版本错误的 kind 与文案是契约的一部分，只有那条路能原样产出。4 KiB 记录上 1.64 → 0.92 µs（`from_slice` 口径）。
 
 bench 自己在同一轮的对照（`cargo run --offline --release -q -p agent-evolution-bench --`，rustc 1.100.0）：
 

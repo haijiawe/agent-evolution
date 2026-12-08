@@ -39,7 +39,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | 插件运行时 | 有，Cordis services/events/slots | **缺** | `architecture.yaml` 里 16 个 crate，没有一个加载器 |
 | 插件市场 | 有，索引 + 安装 + 版本 | **缺** | `plugin_manager`/`plugin_market` 没有对应物 |
 | agent 团队（并行 + 任务板） | 有，原生派发 + `wait_agent` | **部分** | `crates/subagent` 是*串行*委派，没有任务板，没有 inbox |
-| ACP 式可寻址压缩 | 有（compress/decompress/search） | **只有摘要压缩** | `crates/session/src/compact.rs` 折成一条摘要；没有随机访问 |
+| ACP 式可寻址压缩 | 有（compress/decompress/search） | **只有摘要压缩** | `crates/session/src/log/compact.rs` 折成一条摘要；没有随机访问 |
 
 ### 1.3 配置/内容缺口（是文件，不是代码）
 
@@ -74,7 +74,7 @@ ADR-0002 移植的是一组冻结的接口面（`docs/contracts/`），而不是
 | `read_image` | **Rust**，P4 完成 | `Message` 多了 `parts: Vec<ContentPart>`（`serde(skip)`，所以冻结的契约 JSON 逐字节不变），OpenAI 构造器发出带 `data:` URI 的 `{"type":"image_url"}`，`read_image` 通过 `Result.parts` 返回字节——永不走日志，日志里留的是 `meta.imagePath`/`mediaType`/`bytes`，后续轮次重新读文件。端到端实测：第二个请求体里含 `data:image/png;base64,…`，21 行的日志里没有 `iVBOR`，删掉文件后下一轮报告没有图片 |
 | `worktree` | **Rust**，shell 出去调 `git` | `crates/tool/src/builtin/runtime/shell.rs` 已经通过 `agent-evolution-exec` spawn，所以树杀和沙箱免费继承 |
 | `present` | **Rust**，很小 | 写一份 Web UI 会读的 manifest；没有新依赖 |
-| 附件（文件/图片） | **Rust**，P1 完成 | 正文住在 `<dataDir>/blobs/`（`crates/session/src/blobs.rs`），事件只保留一个引用，`GET /api/sessions/{id}/attachments/{id}` 提供字节。像素在 P4 到达模型：同一份 `Attachment` 列表通过 `crates/cli/src/shared/attachments.rs` 读回来，以 `ContentPart::Image` 交给 `agent_evolution_llm` |
+| 附件（文件/图片） | **Rust**，P1 完成 | 正文住在 `<dataDir>/blobs/`（`crates/session/src/log/blobs.rs`），事件只保留一个引用，`GET /api/sessions/{id}/attachments/{id}` 提供字节。像素在 P4 到达模型：同一份 `Attachment` 列表通过 `crates/cli/src/shared/attachments.rs` 读回来，以 `ContentPart::Image` 交给 `agent_evolution_llm` |
 | `schedule` | **Rust**，新的 L2 crate `agent-evolution-schedule` | rrule 是解析，不是算力。写一个**子集**（FREQ/INTERVAL/BYDAY/BYHOUR/BYMINUTE/COUNT/UNTIL），不要依赖。*落败：* 拉一个完整的 rrule crate（新依赖、新依赖边） |
 | `goal` | **Rust**，新的 L2 crate `agent-evolution-goal` | 一个状态机加一个续跑循环；持久化成事件，所以重启后还在 |
 | 插件运行时 | **Rust 宿主 + 进程外插件，走 stdio JSON-RPC** | MCP 客户端（`crates/mcp`，L1）已经在做完全一样的事，而且 §2.3 在这套栈上测过往返开销：空载荷 37 µs / 4 KiB 56 µs，对照 1,203 ms 的模型调用。一个插件 = MCP 形状的服务器 + 生命周期钩子。*构造上*就与语言无关，零新依赖，而且沙箱已经能容住子进程。*落败：* 见 §2.4——嵌入引擎那几个选项被真正构建了一次重新定价，而当初用来反对它们的体积论据是错的 |
@@ -398,7 +398,7 @@ Node 自己的记账对得上，也解释了钱花在哪：`rss 55.9 MB`、
 
 随之而来的义务：
 
-1. 把每个类型加进 `EventType::ALL`（`crates/core/src/event.rs:50`），那是
+1. 把每个类型加进 `EventType::ALL`（`crates/core/src/contract/event.rs:50`），那是
    `validate` 查的地方（`:73`、`:138`）——不在 `ALL` 里的类型会被当成"does not match the v1 envelope"拒绝，所以这个添加是可测的。
 2. 在 `tests/conformance/cases/events/` 下为每个新类型加一个 conformance 用例
    （今天 21 个：9 个接受，12 个拒绝）。

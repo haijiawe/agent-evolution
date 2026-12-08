@@ -16,7 +16,7 @@
 //!    吞掉解析错误的读取器会让损坏的记忆看起来像刚装好的记忆，操作者永远查不出来
 //!    —— 这正是法则 3 说的 fail closed。
 //!
-//! 写入顺序是「先算 seq、再写一行、再 sync_all」，与 `crates/session/src/store.rs:115`
+//! 写入顺序是「先算 seq、再写一行、再 sync_all」，与 `crates/session/src/log/store.rs:115`
 //! 的会话日志一致：报告成功之前，字节已经在盘上。
 
 use std::fs::{self, File, OpenOptions};

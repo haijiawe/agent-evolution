@@ -202,7 +202,7 @@ node scripts/sync.cjs --dry "message"    # 只说会做什么，不写任何东�
 
 - **触发点**：`Options::compact_after_bytes`（默认 `DEFAULT_COMPACT_AFTER_BYTES = 512 KiB`，0 关闭）。每轮构造完历史、发出请求之前，按历史字节数（正文 + 工具参数 + 图片字节）判断，超了就压缩一次。字节不是 token——这里看不到 tokenizer，而估大一点只会少压缩一次，是诚实的那个方向。
 - **只写三个事件，和手动路径同一套**：`compaction/start{from,to}` → `compaction/summary{summary,replaces}` → `compaction/end{ok:true}`。事务在问模型要文本之前就开了，所以中途崩掉会留下一个读者能看见的孤儿，而不是一次静默的半写。
-- **为什么能在轮次里做**：长这样的压缩不需要"删消息"——`Projection` 收到 `compaction/summary` 就把自己的消息表清空、只留摘要（`crates/session/src/projection.rs`），所以压缩之后**从日志重建**一次历史即可，模型看到的就是摘要加最近的轮次。日志一条都没改。
+- **为什么能在轮次里做**：长这样的压缩不需要"删消息"——`Projection` 收到 `compaction/summary` 就把自己的消息表清空、只留摘要（`crates/session/src/history/projection.rs`），所以压缩之后**从日志重建**一次历史即可，模型看到的就是摘要加最近的轮次。日志一条都没改。
 - **失败不隐藏**：摘要为空或 provider 报错时写 `compaction/summary-error{reason,message}` 与 `end{ok:false}`，历史保持原样、这一轮照常跑。压缩是尽力而为；因为 housekeeping 失败就不让人说话是更坏的失败。
 - **为什么只在轮次边界**：步内重建历史会把一个还在飞的工具调用丢掉（调用在旧历史里，结果在新历史里没有对应的 call）。所以一轮里长出来的内容，在下一轮开头被压缩。
 - **测试**：`crates/agent/tests/compact_auto.rs` 4 条 —— 长历史真的被压掉（日志里有三事件、第二步请求里不再有 `OLD-MARKER-1` 而有摘要文字）、短历史一条事件都不写、阈值 0 完全不触发、摘要为空时记 `summary-error` 且原历史仍然发给模型。

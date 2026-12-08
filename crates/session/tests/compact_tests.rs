@@ -1,4 +1,4 @@
-//! Integration tests for context compaction (`crates/session/src/compact.rs`).
+//! Integration tests for context compaction (`crates/session/src/log/compact.rs`).
 //!
 //! The cases mirror `forge-go/internal/session/compact_test.go` one-for-one where
 //! the behaviour is contractual: which range a plan may name, what a writer

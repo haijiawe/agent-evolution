@@ -65,7 +65,7 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 ## 6. 会话跑在哪个包下：日志说了算
 
 - `session/start` 可以带 workbench；之后每条 `workbench/switch` 覆盖前一条，**最后一行赢**。
-- 投影只折 workbench，不折 from：存了 from 就得决定保留哪一行的 from，而那是读者可以自己算的事。空 slug 被忽略而不是抹掉当前包；重放的行计数但不重复应用（`crates/session/src/projection.rs`）。
+- 投影只折 workbench，不折 from：存了 from 就得决定保留哪一行的 from，而那是读者可以自己算的事。空 slug 被忽略而不是抹掉当前包；重放的行计数但不重复应用（`crates/session/src/history/projection.rs`）。
 - 字段缺失意味着**没记录**，不是 general。进程默认 general 由进程决定，读者不得发明默认值。
 - 日志存在但读不出来是**拒绝**，不是回落。回落会把不受限的 general 交给这一轮：一个记着 writing（没有 shell）的会话，会因为历史读不出来而拿回 shell。这是唯一绝不能失败的方向。
 - chat 的 flag 校验在任何文件访问之前，因为契约承诺用法错误（退出码 2）不留下会话文件；日志折叠留在打开日志之后，因为记录过的包赢过 flag。

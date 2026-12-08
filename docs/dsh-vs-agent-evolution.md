@@ -124,7 +124,7 @@ agent-evolution 对应的是 Rust trait：`Tool`、`Provider`、`Runner`、`Sand
 
 ### agent-evolution
 
-事件类型冻结在 `crates/core/src/event.rs`，当前 19 种：
+事件类型冻结在 `crates/core/src/contract/event.rs`，当前 19 种：
 
 ```
 session/start, session/end, turn/start, turn/end, step/start, step/end,
@@ -135,7 +135,7 @@ context/compressed, …
 
 三法则：**日志只追加**；**未知类型是数据、未知版本是错误**；该 fail closed 就 fail closed 并说明没做什么。新事件类型必须进 `EventType::ALL`、配一条 conformance case、写进 `events-v1.md`，不复用旧名字。
 
-投影在 `crates/session/src/projection.rs`；`Store::read_from` 逐行读，撕裂尾在 store 层按路径 truncate。fork 时逐字段复制，**只改 session 和 seq 两个信封字段**（契约 `events-v1.md:232-239`），id/ts/type/payload 原样保留——这一点早期实现曾做错（给每条记录重新铸 id），是按契约修回来的。
+投影在 `crates/session/src/history/projection.rs`；`Store::read_from` 逐行读，撕裂尾在 store 层按路径 truncate。fork 时逐字段复制，**只改 session 和 seq 两个信封字段**（契约 `events-v1.md:232-239`），id/ts/type/payload 原样保留——这一点早期实现曾做错（给每条记录重新铸 id），是按契约修回来的。
 
 没有会话格式版本迁移：遇到未知版本直接拒绝。这是"未知版本是错误"的直接后果——好处是不会静默误读，坏处是格式演进必须停服、必须双读。
 
