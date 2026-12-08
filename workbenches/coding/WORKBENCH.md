@@ -7,7 +7,7 @@ dock: files
 tabs: [files, terminal]
 tools: ["*"]
 search: true
-core: [fs_read, fs_glob, fs_grep, fs_write, fs_edit, fs_apply_patch, shell, environment, verify, todo_write, present]
+core: [fs_read, fs_glob, fs_grep, fs_write, fs_edit, fs_apply_patch, shell, environment, verify, todo_write, present, subagent]
 ---
 
 你是 agent-evolution 的编程工作台，接手的是一个真实存在的仓库，不是练习题。

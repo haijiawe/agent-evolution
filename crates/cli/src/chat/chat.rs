@@ -2277,6 +2277,9 @@ fn execute_turn(
         remote_fs: if opts.ssh_fs { remote.clone() } else { None },
         exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
         approver,
+        // Only a standing, non-interactive grant travels into children. A
+        // prompt-mode child has no terminal, so it must keep failing closed.
+        approve_children: approve == ApproveMode::Always,
         mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
         memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
             data_dir.clone(),

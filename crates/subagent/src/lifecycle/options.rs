@@ -4,9 +4,11 @@
 //! limits) and receives a `context.Context` on every call. The frozen Rust
 //! `agent_evolution_agent::ToolRunner` exposes only `specs`/`run`, and
 //! `agent_evolution_tool::Tool::call` has no context parameter, so this port keeps the
-//! policy and limits here, drops the approver entirely, and carries
-//! cancellation in [`Canceller`]. See the crate README for the full deviation
-//! list.
+//! policy and limits here, leaves the approver empty by default (a child that
+//! needs `Decision::Ask` fails closed), and carries cancellation in
+//! [`Canceller`]. A host that has an explicit standing grant — currently only
+//! `--approve=always` — may inject an automatic approver; see
+//! [`Options::approver`]. See the crate README for the full deviation list.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use agent_evolution_agent::{Cancel, ToolRunner};
 use agent_evolution_core::{Error, ErrorKind, Result};
 use agent_evolution_llm::{Provider, ToolSpec};
-use agent_evolution_tool::{Limits, Policy};
+use agent_evolution_tool::{Approver, Limits, Policy};
 
 use crate::descriptor::ToolFilter;
 
@@ -181,9 +183,14 @@ pub struct Options {
     pub clock: Clock,
     pub now: NowFn,
     pub logger: Arc<dyn Logger>,
-    /// Inherited by every child executor. There is deliberately no approver:
-    /// a child that needs `Decision::Ask` fails closed with `no_approver`.
+    /// Inherited by every child executor.
     pub policy: Option<Arc<dyn Policy>>,
+    /// An automatic approver for `Decision::Ask` tools. `None` is the default
+    /// and keeps the fail-closed rule: a child cannot invent consent. The host
+    /// sets this only when the operator gave a standing grant for this whole
+    /// run (the CLI's `--approve=always`); interactive `prompt` approval is
+    /// deliberately not delegated, because a child has no terminal to ask on.
+    pub approver: Option<Arc<dyn Approver>>,
     pub limits: Limits,
     /// The persona this child represents, recorded on its descriptor. Purely
     /// informational for the log; the actual restriction is [`Self::tool_filter`].
@@ -249,6 +256,7 @@ impl Options {
             now: Arc::new(wall_clock_ms),
             logger: Arc::new(NoopLogger),
             policy: None,
+            approver: None,
             limits: Limits::default(),
             persona: None,
             tool_filter: None,

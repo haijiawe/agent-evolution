@@ -471,6 +471,32 @@ fn child_inherits_policy_but_never_an_approver() {
 }
 
 #[test]
+fn child_uses_the_host_supplied_standing_approver() {
+    let dir = TempDir::new("standing-approver");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Response::Deltas(vec![
+            tool_delta(0, "tc-1", "danger", "{}"),
+            stop("tool_calls"),
+        ]),
+        text_response("carried on"),
+    ]));
+    let tools: Arc<RecordingTools> = Arc::new(RecordingTools::new(vec![tool_spec("danger")]));
+    let approver = Arc::new(CountingApprover::default());
+    let mut opt = Options::new(provider, dir.path(), "ws", "test-model");
+    opt.now = Arc::new(|| FIXED_NOW_MS);
+    opt.tools = Some(tools.clone() as Arc<dyn agent_evolution_agent::ToolRunner>);
+    opt.policy = Some(Arc::new(AskDanger));
+    opt.approver = Some(approver.clone());
+    let runner = Arc::new(Runner::new(opt).expect("runner"));
+
+    let res = call_tool(&runner, "call-1", json!({"prompt": "task"}));
+    assert!(res.is_ok(), "{res:?}");
+    assert_eq!(res.output, "carried on");
+    assert_eq!(tools.call_count(), 1, "the ask was approved, not skipped");
+    assert_eq!(approver.count(), 1);
+}
+
+#[test]
 fn system_prompt_reaches_the_header_clipped_at_the_byte_cap() {
     let dir = TempDir::new("system");
     let system = "文".repeat(60_000); // 180000 UTF-8 bytes, above the 128 KiB cap

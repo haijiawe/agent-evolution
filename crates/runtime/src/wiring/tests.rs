@@ -678,6 +678,27 @@ fn missing_skill_name_is_bad_args_and_unknown_name_is_not_found() {
 }
 
 #[test]
+fn skill_list_is_an_explicit_action_not_a_missing_name() {
+    let tool = skill_tool(
+        SkillSet {
+            skills: vec![skill("alpha", "first skill", ""), skill("beta", "", "")],
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        },
+        DefaultLimits,
+    );
+    let out = tool.call(Call::new("c1", SKILL_TOOL_NAME, json!({"list": true}), "."));
+    assert!(out.is_ok(), "{}", out.output);
+    assert!(
+        out.output.contains("- alpha — first skill"),
+        "{}",
+        out.output
+    );
+    assert!(out.output.contains("- beta\n"), "{}", out.output);
+    assert_eq!(out.meta.get("skills").and_then(Value::as_u64), Some(2));
+}
+
+#[test]
 fn skill_file_read_refuses_to_escape_the_skill_directory() {
     let root = std::env::temp_dir().join(format!("agent-evolution-skill-{}", std::process::id()));
     let dir = root.join("alpha");
@@ -770,6 +791,7 @@ fn build_options<'a>(cfg: &'a Config, data_dir: &Path, workspace: &str) -> Build
         // is nothing for an enforcer to confine.
         exec_sandbox: None,
         approver: None,
+        approve_children: false,
         mcp_auth: None,
         memory: None,
         limits: DefaultLimits,

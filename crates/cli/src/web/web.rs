@@ -1097,6 +1097,9 @@ impl WebRunner {
             remote_fs: self.remote_fs.clone(),
             exec_sandbox: self.exec_sandbox.clone(),
             approver,
+            // The browser approver is interactive and belongs to this turn.
+            // A child has no browser card of its own, so keep it fail-closed.
+            approve_children: false,
             mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
             memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
                 self.env.data_dir.clone(),

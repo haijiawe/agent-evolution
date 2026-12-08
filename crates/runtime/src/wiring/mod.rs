@@ -91,9 +91,13 @@ const SKILL_TOOL_SCHEMA: &str = r#"{
   "type": "object",
   "properties": {
     "name": {"type": "string", "description": "Name of the skill to load."},
-    "file": {"type": "string", "description": "Optional path of an auxiliary file inside that skill's directory (for example \"reference.md\"). Omit to get the skill body."}
+    "file": {"type": "string", "description": "Optional path of an auxiliary file inside that skill's directory (for example \"reference.md\"). Omit to get the skill body."},
+    "list": {"type": "boolean", "description": "List the installed skills and their descriptions without loading one. When true, name is optional."}
   },
-  "required": ["name"],
+  "anyOf": [
+    {"required": ["name"]},
+    {"properties": {"list": {"const": true}}, "required": ["list"]}
+  ],
   "additionalProperties": false
 }"#;
 
@@ -149,6 +153,11 @@ pub struct BuildOptions<'a> {
     /// `None` means no human is available; every `ask` is refused by the
     /// executor, which is the intended unattended behaviour.
     pub approver: Option<Arc<dyn agent_evolution_tool::Approver>>,
+    /// Whether a delegated child may inherit [`Self::approver`] as a standing
+    /// grant. Only `--approve=always` sets this. Interactive prompt approval
+    /// stays with the parent: a child has no terminal, so delegating it would
+    /// turn "ask the operator" into a hang or a silent denial.
+    pub approve_children: bool,
     /// Host-provided MCP OAuth. `None` means a configured OAuth server is
     /// skipped with a note instead of starting an interactive login here.
     pub mcp_auth: Option<Arc<dyn McpAuth>>,
@@ -1168,12 +1177,17 @@ pub fn build(options: BuildOptions<'_>) -> agent_evolution_core::Result<WiredToo
             .is_none_or(|set| set.contains(agent_evolution_subagent::TOOL_NAME))
     {
         let auto_verify = auto_verify_group(&registry, options.cfg);
+        let child_approver = if options.approve_children {
+            options.approver.clone()
+        } else {
+            None
+        };
         let parent_runner: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ExecutorRunner {
             executor: Executor::new(
                 Arc::clone(&registry),
                 ExecutorOptions {
                     policy: Some(Arc::clone(&policy)),
-                    approver: None,
+                    approver: child_approver.clone(),
                     limits: options.limits,
                     workspace: options.workspace.clone(),
                     spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
@@ -1233,6 +1247,7 @@ pub fn build(options: BuildOptions<'_>) -> agent_evolution_core::Result<WiredToo
         }
         sub.logger = Arc::new(logger.clone());
         sub.policy = Some(Arc::clone(&policy));
+        sub.approver = child_approver;
         sub.limits = options.limits;
         match agent_evolution_subagent::Runner::new(sub) {
             Ok(runner) => {
@@ -1328,12 +1343,17 @@ fn build_worker_runner(
     logger: NoteLogger,
 ) -> agent_evolution_core::Result<Arc<agent_evolution_subagent::Runner>> {
     let auto_verify = auto_verify_group(&registry, options.cfg);
+    let child_approver = if options.approve_children {
+        options.approver.clone()
+    } else {
+        None
+    };
     let parent_runner: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ExecutorRunner {
         executor: Executor::new(
             registry,
             ExecutorOptions {
                 policy: Some(policy),
-                approver: None,
+                approver: child_approver.clone(),
                 limits: options.limits,
                 workspace: options.workspace.clone(),
                 spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
@@ -1358,6 +1378,7 @@ fn build_worker_runner(
     // runner has its own pool. Give it room for the whole team, or the pool
     // (default one) would serialise workers the team meant to run together.
     sub.max_active = options.cfg.team.max_parallel.max(1) as usize;
+    sub.approver = child_approver;
     sub.logger = Arc::new(logger);
     sub.limits = options.limits;
     Ok(Arc::new(agent_evolution_subagent::Runner::new(sub)?))

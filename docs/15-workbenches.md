@@ -54,8 +54,9 @@ agent-evolution 此前只有一种助手：同一份系统提示词、同一套�
 - **包只减工具，从不授权。** 沙箱与审批仍是进程级的两个开关，deny 不是沙箱：写作包收走 shell 之后，agent 仍然能写文件，那是策略与审批管的事。
 - `--no-tools` 与过滤不冲突：它给 agent 传一个空的执行器，注册表照常装配。
 - **`search: true` + `core: [...]` 是第二层收窄**：只把 `core` 里的工具和 `tool_search` 直接广告给模型；其余工具由模型搜索命中后，在下一步追加到工具列表。`core` 必须是 `tools` 的子集，`search: true` 时不能为空；`batch` 不进入核心，也不进入搜索结果。这样工具定义的前缀在未搜索时保持稳定，搜索只增加本轮后面的工具，不会每轮按用户问题重排整个工具数组。
-- **`coding` 是这条规则的第一个使用者**：核心是文件读写、`fs_glob`/`fs_grep`、`shell`、`environment`、`verify`、`todo_write`、`present`；`repo_map`、`read_image`、`read_pdf`、`web_fetch`、`web_search`、`browser_check`、`worktree`、`lsp` 走 `tool_search`。
+- **`coding` 是这条规则的第一个使用者**：核心是文件读写、`fs_glob`/`fs_grep`、`shell`、`environment`、`verify`、`todo_write`、`present`，再加上 `subagent`。`subagent` 只在配置真的启用 `subagent.maxDepth` 时才注册，所以没启用时核心名单里虽然有它、工具数组里也不会多出 schema；启用时它直接可见，省掉主 agent 每次派工前先 `tool_search` 的一轮。`repo_map`、`read_image`、`read_pdf`、`web_fetch`、`web_search`、`browser_check`、`worktree`、`lsp` 仍走 `tool_search`。
 - **search 也下沉到子代理**：`subagent` 与 team worker 继承当前包的 `search`/`core`。子代理仍先按自己的 `ToolFilter` 过滤父工具，再只广告 core + `tool_search`；系统提示里的目录在同一份过滤结果上生成，因此不会列出一个它调用不到的工具。嵌套的 `subagent` 与结构化输出的 `structured_output` 始终留在 core，避免收窄工具时把派工或收尾能力一起藏掉。
+- **审批只在常驻授权下下沉**：子代理默认没有 approver，遇到 `Decision::Ask` 仍然 fail closed（`no_approver`），不会替操作者点头。只有 CLI 明确用 `--approve=always` 启动时，`BuildOptions::approve_children` 才把同一个自动批准器同时交给子代理和它的父执行器；`prompt` 与 Web 的交互式审批不继承，因为子代理没有终端或审批卡可问。
 
 ## 5. 提示词怎么组装
 

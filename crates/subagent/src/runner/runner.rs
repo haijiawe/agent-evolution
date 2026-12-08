@@ -765,7 +765,8 @@ impl Runner {
     /// Build the child's tool runner: parent tools by name (through the parent
     /// `ToolRunner`) plus a nested `subagent` tool for the child, plus — when a
     /// result schema is in effect — the `structured_output` terminal tool.
-    /// Policy and limits are inherited; the approver is never carried over.
+    /// Policy and limits are inherited; the approver is inherited only when
+    /// the host supplied a standing grant (normally it is `None`).
     ///
     /// `child_depth` is the depth of the child these tools serve. The nested
     /// `subagent` tool is built at exactly that depth, so a grandchild it spawns
@@ -834,6 +835,7 @@ impl Runner {
                     now: Arc::clone(&self.options.now),
                     logger: Arc::clone(&self.options.logger),
                     policy: self.options.policy.clone(),
+                    approver: self.options.approver.clone(),
                     limits: self.options.limits,
                     persona: self.options.persona.clone(),
                     tool_filter: tool_filter.cloned(),
@@ -862,6 +864,7 @@ impl Runner {
         let base: Arc<dyn ToolRunner> = Arc::new(ChildToolRunner {
             registry,
             policy: self.options.policy.clone(),
+            approver: self.options.approver.clone(),
             limits: self.options.limits,
             workspace: workspace.to_string(),
         });
@@ -1266,8 +1269,9 @@ fn read_structured(store: &agent_evolution_session::Store) -> Option<Value> {
 }
 
 /// Adapt a parent `ToolRunner` tool into a `agent_evolution_tool::Tool` so it can sit in
-/// the child registry. The parent's own policy/approver stay with the parent;
-/// the child executor applies its own (approver-free) policy around this call.
+/// the child registry. The parent's own policy stays with the parent; the
+/// child executor applies its own policy around this call, using the same
+/// optional standing approver the host gave the runner.
 struct AdaptedTool {
     spec: ToolSpec,
     runner: Arc<dyn ToolRunner>,
@@ -1393,11 +1397,13 @@ impl Tool for AdaptedTool {
 }
 
 /// A `agent_evolution_tool::Executor` wrapped as the agent's `ToolRunner`. Executor owns
-/// policy, limits and the (always absent) approver; it also records the tool
-/// decision and duration in the event payload via `tool/result` meta.
+/// policy, limits and the optional host-supplied approver; it also records the
+/// tool decision and duration in the event payload via `tool/result` meta.
 struct ChildToolRunner {
     registry: Arc<Registry>,
     policy: Option<Arc<dyn Policy>>,
+    /// `None` unless the host gave a standing grant. The child cannot prompt.
+    approver: Option<Arc<dyn agent_evolution_tool::Approver>>,
     limits: Limits,
     workspace: String,
 }
@@ -1416,7 +1422,7 @@ impl ToolRunner for ChildToolRunner {
             Arc::clone(&self.registry),
             ExecutorOptions {
                 policy: self.policy.clone(),
-                approver: None,
+                approver: self.approver.clone(),
                 limits: self.limits,
                 workspace: self.workspace.clone(),
                 spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,

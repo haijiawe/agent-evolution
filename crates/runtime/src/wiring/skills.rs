@@ -26,6 +26,8 @@ struct SkillToolArgs {
     name: String,
     #[serde(default)]
     file: String,
+    #[serde(default)]
+    list: bool,
 }
 
 /// The single tool for a scanned skill set.
@@ -60,6 +62,9 @@ impl Tool for SkillTool {
             Ok(args) => args,
             Err(fail) => return fail,
         };
+        if args.list {
+            return self.list();
+        }
         let name = args.name.trim();
         if name.is_empty() {
             return ToolResult::error(
@@ -117,6 +122,39 @@ impl Tool for SkillTool {
 }
 
 impl SkillTool {
+    /// The explicit `{"list": true}` action. A bare `{}` stays an error: a
+    /// caller that forgot the name should learn the required argument, while a
+    /// caller that wants the roster has a documented, discoverable shape.
+    fn list(&self) -> ToolResult {
+        if self.names.is_empty() {
+            return ToolResult::ok("No skills are installed in this session.".to_string());
+        }
+        let mut out = String::from("Installed skills:\n");
+        for name in &self.names {
+            let description = self
+                .by_name
+                .get(name)
+                .map(|skill| {
+                    skill
+                        .description
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            if description.is_empty() {
+                out.push_str(&format!("- {name}\n"));
+            } else {
+                out.push_str(&format!("- {name} — {description}\n"));
+            }
+        }
+        let (text, cut) = truncate(&out, effective_limits(self.limits));
+        let mut result = ToolResult::ok(text);
+        result.truncated = cut;
+        result.meta.insert("skills".into(), json!(self.names.len()));
+        result
+    }
+
     fn available(&self) -> String {
         if self.names.is_empty() {
             return "none".to_string();
@@ -218,7 +256,7 @@ fn describe(err: &agent_evolution_tool::PathError) -> String {
 
 fn skill_description(names: &[String], by_name: &BTreeMap<String, Skill>) -> String {
     let mut out = String::from(
-        "Load an installed skill: the full instructions for a task, kept in a skill directory. Call with {\"name\": ...}; pass \"file\" to read one auxiliary file from that skill's directory.",
+        "Load an installed skill: the full instructions for a task, kept in a skill directory. Call with {\"name\": ...}; pass \"file\" to read one auxiliary file from that skill's directory. Call with {\"list\": true} to list the installed skills without loading one.",
     );
     if names.is_empty() {
         out.push_str(" No skills are installed in this session.");
