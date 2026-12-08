@@ -153,7 +153,7 @@ v1 的类型目录是**开放的**。今天 `agent-evolution` 里这四十种类
 
 | `type` | 发出时机 | 当前生产者里的载荷成员 |
 |     |     |     |
-| `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `workbench`（生效的能力包，§4.0.14），可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 128 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
+| `session/start` | 会话被创建时 | `workspace`、`model`、`profile`、`startedBy`，可选的 `workbench`（生效的能力包，§4.0.14），可选的 `approve`（生效的审批模式，§4.0.21），可选的 `system`（仅当配置了系统提示词时）、当该提示词超过 128 KiB 被截断时的 `systemBytes` + `systemTruncated`；分叉会话的头部还携带 `forkedFrom`、`forkedAtSeq`、`forkedAt`（§4.1） |
 | `session/system` | 常驻循环记录 HTTP 创建的 `session/start` 无法知道的包提示词 | `system`（截断后的正文）、`systemBytes`（完整长度）、`systemFingerprint`、`systemTruncated`、可选的 `workbench`（§4.0.17） |
 | `session/end` | 一个**终结性**会话结束时（子会话有；可续的会话没有——见下文） | `reason`（`completed` \| `aborted`）、`turns` |
 | `session/archived` | 操作者声明该会话不再开始新工作 | 可选的 `reason` |
@@ -919,6 +919,19 @@ MUST 让 TTFT 与解码速度留空；拿整段 `durationMs` 代替，会把排�
 
 写者记录的是最终消息所来自那次尝试的首个增量。任何输出之前发生的重试会重置测量，所以
 这个数字描述的是用户看到的答案，而不是一次被放弃的尝试。
+
+### 4.0.21 `session/start.approve`
+
+`approve` 是可选文本，记录会话开始时使用的审批模式。本树写入的值是 `never`、`web`
+和 `always`；不认识的读者 MUST 留空，而不是猜一个更宽的值。
+
+它记录的是一次决定，不是一次实时切换：只从 `session/start` 折叠一次，没有
+`approve/switch` 行，之后进程参数变化也不会改写历史。**缺席表示日志没有记录**，
+由启动下一轮的进程决定。读者 MUST NOT 把缺席读成 `always` 或 `never`：两者都在
+声称一个没人写下的决定。
+
+HTTP 服务端只接受进程启动时开放的模式，所以创建会话只能收窄 `--approve`，不能放宽。
+如果进程用更严的参数启动，而旧日志记录得更宽，这个会话按更严的上限运行。
 
 ## 5. 只追加，永不重写
 

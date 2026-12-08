@@ -136,6 +136,7 @@ impl Server {
             last_seq: 0,
             model: String::new(),
             workbench: String::new(),
+            approve: String::new(),
             workspace: String::new(),
             turns: 0,
             max_turn: 0,
@@ -530,6 +531,8 @@ impl Server {
                     200,
                     &agent_evolution_protocol::WorkbenchCatalog {
                         workbenches: self.shared.options.workbenches.clone(),
+                        approvals: self.shared.options.approvals.clone(),
+                        default_approve: self.shared.options.default_approve.clone(),
                     },
                 )),
                 _ => Err(method_not_allowed("GET")),

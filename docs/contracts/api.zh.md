@@ -260,13 +260,15 @@ the Rust signatures live in the crates' README.md files.
 ### 4.3 `POST /api/sessions`
 
 ```json
-{"workspace":"D:/work/demo","model":"deepseek-chat","profile":"default"}
+{"workspace":"D:/work/demo","model":"deepseek-chat","profile":"default","approve":"never"}
 ```
 
 `workspace` 必填，且必须是绝对路径；不存在的目录会被创建（`0755`），而存在但不是目录的
 路径会被拒绝。`model` 与 `profile` 可选，缺省时回落到配置。`workbench` 可选，点名这个会话起步时用的
-能力包（§4.24）；省略或留空意味着用本服务器的默认包。服务器追加一个 `session/start`
-事件（因此它带 `seq: 1`）并响应 `201`：
+能力包（§4.24）；省略或留空意味着用本服务器的默认包。`approve` 可选，点名会话起步时的
+审批模式（§4.24）：`never`、`web` 或 `always`；省略或留空意味着用本服务器的默认值。
+服务器只接受进程启动时开放的模式，所以这个字段只能收窄 `--approve`，不能放宽。
+服务器追加一个 `session/start` 事件（因此它带 `seq: 1`）并响应 `201`：
 
 ```json
 {"session":{"id":"s_01jya7c9q3r5t7v9w1x3y5z7ab","createdAt":1794787200000,"updatedAt":1794787200000,"status":"idle","lastSeq":1,"turns":0,"workspace":"D:/work/demo","model":"deepseek-chat"},"lastSeq":1}
@@ -276,7 +278,8 @@ the Rust signatures live in the crates' README.md files.
 
 错误：`400 bad_request`（缺少 `workspace`、路径不是绝对路径、路径存在但不是目录、或者
 未知的 `profile`、或者未知的 `workbench`——后者带
-`details: {"workbench":…,"known":[…]}`）、`409 conflict`（同一工作区已经有一个会话处于
+`details: {"workbench":…,"known":[…]}`——或者本进程没有开放的审批模式，带
+`details: {"approve":…,"known":[…]}`）、`409 conflict`（同一工作区已经有一个会话处于
 `running` 或
 `awaiting_approval`）。
 
@@ -322,6 +325,10 @@ the Rust signatures live in the crates' README.md files.
 `workbench` 只在日志记录过时出现（§4.25）：当前生效的包，由 `session/start` 与最后
 一条 `workbench/switch` 折叠而来。它缺失意味着**没记录**，不是 `general`——读者不得
 自己发明一个默认值。
+
+`approve` 只在日志记录过时出现（§4.3、`events-v1` §4.0.21）：会话起步时的审批模式，
+由 `session/start` 折叠而来。它缺失意味着**没记录**，由进程默认值决定；读者不得
+把它读成 `never` 或 `always`。
 
 ### 4.5 `GET /api/sessions/{id}/events`
 
@@ -1170,7 +1177,9 @@ socket 上成立、在这个 socket 上被忘掉。`agent-evolution.v1` 被提�
       "builtin": true,
       "path": "workbenches/general/WORKBENCH.md"
     }
-  ]
+  ],
+  "approvals": ["never", "web", "always"],
+  "defaultApprove": "web"
 }
 ```
 
@@ -1190,6 +1199,12 @@ socket 上成立、在这个 socket 上被忘掉。`agent-evolution.v1` 被提�
   一处真相。
 - `workbenches: []` 意味着本服务器不提供任何包，并拒绝每一个具名 slug。这是给
   「忘了接线的调用方」的 fail-closed 默认值，不是一个可以渲染的空名册。
+- `approvals` 列出创建请求可以点名的审批模式，按从窄到宽排列。空表示本进程没有开放
+  这个选择；此时客户端必须省略 `approve`，而不是发明一个模式。这个列表由启动时的
+  `--approve` 上限派生，所以它可能包含 `never` 与 `web`，但不会给一个没带该参数的
+  进程凭空加上 `always`。
+- `defaultApprove` 是创建请求不点名时使用的模式。进程没有记录时它缺席；读者不得
+  用某个模式替代。
 - 其他方法一律 `405 method_not_allowed`。
 
 ### 4.25 `POST /api/sessions/{id}/workbench`

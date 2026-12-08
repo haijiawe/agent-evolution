@@ -22,10 +22,20 @@ export interface CreateRequest {
   workspace: string;
   workbench: string;
   model: string;
+  /**
+   * The approval mode chosen on this page, or an empty string when the server
+   * did not expose a choice. The caller omits it in that case so the process
+   * default applies instead of a mode this page invented.
+   */
+  approve: string;
 }
 
 export interface NewSessionPageProps {
   packs: WorkbenchInfo[];
+  /** Approval modes the server lets a new session choose; empty means no choice. */
+  approvals: string[];
+  /** The mode a create that names none runs under. */
+  defaultApprove: string;
   loading: boolean;
   error: string | null;
   creating: boolean;
@@ -89,21 +99,39 @@ function PackCard(props: {
   );
 }
 
+function approvalLabel(mode: string): string {
+  const key = `new.approval.${mode}`;
+  const label = ui(key);
+  return label === key ? mode : label;
+}
+
+function approvalHint(mode: string): string {
+  const key = `new.approval.${mode}.hint`;
+  const hint = ui(key);
+  return hint === key ? '' : hint;
+}
+
 /**
  * describeWorkspace turns the raw input into what the create button claims it
  * will do, so an empty box is visibly "nothing will be created" rather than a
  * disabled button with no reason.
  */
 export function NewSessionPage(props: NewSessionPageProps) {
-  const { packs, loading, error, creating, createError, workspaces, defaultSlug } = props;
+  const { packs, approvals, defaultApprove, loading, error, creating, createError, workspaces, defaultSlug } = props;
   const [chosen, setChosen] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState('');
   const [model, setModel] = useState('');
+  const [approve, setApprove] = useState('');
 
   // A slug the catalog does not offer is not a choice: the server would refuse
   // it, so the page falls back to the default rather than previewing a failure.
   const picked = packs.find((pack) => pack.slug === chosen);
   const selected = picked ?? packs.find((pack) => pack.slug === defaultSlug) ?? packs[0];
+  const approval = approvals.includes(approve)
+    ? approve
+    : approvals.includes(defaultApprove)
+      ? defaultApprove
+      : approvals[0] ?? '';
   const trimmed = workspace.trim();
   const workspaceInvalid = trimmed !== '' && !looksAbsoluteWorkspace(trimmed);
   const canSubmit = canCreate({ pack: selected, workspace, creating });
@@ -116,7 +144,7 @@ export function NewSessionPage(props: NewSessionPageProps) {
 
   const submit = (): void => {
     if (!canSubmit || selected === undefined) return;
-    props.onCreate({ workspace: trimmed, workbench: selected.slug, model: model.trim() });
+    props.onCreate({ workspace: trimmed, workbench: selected.slug, model: model.trim(), approve: approval });
   };
 
   return (
@@ -212,6 +240,28 @@ export function NewSessionPage(props: NewSessionPageProps) {
                 onChange={(event) => setModel(event.currentTarget.value)}
               />
             </label>
+
+            {approvals.length > 0 && (
+              <fieldset className="nav-approval">
+                <legend className="nav-field-label">{ui('new.approval')}</legend>
+                <div className="nav-approval-options">
+                  {approvals.map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`nav-approval-option${approval === mode ? ' nav-approval-option-selected' : ''}`}
+                      aria-pressed={approval === mode}
+                      data-approve={mode}
+                      onClick={() => setApprove(mode)}
+                    >
+                      {approvalLabel(mode)}
+                    </button>
+                  ))}
+                </div>
+                <p className="nav-approval-hint muted">{approvalHint(approval)}</p>
+                <p className="nav-approval-cap muted">{ui('new.approval.cap')}</p>
+              </fieldset>
+            )}
 
             {workspaces.length > 0 && (
               <div className="nav-workspace-recent" aria-label={ui('最近使用')}>

@@ -101,6 +101,27 @@ pub fn slug_in_force(log: &Path, fallback: &str) -> agent_evolution_core::Result
     Ok(snapshot.workbench)
 }
 
+/// The approval mode in force for the session whose log is `log`.
+///
+/// Same fold as [`slug_in_force`], and the same refusal rule: a log that exists
+/// but cannot be read is an error, never a fallback to the loosest mode.
+pub fn approve_in_force(log: &Path, fallback: &str) -> agent_evolution_core::Result<String> {
+    if !log.exists() {
+        return Ok(fallback.to_string());
+    }
+    let store =
+        agent_evolution_session::Store::open(log, agent_evolution_session::store::configured())?;
+    let mut projection = agent_evolution_session::Projection::new();
+    let read = store.read_from(1, |event| projection.apply(event));
+    drop(store);
+    read?;
+    let snapshot = projection.into_snapshot();
+    if snapshot.approve.is_empty() {
+        return Ok(fallback.to_string());
+    }
+    Ok(snapshot.approve)
+}
+
 /// The catalog as the wire carries it.
 ///
 /// The conversion lives here rather than in `agent-evolution-workbench` because that

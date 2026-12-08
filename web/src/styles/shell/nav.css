@@ -1065,6 +1065,62 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
   outline-offset: 1px;
 }
 
+.nav-approval {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.nav-approval-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nav-approval-option {
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.nav-approval-option:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.nav-approval-option-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.nav-approval-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.nav-approval-hint,
+.nav-approval-cap {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.nav-approval-cap {
+  color: var(--text-muted);
+}
+
 .nav-form-foot {
   display: flex;
   grid-column: 1 / -1;

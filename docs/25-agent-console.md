@@ -33,6 +33,7 @@
 | 上下文账 | 统计条新增可展开的上下文卡：最近请求的模型/消息数/工具数/系统提示字节、窗口、输入占用、缓存与输出；没有记录就写「—」 | `web/src/components/transcript/ContextLedger.tsx`、`web/src/components/transcript/ChatStatsBar.tsx`、`web/src/state/transcript/sessionStats.ts` |
 | 等待通知 | 有会话等审批时，标签页标题前面带数量；列表刷新后自动消失 | `web/src/App.tsx` |
 | 契约小改 | `request/context` 增加可选 `contextWindow`；只在操作者配置了窗口时写入，不猜默认值 | `crates/agent/src/context/payload.rs`、`crates/agent/src/loop/agent.rs`、`docs/contracts/events-v1*.md`、`web/src/api/core/events.ts` |
+| 新建会话的审批选择 | 目录返回本进程允许的 `approvals` 与 `defaultApprove`；页面只展示这些模式，且只能比启动参数更严。选择写进 `session/start.approve`，运行中的会话不改 | `crates/protocol/src/protocol.rs`、`crates/server/src/http/server/writes.rs`、`web/src/components/nav/NewSessionPage.tsx`、`web/src/state/workspace/workbenches.ts` |
 
 ### 2.2 这一版明确不做
 

@@ -100,18 +100,38 @@ export function parseInfo(value: unknown): WorkbenchInfo | null {
   };
 }
 
-/** The packs this process offers, in the order it listed them. */
-export async function catalog(): Promise<WorkbenchInfo[]> {
+/** The packs a process offers, plus the approval choices it exposes. */
+export interface CatalogOptions {
+  packs: WorkbenchInfo[];
+  approvals: string[];
+  defaultApprove: string;
+}
+
+/**
+ * The packs and create-time options this process offers.
+ *
+ * A missing `approvals` array is not a failure: an older server did not expose
+ * the choice, and the caller then omits `approve` rather than inventing one.
+ */
+export async function catalogOptions(): Promise<CatalogOptions> {
   const value = await http().getJson<unknown>('/api/workbenches');
   const body = asRecord(value);
   const rows = body === null ? null : body.workbenches;
-  if (!Array.isArray(rows)) return [];
   const packs: WorkbenchInfo[] = [];
-  for (const row of rows) {
-    const info = parseInfo(row);
-    if (info !== null) packs.push(info);
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const info = parseInfo(row);
+      if (info !== null) packs.push(info);
+    }
   }
-  return packs;
+  const approvals = body === null ? [] : strings(body.approvals);
+  const defaultApprove = body === null ? '' : text(body.defaultApprove);
+  return { packs, approvals, defaultApprove };
+}
+
+/** The packs this process offers, in the order it listed them. */
+export async function catalog(): Promise<WorkbenchInfo[]> {
+  return (await catalogOptions()).packs;
 }
 
 /**

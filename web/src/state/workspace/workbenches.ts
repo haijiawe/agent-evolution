@@ -16,7 +16,8 @@
 // sessions; a switch is deduplicated by key, but the key is minted per call, so
 // two clicks would be two rows.
 import { ApiError, isTransientFailure } from '../../api/core/client';
-import { catalog, createSession, switchWorkbench } from '../../api/workspace/workbenches';
+import { catalogOptions, createSession, switchWorkbench } from '../../api/workspace/workbenches';
+import type { CatalogOptions } from '../../api/workspace/workbenches';
 import type {
   CreateSessionRequest,
   CreateSessionResponse,
@@ -27,17 +28,21 @@ import type {
 
 /** The three routes this store needs, injectable so tests need no server. */
 export interface WorkbenchesApi {
-  catalog(): Promise<WorkbenchInfo[]>;
+  catalogOptions(): Promise<CatalogOptions>;
   createSession(request: CreateSessionRequest): Promise<CreateSessionResponse | null>;
   switchWorkbench(sessionId: string, slug: string): Promise<SwitchWorkbenchResponse | null>;
 }
 
-export const defaultWorkbenchesApi: WorkbenchesApi = { catalog, createSession, switchWorkbench };
+export const defaultWorkbenchesApi: WorkbenchesApi = { catalogOptions, createSession, switchWorkbench };
 
 export interface WorkbenchesState {
   /** Bumped on every publish, so a subscriber can compare snapshots by identity. */
   version: number;
   packs: WorkbenchInfo[];
+  /** Approval modes the server lets a new session choose; empty means no choice. */
+  approvals: string[];
+  /** The mode the server will use when a create omits `approve`. */
+  defaultApprove: string;
   loading: boolean;
   /** An answer arrived and was readable. A failure leaves this false. */
   loaded: boolean;
@@ -96,6 +101,8 @@ export class WorkbenchesStore {
     this.state = {
       version: 0,
       packs: [],
+      approvals: [],
+      defaultApprove: '',
       loading: false,
       loaded: false,
       error: null,
@@ -201,8 +208,14 @@ export class WorkbenchesStore {
   private async load(): Promise<void> {
     this.publish({ loading: true, error: null });
     try {
-      const packs = await this.attempt(() => this.api.catalog());
-      this.publish({ packs, loading: false, loaded: true });
+      const catalog = await this.attempt(() => this.api.catalogOptions());
+      this.publish({
+        packs: catalog.packs,
+        approvals: catalog.approvals,
+        defaultApprove: catalog.defaultApprove,
+        loading: false,
+        loaded: true,
+      });
     } catch (error) {
       // loaded stays false: an unreadable catalog is not an empty one, and the
       // new-session page must not offer to create under a pack it never saw.

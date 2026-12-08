@@ -1419,6 +1419,14 @@ const EN_BY_ZH: Record<string, string> = {
 const EN_EXTRA: Record<string, string> = {
   "new.workspacePlaceholder": "e.g. E:\\agent-evolution",
   "new.modelPlaceholder": "Default model",
+  "new.approval": "Approval policy",
+  "new.approval.never": "Auto-deny",
+  "new.approval.web": "Ask every time",
+  "new.approval.always": "Auto-approve",
+  "new.approval.never.hint": "Deny every call that needs approval; child agents stop asking too.",
+  "new.approval.web.hint": "Approve each call in the browser; child agent requests return to this card.",
+  "new.approval.always.hint": "Approve without asking; use only in an isolated workspace.",
+  "new.approval.cap": "The cap comes from the startup --approve flag; this page can only choose a stricter mode.",
   "presents.note":
     "Files the model handed over with present, newest first. The list stores paths only; files stay on disk.",
   "presents.emptyTitle": "No deliveries yet",

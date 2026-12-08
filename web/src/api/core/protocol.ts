@@ -199,6 +199,11 @@ export interface SessionDetail extends SessionSummary {
    * process, and a client that invents one claims knowledge the log lacks.
    */
   workbench?: string;
+  /**
+   * The approval mode in force, folded from `session/start`. Absent when the
+   * log recorded none; readers then use the process default from the catalog.
+   */
+  approve?: string;
 }
 
 /**
@@ -236,6 +241,12 @@ export interface CreateSessionRequest {
   profile?: string;
   /** The capability pack to start in. Omitted means the process default. */
   workbench?: string;
+  /**
+   * The approval mode to start in. Omitted means the process default. The
+   * server refuses a mode the process did not expose, so this can only narrow
+   * the startup decision.
+   */
+  approve?: string;
 }
 
 /**
@@ -265,6 +276,13 @@ export interface WorkbenchInfo {
 /** WorkbenchCatalog is GET /api/workbenches. */
 export interface WorkbenchCatalog {
   workbenches: WorkbenchInfo[];
+  /**
+   * Approval modes this process allows a new session to choose. Empty means the
+   * process did not expose the choice; the create request must then omit it.
+   */
+  approvals: string[];
+  /** The mode a create request that names none runs under. */
+  defaultApprove: string;
 }
 
 /** SwitchWorkbenchRequest is POST /api/sessions/{id}/workbench. */

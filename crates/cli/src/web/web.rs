@@ -107,6 +107,38 @@ impl WebApproveMode {
             WebApproveMode::Always => "always",
         }
     }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "web" => Some(WebApproveMode::Web),
+            "never" => Some(WebApproveMode::Never),
+            "always" => Some(WebApproveMode::Always),
+            _ => None,
+        }
+    }
+
+    /// Strictness order: `never` is the narrowest, `always` the widest. A
+    /// session may only choose at or below the process's startup cap.
+    fn rank(self) -> u8 {
+        match self {
+            WebApproveMode::Never => 0,
+            WebApproveMode::Web => 1,
+            WebApproveMode::Always => 2,
+        }
+    }
+
+    /// Modes a new session may choose under this process cap, narrowest first.
+    fn allowed(self) -> Vec<String> {
+        ["never", "web", "always"]
+            .into_iter()
+            .filter(|mode| {
+                WebApproveMode::parse(mode)
+                    .map(|candidate| candidate.rank() <= self.rank())
+                    .unwrap_or(false)
+            })
+            .map(str::to_string)
+            .collect()
+    }
 }
 
 fn parse_web_flags(
@@ -951,6 +983,10 @@ struct ResidentHost {
     /// turn: a switch appends a row, and the row is what tells the next turn that
     /// this object is stale.
     workbench: String,
+    /// The approval mode this host was built under. A log can record a mode
+    /// narrower than the process cap; the host must match that decision rather
+    /// than the cap it was launched with.
+    approve: WebApproveMode,
     /// The pack and base system are kept so the host can rebuild the prompt with
     /// memory ranked against each turn's message without rebuilding the agent.
     pack: agent_evolution_workbench::Workbench,
@@ -1079,6 +1115,32 @@ impl ResidentHost {
 }
 
 impl WebRunner {
+    /// The approval mode recorded for this session, clamped to the process cap.
+    ///
+    /// An empty record is an old log: the process default applies. A mode this
+    /// build does not know is a refusal. A mode wider than the startup cap runs
+    /// at the cap: the restart signature is still the narrowest promise, and
+    /// clamping can only make the session stricter, never wider.
+    fn approve_for(&self, log: &std::path::Path, session_id: &str) -> Result<WebApproveMode> {
+        let recorded = crate::workbenches::approve_in_force(log, self.approve.as_str())?;
+        if recorded == self.approve.as_str() {
+            return Ok(self.approve);
+        }
+        let mode = WebApproveMode::parse(&recorded).ok_or_else(|| {
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
+                format!("web: session {session_id} records unknown approval mode {recorded:?}"),
+            )
+        })?;
+        if mode.rank() > self.approve.rank() {
+            // The startup cap is the signature; a log that records a wider mode
+            // (for example after a restart with a stricter flag) runs at the
+            // cap. That is narrower than the log asked for, never wider.
+            return Ok(self.approve);
+        }
+        Ok(mode)
+    }
+
     /// The resident agent for `session_id`, built on first use.
     ///
     /// Everything in the construction is a property of the session — the log, the
@@ -1091,6 +1153,7 @@ impl WebRunner {
         // the resident host was built before it. Read before taking the hosts
         // lock, because this opens the log and the lock is held across a build.
         let slug = crate::workbenches::slug_in_force(&log_path, &self.env.selected)?;
+        let approve = self.approve_for(&log_path, session_id)?;
         let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
             agent_evolution_core::Error::new(
                 agent_evolution_core::ErrorKind::Invalid,
@@ -1114,7 +1177,7 @@ impl WebRunner {
                 .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
         }
         if let Some(host) = hosts.get(session_id, now) {
-            if host.workbench == slug {
+            if host.workbench == slug && host.approve == approve {
                 host.in_flight.fetch_add(1, Ordering::SeqCst);
                 *self
                     .agent_cancel
@@ -1122,10 +1185,11 @@ impl WebRunner {
                     .expect("web: agent_cancel poisoned") = host.cancel.clone();
                 return Ok(HostLease { host });
             }
-            // The pack changed. A resident host holds the tool registry and the
-            // system prompt it was built with, so reusing it would answer with the
-            // old tools while the log claimed the new ones. Dropping it here also
-            // closes its MCP clients and plugins, which is what a rebuild means.
+            // The pack or approval mode changed. A resident host holds the tool
+            // registry, the system prompt and the approver it was built with, so
+            // reusing it would answer with the old decision while the log
+            // claimed the new one. Dropping it here also closes its MCP clients
+            // and plugins, which is what a rebuild means.
             hosts.remove(session_id);
         }
 
@@ -1150,7 +1214,7 @@ impl WebRunner {
             _lease: Arc::clone(&lease),
         });
 
-        let approver: Option<Arc<dyn Approver>> = match self.approve {
+        let approver: Option<Arc<dyn Approver>> = match approve {
             WebApproveMode::Never => None,
             WebApproveMode::Always => Some(Arc::new(RecordingApprover::new(
                 Arc::clone(&log),
@@ -1174,7 +1238,7 @@ impl WebRunner {
         // A child approval belongs to the parent's browser card. `Always`
         // reuses the standing grant; `Web` posts a request into the parent
         // session log; `Never` leaves the child fail-closed.
-        let child_approver: Option<Arc<dyn Approver>> = match self.approve {
+        let child_approver: Option<Arc<dyn Approver>> = match approve {
             WebApproveMode::Never => None,
             WebApproveMode::Always => approver.clone(),
             WebApproveMode::Web => Some(Arc::new(WebChildApprover {
@@ -1335,6 +1399,7 @@ impl WebRunner {
             lease,
             lock: Mutex::new(()),
             workbench: slug,
+            approve,
             pack: pack.clone(),
             tool_catalog,
             base_system: self.env.system.clone(),
@@ -1759,6 +1824,8 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // to the model, not to a browser that only picks.
         workbenches: crate::workbenches::infos(&packs.set),
         default_workbench: workbench.clone(),
+        approvals: approve.allowed(),
+        default_approve: approve.as_str().to_string(),
         ..Default::default()
     };
 
@@ -1860,6 +1927,9 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         // Written into `session/start` by the server, so the log — not this
         // process — is what says which pack the session began in.
         workbench: Some(workbench.clone()),
+        // The startup session begins under the process default; the browser
+        // may narrow it when it creates later sessions.
+        approve: None,
     };
 
     // Sweep before creating: a crashed session for this workspace would answer
@@ -2213,6 +2283,18 @@ mod tests {
             web_approve_mode("always", &mut err),
             Ok(WebApproveMode::Always)
         );
+    }
+
+    #[test]
+    fn approval_caps_only_offer_what_the_flag_allows() {
+        assert_eq!(WebApproveMode::Never.allowed(), vec!["never"]);
+        assert_eq!(WebApproveMode::Web.allowed(), vec!["never", "web"]);
+        assert_eq!(
+            WebApproveMode::Always.allowed(),
+            vec!["never", "web", "always"]
+        );
+        assert!(WebApproveMode::Never.rank() < WebApproveMode::Web.rank());
+        assert!(WebApproveMode::Web.rank() < WebApproveMode::Always.rank());
     }
 
     #[test]
@@ -3343,6 +3425,7 @@ mod tests {
             model: None,
             profile: None,
             workbench: None,
+            approve: None,
         };
         let created = server
             .create_session(&request)

@@ -1427,6 +1427,45 @@ fn a_log_with_no_workbench_reads_as_empty_not_as_general() {
 }
 
 #[test]
+fn a_log_with_no_approve_reads_as_empty_not_as_a_mode() {
+    let events = vec![event(1, "session/start", 0, 0, json!({"model": "m"}))];
+    let snapshot = Projection::project(&events).expect("fold");
+    assert_eq!(snapshot.approve, "");
+    let bytes = canonical(&serde_json::to_value(&snapshot).unwrap()).unwrap();
+    assert!(!bytes.contains("approve"), "{bytes}");
+}
+
+#[test]
+fn session_start_folds_the_approval_mode_once() {
+    let events = vec![event(
+        1,
+        "session/start",
+        0,
+        0,
+        json!({"model": "m", "approve": "never"}),
+    )];
+    assert_eq!(Projection::project(&events).expect("fold").approve, "never");
+    // An empty value is not a decision; it must not erase a recorded one.
+    let events = vec![
+        event(
+            1,
+            "session/start",
+            0,
+            0,
+            json!({"model": "m", "approve": "never"}),
+        ),
+        event(
+            2,
+            "session/start",
+            0,
+            0,
+            json!({"model": "m", "approve": ""}),
+        ),
+    ];
+    assert_eq!(Projection::project(&events).expect("fold").approve, "never");
+}
+
+#[test]
 fn a_switch_with_no_from_still_folds() {
     let events = vec![
         event(1, "session/start", 0, 0, json!({"model": "m"})),

@@ -224,6 +224,15 @@ pub struct Options {
     /// the server records none and a reader reports empty (events-v1 §4.0.14):
     /// the default belongs to the process, not to the log.
     pub default_workbench: String,
+    /// Approval modes a new session may choose. Empty means this process did
+    /// not expose the choice, so a create request that names one is refused.
+    /// The CLI derives these from its `--approve` flag; a server embedded in a
+    /// test starts with no choice, which is the fail-closed default.
+    pub approvals: Vec<String>,
+    /// The approval mode a create request that names none runs under. Empty
+    /// means the process recorded none; such a session falls back to the
+    /// reader's process default.
+    pub default_approve: String,
     /// May `PUT /file` write into the workspace?
     ///
     /// The default is `false`: a server started without being told it may edit
@@ -264,6 +273,8 @@ impl Default for Options {
             control_admin: None,
             workbenches: Vec::new(),
             default_workbench: String::new(),
+            approvals: Vec::new(),
+            default_approve: String::new(),
             workspace_write: false,
             workspace_backend: None,
         }

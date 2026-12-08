@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, AgentEvolutionClient } from '../core/client';
 import { HeaderVersion, IdempotencyKeyHeader, Version } from '../core/protocol';
-import { catalog, createSession, parseInfo, setWorkbenchesClient, switchWorkbench } from './workbenches';
+import { catalog, catalogOptions, createSession, parseInfo, setWorkbenchesClient, switchWorkbench } from './workbenches';
 
 interface Call {
   url: string;
@@ -77,6 +77,26 @@ describe('catalog', () => {
   it('reads an answer that is not a catalog as an empty list, not as a crash', async () => {
     wired({ workbenches: 'nope' });
     expect(await catalog()).toEqual([]);
+  });
+
+  it('carries the approval choices the server exposed, and treats a missing list as no choice', async () => {
+    wired({
+      workbenches: [pack('general')],
+      approvals: ['never', 'web'],
+      defaultApprove: 'web',
+    });
+    expect(await catalogOptions()).toEqual({
+      packs: [expect.objectContaining({ slug: 'general' })],
+      approvals: ['never', 'web'],
+      defaultApprove: 'web',
+    });
+
+    wired({ workbenches: [pack('general')] });
+    expect(await catalogOptions()).toEqual({
+      packs: [expect.objectContaining({ slug: 'general' })],
+      approvals: [],
+      defaultApprove: '',
+    });
   });
 });
 

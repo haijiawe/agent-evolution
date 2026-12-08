@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/core/client';
 import type { CreateSessionResponse, SwitchWorkbenchResponse, WorkbenchInfo } from '../../api/core/types';
+import type { CatalogOptions } from '../../api/workspace/workbenches';
 import { WorkbenchesStore, failureMessage, type WorkbenchesApi } from './workbenches';
 
 function info(slug: string): WorkbenchInfo {
@@ -42,9 +43,13 @@ const created: CreateSessionResponse = {
 
 const switched: SwitchWorkbenchResponse = { sessionId: 's1', workbench: 'coding', from: 'general', seq: 4 };
 
+function options(...packs: WorkbenchInfo[]): CatalogOptions {
+  return { packs, approvals: [], defaultApprove: '' };
+}
+
 function api(overrides: Partial<WorkbenchesApi> = {}): WorkbenchesApi {
   return {
-    catalog: vi.fn(async () => [info('general'), info('coding')]),
+    catalogOptions: vi.fn(async () => options(info('general'), info('coding'))),
     createSession: vi.fn(async () => created),
     switchWorkbench: vi.fn(async () => switched),
     ...overrides,
@@ -69,14 +74,14 @@ describe('WorkbenchesStore — catalog', () => {
     store.start();
     store.start();
     await vi.waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
-    expect(fake.catalog).toHaveBeenCalledTimes(1);
+    expect(fake.catalogOptions).toHaveBeenCalledTimes(1);
     expect(store.getSnapshot().packs.map((pack) => pack.slug)).toEqual(['general', 'coding']);
     expect(store.getSnapshot().loading).toBe(false);
   });
 
   it('a failed catalog keeps its message and does not claim to be empty', async () => {
     const fake = api({
-      catalog: vi.fn(async () => {
+      catalogOptions: vi.fn(async () => {
         throw new ApiError('bad_request', 'unknown workbench', 400, { known: ['general', 'coding'] });
       }),
     });
@@ -93,26 +98,26 @@ describe('WorkbenchesStore — catalog', () => {
   it('retries a connection reset instead of reporting the server has no packs', async () => {
     let attempt = 0;
     const fake = api({
-      catalog: vi.fn(async () => {
+      catalogOptions: vi.fn(async () => {
         attempt += 1;
         // The server closes the connection after every response, so a socket the
         // browser kept from the pool can be dead: fetch rejects with a TypeError,
         // not an ApiError. Those heal on a retry.
         if (attempt === 1) throw new TypeError('Failed to fetch');
-        return [info('general')];
+        return options(info('general'));
       }),
     });
     const store = new WorkbenchesStore({ api: fake, retry: { delaysMs: [0], wait: () => Promise.resolve() } });
     store.start();
     await vi.waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
-    expect(fake.catalog).toHaveBeenCalledTimes(2);
+    expect(fake.catalogOptions).toHaveBeenCalledTimes(2);
     expect(store.getSnapshot().error).toBeNull();
     expect(store.getSnapshot().packs.map((pack) => pack.slug)).toEqual(['general']);
   });
 
   it('does not retry an answer that will not change, such as a 401', async () => {
     const fake = api({
-      catalog: vi.fn(async () => {
+      catalogOptions: vi.fn(async () => {
         throw new ApiError('unauthorized', 'token rejected', 401);
       }),
     });
@@ -129,21 +134,21 @@ describe('WorkbenchesStore — catalog', () => {
     });
     store.start();
     await vi.waitFor(() => expect(store.getSnapshot().error).not.toBeNull());
-    expect(fake.catalog).toHaveBeenCalledTimes(1);
+    expect(fake.catalogOptions).toHaveBeenCalledTimes(1);
     expect(waited).toBe(0);
     expect(store.getSnapshot().loaded).toBe(false);
   });
 
   it('refresh reads again and replaces the list', async () => {
-    let answer = [info('general')];
-    const fake = api({ catalog: vi.fn(async () => answer) });
+    let answer = options(info('general'));
+    const fake = api({ catalogOptions: vi.fn(async () => answer) });
     const store = new WorkbenchesStore({ api: fake });
     store.start();
     await vi.waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
-    answer = [info('writing')];
+    answer = options(info('writing'));
     store.refresh();
     await vi.waitFor(() => expect(store.getSnapshot().packs[0]?.slug).toBe('writing'));
-    expect(fake.catalog).toHaveBeenCalledTimes(2);
+    expect(fake.catalogOptions).toHaveBeenCalledTimes(2);
   });
 
   it('bySlug answers from the list it loaded, and says null for a stranger', async () => {

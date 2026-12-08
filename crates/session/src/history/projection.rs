@@ -199,6 +199,12 @@ pub struct Snapshot {
     /// existed keeps its bytes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub workbench: String,
+    /// The approval mode the session started under, folded from
+    /// `session/start.approve`. Empty means the log recorded none; the process
+    /// that starts the next turn decides. Skipped when empty so every golden
+    /// snapshot taken before this member existed keeps its bytes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approve: String,
     /// The title the operator gave this session, from the **last**
     /// `session/renamed` row (events-v1 §4.0.18).
     ///
@@ -234,6 +240,7 @@ struct SessionStartPayload {
     model: String,
     profile: String,
     workbench: String,
+    approve: String,
 }
 
 /// `workbench/switch` (events-v1 §4.0.14). Only `workbench` is folded: `from`
@@ -396,6 +403,7 @@ pub struct Projection {
     model: String,
     profile: String,
     workbench: String,
+    approve: String,
     renamed_to: String,
     cwd: String,
     ended: bool,
@@ -478,6 +486,9 @@ impl Projection {
                 }
                 if !payload.workbench.is_empty() {
                     self.workbench = payload.workbench;
+                }
+                if !payload.approve.is_empty() {
+                    self.approve = payload.approve;
                 }
             }
             "session/renamed" => {
@@ -806,6 +817,7 @@ impl Projection {
             model: self.model.clone(),
             profile: self.profile.clone(),
             workbench: self.workbench.clone(),
+            approve: self.approve.clone(),
             renamed_to: self.renamed_to.clone(),
             cwd: self.cwd.clone(),
             ended: self.ended,
@@ -832,6 +844,7 @@ impl Projection {
             model: self.model,
             profile: self.profile,
             workbench: self.workbench,
+            approve: self.approve,
             renamed_to: self.renamed_to,
             cwd: self.cwd,
             ended: self.ended,

@@ -286,15 +286,19 @@ ties break on `id` so paging is stable.
 ### 4.3 `POST /api/sessions`
 
 ```json
-{"workspace":"D:/work/demo","model":"deepseek-chat","profile":"default"}
+{"workspace":"D:/work/demo","model":"deepseek-chat","profile":"default","approve":"never"}
 ```
 
 `workspace` is required and must be an absolute path; a missing directory is
 created (`0755`), and a path that exists but is not a directory is refused.
 `model` and `profile` are optional and fall back to config. `workbench` is
 optional and names the capability pack the session starts under (§4.24); omitted
-or blank means this server's default pack. The server appends a
-`session/start` event (which therefore has `seq: 1`) and responds `201`:
+or blank means this server's default pack. `approve` is optional and names the
+approval mode the session starts under (§4.24): `never`, `web` or `always`.
+Omitted or blank means this server's default. The server accepts only a mode the
+process exposed at startup, so this field can narrow `--approve` but never widen
+it. The server appends a `session/start` event (which therefore has `seq: 1`)
+and responds `201`:
 
 ```json
 {"session":{"id":"s_01jya7c9q3r5t7v9w1x3y5z7ab","createdAt":1794787200000,"updatedAt":1794787200000,"status":"idle","lastSeq":1,"turns":0,"workspace":"D:/work/demo","model":"deepseek-chat"},"lastSeq":1}
@@ -304,9 +308,11 @@ The new session has no `user/message` yet, so the summary carries no `title`
 key (§4.2).
 
 Errors: `400 bad_request` (missing `workspace`, a path that is not absolute, a
-path that exists and is not a directory, an unknown `profile`, or an unknown
-`workbench` — the last with `details: {"workbench":…,"known":[…]}`), `409 conflict`
-(a session for the same workspace is already `running` or `awaiting_approval`).
+path that exists and is not a directory, an unknown `profile`, an unknown
+`workbench` — the last with `details: {"workbench":…,"known":[…]}` — or an
+approval mode this process did not expose, with
+`details: {"approve":…,"known":[…]}`), `409 conflict` (a session for the same
+workspace is already `running` or `awaiting_approval`).
 
 > **Implementation status.** There is no profile registry in this build and
 > exactly one known value, `"default"` (the empty profile is also accepted and
@@ -353,6 +359,11 @@ with non-empty text in this session's log, and the key is absent until one exist
 `workbench` is present only when the log recorded one (§4.25): the pack in
 force, folded from `session/start` and the last `workbench/switch`. Its absence
 means *not recorded*, not `general` — a reader must not invent a default.
+
+`approve` is present only when the log recorded one (§4.3,
+`events-v1` §4.0.21): the approval mode the session started under, folded from
+`session/start`. Its absence means *not recorded*; the process default applies,
+and a reader must not invent `never` or `always`.
 
 ### 4.5 `GET /api/sessions/{id}/events`
 
@@ -1373,7 +1384,9 @@ The capability packs this process can run a session under. Process-wide like
       "builtin": true,
       "path": "workbenches/general/WORKBENCH.md"
     }
-  ]
+  ],
+  "approvals": ["never", "web", "always"],
+  "defaultApprove": "web"
 }
 ```
 
@@ -1399,6 +1412,14 @@ The capability packs this process can run a session under. Process-wide like
 - `workbenches: []` means this server offers no pack and refuses every named
   slug. That is the fail-closed default for a caller that never wired the
   catalog, not an empty roster to render.
+- `approvals` lists the approval modes a create request may name, narrowest
+  first. Empty means this process did not expose the choice; a client must then
+  omit `approve` instead of inventing a mode. The list is derived from the
+  startup `--approve` cap, so it can contain `never` and `web` but never grant
+  `always` to a process started without it.
+- `defaultApprove` is the mode a create request that names none runs under. It
+  is absent when the process did not record one; the reader must not substitute
+  a mode.
 - `405 method_not_allowed` for any other method.
 
 ### 4.25 `POST /api/sessions/{id}/workbench`

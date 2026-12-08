@@ -105,6 +105,32 @@ impl Server {
             }
         }
 
+        // The approval mode this session runs under. A named mode must be one
+        // this process offered at startup; an unnamed one takes the process
+        // default. Empty records nothing, which keeps pre-field logs readable.
+        let approve = request
+            .approve
+            .as_deref()
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty())
+            .unwrap_or(self.shared.options.default_approve.trim());
+        if !approve.is_empty()
+            && !self
+                .shared
+                .options
+                .approvals
+                .iter()
+                .any(|mode| mode == approve)
+        {
+            return Err(CreateProblem::Bad(
+                "unknown approval mode".into(),
+                Some(json!({
+                    "approve": approve,
+                    "known": self.shared.options.approvals,
+                })),
+            ));
+        }
+
         let id = new_session_id().map_err(|error| CreateProblem::Internal(error.to_string()))?;
         agent_evolution_core::SessionId::parse(&id)
             .map_err(|error| CreateProblem::Internal(error.to_string()))?;
@@ -125,6 +151,9 @@ impl Server {
         }
         if !workbench.is_empty() {
             payload["workbench"] = json!(workbench);
+        }
+        if !approve.is_empty() {
+            payload["approve"] = json!(approve);
         }
         let event = Event::new(&id, EventType::SESSION_START, Some(payload));
         let log_path = self.session_path(&id);
@@ -164,6 +193,7 @@ impl Server {
                 model: None,
                 profile: None,
                 workbench: None,
+                approve: None,
             });
         self.validate_and_create(&body)
             .map_err(|problem| match problem {

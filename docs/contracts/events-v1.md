@@ -168,7 +168,7 @@ The v1 type catalogue is **open**. These forty types have producers in `agent-ev
 
 | `type` | Emitted when | Payload members in current producers |
 |     |     |     |
-| `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `workbench` (the capability pack in force, §4.0.14), optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 128 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
+| `session/start` | a session is created | `workspace`, `model`, `profile`, `startedBy`, optional `workbench` (the capability pack in force, §4.0.14), optional `approve` (the approval mode in force, §4.0.21), optional `system` (only when a system prompt is configured), `systemBytes` + `systemTruncated` when that prompt exceeded 128 KiB and was clipped; a forked session's head also carries `forkedFrom`, `forkedAtSeq`, `forkedAt` (§4.1) |
 | `session/system` | a resident loop records the pack prompt an HTTP-created `session/start` could not know | `system` (clipped body), `systemBytes` (full length), `systemFingerprint`, `systemTruncated`, optional `workbench` (§4.0.17) |
 | `session/end` | a **terminal** session finishes (a child session has one; a resumable one does not — see below) | `reason` (`completed` \| `aborted`), `turns` |
 | `session/archived` | the operator declared that this session starts no new work | optional `reason` |
@@ -1048,6 +1048,24 @@ number describes the visible answer rather than an abandoned attempt.
 > `cargo test -p agent-evolution-core --test contract` both pass. Treat the rules and the
 > payload tables as authoritative (they were reproduced exactly); treat the sentence
 > shapes from §5 onward as paraphrase.
+
+### 4.0.21 `session/start.approve`
+
+`approve` is optional text naming the approval mode the session began under. The
+values this tree writes are `never`, `web` and `always`; a reader that does not
+know a value MUST leave the mode blank rather than guessing a looser one.
+
+The member records a decision, not a live switch. It is folded once from
+`session/start`; there is no `approve/switch` row, and a later change of the
+process flag does not rewrite history. **Absent means the log did not record
+one**, and the process that starts the next turn decides. A reader MUST NOT
+read absence as `always` or as `never`: both would claim a decision nobody
+wrote down.
+
+The HTTP server only accepts a mode the process exposed at startup, so a create
+can narrow the `--approve` flag but never widen it. A process that starts with a
+stricter flag than an old log records runs that session at the stricter cap.
+
 ## 5. Append only, never rewrite
 
 1. Records are **only appended**, at the end, one line each. An existing record is

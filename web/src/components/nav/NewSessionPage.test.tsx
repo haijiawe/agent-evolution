@@ -43,6 +43,8 @@ const PACKS: WorkbenchInfo[] = [
 function props(overrides: Partial<NewSessionPageProps> = {}): NewSessionPageProps {
   return {
     packs: PACKS,
+    approvals: ['never', 'web', 'always'],
+    defaultApprove: 'web',
     loading: false,
     error: null,
     creating: false,
@@ -91,7 +93,7 @@ describe('NewSessionPage', () => {
     const button = container.querySelector('.nav-create') as HTMLButtonElement;
     interact(() => button.click());
 
-    expect(requests).toEqual([{ workspace: 'D:\\agent-evolution', workbench: 'coder', model: '' }]);
+    expect(requests).toEqual([{ workspace: 'D:\\agent-evolution', workbench: 'coder', model: '', approve: 'web' }]);
   });
 
   it('sends the trimmed model and keeps the chosen slug', () => {
@@ -102,7 +104,7 @@ describe('NewSessionPage', () => {
     typeInto(inputs[0] as HTMLInputElement, 'D:\\work');
     typeInto(inputs[1] as HTMLInputElement, '  claude-x  ');
     interact(() => (container.querySelector('.nav-create') as HTMLElement).click());
-    expect(requests).toEqual([{ workspace: 'D:\\work', workbench: 'general', model: 'claude-x' }]);
+    expect(requests).toEqual([{ workspace: 'D:\\work', workbench: 'general', model: 'claude-x', approve: 'web' }]);
   });
 
   it('offers recent workspaces through a datalist and one-click chips', () => {
@@ -188,6 +190,27 @@ describe('NewSessionPage', () => {
     expect(container.textContent).not.toContain('这个服务器没有提供工作台能力包');
     interact(() => (container.querySelector('.nav-retry') as HTMLElement).click());
     expect(retries).toBe(1);
+  });
+
+  it('sends the approval mode the server exposed and the user picked', () => {
+    const requests: CreateRequest[] = [];
+    live = mount(<NewSessionPage {...props({ onCreate: (req) => requests.push(req) })} />);
+    const { container } = live;
+
+    expect(container.querySelector('[data-approve="web"]')?.getAttribute('aria-pressed')).toBe('true');
+    typeInto(container.querySelector('#nav-workspace-input') as HTMLInputElement, 'D:\\agent-evolution');
+    interact(() => (container.querySelector('[data-approve="always"]') as HTMLElement).click());
+    expect(container.querySelector('[data-approve="always"]')?.getAttribute('aria-pressed')).toBe('true');
+    interact(() => (container.querySelector('.nav-create') as HTMLElement).click());
+
+    expect(requests).toEqual([
+      { workspace: 'D:\\agent-evolution', workbench: 'general', model: '', approve: 'always' },
+    ]);
+  });
+
+  it('does not draw an approval picker when the server exposed no choice', () => {
+    live = mount(<NewSessionPage {...props({ approvals: [], defaultApprove: '' })} />);
+    expect(live.container.querySelector('.nav-approval')).toBeNull();
   });
 
   it('canCreate refuses relative paths and a missing pack', () => {

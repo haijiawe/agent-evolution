@@ -159,6 +159,11 @@ pub struct SessionDetail {
     /// because the default belongs to the process (events-v1 §4.0.14).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub workbench: String,
+    /// The approval mode this session runs under, folded from `session/start`.
+    /// Omitted for logs written before the field existed; such a session uses
+    /// the process default, which the browser can read from the catalog.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approve: String,
 }
 
 /// An `approval/request` with no matching `approval/decision`.
@@ -200,12 +205,29 @@ pub struct CreateSessionRequest {
     /// that sent `general` explicitly would be recording a choice nobody made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workbench: Option<String>,
+    /// The approval mode this session should run under. Absent takes the
+    /// process default. The server refuses a mode the process did not offer, so
+    /// a session can only narrow the startup decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approve: Option<String>,
 }
 
 /// `GET /api/workbenches`: every pack this process can offer, in catalog order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbenchCatalog {
     pub workbenches: Vec<WorkbenchInfo>,
+    /// Approval modes this process allows a new session to choose. Empty means
+    /// the process did not expose the choice; a client must then omit `approve`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<String>,
+    /// The mode a create request that names none will run under. Empty when
+    /// the process did not record one.
+    #[serde(
+        rename = "defaultApprove",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub default_approve: String,
 }
 
 /// One capability pack as the interface needs it.
@@ -953,6 +975,7 @@ mod tests {
             },
             pending_approval: None,
             workbench: String::new(),
+            approve: String::new(),
         };
         let value = serde_json::to_value(&detail).unwrap();
         assert_eq!(value["id"], "s_test");
@@ -960,6 +983,8 @@ mod tests {
         assert!(value.get("pendingApproval").is_none());
         // 空标题必须整个键缺席：旧 golden 的字节不能因为新增字段而改变。
         assert!(value.get("title").is_none());
+        // 没有审批记录时同样不能凭空多出一个键。
+        assert!(value.get("approve").is_none());
     }
 
     #[test]
@@ -979,6 +1004,7 @@ mod tests {
             },
             pending_approval: None,
             workbench: String::new(),
+            approve: String::new(),
         };
         let value = serde_json::to_value(&detail).unwrap();
         assert_eq!(value["title"], "把登录页的报错改成中文");

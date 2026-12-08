@@ -390,6 +390,10 @@ export function App({ baseUrl }: AppProps) {
           // Always named, never left to the server default: the page shows which
           // pack was picked, so the request has to say the same thing.
           workbench: request.workbench,
+          // The page offers only the modes the server exposed. Empty means the
+          // server did not expose the choice; omitting it keeps the process
+          // default rather than inventing a mode.
+          ...(request.approve.trim() === '' ? {} : { approve: request.approve.trim() }),
           ...(request.model.trim() === '' ? {} : { model: request.model.trim() }),
         })
         .then((answer) => {
@@ -754,6 +758,8 @@ export function App({ baseUrl }: AppProps) {
           ) : (
             <NewSessionPage
               packs={wb.packs}
+              approvals={wb.approvals}
+              defaultApprove={wb.defaultApprove}
               loading={wb.loading}
               error={wb.error}
               creating={wb.creating}

@@ -664,6 +664,9 @@ struct SessionState {
     /// The capability pack in force, folded from `session/start` and every
     /// `workbench/switch`. Empty means the log recorded none — not "general".
     workbench: String,
+    /// The approval mode in force, folded from `session/start`. Empty means the
+    /// log recorded none; readers then use the process default.
+    approve: String,
     workspace: String,
     turns: u32,
     max_turn: u32,

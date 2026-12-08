@@ -67,6 +67,7 @@ impl SessionState {
             summary: self.summary(),
             pending_approval: pending,
             workbench: self.workbench.clone(),
+            approve: self.approve.clone(),
         }
     }
 
@@ -97,6 +98,10 @@ impl SessionState {
                 let workbench = payload_str(payload, &["workbench"]);
                 if !workbench.is_empty() {
                     self.workbench = workbench;
+                }
+                let approve = payload_str(payload, &["approve"]);
+                if !approve.is_empty() {
+                    self.approve = approve;
                 }
             }
             "workbench/switch" => {

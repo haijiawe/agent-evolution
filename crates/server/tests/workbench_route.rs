@@ -197,9 +197,16 @@ impl Fixture {
     }
 
     fn create(&self, workbench: Option<&str>) -> (u16, Value) {
+        self.create_with(workbench, None)
+    }
+
+    fn create_with(&self, workbench: Option<&str>, approve: Option<&str>) -> (u16, Value) {
         let mut body = json!({ "workspace": self.workspace.to_string_lossy() });
         if let Some(slug) = workbench {
             body["workbench"] = json!(slug);
+        }
+        if let Some(mode) = approve {
+            body["approve"] = json!(mode);
         }
         self.api("POST", "/api/sessions", Some(&body), &[])
     }
@@ -257,6 +264,8 @@ fn offered(data_dir: PathBuf) -> Options {
         workspace_write: true,
         workbenches: catalog(),
         default_workbench: "general".to_string(),
+        approvals: vec!["never".into(), "web".into(), "always".into()],
+        default_approve: "web".to_string(),
         ..Options::default()
     }
 }
@@ -284,6 +293,15 @@ fn the_catalog_describes_packs_and_never_publishes_their_prompts() {
         writing.get("model").is_none(),
         "an unnamed model must be absent"
     );
+
+    assert!(fixture
+        .api("GET", "/api/workbenches", None, &[])
+        .1
+        .get("approvals")
+        .is_some());
+    let (_, catalog) = fixture.api("GET", "/api/workbenches", None, &[]);
+    assert_eq!(catalog["approvals"], json!(["never", "web", "always"]));
+    assert_eq!(catalog["defaultApprove"], "web");
 
     let (status, _) = fixture.api("POST", "/api/workbenches", Some(&json!({})), &[]);
     assert_eq!(status, 405, "the catalog is a read");
@@ -317,6 +335,7 @@ fn a_server_that_was_given_no_packs_refuses_every_named_slug() {
     assert_eq!(status, 201, "create: {value}");
     let session = value["session"]["id"].as_str().expect("id");
     assert!(fixture.detail(session).get("workbench").is_none());
+    assert!(fixture.detail(session).get("approve").is_none());
 }
 
 #[test]
@@ -347,6 +366,63 @@ fn create_records_the_pack_and_omitting_it_uses_the_server_default() {
     assert_eq!(status, 201, "create: {value}");
     let plain = value["session"]["id"].as_str().expect("id").to_string();
     assert_eq!(fixture.detail(&plain)["workbench"], "general");
+}
+
+#[test]
+fn create_records_a_narrower_approval_mode_and_refuses_a_wider_one() {
+    let fixture = Fixture::serving("create-approve");
+
+    let (status, value) = fixture.create_with(Some("general"), Some("never"));
+    assert_eq!(status, 201, "narrower mode: {value}");
+    let session = value["session"]["id"].as_str().expect("id").to_string();
+    assert_eq!(fixture.detail(&session)["approve"], "never");
+    let start = fixture.rows(&session)[0].clone();
+    assert_eq!(start["payload"]["approve"], "never");
+
+    // Omitting the field records the process default, not an empty one.
+    let (status, value) = fixture.create_with(Some("general"), None);
+    assert_eq!(status, 201, "default mode: {value}");
+    let plain = value["session"]["id"].as_str().expect("id").to_string();
+    assert_eq!(fixture.detail(&plain)["approve"], "web");
+    assert_eq!(fixture.rows(&plain)[0]["payload"]["approve"], "web");
+
+    let (status, value) = fixture.create_with(Some("general"), Some("always"));
+    assert_eq!(status, 201, "an exposed wider mode is allowed: {value}");
+    let wide = value["session"]["id"].as_str().expect("id").to_string();
+    assert_eq!(fixture.detail(&wide)["approve"], "always");
+
+    let (status, value) = fixture.create_with(Some("general"), Some("sometimes"));
+    assert_eq!(status, 400, "unknown mode: {value}");
+    assert_eq!(value["error"]["message"], "unknown approval mode");
+    assert_eq!(value["error"]["details"]["approve"], "sometimes");
+    assert_eq!(
+        value["error"]["details"]["known"],
+        json!(["never", "web", "always"])
+    );
+}
+
+#[test]
+fn a_server_that_exposed_no_approval_choice_refuses_a_named_one() {
+    let fixture = Fixture::start(
+        "no-approvals",
+        Options {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: unique_dir("no-approvals"),
+            version: "workbench-route-test".to_string(),
+            workspace_write: true,
+            workbenches: catalog(),
+            default_workbench: "general".to_string(),
+            ..Options::default()
+        },
+    );
+    let (status, value) = fixture.create_with(Some("general"), Some("never"));
+    assert_eq!(status, 400, "named mode with no exposed choice: {value}");
+    assert_eq!(value["error"]["details"]["known"], json!([]));
+
+    let (status, value) = fixture.create_with(Some("general"), None);
+    assert_eq!(status, 201, "omit is still valid: {value}");
+    let session = value["session"]["id"].as_str().expect("id");
+    assert!(fixture.detail(session).get("approve").is_none());
 }
 
 #[test]
