@@ -393,22 +393,43 @@ fn native_catalog(pack: &agent_evolution_workbench::Workbench, tools: &[ToolSpec
     if !pack.search {
         return String::new();
     }
-    let mut rows: Vec<&ToolSpec> = tools
+    let mut rows = catalog_rows(&pack.core, tools);
+    // This catalog is the native half. MCP tools carry the `mcp__` prefix and
+    // plugin tools carry the plugin name plus `.`, so both stay behind
+    // `tool_search {"list": true}`: their set is dynamic and can be large.
+    // `catalog_rows` already removed those names; this pass applies the pack's
+    // own allow/deny list.
+    rows.retain(|spec| {
+        (pack.unrestricted() || pack.tools.iter().any(|name| name == &spec.name))
+            && !pack.deny.iter().any(|name| name == &spec.name)
+    });
+    render_catalog(rows)
+}
+
+/// The long-tail half of a search child's tools, rendered from the specs that
+/// survived the child's own `ToolFilter`.
+///
+/// A child's core set and its long tail both come from the same filtered
+/// registry, so the catalog cannot name a tool the child is unable to call.
+/// MCP and plugin tools stay out for the same reason they stay out of the main
+/// catalog: the child can still see them through `tool_search {"list": true}`.
+pub(crate) fn child_catalog(core: &[String], tools: &[ToolSpec]) -> String {
+    render_catalog(catalog_rows(core, tools))
+}
+
+fn catalog_rows<'a>(core: &[String], tools: &'a [ToolSpec]) -> Vec<&'a ToolSpec> {
+    tools
         .iter()
         .filter(|spec| spec.name != "batch" && spec.name != "tool_search")
-        // This catalog is the native half. MCP tools carry the `mcp__` prefix
-        // and plugin tools carry the plugin name plus `.`, so both stay behind
-        // `tool_search {"list": true}`: their set is dynamic and can be large.
         .filter(|spec| {
             !spec.name.starts_with(MCP_NAME_PREFIX)
                 && !spec.name.contains(bridges::PLUGIN_NAME_SEPARATOR)
         })
-        .filter(|spec| !pack.core.iter().any(|core| core == &spec.name))
-        .filter(|spec| {
-            (pack.unrestricted() || pack.tools.iter().any(|name| name == &spec.name))
-                && !pack.deny.iter().any(|name| name == &spec.name)
-        })
-        .collect();
+        .filter(|spec| !core.iter().any(|name| name == &spec.name))
+        .collect()
+}
+
+fn render_catalog(mut rows: Vec<&ToolSpec>) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -1168,6 +1189,7 @@ pub fn build(options: BuildOptions<'_>) -> agent_evolution_core::Result<WiredToo
             options.model.clone(),
         );
         sub.system = options.system.clone();
+        configure_child_search(&mut sub, options.workbench);
         sub.tools = Some(Arc::clone(&parent_runner));
         sub.max_depth = options.cfg.subagent.max_depth as usize;
         // Zero means "the package default" (one, serial). A higher number lets the
@@ -1273,6 +1295,26 @@ pub fn build(options: BuildOptions<'_>) -> agent_evolution_core::Result<WiredToo
     })
 }
 
+/// Give a child runner the same search treatment as its parent workbench.
+///
+/// Only a `search: true` pack has a hidden long tail, so only it needs a
+/// catalog. A pack that advertises every schema keeps the historical child
+/// behaviour: no duplicate list and no `tool_search` adapter.
+fn configure_child_search(
+    sub: &mut agent_evolution_subagent::Options,
+    pack: Option<&agent_evolution_workbench::Workbench>,
+) {
+    let Some(pack) = pack.filter(|pack| pack.search) else {
+        return;
+    };
+    sub.search = true;
+    sub.core = pack.core.clone();
+    let core = pack.core.clone();
+    sub.catalog = Some(Arc::new(move |tools: &[ToolSpec]| {
+        child_catalog(&core, tools)
+    }));
+}
+
 /// A subagent runner for team workers.
 ///
 /// Separate from the `subagent` tool's runner on purpose: a team worker is not a
@@ -1307,6 +1349,7 @@ fn build_worker_runner(
         options.model.clone(),
     );
     sub.system = options.system.clone();
+    configure_child_search(&mut sub, options.workbench);
     sub.tools = Some(parent_runner);
     // A worker is one level deep, whatever `subagent.maxDepth` says: the roster
     // said how many workers, not how many generations of workers.

@@ -74,8 +74,8 @@ pub use names::{
     NameError, ROOT_AGENT_NAME,
 };
 pub use options::{
-    Canceller, Clock, Logger, NoopLogger, NowFn, Options, DEFAULT_MAX_ACTIVE, DEFAULT_MAX_DEPTH,
-    DEFAULT_MAX_STEPS,
+    Canceller, CatalogRender, Clock, Logger, NoopLogger, NowFn, Options, DEFAULT_MAX_ACTIVE,
+    DEFAULT_MAX_DEPTH, DEFAULT_MAX_STEPS,
 };
 pub use providers::Providers;
 pub use runner::{CallContext, Delivery, Runner};

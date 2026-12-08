@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use agent_evolution_agent::{Cancel, ToolRunner};
 use agent_evolution_core::{Error, ErrorKind, Result};
-use agent_evolution_llm::Provider;
+use agent_evolution_llm::{Provider, ToolSpec};
 use agent_evolution_tool::{Limits, Policy};
 
 use crate::descriptor::ToolFilter;
@@ -27,6 +27,15 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 /// separate from [`Clock`] so goldens can freeze the id without freezing every
 /// event timestamp.
 pub type NowFn = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// Renders the fixed catalog a child sees when its tool set is in search mode.
+///
+/// The renderer is supplied by the host because only the host knows which
+/// names are native tools, which are MCP/plugin bridges, and how a one-line
+/// description should be clipped. `Runner` owns the timing: it must render
+/// after the per-child [`ToolFilter`] is applied, or a catalog would name a
+/// tool the child cannot call.
+pub type CatalogRender = dyn Fn(&[ToolSpec]) -> String + Send + Sync;
 
 /// Go's `DefaultMaxDepth`.
 pub const DEFAULT_MAX_DEPTH: usize = 1;
@@ -139,6 +148,18 @@ pub struct Options {
     pub model: String,
     pub system: String,
     pub tools: Option<Arc<dyn ToolRunner>>,
+    /// When true, a child advertises only [`Self::core`] plus `tool_search`
+    /// instead of every inherited schema. The host also supplies
+    /// [`Self::catalog`] so the system prompt can name the hidden long tail.
+    pub search: bool,
+    /// Tools that stay in the child's `tools` array every step. Names the
+    /// child's actual registry does not provide are ignored by the adapter.
+    pub core: Vec<String>,
+    /// Renders the child's fixed catalog from the specs actually available to
+    /// it after the per-call [`ToolFilter`] has been applied. `None` leaves the
+    /// child on the old "advertise every schema" behaviour even when
+    /// [`Self::search`] is true.
+    pub catalog: Option<Arc<CatalogRender>>,
     /// Zero selects [`DEFAULT_MAX_STEPS`].
     pub max_steps: usize,
     /// Zero is the top level; each delegation adds one.
@@ -215,6 +236,9 @@ impl Options {
             model: model.into(),
             system: String::new(),
             tools: None,
+            search: false,
+            core: Vec::new(),
+            catalog: None,
             max_steps: 0,
             depth: 0,
             max_depth: 0,

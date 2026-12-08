@@ -8,6 +8,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 
+use agent_evolution_agent::search::SearchingRunner;
 use agent_evolution_agent::{Cancel, EventLog, ToolResult, ToolRunner};
 use agent_evolution_core::{Error, ErrorKind, EventType, Result};
 use agent_evolution_llm::{ToolCall, ToolSpec};
@@ -488,6 +489,12 @@ impl Runner {
             return Ok(out);
         }
 
+        // Only an in-process child can act on a catalog: it is the one whose
+        // tools this runner builds and whose `tool_search` adapter can load a
+        // hidden schema. An external backend owns its own tool surface, so a
+        // catalog in its system prompt would name tools it may not have.
+        let system = self.system_with_catalog(system, tool_filter.as_ref());
+
         let opened = open_child_log(
             &self.options,
             &workspace,
@@ -669,6 +676,8 @@ impl Runner {
             .and_then(|descriptor| descriptor.tool_filter.clone())
             .or_else(|| self.options.tool_filter.clone());
 
+        let system = self.system_with_catalog(system, tool_filter.as_ref());
+
         let tools = self.child_tools(&out.id, &workspace, None, out.depth, tool_filter.as_ref())?;
         let store = Arc::new(store);
         let log: Arc<dyn EventLog> = store.clone();
@@ -707,6 +716,52 @@ impl Runner {
         Ok(out)
     }
 
+    /// The parent tools a child may actually call, after the per-child filter
+    /// and without the nested delegation tool this runner adds itself.
+    ///
+    /// The catalog and the registry both start from this exact list. If they
+    /// drifted, the prompt would name one set and the child would receive
+    /// another — the failure mode a catalog is meant to remove.
+    fn child_specs(&self, tool_filter: Option<&ToolFilter>) -> Vec<ToolSpec> {
+        let Some(parent) = &self.options.tools else {
+            return Vec::new();
+        };
+        parent
+            .specs()
+            .into_iter()
+            .filter(|spec| spec.name != TOOL_NAME)
+            .filter(|spec| {
+                tool_filter
+                    .map(|filter| filter.allows(&spec.name))
+                    .unwrap_or(true)
+            })
+            .collect()
+    }
+
+    /// Append the host-rendered long-tail catalog to a child's system prompt.
+    ///
+    /// This happens after the per-call system override is resolved, so an
+    /// expert brief gets the catalog too. It also happens before the child log
+    /// is opened, which makes the log's `session/start` the prompt the model
+    /// actually received.
+    fn system_with_catalog(&self, system: String, tool_filter: Option<&ToolFilter>) -> String {
+        if !self.options.search {
+            return system;
+        }
+        let Some(render) = &self.options.catalog else {
+            return system;
+        };
+        let catalog = render(&self.child_specs(tool_filter));
+        if catalog.trim().is_empty() {
+            return system;
+        }
+        if system.trim().is_empty() {
+            catalog
+        } else {
+            format!("{system}\n\n---\n\n{catalog}")
+        }
+    }
+
     /// Build the child's tool runner: parent tools by name (through the parent
     /// `ToolRunner`) plus a nested `subagent` tool for the child, plus — when a
     /// result schema is in effect — the `structured_output` terminal tool.
@@ -739,16 +794,7 @@ impl Runner {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
 
         if let Some(parent) = &parent {
-            let specs: Vec<ToolSpec> = parent
-                .specs()
-                .into_iter()
-                .filter(|spec| spec.name != TOOL_NAME)
-                .filter(|spec| {
-                    tool_filter
-                        .map(|filter| filter.allows(&spec.name))
-                        .unwrap_or(true)
-                })
-                .collect();
+            let specs = self.child_specs(tool_filter);
             // The child may not inherit a tool the parent filtered out. Auto
             // verify is a child convenience, not a way around the descriptor:
             // if `verify` was not allowed, the child does not run it either.
@@ -772,6 +818,9 @@ impl Runner {
                     model: self.options.model.clone(),
                     system: self.options.system.clone(),
                     tools: Some(Arc::clone(parent)),
+                    search: self.options.search,
+                    core: self.options.core.clone(),
+                    catalog: self.options.catalog.clone(),
                     max_steps: self.options.max_steps,
                     depth: child_depth,
                     max_depth: self.max_depth,
@@ -810,12 +859,31 @@ impl Runner {
         }
 
         let registry = Arc::new(Registry::new(tools));
-        Ok(Some(Arc::new(ChildToolRunner {
+        let base: Arc<dyn ToolRunner> = Arc::new(ChildToolRunner {
             registry,
             policy: self.options.policy.clone(),
             limits: self.options.limits,
             workspace: workspace.to_string(),
-        })))
+        });
+        // A search shell without a catalog would hide the long tail and leave
+        // the child no way to discover its names. Treat that configuration as
+        // the old "advertise everything" behaviour instead of a trap.
+        if !self.options.search || self.options.catalog.is_none() {
+            return Ok(Some(base));
+        }
+
+        // The child gets the same shell the main coding agent uses: a small
+        // core set plus `tool_search`, instead of every inherited schema. The
+        // nested delegation tool and the structured terminal stay advertised
+        // because hiding either would break a capability the child was given.
+        let mut core = self.options.core.clone();
+        if !core.iter().any(|name| name == TOOL_NAME) {
+            core.push(TOOL_NAME.to_string());
+        }
+        if structured_schema.is_some() && !core.iter().any(|name| name == STRUCTURED_OUTPUT_TOOL) {
+            core.push(STRUCTURED_OUTPUT_TOOL.to_string());
+        }
+        Ok(Some(Arc::new(SearchingRunner::new(base, core))))
     }
 }
 
@@ -911,6 +979,52 @@ mod filter_tests {
         assert!(names.contains(&"fs_read".to_string()));
         assert!(names.contains(&"fs_write".to_string()));
         assert!(names.contains(&TOOL_NAME.to_string()));
+    }
+
+    #[test]
+    fn search_mode_keeps_core_and_loads_the_hidden_long_tail() {
+        let parent: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ParentTools);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-subagent-search-{}-{}",
+            std::process::id(),
+            agent_evolution_core::now_millis()
+        ));
+        let mut options = Options::new(
+            Arc::new(NoProvider),
+            &dir,
+            dir.to_string_lossy().into_owned(),
+            "model",
+        );
+        options.tools = Some(parent);
+        options.search = true;
+        options.core = vec!["fs_read".into()];
+        options.catalog = Some(Arc::new(|_specs: &[ToolSpec]| "CATALOG".to_string()));
+        let runner = Arc::new(Runner::new(options).expect("runner"));
+
+        let child = runner
+            .child_tools("child", "ws", None, 1, None)
+            .expect("tools")
+            .expect("a registry");
+        let names: Vec<String> = child.specs().into_iter().map(|spec| spec.name).collect();
+        assert!(names.contains(&"fs_read".to_string()), "{names:?}");
+        assert!(names.contains(&TOOL_NAME.to_string()), "{names:?}");
+        assert!(names.contains(&"tool_search".to_string()), "{names:?}");
+        assert!(!names.contains(&"fs_write".to_string()), "{names:?}");
+
+        let searched = child
+            .run(ToolCall {
+                id: "s1".to_string(),
+                name: "tool_search".to_string(),
+                args: json!({"query": "fs_write"}),
+            })
+            .expect("search");
+        assert!(!searched.is_error, "{}", searched.output);
+        let names: Vec<String> = child.specs().into_iter().map(|spec| spec.name).collect();
+        assert!(names.contains(&"fs_write".to_string()), "{names:?}");
+
+        let system = runner.system_with_catalog("base".to_string(), None);
+        assert!(system.contains("CATALOG"), "{system}");
+        assert!(system.starts_with("base"), "{system}");
     }
 
     #[test]

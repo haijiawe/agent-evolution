@@ -1880,6 +1880,37 @@ fn a_search_pack_lists_registry_long_tail_without_core_tools() {
 }
 
 #[test]
+fn a_child_catalog_uses_only_the_specs_the_child_can_call() {
+    fn spec(name: &str, description: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            schema: json!({"type": "object"}),
+        }
+    }
+
+    let tools = vec![
+        spec("fs_read", "read a file"),
+        spec("repo_map", "Map definitions in the workspace"),
+        spec("read_pdf", "Extract text from a PDF"),
+        spec("batch", "adapter wrapper"),
+        spec("mcp__files__read", "remote file"),
+        spec("reference.echo", "plugin echo"),
+    ];
+    let catalog = child_catalog(&["fs_read".to_string()], &tools);
+    assert!(catalog.contains("## 原生工具目录"), "{catalog}");
+    assert!(
+        catalog.contains("`repo_map` — Map definitions"),
+        "{catalog}"
+    );
+    assert!(catalog.contains("`read_pdf` — Extract text"), "{catalog}");
+    assert!(!catalog.contains("`fs_read` —"), "{catalog}");
+    assert!(!catalog.contains("`batch` —"), "{catalog}");
+    assert!(!catalog.contains("`mcp__files__read` —"), "{catalog}");
+    assert!(!catalog.contains("`reference.echo` —"), "{catalog}");
+}
+
+#[test]
 fn the_desktop_tool_exists_only_on_windows_full_access() {
     let cfg = Config::defaults();
     let data_dir = std::env::temp_dir();

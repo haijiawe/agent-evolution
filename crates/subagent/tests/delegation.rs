@@ -49,6 +49,73 @@ fn child_events(dir: &TempDir, id: &str) -> Vec<agent_evolution_core::Event> {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_search_child_advertises_core_and_writes_the_catalog_into_its_header() {
+    fn spec(name: &str) -> agent_evolution_llm::ToolSpec {
+        agent_evolution_llm::ToolSpec {
+            name: name.into(),
+            description: format!("{name} does a thing"),
+            schema: json!({"type": "object"}),
+        }
+    }
+
+    let dir = TempDir::new("catalog");
+    let provider = Arc::new(ScriptedProvider::new(vec![text_response(
+        "child says hello",
+    )]));
+    let parent: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(RecordingTools::new(vec![
+        spec("fs_read"),
+        spec("repo_map"),
+        spec("subagent"),
+    ]));
+    let mut opt = Options::new(
+        provider.clone(),
+        dir.path(),
+        dir.path().join("workspace").to_string_lossy().into_owned(),
+        "test-model",
+    );
+    opt.now = Arc::new(|| FIXED_NOW_MS);
+    opt.clock = Arc::new(|| FIXED_NOW_MS);
+    opt.tools = Some(parent);
+    opt.search = true;
+    opt.core = vec!["fs_read".into()];
+    opt.catalog = Some(Arc::new(|specs: &[agent_evolution_llm::ToolSpec]| {
+        format!(
+            "CATALOG: {}",
+            specs
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }));
+    let runner = Arc::new(Runner::new(opt).expect("runner"));
+
+    let res = call_tool(&runner, "call-1", json!({"prompt": "do the task"}));
+    assert!(res.is_ok(), "{res:?}");
+
+    let id = only_child(&dir);
+    let events = child_events(&dir, &id);
+    let head = payload(first(&events, "session/start").unwrap());
+    let system = head["system"].as_str().unwrap_or_default();
+    assert!(system.contains("CATALOG: fs_read,repo_map"), "{system}");
+    assert!(
+        !system.contains("CATALOG: fs_read,repo_map,subagent"),
+        "{system}"
+    );
+
+    let requests = provider.requests();
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert!(names.contains(&"fs_read"), "{names:?}");
+    assert!(names.contains(&"subagent"), "{names:?}");
+    assert!(names.contains(&"tool_search"), "{names:?}");
+    assert!(!names.contains(&"repo_map"), "{names:?}");
+}
+
+#[test]
 fn successful_delegation_writes_a_fresh_child_log_and_returns_its_text() {
     let dir = TempDir::new("success");
     let provider = Arc::new(ScriptedProvider::new(vec![text_response(
