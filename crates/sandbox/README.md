@@ -73,7 +73,9 @@ no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键�
   `%LOCALAPPDATA%\agent-evolution-sandbox-labels` 写一个带根目录创建时间的 sidecar，
   后续启动不再遍历整棵树。目录被删除重建时创建时间变化，sidecar 自动失效。
   旧 AppContainer 后端留在工作区里的 `S-1-15-2-*` 包 SID ACE 会让 Low 令牌即使拿到
-  `FullControl` 也读不了文件；迁移时需要先清掉这些外来 ACE（见下方「不要做」）。
+  `FullControl` 也读不了文件；`grant_write` 会在授权前检测根目录 DACL 里的这种 SID，
+  直接以 `Refused` 拒绝并给出清理命令，而不是让子进程报一个没有上下文的
+  `Access is denied`。迁移旧工作区时先清掉这些外来 ACE（见下方「不要做」）。
 - `Support { filesystem, network, process_tree, enforced, detail }`：`detail` 必须
   说清楚缺什么。`available()` 报告能力但从不声称 `enforced`；
   `windows_acl_available()` 用无副作用的创建/关闭受限令牌探测“这台 Windows 能不能

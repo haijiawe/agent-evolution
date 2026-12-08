@@ -159,6 +159,7 @@ struct ProcessInformation {
 #[link(name = "advapi32")]
 extern "system" {
     fn ConvertStringSidToSidW(text: *const u16, sid: *mut Sid) -> i32;
+    fn ConvertSidToStringSidW(sid: Sid, text: *mut *mut u16) -> i32;
     fn GetNamedSecurityInfoW(
         object: *mut u16,
         object_type: u32,
@@ -238,6 +239,8 @@ extern "system" {
         length: u32,
         returned: *mut u32,
     ) -> i32;
+    fn GetSidSubAuthorityCount(sid: Sid) -> *mut u8;
+    fn GetSidSubAuthority(sid: Sid, index: u32) -> *mut u32;
     fn CreateProcessAsUserW(
         token: Handle,
         application: *const u16,
@@ -702,6 +705,41 @@ fn set_low_integrity(token: Handle, low: Sid) -> CoreResult<()> {
     Ok(())
 }
 
+fn token_integrity_level(token: Handle) -> Option<u32> {
+    let mut needed = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_INTEGRITY_LEVEL_CLASS,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_INTEGRITY_LEVEL_CLASS,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let label = unsafe { &*(buffer.as_ptr() as *const TokenMandatoryLabel) };
+    let count = unsafe { *GetSidSubAuthorityCount(label.label.sid) };
+    if count < 2 {
+        return None;
+    }
+    Some(unsafe { *GetSidSubAuthority(label.label.sid, 1) })
+}
+
 /// Extend the token's default DACL with a full-access ACE for one restricting
 /// SID. Every new object the confined child creates (anonymous pipes, events,
 /// grandchildren's stdio) takes its DACL from this default; without the ACE, the
@@ -831,6 +869,71 @@ fn grant_state(path: &Path, sid: Sid, world: Sid, user: Sid, is_dir: bool) -> (b
     }
     free(descriptor);
     (granted, denied || !is_dir, user_full)
+}
+
+fn sid_to_string(sid: Sid) -> Option<String> {
+    let mut text: *mut u16 = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
+        return None;
+    }
+    let length = unsafe {
+        let mut length = 0usize;
+        while *text.add(length) != 0 {
+            length += 1;
+        }
+        length
+    };
+    let value =
+        unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
+    free(text.cast());
+    Some(value)
+}
+
+/// A legacy AppContainer package SID in the workspace DACL makes a Low token
+/// fail even when the same ACL grants the user FullControl. Detect it up front
+/// and refuse with the exact removal command instead of surfacing a bare
+/// `Access is denied` from the child process.
+fn legacy_package_sid(path: &Path) -> Option<String> {
+    let mut object = wide(path.as_os_str());
+    let mut dacl: Acl = std::ptr::null_mut();
+    let mut descriptor: *mut c_void = std::ptr::null_mut();
+    let code = unsafe {
+        GetNamedSecurityInfoW(
+            object.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != 0 {
+        return None;
+    }
+    let mut count = 0u32;
+    let mut entries: *mut ExplicitAccessW = std::ptr::null_mut();
+    let code = unsafe { GetExplicitEntriesFromAclW(dacl, &mut count, &mut entries) };
+    let mut found = None;
+    if code == 0 && !entries.is_null() {
+        for index in 0..count as usize {
+            let entry = unsafe { &*entries.add(index) };
+            if entry.trustee.trustee_form != TRUSTEE_IS_SID {
+                continue;
+            }
+            let Some(text) = sid_to_string(entry.trustee.name.cast::<c_void>()) else {
+                continue;
+            };
+            if text.starts_with("S-1-15-2-") {
+                found = Some(text);
+                break;
+            }
+        }
+        free(entries.cast());
+    }
+    free(descriptor);
+    found
 }
 
 fn low_label_acl(low: Sid, inherit: bool) -> CoreResult<Acl> {
@@ -989,6 +1092,19 @@ fn grant_write(
     world: Sid,
     marker: Option<&Path>,
 ) -> CoreResult<()> {
+    if let Some(package) = legacy_package_sid(path) {
+        return Err(Error::new(
+            ErrorKind::Refused,
+            format!(
+                "sandbox: windows acl: {} carries an AppContainer package SID {package}; a Low \
+                 token cannot read or write objects with this ACE. If it is a legacy \
+                 agent-evolution profile, remove it with `icacls {} /remove:g *{package} /T /C` \
+                 before workspace-write",
+                path.display(),
+                path.display()
+            ),
+        ));
+    }
     let current = open_current_token()?;
     let user = match user_sid(current) {
         Ok(user) => user,
@@ -1581,6 +1697,10 @@ pub fn available() -> bool {
         Ok(token) => token,
         Err(_) => return false,
     };
+    if token_integrity_level(current).is_some_and(|level| level < 0x2000) {
+        let _ = close_handle(current);
+        return false;
+    }
     let mut token: Handle = 0;
     let ok = unsafe {
         CreateRestrictedToken(
@@ -1630,5 +1750,96 @@ mod tests {
         assert_eq!(quote_argument("two words"), "\"two words\"");
         assert_eq!(quote_argument("a\"b"), "\"a\\\"b\"");
         assert_eq!(quote_argument(""), "\"\"");
+    }
+
+    #[test]
+    fn legacy_package_sid_is_detected_before_granting() {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "agent-evolution-package-sid-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test directory");
+
+        let package = "S-1-15-2-1234567890-1234567890-1234567890-1234567890-1234567890-1234567890-1234567890";
+        let mut sid: Sid = std::ptr::null_mut();
+        let text = wide(std::ffi::OsStr::new(package));
+        assert_ne!(
+            unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) },
+            0,
+            "convert the package SID"
+        );
+
+        let mut object = wide(dir.as_os_str());
+        let mut old_dacl: Acl = std::ptr::null_mut();
+        let mut descriptor: *mut c_void = std::ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                GetNamedSecurityInfoW(
+                    object.as_mut_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut old_dacl,
+                    std::ptr::null_mut(),
+                    &mut descriptor,
+                )
+            },
+            0,
+            "read the test directory DACL"
+        );
+        let entry = ExplicitAccessW {
+            access_permissions: FILE_ALL_ACCESS,
+            access_mode: GRANT_ACCESS,
+            inheritance: 0,
+            trustee: TrusteeW {
+                multiple_trustee: std::ptr::null_mut(),
+                multiple_trustee_operation: 0,
+                trustee_form: TRUSTEE_IS_SID,
+                trustee_type: TRUSTEE_IS_UNKNOWN,
+                name: sid.cast::<u16>(),
+            },
+        };
+        let mut new_acl: Acl = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { SetEntriesInAclW(1, &entry, old_dacl, &mut new_acl) },
+            0,
+            "build the package ACE"
+        );
+        assert_eq!(
+            unsafe {
+                SetNamedSecurityInfoW(
+                    object.as_mut_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    new_acl,
+                    std::ptr::null_mut(),
+                )
+            },
+            0,
+            "write the package ACE"
+        );
+        free(new_acl.cast());
+        free(descriptor);
+        free(sid.cast());
+
+        assert_eq!(legacy_package_sid(&dir).as_deref(), Some(package));
+        let error = grant_write(
+            &dir,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        )
+        .expect_err("grant_write must refuse a package SID before touching the token");
+        assert_eq!(error.kind(), ErrorKind::Refused);
+        assert!(error.to_string().contains(package));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

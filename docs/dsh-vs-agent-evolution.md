@@ -201,7 +201,7 @@ context/compressed, …
 | --- | --- | --- |
 | 模型适配 | `ctx.llm` + 多 adapter，运行时可换 | `agent-evolution-llm` 内 openai 兼容，静态 |
 | 工具 | 40+ 工具包，schema DSL + 输出契约 + UI presenter | 10 个无条件 + 3 个网络/上下文 + 插件/MCP/专家/团队等条件工具 |
-| 沙箱 | `sandbox` / `sandbox-local` / `sandbox-policy` / `sandbox-windows-acl` | `agent-evolution-sandbox`：Windows job object + AppContainer、Linux Landlock、macOS sandbox-exec |
+| 沙箱 | `sandbox` / `sandbox-local` / `sandbox-policy` / `sandbox-windows-acl` | `agent-evolution-sandbox`：Windows job object + write-restricted token/Low IL、Linux Landlock、macOS sandbox-exec |
 | MCP | `packages/mcp/*`（4 个） | `agent-evolution-mcp`，stdio + HTTP |
 | 技能 | `packages/skill/*`（5 个）、`ui-skill` | `agent-evolution-skill` + `agent-evolution skill` 命令 + Office skill |
 | 子代理 | `packages/subagent/*`（9 个）、4 种后端 | `agent-evolution-subagent` + `agent-evolution-team`，单一本地 runner |
@@ -226,17 +226,17 @@ DSH 的本会话可见原生工具超过 60 个（bash / pwsh / persistent 版�
 | | DSH | agent-evolution |
 | --- | --- | --- |
 | 抽象 | `ctx.sandbox` capability seam，backend 可换 | `Enforcer` trait，按 OS 编译期选择 |
-| Windows | 4 个包含 `sandbox-windows-acl` | job object + AppContainer（手写 Win32 FFI，不用 windows-sys） |
+| Windows | 4 个包含 `sandbox-windows-acl` | job object + write-restricted token + Low IL（与 DSH 同思路，手写 Win32 FFI，不用 windows-sys） |
 | Linux | sandbox-local 等 | Landlock ABI，abi≥4 时可断网 |
 | macOS | sandbox-local | `sandbox-exec` profile，CI `sandbox macos-latest` job 实测五个用例 |
-| 网络开关 | 按 backend 能力 | `sandboxAccess.network` 贯通三平台；Windows 无 internetClient 时连 loopback 都拒 |
-| 读授权 | 按 backend | `sandboxAccess.read/.write`；祖先 traverse 逐组件授权；已授权就跳过（DACL 重算代价分钟级）|
-| 完整性级别 | 未见处理 | 检测 Low mandatory integrity 并给出 `icacls` 修复提示（这是踩过的真坑）|
+| 网络开关 | 按 backend 能力 | `sandboxAccess.network` 贯通 Linux/macOS；Windows 后端 `Support.network=false`，配置不会让它出网 |
+| 读授权 | 按 backend | Windows 读不限制，`extra_read` 是空操作；Linux/macOS 用 `sandboxAccess.read/.write` |
+| 完整性级别 | 未见处理 | Windows 检测启动进程是否 Low IL；是则 `available()` 返回 false，避免在无法写标签/scratch 的进程里假装可约束 |
 | 文档立场 | SAFETY.md 明说 experimental、未审计、不可当安全边界 | `m6-surface.md` 逐平台写清实测/仅编译级，不声称未验证的事 |
 
 两边都强调"沙箱不是安全边界"。DSH 的 SAFETY.md 措辞更重：developer preview、未经过安全审计、不得视为 secure 或 production-ready，建议在一次性 VM / 容器 / 专用环境里跑。
 
-agent-evolution 的独特之处在于**把限制的成本摆在明面上**：每个 workspace 一个永久 AppContainer profile（这台机器曾积累到 87 个，profile 服务会成段时间拒绝新名字并伪装成 `ERROR_ACCESS_DENIED`）、容器读不到 `%USERPROFILE%`（需要显式 extra_read）、共享身份不保证两个 workspace 隔离。这些都被写进契约文档而不是藏在实现里。
+agent-evolution 的独特之处在于**把限制的成本摆在明面上**：Windows 后端只限制写，读、网络和进程可见性不限制，`Support.network=false` 会如实报告；旧 AppContainer 的 profile 成本、`extra_read` 和共享身份降级作为迁移历史保留在文档里，不再声称是当前行为。这些都被写进契约文档而不是藏在实现里。
 
 ## 9. 性能
 

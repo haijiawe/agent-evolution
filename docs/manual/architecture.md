@@ -73,7 +73,7 @@
 | L0 | `core` | 事件信封、id、规范 JSON、错误种类、摘要 |
 | L0 | `config` | 配置文件、home 目录、默认值、校验 |
 | L1 | `exec` | 起进程、杀进程树、沙箱钩子 |
-| L1 | `sandbox` | job object / AppContainer、Landlock、`sandbox-exec` |
+| L1 | `sandbox` | job object + write-restricted token、Landlock、`sandbox-exec` |
 | L1 | `mcp` | MCP 客户端：stdio 与 HTTP 两种传输 |
 | L1 | `skill` | 技能发现、frontmatter、扫描 |
 | L1 | `net` | HTTP GET/POST、TLS 根证书、HTML→文本 |

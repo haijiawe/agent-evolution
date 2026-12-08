@@ -100,7 +100,7 @@ agent-evolution <command> [flags]
 | `agent-evolution help` | `-h`, `--help`、完全不带参数 | stdout 上的用法文本 | `0` |
 | `agent-evolution doctor` | — | stdout 上给人读的检查报告 | `0` 或 `1` |
 | `agent-evolution doctor --json` | — | stdout 上的 JSON 报告 | `0` 或 `1` |
-| `agent-evolution doctor --prune-profiles` | — | 删除本工具创建的 Windows AppContainer profile，然后报告发生了什么 | `0` 或 `1` |
+| `agent-evolution doctor --prune-profiles` | — | 删除旧版本创建的 Windows AppContainer profile，然后报告发生了什么 | `0` 或 `1` |
 
 `agent-evolution session` 今天有两个已实现的子命令：`fork` 与 `archive`。`list`、`show`、
 `resume` 和 `export` 是保留字（§2.6），它们以退出码 `2` 加一条消息收场，而不是假装能用。
@@ -357,7 +357,7 @@ M5 桥接与已配置的平台能力所贡献的东西。stderr 上的 `tools={n
 - 当 `lsp.servers` 至少有一个命令存在的服务器时的 `lsp`；命令缺失的服务器被跳过，而不是变成一个
   每次调用都失败的工具；
 - 只在 Windows `full-access` 下的 `pty`。受限模式没有能在 ConPTY `CreateProcessW` 之前装好
-  AppContainer 的执行器，所以它拿不到终端，而不是拿一个标签骗人的无约束终端；
+  写受限令牌的执行器，所以它拿不到终端，而不是拿一个标签骗人的无约束终端；
 
 - 每个 MCP 工具一个工具，命名 `mcp__<server>__<tool>`，其中 `_` 转义为 `__`，`.` 转义为
   `_dot_`（[`m5-surface`](m5-surface.md) §5），任何模式下策略都是 `ask`；

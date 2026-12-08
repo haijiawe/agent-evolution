@@ -1,6 +1,8 @@
 # ADR-0008 —— PTY 是 exec 的会话原语，只在能约束的平台上出现
 
 - **状态：** 2026-11-29 **已接受**。Windows ConPTY 实现、真实 `powershell.exe` 会话与工具层交互测试已完成；Unix 仍是 typed unsupported。
+
+> **2026-12-08 注：** Windows 受限后端已从 AppContainer 换成 `WRITE_RESTRICTED` 受限令牌 + Low IL。本文中 AppContainer 的措辞是作出决定时的背景；结论（PTY 只在 `full-access` 注册）不变。
 - **决策人：** 用户：在 P1 计划获批后要求补齐 agent 动作面，明确不抄 DSH 的包运行时/UI/实验层。
 - **关联：** [ADR-0002](08-rust-port.md) 的 crate 边界；[15 工作台](15-workbenches.md) 的工具收窄；[21 其他 agent](21-other-agents.md) 的 P1 清单。
 

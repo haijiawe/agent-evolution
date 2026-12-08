@@ -107,7 +107,7 @@ a bug, not contract. `agent-evolution` does not use exit code `1` for "unknown c
 | `agent-evolution help` | `-h`, `--help`, no arguments at all | usage text on stdout | `0` |
 | `agent-evolution doctor` | — | human-readable check report on stdout | `0` or `1` |
 | `agent-evolution doctor --json` | — | JSON report on stdout | `0` or `1` |
-| `agent-evolution doctor --prune-profiles` | — | Deletes the Windows AppContainer profiles this tool created, then reports what happened | `0` or `1` |
+| `agent-evolution doctor --prune-profiles` | — | Deletes legacy Windows AppContainer profiles created by older builds, then reports what happened | `0` or `1` |
 
 `agent-evolution session` has two implemented subcommands today: `fork` and `archive`.
 `list`, `show`,
@@ -413,7 +413,7 @@ list, not a memorised number, is the authority on what this turn can do.
 - `lsp` when `lsp.servers` has at least one server whose command exists; a
   missing command means that server is skipped, not a tool that fails every call;
 - `pty` on Windows under `full-access` only. A confined mode has no enforcer that
-  can install an AppContainer before a ConPTY `CreateProcessW`, so it gets no
+  can install a write-restricted token before a ConPTY `CreateProcessW`, so it gets no
   terminal rather than an unconfined one with a misleading label;
 
 - one tool per MCP tool, named `mcp__<server>__<tool>` with `_` escaped to `__`

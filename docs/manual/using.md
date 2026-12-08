@@ -151,7 +151,7 @@ loopback 与工作区 `file://`，`allowRemote:true` 才放开普通 `http(s)`�
 `pty` 是 Windows ConPTY 上的真实终端，不是管道模拟：`start`/`read`/`write`/`resize`/
 `kill`/`status`/`list`，输出按字节偏移写到 `.agent-evolution/pty/<id>.log`（8 MiB 封顶），最多
 4 个会话。它只在 `full-access` 注册，因为 Windows enforcer 需要重写
-`std::process::Command` 才能装 AppContainer，而 ConPTY 需要带 pseudoconsole 属性的
+`std::process::Command` 才能装受限令牌，而 ConPTY 需要带 pseudoconsole 属性的
 `CreateProcessW`；与其给一个未受约束却自称受约束的终端，不如让它缺席。Unix 上
 `PtySession::start` 返回 typed unsupported，`doctor` 报 `skip`。
 
@@ -176,8 +176,9 @@ GDI 或 `SendInput` 失败会返回 `computer_failed`，不会静默当成成功
 | `workspace-write` | 可写工作区 |
 | `full-access` | 不受限（只应在你信任这一轮时用） |
 
-Windows 上实测的遏制是「AppContainer 套在 job object 里」：包 SID、对工作区读写、
-**没有 capability 所以没有出站 socket**，job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
+Windows 上实测的遏制是「ACL 受限令牌套在 job object 里」：令牌带
+`WRITE_RESTRICTED` 和 Low 完整性标签，只对工作区（以及私有 scratch）授予写 ACE；
+读、网络和进程可见性**不做限制**。job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
 进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 用 Landlock，macOS 用 `sandbox-exec`。
 一个无法约束的沙箱会**拒绝启动**，而不是安静地不受约束地启动。
 

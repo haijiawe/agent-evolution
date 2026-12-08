@@ -38,6 +38,10 @@
   或依赖解析改动时跑 `crates/sandbox/tests/macos.rs`，在真 macOS 内核上断言模式矩阵、工作区
   写范围、`read-only`、`extra_write` 与两个方向的网络。
 
+- **2026-12-08 变更：Windows 后端已从 AppContainer 换成 `WRITE_RESTRICTED` 受限令牌 +
+  Low 完整性标签。** 下面从「在 Windows 上遏制是两个环」到 profile 服务的那几段，是旧
+  AppContainer 后端的实测记录，保留作为迁移背景；当前行为以
+  `crates/sandbox/README.md` 为准：只限制写，读、网络和进程可见性不限制。
 - **在 Windows 上遏制是两个环，第二个环真的收窄了工具能做的事。** Job Object 给进程树、
   单进程/整作业内存与进程数封顶；AppContainer 决定子进程能碰哪些文件与网络
   （对工作区的写权限，只有当 `allow_net` 时才有 `internetClient`）。本机实测：容器里的命令能写自己的
@@ -114,6 +118,6 @@
 
 - 冻结契约（`docs/contracts/`）是在 Go 还是参照物的时候写的，所以里面的代码样例是 Go；
   它们钉住的行为才是 Rust crate 实现的东西，证据是 `tests/conformance/cases/` 下的语料。
-  `unsafe` 不是全树禁止：它集中在平台边界（`sandbox` 的 AppContainer/job object/Landlock、
+  `unsafe` 不是全树禁止：它集中在平台边界（`sandbox` 的 write-restricted token/job object/Landlock、
   `exec` 的进程树、`mcp` 的 stdio 进程、`cli` 的终端），约 82 处；`core`/`session`/`store` 等
   纯逻辑 crate 仍各自 `#![forbid(unsafe_code)]`。
