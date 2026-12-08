@@ -44,6 +44,26 @@ pub trait ToolRunner: Send + Sync {
         self.run(call)
     }
 
+    /// Run a call whose policy/approval gate has already been passed by an
+    /// outer executor. A runner that owns a second policy gate should promote
+    /// `Ask` to `Allow` here while keeping `Deny`: the work is already
+    /// approved, but a deny still has to deny.
+    ///
+    /// The default is the ordinary call. Only adapters that can prove an outer
+    /// gate exists should call this.
+    fn run_preapproved(&self, call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
+        self.run(call)
+    }
+
+    /// Workspace-retargeted counterpart of [`Self::run_preapproved`].
+    fn run_in_preapproved(
+        &self,
+        call: ToolCall,
+        workspace: &str,
+    ) -> agent_evolution_core::Result<ToolResult> {
+        self.run_in(call, workspace)
+    }
+
     /// The verify group this runner wants run after a successful edit, when the
     /// embedding application opted into `verify.afterEdit`. `None` is the
     /// honest default for a runner that owns no verify tool. The child tool

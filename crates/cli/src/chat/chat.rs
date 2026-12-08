@@ -2264,6 +2264,11 @@ fn execute_turn(
     // The registry, the policy and the external bridges (MCP servers, skills,
     // subagent) are assembled in one place so `agent-evolution chat` and `agent-evolution web` cannot
     // drift about which tools exist or which of them ask first.
+    let child_approver = if approve == ApproveMode::Always {
+        approver.clone()
+    } else {
+        None
+    };
     let wired = crate::wiring::build(crate::wiring::BuildOptions {
         cfg,
         log: Some(log_path.clone()),
@@ -2279,7 +2284,7 @@ fn execute_turn(
         approver,
         // Only a standing, non-interactive grant travels into children. A
         // prompt-mode child has no terminal, so it must keep failing closed.
-        approve_children: approve == ApproveMode::Always,
+        child_approver,
         mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
         memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
             data_dir.clone(),

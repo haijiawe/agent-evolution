@@ -1336,7 +1336,7 @@ impl Tool for AdaptedTool {
             name: call.name,
             args: call.args,
         };
-        let mut result = match self.runner.run_in(tc, &self.workspace) {
+        let mut result = match self.runner.run_in_preapproved(tc, &self.workspace) {
             Ok(r) => agent_evolution_tool::Result {
                 output: r.output,
                 truncated: r.truncated,
@@ -1366,7 +1366,7 @@ impl Tool for AdaptedTool {
                     name: "verify".into(),
                     args: serde_json::json!({"only": only}),
                 };
-                match self.runner.run_in(verify, &self.workspace) {
+                match self.runner.run_in_preapproved(verify, &self.workspace) {
                     Ok(v) => {
                         let verify = agent_evolution_tool::Result {
                             output: v.output,

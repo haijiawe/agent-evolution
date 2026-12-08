@@ -440,6 +440,96 @@ impl Approver for WebApprover {
     }
 }
 
+/// Answers a subagent's approval in the parent session's browser card.
+///
+/// The parent executor already owns the card-writing `RecordingApprover`; a
+/// child call has a different call id and no card of its own, so this approver
+/// writes the request itself into the parent log, then waits for the decision
+/// the HTTP handler appends. It is intentionally not wrapped in another
+/// `RecordingApprover`: that would write the same request twice.
+struct WebChildApprover {
+    log: Arc<dyn EventLog>,
+    session: String,
+    path: PathBuf,
+    cancel: agent_evolution_agent::Cancel,
+}
+
+impl Approver for WebChildApprover {
+    fn approve(&self, req: ApprovalRequest) -> std::result::Result<bool, String> {
+        let id = crate::chat::approval_id()?;
+        let args = if req.call.args.is_null() {
+            json!({})
+        } else {
+            req.call.args.clone()
+        };
+        let event = crate::chat::step_event(
+            &self.session,
+            open_turn(&self.log),
+            0,
+            EventType::APPROVAL_REQUEST,
+            json!({
+                "approvalId": id,
+                "callId": req.call.id,
+                "tool": req.call.name,
+                "args": args,
+                "target": agent_evolution_tool::call_target(&req.call),
+                "reason": req.reason,
+                "from": "subagent",
+                "timeoutMs": APPROVAL_TIMEOUT.as_millis() as u64,
+            }),
+        );
+        // Open the tail before writing the request. A browser click can land as
+        // soon as the event is visible, and a watcher created afterwards would
+        // start past that decision and wait for a click that already happened.
+        let mut watcher = DecisionWatcher::new(&self.path);
+        self.log
+            .append(&event)
+            .map_err(|e| e.message().to_string())?;
+
+        let deadline = Instant::now() + APPROVAL_TIMEOUT;
+        loop {
+            if self.cancel.is_cancelled() {
+                return Err("cancelled: web approval interrupted".to_string());
+            }
+            match watcher.poll(&req.call.id) {
+                Ok(Some(decision)) => return Ok(decision == decision::ALLOW),
+                Ok(None) => {}
+                Err(e) => return Err(format!("error: {e}")),
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "timeout: no decision in {}s",
+                    APPROVAL_TIMEOUT.as_secs()
+                ));
+            }
+            thread::sleep(APPROVAL_POLL);
+        }
+    }
+
+    fn records_own_decision(&self) -> bool {
+        // The HTTP handler writes the decision when the person clicks.
+        true
+    }
+}
+
+/// The turn a child approval belongs to. A child runs inside the parent's open
+/// turn; using that number keeps `turn/end` able to retire the pending card.
+/// If the log cannot be read, zero is the honest "not located" value.
+fn open_turn(log: &Arc<dyn EventLog>) -> u32 {
+    let Ok(events) = log.read_all() else {
+        return 0;
+    };
+    let mut open = 0;
+    for event in events {
+        if event.typ == EventType::TURN_START.as_str() {
+            open = event.turn;
+        } else if event.typ == EventType::TURN_END.as_str() && event.turn == open {
+            open = 0;
+        }
+    }
+    open
+}
+
 /// Asks the browser a question and waits for the answer.
 ///
 /// A question travels the same road as an approval: an `approval/request` is
@@ -1081,6 +1171,20 @@ impl WebRunner {
             ))),
         };
 
+        // A child approval belongs to the parent's browser card. `Always`
+        // reuses the standing grant; `Web` posts a request into the parent
+        // session log; `Never` leaves the child fail-closed.
+        let child_approver: Option<Arc<dyn Approver>> = match self.approve {
+            WebApproveMode::Never => None,
+            WebApproveMode::Always => approver.clone(),
+            WebApproveMode::Web => Some(Arc::new(WebChildApprover {
+                log: Arc::clone(&log),
+                session: session_id.to_string(),
+                path: log_path.clone(),
+                cancel: cancel.clone(),
+            })),
+        };
+
         // A no-tool workbench must not install the executor adapter: its
         // `batch` wrapper would still be advertised as a one-tool schema.
         let tool_less = pack.tools.is_empty();
@@ -1097,9 +1201,7 @@ impl WebRunner {
             remote_fs: self.remote_fs.clone(),
             exec_sandbox: self.exec_sandbox.clone(),
             approver,
-            // The browser approver is interactive and belongs to this turn.
-            // A child has no browser card of its own, so keep it fail-closed.
-            approve_children: false,
+            child_approver,
             mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
             memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
                 self.env.data_dir.clone(),
@@ -1964,6 +2066,105 @@ mod tests {
             EXIT_USAGE
         );
         assert!(String::from_utf8_lossy(&err).contains("takes flags only"));
+    }
+
+    #[test]
+    fn child_approval_writes_one_parent_request_and_waits_for_the_click() {
+        use agent_evolution_session::{Options as StoreOptions, Store};
+        use agent_evolution_tool::Call;
+
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-web-child-approval-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("session.jsonl");
+        let store: Arc<Store> =
+            Arc::new(Store::open(&path, StoreOptions::default()).expect("store"));
+        store
+            .append(&crate::chat::step_event(
+                "s-child",
+                7,
+                1,
+                EventType::TURN_START,
+                json!({}),
+            ))
+            .expect("turn start");
+
+        let approver = WebChildApprover {
+            log: Arc::clone(&store) as Arc<dyn EventLog>,
+            session: "s-child".to_string(),
+            path: path.clone(),
+            cancel: agent_evolution_agent::Cancel::default(),
+        };
+        let clicker = {
+            let store = Arc::clone(&store);
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let events = store.read_all().expect("read");
+                    if let Some(request) = events
+                        .iter()
+                        .find(|event| event.typ == EventType::APPROVAL_REQUEST.as_str())
+                    {
+                        let id = request
+                            .payload
+                            .as_ref()
+                            .and_then(|payload| payload.get("approvalId"))
+                            .and_then(|value| value.as_str())
+                            .expect("approval id")
+                            .to_string();
+                        store
+                            .append(&crate::chat::step_event(
+                                "s-child",
+                                7,
+                                1,
+                                EventType::APPROVAL_DECISION,
+                                json!({
+                                    "approvalId": id,
+                                    "callId": "child-call-1",
+                                    "decision": "allow",
+                                    "decidedBy": "user",
+                                }),
+                            ))
+                            .expect("decision");
+                        return;
+                    }
+                    assert!(Instant::now() < deadline, "the child never asked");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+
+        let answer = approver.approve(ApprovalRequest {
+            call: Call::new(
+                "child-call-1",
+                "web_fetch",
+                json!({"url": "https://example.com"}),
+                "/ws",
+            ),
+            reason: "network access".to_string(),
+        });
+        assert_eq!(answer, Ok(true), "the click is the answer");
+        clicker.join().expect("clicker");
+
+        let events = store.read_all().expect("read");
+        let requests: Vec<_> = events
+            .iter()
+            .filter(|event| event.typ == EventType::APPROVAL_REQUEST.as_str())
+            .collect();
+        assert_eq!(requests.len(), 1, "one child call, one parent card");
+        assert_eq!(requests[0].turn, 7, "the card belongs to the open turn");
+        assert_eq!(
+            requests[0]
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("from"))
+                .and_then(|value| value.as_str()),
+            Some("subagent")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

@@ -35,7 +35,7 @@ may_import:
 must_not:
   - tokio or any async runtime
   - the parent conversation transcript (children see only their prompt)
-  - an approver for children by default (Decision::Ask must fail closed; only an explicit host-supplied standing grant may auto-approve)
+  - an approver for children by default (Decision::Ask must fail closed; only an explicit host-injected child approver may answer, and the Web one posts into the parent's card)
   - editing an event log after append
 gate: cargo test -p agent-evolution-subagent --offline
 ---
@@ -52,7 +52,7 @@ gate: cargo test -p agent-evolution-subagent --offline
 - 取消：父会话用 `Canceller::cancel_all`，单个 `callId` 用 `Canceller::cancel_call`。child 写 `turn/end{cancelled}` 和终态 `session/end`，工具返回 `Code="cancelled"`。
 - 参数：`prompt` 必填，`system`/`model`/`schema`/`continuable`/`label`/`resume` 可选，未知字段一律 `bad_args`；任何参数错误都在写日志之前被拒绝。`resume:<childId>` 让这次调用去续跑那个 continuable child（见下），此时 `schema` 不可再设（创建时已定）。
 - 结构化结果：`schema`（或 `Options::structured_schema`）存在时，child 注册 `structured_output` 终结工具，必须靠调用它交回结果；调用即视为完成，其后任何工具调用都由“已终结”守卫拒绝（`Code="already_terminated"`）。父侧从 child 日志的 `tool/call.args` 取回该对象放进 `ChildRun::structured`；若 child 结束时从未调用 `structured_output`，工具结果以 `Code="bad_output"` 失败（不是成功）。
-- child 继承 policy/limits，默认**没有 approver**：需要 `Decision::Ask` 的工具直接以 `no_approver` 失败，不会挂起等待人工批准。宿主若持有明确的全轮授权（目前只有 CLI 的 `--approve=always`），可通过 `Options::approver` 注入自动批准器；`prompt` 与 Web 的交互式审批不继承。
+- child 继承 policy/limits，默认**没有 approver**：需要 `Decision::Ask` 的工具直接以 `no_approver` 失败，不会挂起等待人工批准。宿主可显式注入 `Options::approver`：CLI 只在 `--approve=always` 下注入常驻自动批准器；Web 注入 `WebChildApprover`，它把请求写进**父会话**日志的 `approval/request`（`from:"subagent"`）并等待同一张浏览器审批卡；`prompt` 仍不继承。父执行器不再对 child 已批准的同一次调用二次询问。
 - **编辑后自动 verify**：child 的 `AdaptedTool` 在 `fs_write`/`fs_edit`/`fs_apply_patch` 成功后读取父 `ToolRunner::auto_verify()`；只有 child 自己过滤后的工具表里仍有 `verify` 时才跑，descriptor 不允许 `verify` 就不会绕过过滤。验证输出附在编辑结果后，`meta.autoVerify` 记录 `ran/isError/code`；验证失败不改写编辑成功的事实，缺清单只记 `ran=false`。
 - **搜索外壳（可选）**：`Options::search/core/catalog` 让 child 也走主 agent 的 `SearchingRunner`：只广告 `core` + `tool_search`，长尾 schema 搜索后才出现。目录由宿主用 `CatalogRender` 渲染，且必须基于 `ToolFilter` 过滤后的 specs；`catalog: None` 时宁可退回“全量 schema”，也不会藏掉工具却不给名字。嵌套 `subagent` 与结构化输出的 `structured_output` 固定留在 core；进程外后端不追加目录，因为它的工具面由 worker 自己决定。
 - **持久身份（S1）**：child 起跑时，它自己的日志在 `session/start` 之后写一条 `subagent/descriptor`（`version:3`，`mode:"one-shot"`，`provider:"local"`），log-only、永不进模型历史、survive compaction。父日志一侧的 `subagent/catalog` **由父会话的 agent loop 写，不由本 crate 写**：`Runner` 只是从 `Options::parent_log`（只读）里 fold 已用的同名、用 `names::reserve` 分配一个 `agent-N`、把 `CatalogEntry` 放进 `ChildRun::catalog`，`tool.rs` 再把它塞进 `ToolResult.meta["subagentCatalog"]`，loop 看到这个 meta 才追加事件（同 `contextBlock` 的通道）。没有父日志（例如 team worker）就没有名字、没有 catalog 行——它的 transcript 属于 board，不属于某个 session。
@@ -116,14 +116,14 @@ pub const CODE_BAD_OUTPUT: &str = "bad_output";
 与 Go 的差异（因为 Rust 侧的冻结契约不同，逐条记录）：
 
 1. `agent_evolution_tool::Tool::call(Call)` 没有 `context.Context`；`agent_evolution_agent::ToolRunner::run` 只返回 `Result<ToolResult>`。因此取消通过 `Options::canceller: Canceller` 传递，每次调用铸造一个 `Cancel` 并按 `callId` 注册；Go 的 `ctx` 参数在 Rust 侧不存在。
-2. `agent_evolution_agent` 没有 `agent.ToolSet{Registry,Policy,Approver,Limits}` 结构，只有 `Option<Arc<dyn ToolRunner>>`。因此 Options 保留 `tools` + `policy` + `limits` + `approver`：`approver` 默认 `None`，child 的 Executor 也默认 `None`；只有宿主显式注入常驻授权时才不是空。
+2. `agent_evolution_agent` 没有 `agent.ToolSet{Registry,Policy,Approver,Limits}` 结构，只有 `Option<Arc<dyn ToolRunner>>`。因此 Options 保留 `tools` + `policy` + `limits` + `approver`：`approver` 默认 `None`，child 的 Executor 也默认 `None`；只有宿主显式注入时才不是空（CLI 的常驻授权、Web 的父卡转发器）。
 3. Go 的 `Now func() time.Time` 改为 `now: Arc<dyn Fn() -> i64>`（epoch 毫秒）+ 本地 UTC 日历换算；id 形状仍为 `YYYYMMDD-HHMMSS-<8 hex>`。`clock` 单独保留给事件时间戳。
 4. Go 的 `*slog.Logger` 改为本地 `Logger` trait + `NoopLogger` 默认实现（依赖预算里没有 log/tracing）。
 5. Go 的 `New` 会对负数 depth/max-depth 报错；Rust 用 `usize`，零表示使用默认值，无法表达负数。
 
 ## 不要做
 
-- 不要在 child 里复用父会话的 transcript、事件 id；child 只看得到自己的 prompt。approver 也只在宿主显式给出常驻授权时继承，不能把交互式审批自动带进去。
+- 不要在 child 里复用父会话的 transcript、事件 id；child 只看得到自己的 prompt。approver 只在宿主显式注入时存在：CLI 的常驻授权，或 Web 写进父会话审批卡的转发器；不能把交互式终端直接带进 child。
 - 不要在深度到顶时注销 `subagent` 工具；模型必须能读到 `depth_exceeded` 和 `Meta`。
 - 不要用 async runtime 或 sleep 实现超时/取消；等待信号量用 Condvar 通知，取消在流边界轮询。
 - 不要在库代码里对 I/O/解析结果 `unwrap()`；测试可以。

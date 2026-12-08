@@ -189,7 +189,7 @@ run/controller 且**不支持 follow-up**（`requireLocalActivation` 报 `NOT_CO
 `one serial slot, one tool, fresh child logs`。`Semaphore` 用 `Mutex<bool>` + `Condvar`，
 acquire 时每次唤醒都重查 `Cancel`，无轮询 sleep。`run()`：
 open_child_log → child_tools（父工具按名包成 `AdaptedTool`，并在 depth+1 处挂嵌套 subagent
-工具；policy/limits 继承，**approver 从不继承**）→ `agent_evolution_agent::Agent::run(prompt)` →
+工具；policy/limits 继承，**默认不继承 approver**；只有宿主显式注入时 child 才有审批器，Web 的注入会写父会话审批卡）→ `agent_evolution_agent::Agent::run(prompt)` →
 从子日志派生 turns/text → write_end(reason=completed|aborted)。工具在 depth 上限时返回
 `DepthExceeded` 错误码，且**永不注销**。子代理是独立 session log，结果从日志派生。
 

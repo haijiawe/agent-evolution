@@ -153,11 +153,12 @@ pub struct BuildOptions<'a> {
     /// `None` means no human is available; every `ask` is refused by the
     /// executor, which is the intended unattended behaviour.
     pub approver: Option<Arc<dyn agent_evolution_tool::Approver>>,
-    /// Whether a delegated child may inherit [`Self::approver`] as a standing
-    /// grant. Only `--approve=always` sets this. Interactive prompt approval
-    /// stays with the parent: a child has no terminal, so delegating it would
-    /// turn "ask the operator" into a hang or a silent denial.
-    pub approve_children: bool,
+    /// The approver a delegated child may use for its own `Decision::Ask`
+    /// calls. `None` keeps the fail-closed rule. The CLI fills this only for
+    /// `--approve=always`; the Web surface fills it with a child approver that
+    /// posts the request into the parent session log, because a child has no
+    /// approval card of its own.
+    pub child_approver: Option<Arc<dyn agent_evolution_tool::Approver>>,
     /// Host-provided MCP OAuth. `None` means a configured OAuth server is
     /// skipped with a note instead of starting an interactive login here.
     pub mcp_auth: Option<Arc<dyn McpAuth>>,
@@ -1177,17 +1178,13 @@ pub fn build(options: BuildOptions<'_>) -> agent_evolution_core::Result<WiredToo
             .is_none_or(|set| set.contains(agent_evolution_subagent::TOOL_NAME))
     {
         let auto_verify = auto_verify_group(&registry, options.cfg);
-        let child_approver = if options.approve_children {
-            options.approver.clone()
-        } else {
-            None
-        };
+        let child_approver = options.child_approver.clone();
         let parent_runner: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ExecutorRunner {
             executor: Executor::new(
                 Arc::clone(&registry),
                 ExecutorOptions {
                     policy: Some(Arc::clone(&policy)),
-                    approver: child_approver.clone(),
+                    approver: None,
                     limits: options.limits,
                     workspace: options.workspace.clone(),
                     spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,
@@ -1343,17 +1340,13 @@ fn build_worker_runner(
     logger: NoteLogger,
 ) -> agent_evolution_core::Result<Arc<agent_evolution_subagent::Runner>> {
     let auto_verify = auto_verify_group(&registry, options.cfg);
-    let child_approver = if options.approve_children {
-        options.approver.clone()
-    } else {
-        None
-    };
+    let child_approver = options.child_approver.clone();
     let parent_runner: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ExecutorRunner {
         executor: Executor::new(
             registry,
             ExecutorOptions {
                 policy: Some(policy),
-                approver: child_approver.clone(),
+                approver: None,
                 limits: options.limits,
                 workspace: options.workspace.clone(),
                 spill_bytes: agent_evolution_tool::executor::DEFAULT_SPILL_BYTES,

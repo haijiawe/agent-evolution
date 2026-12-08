@@ -91,6 +91,26 @@ pub struct Executor {
     options: ExecutorOptions,
 }
 
+/// A policy wrapper for a second gate whose `Ask` was already answered.
+/// It deliberately preserves `Deny`: preapproval is consent, not amnesty.
+struct PreapprovedAsks {
+    inner: Arc<dyn Policy>,
+}
+
+impl Policy for PreapprovedAsks {
+    fn decide(&self, call: &Call) -> (crate::Decision, String) {
+        let (decision, reason) = self.inner.decide(call);
+        match decision {
+            crate::Decision::Ask => (crate::Decision::Allow, reason),
+            other => (other, reason),
+        }
+    }
+
+    fn escalation_is_redundant(&self) -> bool {
+        self.inner.escalation_is_redundant()
+    }
+}
+
 /// Move a large output to a file in the workspace and leave a preview behind.
 ///
 /// On failure the result keeps its full output and gains a `spillError` note:
@@ -182,6 +202,23 @@ impl Executor {
     pub fn with_workspace(&self, workspace: impl Into<String>) -> Self {
         let mut cloned = self.clone();
         cloned.options.workspace = workspace.into();
+        cloned
+    }
+
+    /// Clone this executor for a call whose gate was already passed by an outer
+    /// executor. `Ask` becomes `Allow` (with the original reason preserved),
+    /// while `Deny` still denies; the approver is dropped because there is
+    /// nothing left to ask.
+    ///
+    /// The child/subagent adapter uses this: the child executor has just
+    /// applied the same policy and obtained consent, and the parent executor
+    /// must not ask a second time for one tool call.
+    pub fn with_preapproved_asks(&self) -> Self {
+        let mut cloned = self.clone();
+        if let Some(policy) = cloned.options.policy.take() {
+            cloned.options.policy = Some(Arc::new(PreapprovedAsks { inner: policy }));
+        }
+        cloned.options.approver = None;
         cloned
     }
 
@@ -713,6 +750,67 @@ mod tests {
         ));
         assert!(result.is_ok(), "{}", result.output);
         assert!(!approved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn preapproved_asks_skip_the_second_approver_but_still_deny() {
+        struct NamePolicy;
+        impl Policy for NamePolicy {
+            fn decide(&self, call: &Call) -> (crate::Decision, String) {
+                match call.name.as_str() {
+                    "probe-ask" => (crate::Decision::Ask, "needs consent".into()),
+                    "probe-deny" => (crate::Decision::Deny, "forbidden".into()),
+                    _ => (crate::Decision::Allow, String::new()),
+                }
+            }
+        }
+
+        struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+        impl Approver for Counting {
+            fn approve(&self, _request: ApprovalRequest) -> std::result::Result<bool, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+        }
+
+        let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tool = Arc::new(NamedProbe {
+            name: "probe-ask",
+            approved: Arc::new(AtomicBool::new(false)),
+        });
+        let registry = Registry::new(vec![tool as Arc<dyn Tool>]);
+        let executor = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(NamePolicy)),
+                approver: Some(Arc::new(Counting(Arc::clone(&asks)))),
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+
+        // The first gate asks once, as it should.
+        let first = executor.run(Call::new("c1", "probe-ask", json!({}), "/ws"));
+        assert!(first.is_ok(), "{}", first.output);
+        assert_eq!(asks.load(Ordering::SeqCst), 1);
+
+        // The outer gate already obtained that consent; it must not ask a
+        // second time for the same logical call.
+        let second =
+            executor
+                .with_preapproved_asks()
+                .run(Call::new("c2", "probe-ask", json!({}), "/ws"));
+        assert!(second.is_ok(), "{}", second.output);
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "one consent per call");
+
+        // Preapproval is consent, not amnesty: a deny still denies and still
+        // does not reach the tool.
+        let denied =
+            executor
+                .with_preapproved_asks()
+                .run(Call::new("c3", "probe-deny", json!({}), "/ws"));
+        assert!(!denied.is_ok(), "{}", denied.output);
+        assert_eq!(asks.load(Ordering::SeqCst), 1);
     }
 
     #[test]

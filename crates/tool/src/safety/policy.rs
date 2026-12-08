@@ -358,6 +358,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 // A final answer writes nothing; it only ends the turn and
                 // gives the evaluator a machine-readable value.
                 Rule::new("final_answer", "", ACTION_ALLOW),
+                // The subagent's structured result is a terminal answer, not a
+                // file or network action; it belongs to the child log only.
+                Rule::new("structured_output", "", ACTION_ALLOW),
                 // The network tools run inside the harness, not inside the
                 // sandbox, so a confined mode cannot contain them by itself:
                 // the approval prompt is the only gate there is.
@@ -410,6 +413,9 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("goal_end", "", ACTION_ALLOW),
                 Rule::new("progress", "", ACTION_ALLOW),
                 Rule::new("final_answer", "", ACTION_ALLOW),
+                // The subagent's structured result is a terminal answer, not a
+                // file or network action; it belongs to the child log only.
+                Rule::new("structured_output", "", ACTION_ALLOW),
                 Rule::new("fs_write", PATH_ANY, ACTION_ALLOW),
                 Rule::new("fs_edit", PATH_ANY, ACTION_ALLOW),
                 // A patch names several paths, so it has no single `path`
@@ -1234,6 +1240,11 @@ mod tests {
         assert_eq!(read_only.decide(&call("progress")).0, Decision::Allow);
         // A final answer only ends the turn and writes no file.
         assert_eq!(read_only.decide(&call("final_answer")).0, Decision::Allow);
+        // A structured result is a terminal answer, not a disk or net action.
+        assert_eq!(
+            read_only.decide(&call("structured_output")).0,
+            Decision::Allow
+        );
 
         let workspace = default_rules("workspace-write");
         assert_eq!(workspace.decide(&call("present")).0, Decision::Allow);
@@ -1254,6 +1265,10 @@ mod tests {
         assert_eq!(workspace.decide(&call("ask_user")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("progress")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("final_answer")).0, Decision::Allow);
+        assert_eq!(
+            workspace.decide(&call("structured_output")).0,
+            Decision::Allow
+        );
 
         let full = default_rules("full-access");
         for tool in [

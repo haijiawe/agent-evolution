@@ -105,6 +105,30 @@ impl agent_evolution_agent::ToolRunner for ExecutorRunner {
                 .run(input),
         ))
     }
+
+    fn run_preapproved(
+        &self,
+        call: agent_evolution_llm::ToolCall,
+    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
+        let input = Call::from_tool_call(&call, self.executor.workspace());
+        Ok(agent_result(
+            self.executor.with_preapproved_asks().run(input),
+        ))
+    }
+
+    fn run_in_preapproved(
+        &self,
+        call: agent_evolution_llm::ToolCall,
+        workspace: &str,
+    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
+        let input = Call::from_tool_call(&call, workspace);
+        Ok(agent_result(
+            self.executor
+                .with_workspace(workspace.to_string())
+                .with_preapproved_asks()
+                .run(input),
+        ))
+    }
 }
 
 /// The auto-verify group a subagent/team runner should expose. The child only

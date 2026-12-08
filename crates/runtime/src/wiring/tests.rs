@@ -791,7 +791,7 @@ fn build_options<'a>(cfg: &'a Config, data_dir: &Path, workspace: &str) -> Build
         // is nothing for an enforcer to confine.
         exec_sandbox: None,
         approver: None,
-        approve_children: false,
+        child_approver: None,
         mcp_auth: None,
         memory: None,
         limits: DefaultLimits,
