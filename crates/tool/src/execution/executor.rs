@@ -89,6 +89,9 @@ pub struct ExecutorOptions {
 pub struct Executor {
     registry: Option<Arc<Registry>>,
     options: ExecutorOptions,
+    /// Set only by [`Self::with_preapproved_asks_and_escalation`]: the outer
+    /// gate already approved an explicit `escalate:true` for this exact call.
+    preapproved_escalation: bool,
 }
 
 /// A policy wrapper for a second gate whose `Ask` was already answered.
@@ -189,6 +192,7 @@ impl Executor {
         Self {
             registry: Some(registry),
             options,
+            preapproved_escalation: false,
         }
     }
 
@@ -214,11 +218,23 @@ impl Executor {
     /// applied the same policy and obtained consent, and the parent executor
     /// must not ask a second time for one tool call.
     pub fn with_preapproved_asks(&self) -> Self {
+        self.with_preapproval(false)
+    }
+
+    /// Like [`Self::with_preapproved_asks`], but the outer gate also approved
+    /// this call's explicit `escalate:true`. The proof is carried by this
+    /// executor, not by the call, so a model cannot forge it.
+    pub fn with_preapproved_asks_and_escalation(&self) -> Self {
+        self.with_preapproval(true)
+    }
+
+    fn with_preapproval(&self, escalation_approved: bool) -> Self {
         let mut cloned = self.clone();
         if let Some(policy) = cloned.options.policy.take() {
             cloned.options.policy = Some(Arc::new(PreapprovedAsks { inner: policy }));
         }
         cloned.options.approver = None;
+        cloned.preapproved_escalation = escalation_approved;
         cloned
     }
 
@@ -395,7 +411,10 @@ impl Executor {
             }
         };
 
-        let mut escalation_approved = false;
+        // An outer gate may have approved this exact `escalate:true` already;
+        // the flag lives on this executor, not on the call, so it cannot be
+        // forged by a model argument.
+        let mut escalation_approved = self.preapproved_escalation;
         // A full-access policy already removed the sandbox boundary. Its file
         // tools must not keep a second, quieter boundary: the same path is
         // writable through `shell`, so refusing it through `fs_write` only
@@ -811,6 +830,32 @@ mod tests {
                 .run(Call::new("c3", "probe-deny", json!({}), "/ws"));
         assert!(!denied.is_ok(), "{}", denied.output);
         assert_eq!(asks.load(Ordering::SeqCst), 1);
+
+        // An outer gate can also approve an explicit escalate:true. That proof
+        // must survive the second gate; otherwise an approved outside path is
+        // rejected by the tool even though the operator said yes.
+        let escalation = Arc::new(AtomicBool::new(false));
+        let registry = Registry::new(vec![Arc::new(NamedProbe {
+            name: "probe-ask",
+            approved: Arc::clone(&escalation),
+        }) as Arc<dyn Tool>]);
+        let escalating = Executor::from_registry(
+            registry,
+            ExecutorOptions {
+                policy: Some(Arc::new(NamePolicy)),
+                approver: None,
+                workspace: "/ws".into(),
+                ..ExecutorOptions::default()
+            },
+        );
+        let allowed = escalating
+            .with_preapproved_asks_and_escalation()
+            .run(Call::new("c4", "probe-ask", json!({}), "/ws"));
+        assert!(allowed.is_ok(), "{}", allowed.output);
+        assert!(
+            escalation.load(Ordering::SeqCst),
+            "the outer escalation proof reaches the tool"
+        );
     }
 
     #[test]

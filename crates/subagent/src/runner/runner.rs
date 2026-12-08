@@ -1336,29 +1336,33 @@ impl Tool for AdaptedTool {
             name: call.name,
             args: call.args,
         };
-        let mut result = match self.runner.run_in_preapproved(tc, &self.workspace) {
-            Ok(r) => agent_evolution_tool::Result {
-                output: r.output,
-                truncated: r.truncated,
-                is_error: r.is_error,
-                code: r.code,
-                meta: r
-                    .meta
-                    .as_ref()
-                    .and_then(serde_json::Value::as_object)
-                    .cloned()
-                    .unwrap_or_default(),
-                parts: r.parts,
-            },
-            Err(e) => {
-                let code = if agent_evolution_agent::is_cancelled(&e) {
-                    CODE_CANCELLED
-                } else {
-                    CODE_IO_ERROR
-                };
-                agent_evolution_tool::Result::error(code, e.message())
-            }
-        };
+        let mut result =
+            match self
+                .runner
+                .run_in_preapproved(tc, &self.workspace, call.approved_escalation)
+            {
+                Ok(r) => agent_evolution_tool::Result {
+                    output: r.output,
+                    truncated: r.truncated,
+                    is_error: r.is_error,
+                    code: r.code,
+                    meta: r
+                        .meta
+                        .as_ref()
+                        .and_then(serde_json::Value::as_object)
+                        .cloned()
+                        .unwrap_or_default(),
+                    parts: r.parts,
+                },
+                Err(e) => {
+                    let code = if agent_evolution_agent::is_cancelled(&e) {
+                        CODE_CANCELLED
+                    } else {
+                        CODE_IO_ERROR
+                    };
+                    agent_evolution_tool::Result::error(code, e.message())
+                }
+            };
         if !result.is_error && self.verify_allowed && is_edit_tool(&tool_name) {
             if let Some(only) = self.runner.auto_verify() {
                 let verify = ToolCall {
@@ -1366,7 +1370,10 @@ impl Tool for AdaptedTool {
                     name: "verify".into(),
                     args: serde_json::json!({"only": only}),
                 };
-                match self.runner.run_in_preapproved(verify, &self.workspace) {
+                match self
+                    .runner
+                    .run_in_preapproved(verify, &self.workspace, false)
+                {
                     Ok(v) => {
                         let verify = agent_evolution_tool::Result {
                             output: v.output,

@@ -44,22 +44,21 @@ pub trait ToolRunner: Send + Sync {
         self.run(call)
     }
 
-    /// Run a call whose policy/approval gate has already been passed by an
-    /// outer executor. A runner that owns a second policy gate should promote
-    /// `Ask` to `Allow` here while keeping `Deny`: the work is already
-    /// approved, but a deny still has to deny.
+    /// Run the same call against a different workspace, after its
+    /// policy/approval gate has already been passed by an outer executor. A
+    /// runner that owns a second policy gate should promote `Ask` to `Allow`
+    /// while keeping `Deny`: the work is already approved, but a deny still has
+    /// to deny. `approved_escalation` carries the outer gate's explicit
+    /// `escalate:true` consent; without it a second runner would ask for the
+    /// same boundary again or reject the already-approved path.
     ///
     /// The default is the ordinary call. Only adapters that can prove an outer
     /// gate exists should call this.
-    fn run_preapproved(&self, call: ToolCall) -> agent_evolution_core::Result<ToolResult> {
-        self.run(call)
-    }
-
-    /// Workspace-retargeted counterpart of [`Self::run_preapproved`].
     fn run_in_preapproved(
         &self,
         call: ToolCall,
         workspace: &str,
+        _approved_escalation: bool,
     ) -> agent_evolution_core::Result<ToolResult> {
         self.run_in(call, workspace)
     }

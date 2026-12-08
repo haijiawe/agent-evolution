@@ -106,28 +106,20 @@ impl agent_evolution_agent::ToolRunner for ExecutorRunner {
         ))
     }
 
-    fn run_preapproved(
-        &self,
-        call: agent_evolution_llm::ToolCall,
-    ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
-        let input = Call::from_tool_call(&call, self.executor.workspace());
-        Ok(agent_result(
-            self.executor.with_preapproved_asks().run(input),
-        ))
-    }
-
     fn run_in_preapproved(
         &self,
         call: agent_evolution_llm::ToolCall,
         workspace: &str,
+        approved_escalation: bool,
     ) -> agent_evolution_core::Result<agent_evolution_agent::ToolResult> {
         let input = Call::from_tool_call(&call, workspace);
-        Ok(agent_result(
-            self.executor
-                .with_workspace(workspace.to_string())
-                .with_preapproved_asks()
-                .run(input),
-        ))
+        let executor = self.executor.with_workspace(workspace.to_string());
+        let executor = if approved_escalation {
+            executor.with_preapproved_asks_and_escalation()
+        } else {
+            executor.with_preapproved_asks()
+        };
+        Ok(agent_result(executor.run(input)))
     }
 }
 
