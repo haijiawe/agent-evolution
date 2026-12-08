@@ -39,9 +39,7 @@ fn scratch(name: &str) -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let path = base
-        .join("agent-evolution-sandbox-it")
-        .join(name);
+    let path = base.join("agent-evolution-sandbox-it").join(name);
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("create scratch directory");
     std::fs::canonicalize(path).expect("canonical scratch directory")
@@ -413,7 +411,10 @@ fn windows_existing_files_are_writable() {
     };
 
     assert!(run(&flat), "an existing top-level file stayed read-only");
-    assert_eq!(std::fs::read_to_string(&flat).expect("read flat"), "written");
+    assert_eq!(
+        std::fs::read_to_string(&flat).expect("read flat"),
+        "written"
+    );
     assert!(run(&nested), "an existing nested file stayed read-only");
     assert_eq!(
         std::fs::read_to_string(&nested).expect("read nested"),

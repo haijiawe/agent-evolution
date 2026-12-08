@@ -8,5 +8,5 @@ mod support;
 
 pub(crate) use support::{error, frontmatter, fsio, util};
 
-pub use support::error::{Error, ErrorKind, Result};
 pub use scanner::{scan, Scan, Set, Skill, SkillError, SkillErrorKind};
+pub use support::error::{Error, ErrorKind, Result};

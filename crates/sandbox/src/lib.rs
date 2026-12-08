@@ -28,9 +28,6 @@ mod resolve;
 #[path = "platform/appcontainer.rs"]
 mod appcontainer;
 #[cfg(target_os = "windows")]
-#[path = "platform/windows_acl.rs"]
-mod windows_acl;
-#[cfg(target_os = "windows")]
 #[path = "platform/job_windows.rs"]
 mod job_windows;
 #[cfg(target_os = "linux")]
@@ -39,6 +36,9 @@ mod linux;
 #[cfg(target_os = "windows")]
 #[path = "platform/windows.rs"]
 mod windows;
+#[cfg(target_os = "windows")]
+#[path = "platform/windows_acl.rs"]
+mod windows_acl;
 
 #[cfg(target_os = "macos")]
 #[path = "platform/darwin.rs"]

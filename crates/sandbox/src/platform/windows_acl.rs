@@ -204,13 +204,7 @@ extern "system" {
         entries: *mut *mut ExplicitAccessW,
     ) -> u32;
     fn InitializeAcl(acl: Acl, length: u32, revision: u32) -> i32;
-    fn AddMandatoryAce(
-        acl: Acl,
-        revision: u32,
-        flags: u32,
-        mask: u32,
-        sid: Sid,
-    ) -> i32;
+    fn AddMandatoryAce(acl: Acl, revision: u32, flags: u32, mask: u32, sid: Sid) -> i32;
     fn GetLengthSid(sid: Sid) -> u32;
     fn CopySid(length: u32, destination: Sid, source: Sid) -> i32;
     fn EqualSid(left: Sid, right: Sid) -> i32;
@@ -225,12 +219,8 @@ extern "system" {
         sids_to_restrict: *const SidAndAttributes,
         new_token: *mut Handle,
     ) -> i32;
-    fn SetTokenInformation(
-        token: Handle,
-        class: u32,
-        information: *mut c_void,
-        length: u32,
-    ) -> i32;
+    fn SetTokenInformation(token: Handle, class: u32, information: *mut c_void, length: u32)
+        -> i32;
     fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
     fn GetTokenInformation(
         token: Handle,
@@ -569,7 +559,8 @@ fn user_sid(token: Handle) -> CoreResult<Sid> {
     Ok(copy)
 }
 
-fn logon_sid(token: Handle) -> CoreResult<Sid> {    let mut needed = 0u32;
+fn logon_sid(token: Handle) -> CoreResult<Sid> {
+    let mut needed = 0u32;
     unsafe {
         GetTokenInformation(
             token,
@@ -883,8 +874,7 @@ fn sid_to_string(sid: Sid) -> Option<String> {
         }
         length
     };
-    let value =
-        unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
+    let value = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
     free(text.cast());
     Some(value)
 }
@@ -1052,13 +1042,19 @@ fn label_existing_tree_manual(root: &Path, low: Sid) -> CoreResult<()> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = std::fs::read_dir(&dir).map_err(|error| {
-            Error::new(ErrorKind::Io, format!("read_dir {}: {error}", dir.display()))
-                .with_source(error)
+            Error::new(
+                ErrorKind::Io,
+                format!("read_dir {}: {error}", dir.display()),
+            )
+            .with_source(error)
         })?;
         for entry in entries {
             let entry = entry.map_err(|error| {
-                Error::new(ErrorKind::Io, format!("read_dir {}: {error}", dir.display()))
-                    .with_source(error)
+                Error::new(
+                    ErrorKind::Io,
+                    format!("read_dir {}: {error}", dir.display()),
+                )
+                .with_source(error)
             })?;
             let path = entry.path();
             let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
@@ -1211,7 +1207,14 @@ fn add_user_full_control(
         },
     });
     let mut new_acl: Acl = std::ptr::null_mut();
-    let code = unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), old_dacl, &mut new_acl) };
+    let code = unsafe {
+        SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            old_dacl,
+            &mut new_acl,
+        )
+    };
     free(descriptor);
     if code != 0 {
         return Err(win32_error("SetEntriesInAclW(user FullControl)", code));
@@ -1310,7 +1313,14 @@ fn grant_write_with_user(
         }
     };
     let mut new_acl: Acl = std::ptr::null_mut();
-    let code = unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), old_dacl, &mut new_acl) };
+    let code = unsafe {
+        SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            old_dacl,
+            &mut new_acl,
+        )
+    };
     free(descriptor);
     if code != 0 {
         free(label);
@@ -1510,7 +1520,8 @@ pub fn run_in_restricted(
                         )
                     })?;
                     grant_path(scratch, temp, low, world, None)?;
-                } else if std::fs::canonicalize(path).ok() != std::fs::canonicalize(workspace).ok() {
+                } else if std::fs::canonicalize(path).ok() != std::fs::canonicalize(workspace).ok()
+                {
                     grant_path(path, sid, low, world, None)?;
                 }
             }
@@ -1531,7 +1542,8 @@ pub fn run_in_restricted(
 
     let token = match outcome {
         Ok(token) => token,
-        Err(error) => {            free(logon.cast());
+        Err(error) => {
+            free(logon.cast());
             free(world.cast());
             free(low.cast());
             if let Some(sid) = workspace_sid {
@@ -1764,7 +1776,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create test directory");
 
-        let package = "S-1-15-2-1234567890-1234567890-1234567890-1234567890-1234567890-1234567890-1234567890";
+        let package =
+            "S-1-15-2-1234567890-1234567890-1234567890-1234567890-1234567890-1234567890-1234567890";
         let mut sid: Sid = std::ptr::null_mut();
         let text = wide(std::ffi::OsStr::new(package));
         assert_ne!(
