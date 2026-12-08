@@ -412,9 +412,61 @@ fn web_request(
     (status, body)
 }
 
-fn free_loopback_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind for a free port");
-    listener.local_addr().expect("free port").port()
+/// Start the web binary on an OS-assigned port and return the child. The port
+/// is read from the child's own startup line by [`wait_for_web_port`], so two
+/// tests can never race for the same ephemeral port.
+fn spawn_web(
+    home: &Path,
+    workspace: &str,
+    base_url: &str,
+    stderr_path: &Path,
+    extra_env: &[(&str, &str)],
+) -> std::process::Child {
+    let stderr = fs::File::create(stderr_path).expect("create web stderr log");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-evolution"));
+    command
+        .args([
+            "web",
+            "--addr",
+            "127.0.0.1:0",
+            "--no-browser",
+            "--model",
+            "fake",
+            "--workspace",
+            workspace,
+            "--approve",
+            "never",
+        ])
+        .env("AGENT_EVOLUTION_HOME", home)
+        .env("AGENT_EVOLUTION_BASE_URL", base_url)
+        .env("AGENT_EVOLUTION_API_KEY", "test-key")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr));
+    for (name, value) in extra_env {
+        command.env(name, value);
+    }
+    command.spawn().expect("spawn agent-evolution web")
+}
+
+fn wait_for_web_port(stderr_path: &Path) -> u16 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(text) = fs::read_to_string(stderr_path) {
+            if let Some(port) = text.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix("agent-evolution web: serving http://127.0.0.1:")
+                    .and_then(|port| port.trim().parse::<u16>().ok())
+            }) {
+                return port;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "web did not announce its port; stderr: {}",
+            fs::read_to_string(stderr_path).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Kills the served process even when an assertion fails mid-test.
@@ -2462,28 +2514,10 @@ fn web_turns_apply_the_declared_cache_policy() {
         ),
     );
 
-    let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
-    let child = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
-        .args([
-            "web",
-            "--addr",
-            &format!("127.0.0.1:{port}"),
-            "--no-browser",
-            "--model",
-            "fake",
-            "--workspace",
-            &workspace,
-            "--approve",
-            "never",
-        ])
-        .env("AGENT_EVOLUTION_HOME", &home.path)
-        .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
-        .env("AGENT_EVOLUTION_API_KEY", "test-key")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn agent-evolution web");
+    let stderr_path = home.path.join("web-stderr.log");
+    let child = spawn_web(&home.path, &workspace, fake.base_url(), &stderr_path, &[]);
+    let port = wait_for_web_port(&stderr_path);
     let _child = WebChild(child);
 
     // Ready once the token file exists and a request is answered.
@@ -2595,28 +2629,10 @@ fn web_subagent_prompt_starts_a_real_child_turn() {
     fs::write(&parent_log, parent_text).expect("parent catalog");
     let child_log = write_child_session(&home, child, &ws.path);
 
-    let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
-    let child_process = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
-        .args([
-            "web",
-            "--addr",
-            &format!("127.0.0.1:{port}"),
-            "--no-browser",
-            "--model",
-            "fake",
-            "--workspace",
-            &workspace,
-            "--approve",
-            "never",
-        ])
-        .env("AGENT_EVOLUTION_HOME", &home.path)
-        .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
-        .env("AGENT_EVOLUTION_API_KEY", "test-key")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn agent-evolution web");
+    let stderr_path = home.path.join("web-stderr.log");
+    let child_process = spawn_web(&home.path, &workspace, fake.base_url(), &stderr_path, &[]);
+    let port = wait_for_web_port(&stderr_path);
     let _child = WebChild(child_process);
 
     let token_path = home.path.join("token");
@@ -2693,31 +2709,16 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
         ),
     );
 
-    let port = free_loopback_port();
     let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
     let web_stderr = home.path.join("web-stderr.log");
-    let stderr = fs::File::create(&web_stderr).expect("create web stderr log");
-    let child = Command::new(env!("CARGO_BIN_EXE_agent-evolution"))
-        .args([
-            "web",
-            "--addr",
-            &format!("127.0.0.1:{port}"),
-            "--no-browser",
-            "--model",
-            "fake",
-            "--workspace",
-            &workspace,
-            "--approve",
-            "never",
-        ])
-        .env("AGENT_EVOLUTION_HOME", &home.path)
-        .env("AGENT_EVOLUTION_BASE_URL", fake.base_url())
-        .env("AGENT_EVOLUTION_API_KEY", "test-key")
-        .env("AGENT_EVOLUTION_PROBE_DEBUG", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::from(stderr))
-        .spawn()
-        .expect("spawn agent-evolution web");
+    let child = spawn_web(
+        &home.path,
+        &workspace,
+        fake.base_url(),
+        &web_stderr,
+        &[("AGENT_EVOLUTION_PROBE_DEBUG", "1")],
+    );
+    let port = wait_for_web_port(&web_stderr);
     let _child = WebChild(child);
 
     let token_path = home.path.join("token");
