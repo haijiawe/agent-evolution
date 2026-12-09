@@ -77,6 +77,82 @@ export function toolLabel(tool: string): string {
   return TOOL_LABELS[tool] !== undefined ? ui(TOOL_LABELS[tool]) : tool;
 }
 
+/**
+ * 工具类别的单字路标。它不替代文字标签：同一个「读取文件」在长长一行里
+ * 先靠字形被认出来，再靠文字被确认。未知工具用一个通用方框，不猜类别。
+ */
+export function toolGlyph(tool: string): string {
+  switch (tool) {
+    case 'read':
+    case 'read_file':
+    case 'fs_read':
+    case 'read_image':
+      return '◧';
+    case 'write':
+    case 'write_file':
+    case 'fs_write':
+      return '✎';
+    case 'edit':
+    case 'edit_file':
+    case 'fs_edit':
+      return '⌁';
+    case 'apply_patch':
+    case 'fs_apply_patch':
+      return '±';
+    case 'glob':
+    case 'fs_glob':
+      return '✳';
+    case 'grep':
+    case 'fs_grep':
+    case 'tool_search':
+    case 'web_search':
+      return '⌕';
+    case 'bash':
+    case 'run_command':
+    case 'shell':
+      return '❯';
+    case 'job':
+      return '◷';
+    case 'checkpoint':
+      return '⚑';
+    case 'repo_map':
+      return '⌗';
+    case 'lsp':
+      return 'λ';
+    case 'pty':
+    case 'terminal':
+      return '▤';
+    case 'browser_check':
+    case 'browser_session':
+      return '◫';
+    case 'todo_write':
+      return '☑';
+    case 'present':
+      return '◈';
+    case 'worktree':
+      return '⑂';
+    case 'ask_user':
+      return '?';
+    case 'goal_end':
+      return '◎';
+    case 'session_trace':
+      return '≋';
+    case 'web_fetch':
+      return '↧';
+    case 'batch':
+      return '≡';
+    case 'environment':
+      return '⌂';
+    case 'structured_output':
+      return '{}';
+    case 'subagent':
+    case 'team':
+      return '⋔';
+    default:
+      return '▢';
+  }
+}
+
 export interface CollapsedText {
   text: string;
   collapsed: boolean;
@@ -167,6 +243,7 @@ export const ToolCard = memo(function ToolCard({
           }}
         >
           <span className="tool-caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
+          <span className="tool-glyph" aria-hidden="true">{toolGlyph(row.tool)}</span>
           <span className="tool-label">{label}</span>
           {verbose && label !== row.tool && (
             <span className="tool-name" title={ui("dyn.f7f5b80f43", { v1: row.tool })}>

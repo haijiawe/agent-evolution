@@ -18,6 +18,9 @@ export function ChatTurnChange({
   onOpen: (turn: number) => void;
 }) {
   const label = ui("dyn.ddc59861ab", { v1: String(turn.turn), v2: String(turn.files.length), v3: String(turn.added), v4: String(turn.removed) });
+  const total = Math.max(1, turn.added + turn.removed);
+  const addWidth = (turn.added / total) * 100;
+  const delWidth = (turn.removed / total) * 100;
   return (
     <button
       type="button"
@@ -33,6 +36,12 @@ export function ChatTurnChange({
         <b>{String(turn.files.length)}</b>{fileUnit(turn.files.length)}</span>
       <span className="chat-turn-change-add">+{String(turn.added)}</span>
       <span className="chat-turn-change-del">−{String(turn.removed)}</span>
+      {(turn.added > 0 || turn.removed > 0) && (
+        <span className="chat-turn-change-bar" aria-hidden="true">
+          <i className="is-add" style={{ width: `${String(addWidth)}%` }} />
+          <i className="is-del" style={{ width: `${String(delWidth)}%` }} />
+        </span>
+      )}
       <span className="chat-turn-change-paths">{previewOf(turn)}</span>
       <span className="chat-turn-change-open">{ui('ui.1ad568e619')}</span>
     </button>

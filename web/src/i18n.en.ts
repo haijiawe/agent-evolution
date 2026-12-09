@@ -1426,6 +1426,12 @@ const EN_BY_ZH: Record<string, string> = {
 const EN_EXTRA: Record<string, string> = {
   "new.workspacePlaceholder": "e.g. E:\\agent-evolution",
   "new.modelPlaceholder": "Default model",
+  "new.summary.title": "Run summary",
+  "new.summary.workbench": "Workbench",
+  "new.summary.ready": "Ready",
+  "new.summary.waiting": "Incomplete",
+  "new.summary.empty": "Not set",
+  "new.summary.caption": "This summary reads the choices above; it stores nothing extra.",
   "new.approval": "Approval policy",
   "new.approval.never": "Auto-deny",
   "new.approval.web": "Ask every time",

@@ -172,7 +172,8 @@ export function NewSessionPage(props: NewSessionPageProps) {
       )}
 
       {!loading && error === null && packs.length > 0 && (
-        <>
+        <div className="nav-new-layout">
+          <div className="nav-new-main">
           {builtin.length > 0 && (
             <fieldset className="nav-pack-group">
               <legend>{ui('ui.09ceea7644')}</legend>
@@ -303,7 +304,56 @@ export function NewSessionPage(props: NewSessionPageProps) {
               </p>
             )}
           </div>
-        </>
+          </div>
+
+          <aside className="nav-brief" aria-label={ui('new.summary.title')}>
+            <div className="nav-brief-head">
+              <span className="nav-brief-title">{ui('new.summary.title')}</span>
+              <span className={`nav-brief-state${canSubmit ? ' nav-brief-state-ready' : ''}`}>
+                {canSubmit ? ui('new.summary.ready') : ui('new.summary.waiting')}
+              </span>
+            </div>
+            <dl className="nav-brief-facts">
+              <div className="nav-brief-fact">
+                <dt>{ui('new.summary.workbench')}</dt>
+                <dd>
+                  {selected === undefined
+                    ? ui('new.summary.empty')
+                    : selected.builtin
+                      ? workbenchName(selected.slug, selected.name)
+                      : selected.name}
+                  {selected !== undefined && <span className="muted mono"> · {selected.slug}</span>}
+                </dd>
+              </div>
+              <div className="nav-brief-fact">
+                <dt>{ui('ui.a1ff8da47d')}</dt>
+                <dd className={`${trimmed === '' ? 'is-empty ' : 'is-path '}${workspaceInvalid ? 'is-invalid' : ''}`}>
+                  {trimmed === '' ? ui('new.summary.empty') : trimmed}
+                </dd>
+              </div>
+              <div className="nav-brief-fact">
+                <dt>{ui('ui.98fd0cbd9c')}</dt>
+                <dd className={model.trim() === '' ? 'is-empty' : undefined}>
+                  {model.trim() === '' ? ui('new.modelPlaceholder') : model.trim()}
+                </dd>
+              </div>
+              <div className="nav-brief-fact">
+                <dt>{ui('new.approval')}</dt>
+                <dd className={approval === '' ? 'is-empty' : undefined}>
+                  {approval === '' ? ui('new.summary.empty') : approvalLabel(approval)}
+                </dd>
+              </div>
+            </dl>
+            <div className="nav-brief-foot">
+              <div className="nav-brief-meter" aria-hidden="true">
+                <span className={selected === undefined ? '' : 'is-good'} />
+                <span className={trimmed !== '' && !workspaceInvalid ? 'is-good' : ''} />
+                <span className={approvals.length === 0 || approval !== '' ? 'is-good' : ''} />
+              </div>
+              <span>{ui('new.summary.caption')}</span>
+            </div>
+          </aside>
+        </div>
       )}
     </section>
   );

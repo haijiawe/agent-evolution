@@ -74,13 +74,13 @@ export function SessionHeader({
     if (next !== '' && next !== title) onRename?.(next);
   };
   const tools = [
-    { id: 'search', label: '搜索', title: 'ui.2b01bb6291', open: onOpenSearch },
-    { id: 'details', label: 'ui.sessionDetails', accessibleLabel: 'ui.sessionDetails.title', open: onOpenDetails },
-    { id: 'memory', label: '记忆', open: onOpenMemory },
-    { id: 'goal', label: '目标', open: onOpenGoal },
-    { id: 'schedules', label: '定时', open: onOpenSchedules },
-    { id: 'inbox', label: '队列', open: onOpenInbox },
-    { id: 'maintenance', label: 'tool.worktree', open: onOpenMaintenance },
+    { id: 'search', label: '搜索', title: 'ui.2b01bb6291', glyph: '⌕', open: onOpenSearch },
+    { id: 'details', label: 'ui.sessionDetails', accessibleLabel: 'ui.sessionDetails.title', glyph: '◎', open: onOpenDetails },
+    { id: 'memory', label: '记忆', glyph: '◈', open: onOpenMemory },
+    { id: 'goal', label: '目标', glyph: '◉', open: onOpenGoal },
+    { id: 'schedules', label: '定时', glyph: '◷', open: onOpenSchedules },
+    { id: 'inbox', label: '队列', glyph: '⇥', open: onOpenInbox },
+    { id: 'maintenance', label: 'tool.worktree', glyph: '⑂', open: onOpenMaintenance },
   ].filter((tool) => tool.open !== undefined);
 
   return (
@@ -162,7 +162,7 @@ export function SessionHeader({
       </div>
       {tools.length > 0 && (
         <div className="hs-tools" role="group" aria-label={ui('会话工具')}>
-          {tools.map(({ id, label, accessibleLabel, title: tooltip, open }) => (
+          {tools.map(({ id, label, accessibleLabel, title: tooltip, glyph, open }) => (
             <button
               key={id}
               type="button"
@@ -172,7 +172,8 @@ export function SessionHeader({
               aria-label={ui(accessibleLabel ?? label)}
               onClick={open}
             >
-              {ui(label)}
+              <span className="hs-tool-glyph" aria-hidden="true">{glyph}</span>
+              <span className="hs-tool-label">{ui(label)}</span>
             </button>
           ))}
         </div>

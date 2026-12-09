@@ -94,7 +94,14 @@ export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
   // a request even when no turn/tool timing is available (for example, a
   // request that failed before producing an answer).
   const context = useMemo(() => contextFactsOf(rows), [rows, rowKeys]);
-  const cacheNote = cache?.mode === undefined ? undefined : cacheBadge(cache);
+  // 一条「未知/未知」不是缓存事实，只是缺记录。没有策略、也没有裁剪或
+  // 拦截数字时把这一枚藏起来，别让统计条用问号占掉最贵的一行。
+  const cacheKnown = cache !== undefined
+    && ((cache.mode !== undefined && cache.mode !== 'unknown')
+      || (cache.scope !== undefined && cache.scope !== 'unknown')
+      || cache.pruned > 0
+      || cache.blocked > 0);
+  const cacheNote = cacheKnown ? cacheBadge(cache) : undefined;
   const useProjection: UseProjection = <K extends keyof import('../../vendor/chat/shims/session-controller').ProjectionMap>(
     key: K,
   ) => (key === 'tokenUsage' ? (tokenUsage as never) : undefined);

@@ -3,6 +3,7 @@
 // The panel does not infer progress from anything else. It shows the newest list
 // the tool accepted, and says nothing when there is no list. A blank plan is a
 // legitimate state, not a reason to invent an "AI is thinking" placeholder.
+import type { CSSProperties } from 'react';
 import type { Plan, PlanItem, PlanStatus } from '../../state/session/plan';
 import { planCounts } from '../../state/session/plan';
 import '../../styles/panels/plan.css';
@@ -140,7 +141,12 @@ export function PlanPanel({ plan }: { plan: Plan | null }) {
   const percent = total === 0 ? 0 : Math.round((done / total) * 100);
 
   return (
-    <section className="plan-panel" data-testid="plan-panel" aria-label={ui('ui.ab387e9587')}>
+    <section
+      className="plan-panel"
+      data-testid="plan-panel"
+      aria-label={ui('ui.ab387e9587')}
+      style={{ '--plan-percent': String(percent) } as CSSProperties}
+    >
       <header className="plan-head">
         <span className="plan-kicker">{ui('ui.c17bb5de3f')}</span>
         <span className="plan-fraction" title={ui('plan.fraction', { done, total })}>

@@ -97,6 +97,12 @@ export function TaskBar({
         <span className={`task-bar-state task-bar-state-${tone}`} data-testid="task-bar-state" title={activity}>
           <span className="task-bar-dot" aria-hidden="true" />
           <span className="task-bar-activity">{activity}</span>
+          <span className="task-bar-signal" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
         </span>
       )}
       {workspace !== '' && (

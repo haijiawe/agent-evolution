@@ -63,6 +63,10 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ entry, detail }
   const running = entry.running || tools.some((row) => !row.done);
   const measured = tools.reduce((sum, row) => sum + (row.durationMs ?? 0), 0);
   const duration = measured > 0 ? formatDuration(measured) : '';
+  // 每步耗时是一份真实的账：0ms 的工具也在轴上留一个最小刻度，读者能看出
+  // 「这一组很密」而不是「这一组没有数据」。只取最近 24 步，摘要行不放图表库。
+  const spark = tools.slice(-24);
+  const peak = Math.max(1, ...spark.map((row) => row.durationMs ?? 0));
   // A finished group starts folded so a long session stays scannable. The
   // current turn's newest process group and any failure start open: those are
   // the rows a reader is already looking for, without unfolding every earlier
@@ -70,10 +74,10 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ entry, detail }
   const [chosen, setChosen] = useState<boolean | null>(null);
   const open = chosen ?? (failed || (entry.running && entry.last));
   const state = failed
-    ? { key: 'execution.state.error', className: 'run-group-state-bad' }
+    ? { key: 'execution.state.error', className: 'run-group-state-bad', dot: 'run-group-dot-bad' }
     : running
-      ? { key: 'execution.state.running', className: 'run-group-state-busy' }
-      : { key: 'execution.state.ok', className: 'run-group-state-good' };
+      ? { key: 'execution.state.running', className: 'run-group-state-busy', dot: 'run-group-dot-busy' }
+      : { key: 'execution.state.ok', className: 'run-group-state-good', dot: 'run-group-dot-good' };
 
   return (
     <section className={`run-group${failed ? ' run-group-failed' : ''}`} data-step-process data-testid="run-group">
@@ -88,12 +92,22 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ entry, detail }
           }}
         >
           <span className="run-group-caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
-          <span className={`run-group-dot ${state.className}`} aria-hidden="true" />
+          <span className={`run-group-dot ${state.dot}`} aria-hidden="true" />
           <span className="run-group-summary">{summaryOf(tools)}</span>
           <span className="run-group-meta">
             {tools.length > 0 && `${String(tools.length)} ${ui('execution.unit.steps')}`}
             {duration !== '' && ` · ${duration}`}
           </span>
+          {spark.length > 1 && (
+            <span className="run-group-spark" aria-hidden="true">
+              {spark.map((row, index) => (
+                <i
+                  key={`${String(index)}:${row.key}`}
+                  style={{ height: `${String(Math.max(2, Math.round(((row.durationMs ?? 0) / peak) * 12)))}px` }}
+                />
+              ))}
+            </span>
+          )}
           <span className={`run-group-state ${state.className}`}>{ui(state.key)}</span>
         </button>
       </div>

@@ -292,9 +292,12 @@ export function Sidebar(props: SidebarProps) {
     >
       <div className="nav-brand" title="agent-evolution">
         <span className="nav-brand-mark" aria-hidden="true">
-          h
+          ae
         </span>
-        <span className="nav-brand-text">agent-evolution</span>
+        <span className="nav-brand-lockup">
+          <span className="nav-brand-text">agent-evolution</span>
+          <span className="nav-brand-sub">operator console</span>
+        </span>
         {props.onToggleCollapsed !== undefined && (
           <button
             type="button"
