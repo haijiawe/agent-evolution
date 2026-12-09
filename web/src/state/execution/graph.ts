@@ -1,3 +1,4 @@
+import { planFromArgs, type PlanItem } from '../session/plan';
 import {
   isKnownEventType,
   payloadOf,
@@ -81,6 +82,12 @@ export interface ExecutionNode {
   reasoningPreview?: string;
   /** Raw call arguments, kept only so `turnOutcome` can read paths/commands. */
   args?: JsonValue;
+  /**
+   * The plan item this step was working to, from the newest successful
+   * `todo_write` before the step started. It is a label, not a claim that the
+   * item succeeded: the step state still comes from step/end.
+   */
+  planItem?: string;
   /** The log type that created this node, shown in the inspector. */
   eventType: string;
   children: ExecutionNode[];
@@ -171,6 +178,58 @@ function numberMember(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+/**
+ * The model name without the provider prefix.
+ *
+ * The graph keeps the full id on `node.model` for the inspector; the row label
+ * only needs the part a reader compares at a glance. A model id without a
+ * provider (`m`) is returned unchanged.
+ */
+function displayModel(model: string): string {
+  const slash = model.lastIndexOf('/');
+  const tail = slash >= 0 ? model.slice(slash + 1).trim() : model;
+  return tail === '' ? model : tail;
+}
+
+/**
+ * Label each step with the plan item that was current when it started.
+ *
+ * `todo_write` is a full replacement, so the last successful call before a
+ * step is the plan in force for that step. A failed call is skipped: its
+ * arguments are the request that was rejected, not the accepted plan. Only an
+ * in-progress item, or the first pending one before work starts, is used; a
+ * completed item would describe the step that already ended.
+ */
+function annotateStepPlans(turns: readonly ExecutionTurn[]): void {
+  const updates: { seq: number; items: readonly PlanItem[] }[] = [];
+  const collect = (nodes: readonly ExecutionNode[]): void => {
+    for (const node of nodes) {
+      if (node.kind === 'tool' && node.tool === 'todo_write' && node.state === 'ok' && node.args !== undefined) {
+        const items = planFromArgs(node.args);
+        if (items.length > 0) updates.push({ seq: node.seq, items });
+      }
+      collect(node.children);
+    }
+  };
+  for (const turn of turns) collect(turn.nodes);
+  updates.sort((a, b) => a.seq - b.seq);
+
+  for (const turn of turns) {
+    for (const step of turn.nodes) {
+      if (step.kind !== 'step') continue;
+      let current: readonly PlanItem[] | undefined;
+      for (const update of updates) {
+        if (update.seq >= step.seq) break;
+        current = update.items;
+      }
+      const focus =
+        current?.find((item) => item.status === 'in_progress') ??
+        current?.find((item) => item.status === 'pending');
+      if (focus !== undefined) step.planItem = collapse(focus.text, 80);
+    }
+  }
+}
+
 class GraphBuilder {
   private readonly turns: ExecutionTurn[] = [];
   private turn: ExecutionTurn | null = null;
@@ -253,6 +312,7 @@ class GraphBuilder {
     // A hand-written or forked log may present turns out of order. Sorting here
     // keeps the lanes readable without pretending the log itself was sorted.
     const turns = [...this.turns].sort((a, b) => a.number - b.number);
+    annotateStepPlans(turns);
     return {
       turns,
       totalEvents: this.total,
@@ -332,7 +392,7 @@ class GraphBuilder {
     ]
       .filter(Boolean)
       .join(' · ');
-    const node = this.make('llm', event, model === '' ? '模型调用' : model, {
+    const node = this.make('llm', event, model === '' ? '模型调用' : displayModel(model), {
       state: 'running',
       step: step.step,
       model,

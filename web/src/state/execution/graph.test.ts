@@ -260,6 +260,62 @@ describe('buildExecutionGraph', () => {
     expect(outcome.artifacts).toEqual(['out/report.pdf']);
   });
 
+  it('keeps the provider prefix in the inspector but shortens the row label', () => {
+    const graph = buildExecutionGraph([
+      ev(1, 'turn/start', { number: 1 }),
+      ev(2, 'step/start', { index: 0 }),
+      ev(3, 'llm/call', { model: 'vendor/model-1', messages: 2 }),
+    ]);
+    const llm = child(graph.turns[0]!.nodes[0]!, 'llm');
+    expect(llm.model).toBe('vendor/model-1');
+    expect(llm.label).toBe('model-1');
+  });
+
+  it('labels a step with the plan item in force when it started', () => {
+    const graph = buildExecutionGraph([
+      ev(1, 'turn/start', { number: 1 }),
+      ev(2, 'step/start', { index: 0 }),
+      ev(3, 'tool/call', {
+        callId: 'todo-1',
+        tool: 'todo_write',
+        args: {
+          items: [
+            { text: '检查仓库结构', status: 'in_progress' },
+            { text: '写验收报告', status: 'pending' },
+          ],
+        },
+      }),
+      ev(4, 'tool/result', { callId: 'todo-1', tool: 'todo_write', ok: true, output: 'updated' }),
+      ev(5, 'step/end', { index: 0, reason: 'tool_use' }),
+      ev(6, 'step/start', { index: 1 }),
+      ev(7, 'llm/call', { model: 'm', messages: 2 }),
+      ev(8, 'step/end', { index: 1, reason: 'end_turn' }),
+      ev(9, 'turn/end', { reason: 'completed' }),
+    ]);
+    const steps = graph.turns[0]!.nodes.filter((node) => node.kind === 'step');
+    expect(steps[0]!.planItem).toBeUndefined();
+    expect(steps[1]!.planItem).toBe('检查仓库结构');
+  });
+
+  it('does not label a step from a rejected plan write', () => {
+    const graph = buildExecutionGraph([
+      ev(1, 'turn/start', { number: 1 }),
+      ev(2, 'step/start', { index: 0 }),
+      ev(3, 'tool/call', {
+        callId: 'todo-1',
+        tool: 'todo_write',
+        args: { items: [{ text: '不该出现', status: 'in_progress' }] },
+      }),
+      ev(4, 'tool/result', { callId: 'todo-1', tool: 'todo_write', ok: false, output: 'rejected' }),
+      ev(5, 'step/end', { index: 0, reason: 'tool_use' }),
+      ev(6, 'step/start', { index: 1 }),
+      ev(7, 'step/end', { index: 1, reason: 'end_turn' }),
+      ev(8, 'turn/end', { reason: 'completed' }),
+    ]);
+    const steps = graph.turns[0]!.nodes.filter((node) => node.kind === 'step');
+    expect(steps[1]!.planItem).toBeUndefined();
+  });
+
   it('folds 500 events well under the MVP budget', () => {
     const events: Event[] = [];
     for (let i = 0; i < 250; i += 1) {

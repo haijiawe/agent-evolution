@@ -179,6 +179,7 @@ function nodeMatches(node: ExecutionNode, query: string): boolean {
     node.inputPreview ?? '',
     node.outputPreview ?? '',
     node.reasoningPreview ?? '',
+    node.planItem ?? '',
     node.tool ?? '',
     node.eventType,
   ]
@@ -187,8 +188,36 @@ function nodeMatches(node: ExecutionNode, query: string): boolean {
   return haystack.includes(needle) || node.children.some((child) => nodeMatches(child, query));
 }
 
+/**
+ * The newest assistant reply in the visible turns, not the newest tool output.
+ *
+ * A model call that received an assistant message keeps its `llm` kind; the
+ * reply lives in `outputPreview`. A standalone message node is the fallback.
+ */
+function latestReply(turns: readonly ExecutionTurn[]): ExecutionNode | null {
+  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
+    const turn = turns[turnIndex];
+    if (turn === undefined) continue;
+    const nodes = allNodes(turn.nodes);
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const node = nodes[index];
+      if (node === undefined) continue;
+      if (node.kind === 'llm' && node.outputPreview !== undefined && node.outputPreview !== '') return node;
+      if (node.kind === 'message' && node.detail !== '') return node;
+    }
+  }
+  return null;
+}
+
+function replyText(node: ExecutionNode): string {
+  return node.kind === 'message' ? node.detail : (node.outputPreview ?? node.detail);
+}
+
 function stepHeading(node: ExecutionNode): string {
   if (node.kind !== 'step') return node.label;
+  if (node.planItem !== undefined) {
+    return ui('execution.stepPlanHeading', { v1: node.label, v2: node.planItem });
+  }
   const tool = node.children.find((child) => child.kind === 'tool');
   if (tool !== undefined) {
     const toolName = tool.tool ?? tool.label;
@@ -823,6 +852,12 @@ function Inspector(props: {
           <dt>{ui('execution.fact.event')}</dt>
           <dd>{node.eventType}</dd>
         </div>
+        {node.model !== undefined && (
+          <div>
+            <dt>{ui('execution.fact.model')}</dt>
+            <dd>{node.model}</dd>
+          </div>
+        )}
         {nodeDuration(node) !== undefined && (
           <div>
             <dt>{ui('execution.fact.duration')}</dt>
@@ -885,6 +920,8 @@ export function ExecutionPanel(props: ExecutionPanelProps): React.JSX.Element {
     for (const turn of graph.turns) map.set(turn.number, turnOutcome(turn));
     return map;
   }, [graph.turns]);
+  const reply = useMemo(() => latestReply(visibleTurns), [visibleTurns]);
+  const digestText = reply === null ? '' : replyText(reply);
 
   const planState = useMemo(() => (plan === null ? null : planCounts(plan.items)), [plan]);
   const planFocus =
@@ -1023,6 +1060,30 @@ export function ExecutionPanel(props: ExecutionPanelProps): React.JSX.Element {
             </span>
           )}
         </div>
+
+        {reply !== null && digestText !== '' && (
+          onJumpToNode === undefined ? (
+            <div className="exec-digest exec-digest-static" title={digestText}>
+              <span className="exec-digest-kicker">{ui('execution.latestReply')}</span>
+              <span className="exec-digest-text">{digestText}</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="exec-digest"
+              title={digestText}
+              onClick={() =>
+                onJumpToNode(reply.endSeq === undefined ? reply : { ...reply, seq: reply.endSeq })
+              }
+            >
+              <span className="exec-digest-kicker">{ui('execution.latestReply')}</span>
+              <span className="exec-digest-text">{digestText}</span>
+              <span className="exec-digest-go" aria-hidden="true">
+                ›
+              </span>
+            </button>
+          )
+        )}
 
         {plan !== null && planState !== null && onOpenPlan !== undefined && (
           <button type="button" className="exec-plan-context" onClick={onOpenPlan}>

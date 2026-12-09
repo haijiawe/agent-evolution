@@ -79,6 +79,42 @@ function outcomeEvents(): Event[] {
   ];
 }
 
+function plannedEvents(): Event[] {
+  return [
+    ev(1, 'turn/start', { number: 1 }, 1),
+    ev(2, 'step/start', { index: 0 }, 1, 0),
+    ev(
+      3,
+      'tool/call',
+      {
+        callId: 'todo-1',
+        tool: 'todo_write',
+        args: { items: [{ text: '检查仓库结构', status: 'in_progress' }] },
+      },
+      1,
+      0,
+    ),
+    ev(4, 'tool/result', { callId: 'todo-1', tool: 'todo_write', ok: true, output: 'updated' }, 1, 0),
+    ev(5, 'step/end', { index: 0, reason: 'tool_use' }, 1, 0),
+    ev(6, 'step/start', { index: 1 }, 1, 1),
+    ev(7, 'tool/call', { callId: 'r1', tool: 'repo_map', args: { path: 'crates' } }, 1, 1),
+    ev(8, 'tool/result', { callId: 'r1', tool: 'repo_map', ok: true, output: 'ok' }, 1, 1),
+    ev(9, 'step/end', { index: 1, reason: 'end_turn' }, 1, 1),
+    ev(10, 'turn/end', { reason: 'completed' }, 1),
+  ];
+}
+
+function replyEvents(): Event[] {
+  return [
+    ev(1, 'turn/start', { number: 1 }, 1),
+    ev(2, 'step/start', { index: 0 }, 1, 0),
+    ev(3, 'llm/call', { model: 'm', messages: 2 }, 1, 0),
+    ev(4, 'assistant/message', { text: '读完了 a.txt，没有发现问题。', stopReason: 'end_turn' }, 1, 0),
+    ev(5, 'step/end', { index: 0, reason: 'end_turn' }, 1, 0),
+    ev(6, 'turn/end', { reason: 'completed' }, 1),
+  ];
+}
+
 function buttonByText(container: HTMLElement, text: string): HTMLButtonElement | undefined {
   return [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
     button.textContent?.includes(text),
@@ -227,6 +263,43 @@ describe('ExecutionPanel', () => {
     });
     expect(live.container.querySelector('[data-view="structure"]')).not.toBeNull();
     expect(live.container.querySelector('[data-testid="execution-structure"]')).not.toBeNull();
+  });
+
+  it('shows the latest assistant reply under the summary and jumps to it', () => {
+    let jumped: { seq: number; kind: string } | null = null;
+    live = mount(
+      <ExecutionPanel
+        graph={buildExecutionGraph(replyEvents())}
+        live={false}
+        onJumpToNode={(node) => {
+          jumped = { seq: node.seq, kind: node.kind };
+        }}
+      />,
+    );
+    const digest = live.container.querySelector<HTMLButtonElement>('.exec-digest');
+    expect(digest).not.toBeNull();
+    expect(digest?.textContent).toContain('读完了 a.txt');
+    interact(() => {
+      digest?.click();
+    });
+    expect(jumped).toEqual({ seq: 4, kind: 'llm' });
+  });
+
+  it('uses the step plan item as its title in every view', () => {
+    live = mount(<ExecutionPanel graph={buildExecutionGraph(plannedEvents())} live={false} />);
+    expect(live.container.textContent).toContain('计划：检查仓库结构');
+
+    const timeline = buttonByText(live.container, '时间线');
+    interact(() => {
+      timeline?.click();
+    });
+    expect(live.container.textContent).toContain('计划：检查仓库结构');
+
+    const structure = buttonByText(live.container, '结构');
+    interact(() => {
+      structure?.click();
+    });
+    expect(live.container.textContent).toContain('计划：检查仓库结构');
   });
 
   it('reveals a step from the mini timeline', () => {

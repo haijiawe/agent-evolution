@@ -164,6 +164,111 @@
   line-height: 1.45;
 }
 
+.exec-digest {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+  width: 100%;
+  margin: 9px 0 0;
+  padding: 9px 11px 10px 13px;
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-sunken) 72%, transparent);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exec-digest:hover {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border-subtle));
+  background: color-mix(in srgb, var(--bg-sunken) 88%, transparent);
+}
+
+.exec-digest-static {
+  cursor: default;
+}
+
+.exec-digest-kicker {
+  grid-column: 1;
+  color: color-mix(in srgb, var(--accent) 56%, var(--text-muted));
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.exec-digest-text {
+  display: -webkit-box;
+  grid-column: 1;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.exec-digest-go {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.exec-plan-context {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 9px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-sunken) 64%, transparent);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exec-plan-context:hover {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border-subtle));
+}
+
+.exec-plan-kicker {
+  color: color-mix(in srgb, var(--accent) 56%, var(--text-muted));
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.exec-plan-fraction {
+  color: var(--text);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.exec-plan-focus {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exec-plan-open {
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
 .exec-toolbar {
   display: flex;
   flex-wrap: wrap;
