@@ -15,6 +15,16 @@ export const PROCESS_DETAILS: readonly ProcessDetail[] = ['brief', 'standard', '
 /** 默认档：对话正文 + 工具卡 + 轮结束页脚，过程行收起来。 */
 export const DEFAULT_PROCESS: ProcessDetail = 'standard';
 
+/**
+ * 从执行图跳到聊天某一行的最小可见档位。
+ *
+ * brief 根本不渲染工具行，直接跳只能落到回合头；既然读者明确要求看这一行，
+ * 就把档位抬到 standard，standard 与 verbose 原样保留。
+ */
+export function detailForJump(current: ProcessDetail): ProcessDetail {
+  return current === 'brief' ? 'standard' : current;
+}
+
 /** localStorage 里承载这份偏好的键。 */
 export const PREFERENCES_STORAGE_KEY = 'agent-evolution.ui-preferences';
 

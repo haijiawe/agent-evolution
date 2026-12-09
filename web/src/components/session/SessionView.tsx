@@ -12,6 +12,7 @@ import { currentRound } from '../../api/delivery/goal';
 import type { ApprovalDecision } from '../../api/core/types';
 import type { SubagentRow, SubagentTree } from '../../api/collaboration/subagents';
 import { SessionStore } from '../../state/session/sessionStore';
+import { preferencesStore, detailForJump } from '../../state/preferences/preferences';
 import type { Row } from '../../state/transcript/rows';
 import { lastFailedTurn } from '../../state/session/retryTurn';
 import { dismissedTurn, dismissTurn } from '../../state/session/attention';
@@ -308,6 +309,14 @@ export function SessionView({
   const [focusSeq, setFocusSeq] = useState<{ seq: number; turn: number; callId?: string; requestId: number } | null>(null);
   const focusRequest = useRef(0);
   const jumpToExecutionNode = useCallback((node: ExecutionNode) => {
+    // Brief intentionally does not render tool rows. Asking to see a node in
+    // the transcript is a request for that row, so lift the transcript to the
+    // nearest detail that has one; silently landing on the turn header would
+    // look like a broken jump. The toggle changes visibly and stays under the
+    // reader's control.
+    const preferences = preferencesStore();
+    const process = preferences.getSnapshot().process;
+    if (process === 'brief') preferences.setProcess(detailForJump(process));
     focusRequest.current += 1;
     setFocusSeq({
       seq: node.seq,

@@ -3,6 +3,7 @@ import {
   DEFAULT_PROCESS,
   PREFERENCES_STORAGE_KEY,
   createPreferencesStore,
+  detailForJump,
   loadPreferences,
   normalizeProcess,
   preferencesStore,
@@ -36,6 +37,12 @@ describe('preferences', () => {
     expect(normalizeProcess('loud')).toBe(DEFAULT_PROCESS);
     expect(normalizeProcess(null)).toBe(DEFAULT_PROCESS);
     expect(normalizeProcess(3)).toBe(DEFAULT_PROCESS);
+  });
+
+  it('精简档跳到聊天行时抬到标准，其余档不动', () => {
+    expect(detailForJump('brief')).toBe('standard');
+    expect(detailForJump('standard')).toBe('standard');
+    expect(detailForJump('verbose')).toBe('verbose');
   });
 
   it('没有存储时读默认，存了就读回来', () => {
