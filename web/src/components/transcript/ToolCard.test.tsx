@@ -73,6 +73,10 @@ describe('ToolCard', () => {
     expect(toolLabel('lsp')).toBe('语言服务');
     expect(toolLabel('browser_session')).toBe('浏览器会话');
     expect(toolLabel('pty')).toBe('终端会话');
+    expect(toolLabel('batch')).toBe('批量调用');
+    expect(toolLabel('environment')).toBe('环境');
+    expect(toolLabel('structured_output')).toBe('结构化输出');
+    expect(toolLabel('tool_search')).toBe('查找工具');
   });
 
   it('renders the truncation marker the server set', () => {

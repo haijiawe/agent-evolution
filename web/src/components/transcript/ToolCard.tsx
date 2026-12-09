@@ -30,6 +30,17 @@ export const COLLAPSED_LINES = 20;
  * 等于替它宣称了一种它未必有的行为。
  */
 const TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  read: 'tool.fs_read',
+  read_file: 'tool.fs_read',
+  write: 'tool.fs_write',
+  write_file: 'tool.fs_write',
+  edit: 'tool.fs_edit',
+  edit_file: 'tool.fs_edit',
+  apply_patch: 'tool.fs_apply_patch',
+  glob: 'tool.fs_glob',
+  grep: 'tool.fs_grep',
+  bash: 'tool.shell',
+  run_command: 'tool.shell',
   fs_read: 'tool.fs_read',
   fs_write: 'tool.fs_write',
   fs_edit: 'tool.fs_edit',
@@ -53,6 +64,10 @@ const TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
   session_trace: 'tool.session_trace',
   web_fetch: 'tool.web_fetch',
   web_search: 'tool.web_search',
+  tool_search: 'tool.tool_search',
+  batch: 'tool.batch',
+  environment: 'tool.environment',
+  structured_output: 'tool.structured_output',
   subagent: 'tool.subagent',
   team: 'tool.team',
 });
@@ -93,6 +108,13 @@ function formatArgs(args: unknown): string {
   } catch {
     return String(args);
   }
+}
+
+/** A duration is evidence from the log; keep it short and tabular. */
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  if (ms < 1000) return `${String(Math.round(ms))}ms`;
+  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
 }
 
 /**
@@ -152,6 +174,11 @@ export const ToolCard = memo(function ToolCard({
             </span>
           )}
           {hint !== '' && <span className="tool-hint" title={hint}>{hint}</span>}
+          {row.durationMs !== undefined && row.durationMs > 0 && (
+            <span className="tool-duration" title={ui('耗时')}>
+              {formatDuration(row.durationMs)}
+            </span>
+          )}
           {verbose && (
             <span className="tool-call-id" title={row.callId}>
               {row.callId === '' ? ui("dyn.b1fb011bbf") : row.callId}

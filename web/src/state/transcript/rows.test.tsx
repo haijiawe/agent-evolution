@@ -125,14 +125,31 @@ describe('RowAccumulator', () => {
   it('merges a tool result into the call row by callId, keeping one card', () => {
     const accumulator = new RowAccumulator();
     accumulator.push(
-      envelope({ type: 'tool/call', seq: 1, payload: { callId: 'c1', tool: 'shell', args: { cmd: 'ls' } } }),
+      envelope({
+        type: 'tool/call',
+        seq: 1,
+        ts: 1_700_000_000_000,
+        payload: { callId: 'c1', tool: 'shell', args: { cmd: 'ls' } },
+      }),
     );
     accumulator.push(
-      envelope({ type: 'tool/result', seq: 2, payload: { callId: 'c1', ok: true, output: 'a.txt' } }),
+      envelope({
+        type: 'tool/result',
+        seq: 2,
+        ts: 1_700_000_000_250,
+        payload: { callId: 'c1', ok: true, output: 'a.txt' },
+      }),
     );
     const rows = accumulator.rows;
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ kind: 'tool', callId: 'c1', done: true, ok: true, output: 'a.txt' });
+    expect(rows[0]).toMatchObject({
+      kind: 'tool',
+      callId: 'c1',
+      done: true,
+      ok: true,
+      output: 'a.txt',
+      durationMs: 250,
+    });
   });
 
   it('keeps row keys stable when a row is updated', () => {

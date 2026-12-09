@@ -14,7 +14,6 @@ export type DockTab =
   | 'plan'
   | 'presents'
   | 'details'
-  | 'execution'
   | 'browser';
 
 /** 界面真有的停靠页闭集；包里的字符串先过这一关。 */
@@ -25,7 +24,6 @@ export const KNOWN_DOCK_TABS: readonly DockTab[] = [
   'plan',
   'presents',
   'details',
-  'execution',
   'browser',
 ];
 
@@ -225,13 +223,13 @@ export class DockStore {
 }
 
 /**
- * 把包声明的页排在前面，再把四个「所有工作台共有」的页补进去。
+ * 把包声明的页排在前面，再把三个「所有工作台共有」的页补进去。
  *
- * 计划属于会话日志，执行、交付与详情属于会话事实；四者都不该要求写作包在
+ * 计划属于会话日志，交付与详情属于会话事实；三者都不该要求写作包在
  * `tabs` 里声明。计划放在第一页之后（工作区是主视图），交付跟在计划后面，
- * 详情再跟在交付后面，执行图跟在详情后面——工具、子代理、成本、团队是读者
- * 要查的账，不是主视图。浏览器放最后，不抢工作区与终端的主位。已经声明过的
- * 页不重复添加。
+ * 详情再跟在交付后面——工具、子代理、成本、团队是读者要查的账，不是主视图。
+ * 执行不在右栏：它已经内联进对话的时间线，另开一页只会把同一条日志画两次。
+ * 浏览器放最后，不抢工作区与终端的主位。已经声明过的页不重复添加。
  */
 export function withGlobalDockTabs(declared: readonly DockTab[]): DockTab[] {
   const ordered = [...declared];
@@ -243,10 +241,6 @@ export function withGlobalDockTabs(declared: readonly DockTab[]): DockTab[] {
   if (!ordered.includes('details')) {
     const afterPresents = ordered.indexOf('presents');
     ordered.splice(afterPresents < 0 ? ordered.length : afterPresents + 1, 0, 'details');
-  }
-  if (!ordered.includes('execution')) {
-    const afterDetails = ordered.indexOf('details');
-    ordered.splice(afterDetails < 0 ? ordered.length : afterDetails + 1, 0, 'execution');
   }
   if (!ordered.includes('browser')) ordered.push('browser');
   return ordered;

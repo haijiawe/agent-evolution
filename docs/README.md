@@ -67,7 +67,7 @@
 | 文档 | 回答什么问题、谁读 | 状态 |
 | --- | --- | --- |
 | [28 自我进化代际](28-self-evolution-generations.md) | 每一代 `evolve/gen-NNNN` 改了什么、分数怎么变、怎么用本地标签与账本复核——维护者与下一轮进化 | 已记录两轮真实代际（G9/G10 → 技能），含失败尝试与边界 |
-| [29 可视化执行](29-agent-visual-execution.md) | 执行页画什么、事件怎么折成回合/步骤/工具/审批/子代理、哪些边界刻意没跨——界面与后端作者 | 前端 MVP 已实现（2026-12-09）；服务端投影未开工 |
+| [29 可视化执行](29-agent-visual-execution.md) | 执行步骤怎么折成回合/步骤/工具/审批/子代理、为什么改为对话内联、哪些边界刻意没跨——界面与后端作者 | 前端改为内联执行组（2026-12-09）；服务端投影未开工 |
 | [10 agent 对齐](10-agent-parity.md) | 补齐 agent 缺口的波浪计划：范围、契约改动、每波的验收 | 已交付 (W1–W6、S1–S5、A–E、G1–G8、H1–H7) |
 | [12 子代理移植](12-subagent-port.md) | 深度子代理移植 (S1–S5) 交付了什么，含进程外 worker | 已交付 (S1–S5) |
 | [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | DSH 对标项已交付；编码 Agent 后端已补 environment/escalation/hooks/trace/eval/verify/pr 草稿与 PR 发布，并落地真实浏览器门禁（`tests/browser`）与本地/远端 `browser_check`（含显式 `allowRemote`）；远端 shell（SSH）、`chat --ssh-fs` 的远端文件工具与 `web --ssh-fs` 的远端文件面/终端/交付面板已落地，远端 `read_image`/`environment`/`present`/`worktree`/`browser_check` 与 opt-in `--ssh-sandbox` 也已补齐；P1 的 `checkpoint`、`repo_map`、`lsp`、`browser_session`、`pty` 已落地；仍欠 Firefox/Safari（§K） |

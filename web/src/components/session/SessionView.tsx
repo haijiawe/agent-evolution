@@ -12,7 +12,6 @@ import { currentRound } from '../../api/delivery/goal';
 import type { ApprovalDecision } from '../../api/core/types';
 import type { SubagentRow, SubagentTree } from '../../api/collaboration/subagents';
 import { SessionStore } from '../../state/session/sessionStore';
-import { preferencesStore, detailForJump } from '../../state/preferences/preferences';
 import type { Row } from '../../state/transcript/rows';
 import { lastFailedTurn } from '../../state/session/retryTurn';
 import { dismissedTurn, dismissTurn } from '../../state/session/attention';
@@ -32,8 +31,6 @@ import { StatusBar } from './StatusBar';
 import { SubagentPanel } from '../collaboration/SubagentPanel';
 import { SubagentWindow } from '../collaboration/SubagentWindow';
 import { SessionDetails, type SessionDetailSection } from './SessionDetails';
-import { ExecutionPanel } from './execution/ExecutionPanel';
-import type { ExecutionNode } from '../../state/execution/graph';
 import { TeamBoards } from '../collaboration/TeamBoards';
 import { UsagePanel } from './UsagePanel';
 import { DeliveryPanel } from '../delivery/DeliveryPanel';
@@ -127,8 +124,6 @@ export interface SessionViewProps {
   planSummarySlot: HTMLElement | null;
   /** 停靠套件里「会话详情」页的容器；工具、子代理、交付、成本、团队都从这里进右栏。 */
   detailsSlot?: HTMLElement | null;
-  /** 停靠套件里「执行」页的容器；图由本会话事件流折出，不另发请求。 */
-  executionSlot?: HTMLElement | null;
   /** 点会话头「详情」时由 App 打开右栏并切到详情页。 */
   onOpenDetails?: () => void;
   /** 点计划摘要条时打开整页计划；由 App 改停靠页签并回收焦点。 */
@@ -165,7 +160,6 @@ export function SessionView({
   planSlot,
   planSummarySlot,
   detailsSlot,
-  executionSlot,
   onOpenDetails,
   onOpenPlan,
   onOpenChanges,
@@ -304,27 +298,6 @@ export function SessionView({
   const [deliveryError, setDeliveryError] = useState<string | null>(null);
   // 右栏详情页内当前分面。默认工具：那里最先回答「这个会话能做什么」。
   const [detailsSection, setDetailsSection] = useState<SessionDetailSection>('tools');
-  // 执行页的“在聊天中查看”：一个递增请求号 + 目标日志位置。用请求号而不是
-  // 位置本身做触发，读者点第二次同一条时也能重新定位。
-  const [focusSeq, setFocusSeq] = useState<{ seq: number; turn: number; callId?: string; requestId: number } | null>(null);
-  const focusRequest = useRef(0);
-  const jumpToExecutionNode = useCallback((node: ExecutionNode) => {
-    // Brief intentionally does not render tool rows. Asking to see a node in
-    // the transcript is a request for that row, so lift the transcript to the
-    // nearest detail that has one; silently landing on the turn header would
-    // look like a broken jump. The toggle changes visibly and stays under the
-    // reader's control.
-    const preferences = preferencesStore();
-    const process = preferences.getSnapshot().process;
-    if (process === 'brief') preferences.setProcess(detailForJump(process));
-    focusRequest.current += 1;
-    setFocusSeq({
-      seq: node.seq,
-      turn: node.turn,
-      ...(node.callId === undefined ? {} : { callId: node.callId }),
-      requestId: focusRequest.current,
-    });
-  }, []);
   useEffect(() => {
     if (settled === null) return;
     let live = true;
@@ -678,7 +651,6 @@ export function SessionView({
           historyError={state.historyError}
           onLoadOlder={() => void store.loadOlder()}
           onForkAt={(seq) => void store.forkAt(seq)}
-          {...(focusSeq === null ? {} : { focusSeq })}
           {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
         />
       ) : (
@@ -863,31 +835,6 @@ export function SessionView({
         )
       : null;
 
-  const executionDock =
-    executionSlot !== null && executionSlot !== undefined
-      ? createPortal(
-          <ExecutionPanel
-            graph={state.execution}
-            live={state.status === 'running' || state.status === 'awaiting_approval'}
-            partial={state.hasOlder}
-            plan={plan}
-            {...(chatView ? { onJumpToNode: jumpToExecutionNode } : {})}
-            onOpenPlan={onOpenPlan}
-            {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
-            onOpenSubagent={(childId) => {
-              openSubagentWindow({
-                sessionId: childId,
-                mode: 'unknown',
-                path: childId,
-                depth: 1,
-                children: [],
-              });
-            }}
-          />,
-          executionSlot,
-        )
-      : null;
-
   // The child transcript is a window over the right dock, not a replacement
   // for the parent. It portals to <body> so the dock's overflow and width
   // cannot clip it; the parent column underneath is untouched.
@@ -960,7 +907,6 @@ export function SessionView({
       {planSummary}
       {planDock}
       {detailsDock}
-      {executionDock}
       {subagentWindow}
       {utility !== null && (
         <Suspense fallback={null}>

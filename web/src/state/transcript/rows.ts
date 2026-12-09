@@ -115,6 +115,12 @@ export interface ToolRow extends RowBase {
   errorCode?: string;
   meta?: unknown;
   done: boolean;
+  /**
+   * Wall time between the call and its result, when both events carried a
+   * usable timestamp. It is an observation from the log, not a budget: absent
+   * means the writer could not make the two ends meet across a page.
+   */
+  durationMs?: number;
 }
 
 export interface ApprovalRow extends RowBase {
@@ -771,6 +777,10 @@ function mergeRows(existing: Row, incoming: Row): Row {
       ...(incoming.errorCode === undefined ? {} : { errorCode: incoming.errorCode }),
       ...(incoming.meta === undefined ? {} : { meta: incoming.meta }),
       done: existing.done || incoming.done,
+      // Call and result share a row. Their timestamps are the only duration
+      // the transcript itself can prove; a non-positive gap is left out rather
+      // than rendered as a fake "0 ms" measurement.
+      ...(incoming.ts > existing.ts ? { durationMs: incoming.ts - existing.ts } : {}),
     };
     return merged;
   }

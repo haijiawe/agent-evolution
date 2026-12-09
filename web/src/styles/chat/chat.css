@@ -279,7 +279,196 @@
 [data-step-process][data-group-expanded-mode] > div:first-child {
   display: none;
 }
-/* 会话统计条：贴在 composer 上方，右对齐一行小字。没有数字时组件自己不渲染。 */
+/* ── 过程组（inline run group）──────────────────────────────────────────
+   这不是右栏的执行页：它就是对话里的一段时间线。上面一行说「做了什么」，
+   下面按步骤铺开；步骤仍复用 ToolCard，但把卡片边框和底色拆掉，避免
+   「卡片套卡片」。失败和当前回合并发中的最后一组默认展开，已完成的组收起。 */
+.run-group {
+  max-width: var(--chat-content-width);
+  margin: 4px 0 2px;
+}
+
+.run-group-head-wrap {
+  display: block;
+}
+
+.run-group-head {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.run-group-head:hover .run-group-summary {
+  color: var(--accent);
+}
+
+.run-group-caret {
+  flex: none;
+  width: 12px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.run-group-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.run-group-state-good .run-group-dot,
+.run-group-dot.run-group-state-good {
+  background: var(--good);
+}
+
+.run-group-state-busy .run-group-dot,
+.run-group-dot.run-group-state-busy {
+  background: var(--warn);
+  animation: run-group-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes run-group-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-group-state-busy .run-group-dot,
+  .run-group-dot.run-group-state-busy {
+    animation: none;
+  }
+}
+
+.run-group-state-bad .run-group-dot,
+.run-group-dot.run-group-state-bad {
+  background: var(--bad);
+}
+
+.run-group-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-group-meta {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-group-state {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.run-group-state-good {
+  color: var(--good);
+}
+
+.run-group-state-busy {
+  color: var(--warn);
+}
+
+.run-group-state-bad {
+  color: var(--bad);
+}
+
+.run-group-body {
+  margin: 0 0 4px 19px;
+  padding-left: 11px;
+  border-left: 1px solid var(--border);
+}
+
+/* A step is a row, not a card. The expanded body gets a quiet inset surface. */
+.run-group-body .row-tool {
+  max-width: none;
+  margin: 0;
+}
+
+.run-group-body .tool-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.run-group-body .tool-card + .tool-card,
+.run-group-body .row-tool + .row-tool {
+  border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+}
+
+.run-group-body .tool-card-toggle {
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.run-group-body .tool-card-toggle:hover {
+  background: transparent;
+}
+
+.run-group-body .tool-card-open .tool-card-toggle {
+  border-bottom: 0;
+}
+
+.run-group-body .tool-card-body {
+  margin: 0 0 4px 18px;
+  padding: 2px 0 6px;
+}
+
+.run-group-body .tool-label {
+  font-size: 12px;
+}
+
+.run-group-body .tool-hint {
+  max-width: 40ch;
+  font-size: 11.5px;
+}
+
+.run-group-body .tool-duration {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-group-body .tool-card-toggle > .pill {
+  font-size: 10.5px;
+}
+
+@media (max-width: 700px) {
+  .run-group-summary {
+    white-space: normal;
+  }
+
+  .run-group-meta {
+    display: none;
+  }
+}
+
 .chat-stats {
   display: flex;
   flex-wrap: wrap;
