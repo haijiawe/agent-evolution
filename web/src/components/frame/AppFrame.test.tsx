@@ -136,7 +136,7 @@ describe('AppFrame', () => {
       </AppFrame>,
     );
     const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
-    expect(frame.style.gridTemplateColumns).toBe('248px minmax(400px, 1fr) minmax(0px, 605px)');
+    expect(frame.style.gridTemplateColumns).toBe('248px minmax(400px, 1fr) 605px');
     const grip = view.container.querySelector('[data-testid="frame-grip-right"]') as HTMLElement;
     expect(grip.style.right).toBe('602px');
     view.unmount();
@@ -203,7 +203,7 @@ describe('AppFrame', () => {
       </AppFrame>,
     );
     const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
-    expect(frame.style.gridTemplateColumns).toBe('248px 0px minmax(0px, 1192px)');
+    expect(frame.style.gridTemplateColumns).toBe('248px 0px 1192px');
     expect(view.container.querySelector('[data-testid="frame-centre"]')?.textContent).toContain('中列');
     const right = view.container.querySelector('[data-testid="frame-right"]') as HTMLElement;
     expect(right.getAttribute('data-fullscreen')).toBe('true');
@@ -219,7 +219,7 @@ describe('AppFrame', () => {
       </AppFrame>,
     );
     const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
-    expect(frame.style.gridTemplateColumns).toBe('56px 0px minmax(0px, 1384px)');
+    expect(frame.style.gridTemplateColumns).toBe('56px 0px 1384px');
     view.unmount();
   });
 
@@ -264,7 +264,7 @@ describe('AppFrame', () => {
     expect(right.getAttribute('aria-modal')).toBe('true');
     // The centre is not narrowed by a track that the overlay does not own.
     const frame = view.container.querySelector('[data-testid="frame-centre"]')?.parentElement as HTMLElement;
-    expect(frame.style.gridTemplateColumns).toContain('minmax(0px, 0px)');
+    expect(frame.style.gridTemplateColumns).toContain('0px');
     expect(view.container.querySelector('[data-testid="frame-grip-right"]')).toBeNull();
     const mask = view.container.querySelector<HTMLElement>('[data-testid="frame-right-mask"]');
     expect(mask).not.toBeNull();

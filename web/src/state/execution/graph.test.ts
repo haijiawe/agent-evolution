@@ -5,6 +5,7 @@ import {
   countKind,
   countState,
   preview,
+  turnOutcome,
   type ExecutionNode,
 } from './graph';
 
@@ -216,6 +217,47 @@ describe('buildExecutionGraph', () => {
     expect(preview('a\n b\t c')).toBe('a b c');
     expect(preview('x'.repeat(300)).length).toBe(180);
     expect(preview({ a: 1 })).toBe('{"a":1}');
+  });
+
+  it('keeps inputs, reasoning and outputs as bounded previews', () => {
+    const graph = buildExecutionGraph([
+      ev(1, 'turn/start', { number: 1 }),
+      ev(2, 'step/start', { index: 0 }),
+      ev(3, 'llm/call', { model: 'm', messages: 2 }),
+      ev(4, 'assistant/message', { text: '准备写文件', reasoning: '先确认路径再写入', stopReason: 'tool_use' }),
+      ev(5, 'tool/call', { callId: 'c1', tool: 'fs.write', args: { path: 'notes/a.md', content: 'hello' } }),
+      ev(6, 'tool/result', { callId: 'c1', tool: 'fs.write', ok: true, output: 'written' }),
+      ev(7, 'step/end', { index: 0, reason: 'tool_use' }),
+      ev(8, 'turn/end', { reason: 'completed' }),
+    ]);
+    const step = graph.turns[0]!.nodes[0]!;
+    const llm = child(step, 'llm');
+    expect(llm.reasoningPreview).toContain('先确认路径');
+    expect(llm.outputPreview).toContain('准备写文件');
+    const tool = child(step, 'tool');
+    expect(tool.inputPreview).toContain('notes/a.md');
+    expect(tool.outputPreview).toBe('written');
+  });
+
+  it('derives a turn outcome from paths and commands, not guesses', () => {
+    const graph = buildExecutionGraph([
+      ev(1, 'turn/start', { number: 1 }),
+      ev(2, 'step/start', { index: 0 }),
+      ev(3, 'tool/call', { callId: 'w1', tool: 'fs.write', args: { path: 'src/a.ts', content: 'x' } }),
+      ev(4, 'tool/result', { callId: 'w1', tool: 'fs.write', ok: true, output: 'ok' }),
+      ev(5, 'tool/call', { callId: 's1', tool: 'shell', args: { command: 'npm test' } }),
+      ev(6, 'tool/result', { callId: 's1', tool: 'shell', ok: true, output: 'pass' }),
+      ev(7, 'tool/call', { callId: 's2', tool: 'shell', args: { command: 'echo hello' } }),
+      ev(8, 'tool/result', { callId: 's2', tool: 'shell', ok: true, output: 'hello' }),
+      ev(9, 'tool/call', { callId: 'p1', tool: 'present', args: { path: 'out/report.pdf' } }),
+      ev(10, 'tool/result', { callId: 'p1', tool: 'present', ok: true, output: 'presented' }),
+      ev(11, 'turn/end', { reason: 'completed' }),
+    ]);
+    const outcome = turnOutcome(graph.turns[0]!);
+    expect(outcome.changedFiles).toEqual(['src/a.ts']);
+    expect(outcome.checks).toEqual(['npm test']);
+    expect(outcome.commands).toEqual(['echo hello']);
+    expect(outcome.artifacts).toEqual(['out/report.pdf']);
   });
 
   it('folds 500 events well under the MVP budget', () => {

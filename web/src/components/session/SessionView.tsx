@@ -870,7 +870,10 @@ export function SessionView({
             graph={state.execution}
             live={state.status === 'running' || state.status === 'awaiting_approval'}
             partial={state.hasOlder}
+            plan={plan}
             {...(chatView ? { onJumpToNode: jumpToExecutionNode } : {})}
+            onOpenPlan={onOpenPlan}
+            {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
             onOpenSubagent={(childId) => {
               openSubagentWindow({
                 sessionId: childId,

@@ -1,6 +1,6 @@
 # 29 Agent 可视化执行：把事件流折成回合、步骤与调用
 
-**状态：前端 MVP 与节点定位已实现（2026-12-09）；服务端投影未开工**
+**状态：前端 MVP、节点定位与三视图执行工作台已实现（2026-12-09）；服务端投影未开工**
 
 这篇回答四件事：执行页到底画什么、它凭什么能画、哪些边界刻意没跨、
 以及什么证据算做完。
@@ -89,7 +89,37 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
   不假装定位成功。
 - **部分加载**：历史还没取完时提示「只包含已载入的部分」，不把缺页说成完整。
 
-### 4.1 视觉层
+### 4.1 三种读法：轨迹、时间线、结构
+
+执行页不再只有一张从上往下铺的节点列表。同一份 `ExecutionGraph` 现在有三种
+读法，共用选中节点、搜索和回合筛选；切视图不重新拉日志，也不改图：
+
+- **轨迹（默认）**：turn → step → tool/subagent 的阅读顺序。步骤标题优先用
+  计划/回复摘要，节点内联显示 `detail`、模型 reasoning、工具入参；连续 3 个
+  以上同工具调用折成「repo_map × 25 · 684ms」，点开才逐次展开。
+- **时间线**：每个回合一组，每个 span 一行；横条按耗时相对全局最大值缩放，
+  颜色按类型和状态区分。它回答「时间花在哪」，不是甘特图编辑器。
+- **结构**：按回合 → 步骤 → 子节点类型聚合成 pill（如「工具 · repo_map × 25」），
+  默认只看形状；需要时切「展开每次调用」再下钻。只有子代理、并行或循环让人
+  看不懂时才需要它，线性回合仍应回轨迹读。
+
+轨迹顶部还有一条 **mini timeline**：每个步骤一根按耗时加权的短条，点击会展开
+对应回合、路径节点与工具组，并滚到该步骤；完整时间线则切到「时间线」视图。
+
+**详情是底部抽屉，不是列表顶部卡片。** 点任意节点，选中状态固定在面板底部，
+列表不跳位；抽屉内显示思考、输入、输出、状态、`seq`、事件类型、耗时和 token，
+并保留「在聊天中查看」「查看子会话」。抽屉最高 `min(52%, 390px)`，内部滚动，
+列表底部预留空间，最后一行不会被遮住；Escape 先关抽屉，全屏时先退全屏。
+
+**回合末尾给 outcome。** 文件、检查、命令、交付四类从已记录的
+`tool/call.args` 保守提取；没有记录就写「这一轮没有记录文件、命令或交付」，
+不根据回复文本猜测试通过。计划上下文条显示「计划 · 2 / 5 · 当前步骤」，点击
+可回到计划页；outcome 同时提供「查看计划」「查看改动」入口（有接线时）。
+
+搜索不删节点，只把不匹配的行降透明度，保留上下文；全屏是同一面板的放大阅读
+态，长路径、JSON 和 reasoning 在宽屏下换行，而不是继续单行省略。
+
+### 4.2 视觉层
 
 执行页不是聊天记录的换皮。它要在右栏一条 600 px 左右的窄带里同时表达
 「发生在哪一轮、第几步、是什么调用、成没成」，所以视觉上刻意比聊天更像
@@ -101,8 +131,9 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
   嵌套不再靠层层边框，而靠缩进、图标色和间距分层。
 - **节点是行，不是卡片**：默认无边框；悬停才浮出底色，选中才出现 accent 左条。
   工具、模型、审批、子代理各有一套低饱和图标色，扫一眼能分出类型。
-- **详情是选中面板**：accent 渐变底 + 左竖条 + 13.5 px 标题，和泳道里的行明确
-  分开；「在聊天中查看」用 accent 描边，不抢主操作。
+- **详情是底部抽屉**：accent 渐变底 + 顶部把手 + 吸底阴影，和泳道里的行明确
+  分开；抽屉固定在选择处，不把读者正在看的列表推走。「在聊天中查看」用 accent
+  描边，不抢主操作。
 - **空态是一段三节点时间线**：用 CSS 画线和小圆点，不再用 `⌁` 字符。
 - 动效只做 160 ms 的入场和实时点呼吸；`prefers-reduced-motion` 下全部关掉。
 
@@ -116,15 +147,18 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 | 在图上直接重跑某一步 | 重跑是新的回合，必须走正常的发送与审批；图不提供绕过路径 |
 | 把等待审批算异常 | 等待是正常状态；混进异常数会让「异常」失去意义 |
 | 解释未知事件 | 未知类型只计数。猜错比留白更贵 |
+| 真正的可缩放 DAG / Graph | 当前「结构」是聚合树加逐调用展开，不是力导向图；全屏也只是面板放大。线性执行先读轨迹，只有结构本身成为问题时才值得引入图布局 |
+| 长 trace 虚拟化 | 目前一次渲染可见节点；40 节点会话已验收，更大的窗口要等服务端分页或虚拟列表，不能只靠 CSS 撑 |
+| 从 `DeliveryReport` 读测试通过率 / PR 状态 | outcome 只从工具参数提取，避免把「命令写了 pytest」当成「测试通过」；真实测试结论应来自交付页的 verify 报告 |
 
 ## 6. 落点
 
 | 文件 | 作用 |
 | --- | --- |
-| `web/src/state/execution/graph.ts` | 事件流折叠、状态映射、预览与计数 |
-| `web/src/state/execution/graph.test.ts` | 完整回合、缺结果、拒绝、孤儿、子代理、乱序、未知类型、性能 |
-| `web/src/components/session/execution/ExecutionPanel.tsx` | 执行页：汇总、回放、筛选、泳道、节点详情、跳到聊天 |
-| `web/src/components/session/execution/ExecutionPanel.test.tsx` | 空态、汇总、节点详情、只看异常、打开子会话、跳到聊天的回调 |
+| `web/src/state/execution/graph.ts` | 事件流折叠、状态映射、输入/推理/输出预览、`turnOutcome` 与计数 |
+| `web/src/state/execution/graph.test.ts` | 完整回合、缺结果、拒绝、孤儿、子代理、乱序、未知类型、预览边界、outcome |
+| `web/src/components/session/execution/ExecutionPanel.tsx` | 执行页：汇总、回放、筛选、轨迹/时间线/结构、mini timeline、工具折叠、底部抽屉、outcome、搜索、全屏 |
+| `web/src/components/session/execution/ExecutionPanel.test.tsx` | 空态、汇总、节点详情、只看异常、打开子会话、跳到聊天、工具折叠、三视图、底部抽屉、outcome |
 | `web/src/state/transcript/chatEntries.ts` | `entryForSeq`：把节点 `seq` 映射到可滚动的聊天条目，找不到就返回空 |
 | `web/src/vendor/chat/chat/use-chat-viewport.ts` | `scrollToEntry`：按行键定位；行被过程组收起时先展开，长过程组则先滚内部容器，再对齐主滚动区 |
 | `web/src/vendor/chat/chat/use-chat-navigation.ts` | `navigateToEntry`：多帧重试后在必要时退回回合定位 |
@@ -132,6 +166,7 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 | `web/src/styles/shell/execution.css` | 执行页与右栏槽位样式 |
 | `web/src/state/session/sessionStore.ts` | `SessionViewState.execution` 与按窗口缓存的折叠 |
 | `web/src/App.tsx`、`web/src/components/session/SessionView.tsx` | 执行页签、槽位与 portal 接线 |
+| `web/src/components/frame/AppFrame.tsx` | 右栏按解析宽度占位，避免切换执行视图时整块右栏随内容变窄 |
 | `web/src/state/workspace/dock.ts`、`web/src/components/dock/DockPanel.tsx` | 全局页签顺序与内容入口 |
 | `web/src/api/core/events.ts` | `subagent/catalog`、审批 `kind`、用户消息 `steering`/`plan` 的类型 |
 
@@ -140,12 +175,11 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 2026-12-09 在本机跑过：
 
 - `npm run typecheck`：通过。
-- `npx vitest run`：135 个测试文件、1302 个用例全部通过。
-- 定向测试：执行图 13、执行面板 6、聊天条目 20、停靠页 17、停靠面板 12、
-  偏好 9，共 77 通过。
-- `npm run build`：通过。
-- `node scripts/bundle-budget.cjs`：eager 10 个文件、828,499 raw / 253,080 gzip，
-  gzip 上限 614,400；总量 35 个文件、5,143,598 raw / 1,377,712 gzip。
+- `npx vitest run`：135 个测试文件、1309 个用例全部通过。
+- 定向测试：执行图 15、执行面板 11、AppFrame 15，全部通过。
+- `npm run build`：通过；`npm run audit:i18n` 通过。
+- `node scripts/bundle-budget.cjs`：eager 10 个文件、848,941 raw / 257,918 gzip，
+  gzip 上限 614,400；总量 35 个文件、5,165,411 raw / 1,382,971 gzip。
 - 文档检查：`check-doc-counts`、`check-links`、`check-translations`、
   `check-protocol` 全过。
 
@@ -191,6 +225,21 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
   `s_tcwbzbpmnxjg1aqsphy1a80xpg`：14 个节点、5 格摘要
   （1 轮 / 3 步 / 3 次工具 / 3 次审批 / 1 个子代理），审批与子代理图标色
   可区分，选中子代理时详情同时给出「查看子会话」和「在聊天中查看」。
+
+三视图与阅读交互在长会话 `s_jk84gks9wb0p9w9v5dzszzd53w`
+（1 轮 / 7 步 / 25 次工具 / 40 节点）上验收：
+
+- 1440×820：轨迹、时间线、结构三种视图的面板宽度都保持 605 px，内容区
+  590 px；切换视图不再让整块右栏随内容收缩。
+- 轨迹：7 根 mini timeline 短条、4 个连续工具折叠组、1 张回合 outcome
+  卡；点开第一组后出现 4 个逐次调用行。
+- 时间线：40 行 span，横条按耗时缩放，`scrollWidth === clientWidth`；
+  结构：14 个聚合 pill，默认不铺 25 次调用。
+- 选中节点后底部抽屉位于面板内（top 598 / bottom 806，面板 bottom 820），
+  列表不跳位；搜索 `repo_map` 后 26 个节点仍在，只有 2 个不匹配行降透明度。
+- 全屏 1440×820：面板 1408×788，内容区 `scrollWidth` 与 `clientWidth`
+  同为 1391；1120×820 全屏为 1088 宽，二者同为 1071；长 reasoning 换行，
+  抽屉居中，无横向溢出。
 
 边界：只在本机 Chromium 上跑过；没有测 Firefox/Safari，也没有在真实流式
 回合中途反复刷新。节点跳转在标准档和 `brief` 档都实测过：`brief` 下点击后

@@ -8,6 +8,7 @@ import {
   type Event,
   type LLMCallPayload,
   type StepEndPayload,
+  type JsonValue,
   type StepStartPayload,
   type SubagentCatalogPayload,
   type ToolCallPayload,
@@ -67,6 +68,19 @@ export interface ExecutionNode {
   durationMs?: number;
   inputTokens?: number;
   outputTokens?: number;
+  /**
+   * Three bounded previews, not a second copy of the log.
+   *
+   * `detail` stays the one-line summary every surface already uses. These add
+   * the parts a reader needs to understand a step: what went in, what came back,
+   * and what the model was thinking. They are capped so a 64 KB tool result does
+   * not turn the graph into a payload store.
+   */
+  inputPreview?: string;
+  outputPreview?: string;
+  reasoningPreview?: string;
+  /** Raw call arguments, kept only so `turnOutcome` can read paths/commands. */
+  args?: JsonValue;
   /** The log type that created this node, shown in the inspector. */
   eventType: string;
   children: ExecutionNode[];
@@ -89,6 +103,21 @@ export interface ExecutionGraph {
   firstSeq: number;
   lastSeq: number;
 }
+
+/** What a turn actually left behind, derived only from recorded tool calls. */
+export interface ExecutionOutcome {
+  changedFiles: string[];
+  commands: string[];
+  checks: string[];
+  artifacts: string[];
+}
+
+export const EMPTY_EXECUTION_OUTCOME: ExecutionOutcome = Object.freeze({
+  changedFiles: [] as string[],
+  commands: [] as string[],
+  checks: [] as string[],
+  artifacts: [] as string[],
+});
 
 export const EMPTY_EXECUTION_GRAPH: ExecutionGraph = Object.freeze({
   turns: [] as ExecutionTurn[],
@@ -326,6 +355,10 @@ class GraphBuilder {
       step.children.push(node);
     }
     node.detail = preview(payload.text ?? '', 240);
+    const reasoning = preview(payload.reasoning ?? '', 600);
+    if (reasoning !== '') node.reasoningPreview = reasoning;
+    const output = preview(payload.text ?? '', 1200);
+    if (output !== '') node.outputPreview = output;
     node.state = payload.stopReason === 'error' ? 'error' : 'ok';
     node.endSeq = event.seq;
     if (typeof payload.durationMs === 'number') node.durationMs = payload.durationMs;
@@ -350,6 +383,9 @@ class GraphBuilder {
       ...(callId === '' ? {} : { callId }),
       detail: preview(payload.args ?? '', 160),
     });
+    const input = preview(payload.args ?? '', 600);
+    if (input !== '') node.inputPreview = input;
+    if (payload.args !== undefined) node.args = payload.args;
     step.children.push(node);
     if (callId !== '') this.tools.set(callId, node);
   }
@@ -377,6 +413,8 @@ class GraphBuilder {
     node.state = payload.ok === true ? 'ok' : 'error';
     node.endSeq = event.seq;
     const output = preview(payload.output ?? '', 200);
+    const outputPreview = preview(payload.output ?? '', 1600);
+    if (outputPreview !== '') node.outputPreview = outputPreview;
     const code = typeof payload.code === 'string' && payload.code !== '' ? ` · ${payload.code}` : '';
     if (output === '') {
       node.detail = orphan ? '没有对应的 tool/call' : `无输出${code}`;
@@ -402,6 +440,9 @@ class GraphBuilder {
       ...(tool === '' ? {} : { tool }),
       detail: preview(payload.reason ?? '', 180),
     });
+    const input = preview(payload.args ?? '', 600);
+    if (input !== '') node.inputPreview = input;
+    if (payload.args !== undefined) node.args = payload.args;
     const parent = callId === '' ? undefined : this.tools.get(callId);
     (parent === undefined ? step : parent).children.push(node);
     if (approvalId !== '') this.approvals.set(approvalId, node);
@@ -433,6 +474,8 @@ class GraphBuilder {
     node.endSeq = event.seq;
     const note = preview(payload.note ?? '', 180);
     if (note !== '') node.detail = note;
+    const notePreview = preview(payload.note ?? '', 800);
+    if (notePreview !== '') node.outputPreview = notePreview;
   }
 
   private onSubagentCatalog(event: Event): void {
@@ -476,6 +519,8 @@ class GraphBuilder {
       step: this.step?.step ?? 0,
       detail: preview(message, 220),
     });
+    const output = preview(message, 1200);
+    if (output !== '') node.outputPreview = output;
     // A turn-level failure (a lease conflict, a provider that could not start)
     // has no step to belong to. Inventing one would make the summary claim a
     // step the log never wrote.
@@ -630,4 +675,123 @@ export function countKind(graph: ExecutionGraph, kind: ExecutionKind): number {
   };
   for (const turn of graph.turns) walk(turn.nodes);
   return count;
+}
+
+const FILE_TOOLS = new Set([
+  'fs.write',
+  'fs.write_file',
+  'fs.edit',
+  'fs_edit',
+  'fs.apply_patch',
+  'fs_apply_patch',
+  'write',
+  'edit',
+  'apply_patch',
+]);
+const SHELL_TOOLS = new Set(['shell', 'terminal', 'bash', 'exec', 'run_command']);
+const ARTIFACT_TOOLS = new Set(['present', 'present_files', 'deliver', 'publish']);
+const PATH_KEYS = new Set(['path', 'file', 'filename', 'files', 'paths', 'target']);
+const COMMAND_KEYS = new Set(['command', 'cmd', 'script']);
+const CHECK_PATTERN = /\b(test|tests|check|lint|typecheck|tsc|build|verify|audit|pytest|vitest|cargo)\b/i;
+const PATCH_PATH = /(?:\*\*\* (?:Update|Add|Delete) File:|\+\+\+ b\/|--- a\/)\s*([^\n\r]+)/g;
+
+function addUnique(target: Set<string>, value: string): void {
+  const trimmed = value.trim();
+  if (trimmed !== '') target.add(trimmed);
+}
+
+function collectValues(value: unknown, keys: ReadonlySet<string>, out: Set<string>, depth = 0): void {
+  if (depth > 4 || value === null || value === undefined) return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectValues(item, keys, out, depth + 1);
+    return;
+  }
+  if (typeof value !== 'object') return;
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (keys.has(key) && typeof item === 'string') addUnique(out, item);
+    collectValues(item, keys, out, depth + 1);
+  }
+}
+
+function firstValue(value: unknown, keys: ReadonlySet<string>, depth = 0): string | undefined {
+  if (depth > 4 || value === null || value === undefined) return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = firstValue(item, keys, depth + 1);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (typeof value !== 'object') return undefined;
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (keys.has(key) && typeof item === 'string' && item.trim() !== '') return item.trim();
+    const found = firstValue(item, keys, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function collectPatchPaths(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 4 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(PATCH_PATH)) {
+      const path = match[1];
+      if (path !== undefined) addUnique(out, path);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectPatchPaths(item, out, depth + 1);
+    return;
+  }
+  if (typeof value !== 'object') return;
+  for (const item of Object.values(value as Record<string, unknown>)) {
+    collectPatchPaths(item, out, depth + 1);
+  }
+}
+
+/**
+ * Read a turn's concrete output from its tool calls.
+ *
+ * This is a deliberately conservative projection: only paths and commands the
+ * log actually recorded are shown. A failed call is still listed under checks or
+ * commands, so "what was attempted" remains visible, but it never invents a file
+ * change from a missing result.
+ */
+export function turnOutcome(turn: ExecutionTurn): ExecutionOutcome {
+  const changed = new Set<string>();
+  const commands = new Set<string>();
+  const checks = new Set<string>();
+  const artifacts = new Set<string>();
+
+  const walk = (nodes: readonly ExecutionNode[]): void => {
+    for (const node of nodes) {
+      if (node.kind === 'tool') {
+        const tool = (node.tool ?? node.label).toLowerCase();
+        if (FILE_TOOLS.has(tool)) {
+          collectValues(node.args, PATH_KEYS, changed);
+          collectPatchPaths(node.args, changed);
+        }
+        if (SHELL_TOOLS.has(tool)) {
+          const command = firstValue(node.args, COMMAND_KEYS);
+          if (command !== undefined) {
+            addUnique(CHECK_PATTERN.test(command) ? checks : commands, preview(command, 220));
+          }
+        }
+        if (ARTIFACT_TOOLS.has(tool)) {
+          collectValues(node.args, PATH_KEYS, artifacts);
+        }
+      }
+      walk(node.children);
+    }
+  };
+  walk(turn.nodes);
+
+  const cap = (values: Set<string>, limit = 8): string[] => [...values].slice(0, limit);
+  return {
+    changedFiles: cap(changed),
+    commands: cap(commands, 6),
+    checks: cap(checks, 6),
+    artifacts: cap(artifacts, 6),
+  };
 }

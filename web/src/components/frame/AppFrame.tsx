@@ -159,8 +159,8 @@ export function AppFrame(props: AppFrameProps): React.JSX.Element {
   const gridTemplateColumns = drawer
     ? 'minmax(0, 1fr)'
     : fullscreen
-      ? `${sidebarTrack}px 0px minmax(0px, ${rightTrack}px)`
-      : `${sidebarTrack}px minmax(${centerMin}px, 1fr) minmax(0px, ${rightTrack}px)`;
+      ? `${sidebarTrack}px 0px ${rightTrack}px`
+      : `${sidebarTrack}px minmax(${centerMin}px, 1fr) ${rightTrack}px`;
 
   // Mod+B / Ctrl+B toggles the sidebar. Ignores auto-repeat and other modifiers.
   const onCollapsedChangeRef = useRef(onCollapsedChange);
