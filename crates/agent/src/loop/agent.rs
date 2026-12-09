@@ -795,10 +795,10 @@ impl Agent {
 
     /// Run one turn with a system prompt that applies to this run only.
     ///
-    /// The resident web host builds its prompt once, but memory ranking depends
-    /// on the user's current message. This seam lets that host rank without
-    /// rebuilding the agent (and without mutating the prompt every later turn
-    /// would inherit). `None` keeps the configured `Options.system`.
+    /// `None` keeps the configured `Options.system`. The resident web host
+    /// deliberately uses that configured prompt for every turn so a
+    /// post-turn memory write cannot rewrite the cached system prefix; this
+    /// seam remains for callers that genuinely need a one-run prompt.
     pub fn run_with_system(
         &self,
         text: &str,

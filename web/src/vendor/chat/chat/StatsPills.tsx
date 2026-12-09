@@ -1,8 +1,9 @@
 // Composer statistics pills, each its own 'conversation.composer.dock' list
 // entry (activity, usage) so a plugin can replace or add one pill by id.
-// Compact keeps speed and cache hit as plain readings; Detailed adds counts,
-// token totals, and click-open dialogs. Settled-node identity prevents
-// stream-delta updates from rerendering the pills.
+// Compact keeps the whole-session cache hit (plus the latest one when they
+// differ) as plain readings; Detailed adds counts, token totals, and
+// click-open dialogs. Settled-node identity prevents stream-delta updates
+// from rerendering the pills.
 
 import { memo, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -300,10 +301,17 @@ export const UsagePill = memo(function UsagePill({ useProjection, usePerformance
   // billing (e.g. every request failed) shows no usage pill.
   if (usage === undefined || (billedInputTokens(usage) === 0 && usage.outputTokens === 0)) return null
   const cacheHit = cacheHitPercent(usage)
+  const latestCacheHit = usage.latest === undefined ? null : cacheHitPercent(usage.latest)
   const cacheHitText = cacheHit !== null ? t('stats.cacheHit', { percent: cacheHit }) : null
+  // A single cold request can make a whole session look broken. Show the latest
+  // rate only when it differs, so the normal case stays one compact reading.
+  const latestText = latestCacheHit !== null && latestCacheHit !== cacheHit
+    ? t('stats.cacheHitRecent', { percent: latestCacheHit })
+    : null
+  const cacheReading = cacheHitText === null ? null : reading(cacheHitText, latestText)
   const icon = <IconDatabaseOutlineRegular />
   if (mode === 'compact') {
-    return cacheHitText === null ? null : <PlainPill stat="usage" icon={icon} {...reading(cacheHitText, null)} />
+    return cacheReading === null ? null : <PlainPill stat="usage" icon={icon} {...cacheReading} />
   }
   // Same aggregate as the Turn pill's totalTokens: every prompt-side billing bucket plus output.
   const total = billedInputTokens(usage) + usage.outputTokens
@@ -312,7 +320,7 @@ export const UsagePill = memo(function UsagePill({ useProjection, usePerformance
     <DialogPill
       stat="usage"
       icon={icon}
-      {...reading(totalText, cacheHitText)}
+      {...reading(totalText, cacheReading?.text ?? null)}
       title={t('stats.dialog.usageTitle')}
       titleValue={exactCount(total, t)}
     >
@@ -324,8 +332,14 @@ export const UsagePill = memo(function UsagePill({ useProjection, usePerformance
       <dl className={dialogCss.details} data-session-stats-usage>
         {cacheHit !== null && (
           <>
-            <dt>{t('message.turnUsage.cacheHit')}</dt>
+            <dt>{t('message.turnUsage.cacheHitWhole')}</dt>
             <dd>{`${cacheHit}%`}</dd>
+          </>
+        )}
+        {latestCacheHit !== null && (
+          <>
+            <dt>{t('message.turnUsage.cacheHitRecent')}</dt>
+            <dd>{`${latestCacheHit}%`}</dd>
           </>
         )}
         <dt>{t('message.turnUsage.input')}</dt>

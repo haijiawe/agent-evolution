@@ -80,6 +80,20 @@ describe('ChatStatsBar', () => {
     view.unmount();
   });
 
+  it('把整场命中与最近一次分开画，避免冷启动把整场均值读成当前值', () => {
+    const rows: Row[] = [
+      turn(1, 'start', 0),
+      assistant(2, 1_000, 100, { uncachedInputTokens: 900, outputTokens: 10 } as never),
+      assistant(3, 2_000, 100, { uncachedInputTokens: 10, cacheReadTokens: 90, outputTokens: 10 } as never),
+    ];
+    const view = mount(<ChatStatsBar rows={rows} rowKeys={rows.map((row) => row.key)} />);
+    const usage = view.container.querySelector('[data-composer-stat="usage"]');
+    // 整场 90 / 1000 = 9%；最近一次 90 / 100 = 90%。
+    expect(usage?.textContent).toContain('整场命中 9%');
+    expect(usage?.textContent).toContain('最近 90%');
+    view.unmount();
+  });
+
   it('用量拆不开时一个数都不画（不猜未命中桶）', () => {
     const rows: Row[] = [
       turn(1, 'start', 0),

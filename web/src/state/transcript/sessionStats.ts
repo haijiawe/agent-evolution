@@ -17,7 +17,7 @@
 // 该工具会多算一个自己的时长——它仍然是日志里的事实，只是起点选了保守的一侧。
 import type { Row, ToolRow } from './rows';
 import type { LegacyConversationNode } from '../../vendor/chat/contract/snapshot';
-import type { TokenUsageProjection } from '../../vendor/chat/contract/token-meter';
+import type { TokenUsageBucket, TokenUsageProjection } from '../../vendor/chat/contract/token-meter';
 
 /** meta.durationMs，只认有限非负数；别的形状当作没记。 */
 function metaDuration(meta: unknown): number | undefined {
@@ -119,6 +119,53 @@ export function tokenUsageOf(rows: readonly Row[]): TokenUsageProjection | undef
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
   };
+}
+
+/**
+ * The newest settled assistant row whose usage can be split into the same
+ * three disjoint prompt-side buckets as [`tokenUsageOf`].
+ *
+ * This exists because the whole-session average is dominated by cold starts:
+ * a three-request session with two misses and one 99% hit reads as 33%. The
+ * latest value answers "is the cache working now?" without changing the
+ * durable total. Rows that cannot be split are skipped rather than guessed;
+ * if the newest billed row is ambiguous, no latest value is returned.
+ *
+ * @param rows 行投影（顺序即事件顺序）。
+ * @returns 最近一次可拆开的 prompt 桶；没有可拆开的记录时 undefined。
+ */
+export function latestTokenUsageOf(rows: readonly Row[]): TokenUsageBucket | undefined {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row === undefined || row.kind !== 'assistant' || row.streaming || row.usage === undefined) {
+      continue;
+    }
+    const usage = row.usage;
+    const read = usage.cacheReadTokens ?? 0;
+    const write = usage.cacheWriteTokens ?? 0;
+    // A failed step can settle with output tokens only: no prompt was billed,
+    // so it says nothing about the cache. Keep walking back to the last real
+    // request instead of blanking the latest reading.
+    if (usage.uncachedInputTokens === undefined && usage.inputTokens === undefined) continue;
+    let uncached: number;
+    if (usage.uncachedInputTokens !== undefined) {
+      uncached = usage.uncachedInputTokens;
+    } else if (usage.inputTokens !== undefined && read + write === 0) {
+      uncached = usage.inputTokens;
+    } else {
+      // The newest billed row cannot be split (input may or may not include
+      // the cached part). Returning an earlier row would present a stale rate
+      // as the current one, so the latest value is unknown.
+      return undefined;
+    }
+    return {
+      uncachedInputTokens: uncached,
+      outputTokens: usage.outputTokens ?? 0,
+      cacheReadTokens: read,
+      cacheWriteTokens: write,
+    };
+  }
+  return undefined;
 }
 
 /**

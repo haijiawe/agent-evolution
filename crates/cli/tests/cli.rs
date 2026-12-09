@@ -2592,6 +2592,132 @@ fn web_turns_apply_the_declared_cache_policy() {
 }
 
 #[test]
+fn web_memory_writes_after_turn_do_not_rewrite_the_next_turn_prefix() {
+    let home = TempDir::new("web-memory-prefix-home");
+    let ws = TempDir::new("web-memory-prefix-ws");
+    let fake = FakeLlm::start();
+    home.write(
+        "config.json",
+        &format!(
+            "{{\"model\":\"fake\",\"memory\":{{\"autoExtract\":false}},\"baseUrl\":{:?},\"apiKey\":\"test-key\"}}",
+            fake.base_url()
+        ),
+    );
+
+    let workspace = ws.path.to_str().expect("utf8 workspace").to_string();
+    let stderr_path = home.path.join("web-stderr.log");
+    let child = spawn_web(&home.path, &workspace, fake.base_url(), &stderr_path, &[]);
+    let port = wait_for_web_port(&stderr_path);
+    let _child = WebChild(child);
+
+    let token_path = home.path.join("token");
+    let mut token = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if token.is_empty() {
+            token = fs::read_to_string(&token_path)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+        }
+        if !token.is_empty() {
+            let (status, _) = web_request(port, "GET", "/api/capabilities", &token, "", "");
+            if status == 200 {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "agent-evolution web did not become ready on 127.0.0.1:{port}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = web_request(
+        port,
+        "POST",
+        "/api/sessions",
+        &token,
+        "",
+        &format!("{{\"workspace\":{workspace:?},\"model\":\"fake\"}}"),
+    );
+    assert_eq!(status, 201, "{body}");
+    let created: serde_json::Value = serde_json::from_str(&body).expect("create-session json");
+    let session = created["session"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let log = home.path.join("sessions").join(format!("{session}.jsonl"));
+
+    let send_turn = |key: &str, text: &str| {
+        let (status, body) = web_request(
+            port,
+            "POST",
+            &format!("/api/sessions/{session}/messages"),
+            &token,
+            &format!("Idempotency-Key: {key}\r\n"),
+            &format!("{{\"text\":{text:?}}}"),
+        );
+        assert_eq!(status, 202, "{body}");
+    };
+    send_turn("web-prefix-1", "hello");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        if text.matches("\"type\":\"assistant/message\"").count() >= 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first turn did not settle"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // This is the same write the post-turn extractor makes. It must not touch
+    // the prompt of the still-resident host.
+    agent_evolution_server::memory_route::remember(
+        &home.path,
+        "global",
+        "",
+        "web prefix freeze regression fact",
+        1,
+    )
+    .expect("write memory");
+
+    send_turn("web-prefix-2", "again");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        if text.matches("\"type\":\"assistant/message\"").count() >= 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second turn did not settle"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let text = fs::read_to_string(&log).expect("read session log");
+    let fingerprints: Vec<String> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["type"] == "request/context")
+        .filter_map(|event| {
+            event["payload"]["systemFingerprint"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(fingerprints.len(), 2, "one context row per turn: {text}");
+    assert_eq!(
+        fingerprints[0], fingerprints[1],
+        "a memory write must not rewrite the resident host's cached prefix"
+    );
+}
+
+#[test]
 fn web_subagent_prompt_starts_a_real_child_turn() {
     let home = TempDir::new("prompt-e2e-home");
     let ws = TempDir::new("prompt-e2e-ws");

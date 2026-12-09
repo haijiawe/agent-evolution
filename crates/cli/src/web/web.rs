@@ -662,6 +662,11 @@ struct TurnEnv {
     selected: String,
 }
 
+/// One `WebRunner` per session, in least-recently-used order. The server asks
+/// for a runner on every message; this cache is what keeps the resident host
+/// (and its frozen system prompt) alive across turn boundaries.
+type SessionRunnerCache = Mutex<Vec<(String, Arc<dyn TurnRunner>)>>;
+
 /// One turn runner per session, supplied to the server by the factory closure.
 struct WebRunner {
     server: Arc<agent_evolution_server::Server>,
@@ -987,15 +992,6 @@ struct ResidentHost {
     /// narrower than the process cap; the host must match that decision rather
     /// than the cap it was launched with.
     approve: WebApproveMode,
-    /// The pack and base system are kept so the host can rebuild the prompt with
-    /// memory ranked against each turn's message without rebuilding the agent.
-    pack: agent_evolution_workbench::Workbench,
-    /// The registry view the prompt's native-tool catalog is rendered from.
-    /// Kept beside the pack so a rebuild cannot pair a new pack with an old
-    /// catalog.
-    tool_catalog: Vec<agent_evolution_llm::ToolSpec>,
-    base_system: String,
-    workspace: String,
     /// The post-turn extractor, built with the same provider and model as the
     /// turn. `None` means the operator turned automatic extraction off.
     memory_extract: Option<crate::memory_extract::MemoryExtractor>,
@@ -1036,18 +1032,14 @@ impl ResidentHost {
         // second turn of a session would begin already cancelled, which is the
         // kind of bug that only shows up after an operator presses stop once.
         self.cancel.reset();
-        // Memory ranking depends on the message being answered, so the resident
-        // host recomputes the prompt for this turn only. The agent keeps its
-        // configured prompt; `run_with_system` takes this string for one run.
-        let system = crate::memory_prompt::system_with_memory_query_and_tools(
-            Some(&self.pack),
-            &self.base_system,
-            data_dir,
-            &self.workspace,
-            text,
-            &self.tool_catalog,
-        );
-        let (run, run_error) = self.agent.run_with_system(text, Some(&system));
+        // The configured prompt was built with this host, including the
+        // memory snapshot and tool catalog in force when the session started.
+        // It is deliberately frozen for the host's lifetime: rebuilding it per
+        // turn lets the post-turn memory extractor rewrite the system prefix,
+        // and a provider prefix cache cannot hit once its first bytes moved.
+        // New memories stay available through the memory tool and are picked up
+        // by the next host build (a new session, or a resumed evicted host).
+        let (run, run_error) = self.agent.run(text);
         // A session can accumulate work while this turn ran: a background
         // subagent's answer is a `next-turn` message, another process's steer is
         // a `next-step` one, and a second POST is accepted while the first turn
@@ -1400,10 +1392,6 @@ impl WebRunner {
             lock: Mutex::new(()),
             workbench: slug,
             approve,
-            pack: pack.clone(),
-            tool_catalog,
-            base_system: self.env.system.clone(),
-            workspace: self.workspace.clone(),
             memory_extract: crate::memory_extract::MemoryExtractor::from_config(
                 Arc::clone(&self.provider),
                 self.model.clone(),
@@ -1851,14 +1839,30 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         let remote_fs = remote_fs.clone();
         let workbenches = Arc::clone(&packs.set);
         let selected = workbench.clone();
-        server_options.new_runner = Some(Arc::new(move |_session_id: &str| {
+        // The server asks for a runner on every message. A fresh WebRunner would
+        // also mean a fresh HostCache, so the resident agent (and its frozen
+        // system prompt) would die at every turn boundary. Keep one runner per
+        // session, bounded by the same capacity policy as the hosts; a runner
+        // that falls out here drops its hosts and MCP children with it.
+        let runners: Arc<SessionRunnerCache> = Arc::new(Mutex::new(Vec::new()));
+        let max_runners = cfg.web.max_resident_sessions as usize;
+        server_options.new_runner = Some(Arc::new(move |session_id: &str| {
+            let mut cache = runners.lock().expect("web: runner cache poisoned");
+            if let Some(index) = cache.iter().position(|(id, _)| id == session_id) {
+                let entry = cache.remove(index);
+                let runner = Arc::clone(&entry.1);
+                cache.push(entry);
+                return runner;
+            }
+            drop(cache);
+
             let server = slot
                 .lock()
                 .expect("web: server slot poisoned")
                 .as_ref()
                 .cloned()
                 .expect("web: runner created before server was ready");
-            Arc::new(
+            let runner: Arc<dyn TurnRunner> = Arc::new(
                 WebRunner::new(
                     server,
                     Arc::clone(&provider),
@@ -1879,7 +1883,19 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                 .with_remote(remote.clone())
                 .with_remote_sandbox(remote_sandbox.clone())
                 .with_remote_fs(remote_fs.clone()),
-            ) as Arc<dyn TurnRunner>
+            );
+
+            let mut cache = runners.lock().expect("web: runner cache poisoned");
+            // Another request may have won the race while this runner was built;
+            // the server serialises one session, but the cache must not keep two.
+            if let Some((_, existing)) = cache.iter().find(|(id, _)| id == session_id) {
+                return Arc::clone(existing);
+            }
+            if max_runners > 0 && cache.len() >= max_runners {
+                cache.remove(0);
+            }
+            cache.push((session_id.to_string(), Arc::clone(&runner)));
+            runner
         }));
     }
 

@@ -1,6 +1,6 @@
 // 统计条的折算：只用日志真记下来的时间戳，没记的字段不许补零。
 import { describe, expect, it } from 'vitest';
-import { cacheFactsOf, contextFactsOf, statsNodesOf, tokenUsageOf } from './sessionStats';
+import { cacheFactsOf, contextFactsOf, latestTokenUsageOf, statsNodesOf, tokenUsageOf } from './sessionStats';
 import type { Row } from './rows';
 
 function turn(turnNumber: number, phase: 'start' | 'end', ts: number): Row {
@@ -144,6 +144,46 @@ describe('tokenUsageOf', () => {
   it('全部命中缓存时未命中桶是 0，而不是缺失', () => {
     const rows: Row[] = [assistant(1, 100, { usage: { uncachedInputTokens: 0, cacheReadTokens: 90, outputTokens: 5 } })];
     expect(tokenUsageOf(rows)?.uncachedInputTokens).toBe(0);
+  });
+});
+
+describe('latestTokenUsageOf', () => {
+  it('returns only the newest settled row, so a cold start cannot hide a warm latest call', () => {
+    const rows: Row[] = [
+      assistant(1, 100, { usage: { uncachedInputTokens: 100, outputTokens: 5 } }),
+      assistant(2, 200, { usage: { uncachedInputTokens: 1, cacheReadTokens: 99, outputTokens: 5 } }),
+    ];
+    expect(latestTokenUsageOf(rows)).toEqual({
+      uncachedInputTokens: 1,
+      outputTokens: 5,
+      cacheReadTokens: 99,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('skips streaming rows and rows without usage', () => {
+    const rows: Row[] = [
+      assistant(1, 100, { usage: { uncachedInputTokens: 40, cacheReadTokens: 10, outputTokens: 2 } }),
+      assistant(2, 200, { streaming: true, usage: { uncachedInputTokens: 0, cacheReadTokens: 100, outputTokens: 3 } }),
+      assistant(3, 300),
+    ];
+    expect(latestTokenUsageOf(rows)?.cacheReadTokens).toBe(10);
+  });
+
+  it('skips a failed output-only step instead of blanking the latest cache reading', () => {
+    const rows: Row[] = [
+      assistant(1, 100, { usage: { uncachedInputTokens: 40, cacheReadTokens: 10, outputTokens: 2 } }),
+      assistant(2, 200, { usage: { outputTokens: 104 } }),
+    ];
+    expect(latestTokenUsageOf(rows)?.cacheReadTokens).toBe(10);
+  });
+
+  it('does not fall back to an older row when the newest billed row is ambiguous', () => {
+    const rows: Row[] = [
+      assistant(1, 100, { usage: { uncachedInputTokens: 40, cacheReadTokens: 10, outputTokens: 2 } }),
+      assistant(2, 200, { usage: { inputTokens: 100, cacheReadTokens: 40, outputTokens: 5 } }),
+    ];
+    expect(latestTokenUsageOf(rows)).toBeUndefined();
   });
 });
 

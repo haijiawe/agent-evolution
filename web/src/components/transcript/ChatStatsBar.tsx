@@ -10,7 +10,7 @@ import { EMPTY_CHAT_SNAPSHOT } from '../../vendor/chat/contract/snapshot';
 import type { ChatSnapshot } from '../../vendor/chat/contract/snapshot';
 import type { PerformanceUsageMode } from '../../vendor/chat/contract/slots';
 import type { UseProjection } from '../../vendor/chat/shims/session-controller';
-import { statsNodesOf, tokenUsageOf, cacheFactsOf, contextFactsOf } from '../../state/transcript/sessionStats';
+import { statsNodesOf, tokenUsageOf, latestTokenUsageOf, cacheFactsOf, contextFactsOf } from '../../state/transcript/sessionStats';
 import type { CacheFacts } from '../../state/transcript/sessionStats';
 import type { Row } from '../../state/transcript/rows';
 import { statsCountText } from '../../i18n';
@@ -82,7 +82,12 @@ function cacheBadge(facts: CacheFacts): { text: string; title: string } {
 export function ChatStatsBar({ rows, rowKeys }: ChatStatsBarProps) {
   const nodes = useMemo(() => statsNodesOf(rows), [rows, rowKeys]);
   // 拆不开用量时是 undefined：用量条自己会隐藏，不画一个猜出来的拆分。
-  const tokenUsage = useMemo(() => tokenUsageOf(rows), [rows, rowKeys]);
+  // 最近一次单独留在 `latest` 里：整场均值会被冷启动拉低，两个数一起读才不误导。
+  const latestUsage = useMemo(() => latestTokenUsageOf(rows), [rows, rowKeys]);
+  const tokenUsage = useMemo(() => {
+    const total = tokenUsageOf(rows);
+    return total === undefined || latestUsage === undefined ? total : { ...total, latest: latestUsage };
+  }, [rows, rowKeys, latestUsage]);
   // 日志里没有任何 request/context 时返回 undefined：没有请求就没有账，不画。
   const cache = useMemo(() => cacheFactsOf(rows), [rows, rowKeys]);
   // A context row alone is a reason to draw the strip: the operator can inspect
