@@ -31,6 +31,7 @@ import { StatusBar } from './StatusBar';
 import { SubagentPanel } from '../collaboration/SubagentPanel';
 import { SubagentWindow } from '../collaboration/SubagentWindow';
 import { SessionDetails, type SessionDetailSection } from './SessionDetails';
+import { ExecutionPanel } from './execution/ExecutionPanel';
 import { TeamBoards } from '../collaboration/TeamBoards';
 import { UsagePanel } from './UsagePanel';
 import { DeliveryPanel } from '../delivery/DeliveryPanel';
@@ -124,6 +125,8 @@ export interface SessionViewProps {
   planSummarySlot: HTMLElement | null;
   /** 停靠套件里「会话详情」页的容器；工具、子代理、交付、成本、团队都从这里进右栏。 */
   detailsSlot?: HTMLElement | null;
+  /** 停靠套件里「执行」页的容器；图由本会话事件流折出，不另发请求。 */
+  executionSlot?: HTMLElement | null;
   /** 点会话头「详情」时由 App 打开右栏并切到详情页。 */
   onOpenDetails?: () => void;
   /** 点计划摘要条时打开整页计划；由 App 改停靠页签并回收焦点。 */
@@ -160,6 +163,7 @@ export function SessionView({
   planSlot,
   planSummarySlot,
   detailsSlot,
+  executionSlot,
   onOpenDetails,
   onOpenPlan,
   onOpenChanges,
@@ -835,6 +839,27 @@ export function SessionView({
         )
       : null;
 
+  const executionDock =
+    executionSlot !== null && executionSlot !== undefined
+      ? createPortal(
+          <ExecutionPanel
+            graph={state.execution}
+            live={state.status === 'running' || state.status === 'awaiting_approval'}
+            partial={state.hasOlder}
+            onOpenSubagent={(childId) => {
+              openSubagentWindow({
+                sessionId: childId,
+                mode: 'unknown',
+                path: childId,
+                depth: 1,
+                children: [],
+              });
+            }}
+          />,
+          executionSlot,
+        )
+      : null;
+
   // The child transcript is a window over the right dock, not a replacement
   // for the parent. It portals to <body> so the dock's overflow and width
   // cannot clip it; the parent column underneath is untouched.
@@ -907,6 +932,7 @@ export function SessionView({
       {planSummary}
       {planDock}
       {detailsDock}
+      {executionDock}
       {subagentWindow}
       {utility !== null && (
         <Suspense fallback={null}>

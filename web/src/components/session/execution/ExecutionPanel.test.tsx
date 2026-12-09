@@ -1,0 +1,128 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Event } from '../../../api/core/events';
+import { buildExecutionGraph } from '../../../state/execution/graph';
+import { interact, mount, type Mounted } from '../../../test/render';
+import { ExecutionPanel } from './ExecutionPanel';
+
+let live: Mounted | null = null;
+
+afterEach(() => {
+  live?.unmount();
+  live = null;
+});
+
+function ev(seq: number, type: string, payload: unknown, turn = 1, step = 0): Event {
+  return {
+    v: 1,
+    seq,
+    id: `e${String(seq)}`,
+    ts: 1_700_000_000_000 + seq,
+    session: 's_test',
+    turn,
+    step,
+    type,
+    payload,
+  } as Event;
+}
+
+function events(): Event[] {
+  return [
+    ev(1, 'turn/start', { number: 1 }, 1),
+    ev(2, 'step/start', { index: 0 }, 1, 0),
+    ev(3, 'llm/call', { model: 'm', messages: 2 }, 1, 0),
+    ev(4, 'tool/call', { callId: 'c1', tool: 'fs.read', args: { path: 'a.txt' } }, 1, 0),
+    ev(5, 'approval/request', { approvalId: 'a1', callId: 'c1', tool: 'fs.read', reason: '读文件' }, 1, 0),
+    ev(6, 'approval/decision', { approvalId: 'a1', decision: 'deny', note: '不许' }, 1, 0),
+    ev(7, 'tool/result', { callId: 'c1', ok: false, output: 'denied' }, 1, 0),
+    ev(8, 'step/end', { index: 0, reason: 'tool_use' }, 1, 0),
+    ev(9, 'turn/end', { reason: 'completed' }, 1),
+  ];
+}
+
+describe('ExecutionPanel', () => {
+  it('says so when there is nothing to draw yet', () => {
+    live = mount(<ExecutionPanel graph={buildExecutionGraph([])} live={false} />);
+    const empty = live.container.querySelector('[data-testid="execution-empty"]');
+    expect(empty).not.toBeNull();
+    expect(empty?.textContent).toContain('还没有可画的执行记录');
+  });
+
+  it('counts the turn, tools and problems, and shows the lane', () => {
+    live = mount(<ExecutionPanel graph={buildExecutionGraph(events())} live={false} />);
+    const summary = live.container.querySelector('[data-testid="execution-summary"]');
+    expect(summary?.textContent).toContain('1');
+    expect(summary?.textContent).toContain('次工具');
+    expect(summary?.textContent).toContain('个异常');
+    expect(live.container.querySelectorAll('.exec-turn')).toHaveLength(1);
+    expect(live.container.querySelectorAll('.exec-node-tool')).toHaveLength(1);
+    expect(live.container.querySelectorAll('.exec-node-approval')).toHaveLength(1);
+  });
+
+  it('opens the selected node in the inspect strip', () => {
+    live = mount(<ExecutionPanel graph={buildExecutionGraph(events())} live={false} />);
+    const card = live.container.querySelector<HTMLButtonElement>('.exec-node-tool .exec-node-card');
+    expect(card).not.toBeNull();
+    interact(() => {
+      card?.click();
+    });
+    const inspect = live.container.querySelector('[data-testid="execution-inspect"]');
+    expect(inspect).not.toBeNull();
+    expect(inspect?.textContent).toContain('fs.read');
+    expect(inspect?.textContent).toContain('tool/call');
+  });
+
+  it('filters to turns with problems and offers the way back', () => {
+    live = mount(<ExecutionPanel graph={buildExecutionGraph(events())} live={false} />);
+    const only = [...live.container.querySelectorAll<HTMLButtonElement>('.exec-button')].find((button) =>
+      button.textContent?.includes('只看异常'),
+    );
+    expect(only).not.toBeUndefined();
+    interact(() => {
+      only?.click();
+    });
+    expect(live.container.querySelectorAll('.exec-turn')).toHaveLength(1);
+
+    const clean = [
+      ev(10, 'turn/start', { number: 1 }, 1),
+      ev(11, 'step/start', { index: 0 }, 1, 0),
+      ev(12, 'step/end', { index: 0, reason: 'end_turn' }, 1, 0),
+      ev(13, 'turn/end', { reason: 'completed' }, 1),
+    ];
+    live.rerender(<ExecutionPanel graph={buildExecutionGraph(clean)} live={false} />);
+    expect(live.container.querySelectorAll('.exec-turn')).toHaveLength(0);
+    const filtered = live.container.querySelector('[data-testid="execution-filtered"]');
+    expect(filtered).not.toBeNull();
+  });
+
+  it('opens a subagent child from the inspect strip', () => {
+    let opened: string | null = null;
+    const sub = [
+      ev(1, 'turn/start', { number: 1 }, 1),
+      ev(2, 'step/start', { index: 0 }, 1, 0),
+      ev(3, 'tool/call', { callId: 'c1', tool: 'subagent', args: {} }, 1, 0),
+      ev(4, 'subagent/catalog', { childId: 's_child', name: 'reviewer', mode: 'read-only' }, 1, 0),
+      ev(5, 'tool/result', { callId: 'c1', ok: true, output: 'done' }, 1, 0),
+      ev(6, 'turn/end', { reason: 'completed' }, 1),
+    ];
+    live = mount(
+      <ExecutionPanel
+        graph={buildExecutionGraph(sub)}
+        live={false}
+        onOpenSubagent={(childId) => {
+          opened = childId;
+        }}
+      />,
+    );
+    const card = live.container.querySelector<HTMLButtonElement>('.exec-node-subagent .exec-node-card');
+    expect(card).not.toBeNull();
+    interact(() => {
+      card?.click();
+    });
+    const open = live.container.querySelector<HTMLButtonElement>('.exec-open-child');
+    expect(open).not.toBeNull();
+    interact(() => {
+      open?.click();
+    });
+    expect(opened).toBe('s_child');
+  });
+});

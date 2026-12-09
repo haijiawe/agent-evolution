@@ -147,6 +147,10 @@ export type AttachmentRef = Partial<ProtocolAttachmentRef>;
 export interface UserMessagePayload {
   text?: string;
   attachments?: AttachmentRef[];
+  /** True for a mid-turn row; the loop only shows it at the next step boundary. */
+  steering?: boolean;
+  /** True when the turn may look but not touch. */
+  plan?: boolean;
 }
 
 export interface Usage {
@@ -205,6 +209,8 @@ export interface ApprovalRequestPayload {
   args?: JsonValue;
   reason?: string;
   timeoutMs?: number;
+  /** `question` when the tool is `ask_user`; the answer is the decision's note. */
+  kind?: 'question' | string;
 }
 
 export interface ApprovalDecisionPayload {
@@ -319,6 +325,15 @@ export interface ErrorPayload {
   retryable?: boolean;
 }
 
+/** A child session this parent started, recorded once per child. */
+export interface SubagentCatalogPayload {
+  version?: number;
+  childId?: string;
+  mode?: 'one shot' | 'continuable' | string;
+  label?: string;
+  name?: string;
+}
+
 /** The closed set of event types this build renders specially. */
 export interface KnownEventPayloads {
   'session/start': SessionStartPayload;
@@ -343,6 +358,7 @@ export interface KnownEventPayloads {
   'terminal/run': TerminalRunPayload;
   'terminal/end': TerminalEndPayload;
   'context/compressed': ContextCompressedPayload;
+  'subagent/catalog': SubagentCatalogPayload;
   'command/run': CommandRunPayload;
   'progress/update': ProgressUpdatePayload;
   error: ErrorPayload;
@@ -395,9 +411,59 @@ export const KNOWN_EVENT_TYPES: readonly KnownEventType[] = [
   'terminal/run',
   'terminal/end',
   'context/compressed',
+  'subagent/catalog',
   'progress/update',
   'error',
 ] as const;
+
+/**
+ * Every type `EventType::ALL` defines, including rows the chat surface does not
+ * model yet. The execution graph uses this to tell "the protocol grew a row we
+ * have not drawn" from "this log contains a type this build has never heard
+ * of"; only the latter is a schema-drift warning.
+ */
+export const PROTOCOL_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'session/start',
+  'session/system',
+  'session/end',
+  'session/archived',
+  'session/renamed',
+  'turn/start',
+  'turn/end',
+  'user/message',
+  'assistant/message',
+  'tool/call',
+  'tool/result',
+  'approval/request',
+  'approval/decision',
+  'compaction/summary',
+  'error',
+  'step/start',
+  'step/end',
+  'llm/call',
+  'goal/created',
+  'goal/continued',
+  'goal/ended',
+  'context/compressed',
+  'hook/rewrite',
+  'subagent/catalog',
+  'subagent/descriptor',
+  'compaction/start',
+  'compaction/end',
+  'compaction/summary-error',
+  'request/header',
+  'request/context',
+  'assistant/attempt',
+  'agent/inbox',
+  'agent/status',
+  'file/write',
+  'file/revert',
+  'terminal/run',
+  'terminal/end',
+  'workbench/switch',
+  'command/run',
+  'progress/update',
+]);
 
 export function isKnownEventType(type: string): type is KnownEventType {
   return (KNOWN_EVENT_TYPES as readonly string[]).includes(type);

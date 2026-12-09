@@ -433,6 +433,7 @@ export function App({ baseUrl }: AppProps) {
   const [planSlot, setPlanSlot] = useState<HTMLElement | null>(null);
   const [planSummarySlot, setPlanSummarySlot] = useState<HTMLElement | null>(null);
   const [detailsSlot, setDetailsSlot] = useState<HTMLElement | null>(null);
+  const [executionSlot, setExecutionSlot] = useState<HTMLElement | null>(null);
   const wide = useWideLayout();
 
   // Auto-collapse is applied when the window crosses the breakpoint, not on
@@ -485,6 +486,7 @@ export function App({ baseUrl }: AppProps) {
   const [allowedTabs, setAllowedTabs] = useState<readonly DockTab[]>([
     'files',
     'plan',
+    'execution',
     'terminal',
     'browser',
   ]);
@@ -717,6 +719,7 @@ export function App({ baseUrl }: AppProps) {
                   />
                 }
                 details={<div className="dock-details-slot" ref={setDetailsSlot} />}
+                execution={<div className="dock-execution-slot" ref={setExecutionSlot} />}
                 planSummary={<div className="dock-plan-summary-slot" ref={setPlanSummarySlot} />}
                 // 两个都按会话 id 加 key：它们各自持有 WS 连接与 store，换会话必须重挂载，
                 // 否则新会话会接着用上一个会话的终端和手稿目录。
@@ -750,6 +753,7 @@ export function App({ baseUrl }: AppProps) {
               planSlot={planSlot}
               planSummarySlot={planSummarySlot}
               detailsSlot={detailsSlot}
+              executionSlot={executionSlot}
               onOpenDetails={openDetailsPanel}
               onOpenPlan={openPlanPanel}
               onOpenChanges={openChangesPanel}

@@ -8,7 +8,7 @@
 
 2026-12-06：历史审计归档已随旧名清理移除；执行记录里不再保留它的路径，只说明当时的证据已移除。
 
-`ls docs` 会显示 33 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：手册（怎么用）、规划（还没发生的）、决策（为什么长这样）、生态（对树外的人承诺什么）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
+`ls docs` 会显示 34 个 Markdown 文件名，看不出它们的区别；下面的分节就是目录列表无法充当的那份索引。依次是：手册（怎么用）、规划（还没发生的）、决策（为什么长这样）、生态（对树外的人承诺什么）、执行记录（造了什么、证据是什么）、对比（本树与 DSH 的关系）、运维（怎么构建、怎么发布、怎么测）、以及冻结的契约。
 
 ## 从这里开始
 
@@ -37,7 +37,7 @@
 | [参考与运维](manual/reference.md) | CLI、HTTP/WS、构建、发布、边界 | 参考 |
 | [验证记录与限制](manual/verification.md) | 本机实测证据与明确不声称的能力 | 记录 |
 
-`ls docs` 只数顶层 Markdown；`manual/` 下的分册不计入上面那个 33，但同样受
+`ls docs` 只数顶层 Markdown；`manual/` 下的分册不计入上面那个 34，但同样受
 `check-links.cjs` 检查。
 
 ## 规划 —— 还没发生的
@@ -67,6 +67,7 @@
 | 文档 | 回答什么问题、谁读 | 状态 |
 | --- | --- | --- |
 | [28 自我进化代际](28-self-evolution-generations.md) | 每一代 `evolve/gen-NNNN` 改了什么、分数怎么变、怎么用本地标签与账本复核——维护者与下一轮进化 | 已记录两轮真实代际（G9/G10 → 技能），含失败尝试与边界 |
+| [29 可视化执行](29-agent-visual-execution.md) | 执行页画什么、事件怎么折成回合/步骤/工具/审批/子代理、哪些边界刻意没跨——界面与后端作者 | 前端 MVP 已实现（2026-12-09）；服务端投影未开工 |
 | [10 agent 对齐](10-agent-parity.md) | 补齐 agent 缺口的波浪计划：范围、契约改动、每波的验收 | 已交付 (W1–W6、S1–S5、A–E、G1–G8、H1–H7) |
 | [12 子代理移植](12-subagent-port.md) | 深度子代理移植 (S1–S5) 交付了什么，含进程外 worker | 已交付 (S1–S5) |
 | [agent 缺口](agent-gaps.md) | DSH 有、本树没有的东西，逐条给出状态和代价——规划时打开的那本账 | DSH 对标项已交付；编码 Agent 后端已补 environment/escalation/hooks/trace/eval/verify/pr 草稿与 PR 发布，并落地真实浏览器门禁（`tests/browser`）与本地/远端 `browser_check`（含显式 `allowRemote`）；远端 shell（SSH）、`chat --ssh-fs` 的远端文件工具与 `web --ssh-fs` 的远端文件面/终端/交付面板已落地，远端 `read_image`/`environment`/`present`/`worktree`/`browser_check` 与 opt-in `--ssh-sandbox` 也已补齐；P1 的 `checkpoint`、`repo_map`、`lsp`、`browser_session`、`pty` 已落地；仍欠 Firefox/Safari（§K） |

@@ -11,6 +11,7 @@ import { ApiError, isTransientFailure } from '../../api/core/client';
 import type { AgentEvolutionApi, OutgoingAttachment } from '../../api/core/client';
 import type { Event } from '../../api/core/events';
 import { latestToolNames } from './capabilities';
+import { buildExecutionGraph, EMPTY_EXECUTION_GRAPH, type ExecutionGraph } from '../execution/graph';
 import { latestWrite, turnChangesFrom, type TurnChangeTurn } from '../transcript/turnChanges';
 import { StreamMachine, type StreamInput, type StreamState } from '../../api/core/stream';
 import { SessionStream, type StreamEvent } from '../../api/core/transport';
@@ -44,6 +45,12 @@ export interface SessionViewState {
   blocks: CompressedBlock[];
   /** Tool names from the newest `llm/call`; empty before the first request. */
   toolNames: string[];
+  /**
+   * The loaded events folded into turn → step → call lanes. It is a read of the
+   * log, like `turnChanges`: live frames grow it and a reload rebuilds it from
+   * the events that actually came back.
+   */
+  execution: ExecutionGraph;
   /**
    * What each turn wrote, folded from the log, oldest turn first.
    *
@@ -141,6 +148,15 @@ export class SessionStore {
   private projectedSeq = 0;
   /** How far the compressed-block walk has got; see `collectBlocks`. */
   private blockScan = emptyBlockScan();
+  /**
+   * The execution fold is a pure read of the same append-only events. Keying it
+   * by the loaded window avoids walking a few thousand rows on every 16ms flush
+   * while still rebuilding after a reload or fork (different first/last seq).
+   */
+  private executionCache: { key: string; graph: ExecutionGraph } = {
+    key: '',
+    graph: EMPTY_EXECUTION_GRAPH,
+  };
   private started = false;
   private resyncing = false;
   private disposing = false;
@@ -158,6 +174,7 @@ export class SessionStore {
       rowKeys: [],
       blocks: [],
       toolNames: [],
+      execution: EMPTY_EXECUTION_GRAPH,
       turnChanges: [],
       agentWrite: null,
       pendingApproval: null,
@@ -508,6 +525,7 @@ export class SessionStore {
       // and a stale copy of a list that can change between turns is worse than
       // walking a few thousand events once per animation frame.
       toolNames: latestToolNames(events),
+      execution: this.executionFor(events),
       turnChanges: turnChangesFrom(events),
       agentWrite: latestWrite(events),
       pendingApproval: machineState.session?.pendingApproval ?? null,
@@ -521,6 +539,17 @@ export class SessionStore {
       loadError: this.state.loadError,
     };
     for (const listener of this.listeners) listener();
+  }
+
+  /** Fold the loaded window once per append; a re-render must not re-walk it. */
+  private executionFor(events: readonly Event[]): ExecutionGraph {
+    const first = events[0]?.seq ?? 0;
+    const last = events[events.length - 1]?.seq ?? 0;
+    const key = `${String(events.length)}:${String(first)}:${String(last)}`;
+    if (this.executionCache.key === key) return this.executionCache.graph;
+    const graph = buildExecutionGraph(events);
+    this.executionCache = { key, graph };
+    return graph;
   }
 
   private setActionError(message: string): void {
