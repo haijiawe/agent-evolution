@@ -83,8 +83,9 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 - **节点详情**：点任意节点，显示类型、标题、详情、状态、`seq` 范围、事件类型
   与 token 用量；子代理节点多一个「查看子会话」，复用现有子代理窗口。
 - **在聊天中查看**：节点详情可直接跳到聊天里对应的工具行。标准档下工具行藏在
-  收起的步骤过程组里，跳转会先展开该组再定位；找不到对应行时退回该回合第一条
-  可见记录，不假装定位成功。
+  收起的步骤过程组里，长过程组还有自己的滚动区；跳转会先展开该组、滚到组内的
+  目标行，再对齐聊天主滚动区。找不到对应行时退回该回合第一条可见记录，不假装
+  定位成功。
 - **部分加载**：历史还没取完时提示「只包含已载入的部分」，不把缺页说成完整。
 
 ## 5. 明确没做
@@ -106,7 +107,7 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 | `web/src/components/session/execution/ExecutionPanel.tsx` | 执行页：汇总、回放、筛选、泳道、节点详情、跳到聊天 |
 | `web/src/components/session/execution/ExecutionPanel.test.tsx` | 空态、汇总、节点详情、只看异常、打开子会话、跳到聊天的回调 |
 | `web/src/state/transcript/chatEntries.ts` | `entryForSeq`：把节点 `seq` 映射到可滚动的聊天条目，找不到就返回空 |
-| `web/src/vendor/chat/chat/use-chat-viewport.ts` | `scrollToEntry`：按行键定位，行被过程组收起时先展开并让调用方重试 |
+| `web/src/vendor/chat/chat/use-chat-viewport.ts` | `scrollToEntry`：按行键定位；行被过程组收起时先展开，长过程组则先滚内部容器，再对齐主滚动区 |
 | `web/src/vendor/chat/chat/use-chat-navigation.ts` | `navigateToEntry`：多帧重试后在必要时退回回合定位 |
 | `web/src/components/transcript/ChatViewHost.tsx` | 优先用 `tool:<callId>` 精确到工具行，否则退回条目键 |
 | `web/src/styles/shell/execution.css` | 执行页与右栏槽位样式 |
@@ -124,8 +125,8 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 - 定向测试：执行图 13、执行面板 6、聊天条目 20、停靠页 17、停靠面板 12，
   共 68 通过。
 - `npm run build`：通过。
-- `node scripts/bundle-budget.cjs`：eager 10 个文件、827,833 raw / 252,873 gzip，
-  gzip 上限 614,400；总量 35 个文件、5,142,932 raw / 1,377,507 gzip。
+- `node scripts/bundle-budget.cjs`：eager 10 个文件、828,348 raw / 253,023 gzip，
+  gzip 上限 614,400；总量 35 个文件、5,143,447 raw / 1,377,657 gzip。
 - 文档检查：`check-doc-counts`、`check-links`、`check-translations`、
   `check-protocol` 全过。
 
@@ -149,9 +150,13 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 
 - 第一次只按「过程组条目」跳，实测只滚到组头，没有到具体工具行；改为优先用
   `tool:<callId>`，并在行高为 0 时自动展开过程组；
-- 跳转前 `scrollTop` 为 0、`scrollHeight` 3581；跳转后 `scrollTop` 1535、
-  `scrollHeight` 3989（过程组展开），目标工具行
-  `tool:chatcmpl-tool-b497564c5461d4f1` 距滚动区顶部 24 px、行高 54；
+- 第二次只对齐聊天主滚动区，矩形算出来是 `top = 24`，但目标行被过程组自己的
+  滚动区裁剪，截图里落到了无关正文；真实几何验收因此要求同时检查嵌套滚动容器，
+  现在会先滚动过程组内部，再对齐主滚动区；
+- 跳转前 `scrollTop` 为 0、`scrollHeight` 3581；跳转后 `scrollTop` 502、
+  `scrollHeight` 3989，目标工具行
+  `tool:chatcmpl-tool-99d88aaeaddad24c` 距滚动区顶部 22 px、行高 54，截图中
+  位于聊天顶部，后续正文从它下面开始；
 - 详情条仍显示 `#83 – #90` 与 `repo_map`，证明跳的是选中的那次调用，不是
   相邻节点或回合开头。
 

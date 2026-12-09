@@ -796,7 +796,43 @@ export class ChatViewport {
         return null
       }
     }
+    // A long process group is itself a scroll container. The row's layout
+    // rect can sit far below that container's visible box while still
+    // producing a plausible outer offset, so reveal it inside every nested
+    // scroller first and only then align the transcript.
+    this.revealNestedScrollers(row)
     return this.align(row, 24, turn)
+  }
+
+  /**
+   * Scroll any nested overflow container so the row is visible inside it.
+   *
+   * Process groups cap their height and scroll internally. Setting only the
+   * transcript scroller makes the row's layout rect look aligned while the
+   * row stays clipped by its group; the reader lands on unrelated text.
+   * @param row - mounted flow row to reveal.
+   */
+  private revealNestedScrollers(row: HTMLElement): void {
+    const scroller = this.elements?.scroller
+    if (scroller === null || scroller === undefined) return
+    const containers: HTMLElement[] = []
+    let current: HTMLElement | null = row.parentElement
+    while (current !== null && current !== scroller) {
+      const overflow = getComputedStyle(current).overflowY
+      if (current.scrollHeight > current.clientHeight + 1
+        && (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay')) {
+        containers.push(current)
+      }
+      current = current.parentElement
+    }
+    for (const container of containers) {
+      const box = container.getBoundingClientRect()
+      const rect = row.getBoundingClientRect()
+      const max = Math.max(0, container.scrollHeight - container.clientHeight)
+      const target = container.scrollTop + rect.top - box.top - 12
+      const next = Math.max(0, Math.min(max, target))
+      if (Math.abs(next - container.scrollTop) >= 1) container.scrollTop = next
+    }
   }
 
   /**
