@@ -5,7 +5,11 @@
 
 .root:not([data-expanded]) {
   contain: size layout;
-  height: calc(24px + var(--content-font-delta, 0px));
+  /* The disclosure head is a 24px line plus 4px padding on both sides. A 24px
+     root clipped the bottom of the summary, leaving only a dash-like slice of
+     each glyph; the title also shrank and wrapped. Keep the row exactly as tall
+     as its head. */
+  height: calc(32px + var(--content-font-delta, 0px));
 }
 
 .row {
@@ -26,7 +30,11 @@
 }
 
 .title {
+  /* The summary has an intrinsic width much larger than the row. Let it shrink;
+     the fixed title must not wrap into two lines and grow the whole head. */
+  flex: 0 0 auto;
   font-weight: 400;
+  white-space: nowrap;
 }
 
 .separator {
