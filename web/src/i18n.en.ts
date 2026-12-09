@@ -1460,6 +1460,7 @@ const EN_EXTRA: Record<string, string> = {
   "execution.fact.event": "Type",
   "execution.fact.tokens": "Tokens",
   "execution.openChild": "Open child session",
+  "execution.jumpToChat": "Show in chat",
   "execution.empty": "No execution to draw yet",
   "execution.emptyHint": "Send a message and model calls, tools and approvals will appear here by turn.",
   "execution.kind.input": "Input",

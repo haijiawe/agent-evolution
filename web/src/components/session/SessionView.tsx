@@ -32,6 +32,7 @@ import { SubagentPanel } from '../collaboration/SubagentPanel';
 import { SubagentWindow } from '../collaboration/SubagentWindow';
 import { SessionDetails, type SessionDetailSection } from './SessionDetails';
 import { ExecutionPanel } from './execution/ExecutionPanel';
+import type { ExecutionNode } from '../../state/execution/graph';
 import { TeamBoards } from '../collaboration/TeamBoards';
 import { UsagePanel } from './UsagePanel';
 import { DeliveryPanel } from '../delivery/DeliveryPanel';
@@ -302,6 +303,19 @@ export function SessionView({
   const [deliveryError, setDeliveryError] = useState<string | null>(null);
   // 右栏详情页内当前分面。默认工具：那里最先回答「这个会话能做什么」。
   const [detailsSection, setDetailsSection] = useState<SessionDetailSection>('tools');
+  // 执行页的“在聊天中查看”：一个递增请求号 + 目标日志位置。用请求号而不是
+  // 位置本身做触发，读者点第二次同一条时也能重新定位。
+  const [focusSeq, setFocusSeq] = useState<{ seq: number; turn: number; callId?: string; requestId: number } | null>(null);
+  const focusRequest = useRef(0);
+  const jumpToExecutionNode = useCallback((node: ExecutionNode) => {
+    focusRequest.current += 1;
+    setFocusSeq({
+      seq: node.seq,
+      turn: node.turn,
+      ...(node.callId === undefined ? {} : { callId: node.callId }),
+      requestId: focusRequest.current,
+    });
+  }, []);
   useEffect(() => {
     if (settled === null) return;
     let live = true;
@@ -655,6 +669,7 @@ export function SessionView({
           historyError={state.historyError}
           onLoadOlder={() => void store.loadOlder()}
           onForkAt={(seq) => void store.forkAt(seq)}
+          {...(focusSeq === null ? {} : { focusSeq })}
           {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
         />
       ) : (
@@ -846,6 +861,7 @@ export function SessionView({
             graph={state.execution}
             live={state.status === 'running' || state.status === 'awaiting_approval'}
             partial={state.hasOlder}
+            {...(chatView ? { onJumpToNode: jumpToExecutionNode } : {})}
             onOpenSubagent={(childId) => {
               openSubagentWindow({
                 sessionId: childId,

@@ -17,7 +17,7 @@ import type { Row } from '../../state/transcript/rows';
 import type { ProcessDetail } from '../../state/preferences/preferences';
 import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 import { PROCESS_DETAILS, preferencesStore } from '../../state/preferences/preferences';
-import { chatFlow } from '../../state/transcript/chatEntries';
+import { chatFlow, entryForSeq } from '../../state/transcript/chatEntries';
 import { openInWorkbench } from '../../state/workspace/openInWorkbench';
 import { readChatScroll, writeChatScroll, type ChatScrollPosition } from '../../state/transcript/chatScroll';
 import { ChatSnapshotSource, chatSnapshotOf } from '../../state/transcript/chatSnapshot';
@@ -80,11 +80,18 @@ export interface ChatViewHostProps {
   onLoadOlder?: () => void;
   /** 从某条消息所在回合分叉；未接线时按钮隐藏为不可用。 */
   onForkAt?: (seq: number) => void;
+  /**
+   * 执行页发来的一次“在聊天中查看”请求。
+   *
+   * `requestId` 是单调递增的请求号：同一条日志被点两次也要再定位一次，
+   * 而普通的重新渲染不应把已经移开的读者拽回来。
+   */
+  focusSeq?: { seq: number; turn: number; callId?: string; requestId: number } | null;
 }
 
 export function ChatViewHost({
   sessionId, rows, rowKeys, emptyHint, detail, running, connecting, cwd, turnChanges, onOpenChanges,
-  hasOlder = false, loadingOlder = false, historyError = null, onLoadOlder, onForkAt,
+  hasOlder = false, loadingOlder = false, historyError = null, onLoadOlder, onForkAt, focusSeq,
 }: ChatViewHostProps) {
   const store = preferencesStore();
   const preferred = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot).process;
@@ -101,6 +108,16 @@ export function ChatViewHost({
   // 判据也不能丢：合成一句「没有内容」会让人以为会话坏了。
   const empty = emptyStateOf(rows, entries.length);
   const bundle = useMemo(() => chatSnapshotOf(entries), [entries]);
+  // A log seq can point at a row the current detail hides (step/start,
+  // llm/call). Keep the turn as the fallback anchor instead of inventing a row.
+  const focusEntry = useMemo(() => {
+    if (focusSeq === null || focusSeq === undefined) return null;
+    const callId = focusSeq.callId;
+    const exact = callId === undefined ? '' : `tool:${callId}`;
+    const hasExact = callId !== undefined && rows.some((row) => row.kind === 'tool' && row.callId === callId);
+    const entry = entryForSeq(entries, focusSeq.seq, focusSeq.turn);
+    return { key: hasExact ? exact : (entry?.key ?? ''), turn: focusSeq.turn, requestId: focusSeq.requestId };
+  }, [entries, focusSeq, rows]);
 
   const sessionSnapshot = useMemo<SessionSnapshot>(() => ({
     running,
@@ -253,6 +270,7 @@ export function ChatViewHost({
           openExternalLink={(url) => { window.open(url, '_blank', 'noopener'); }}
           resolveFilePath={(path) => path}
           useContextMenu={() => ({ getTriggerProps: () => ({}) })}
+          {...(focusEntry === null ? {} : { focusEntry })}
           loadOlder={onLoadOlder ?? noop}
           consumeOlder={() => false}
           loadThrough={() => Promise.resolve()}

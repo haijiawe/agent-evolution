@@ -113,6 +113,46 @@ export class ChatNavigation {
     this.request(jump)
   }
 
+  /**
+   * Replace the current jump with an explicit flow-row selection.
+   *
+   * The row is already in the loaded window (the execution graph is folded
+   * from the same events), so there is no history request to wait for. If the
+   * row is not mounted at the current transcript detail, fall back to its
+   * Turn so the reader still lands in the right place instead of nowhere.
+   * @param key - flow key from the execution node.
+   * @param turn - owning turn, or null for a session-level row.
+   */
+  readonly navigateToEntry = (key: string, turn: number | null): void => {
+    this.cancel()
+    const fallback = (): void => {
+      const landing = turn === null ? null : this.viewport.scrollToTurn(turn)
+      if (landing !== null) this.reading.acceptNavigation(landing)
+    }
+    if (key === '') {
+      fallback()
+      return
+    }
+    // A collapsed process group opens on the first pass; its members get a
+    // real height only after the disclosure commits. Retry a few frames, then
+    // fall back to the Turn so a missing row never leaves the reader stuck.
+    let attempt = 0
+    const land = (): void => {
+      const landing = this.viewport.scrollToEntry(key, turn)
+      if (landing !== null) {
+        this.reading.acceptNavigation(landing)
+        return
+      }
+      if (attempt < 4 && typeof requestAnimationFrame === 'function') {
+        attempt += 1
+        requestAnimationFrame(land)
+        return
+      }
+      fallback()
+    }
+    land()
+  }
+
   /** Request and consume one page, retaining the click until success, exhaustion, or failure. */
   readonly loadEarlier = (): void => {
     this.cancel()

@@ -269,6 +269,10 @@
   margin-top: 8px;
 }
 
+.exec-jump {
+  margin-top: 8px;
+}
+
 .exec-empty {
   display: flex;
   flex-direction: column;

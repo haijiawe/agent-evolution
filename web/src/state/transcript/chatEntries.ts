@@ -328,6 +328,36 @@ export function entryLastRow(entry: ChatEntry): Row {
   return entry.rows[entry.rows.length - 1] as Row;
 }
 
+/**
+ * 找一条日志序列号落在这个条目集的哪一条上。
+ *
+ * 执行图的一个节点可能指向标准档没有单独画出来的行（`step/start`、
+ * `llm/call`），所以先找包含该 seq 的条目；找不到再退回同一回合的过程条目，
+ * 最后退回该回合第一条可见条目。退回的是「这一轮」而不是「这一行」，
+ * 调用方必须知道这一点；返回 `undefined` 表示这条日志在当前档位没有落点。
+ */
+export function entryForSeq(
+  entries: readonly ChatEntry[],
+  seq: number,
+  turn?: number,
+): ChatEntry | undefined {
+  for (const entry of entries) {
+    if (entry.kind === 'row') {
+      if (entry.row.seq === seq) return entry;
+      continue;
+    }
+    if (entry.rows.some((row) => row.seq === seq)) return entry;
+  }
+  if (turn === undefined) return undefined;
+  let fallback: ChatEntry | undefined;
+  for (const entry of entries) {
+    if (entry.turn !== turn) continue;
+    if (entry.kind === 'process') return entry;
+    fallback ??= entry;
+  }
+  return fallback;
+}
+
 /** 右侧回合轨的一条：一轮一个刻度。 */
 export interface RailTurn {
   readonly turn: number;

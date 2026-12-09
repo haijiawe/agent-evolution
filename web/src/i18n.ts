@@ -702,6 +702,7 @@ const ZH: Record<string, string> = {
   "execution.fact.event": "类型",
   "execution.fact.tokens": "Token",
   "execution.openChild": "查看子会话",
+  "execution.jumpToChat": "在聊天中查看",
   "execution.empty": "还没有可画的执行记录",
   "execution.emptyHint": "发一条消息后，模型调用、工具和审批会按回合出现在这里。",
   "execution.kind.input": "输入",

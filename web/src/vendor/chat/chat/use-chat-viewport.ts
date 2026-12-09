@@ -772,6 +772,34 @@ export class ChatViewport {
   }
 
   /**
+   * Align one named flow row and return its actual clamped position.
+   * Unlike Turn navigation this can land on an input, a reply, or a process
+   * group; the caller supplies the turn only so the active-turn readout stays
+   * correct while the row itself is found by key.
+   * @param key - flow key (same value as `data-chat-anchor-key`).
+   * @param turn - owning turn, or null for a session-level row.
+   * @returns the actual landing, or null when the row is not mounted.
+   */
+  scrollToEntry(key: string, turn: number | null): ViewportLanding | null {
+    if (key === '') return null
+    const row = this.anchor(key, 'node')
+    if (row === null) return null
+    // At standard detail a tool row lives inside a collapsed process group:
+    // its DOM exists but has no height. Open the group once and let the
+    // caller retry after React commits the disclosure, rather than aligning
+    // to a zero-height box.
+    if (row.getBoundingClientRect().height < 1) {
+      const toggle = row.closest<HTMLElement>('[data-step-process]')
+        ?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+      if (toggle !== null && toggle !== undefined) {
+        toggle.click()
+        return null
+      }
+    }
+    return this.align(row, 24, turn)
+  }
+
+  /**
    * Align the nearest available fallback for an unavailable turn anchor.
    * @param turn - minimum turn number for a mounted fallback row.
    * @returns the fallback landing, or null when no eligible row exists.

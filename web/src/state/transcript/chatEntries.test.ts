@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { chatFlow, railItemsOf } from './chatEntries';
+import { chatFlow, entryForSeq, railItemsOf } from './chatEntries';
 import type { Row, AssistantUsage } from './rows';
 
 // 夹具的 seq 必须每个用例从 1 开始：断言里写的是绝对 seq（如 endSeq === 6），
@@ -253,5 +253,39 @@ describe('chatFlow', () => {
     const entry = entries[0];
     expect(entry?.tail?.inputTokens).toBeUndefined();
     expect(entry?.tail?.outputTokens).toBeUndefined();
+  });
+
+  describe('entryForSeq', () => {
+    it('用户消息精确落到它自己的条目', () => {
+      const rows = [turn(1, 'start'), user('第一问'), assistant('第一答'), turn(1, 'end')];
+      const { entries } = chatFlow(rows, 'standard');
+      const found = entryForSeq(entries, 2, 1);
+      expect(found?.kind).toBe('row');
+      expect(found?.key).toBe(entries[0]?.key);
+    });
+
+    it('工具行的 seq 落到包含它的过程条目', () => {
+      const rows = [turn(1, 'start'), user('修一下'), tool('read'), tool('edit'), assistant('好了')];
+      const { entries } = chatFlow(rows, 'standard');
+      const process = entries[1];
+      if (process === undefined || process.kind !== 'process') throw new Error('expected process');
+      const toolSeq = process.rows[0]?.seq ?? 0;
+      expect(entryForSeq(entries, toolSeq, 1)?.key).toBe(process.key);
+    });
+
+    it('标准档没画出来的 step 行退回同一轮的过程条目', () => {
+      const rows = [turn(1, 'start'), user('修一下'), event('step/start'), tool('read'), event('step/end')];
+      const { entries } = chatFlow(rows, 'standard');
+      const hidden = entries[1];
+      if (hidden === undefined || hidden.kind !== 'process') throw new Error('expected process');
+      // step/start 的 seq 是 3，标准档不单独画它。
+      expect(entryForSeq(entries, 3, 1)?.key).toBe(hidden.key);
+    });
+
+    it('没有任何可见行时如实返回 undefined，而不是编一个位置', () => {
+      const rows = [turn(1, 'start'), event('step/start'), event('step/end'), turn(1, 'end')];
+      const { entries } = chatFlow(rows, 'standard');
+      expect(entryForSeq(entries, 2, 1)).toBeUndefined();
+    });
   });
 });

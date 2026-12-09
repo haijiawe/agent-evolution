@@ -53,6 +53,23 @@ function observedInputs(
 
 type PendingInput = PendingSubmission | InboxState['next-step'][number]
 
+/**
+ * A host request to reveal one flow row without changing transcript detail.
+ *
+ * `requestId` is a monotonically increasing token, not a render key: asking
+ * for the same row twice must land twice, while an unrelated re-render must
+ * not re-scroll the reader after they have moved away.
+ */
+export interface ChatFocusEntry {
+  readonly key: string
+  readonly turn: number | null
+  readonly requestId: number
+}
+
+export interface ChatViewProps extends ChatViewSlotProps {
+  focusEntry?: ChatFocusEntry | null
+}
+
 /** How long fold transitions stay enabled after a Turn stops running. */
 const MOTION_TAIL_MS = 800
 
@@ -65,7 +82,8 @@ export function ChatView({
   sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
   loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, chatScroll, forkAt,
   usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag,
-}: ChatViewSlotProps) {
+  focusEntry,
+}: ChatViewProps) {
   const { getTriggerProps } = useContextMenu()
   const getMarkdownTriggerProps = useCallback((target: MarkdownMenuTarget) => getTriggerProps(() => {
     switch (target.kind) {
@@ -229,6 +247,16 @@ export function ChatView({
     loadedTurns: turnNavigationItems,
     transcriptView,
   })
+  // A host request is an event, not a controlled value. Remember the last
+  // request id so ordinary re-renders never drag the reader back, while the
+  // same row can still be requested twice on purpose.
+  const focusedRequest = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusEntry === undefined || focusEntry === null) return
+    if (focusedRequest.current === focusEntry.requestId) return
+    focusedRequest.current = focusEntry.requestId
+    scroll.navigateToEntry(focusEntry.key, focusEntry.turn)
+  }, [focusEntry, scroll.navigateToEntry])
   const interactionSurfaceRef = useRef<HTMLDivElement>(null)
   const interactionIds = useInteractionIds(ids => ids)
   const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds)

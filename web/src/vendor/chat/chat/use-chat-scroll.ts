@@ -31,6 +31,7 @@ interface ChatScrollState extends ChatReadingState {
   readonly columnRef: RefObject<HTMLDivElement | null>
   readonly busyTurn: number | null
   readonly navigateToTurn: ChatNavigation['navigateToTurn']
+  readonly navigateToEntry: ChatNavigation['navigateToEntry']
   readonly loadEarlier: ChatNavigation['loadEarlier']
   readonly historyInputHeld: boolean
   readonly historyProcessing: boolean
@@ -202,6 +203,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     columnRef: columnRef as RefObject<HTMLDivElement | null>,
     ...state, busyTurn, motion: viewport.motion,
     navigateToTurn: navigation.navigateToTurn,
+    navigateToEntry: navigation.navigateToEntry,
     loadEarlier: navigation.loadEarlier,
     historyPending,
     historyProcessing,

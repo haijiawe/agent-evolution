@@ -1,6 +1,6 @@
 # 29 Agent 可视化执行：把事件流折成回合、步骤与调用
 
-**状态：前端 MVP 已实现（2026-12-09）；服务端投影未开工**
+**状态：前端 MVP 与节点定位已实现（2026-12-09）；服务端投影未开工**
 
 这篇回答四件事：执行页到底画什么、它凭什么能画、哪些边界刻意没跨、
 以及什么证据算做完。
@@ -82,10 +82,10 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 - **只看异常**：筛出含失败、拒绝或等待节点的回合；筛空时给「显示全部」出口。
 - **节点详情**：点任意节点，显示类型、标题、详情、状态、`seq` 范围、事件类型
   与 token 用量；子代理节点多一个「查看子会话」，复用现有子代理窗口。
+- **在聊天中查看**：节点详情可直接跳到聊天里对应的工具行。标准档下工具行藏在
+  收起的步骤过程组里，跳转会先展开该组再定位；找不到对应行时退回该回合第一条
+  可见记录，不假装定位成功。
 - **部分加载**：历史还没取完时提示「只包含已载入的部分」，不把缺页说成完整。
-
-节点不跳转聊天记录。当前 `Transcript` 没有暴露按 `seq` 滚动的接口，硬做一个
-「跳过去」的按钮只会跳到错位置；这一条留到需要时再加。
 
 ## 5. 明确没做
 
@@ -93,7 +93,6 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 | --- | --- |
 | 服务端 `ExecutionGraph` 投影与 `GET /api/sessions/{id}/execution` | MVP 的事件量在浏览器里折得起；等服务端需要按执行图做查询或大日志分页时再加，避免现在维护两套折叠规则 |
 | 把执行图写回日志 | 它是读模型，不是事实。写回去就会产生第二真相 |
-| 节点跳转聊天位置 | 转录没有按 `seq` 定位的公开接口；先不做假按钮 |
 | 在图上直接重跑某一步 | 重跑是新的回合，必须走正常的发送与审批；图不提供绕过路径 |
 | 把等待审批算异常 | 等待是正常状态；混进异常数会让「异常」失去意义 |
 | 解释未知事件 | 未知类型只计数。猜错比留白更贵 |
@@ -104,8 +103,12 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 | --- | --- |
 | `web/src/state/execution/graph.ts` | 事件流折叠、状态映射、预览与计数 |
 | `web/src/state/execution/graph.test.ts` | 完整回合、缺结果、拒绝、孤儿、子代理、乱序、未知类型、性能 |
-| `web/src/components/session/execution/ExecutionPanel.tsx` | 执行页：汇总、回放、筛选、泳道、节点详情 |
-| `web/src/components/session/execution/ExecutionPanel.test.tsx` | 空态、汇总、节点详情、只看异常、打开子会话 |
+| `web/src/components/session/execution/ExecutionPanel.tsx` | 执行页：汇总、回放、筛选、泳道、节点详情、跳到聊天 |
+| `web/src/components/session/execution/ExecutionPanel.test.tsx` | 空态、汇总、节点详情、只看异常、打开子会话、跳到聊天的回调 |
+| `web/src/state/transcript/chatEntries.ts` | `entryForSeq`：把节点 `seq` 映射到可滚动的聊天条目，找不到就返回空 |
+| `web/src/vendor/chat/chat/use-chat-viewport.ts` | `scrollToEntry`：按行键定位，行被过程组收起时先展开并让调用方重试 |
+| `web/src/vendor/chat/chat/use-chat-navigation.ts` | `navigateToEntry`：多帧重试后在必要时退回回合定位 |
+| `web/src/components/transcript/ChatViewHost.tsx` | 优先用 `tool:<callId>` 精确到工具行，否则退回条目键 |
 | `web/src/styles/shell/execution.css` | 执行页与右栏槽位样式 |
 | `web/src/state/session/sessionStore.ts` | `SessionViewState.execution` 与按窗口缓存的折叠 |
 | `web/src/App.tsx`、`web/src/components/session/SessionView.tsx` | 执行页签、槽位与 portal 接线 |
@@ -117,11 +120,14 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 2026-12-09 在本机跑过：
 
 - `npm run typecheck`：通过。
-- `npx vitest run`：135 个测试文件、1296 个用例全部通过。
-- 定向测试：执行图 13、执行面板 5、停靠页 17、停靠面板 12，共 47 通过。
+- `npx vitest run`：135 个测试文件、1301 个用例全部通过。
+- 定向测试：执行图 13、执行面板 6、聊天条目 20、停靠页 17、停靠面板 12，
+  共 68 通过。
 - `npm run build`：通过。
-- `node scripts/bundle-budget.cjs`：eager 10 个文件、826,081 raw / 252,362 gzip，
-  gzip 上限 614,400；总量 35 个文件、5,141,142 raw / 1,376,974 gzip。
+- `node scripts/bundle-budget.cjs`：eager 10 个文件、827,833 raw / 252,873 gzip，
+  gzip 上限 614,400；总量 35 个文件、5,142,932 raw / 1,377,507 gzip。
+- 文档检查：`check-doc-counts`、`check-links`、`check-translations`、
+  `check-protocol` 全过。
 
 真实浏览器验收（2026-12-09，1440×960，headless Chromium 连本机 8420）：
 
@@ -138,15 +144,25 @@ MVP 不新增接口。`SessionStore` 已经把当前会话窗口的事件放在
 - 另一个回合被会话租约拒绝（`already owned by another host`）：图把错误
   显示在回合下，不伪造一个从未发生的步骤。
 
+节点跳转单独做了真实几何验收（长会话 `s_jk84gks9wb0p9w9v5dzszzd53w`，
+1 轮 / 7 步 / 25 次工具）：
+
+- 第一次只按「过程组条目」跳，实测只滚到组头，没有到具体工具行；改为优先用
+  `tool:<callId>`，并在行高为 0 时自动展开过程组；
+- 跳转前 `scrollTop` 为 0、`scrollHeight` 3581；跳转后 `scrollTop` 1535、
+  `scrollHeight` 3989（过程组展开），目标工具行
+  `tool:chatcmpl-tool-b497564c5461d4f1` 距滚动区顶部 24 px、行高 54；
+- 详情条仍显示 `#83 – #90` 与 `repo_map`，证明跳的是选中的那次调用，不是
+  相邻节点或回合开头。
+
 边界：只在本机 Chromium 上跑过；没有测 Firefox/Safari，也没有在真实流式
-回合中途反复刷新。
+回合中途反复刷新。节点跳转只在标准档实测，`brief` 档会走回合回退，尚未单独
+验收。
 
 ## 8. 下一步
 
-1. 用真实模型会话跑一次**进行中**的回合，确认每个流式步骤从进行中翻到完成，
-   以及断线重连后图与日志仍一致。
+1. 补 `brief` 档的节点跳转实测；目前只验证了标准档与长过程组。
 2. 若事件窗口经常超过前端一次能折的量，再做服务端投影；届时两边共用同一份
    规则表，前端只负责画。
-3. 给转录补按 `seq` 定位后，再加节点跳转。
-4. 把执行图纳入诊断导出：出问题时不用让用户描述「第几步失败」，直接附一段
+3. 把执行图纳入诊断导出：出问题时不用让用户描述「第几步失败」，直接附一段
    可复核的图。

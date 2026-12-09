@@ -71,6 +71,31 @@ describe('ExecutionPanel', () => {
     expect(inspect?.textContent).toContain('tool/call');
   });
 
+  it('offers to reveal the selected node in the chat transcript', () => {
+    let jumped: { seq: number; turn: number; kind: string } | null = null;
+    live = mount(
+      <ExecutionPanel
+        graph={buildExecutionGraph(events())}
+        live={false}
+        onJumpToNode={(node) => {
+          jumped = { seq: node.seq, turn: node.turn, kind: node.kind };
+        }}
+      />,
+    );
+    const card = live.container.querySelector<HTMLButtonElement>('.exec-node-tool .exec-node-card');
+    expect(card).not.toBeNull();
+    interact(() => {
+      card?.click();
+    });
+    const jump = live.container.querySelector<HTMLButtonElement>('.exec-jump');
+    expect(jump).not.toBeNull();
+    expect(jump?.textContent).toContain('在聊天中查看');
+    interact(() => {
+      jump?.click();
+    });
+    expect(jumped).toEqual({ seq: 4, turn: 1, kind: 'tool' });
+  });
+
   it('filters to turns with problems and offers the way back', () => {
     live = mount(<ExecutionPanel graph={buildExecutionGraph(events())} live={false} />);
     const only = [...live.container.querySelectorAll<HTMLButtonElement>('.exec-button')].find((button) =>

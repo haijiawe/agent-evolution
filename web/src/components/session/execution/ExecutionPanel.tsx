@@ -19,6 +19,8 @@ export interface ExecutionPanelProps {
   partial?: boolean;
   /** Open a child session in the existing subagent window. */
   onOpenSubagent?: (childId: string) => void;
+  /** Reveal this node's log position in the transcript. Omitted without a chat view. */
+  onJumpToNode?: (node: ExecutionNode) => void;
 }
 
 const KIND_LABEL: Record<ExecutionKind, string> = {
@@ -158,7 +160,7 @@ function NodeCard(props: {
 }
 
 export function ExecutionPanel(props: ExecutionPanelProps): React.JSX.Element {
-  const { graph, live, partial = false, onOpenSubagent } = props;
+  const { graph, live, partial = false, onOpenSubagent, onJumpToNode } = props;
   const [collapsedTurns, setCollapsedTurns] = useState<ReadonlySet<number>>(() => new Set());
   const [collapsedNodes, setCollapsedNodes] = useState<ReadonlySet<string>>(() => new Set());
   const [problemOnly, setProblemOnly] = useState(false);
@@ -324,6 +326,15 @@ export function ExecutionPanel(props: ExecutionPanelProps): React.JSX.Element {
               </div>
             )}
           </dl>
+          {onJumpToNode !== undefined && (
+            <button
+              type="button"
+              className="exec-button exec-jump"
+              onClick={() => onJumpToNode(selected)}
+            >
+              {ui('execution.jumpToChat')}
+            </button>
+          )}
           {selected.kind === 'subagent' && selected.childId !== undefined && onOpenSubagent !== undefined && (
             <button
               type="button"
