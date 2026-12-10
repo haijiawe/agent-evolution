@@ -132,7 +132,7 @@ pub mod cacheprobe;
 pub mod cachewire;
 #[path = "eval/evalcmd.rs"]
 pub mod evalcmd;
-#[path = "eval/generaleval.rs"]
+#[path = "eval/generaleval/mod.rs"]
 pub mod generaleval;
 
 // remote: SSH shell flags, remote filesystem and terminal

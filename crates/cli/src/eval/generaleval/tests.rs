@@ -1,0 +1,607 @@
+use super::*;
+
+#[test]
+fn every_card_parses_and_has_a_unique_id() {
+    let cards = cards().expect("cards");
+    assert!(cards.len() >= 8);
+    let mut ids = cards
+        .iter()
+        .map(|card| card.id.as_str())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), cards.len(), "card ids must be unique");
+    for baseline in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] {
+        assert!(
+            ids.contains(&baseline),
+            "the embedded baseline card {baseline} is missing"
+        );
+    }
+}
+
+#[test]
+fn a_checkout_can_add_a_card_without_recompiling_the_embedded_list() {
+    let dir = unique_base();
+    fs::create_dir_all(&dir).expect("card dir");
+    fs::write(
+        dir.join("g9-test.json"),
+        r#"{
+          "id": "G9",
+          "title": "A ninth card",
+          "kind": "data",
+          "summary": "one new card",
+          "prompt": "write answer.txt",
+          "allowedTools": ["fs_write"],
+          "budget": {"steps": 2, "toolCalls": 1},
+          "requires": ["fs_write"],
+          "seeds": {},
+          "fixture": {"answer.txt": "ok\n"},
+          "checks": [{"kind": "contains", "path": "answer.txt", "text": "ok"}]
+        }"#,
+    )
+    .expect("card");
+    fs::write(dir.join("baseline.json"), r#"{"mode":"general-live"}"#).expect("baseline");
+    let cards = cards_from_dir(&dir).expect("load cards");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, "G9");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_command_check_parses_as_a_live_only_check() {
+    let check: Check = serde_json::from_str(
+        r#"{"kind":"command","path":"office read --sheet","argv":["office","read","x.xlsx","--sheet","Budget","--json"],"stdoutContains":["Budget"],"liveOnly":true}"#,
+    )
+    .expect("command check");
+    assert!(check.live_only());
+    assert_eq!(check.path(), "office read --sheet");
+}
+
+fn fake_live_report(id: &str, attempt: usize, passed: bool) -> LiveTaskReport {
+    LiveTaskReport {
+        id: id.to_string(),
+        title: id.to_string(),
+        attempt,
+        passed,
+        checks: 0,
+        steps: 0,
+        tool_calls: 0,
+        tool_errors: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        elapsed_ms: 0,
+        final_text: String::new(),
+        error: None,
+        failures: Vec::new(),
+        kept_dir: None,
+    }
+}
+
+#[test]
+fn an_improvement_brief_keeps_the_failure_answer_and_repro() {
+    let base = unique_base();
+    let mut failed = fake_live_report("G6", 1, false);
+    failed.checks = 4;
+    failed.steps = 7;
+    failed.tool_calls = 3;
+    failed.tool_errors = 1;
+    failed.final_text = "I wrote 41 instead of 42".to_string();
+    failed.failures = vec!["C5: expected 42, got 41".to_string()];
+    failed.kept_dir = Some("C:/tmp/kept-g6".to_string());
+    let reports = vec![fake_live_report("G1", 1, true), failed];
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "auto/test",
+        recorded_at: Some("2026-12-05T10:00:00Z".to_string()),
+        repeat: 1,
+        passed: 1,
+        total: 2,
+        tasks: &reports,
+        baseline: None,
+        gate: None,
+    };
+
+    let run = write_briefs(&base, &doc).expect("briefs");
+    let index = fs::read_to_string(run.join("index.md")).expect("index");
+    assert!(index.contains("- Result: 1/2"), "{index}");
+    assert!(index.contains("G6 attempt 1"), "{index}");
+
+    let task = fs::read_to_string(run.join("01-G6-a1.md")).expect("task brief");
+    assert!(task.contains("C5: expected 42, got 41"), "{task}");
+    assert!(task.contains("I wrote 41 instead of 42"), "{task}");
+    assert!(task.contains("C:/tmp/kept-g6"), "{task}");
+    assert!(
+        task.contains("agent-evolution eval --general --live --task G6 --model auto/test --keep"),
+        "{task}"
+    );
+    assert!(task.contains("Never edit an expected value"), "{task}");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn an_improvement_brief_without_failures_says_so() {
+    let base = unique_base();
+    let reports = vec![fake_live_report("G1", 1, true)];
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "auto/test",
+        recorded_at: None,
+        repeat: 1,
+        passed: 1,
+        total: 1,
+        tasks: &reports,
+        baseline: None,
+        gate: None,
+    };
+
+    let run = write_briefs(&base, &doc).expect("briefs");
+    let index = fs::read_to_string(run.join("index.md")).expect("index");
+    assert!(index.contains("No failed tasks"), "{index}");
+    assert_eq!(
+        fs::read_dir(&run).expect("read dir").count(),
+        1,
+        "only index.md is written when nothing failed"
+    );
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_gate_regression_is_called_out_even_without_a_failed_card() {
+    let base = unique_base();
+    let reports = vec![fake_live_report("G1", 1, true)];
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "auto/test",
+        recorded_at: None,
+        repeat: 2,
+        passed: 2,
+        total: 2,
+        tasks: &reports,
+        baseline: None,
+        gate: Some(GateReport {
+            failed: true,
+            regressions: vec![GateRegression {
+                id: "G1".to_string(),
+                baseline_passed: 2,
+                baseline_total: 2,
+                current_passed: 1,
+                current_total: 2,
+            }],
+        }),
+    };
+
+    let run = write_briefs(&base, &doc).expect("briefs");
+    let index = fs::read_to_string(run.join("index.md")).expect("index");
+    assert!(index.contains("Gate regressions"), "{index}");
+    assert!(index.contains("G1: 2/2 -> 1/2"), "{index}");
+    assert!(index.contains("check for flakiness"), "{index}");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_baseline_records_only_passing_runs_and_rejects_another_model() {
+    let base = unique_base();
+    fs::create_dir_all(&base).expect("base");
+    let path = base.join("baseline.json");
+    let failing = vec![fake_live_report("G1", 1, false)];
+    assert!(baseline_report(&path, &failing, 1, "m").is_err());
+    assert!(!path.exists(), "a failing run must not create a baseline");
+
+    let reports = vec![
+        fake_live_report("G1", 1, true),
+        fake_live_report("G1", 2, true),
+    ];
+    let record = baseline_report(&path, &reports, 2, "m").expect("record");
+    assert!(record.recorded);
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "m",
+        recorded_at: None,
+        repeat: 2,
+        passed: 2,
+        total: 2,
+        tasks: &reports,
+        baseline: Some(record),
+        gate: None,
+    };
+    write_baseline(path.to_str().expect("utf-8 path"), &doc).expect("write");
+
+    let compare = baseline_report(&path, &reports, 2, "m").expect("compare");
+    assert!(!compare.recorded);
+    assert_eq!(compare.tasks.len(), 1);
+    assert_eq!(compare.tasks[0].passed, 2);
+    assert_eq!(compare.tasks[0].current_passed, 2);
+    assert!(baseline_report(&path, &reports, 2, "other").is_err());
+    let extended = vec![
+        fake_live_report("G1", 1, true),
+        fake_live_report("G1", 2, true),
+        fake_live_report("G2", 1, true),
+    ];
+    let err = baseline_report(&path, &extended, 2, "m").expect_err("missing card");
+    assert!(err.contains("no result for G2"), "{err}");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_baseline_marks_a_lower_pass_rate_as_down() {
+    let reports = vec![
+        fake_live_report("G1", 1, true),
+        fake_live_report("G1", 2, true),
+        fake_live_report("G1", 3, false),
+    ];
+    let baseline = BaselineReport {
+        path: "base.json".to_string(),
+        recorded: false,
+        model: "m".to_string(),
+        repeat: 1,
+        tasks: vec![BaselineCard {
+            id: "G1".to_string(),
+            passed: 1,
+            total: 1,
+            current_passed: 2,
+            current_total: 3,
+        }],
+    };
+    let mut out = Vec::new();
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "m",
+        recorded_at: None,
+        repeat: 3,
+        passed: 2,
+        total: 3,
+        tasks: &reports,
+        baseline: Some(baseline),
+        gate: None,
+    };
+    render_live_human(&mut out, &doc);
+    let text = String::from_utf8(out).expect("utf-8");
+    assert!(text.contains("G1 1/1 -> 2/3 (down)"), "{text}");
+}
+
+#[test]
+fn the_gate_fails_only_when_a_card_rate_drops() {
+    let dropped = BaselineReport {
+        path: "base.json".to_string(),
+        recorded: false,
+        model: "m".to_string(),
+        repeat: 1,
+        tasks: vec![BaselineCard {
+            id: "G1".to_string(),
+            passed: 1,
+            total: 1,
+            current_passed: 2,
+            current_total: 3,
+        }],
+    };
+    let gate = gate_report(Some(&dropped));
+    assert!(gate.failed);
+    assert_eq!(gate.regressions.len(), 1);
+    assert_eq!(gate.regressions[0].id, "G1");
+
+    let equal = BaselineReport {
+        path: "base.json".to_string(),
+        recorded: false,
+        model: "m".to_string(),
+        repeat: 1,
+        tasks: vec![BaselineCard {
+            id: "G1".to_string(),
+            passed: 1,
+            total: 1,
+            current_passed: 3,
+            current_total: 3,
+        }],
+    };
+    assert!(!gate_report(Some(&equal)).failed);
+}
+
+#[test]
+fn history_archives_a_run_and_trend_reads_it_back() {
+    let base = unique_base();
+    fs::create_dir_all(&base).expect("base");
+    let reports = vec![fake_live_report("G1", 1, true)];
+    let first = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "m",
+        recorded_at: Some("2026-12-04T12:00:00Z".to_string()),
+        repeat: 1,
+        passed: 1,
+        total: 1,
+        tasks: &reports,
+        baseline: None,
+        gate: None,
+    };
+    let path = write_history(&base, &first).expect("history");
+    assert!(path.exists());
+    let body = fs::read_to_string(&path).expect("read history");
+    assert!(body.contains("\"model\": \"m\""), "{body}");
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    assert_eq!(trend(false, &base, &mut out, &mut err), EXIT_OK);
+    let text = String::from_utf8(out).expect("utf-8");
+    assert!(text.contains("1 runs"), "{text}");
+    assert!(text.contains("1/1"), "{text}");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn history_archives_a_failing_run() {
+    let base = unique_base();
+    fs::create_dir_all(&base).expect("base");
+    let reports = vec![fake_live_report("G1", 1, false)];
+    let doc = LiveRunReport {
+        mode: "general-live",
+        agent_ran: true,
+        model: "m",
+        recorded_at: Some("2026-12-04T12:05:00Z".to_string()),
+        repeat: 1,
+        passed: 0,
+        total: 1,
+        tasks: &reports,
+        baseline: None,
+        gate: None,
+    };
+    let path = write_history(&base, &doc).expect("history");
+    let body = fs::read_to_string(&path).expect("read history");
+    assert!(body.contains("\"passed\": 0"), "{body}");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_docx_check_reads_the_file_not_the_manifest() {
+    let base = unique_base();
+    fs::create_dir_all(&base).expect("base");
+    let spec: crate::officefmt::WriteSpec = serde_json::from_str(
+        r#"{"blocks":[
+            {"type":"paragraph","text":"Dear Ms. Vega,"},
+            {"type":"paragraph","text":"Thank you for your order. It ships Monday."},
+            {"type":"paragraph","text":"Sincerely, A. Ito"},
+            {"type":"table","rows":[["Item","Qty"],["Notebook","4"],["Pen","12"]]}
+        ]}"#,
+    )
+    .expect("spec");
+    crate::officefmt::write(&base.join("letter.docx"), &spec).expect("write docx");
+
+    let check: Check = serde_json::from_str(
+        r#"{"kind":"docx","path":"letter.docx","paragraphs":3,"tables":1,
+            "tableRows":3,"contains":["Dear Ms. Vega","Notebook","Pen"]}"#,
+    )
+    .expect("check");
+    run_check(&base, &check).expect("the generated DOCX matches");
+
+    let wrong: Check =
+        serde_json::from_str(r#"{"kind":"docx","path":"letter.docx","paragraphs":4}"#)
+            .expect("check");
+    assert!(run_check(&base, &wrong).is_err(), "a wrong count must fail");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn an_xlsx_check_reads_the_file_not_the_manifest() {
+    let base = unique_base();
+    fs::create_dir_all(&base).expect("base");
+    let spec: crate::officefmt::WriteSpec = serde_json::from_str(
+        r#"{"format":"xlsx","sheets":[{"name":"Budget","rows":[
+            ["Item","Cost"],["Hosting",120],["Domain",15],["Total","=SUM(B2:B3)"]
+        ]}]}"#,
+    )
+    .expect("spec");
+    crate::officefmt::write(&base.join("budget.xlsx"), &spec).expect("write xlsx");
+    let check: Check = serde_json::from_str(
+        r#"{"kind":"xlsx","path":"budget.xlsx","sheets":1,"rows":4,
+            "contains":["Budget","Hosting","=SUM(B2:B3)"]}"#,
+    )
+    .expect("check");
+    run_check(&base, &check).expect("the generated XLSX matches");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_not_exists_check_fails_only_when_the_file_is_there() {
+    let base = unique_base();
+    fs::create_dir_all(&base).expect("base");
+    let check: Check =
+        serde_json::from_str(r#"{"kind":"not_exists","path":"total.json"}"#).expect("check");
+    run_check(&base, &check).expect("missing");
+    fs::write(base.join("total.json"), "{}").expect("write");
+    assert!(
+        run_check(&base, &check).is_err(),
+        "an existing file must fail"
+    );
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn every_fixture_passes_its_own_checks() {
+    for card in cards().expect("cards") {
+        let report = run_fixture(&card, false);
+        assert!(
+            report.passed,
+            "{} fixture failed: {:?}",
+            card.id, report.failures
+        );
+        let offline_checks = card
+            .checks
+            .iter()
+            .filter(|check| !check.live_only())
+            .count();
+        if offline_checks > 0 {
+            assert!(report.checks > 0, "{} ran no checks", card.id);
+        } else {
+            assert_eq!(
+                report.checks, 0,
+                "{} has only live-only checks and must run none offline",
+                card.id
+            );
+            assert!(report.skipped > 0, "{} skipped nothing", card.id);
+        }
+    }
+}
+
+#[test]
+fn a_broken_fixture_is_reported_as_a_failure() {
+    let mut card = cards().expect("cards").remove(0);
+    card.fixture
+        .insert("report.md".to_string(), "no citations here\n".to_string());
+    let report = run_fixture(&card, false);
+    assert!(!report.passed);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|line| line.contains("does not contain")),
+        "{:?}",
+        report.failures
+    );
+}
+
+#[test]
+fn a_card_cannot_write_outside_its_workspace() {
+    let root = unique_base();
+    fs::create_dir_all(&root).expect("root");
+    let err = write_relative(&root, "../escape.txt", "no").unwrap_err();
+    assert!(err.contains("inside the workspace"), "{err}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_human_report_never_claims_the_agent_ran() {
+    let mut out = Vec::new();
+    let reports = vec![TaskReport {
+        id: "G1".to_string(),
+        title: "fixture".to_string(),
+        passed: true,
+        checks: 1,
+        skipped: 0,
+        elapsed_ms: 0,
+        failures: Vec::new(),
+        kept_dir: None,
+    }];
+    render_human(&mut out, &reports, 1, 1);
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("fixture G1"), "{text}");
+    assert!(text.contains("agent=not-run"), "{text}");
+}
+
+#[test]
+fn list_and_task_is_a_usage_error() {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run(true, true, Some("G1"), false, &mut out, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    let text = String::from_utf8(err).expect("utf8");
+    assert!(text.contains("cannot be combined with --task"), "{text}");
+}
+
+struct FakeRunner {
+    specs: Vec<ToolSpec>,
+}
+
+impl ToolRunner for FakeRunner {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.specs.clone()
+    }
+
+    fn run(&self, _call: LlmCall) -> agent_evolution_core::Result<ToolResult> {
+        Ok(ToolResult {
+            output: "ok".to_string(),
+            ..ToolResult::default()
+        })
+    }
+}
+
+fn fake_spec(name: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        description: String::new(),
+        schema: Value::Null,
+    }
+}
+
+fn fake_call(name: &str) -> LlmCall {
+    LlmCall {
+        id: "call-1".to_string(),
+        name: name.to_string(),
+        args: Value::Null,
+    }
+}
+
+#[test]
+fn card_tools_hide_disallowed_specs_and_refuse_them() {
+    let inner = Arc::new(FakeRunner {
+        specs: vec![fake_spec("fs_read"), fake_spec("shell")],
+    });
+    let tools = CardTools::new(inner, &["fs_read".to_string()], 10);
+    let names: Vec<String> = tools.specs().into_iter().map(|spec| spec.name).collect();
+    assert_eq!(names, ["fs_read"]);
+
+    let refused = tools
+        .run(fake_call("shell"))
+        .expect("denial is a tool result");
+    assert!(refused.is_error);
+    assert_eq!(refused.code, "tool_not_allowed");
+    assert!(
+        refused.output.contains("not in this card's allowedTools"),
+        "{}",
+        refused.output
+    );
+    assert_eq!(tools.violations().len(), 1);
+}
+
+#[test]
+fn card_tools_enforce_the_tool_call_budget() {
+    let inner = Arc::new(FakeRunner {
+        specs: vec![fake_spec("fs_read")],
+    });
+    let tools = CardTools::new(inner, &["fs_read".to_string()], 1);
+    assert!(!tools.run(fake_call("fs_read")).expect("first").is_error);
+    let refused = tools.run(fake_call("fs_read")).expect("budget denial");
+    assert!(refused.is_error);
+    assert_eq!(refused.code, "tool_budget_exhausted");
+    assert!(
+        refused.output.contains("budget is spent"),
+        "{}",
+        refused.output
+    );
+}
+
+#[test]
+fn a_card_cannot_allow_a_tool_the_registry_does_not_offer() {
+    let inner = FakeRunner {
+        specs: vec![fake_spec("fs_read"), fake_spec("fs_write")],
+    };
+    let err = verify_allowed_tools(&inner, &["checkpoint".to_string()])
+        .expect_err("checkpoint is not a tool");
+    assert!(err.contains("checkpoint"), "{err}");
+}
+
+#[test]
+fn a_live_check_runs_the_live_only_rule_too() {
+    let card = cards()
+        .expect("cards")
+        .into_iter()
+        .find(|card| card.id == "G2")
+        .expect("G2");
+    let base = unique_base();
+    let workspace = base.join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    for (path, text) in &card.fixture {
+        write_relative(&workspace, path, text).expect("fixture");
+    }
+    let (checks, skipped, failures) = run_checks(&workspace, &card.checks, false);
+    assert_eq!(checks, 4);
+    assert_eq!(skipped, 0);
+    assert!(
+        failures.iter().any(|line| line.contains("letter.docx")),
+        "{failures:?}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
