@@ -13,24 +13,12 @@ export type HostDock = 'right' | 'bottom';
 export type HostPanelId =
   | 'files'
   | 'plan'
-  | 'details'
   | 'git'
-  | 'projects'
   | 'search'
-  | 'presents'
-  | 'todos'
-  | 'progress'
   | 'checkpoints'
-  | 'memory'
-  | 'schedules'
-  | 'boards'
-  | 'skills'
-  | 'goal'
-  | 'find'
-  | 'superagent'
   | 'terminal';
 
-export type HostPreset = 'mission' | 'focus' | 'inspect' | 'debug';
+export type HostPreset = 'general' | 'coding';
 
 export interface HostPanelMeta {
   id: HostPanelId;
@@ -46,21 +34,9 @@ export interface HostPanelMeta {
 export const HOST_PANELS: readonly HostPanelMeta[] = [
   { id: 'files', labelKey: 'morrow.host.files', glyph: '▤', defaultDock: 'right' },
   { id: 'plan', labelKey: 'morrow.host.plan', glyph: '☰', defaultDock: 'right' },
-  { id: 'details', labelKey: 'morrow.host.details', glyph: '◎', defaultDock: 'right' },
   { id: 'git', labelKey: 'morrow.git.title', glyph: '◆', defaultDock: 'right' },
-  { id: 'projects', labelKey: 'morrow.projects.title', glyph: '▤', defaultDock: 'right' },
   { id: 'search', labelKey: 'morrow.search.title', glyph: '⌕', defaultDock: 'right' },
-  { id: 'presents', labelKey: 'morrow.presents.title', glyph: '◈', defaultDock: 'right' },
-  { id: 'todos', labelKey: 'morrow.todos.title', glyph: '☑', defaultDock: 'right' },
-  { id: 'progress', labelKey: 'morrow.progress.title', glyph: '◔', defaultDock: 'right' },
   { id: 'checkpoints', labelKey: 'morrow.checkpoints.title', glyph: '⚑', defaultDock: 'right' },
-  { id: 'memory', labelKey: 'morrow.memory.title', glyph: '◎', defaultDock: 'right' },
-  { id: 'schedules', labelKey: 'morrow.schedules.title', glyph: '◷', defaultDock: 'right' },
-  { id: 'boards', labelKey: 'morrow.boards.title', glyph: '▦', defaultDock: 'right' },
-  { id: 'skills', labelKey: 'morrow.skills.title', glyph: '✦', defaultDock: 'right' },
-  { id: 'goal', labelKey: 'morrow.goal.title', glyph: '◎', defaultDock: 'right' },
-  { id: 'find', labelKey: 'morrow.find.title', glyph: '⌕', defaultDock: 'right' },
-  { id: 'superagent', labelKey: 'morrow.nav.superagent', glyph: '✧', defaultDock: 'right' },
   { id: 'terminal', labelKey: 'morrow.terminal.title', glyph: '❯', defaultDock: 'bottom' },
 ];
 
@@ -106,8 +82,11 @@ export interface WorkspaceHostApi {
   reset(): void;
 }
 
-export const HOST_STORAGE_KEY = 'agent-evolution.morrow.host.v1';
-const HOST_STORAGE_VERSION = 1;
+export const HOST_STORAGE_KEY = 'agent-evolution.morrow.host.v2';
+// v2 drops the team / delivery / schedule / goal panels. Bumping the version
+// resets a saved v1 layout to the clean General preset instead of silently
+// keeping tabs whose components no longer exist.
+const HOST_STORAGE_VERSION = 2;
 
 export const HOST_SIZE_LIMITS = {
   left: { min: 220, max: 340 },
@@ -123,39 +102,25 @@ export const HOST_PRESETS: Record<HostPreset, {
   activeRight: HostPanelId | null;
   activeBottom: HostPanelId | null;
 }> = {
-  mission: {
-    right: ['git', 'files', 'presents'],
-    bottom: ['terminal'],
-    activeRight: 'git',
-    activeBottom: 'terminal',
-  },
-  focus: {
+  general: {
     right: [],
     bottom: [],
     activeRight: null,
     activeBottom: null,
   },
-  inspect: {
-    right: ['files', 'search', 'git'],
-    bottom: [],
-    activeRight: 'files',
-    activeBottom: null,
-  },
-  debug: {
-    right: ['progress', 'checkpoints', 'todos'],
+  coding: {
+    right: ['files', 'git'],
     bottom: ['terminal'],
-    activeRight: 'progress',
+    activeRight: 'files',
     activeBottom: 'terminal',
   },
 };
 
-export const HOST_PRESET_ORDER: readonly HostPreset[] = ['mission', 'focus', 'inspect', 'debug'];
+export const HOST_PRESET_ORDER: readonly HostPreset[] = ['general', 'coding'];
 
 export const HOST_PRESET_LABEL_KEYS: Record<HostPreset, string> = {
-  mission: 'morrow.host.mission',
-  focus: 'morrow.host.focus',
-  inspect: 'morrow.host.inspect',
-  debug: 'morrow.host.debug',
+  general: 'morrow.host.general',
+  coding: 'morrow.host.coding',
 };
 
 export function clampHostSize(value: number, min: number, max: number): number {
@@ -183,15 +148,15 @@ function clampSizes(sizes: Partial<HostSizes> | undefined): HostSizes {
 }
 
 export function defaultHostLayout(): HostLayoutState {
-  const preset = HOST_PRESETS.mission;
+  const preset = HOST_PRESETS.general;
   return {
     right: [...preset.right],
     bottom: [...preset.bottom],
     activeRight: preset.activeRight,
     activeBottom: preset.activeBottom,
-    rightOpen: true,
-    bottomOpen: true,
-    preset: 'mission',
+    rightOpen: false,
+    bottomOpen: false,
+    preset: 'general',
     sizes: { ...HOST_DEFAULT_SIZES },
   };
 }

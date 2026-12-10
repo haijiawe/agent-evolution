@@ -89,4 +89,13 @@ describe('MorrowHostShell retry prompt', () => {
     expect(view.container.querySelector('[data-testid="host-retry-turn"]')).toBeNull();
     view.unmount();
   });
+
+  it('offers only the General and Coding view presets', () => {
+    const view = mountHost(null);
+    const labels = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset'))
+      .map((node) => node.textContent);
+    expect(labels).toEqual(['通用', '编程']);
+    expect(view.container.textContent).not.toContain('交付清单');
+    view.unmount();
+  });
 });

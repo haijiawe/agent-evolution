@@ -36,22 +36,28 @@ class MemoryStorage {
 }
 
 describe('morrowHostLayout', () => {
-  it('starts in Mission with a real right dock and terminal below', () => {
+  it('starts in General with a clean conversation and no docks', () => {
     const layout = defaultHostLayout();
-    expect(layout.preset).toBe('mission');
-    expect(layout.right).toEqual(['git', 'files', 'presents']);
-    expect(layout.bottom).toEqual(['terminal']);
-    expect(layout.activeRight).toBe('git');
-    expect(layout.activeBottom).toBe('terminal');
-    expect(layout.rightOpen).toBe(true);
-    expect(layout.bottomOpen).toBe(true);
+    expect(layout.preset).toBe('general');
+    expect(layout.right).toEqual([]);
+    expect(layout.bottom).toEqual([]);
+    expect(layout.activeRight).toBeNull();
+    expect(layout.activeBottom).toBeNull();
+    expect(layout.rightOpen).toBe(false);
+    expect(layout.bottomOpen).toBe(false);
     expect(layout.sizes).toEqual(HOST_DEFAULT_SIZES);
   });
 
   it('keeps the panel ids a closed set', () => {
     expect(new Set(HOST_PANEL_IDS).size).toBe(HOST_PANEL_IDS.length);
-    expect(HOST_PANEL_IDS).toContain('terminal');
-    expect(HOST_PANEL_IDS).toContain('git');
+    expect(HOST_PANEL_IDS).toEqual([
+      'files',
+      'plan',
+      'git',
+      'search',
+      'checkpoints',
+      'terminal',
+    ]);
   });
 
   it('opens an unopened panel in its default dock instead of duplicating it', () => {
@@ -70,18 +76,18 @@ describe('morrowHostLayout', () => {
   });
 
   it('closing the active tab falls back to the next tab and closes an empty dock', () => {
-    const closed = closeHostPanel(state(), 'git');
-    expect(closed.activeRight).toBe('files');
+    const closed = closeHostPanel(state({ right: ['files', 'git'], activeRight: 'files', rightOpen: true }), 'files');
+    expect(closed.activeRight).toBe('git');
     expect(closed.rightOpen).toBe(true);
-    const only = state({ right: ['projects'], activeRight: 'projects' });
-    const empty = closeHostPanel(only, 'projects');
+    const only = state({ right: ['checkpoints'], activeRight: 'checkpoints' });
+    const empty = closeHostPanel(only, 'checkpoints');
     expect(empty.right).toEqual([]);
     expect(empty.activeRight).toBeNull();
     expect(empty.rightOpen).toBe(false);
   });
 
   it('moves a panel across docks without leaving a duplicate', () => {
-    const moved = moveHostPanel(state(), 'git', 'bottom', 'terminal');
+    const moved = moveHostPanel(state({ right: ['files', 'git'], activeRight: 'files', rightOpen: true, bottom: ['terminal'], activeBottom: 'terminal', bottomOpen: true }), 'git', 'bottom', 'terminal');
     expect(moved.right).not.toContain('git');
     expect(moved.bottom).toEqual(['git', 'terminal']);
     expect(moved.activeBottom).toBe('git');
@@ -89,29 +95,32 @@ describe('morrowHostLayout', () => {
   });
 
   it('moves a panel before a named tab inside one dock', () => {
-    const moved = moveHostPanel(state(), 'presents', 'right', 'git');
-    expect(moved.right).toEqual(['presents', 'git', 'files']);
-    expect(moved.activeRight).toBe('presents');
+    const moved = moveHostPanel(state({ right: ['files', 'git'], activeRight: 'files' }), 'git', 'right', 'files');
+    expect(moved.right).toEqual(['git', 'files']);
+    expect(moved.activeRight).toBe('git');
   });
 
-  it('applies presets as complete layouts, not incremental patches', () => {
-    const focus = applyHostPreset(state(), 'focus');
-    expect(focus.right).toEqual([]);
-    expect(focus.bottom).toEqual([]);
-    expect(focus.rightOpen).toBe(false);
-    expect(focus.bottomOpen).toBe(false);
-    const inspect = applyHostPreset(focus, 'inspect');
-    expect(inspect.right).toEqual(['files', 'search', 'git']);
-    expect(inspect.activeRight).toBe('files');
-    expect(inspect.bottom).toEqual([]);
+  it('applies the two product presets as complete layouts', () => {
+    const coding = applyHostPreset(state(), 'coding');
+    expect(coding.right).toEqual(['files', 'git']);
+    expect(coding.bottom).toEqual(['terminal']);
+    expect(coding.activeRight).toBe('files');
+    expect(coding.activeBottom).toBe('terminal');
+    expect(coding.rightOpen).toBe(true);
+    expect(coding.bottomOpen).toBe(true);
+    const general = applyHostPreset(coding, 'general');
+    expect(general.right).toEqual([]);
+    expect(general.bottom).toEqual([]);
+    expect(general.rightOpen).toBe(false);
+    expect(general.bottomOpen).toBe(false);
   });
 
   it('activates a panel only when it is already in that dock', () => {
-    const layout = setHostActive(state(), 'right', 'git');
+    const layout = setHostActive(state({ right: ['git'], activeRight: 'git' }), 'right', 'git');
     expect(layout.activeRight).toBe('git');
-    const opened = setHostActive(state(), 'right', 'memory');
-    expect(opened.right).toContain('memory');
-    expect(opened.activeRight).toBe('memory');
+    const opened = setHostActive(state(), 'right', 'search');
+    expect(opened.right).toContain('search');
+    expect(opened.activeRight).toBe('search');
   });
 
   it('clamps sizes and ignores malformed saved layouts', () => {
@@ -119,34 +128,34 @@ describe('morrowHostLayout', () => {
     expect(layout.sizes.left).toBe(340);
     expect(layout.sizes.right).toBe(300);
     expect(layout.sizes.bottom).toBe(150);
-    expect(normalizeHostLayout(null).preset).toBe('mission');
-    expect(normalizeHostLayout({ v: 99, right: ['git'] }).preset).toBe('mission');
+    expect(normalizeHostLayout(null).preset).toBe('general');
+    expect(normalizeHostLayout({ v: 99, right: ['git'] }).preset).toBe('general');
   });
 
-  it('round-trips through storage and drops unknown panel ids', () => {
+  it('round-trips through storage and drops retired panel ids', () => {
     const storage = new MemoryStorage();
-    const layout = moveHostPanel(state(), 'terminal', 'right', 'git');
+    const layout = applyHostPreset(state(), 'coding');
     saveHostLayout(storage, layout);
     expect(storage.getItem(HOST_STORAGE_KEY)).toBe(serializeHostLayout(layout));
     const loaded = loadHostLayout(storage);
-    expect(loaded.right).toEqual(['terminal', 'git', 'files', 'presents']);
-    expect(loaded.bottom).toEqual([]);
-    expect(loaded.activeRight).toBe('terminal');
-    expect(loaded.preset).toBe('custom');
+    expect(loaded.right).toEqual(['files', 'git']);
+    expect(loaded.bottom).toEqual(['terminal']);
+    expect(loaded.activeRight).toBe('files');
+    expect(loaded.preset).toBe('coding');
     const dirty = normalizeHostLayout({
-      v: 1,
-      right: ['git', 'not-a-panel', 'git'],
-      bottom: ['git'],
+      v: 2,
+      right: ['git', 'not-a-panel', 'git', 'presents'],
+      bottom: ['git', 'terminal'],
       activeRight: 'not-a-panel',
       activeBottom: 'git',
       rightOpen: true,
       bottomOpen: true,
-      preset: 'focus',
+      preset: 'general',
       sizes: { left: 260, right: 380, bottom: 200 },
     });
     expect(dirty.right).toEqual(['git']);
-    expect(dirty.bottom).toEqual([]);
+    expect(dirty.bottom).toEqual(['terminal']);
     expect(dirty.activeRight).toBe('git');
-    expect(dirty.activeBottom).toBeNull();
+    expect(dirty.activeBottom).toBe('terminal');
   });
 });

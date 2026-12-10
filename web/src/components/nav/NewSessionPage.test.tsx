@@ -123,6 +123,24 @@ describe('NewSessionPage', () => {
     expect(container.querySelector('.nav-start-note')?.textContent).toContain('不预设行业的助手');
   });
 
+  it('offers General and Coding while leaving custom packs alone', () => {
+    live = mount(
+      <NewSessionPage
+        {...props({
+          packs: [
+            ...PACKS,
+            pack({ slug: 'chat', name: '对话', builtin: true }),
+            pack({ slug: 'writing', name: '写作', builtin: true }),
+          ],
+        })}
+      />,
+    );
+    const workbench = select(live.container, 'new-workbench');
+    expect([...workbench.options].map((option) => option.value)).toEqual(['general', 'coder']);
+    expect(live.container.textContent).not.toContain('写作');
+    expect(live.container.textContent).not.toContain('对话');
+  });
+
   it('starts on Enter with what was typed, trimmed', () => {
     const requests: CreateRequest[] = [];
     live = mount(<NewSessionPage {...props({ onCreate: (req) => requests.push(req) })} />);

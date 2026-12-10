@@ -18,6 +18,9 @@ import { ModelChip } from '../ui/ModelChip';
 import '../../styles/shell/nav.css';
 import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
 
+/** The product has two built-in starting points: general and coding. */
+const PRIMARY_BUILTINS = new Set(['general', 'coding']);
+
 
 export interface CreateRequest {
   workspace: string;
@@ -107,7 +110,7 @@ function packDescription(pack: WorkbenchInfo): string {
 
 export function NewSessionPage(props: NewSessionPageProps) {
   const {
-    packs,
+    packs: catalogPacks,
     approvals,
     defaultApprove,
     loading,
@@ -119,6 +122,12 @@ export function NewSessionPage(props: NewSessionPageProps) {
     defaults,
     modelApi,
   } = props;
+  // Hide the retired chat/writing built-ins without deleting a user's custom
+  // packs: the catalog can still carry them, but the first screen only offers
+  // General and Coding.
+  const packs = catalogPacks.filter(
+    (pack) => !pack.builtin || PRIMARY_BUILTINS.has(pack.slug),
+  );
   const presetList = props.presets ?? [];
   const defaultPresetId = props.defaultPresetId ?? null;
   const knownSlugs = new Set(packs.map((pack) => pack.slug));

@@ -98,7 +98,8 @@ describe('App', () => {
     expect(view.container.querySelector('.nav-group-title')?.getAttribute('title')).toBe('C:\\work\\repo');
     // The cards come from GET /api/workbenches, not from a hardcoded list.
     expect(text).toContain('通用');
-    expect(text).toContain('写作');
+    expect(text).toContain('编程');
+    expect(text).not.toContain('写作');
     expect(view.container.querySelector('[data-testid="frame-sidebar"]')).not.toBeNull();
     expect(view.container.querySelector('[data-testid="frame-centre"]')).not.toBeNull();
     view.unmount();

@@ -22,17 +22,19 @@ export interface MorrowSidebarProps {
   query: string;
   onQueryChange: (next: string) => void;
   searchRef: RefObject<HTMLInputElement | null>;
-  /** 工作板数量来自 GET /api/teams，是磁盘上真有的记录数。 */
-  boardCount: number;
-  onOpenBoards: () => void;
-  /** 交付清单数量来自 GET /api/presents。 */
-  presentCount: number;
-  onOpenPresents: () => void;
-  /** 命令面板（Ctrl K）。 */
+  /** Command palette (Ctrl K). */
   onOpenPalette: () => void;
-  /** 定时任务数量来自 GET /api/schedules。 */
-  scheduleCount: number;
-  onOpenSchedules: () => void;
+  /**
+   * Optional team / delivery / schedule shortcuts. The production host omits
+   * them (General + Coding only); the standalone Morrow preview still passes
+   * them, so the panel stays usable there instead of losing its navigation.
+   */
+  boardCount?: number;
+  onOpenBoards?: () => void;
+  presentCount?: number;
+  onOpenPresents?: () => void;
+  scheduleCount?: number;
+  onOpenSchedules?: () => void;
   /**
    * 提交改名。**只在用户确认时调用**（Enter 或失焦且有改动）；
    * Escape 与空白输入都只结束编辑，不发请求——一个空名字不该写进日志。
@@ -77,12 +79,12 @@ export function MorrowSidebar({
   query,
   onQueryChange,
   searchRef,
-  boardCount,
-  onOpenBoards,
-  presentCount,
-  onOpenPresents,
   onOpenPalette,
-  scheduleCount,
+  boardCount = 0,
+  onOpenBoards,
+  presentCount = 0,
+  onOpenPresents,
+  scheduleCount = 0,
   onOpenSchedules,
   onRename,
   onArchive,
@@ -193,44 +195,50 @@ export function MorrowSidebar({
         </span>
       </div>
 
-      <button
-        type="button"
-        className="sb-projects"
-        onClick={onOpenBoards}
-        title={ui('morrow.sidebar.teamsTitle')}
-      >
-        <FolderIcon />
-        <span className="sb-projects-label">{ui('morrow.sidebar.teams')}</span>
-        <span className="sb-projects-hint mo-mono" aria-hidden="true">
-          {countHint(boardCount, 'morrow.sidebar.teams.one', 'morrow.sidebar.teams.many', 'morrow.sidebar.teams.none')}
-        </span>
-      </button>
+      {onOpenBoards === undefined ? null : (
+        <button
+          type="button"
+          className="sb-projects"
+          onClick={onOpenBoards}
+          title={ui('morrow.sidebar.teamsTitle')}
+        >
+          <FolderIcon />
+          <span className="sb-projects-label">{ui('morrow.sidebar.teams')}</span>
+          <span className="sb-projects-hint mo-mono" aria-hidden="true">
+            {countHint(boardCount, 'morrow.sidebar.teams.one', 'morrow.sidebar.teams.many', 'morrow.sidebar.teams.none')}
+          </span>
+        </button>
+      )}
 
-      <button
-        type="button"
-        className="sb-projects"
-        onClick={onOpenPresents}
-        title={ui('morrow.sidebar.presentsTitle')}
-      >
-        <FolderIcon />
-        <span className="sb-projects-label">{ui('morrow.sidebar.presents')}</span>
-        <span className="sb-projects-hint mo-mono" aria-hidden="true">
-          {countHint(presentCount, 'morrow.sidebar.presents.one', 'morrow.sidebar.presents.many', 'morrow.sidebar.presents.none')}
-        </span>
-      </button>
+      {onOpenPresents === undefined ? null : (
+        <button
+          type="button"
+          className="sb-projects"
+          onClick={onOpenPresents}
+          title={ui('morrow.sidebar.presentsTitle')}
+        >
+          <FolderIcon />
+          <span className="sb-projects-label">{ui('morrow.sidebar.presents')}</span>
+          <span className="sb-projects-hint mo-mono" aria-hidden="true">
+            {countHint(presentCount, 'morrow.sidebar.presents.one', 'morrow.sidebar.presents.many', 'morrow.sidebar.presents.none')}
+          </span>
+        </button>
+      )}
 
-      <button
-        type="button"
-        className="sb-projects"
-        onClick={onOpenSchedules}
-        title={ui('morrow.sidebar.schedulesTitle')}
-      >
-        <FolderIcon />
-        <span className="sb-projects-label">{ui('morrow.sidebar.schedules')}</span>
-        <span className="sb-projects-hint mo-mono" aria-hidden="true">
-          {countHint(scheduleCount, 'morrow.sidebar.schedules.one', 'morrow.sidebar.schedules.many', 'morrow.sidebar.schedules.none')}
-        </span>
-      </button>
+      {onOpenSchedules === undefined ? null : (
+        <button
+          type="button"
+          className="sb-projects"
+          onClick={onOpenSchedules}
+          title={ui('morrow.sidebar.schedulesTitle')}
+        >
+          <FolderIcon />
+          <span className="sb-projects-label">{ui('morrow.sidebar.schedules')}</span>
+          <span className="sb-projects-hint mo-mono" aria-hidden="true">
+            {countHint(scheduleCount, 'morrow.sidebar.schedules.one', 'morrow.sidebar.schedules.many', 'morrow.sidebar.schedules.none')}
+          </span>
+        </button>
+      )}
 
       <nav className="sb-nav" aria-label={ui('morrow.sidebar.nav')}>
         {groups.length === 0 ? (

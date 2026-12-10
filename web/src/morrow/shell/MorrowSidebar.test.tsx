@@ -20,13 +20,7 @@ function props(overrides: Record<string, unknown> = {}) {
     query: "",
     onQueryChange: () => undefined,
     searchRef,
-    boardCount: 0,
-    onOpenBoards: () => undefined,
-    presentCount: 0,
-    onOpenPresents: () => undefined,
     onOpenPalette: () => undefined,
-    scheduleCount: 0,
-    onOpenSchedules: () => undefined,
     onRename: () => undefined,
     onArchive: () => undefined,
     onDelete: () => undefined,
@@ -170,6 +164,16 @@ describe('MorrowSidebar inline rename', () => {
     });
     expect(onRename).not.toHaveBeenCalled();
     expect(view.container.querySelector(".sb-session-main")?.textContent).toBe(current);
+    view.unmount();
+  });
+
+  it('keeps team, delivery and schedule shortcuts out of the general workspace', () => {
+    const view = mount(<MorrowSidebar {...props()} />);
+    const text = view.container.textContent ?? '';
+    expect(text).not.toContain('团队');
+    expect(text).not.toContain('交付');
+    expect(text).not.toContain('定时任务');
+    expect(view.container.querySelectorAll('.sb-projects')).toHaveLength(0);
     view.unmount();
   });
 

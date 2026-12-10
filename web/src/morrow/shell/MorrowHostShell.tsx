@@ -17,21 +17,9 @@ import { MorrowComposer } from '../conversation/MorrowComposer';
 import type { ProviderCatalog } from '../../api/providers/models';
 import type { ModelSwitchReply, ProviderEffortReply } from '../../api/providers/providers';
 import { MorrowGit } from '../workspace/MorrowGit';
-import { MorrowProjects } from '../workspace/MorrowProjects';
 import { MorrowSearch } from '../workspace/MorrowSearch';
 import { MorrowCheckpoints } from '../workspace/MorrowCheckpoints';
 import { MorrowTerminal } from '../workspace/MorrowTerminal';
-import { MorrowPresents } from '../delivery/MorrowPresents';
-import { MorrowTodos } from '../work/MorrowTodos';
-import { MorrowProgress } from '../work/MorrowProgress';
-import { MorrowGoal } from '../work/MorrowGoal';
-import { MorrowBoards } from '../work/MorrowBoards';
-import { MorrowSkills } from '../work/MorrowSkills';
-import { MorrowSuperAgent } from '../work/MorrowSuperAgent';
-import { MorrowMemory } from '../memory/MorrowMemory';
-import { MorrowSchedules } from '../memory/MorrowSchedules';
-import { MorrowFind } from './MorrowFind';
-import { MorrowHostDetails } from './MorrowHostDetails';
 import { PlanPanel, PlanStrip } from '../../components/goals/PlanPanel';
 import type { MorrowShellModel } from '../shared/types';
 import {
@@ -201,41 +189,12 @@ function panelContent(
           <PlanPanel plan={model.planDetail ?? null} />
         </div>
       );
-    case 'details':
-      return (
-        <MorrowHostDetails
-          sessionId={model.activeSessionId}
-          toolNames={model.toolNames ?? []}
-        />
-      );
     case 'git':
       return <MorrowGit model={model} onClose={onClose} />;
-    case 'projects':
-      return <MorrowProjects model={model} onClose={onClose} />;
     case 'search':
       return <MorrowSearch model={model} onClose={onClose} />;
-    case 'presents':
-      return <MorrowPresents presents={model.presents} onClose={onClose} />;
-    case 'todos':
-      return <MorrowTodos model={model} onClose={onClose} />;
-    case 'progress':
-      return <MorrowProgress sessionId={model.activeSessionId} onClose={onClose} />;
     case 'checkpoints':
       return <MorrowCheckpoints model={model} onClose={onClose} />;
-    case 'memory':
-      return <MorrowMemory workspace={model.workspace} onClose={onClose} />;
-    case 'schedules':
-      return <MorrowSchedules schedules={model.schedules} onClose={onClose} />;
-    case 'boards':
-      return <MorrowBoards boards={model.boards} onClose={onClose} />;
-    case 'skills':
-      return <MorrowSkills onClose={onClose} />;
-    case 'goal':
-      return <MorrowGoal model={model} onClose={onClose} />;
-    case 'find':
-      return <MorrowFind model={model} onClose={onClose} />;
-    case 'superagent':
-      return <MorrowSuperAgent sessionId={model.activeSessionId} onClose={onClose} />;
     case 'terminal':
       return <MorrowTerminal model={model} onClose={onClose} />;
   }
@@ -536,21 +495,14 @@ export function MorrowHostShell({
 
   const toggleRight = useCallback(() => {
     if (compact) {
-      setMobilePanel((current) => current ?? layout.right[0] ?? 'git');
+      setMobilePanel((current) => current ?? layout.right[0] ?? 'files');
       return;
     }
     commitLayout((current) => {
-      if (current.right.length === 0) return openHostPanel(current, 'git');
+      if (current.right.length === 0) return openHostPanel(current, 'files');
       return setHostDockOpen(current, 'right', !current.rightOpen);
     });
   }, [compact, layout.right]);
-
-  const toggleBottom = useCallback(() => {
-    commitLayout((current) => {
-      if (current.bottom.length === 0) return openHostPanel(current, 'terminal');
-      return setHostDockOpen(current, 'bottom', !current.bottomOpen);
-    });
-  }, []);
 
   const beginResize = useCallback(
     (dock: HostDock | 'left', event: ReactPointerEvent<HTMLDivElement>) => {
@@ -687,13 +639,7 @@ export function MorrowHostShell({
               query={query}
               onQueryChange={setQuery}
               searchRef={searchRef}
-              boardCount={model.boards.length}
-              onOpenBoards={() => open('boards')}
-              presentCount={model.presents.length}
-              onOpenPresents={() => open('presents')}
               onOpenPalette={() => setPaletteOpen(true)}
-              scheduleCount={model.schedules.length}
-              onOpenSchedules={() => open('schedules')}
               onRename={onRenameSession}
               onArchive={onArchiveSession}
               onDelete={onDeleteSession}
@@ -726,7 +672,9 @@ export function MorrowHostShell({
                 aria-expanded={menuOpen}
               >
                 {ui('morrow.host.panel')}
-                <span className="mo-host-count mo-mono">{layout.right.length + layout.bottom.length}</span>
+                {layout.right.length + layout.bottom.length === 0 ? null : (
+                  <span className="mo-host-count mo-mono">{layout.right.length + layout.bottom.length}</span>
+                )}
               </button>
               <button
                 type="button"
@@ -736,24 +684,6 @@ export function MorrowHostShell({
               >
                 {ui('morrow.host.reset')}
               </button>
-              <span className="mo-host-dock-switches mo-host-desktop-only">
-                <button
-                  type="button"
-                  className={'mo-host-dock-switch' + (layout.rightOpen && layout.right.length > 0 ? ' is-on' : '')}
-                  onClick={toggleRight}
-                  aria-pressed={layout.rightOpen && layout.right.length > 0}
-                >
-                  {ui('morrow.host.right')}
-                </button>
-                <button
-                  type="button"
-                  className={'mo-host-dock-switch' + (layout.bottomOpen && layout.bottom.length > 0 ? ' is-on' : '')}
-                  onClick={toggleBottom}
-                  aria-pressed={layout.bottomOpen && layout.bottom.length > 0}
-                >
-                  {ui('morrow.host.bottom')}
-                </button>
-              </span>
             </div>
 
             {menuOpen ? (

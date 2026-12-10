@@ -17,8 +17,6 @@ import type { Row, ToolRow } from '../../state/transcript/rows';
 import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 import { SessionStore } from '../../state/session/sessionStore';
 import { lastFailedTurn, type FailedTurn } from '../../state/session/retryTurn';
-import { currentRound } from '../../api/delivery/goal';
-import { workerState } from '../../api/collaboration/teams';
 import { sessionStatus } from '../../state/session/sessionStatus';
 import { listDir, readFile, type DirListing, type FileEntry, type FileText } from '../../api/workspace/workbench';
 import type { ApprovalDecision, PendingApproval } from '../../api/core/types';
@@ -586,117 +584,6 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
   const read = useCallback(() => (store === null ? null : store.getSnapshot()), [store]);
   const state = useSyncExternalStore(subscribe, read, read);
 
-  // 目标：日志里三行 goal/* 折出来的事实，读一次。不随每次 tick 重读——
-  // 它只在写 goal 的那些 turn 里变，而 turn 结束会带一次重同步。
-  const [goal, setGoal] = useState<MorrowGoal | null>(null);
-  useEffect(() => {
-    if (sessionId === null) return undefined;
-    let live = true;
-    api.getGoal(sessionId).then(
-      (value) => {
-        if (!live) return;
-        setGoal(
-          value === null
-            ? null
-            : {
-                text: value.text,
-                status: value.status,
-                // rounds 数的是 continuation；goal/created 已经花掉第 1 轮。
-                round: currentRound(value),
-                maxRounds: value.maxRounds,
-              },
-        );
-      },
-      () => {
-        // 读不到目标不该把会话界面拖垮：徽记不显示，其余照常。
-        if (live) setGoal(null);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [api, sessionId, state?.lastSeq]);
-
-  // 团队工作板：这台机器上跑过哪些 team run。读一次即可——它只在跑团队时变。
-  const [boards, setBoards] = useState<readonly MorrowBoard[]>([]);
-  useEffect(() => {
-    let live = true;
-    api.teams().then(
-      (report) => {
-        if (!live) return;
-        setBoards(
-          report.boards.map((board) => ({
-            board: board.board,
-            team: board.team,
-            createdAt: board.createdAt,
-            tasks: board.tasks,
-            workers: board.workers.map((worker) => ({
-              name: worker.name,
-              state: workerState(worker),
-              note: worker.note,
-            })),
-            diagnostics: board.diagnostics,
-          })),
-        );
-      },
-      () => {
-        // 读不到就是没跑过（或读坏了）；空板比错误横幅诚实。
-        if (live) setBoards([]);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [api]);
-
-  // 交付清单：模型用 present 交给操作者的文件，读的是 presented.jsonl。
-  const [presents, setPresents] = useState<readonly MorrowPresent[]>([]);
-  useEffect(() => {
-    let live = true;
-    api.presents().then(
-      (report) => {
-        if (!live) return;
-        setPresents(report.presents);
-      },
-      () => {
-        // 读不到就是没有交过；空清单比错误横幅诚实。
-        if (live) setPresents([]);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [api]);
-
-  // 定时任务：这台机器上排过什么。它不随会话变，读一次即可。
-  const [schedules, setSchedules] = useState<readonly MorrowSchedule[]>([]);
-  useEffect(() => {
-    let live = true;
-    api.schedules().then(
-      (report) => {
-        if (!live) return;
-        setSchedules(
-          report.tasks.map((task) => ({
-            id: task.id,
-            rule: task.rule,
-            prompt: task.prompt,
-            nextMs: task.nextMs,
-            lastRunMs: task.lastRunMs,
-            runs: task.runs,
-            diagnostics: report.diagnostics,
-          })),
-        );
-      },
-      () => {
-        // 读不到就是没排过（或读坏了）；空列表比错误横幅诚实。
-        if (live) setSchedules([]);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [api]);
-
   if (store === null || state === null || sessionId === null) return null;
   const base = adapt({
     sessionId,
@@ -711,10 +598,6 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
     sessions: nav,
     canvasOpen,
     canvasDocument,
-    goal,
-    boards,
-    presents,
-    schedules,
     turnChanges: state.turnChanges,
     agentWrite: state.agentWrite,
     toolNames: state.toolNames,
