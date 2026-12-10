@@ -23,6 +23,8 @@
 | `07-golden-server-ping-control` | 服务端主动 ping，客户端必须回 pong |
 | `08-golden-server-ping-timeout` | 服务端 ping 超时后关闭连接 |
 
+`02` 的 `delta.seq` 取 [api.md](../../docs/contracts/api.md) §4.8 规定的「该 delta 所属 `assistant/message` 将要写入的 seq」，即当前最后一条持久事件 + 1。旧语料记的是最后一条持久 seq，2026-12-10 按契约对齐了这条断言。
+
 ## 用例的形状
 
 ```json

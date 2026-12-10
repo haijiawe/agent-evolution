@@ -1,6 +1,6 @@
 {
   "name": "golden_snapshot_events_delta_close",
-  "description": "Snapshot, two backlog events, advisory delta stamped with the last durable seq, clean close.",
+  "description": "Snapshot, two backlog events, advisory delta stamped with the seq its assistant message will take, clean close.",
   "sessionId": "ws-golden-0001",
   "pingIntervalMs": 30000,
   "seedEvents": [
@@ -102,7 +102,7 @@
           "protocol": 1,
           "turn": 1,
           "step": 1,
-          "seq": 6,
+          "seq": 7,
           "text": "golden reply"
         }
       ],
