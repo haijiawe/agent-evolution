@@ -211,6 +211,14 @@ describe('WorkbenchPicker', () => {
     view.unmount();
   });
 
+  it('清单过滤后，当前内置包仍显示名字而不是 slug', () => {
+    const view = render({ value: 'writing', packs: PACKS.slice(0, 1) });
+    const button = must<HTMLButtonElement>(view.container, '[data-testid="workbench-picker-button"]');
+    expect(button.textContent).toContain('写作');
+    expect(button.textContent).not.toContain('writing');
+    view.unmount();
+  });
+
   it('清单为空时说没有可用的工作台', () => {
     const view = render({ value: null, packs: [] });
     interact(() => {

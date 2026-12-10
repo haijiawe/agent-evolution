@@ -62,7 +62,7 @@ export function WorkbenchPicker({ value, packs, disabled, loading = false, error
   // 那就照实显示，不许用一句读取中把已知的事实盖回去。
   const pending = loading && !recorded;
   const currentLabel = current === null
-    ? value ?? ''
+    ? (value === null ? '' : workbenchName(value, value))
     : current.builtin
       ? workbenchName(current.slug, current.name)
       : current.name;

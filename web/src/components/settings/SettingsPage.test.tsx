@@ -436,7 +436,7 @@ describe('SettingsPage agent presets', () => {
     stubServer();
     const packs = [
       pack({ slug: 'general', name: '通用' }),
-      pack({ slug: 'writing', name: '写作' }),
+      pack({ slug: 'writing', name: '写作', builtin: false }),
       pack({ slug: 'coding', name: '编程' }),
     ];
     live = mount(<SettingsPage packs={packs} onBack={() => undefined} />);
@@ -659,6 +659,7 @@ describe('SettingsPage workbenches', () => {
         onBack={() => undefined}
         packs={[
           pack({ slug: 'general', name: '通用', emoji: '🧭', tools: ['*'], deny: ['shell'] }),
+          pack({ slug: 'chat', name: '对话' }),
           pack({
             slug: 'writing',
             name: '写作',
@@ -690,6 +691,9 @@ describe('SettingsPage workbenches', () => {
     expect(cards[1]?.textContent).toContain('editor、preview');
     expect(cards[1]?.textContent).toContain('2 个：fs_read、fs_write');
     expect(cards[1]?.querySelector('[data-testid="settings-pack-kind"]')?.textContent).toBe('自定义');
+    const hidden = container.querySelector('[data-testid="settings-packs-hidden"]');
+    expect(hidden?.textContent).toContain('1 个内置工作台');
+    expect(hidden?.textContent).toContain('chat');
     expect(container.textContent ?? '').toContain('提示词正文不在这里发布');
     expect(container.textContent ?? '').toContain('切换工作台在会话头部做');
     expect(container.textContent ?? '').toContain('这里是清单，不是开关');

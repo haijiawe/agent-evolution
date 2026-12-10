@@ -17,6 +17,7 @@ import { lastFailedTurn } from '../../state/session/retryTurn';
 import { dismissedTurn, dismissTurn } from '../../state/session/attention';
 import { preferencesStore } from '../../state/preferences/preferences';
 import type { WorkbenchesStore } from '../../state/workspace/workbenches';
+import { visibleWorkbenches } from '../../state/workspace/workbenchPolicy';
 import type { SessionUtilityPanel } from './SessionUtilities';
 import { ApprovalDialog } from './approvals/ApprovalDialog';
 import { CapabilityPanel } from './panels/CapabilityPanel';
@@ -951,7 +952,7 @@ export function SessionView({
         title={headerTitle}
         status={headerStatus(state)}
         workbench={workbench}
-        packs={wb.packs}
+        packs={visibleWorkbenches(wb.packs)}
         model={state.session?.model ?? ''}
         loading={detailLoading}
         switching={wb.switching}

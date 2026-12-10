@@ -23,12 +23,14 @@ import { MorrowTerminal } from '../workspace/MorrowTerminal';
 import { BrowserPanel } from '../../components/dock/BrowserPanel';
 import { PlanPanel, PlanStrip } from '../../components/goals/PlanPanel';
 import type { MorrowShellModel } from '../shared/types';
+import { readBrowserUrl } from '../../state/workspace/browser';
 import {
   HOST_PANEL_IDS,
   HOST_PANELS,
   HOST_PRESET_LABEL_KEYS,
   HOST_PRESET_ORDER,
   HOST_SIZE_LIMITS,
+  HOST_STORAGE_KEY,
   applyHostPreset,
   clampHostSize,
   closeHostPanel,
@@ -145,6 +147,30 @@ function browserStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * 第一次进入 Coding 时，只有「没有保存过宿主布局」且这个会话已经留下过浏览器
+ * 地址」才把预览放在前面。没有地址时不抢文件页，避免每次打开都是一个空 iframe；
+ * 有地址时不把用户上一次看过的页面藏到第三个标签里。
+ */
+function initialHostLayout(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null,
+  model: MorrowShellModel,
+): HostLayoutState {
+  const fallback: HostPreset = model.workbench === 'coding' ? 'coding' : 'general';
+  const layout = loadHostLayout(storage, fallback);
+  if (storage === null || model.workbench !== 'coding' || model.activeSessionId === null) {
+    return layout;
+  }
+  try {
+    if (storage.getItem(HOST_STORAGE_KEY) !== null) return layout;
+  } catch {
+    return layout;
+  }
+  if (!layout.right.includes('preview')) return layout;
+  if (readBrowserUrl(model.activeSessionId) === null) return layout;
+  return { ...layout, activeRight: 'preview', rightOpen: true };
 }
 
 function panelLabel(id: HostPanelId): string {
@@ -325,7 +351,7 @@ export function MorrowHostShell({
 }: MorrowHostShellProps): JSX.Element {
   const storage = useMemo(browserStorage, []);
   const [layout, setLayoutState] = useState<HostLayoutState>(() =>
-    loadHostLayout(storage, model.workbench === 'coding' ? 'coding' : 'general'),
+    initialHostLayout(storage, model),
   );
   // 布局命令可能在同一帧里连续发出（页面脚本、拖拽、菜单都算）。用 ref 先记下
   // 计算后的状态，getState 才不会读到上一帧；React 的 setState 仍然只用于渲染。
@@ -347,8 +373,15 @@ export function MorrowHostShell({
     appliedWorkbench.current = pack;
     const current = layoutRef.current;
     if (current.preset !== 'general' || current.right.length > 0 || current.bottom.length > 0) return;
-    if (pack === 'coding') commitLayout((state) => applyHostPreset(state, 'coding'));
-  }, [model.workbench, commitLayout]);
+    if (pack === 'coding') {
+      const wantsPreview =
+        model.activeSessionId !== null && readBrowserUrl(model.activeSessionId) !== null;
+      commitLayout((state) => {
+        const next = applyHostPreset(state, 'coding');
+        return wantsPreview ? { ...next, activeRight: 'preview' } : next;
+      });
+    }
+  }, [model.workbench, model.activeSessionId, commitLayout]);
   const [compact, setCompact] = useState(readCompact);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);

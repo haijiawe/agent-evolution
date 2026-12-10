@@ -18,6 +18,12 @@ export interface PacksListProps {
    * 进程自己现答的，读者要能分辨。
    */
   source?: string;
+  /**
+   * Built-ins the product does not expose as new starting points. The list
+   * still has to say they exist: hiding them silently would make the catalog
+   * look smaller than the server's answer.
+   */
+  hidden?: readonly string[];
 }
 
 /** 工具范围的一行话。单个 "*" 是协议里的「这个构建提供的全部工具」，不能打印成通配符。 */
@@ -70,12 +76,20 @@ function PackCard({ pack }: { pack: WorkbenchInfo }) {
   );
 }
 
-export function PacksList({ packs, source }: PacksListProps) {
+export function PacksList({ packs, source, hidden = [] }: PacksListProps) {
   const sourceNote =
     source === undefined ? null : (
       <p className="settings-note" data-testid="settings-packs-source">{ui('ui.64b3b59a15')}{source}。
       </p>
     );
+  const hiddenNote = hidden.length === 0 ? null : (
+    <p className="settings-note" data-testid="settings-packs-hidden">
+      {ui('settings.workbenches.hidden', {
+        v1: String(hidden.length),
+        v2: hidden.join('、'),
+      })}
+    </p>
+  );
   if (packs.length === 0) {
     // 「还没读到清单」只说一个事实：手上这份是空的。没传清单、传了个空数组、请求
     // 还没回来，都落到这里——这三种情况下页面都不该摆出一副「服务器上一个包都没有」的
@@ -83,6 +97,7 @@ export function PacksList({ packs, source }: PacksListProps) {
     return (
       <div>
         {sourceNote}
+        {hiddenNote}
         <p className="settings-note" data-testid="settings-packs-empty">{ui('ui.0dbe9a2fc8')}</p>
       </div>
     );
@@ -92,6 +107,7 @@ export function PacksList({ packs, source }: PacksListProps) {
   return (
     <div className="settings-packs" data-testid="settings-packs">
       {sourceNote}
+      {hiddenNote}
       <div className="settings-group-title">{ui('ui.25a2334f16')}{builtin.length}{ui('ui.21c203e47d')}</div>
       {builtin.length === 0 ? (
         <p className="settings-note">{ui('ui.c4a112a07f')}</p>

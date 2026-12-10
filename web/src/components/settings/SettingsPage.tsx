@@ -28,6 +28,7 @@ import type { Health, WorkbenchInfo } from '../../api/core/types';
 import type { CapabilityReport } from '../../api/control/capabilities';
 import type { ProviderReport } from '../../api/providers/providers';
 import { preferencesStore } from '../../state/preferences/preferences';
+import { isPrimaryWorkbench, visibleWorkbenches } from '../../state/workspace/workbenchPolicy';
 import {
   BUSY_ENTER_MODES,
   LINK_OPENINGS,
@@ -450,6 +451,10 @@ export function SettingsPage({
   };
 
   const shownPacks = packs ?? catalog.packs;
+  const visiblePacks = visibleWorkbenches(shownPacks);
+  const hiddenBuiltins = shownPacks
+    .filter((pack) => pack.builtin && !isPrimaryWorkbench(pack))
+    .map((pack) => pack.slug);
   const shownPacksLoading = packs === undefined && catalog.loading;
   const shownPacksError = packs === undefined ? catalog.error : packsError ?? null;
   const retryShownPacks = (): void => {
@@ -941,7 +946,7 @@ export function SettingsPage({
               active={activeSection === 'presets'}
             >
               <AgentPresetsSection
-                packs={shownPacks}
+                packs={visiblePacks}
                 loading={shownPacksLoading}
                 error={shownPacksError}
                 onRetry={retryShownPacks}
@@ -973,7 +978,11 @@ export function SettingsPage({
                     )}
                   </div>
                 ) : (
-                  <PacksList packs={packs} source={ui("dyn.90d98b6a10", { v1: String(packs.length) })} />
+                  <PacksList
+                    packs={visiblePacks}
+                    hidden={hiddenBuiltins}
+                    source={ui("dyn.90d98b6a10", { v1: String(packs.length) })}
+                  />
                 )
               ) : catalog.loading && catalog.packs.length === 0 ? (
                 <p className="settings-note" data-testid="settings-packs-loading">{ui('ui.f950213ab7')}</p>
@@ -992,7 +1001,7 @@ export function SettingsPage({
                   </div>
                 </div>
               ) : (
-                <PacksList packs={shownPacks} source={ui('ui.67a3a784ab')} />
+                <PacksList packs={visiblePacks} hidden={hiddenBuiltins} source={ui('ui.67a3a784ab')} />
               )}
             </SectionShell>
 

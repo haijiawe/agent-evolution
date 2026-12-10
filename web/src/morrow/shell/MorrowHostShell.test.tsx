@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MorrowHostShell } from './MorrowHostShell';
 import { DEMO_PRIMARY_ID, demoModel } from '../shared/demo';
+import { writeBrowserUrl } from '../../state/workspace/browser';
 import { interact, mount } from '../../test/render';
 
 function mountHost(retryPrompt: Parameters<typeof MorrowHostShell>[0]['retryPrompt']) {
@@ -112,6 +113,56 @@ describe('MorrowHostShell retry prompt', () => {
     interact(() => preview?.click());
     expect(view.container.querySelector('[data-testid="browser-panel"]')).not.toBeNull();
     expect(view.container.textContent).toContain('127.0.0.1:5173');
+    view.unmount();
+    window.localStorage.clear();
+  });
+
+  it('opens the preview first for a Coding session that already has an address', () => {
+    window.localStorage.clear();
+    writeBrowserUrl(DEMO_PRIMARY_ID, 'http://127.0.0.1:5173/');
+    const view = mount(
+      <MorrowHostShell
+        model={{ ...demoModel(DEMO_PRIMARY_ID), workbench: 'coding' }}
+        onNewSession={() => {}}
+        onOpenSession={() => {}}
+        onOpenSettings={() => {}}
+        onLeave={() => {}}
+        onSend={() => Promise.resolve(true)}
+        onStop={() => Promise.resolve(true)}
+        onRenameSession={() => {}}
+        onArchiveSession={() => {}}
+        onDeleteSession={() => {}}
+      />,
+    );
+    const active = view.container.querySelector('.mo-host-tab.is-active');
+    expect(active?.textContent).toContain('浏览器预览');
+    expect(view.container.querySelector('[data-testid="browser-panel"]')).not.toBeNull();
+    view.unmount();
+    window.localStorage.clear();
+  });
+
+  it('moves a live Coding session to preview when the demo shell gives way', () => {
+    window.localStorage.clear();
+    writeBrowserUrl(DEMO_PRIMARY_ID, 'http://127.0.0.1:5173/');
+    const host = (model: ReturnType<typeof demoModel>) => (
+      <MorrowHostShell
+        model={model}
+        onNewSession={() => {}}
+        onOpenSession={() => {}}
+        onOpenSettings={() => {}}
+        onLeave={() => {}}
+        onSend={() => Promise.resolve(true)}
+        onStop={() => Promise.resolve(true)}
+        onRenameSession={() => {}}
+        onArchiveSession={() => {}}
+        onDeleteSession={() => {}}
+      />
+    );
+    const view = mount(host(demoModel(DEMO_PRIMARY_ID)));
+    view.rerender(host({ ...demoModel(DEMO_PRIMARY_ID), workbench: 'coding' }));
+    const active = view.container.querySelector('.mo-host-tab.is-active');
+    expect(active?.textContent).toContain('浏览器预览');
+    expect(view.container.querySelector('[data-testid="browser-panel"]')).not.toBeNull();
     view.unmount();
     window.localStorage.clear();
   });
