@@ -20,6 +20,7 @@ import { MorrowGit } from '../workspace/MorrowGit';
 import { MorrowSearch } from '../workspace/MorrowSearch';
 import { MorrowCheckpoints } from '../workspace/MorrowCheckpoints';
 import { MorrowTerminal } from '../workspace/MorrowTerminal';
+import { BrowserPanel } from '../../components/dock/BrowserPanel';
 import { PlanPanel, PlanStrip } from '../../components/goals/PlanPanel';
 import type { MorrowShellModel } from '../shared/types';
 import {
@@ -69,6 +70,16 @@ function HostFilesEmpty(): JSX.Element {
     <div className="mo-host-files-empty">
       <p className="mo-host-files-empty-title">{ui('morrow.host.files.empty')}</p>
       <p className="mo-host-files-empty-note">{ui('morrow.host.files.emptyNote')}</p>
+    </div>
+  );
+}
+
+/** 预览面板的空态：地址历史按会话保存，没有会话就没有可归属的页面。 */
+function HostPreviewEmpty(): JSX.Element {
+  return (
+    <div className="mo-host-files-empty">
+      <p className="mo-host-files-empty-title">{ui('morrow.host.preview.empty')}</p>
+      <p className="mo-host-files-empty-note">{ui('morrow.host.preview.emptyNote')}</p>
     </div>
   );
 }
@@ -195,6 +206,13 @@ function panelContent(
       return <MorrowSearch model={model} onClose={onClose} />;
     case 'checkpoints':
       return <MorrowCheckpoints model={model} onClose={onClose} />;
+    case 'preview':
+      if (model.activeSessionId === null) return <HostPreviewEmpty />;
+      return (
+        <div className="mo-host-preview">
+          <BrowserPanel sessionId={model.activeSessionId} />
+        </div>
+      );
     case 'terminal':
       return <MorrowTerminal model={model} onClose={onClose} />;
   }

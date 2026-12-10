@@ -56,6 +56,7 @@ describe('morrowHostLayout', () => {
       'git',
       'search',
       'checkpoints',
+      'preview',
       'terminal',
     ]);
   });
@@ -102,7 +103,7 @@ describe('morrowHostLayout', () => {
 
   it('applies the two product presets as complete layouts', () => {
     const coding = applyHostPreset(state(), 'coding');
-    expect(coding.right).toEqual(['files', 'git']);
+    expect(coding.right).toEqual(['files', 'git', 'preview']);
     expect(coding.bottom).toEqual(['terminal']);
     expect(coding.activeRight).toBe('files');
     expect(coding.activeBottom).toBe('terminal');
@@ -136,7 +137,7 @@ describe('morrowHostLayout', () => {
     const storage = new MemoryStorage();
     const coding = loadHostLayout(storage, 'coding');
     expect(coding.preset).toBe('coding');
-    expect(coding.right).toEqual(['files', 'git']);
+    expect(coding.right).toEqual(['files', 'git', 'preview']);
     expect(coding.bottom).toEqual(['terminal']);
     expect(coding.rightOpen).toBe(true);
     expect(coding.bottomOpen).toBe(true);
@@ -148,7 +149,7 @@ describe('morrowHostLayout', () => {
     saveHostLayout(storage, layout);
     expect(storage.getItem(HOST_STORAGE_KEY)).toBe(serializeHostLayout(layout));
     const loaded = loadHostLayout(storage);
-    expect(loaded.right).toEqual(['files', 'git']);
+    expect(loaded.right).toEqual(['files', 'git', 'preview']);
     expect(loaded.bottom).toEqual(['terminal']);
     expect(loaded.activeRight).toBe('files');
     expect(loaded.preset).toBe('coding');
@@ -167,5 +168,32 @@ describe('morrowHostLayout', () => {
     expect(dirty.bottom).toEqual(['terminal']);
     expect(dirty.activeRight).toBe('git');
     expect(dirty.activeBottom).toBe('terminal');
+
+    // A Coding layout saved before the preview panel existed gains the new tab;
+    // a custom layout keeps exactly what the reader arranged.
+    const oldCoding = normalizeHostLayout({
+      v: 2,
+      right: ['files', 'git'],
+      bottom: ['terminal'],
+      activeRight: 'files',
+      activeBottom: 'terminal',
+      rightOpen: true,
+      bottomOpen: true,
+      preset: 'coding',
+      sizes: { left: 248, right: 420, bottom: 190 },
+    });
+    expect(oldCoding.right).toEqual(['files', 'git', 'preview']);
+    const oldCustom = normalizeHostLayout({
+      v: 2,
+      right: ['files', 'git'],
+      bottom: ['terminal'],
+      activeRight: 'files',
+      activeBottom: 'terminal',
+      rightOpen: true,
+      bottomOpen: true,
+      preset: 'custom',
+      sizes: { left: 248, right: 420, bottom: 190 },
+    });
+    expect(oldCustom.right).toEqual(['files', 'git']);
   });
 });

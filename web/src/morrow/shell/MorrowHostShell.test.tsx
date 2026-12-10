@@ -98,4 +98,21 @@ describe('MorrowHostShell retry prompt', () => {
     expect(view.container.textContent).not.toContain('交付清单');
     view.unmount();
   });
+
+  it('opens the browser preview from the panel menu', () => {
+    window.localStorage.clear();
+    const view = mountHost(null);
+    const menu = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (node) => node.textContent?.trim() === '面板' && node.classList.contains('mo-host-desktop-only'),
+    );
+    interact(() => menu?.click());
+    const preview = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (node) => node.textContent?.includes('浏览器预览'),
+    );
+    interact(() => preview?.click());
+    expect(view.container.querySelector('[data-testid="browser-panel"]')).not.toBeNull();
+    expect(view.container.textContent).toContain('127.0.0.1:5173');
+    view.unmount();
+    window.localStorage.clear();
+  });
 });

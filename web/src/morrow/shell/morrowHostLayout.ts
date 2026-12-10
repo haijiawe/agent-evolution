@@ -16,6 +16,7 @@ export type HostPanelId =
   | 'git'
   | 'search'
   | 'checkpoints'
+  | 'preview'
   | 'terminal';
 
 export type HostPreset = 'general' | 'coding';
@@ -37,6 +38,7 @@ export const HOST_PANELS: readonly HostPanelMeta[] = [
   { id: 'git', labelKey: 'morrow.git.title', glyph: '◆', defaultDock: 'right' },
   { id: 'search', labelKey: 'morrow.search.title', glyph: '⌕', defaultDock: 'right' },
   { id: 'checkpoints', labelKey: 'morrow.checkpoints.title', glyph: '⚑', defaultDock: 'right' },
+  { id: 'preview', labelKey: 'morrow.host.preview', glyph: '◫', defaultDock: 'right' },
   { id: 'terminal', labelKey: 'morrow.terminal.title', glyph: '❯', defaultDock: 'bottom' },
 ];
 
@@ -109,7 +111,7 @@ export const HOST_PRESETS: Record<HostPreset, {
     activeBottom: null,
   },
   coding: {
-    right: ['files', 'git'],
+    right: ['files', 'git', 'preview'],
     bottom: ['terminal'],
     activeRight: 'files',
     activeBottom: 'terminal',
@@ -207,6 +209,10 @@ export function normalizeHostLayout(raw: unknown, fallback: HostPreset = 'genera
   const preset = HOST_PRESET_ORDER.includes(record['preset'] as HostPreset)
     ? (record['preset'] as HostPreset)
     : 'custom';
+  // v2 的 Coding 布局是在 preview 面板存在之前保存的。补上它，老用户不用
+  // 先打开面板菜单才能看到第七个面板；自定义布局不碰，避免把用户主动关掉
+  // 的标签又塞回去。
+  if (preset === 'coding' && !right.includes('preview')) right.push('preview');
   return {
     right,
     bottom,

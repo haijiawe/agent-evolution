@@ -630,6 +630,21 @@
   display: none;
 }
 
+/* 预览页复用经典界面的 BrowserPanel；它自己按 100% 高画，宿主这里只保证
+   外层是真正的 flex 高度，不让 iframe 把右栏撑出滚动条。 */
+.mo-host-preview {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mo-host-preview > .browser-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
 /* 宿主已经给每个面板一条标签，面板自己的 54px 标题栏在这里是第二条标题。 */
 .mo-host-panel .mo-canvas-track {
   width: 100%;
