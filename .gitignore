@@ -27,6 +27,9 @@
 # Scratch space for probes and local experiments.
 /.cache
 
+# Caches created when vite/vitest runs from the repository root; never source.
+/node_modules/
+
 # Nothing here is generated into the source tree; if it appears, it is a mistake.
 **/dist/
 
