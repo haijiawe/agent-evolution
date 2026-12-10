@@ -25,7 +25,7 @@ use std::path::PathBuf;
 // which feature folder owns the file; moving a file means updating one path.
 //
 // chat: one turn, session log, trace, resident drain, prompt instructions, import
-#[path = "chat/chat.rs"]
+#[path = "chat/chat/mod.rs"]
 pub mod chat;
 #[path = "chat/importcmd.rs"]
 pub mod importcmd;
