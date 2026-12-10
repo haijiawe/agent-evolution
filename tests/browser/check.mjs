@@ -1146,7 +1146,7 @@ async function assertProviderPanel(cdp, timeoutMs) {
   await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'settings page');
   await clickSelector(
     cdp,
-    '[data-testid="settings-nav-provider"]',
+    '[data-testid="settings-nav-models"]',
     timeoutMs,
     'the model-line tab',
   );
@@ -1273,13 +1273,13 @@ async function assertProviderPanel(cdp, timeoutMs) {
   // answered by the CLI process, so opening them proves the browser -> server ->
   // CLI seam without mutating the temporary home: we only read.
   await cdp.evaluate(
-    `document.querySelector('[data-testid="settings-nav-capabilities"]').click(); true`,
+    `document.querySelector('[data-testid="settings-nav-plugins"]').click(); true`,
   );
   await waitForExpression(
     cdp,
-    `document.querySelector('[data-section="capabilities"]')?.hidden === false`,
+    `document.querySelector('#settings-plugins')?.hidden === false`,
     timeoutMs,
-    'the capabilities section to become active',
+    'the plugins section to become active',
   );
   await waitSelector(cdp, '.settings-capability-admin', timeoutMs, 'the capability admin panel');
   // Both blocks are collapsed by default; open them the way a reader would, so
@@ -1843,7 +1843,7 @@ async function assertDiagnostics(cdp, timeoutMs) {
   const before = await cdp.evaluate('location.hash');
   await cdp.evaluate("location.hash = '#/settings'");
   await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'settings page');
-  await clickSelector(cdp, '[data-testid="settings-nav-diagnostics"]', timeoutMs, 'diagnostics tab');
+  await clickSelector(cdp, '[data-testid="settings-nav-maintenance"]', timeoutMs, 'maintenance tab');
   await waitSelector(
     cdp,
     '[data-testid="settings-doctor-checks"], [data-testid="settings-doctor-error"]',
@@ -1879,7 +1879,7 @@ async function assertIndex(cdp, timeoutMs) {
   const before = await cdp.evaluate('location.hash');
   await cdp.evaluate("location.hash = '#/settings'");
   await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'settings page for index');
-  await clickSelector(cdp, '[data-testid="settings-nav-index"]', timeoutMs, 'index tab');
+  await clickSelector(cdp, '[data-testid="settings-nav-maintenance"]', timeoutMs, 'maintenance tab for index');
   await waitSelector(
     cdp,
     '[data-testid="settings-index-summary"], [data-testid="settings-index-missing"], [data-testid="settings-index-error"]',
@@ -2112,8 +2112,8 @@ async function assertPhone(cdp, timeoutMs) {
       })(),
     };
   })()`);
-  if (layout.tools !== 7) {
-    fail(`browser-check: phone header rendered ${layout.tools} of 7 session tools: ${JSON.stringify(layout)}`);
+  if (layout.tools !== 8) {
+    fail(`browser-check: phone header rendered ${layout.tools} of 8 session tools: ${JSON.stringify(layout)}`);
   }
   if (layout.toolsClipped.length > 0) {
     fail(`browser-check: phone header clips session tools: ${JSON.stringify(layout)}`);
@@ -2218,7 +2218,7 @@ async function assertPhone(cdp, timeoutMs) {
     timeoutMs,
     'the phone right slide-over to close and return focus',
   );
-  return 'phone 320px header wraps all seven tools; right slide-over opens and closes; composer holds the floor';
+  return 'phone 320px header wraps all eight tools; right slide-over opens and closes; composer holds the floor';
 }
 
 /**
@@ -2388,7 +2388,23 @@ async function main() {
     const navigation = await cdp.send('Page.navigate', { url: server.url });
     if (navigation.errorText) fail(`browser-check: navigation failed: ${navigation.errorText}`);
     await load;
-    await waitSelector(cdp, '[data-testid="frame-centre"]', opts.timeoutMs, 'app shell');
+    // `#/s/<id>` is the host shell now; the classic three-column frame is
+    // still reachable at `#/classic/<id>`, and the rest of this gate asserts
+    // that frame. Accept either on load so the check follows the entry route
+    // instead of pinning it, then move to the classic frame for the detailed
+    // workbench, dock and editor assertions below.
+    await waitForExpression(
+      cdp,
+      `document.querySelector('[data-testid="host-shell"], [data-testid="frame-centre"]') !== null`,
+      opts.timeoutMs,
+      'app shell',
+    );
+    if (await cdp.evaluate(`document.querySelector('[data-testid="host-shell"]') !== null`)) {
+      await cdp.evaluate(
+        `location.hash = '#/classic/' + ${JSON.stringify(server.sessionId)}; true`,
+      );
+      await waitSelector(cdp, '[data-testid="frame-centre"]', opts.timeoutMs, 'classic app shell');
+    }
 
     checks.push(await assertCookie(cdp, opts.timeoutMs));
     checks.push(await assertWebSocket(cdp, opts.timeoutMs));

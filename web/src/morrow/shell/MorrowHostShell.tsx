@@ -647,7 +647,7 @@ export function MorrowHostShell({
   const rootClass = ['morrow-root', 'mo-host-root', sidebarOpen ? 'has-drawer' : ''].filter(Boolean).join(' ');
 
   return (
-    <div className={rootClass}>
+    <div className={rootClass} data-testid="host-shell">
       <div className="mo-host">
         <MorrowTitlebar
           model={model}
