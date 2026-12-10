@@ -36,6 +36,7 @@ const READ_TIMEOUT: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A catalogue is metadata, not a transcript. One megabyte is enough for
 /// hundreds of models and keeps a hostile endpoint from pinning memory.
+#[allow(dead_code)] // read by the CLI/server; the by-path test module never builds a catalogue
 const MAX_MODEL_CATALOG_BODY: usize = 1_000_000;
 /// How many catalogue rows one answer keeps. A provider with more still gets a
 /// useful page; the caller can say it was capped instead of rendering forever.
@@ -315,6 +316,7 @@ impl Client {
     /// `{"data":[{"id":"..."}]}` yields ids with unknown context, reasoning and
     /// capabilities, not a guessed table. A non-2xx answer is an error carrying
     /// the upstream status; the caller decides how to display it.
+    #[allow(dead_code)] // called by the CLI/server, not by the by-path test module
     pub fn list_models(&self) -> Result<Vec<crate::ModelInfo>> {
         let endpoint = self.endpoint_for_request()?;
         let prefix = endpoint.path.trim_end_matches('/');
