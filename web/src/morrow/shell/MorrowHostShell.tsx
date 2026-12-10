@@ -306,7 +306,9 @@ export function MorrowHostShell({
   onDeleteSession,
 }: MorrowHostShellProps): JSX.Element {
   const storage = useMemo(browserStorage, []);
-  const [layout, setLayoutState] = useState<HostLayoutState>(() => loadHostLayout(storage));
+  const [layout, setLayoutState] = useState<HostLayoutState>(() =>
+    loadHostLayout(storage, model.workbench === 'coding' ? 'coding' : 'general'),
+  );
   // 布局命令可能在同一帧里连续发出（页面脚本、拖拽、菜单都算）。用 ref 先记下
   // 计算后的状态，getState 才不会读到上一帧；React 的 setState 仍然只用于渲染。
   const layoutRef = useRef(layout);
@@ -315,6 +317,20 @@ export function MorrowHostShell({
     layoutRef.current = next;
     setLayoutState(next);
   }, []);
+
+  // The host first paints the demo model while the live session detail is in
+  // flight. When that detail says the session started in Coding, open the
+  // coding view once — but only if the reader has not already arranged a
+  // layout of their own.
+  const appliedWorkbench = useRef<string | null>(null);
+  useEffect(() => {
+    const pack = model.workbench ?? '';
+    if (pack === '' || appliedWorkbench.current === pack) return;
+    appliedWorkbench.current = pack;
+    const current = layoutRef.current;
+    if (current.preset !== 'general' || current.right.length > 0 || current.bottom.length > 0) return;
+    if (pack === 'coding') commitLayout((state) => applyHostPreset(state, 'coding'));
+  }, [model.workbench, commitLayout]);
   const [compact, setCompact] = useState(readCompact);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);

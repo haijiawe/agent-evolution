@@ -132,6 +132,16 @@ describe('morrowHostLayout', () => {
     expect(normalizeHostLayout({ v: 99, right: ['git'] }).preset).toBe('general');
   });
 
+  it('uses the session workbench as the first-run fallback', () => {
+    const storage = new MemoryStorage();
+    const coding = loadHostLayout(storage, 'coding');
+    expect(coding.preset).toBe('coding');
+    expect(coding.right).toEqual(['files', 'git']);
+    expect(coding.bottom).toEqual(['terminal']);
+    expect(coding.rightOpen).toBe(true);
+    expect(coding.bottomOpen).toBe(true);
+  });
+
   it('round-trips through storage and drops retired panel ids', () => {
     const storage = new MemoryStorage();
     const layout = applyHostPreset(state(), 'coding');

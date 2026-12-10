@@ -76,6 +76,8 @@ export interface MorrowShellModel {
    */
   source: 'demo' | 'agent-evolution';
   workspace: string;
+  /** Capability pack the session started with; absent when the log recorded none. */
+  workbench?: string;
   version: string;
   sessions: NavSession[];
   activeSessionId: string | null;

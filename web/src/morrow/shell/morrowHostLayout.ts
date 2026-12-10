@@ -147,16 +147,16 @@ function clampSizes(sizes: Partial<HostSizes> | undefined): HostSizes {
   };
 }
 
-export function defaultHostLayout(): HostLayoutState {
-  const preset = HOST_PRESETS.general;
+export function defaultHostLayout(preset: HostPreset = 'general'): HostLayoutState {
+  const chosen = HOST_PRESETS[preset];
   return {
-    right: [...preset.right],
-    bottom: [...preset.bottom],
-    activeRight: preset.activeRight,
-    activeBottom: preset.activeBottom,
-    rightOpen: false,
-    bottomOpen: false,
-    preset: 'general',
+    right: [...chosen.right],
+    bottom: [...chosen.bottom],
+    activeRight: chosen.activeRight,
+    activeBottom: chosen.activeBottom,
+    rightOpen: preset === 'coding',
+    bottomOpen: preset === 'coding',
+    preset,
     sizes: { ...HOST_DEFAULT_SIZES },
   };
 }
@@ -181,12 +181,12 @@ function knownOrNull(value: unknown): HostPanelId | null {
 /**
  * Read a saved layout. Unknown panel ids are dropped rather than rendered as an
  * empty tab; a corrupt shell is worse than a lossy one. Version mismatch and
- * malformed JSON both fall back to Mission.
+ * malformed JSON both fall back to the caller's preset.
  */
-export function normalizeHostLayout(raw: unknown): HostLayoutState {
-  if (typeof raw !== 'object' || raw === null) return defaultHostLayout();
+export function normalizeHostLayout(raw: unknown, fallback: HostPreset = 'general'): HostLayoutState {
+  if (typeof raw !== 'object' || raw === null) return defaultHostLayout(fallback);
   const record = raw as Record<string, unknown>;
-  if (record['v'] !== HOST_STORAGE_VERSION) return defaultHostLayout();
+  if (record['v'] !== HOST_STORAGE_VERSION) return defaultHostLayout(fallback);
   const right = dedupeKnown(Array.isArray(record['right']) ? record['right'] : []);
   const bottom = dedupeKnown(Array.isArray(record['bottom']) ? record['bottom'] : []);
   // A panel cannot be in both docks; right wins because it is the older dock.
@@ -227,14 +227,17 @@ export function serializeHostLayout(state: HostLayoutState): string {
   return JSON.stringify({ v: HOST_STORAGE_VERSION, ...state });
 }
 
-export function loadHostLayout(storage: Pick<Storage, 'getItem'> | null): HostLayoutState {
-  if (storage === null) return defaultHostLayout();
+export function loadHostLayout(
+  storage: Pick<Storage, 'getItem'> | null,
+  fallback: HostPreset = 'general',
+): HostLayoutState {
+  if (storage === null) return defaultHostLayout(fallback);
   try {
     const raw = storage.getItem(HOST_STORAGE_KEY);
-    if (raw === null || raw === '') return defaultHostLayout();
-    return normalizeHostLayout(JSON.parse(raw) as unknown);
+    if (raw === null || raw === '') return defaultHostLayout(fallback);
+    return normalizeHostLayout(JSON.parse(raw) as unknown, fallback);
   } catch {
-    return defaultHostLayout();
+    return defaultHostLayout(fallback);
   }
 }
 

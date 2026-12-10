@@ -56,6 +56,8 @@ export interface AdapterInput {
   rows: readonly Row[];
   title: string;
   workspace: string;
+  /** The session's starting pack; absent is a fact, not an empty string. */
+  workbench?: string;
   model: string;
   version: string;
   sessions: readonly AdapterSession[];
@@ -386,6 +388,7 @@ export function adapt(input: AdapterInput): MorrowShellModel {
   return {
     source: 'agent-evolution',
     workspace: input.workspace,
+    workbench: input.workbench ?? '',
     version: input.version,
     sessions: sessionsToNav(input.sessions),
     activeSessionId: input.sessionId,
@@ -593,6 +596,7 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
     rows: state.rows,
     title: state.session?.title ?? '',
     workspace: state.session?.workspace ?? '',
+    workbench: state.session?.workbench ?? '',
     model: modelOverride ?? state.session?.model ?? '',
     version,
     sessions: nav,
