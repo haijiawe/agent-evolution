@@ -1,10 +1,8 @@
 # DSH 与 agent-evolution 的 Agent 层专项对比
 
-> **谱系先读**：DSH（TypeScript）→ `forge/`（DSH 的 fork，改名换皮，已删除）→ `forge-go`（Go 实现，
-> 2026-11-17 删除）→ `agent-evolution`（Go 树的 Rust 移植）。`agent-evolution` 的 `AGENTS.md`/`README.md`
-> 首句都写「Rust rewrite of a **Go** implementation」。**所以 agent-evolution 不是 DSH 的重写**，
-> 它继承的是 Go 相对 DSH 的取舍。两者 agent 逻辑不同，源于 Go 树当年的独立演化，**不是移植
-> 出错**。要按「DSH 有、agent-evolution 缺」逐项对账，看 [agent-gaps.md](agent-gaps.md)。
+> **口径先读**：DSH（TypeScript）与本树是两条独立演化的实现，不存在谁是谁的重写。两者
+> agent 逻辑不同，源于各自的设计取舍，**不是移植出错**。要按「DSH 有、本树缺」逐项对账，
+> 看 [agent-gaps.md](agent-gaps.md)。
 >
 > 范围：只对比 **Agent 执行层**——循环形态、输入队列、扩展点、请求与流记账、取消语义、
 > 子代理、团队与目标、上下文压缩。模型适配、工具清单、沙箱、UI、规模等见
@@ -22,7 +20,7 @@
 **DSH 的 agent 是一个"始终活着、可被外部改写"的状态机；agent-evolution 的 agent 是一个
 "每次调用跑完即弃、从日志重新派生"的纯函数。**
 
-这是两条各自演化出来的实现（DSH→forge-go→agent-evolution）在 agent 层的设计差，不是谁移植
+这是两条各自演化出来的实现（DSH 与本树）在 agent 层的设计差，不是谁移植
 错了谁。差别集中在：
 
 - DSH：agent 是一个**有生命周期的服务**。它常驻、有 phase、有可插拔的输入队列、

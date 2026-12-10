@@ -1,10 +1,10 @@
 # docs —— 这里有什么，以及先读哪一篇
 
-这棵树是 `agent-evolution`，一个 Rust 实现：二十六个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：39 个事件用例、57 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立，并且是在 Go 树于 2026-11-17 被删除之前拷进来的。
+这棵树是 `agent-evolution`，一个 Rust 实现：二十六个 crate 架在一条只追加的事件日志之上，[architecture.yaml](../architecture.yaml) 说明哪个 crate 可以 import 哪个，[tools/archcheck](../tools/archcheck) 在依赖边指向上层时让构建失败。冻结的东西是 [docs/contracts/](contracts/README.md)——v1 事件格式、CLI 文本、HTTP/WS 协议以及 M4–M6 的 crate 接口面——因为一个要由别的实现来遵守的承诺不能悄悄挪动。[tests/](../tests) 下的语料才是证明 Rust 读取器守住了这个承诺的东西：39 个事件用例、57 个 HTTP 用例、8 个 WS 用例、5 份 fixture 日志、`tests/golden/` 与 `crates/agent/tests/golden/` 下的 3 个 golden，以及内联在 `crates/llm/tests/openai.rs` 里的 SSE 转录——全部语言中立。
 
 下面每一篇文档主要属于三类：**决策**（decision）记录某件事为什么是现在这样，并且不该自行改变；**记录**（record）是对已经发生的工作的叙述，带提交和数字，预期是收尾而不是继续延长；**手册**（handbook）面向使用者与维护者，按任务组织，不替代决策与记录。一个已经执行完的计划留在树里就是记录，因为它里面的验收标准是那份工作形状唯一的书面出处。
 
-编号从 08 开始，是因为 01–07 写在被本树取代的那棵 Go 树里，并在 2026-11-17 随它一起删除。保留这些编号而不是重新压实，是为了让既有引用（`docs/contracts/` 里、各 crate README 里、提交里的引用）仍能解析；这个目录里没有缺东西——本来就没有过 01 可丢。后面的文档提到某个已退役编号时，会说清楚这一点，并给出它实际指的是哪一节。
+编号从 08 开始，01–07 留给早期原型阶段的记录，那些记录没有随本树发布。保留这些编号而不是重新压实，是为了让既有引用（`docs/contracts/` 里、各 crate README 里、提交里的引用）仍能解析；缺号是历史编号，不代表文档丢失。后面的文档提到某个缺号时，会给出它实际指的是哪一段。
 
 2026-12-06：历史审计归档已随旧名清理移除；执行记录里不再保留它的路径，只说明当时的证据已移除。
 
@@ -49,7 +49,7 @@
 
 | 文档 | 回答什么问题、谁读 | 状态 |
 | --- | --- | --- |
-| [08 移植](08-rust-port.md) | 为什么用 Rust、哪个 crate 拥有什么、这次移植代价多大——crate 作者 | 已交付 (ADR-0002) |
+| [08 技术栈](08-rust-port.md) | 为什么用 Rust、哪个 crate 拥有什么、选型的代价——crate 作者 | 已交付 (ADR-0002) |
 | [09 平台层](09-platform-tier.md) | 平台层当时缺什么、每一部分用什么写的——下一轮规划者 | 部分交付 (ADR-0003；P1–P4 已进，有一项刻意没做) |
 | [11 agent 钩子](11-adr-agent-hooks.md) | 为什么恰好有两个重写缝和一个决策缝、每个缝不许做什么 | 已交付 (ADR-0004，W5 + D 波) |
 | [14 终端 ADR](14-adr-terminal.md) | 为什么终端是一条行式命令通路而不是 shell 复用器、为什么不逐命令审批、它的非目标是什么——面板与服务器作者 | 已交付 (ADR-0005) |
@@ -89,7 +89,7 @@
 | [21 其他开源 agent](21-other-agents.md) | 除 DSH 外还该看谁、每种只借一件事——规划者 | 记录（2026-11-29） |
 | [dsh vs agent-evolution](dsh-vs-agent-evolution.md) | 两个代码库实际差在哪，按 rc.5 源码逐层对照——设计读者 | 已交付 |
 | [dsh 对比](dsh-comparison.md) | 装好的 rc.1 CLI 在这台机器上有多快、测量是怎么做的——性能主张，以及上文引用数字的出处 | 已交付（测量记录） |
-| [agent 对比](agent-comparison.md) | 两套 agent 循环差在哪——两个各自演化出来的设计 (DSH→forge-go→agent-evolution) | 已交付 |
+| [agent 对比](agent-comparison.md) | 两套 agent 循环差在哪——两个各自演化出来的设计（DSH 与本树） | 已交付 |
 
 ## 运维 —— 怎么构建、怎么发布、怎么测
 
@@ -118,7 +118,7 @@
 [ci](ci.md) 与 [release](release.md) 作为文档已交付，两者现在描述的都是真跑过的运行，在托管 runner 上，带 run id。
 [office](office-run.md) 是同一类历史记录，对象是 Python 版 Office 技能：随树发布的指令当时产出了什么、缺了什么、什么从未被验证。
 [dsh vs agent-evolution](dsh-vs-agent-evolution.md) 一开头就写明版本边界——它读的是 rc.5 源码，却复用 rc.1 的性能数字，并在下任何结论之前先声明这一点；[dsh 对比](dsh-comparison.md) 则是那些数字及其测量方法所在之处，这就是两者分成两个文件而不是一个的原因。
-[agent 对比](agent-comparison.md) 把同一份 rc.5 源码收窄到 agent 执行层：循环形状、inbox、扩展点、流式记账、取消、子代理、team/goal 与压缩。它把 `agent-evolution` 读作 `forge-go` 的 Rust 移植（`forge-go` 由 DSH 团队写成），所以两者不同之处是两个各自演化的设计之间的差异，不是移植 bug；
+[agent 对比](agent-comparison.md) 把同一份 rc.5 源码收窄到 agent 执行层：循环形状、inbox、扩展点、流式记账、取消、子代理、team/goal 与压缩。它把两者当作两个各自演化的设计来读，所以不同之处是设计差异，不是移植 bug；
 [agent 缺口](agent-gaps.md) 是 DSH 有而本树没有的东西的账本，评级 P0–P2，规划下一波时打开的就是它。当这张表和某篇文档冲突时，文档是事实来源，表才是 bug。
 [agent 对齐](10-agent-parity.md) 是跟着缺口账本走的执行路线图：它把语言选择定下来（单一 Rust 内核、插件本体任意语言、TypeScript 前端），把工作切成 W1–W6 波，并写明每一波的契约改动、测试与验收——**它点名的每一波现在都已建成**（W2 后来发现冻结契约已经满足，所以不需要写代码），而它之后的那些波（子代理的 S1–S5、A–E、G1–G8 与 H1–H7）关掉了账本剩下的部分。
 [13 交接](13-handover.md) 是一份自带保质期的记录：它的计数、它的门禁结果、它的二进制大小都是在交接提交上测的，所以后来的读者应当重跑 `check.ps1` 而不是相信这些数字；不失效的部分是那份坑的清单。

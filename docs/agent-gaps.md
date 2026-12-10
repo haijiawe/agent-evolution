@@ -4,11 +4,9 @@
 > 当标尺，逐项检查 `agent-evolution` 的 agent 执行层**少了哪些能力**、现在到哪一步、缺的代价是什么。
 >
 > **谱系（先读这段，否则会误读全文）**：
-> DSH（TypeScript）→ `forge/`（DSH 的 fork，改名换皮，已删除）→ `forge-go`（DSH 那边写的
-> Go 实现，2026-11-17 删除，只留契约与语料）→ `agent-evolution`（Go 树的 Rust 移植，本仓库）。
-> `agent-evolution` 的 `AGENTS.md`/`README.md` 首句都写「Rust rewrite of a **Go** implementation」。
-> **所以 agent-evolution 相对 DSH 缺的东西，是 Go 树当年就没做或另做的，Rust 移植照单继承。**
-> 这不是移植 bug，是一份待补齐的账。
+> 对标对象是 DSH（TypeScript，`deepseek-harness-master/` 0.2.2-rc.5）。本树是一个独立的 Rust
+> 实现，不是任何外部实现的逐行移植；两者在 agent 层各有取舍，所以下面逐项比较的是设计差异，
+> 不是移植 bug，是一份待补齐的账。
 >
 > **状态四态**：已实现 / 部分实现 / 未实现 / 刻意不做（最后一态列出代价，但不当缺陷算）。
 > 每条都指到 DSH 的源文件符号与 agent-evolution 的 crate·文件；从 README/注释推断而未逐行验证的，标注「据注释，未逐行验证」。

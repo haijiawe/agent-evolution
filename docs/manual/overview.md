@@ -14,7 +14,7 @@ loopback 的 HTTP/WebSocket 服务，以及一层可选的图形外壳。工具�
 | 产品形态 | 单二进制 + loopback HTTP/WebSocket 服务 + 可选桌面壳 |
 | 产品 crate | 26 个（分层见 [架构与安全](architecture.md) 第 8 节），另有 2 个门禁 crate |
 | 跟踪文件 | 约 1500 个；以 `git ls-files | wc -l` 为准 |
-| 出身 | Go 树 `forge-go` 的 Rust 重写；Go 树于 2026-11-17 删除，行为判据冻结在 `tests/` 与 `docs/contracts/` |
+| 出身 | 独立的 Rust 实现，不依赖任何外部源码树；行为判据冻结在 `tests/` 与 `docs/contracts/` |
 
 ### 1.1 技术栈与版本基线
 

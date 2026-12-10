@@ -40,7 +40,7 @@
 | --- | --- |
 | **单二进制** | CLI、HTTP/WebSocket 服务、Web UI 和静态资源一起发布；默认只监听本机回环地址 |
 | **只追加日志** | 每个会话一份 `<dataDir>/sessions/<id>.jsonl`；恢复、分叉、压缩和审计共用同一份真相 |
-| **沙箱与审批** | Windows Job Object/AppContainer、Linux Landlock、macOS `sandbox-exec`；约束不了就拒绝启动 |
+| **沙箱与审批** | Windows Job Object + 写受限令牌（只限制写）、Linux Landlock、macOS `sandbox-exec`；约束不了就拒绝启动 |
 | **会话生命周期** | 中断恢复、继续、分叉、压缩、导入、SQLite FTS5 检索 |
 | **多模型线路** | OpenAI-compatible、Anthropic、Gemini、Responses；共用 SSE、取消和用量记录 |
 | **工具与扩展** | 内置工具、MCP、Skills、工作台、专家名册、插件市场 |
@@ -190,6 +190,7 @@ Agent Evolution 的自我进化不是“模型说自己变强了”，而是一�
 
 - 项目仍在早期开发，版本与接口会变；以 `docs/contracts/` 的冻结契约为准。
 - Windows 是主开发平台；Linux 与 macOS 由 CI 覆盖，但本机未逐一验证。
+- **Windows 的遏制只限制写。** 读、网络和进程可见性不受限制，`sandboxAccess.network` 在 Windows 上不生效；需要完整的文件系统/网络隔离时，用容器、microVM 或远端执行器。
 - Web 终端是“一次一条命令”的行式通路，不提供交互式 ConPTY；独立 `pty` 工具只在 Windows + `full-access` 注册。
 - 交叉目标 release 构建只做编译检查，不链接；真正的原生产物由对应 CI runner 产出。
 - `https://` 与自定义 CA 路径已对着脚本化服务器验证；四种 provider 的真实回合走过 loopback 网关，但没有对每家厂商的 TLS 端点逐一验证。
