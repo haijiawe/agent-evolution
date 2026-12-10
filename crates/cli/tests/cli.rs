@@ -25,6 +25,14 @@ fn env_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+/// The web tests each start a real server and a fixture line. Running them at
+/// once makes Windows reset loopback connections under load, so they take
+/// turns; each test still owns its own home and ephemeral port.
+fn web_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -2503,6 +2511,7 @@ fn a_declared_cache_policy_reaches_the_trace() {
 
 #[test]
 fn web_turns_apply_the_declared_cache_policy() {
+    let _web = web_lock().lock().unwrap_or_else(|p| p.into_inner());
     let home = TempDir::new("web-cache-home");
     let ws = TempDir::new("web-cache-ws");
     let fake = FakeLlm::start();
@@ -2593,6 +2602,7 @@ fn web_turns_apply_the_declared_cache_policy() {
 
 #[test]
 fn web_memory_writes_after_turn_do_not_rewrite_the_next_turn_prefix() {
+    let _web = web_lock().lock().unwrap_or_else(|p| p.into_inner());
     let home = TempDir::new("web-memory-prefix-home");
     let ws = TempDir::new("web-memory-prefix-ws");
     let fake = FakeLlm::start();
@@ -2719,6 +2729,7 @@ fn web_memory_writes_after_turn_do_not_rewrite_the_next_turn_prefix() {
 
 #[test]
 fn web_subagent_prompt_starts_a_real_child_turn() {
+    let _web = web_lock().lock().unwrap_or_else(|p| p.into_inner());
     let home = TempDir::new("prompt-e2e-home");
     let ws = TempDir::new("prompt-e2e-ws");
     let fake = FakeLlm::start();
@@ -2824,6 +2835,7 @@ fn web_subagent_prompt_starts_a_real_child_turn() {
 
 #[test]
 fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
+    let _web = web_lock().lock().unwrap_or_else(|p| p.into_inner());
     let home = TempDir::new("probe-home");
     let ws = TempDir::new("probe-ws");
     let fake = FakeLlm::start();
