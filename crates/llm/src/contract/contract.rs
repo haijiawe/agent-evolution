@@ -220,6 +220,11 @@ pub struct Request {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSpec>,
     pub temperature: Option<f64>,
+    /// Nucleus sampling probability. `None` leaves the provider default.
+    pub top_p: Option<f64>,
+    /// Provider-native reasoning level id, e.g. `low`/`high`. Empty/`None`
+    /// leaves the provider default. This is never mapped to a guessed level.
+    pub reasoning_effort: Option<String>,
     pub max_tokens: Option<i64>,
     pub stop: Vec<String>,
 }
@@ -237,6 +242,22 @@ impl Request {
                 ErrorKind::Invalid,
                 "llm: request has no messages",
             ));
+        }
+        if let Some(temperature) = self.temperature {
+            if !temperature.is_finite() || !(0.0..=2.0).contains(&temperature) {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("llm: temperature {temperature} must be between 0 and 2"),
+                ));
+            }
+        }
+        if let Some(top_p) = self.top_p {
+            if !top_p.is_finite() || !(0.0..=1.0).contains(&top_p) {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("llm: top_p {top_p} must be between 0 and 1"),
+                ));
+            }
         }
         for (i, m) in self.messages.iter().enumerate() {
             if m.role == Role::Tool && m.tool_call_id.as_deref().unwrap_or("").is_empty() {
@@ -381,6 +402,32 @@ pub trait Stream: Send {
     fn close(&mut self);
 }
 
+/// One model named by an upstream catalogue.
+///
+/// Every field is discovery, not configuration: `context_window` and
+/// `max_output_tokens` are zero when the upstream did not publish them;
+/// `reasoning_efforts` is empty when the upstream names no levels; and
+/// `capabilities` only contains facts the catalogue actually exposed. An empty
+/// value means "unknown", never "unsupported".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelInfo {
+    /// The id a request must put in `Request::model`.
+    pub id: String,
+    /// A display name when the upstream offers one, otherwise empty.
+    pub name: String,
+    /// Context window in tokens; zero is unknown.
+    pub context_window: u64,
+    /// Maximum output tokens; zero is unknown.
+    pub max_output_tokens: u64,
+    /// True only when the catalogue says the model accepts reasoning controls.
+    pub reasoning: bool,
+    /// Named reasoning levels, in upstream order. Empty is unknown.
+    pub reasoning_efforts: Vec<String>,
+    /// Stable capability keys discovered from the catalogue (for example
+    /// `tools`, `vision`, `structured-output`). Empty is unknown.
+    pub capabilities: Vec<String>,
+}
+
 /// Starts a stream. No async runtime: a turn is one thread and the stream is
 /// read on that thread, which keeps cancellation a single explicit token.
 pub trait Provider: Send + Sync {
@@ -443,7 +490,17 @@ impl Aggregator {
     }
 
     pub fn add(&mut self, delta: ToolCallDelta) {
-        if let Some(slot) = self.calls.iter_mut().find(|c| c.index == delta.index) {
+        // Providers are allowed to reuse `index` across calls. A non-empty id or
+        // name that disagrees with the resident slot is a new call, not another
+        // fragment of the old one; concatenating them produces invalid JSON at
+        // the boundary. `rev()` keeps a call's own empty-id fragments attached
+        // to the newest matching slot when indices repeat.
+        let slot = self.calls.iter_mut().rev().find(|c| {
+            c.index == delta.index
+                && (delta.id.is_empty() || c.id.is_empty() || c.id == delta.id)
+                && (delta.name.is_empty() || c.name.is_empty() || c.name == delta.name)
+        });
+        if let Some(slot) = slot {
             if !delta.id.is_empty() {
                 slot.id = delta.id;
             }
@@ -477,5 +534,55 @@ impl Aggregator {
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod aggregator_tests {
+    use super::*;
+
+    fn delta(index: usize, id: &str, name: &str, args: &str) -> ToolCallDelta {
+        ToolCallDelta {
+            index,
+            id: id.to_string(),
+            name: name.to_string(),
+            args_fragment: args.to_string(),
+        }
+    }
+
+    #[test]
+    fn reused_index_with_a_new_id_starts_a_new_call() {
+        let mut aggregator = Aggregator::new();
+        aggregator.add(delta(0, "a", "fs_read", r#"{"path":"README.md"}"#));
+        aggregator.add(delta(0, "b", "fs_read", r#"{"path":"Cargo.toml"}"#));
+        let calls = aggregator.finish().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, "a");
+        assert_eq!(calls[1].id, "b");
+        assert_eq!(calls[0].args, serde_json::json!({"path": "README.md"}));
+        assert_eq!(calls[1].args, serde_json::json!({"path": "Cargo.toml"}));
+    }
+
+    #[test]
+    fn empty_id_fragments_stay_with_the_newest_call() {
+        let mut aggregator = Aggregator::new();
+        aggregator.add(delta(0, "a", "fs_read", r#"{"path":"RE"#));
+        aggregator.add(delta(0, "", "", r#"ADME.md"}"#));
+        aggregator.add(delta(0, "b", "fs_read", r#"{"path":"Cargo.toml"}"#));
+        let calls = aggregator.finish().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].args, serde_json::json!({"path": "README.md"}));
+        assert_eq!(calls[1].id, "b");
+    }
+
+    #[test]
+    fn a_new_name_on_the_same_index_is_a_new_call() {
+        let mut aggregator = Aggregator::new();
+        aggregator.add(delta(0, "", "fs_read", r#"{"path":"README.md"}"#));
+        aggregator.add(delta(0, "", "fs_glob", r#"{"pattern":"*.md"}"#));
+        let calls = aggregator.finish().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "fs_read");
+        assert_eq!(calls[1].name, "fs_glob");
     }
 }

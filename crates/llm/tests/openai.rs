@@ -210,6 +210,8 @@ fn request(model: &str) -> Request {
         messages: vec![Message::user("hello")],
         tools: vec![],
         temperature: None,
+        top_p: None,
+        reasoning_effort: None,
         max_tokens: None,
         stop: vec![],
     }
@@ -276,6 +278,8 @@ fn explicit_policy_puts_three_cache_breakpoints_on_the_anthropic_wire() {
             schema: serde_json::json!({"type":"object","properties":{}}),
         }],
         temperature: None,
+        top_p: None,
+        reasoning_effort: None,
         max_tokens: Some(32),
         stop: Vec::new(),
     };
@@ -1025,6 +1029,8 @@ fn invalid_request_fails_before_connecting() {
         messages: vec![],
         tools: vec![],
         temperature: None,
+        top_p: None,
+        reasoning_effort: None,
         max_tokens: None,
         stop: vec![],
     };
@@ -1563,6 +1569,8 @@ fn an_image_only_message_is_not_rejected_as_empty() {
         ],
         tools: vec![],
         temperature: None,
+        top_p: None,
+        reasoning_effort: None,
         max_tokens: None,
         stop: vec![],
     };
@@ -1646,4 +1654,37 @@ fn responses_stream_decodes_tool_call_and_completed_usage() {
     let usage = deltas.iter().find_map(|d| d.usage.as_ref()).unwrap();
     assert_eq!(usage.input_tokens, 10);
     assert_eq!(usage.cache_read_tokens, 4);
+}
+
+#[test]
+fn generation_defaults_reach_the_chat_wire_only_when_set() {
+    let server = scripted(&[]);
+    let mut req = request("gpt-test");
+    req.temperature = Some(0.35);
+    req.top_p = Some(0.8);
+    req.reasoning_effort = Some("high".into());
+    req.max_tokens = Some(4096);
+    let mut stream = client(&server.url()).stream(&req).unwrap();
+    let _ = drain(&mut *stream);
+    let raw = server.request();
+    let body_start = find_subslice(&raw, b"\r\n\r\n").unwrap() + 4;
+    let body: serde_json::Value = serde_json::from_slice(&raw[body_start..]).unwrap();
+    assert_eq!(body["temperature"], 0.35);
+    assert_eq!(body["top_p"], 0.8);
+    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(body["max_tokens"], 4096);
+}
+
+#[test]
+fn absent_generation_defaults_stay_off_the_chat_wire() {
+    let server = scripted(&[]);
+    let mut stream = client(&server.url()).stream(&request("gpt-test")).unwrap();
+    let _ = drain(&mut *stream);
+    let raw = server.request();
+    let body_start = find_subslice(&raw, b"\r\n\r\n").unwrap() + 4;
+    let body: serde_json::Value = serde_json::from_slice(&raw[body_start..]).unwrap();
+    assert!(body.get("temperature").is_none());
+    assert!(body.get("top_p").is_none());
+    assert!(body.get("reasoning_effort").is_none());
+    assert!(body.get("max_tokens").is_none());
 }

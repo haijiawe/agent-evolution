@@ -210,6 +210,13 @@ the Rust signatures live in the crates' README.md files.
 | 81 | `GET` | `/api/core/index.ts` | 派生会话索引的总数；索引不存在时 `available:false` | `200` |
 | 82 | `POST` | `/api/index/rebuild` | 从会话日志丢弃并重建索引 | `200` |
 | 83 | `POST` | `/api/sessions/{id}/retry` | 把最后一条失败的回合作为新尝试重跑 | `202` |
+| 84 | `GET` | `/api/providers/catalog` | 实时向上游 `GET /models` 要一份模型目录，只报告对方真的给了什么 | `200` |
+| 85 | `POST` | `/api/providers/defaults` | 按模型保存 temperature、top_p、最大输出与思考强度到 `config.json` | `200` |
+| 86 | `POST` | `/api/providers/model` | 切换运行进程的模型并写回配置；下一轮直接使用，不用重启 | `200` |
+| 87 | `GET` | `/api/providers/model` | 读取下一轮实际使用的模型（热切换后会跟着变） | `200` |
+| 88 | `POST` | `/api/providers/effort` | 改下一轮使用的思考强度并写回配置；立刻生效，不用重启 | `200` |
+| 89 | `POST` | `/api/workspaces/pick` | 让本机弹出系统文件夹对话框，返回一个可轮询的句柄 | `202` |
+| 90 | `GET` | `/api/workspaces/pick/{id}` | 对话框的结果：`waiting` / `done` / `cancelled` / `failed`，`done` 时给出绝对路径 | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2255,6 +2262,190 @@ CLI；存储失败是 `500`。
   "stats": { "sessions": 7, "events": 91, "bytes": 4096 }
 }
 ```
+
+### 4.84 `GET /api/providers/catalog`
+
+实时向当前线路（或用 query 指定的 `provider` / `account`）发一次
+`GET <base>/models`，把上游真的返回的目录转成中性形状。`200` 回：
+
+```json
+{
+  "ok": true,
+  "provider": "openai",
+  "account": "",
+  "status": 200,
+  "latencyMs": 15,
+  "models": [
+    {
+      "id": "workbuddy/deepseek-v4.1-flash",
+      "name": "DeepSeek-V4.1-Flash",
+      "contextWindowTokens": 1000000,
+      "maxOutputTokens": 128000,
+      "reasoning": true,
+      "reasoningEfforts": ["none", "low", "high", "max"],
+      "capabilities": ["tools", "vision", "reasoning"],
+      "configured": true
+    }
+  ],
+  "truncated": false,
+  "message": "已从上游获取 13 个模型"
+}
+```
+
+`contextWindowTokens` 与 `maxOutputTokens` 为 `0`、`reasoningEfforts` 与
+`capabilities` 为空数组时，含义都是**上游没声明**，不是“不支持”。能力只从上游字段
+推导：`supported_parameters` 的 `tools` / `tool_choice` / `reasoning` /
+`response_format`、`tool_call`、`modalities.input` 里的 `image` / `audio`；不从模型
+名字猜。思考强度兼容 `reasoning_efforts`、`reasoning_levels`、
+`supported_reasoning_levels` 等字符串或 `{effort}` 对象。
+
+上游非 2xx、连接失败或响应不可解析仍是 `200`，但 `ok:false`，`status` 是上游状态码
+（连不上时为 `0`），`message` 只给一行诊断，不回显上游正文或凭据。响应体最多读
+1 MiB，最多保留 500 行，`truncated:true` 表示触到行数预算。该路由不读会话日志，
+不缓存旧目录，也不把备用线路的模型冒充当前线路。
+
+### 4.85 `POST /api/providers/defaults`
+
+给**一个模型**保存生成默认值，写入 `config.json`。`provider` 为空表示当前线路，
+`model` 为空表示当前模型。这是文件写入，不是热更新，所以响应固定为
+`restartRequired: true`。
+
+```json
+{
+  "provider": "openai",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "temperature": 0.3,
+  "topP": 0.8,
+  "maxOutputTokens": 4096,
+  "reasoningEffort": "high"
+}
+```
+
+响应返回真正写入的那一行，而不是回显请求：
+
+```json
+{
+  "provider": "openai",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "defaults": {
+    "temperature": 0.3,
+    "topP": 0.8,
+    "maxOutputTokens": 4096,
+    "reasoningEffort": "high"
+  },
+  "restartRequired": true,
+  "message": "已保存这个模型的生成默认值；重启后生效"
+}
+```
+
+`temperature` 必须在 `0..=2`，`topP` 在 `0..=1`，`maxOutputTokens` 必须
+`>= 0` 且不超过已声明的 `contextWindowTokens`。`reasoningEffort` 只接受
+OpenAI / Responses / Codex 协议；Anthropic 与 Gemini 会直接拒绝，而不是保存一个
+永远不会发送的旋钮。所有字段都为空时删除该模型的记录。`config.json` 的其余内容
+——包括当前线路、`baseUrl`、OAuth preset 与未知成员——原样保留。写盘复用
+`/api/providers/select` 的配置锁、`.json.bak` 备份、临时文件与
+`Config::validate` 闸门。
+
+### 4.86 `POST /api/providers/model`
+
+切换**运行进程**从下一轮开始使用的模型，同时写回 `config.json`。只改
+`model`，当前线路、端点、OAuth preset 与其余未知成员都不动。这不是线路切换，
+是热更新：响应为 `runtime: true`，下一轮会用新 id 重建常驻 host；已经开始的
+回合仍用它启动时的模型。
+
+```json
+{ "model": "workbuddy/deepseek-v4.1-flash" }
+```
+
+```json
+{
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "runtime": true,
+  "message": "已切换到 workbuddy/deepseek-v4.1-flash；下一条消息生效"
+}
+```
+
+空 id 返回 `400 bad_request`，切换本身只接受 `POST`。写盘失败时不会改运行态。
+provider 客户端仍是启动时构建的那个；要换线路仍走
+`POST /api/providers/select`，并按那里的重启语义执行。
+
+`GET /api/providers/model` 读取同一个运行值，不改配置：
+
+```json
+{ "model": "workbuddy/deepseek-v4.1-flash", "runtime": true }
+```
+
+它故意不是 `GET /api/providers`：那份报告是启动快照，`model` 会一直保持旧值
+直到重启。热切换后刷新页面的客户端应读这条路由（或使用 `POST` 返回的 id），
+不要继续画 `session/start` 里更旧的 id。
+
+### 4.87 `POST /api/providers/effort`
+
+改**运行进程**从下一轮开始使用的思考强度，并按当前模型写回 `config.json` 的
+`modelDefaults`。与 `POST /api/providers/model` 一样，这是热更新：下一轮重建
+常驻 host 时读新档位，已经开始的回合不受影响。写入只替换 `reasoningEffort`，
+同一行的 `temperature`、`topP`、`maxOutputTokens` 原样保留；空串表示清除该值，
+回到提供商默认。
+
+```json
+{ "effort": "medium" }
+```
+
+```json
+{
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "effort": "medium",
+  "applied": true,
+  "message": "思考强度已改为 medium；下一条消息生效"
+}
+```
+
+档位名只接受字母、数字、`-`、`_`，最长 32；其他字符返回 `400 bad_request`。
+非 OpenAI / Responses / Codex 协议在非空档位时同样返回 `400`，不会保存一个永远
+不会发送的旋钮。写盘失败时运行态不变。
+
+`GET /api/providers` 的报告是启动快照，但其中 `defaults.reasoningEffort` 会被
+这条路由改过的**运行值**覆盖，所以刷新页面不会看到旧档位；报告里的其他字段仍是
+启动时的值。
+
+### 4.88 `POST /api/workspaces/pick` 与 `GET /api/workspaces/pick/{id}`
+
+让**服务进程所在的桌面**弹出系统文件夹对话框，并把用户选的绝对路径交回来。
+浏览器自己拿不到这个值：`showDirectoryPicker()` 返回的 handle 只有单段
+`name`，`webkitdirectory` 只有相对的 `webkitRelativePath`，所以只能问本机。
+
+对话框要等一个人回答，所以请求不等：`POST` 只负责开工，立即返回句柄；
+`GET` 轮询到 `done` / `cancelled` / `failed` 为止。
+
+```json
+{ "start": "E:\\GitHub\\我的项目\\agent-evolution" }
+```
+
+```json
+{ "id": "33556-1", "state": "waiting" }
+```
+
+`start` 只是对话框的初始目录：该进程看不到它时会被忽略，对话框仍从平台默认
+位置打开，请求本身不因此失败。
+
+```json
+{
+  "id": "33556-1",
+  "state": "done",
+  "path": "E:\\GitHub\\我的项目\\agent-evolution",
+  "message": "已选择文件夹"
+}
+```
+
+- `waiting`：对话框仍在屏幕上。
+- `done`：`path` 是绝对目录，且这一侧校验过它确实是目录。
+- `cancelled`：人把对话框关了。这是答案，不是错误，页面必须保留原来的值。
+- `failed`：`message` 说明原因（没有可用显示环境、路径不是目录、对话框超时）。
+  页面把这句话原样显示，并把输入框留给手输。
+
+同一时刻只允许一个对话框：第二个 `POST` 返回 `409 conflict`。没有 CLI 的进程
+（例如嵌入的 server）两条路由都返回 `501 not_implemented`，`GET` 未知 id 返回
+`404 not_found`。`POST` 缺正文返回 `422 unprocessable`。
 
 ## 5. 错误信封
 

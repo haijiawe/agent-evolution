@@ -1158,3 +1158,56 @@ fn fallback_routes_are_ordered_named_and_validated() {
         .expect_err("a key must not travel over plain HTTP");
     assert!(err.message().contains("https"), "{}", err.message());
 }
+
+#[test]
+fn model_defaults_round_trip_and_match_exactly() {
+    let dir = TempDir::new("model-defaults");
+    let path = dir.file(
+        "config.json",
+        r#"{
+            "modelDefaults": [
+                {"model": "alpha", "temperature": 0.4, "topP": 0.9, "maxOutputTokens": 4096, "reasoningEffort": "high"},
+                {"model": "beta", "temperature": 1.0}
+            ]
+        }"#,
+    );
+    let config = load(&path);
+    config.validate().expect("saved defaults are valid");
+
+    let alpha = config.model_defaults_for("alpha").expect("alpha row");
+    assert_eq!(alpha.temperature, Some(0.4));
+    assert_eq!(alpha.top_p, Some(0.9));
+    assert_eq!(alpha.max_output_tokens, 4096);
+    assert_eq!(alpha.reasoning_effort, "high");
+    assert!(config.model_defaults_for("alp").is_none());
+    assert_eq!(config.max_output_tokens_for("alpha"), 4096);
+    assert_eq!(config.max_output_tokens_for("missing"), 0);
+
+    let encoded = serde_json::to_value(&config).expect("encode");
+    assert_eq!(encoded["modelDefaults"][0]["topP"], 0.9);
+    assert_eq!(encoded["modelDefaults"][1]["temperature"], 1.0);
+}
+
+#[test]
+fn an_out_of_range_model_default_is_refused() {
+    let dir = TempDir::new("bad-model-defaults");
+    let path = dir.file(
+        "config.json",
+        r#"{"modelDefaults":[{"model":"alpha","temperature":3.0}]}"#,
+    );
+    let error = load(&path)
+        .validate()
+        .expect_err("temperature 3 is invalid");
+    assert!(
+        error.message().contains("temperature"),
+        "{}",
+        error.message()
+    );
+
+    let path = dir.file(
+        "duplicate.json",
+        r#"{"modelDefaults":[{"model":"alpha"},{"model":"alpha","topP":0.5}]}"#,
+    );
+    let error = load(&path).validate().expect_err("duplicates are invalid");
+    assert!(error.message().contains("twice"), "{}", error.message());
+}

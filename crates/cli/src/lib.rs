@@ -92,6 +92,10 @@ pub mod doctor;
 /// The `GET /api/doctor` adapter: the same report `agent-evolution doctor --json` prints.
 #[path = "admin/doctoradmin.rs"]
 pub mod doctoradmin;
+/// The native folder chooser behind `POST /api/workspaces/pick`: one platform
+/// command per OS, checked here because the browser cannot name a directory.
+#[path = "admin/folderdialog.rs"]
+pub mod folderdialog;
 #[path = "admin/grants.rs"]
 pub mod grants;
 /// The `GET /api/index` and `POST /api/index/rebuild` adapter: the same totals

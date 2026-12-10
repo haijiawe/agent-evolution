@@ -17,10 +17,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_evolution_config::subscription::{self, SubscriptionLine};
-use agent_evolution_config::Config;
+use agent_evolution_config::{Config, ModelDefaultConfig};
 use agent_evolution_server::providers_route::{
-    Admin, AdminError, KeyRequest, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply,
-    ProbeRequest, SelectRequest,
+    Admin, AdminError, CatalogModel, CatalogReply, CatalogRequest, CurrentModelReply,
+    DefaultsReply, DefaultsRequest, EffortReply, EffortRequest, KeyRequest, ModelDefaults,
+    ModelSwitchReply, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply, ProbeRequest,
+    SelectRequest,
 };
 #[cfg(test)]
 use serde_json::json;
@@ -82,6 +84,15 @@ impl StartLine {
 struct Inner {
     path: PathBuf,
     cfg: Mutex<Config>,
+    /// The model every live `WebRunner` reads when it rebuilds a resident host.
+    /// Shared with the web layer; a change here must bump `model_epoch` so the
+    /// next turn drops hosts built against the previous model.
+    runtime_model: Arc<Mutex<String>>,
+    model_epoch: Arc<AtomicU64>,
+    /// The reasoning level this process asks for, independent of the file. The
+    /// web runner reads it when it rebuilds a host, so a change reaches the
+    /// next turn without a restart. Empty means "whatever `config.json` says".
+    runtime_effort: Arc<Mutex<String>>,
     /// Serialises the read-patch-validate-rename cycle. The config lock alone is
     /// not enough: `set_key` may drop it while a token is written, and two
     /// writers would otherwise share one temporary file.
@@ -143,10 +154,50 @@ impl Inner {
 
 impl ProviderAdmin {
     pub fn new(path: PathBuf, cfg: Config) -> Self {
+        let model = cfg.model.trim().to_string();
+        Self::with_runtime_model(
+            path,
+            cfg,
+            Arc::new(Mutex::new(model)),
+            Arc::new(AtomicU64::new(0)),
+        )
+    }
+
+    /// Build an admin whose writes also move the running web runner's model.
+    /// Tests and one-shot CLI calls use [`Self::new`], which keeps a private
+    /// state no runner observes.
+    pub fn with_runtime_model(
+        path: PathBuf,
+        cfg: Config,
+        runtime_model: Arc<Mutex<String>>,
+        model_epoch: Arc<AtomicU64>,
+    ) -> Self {
+        Self::with_runtime_state(
+            path,
+            cfg,
+            runtime_model,
+            model_epoch,
+            Arc::new(Mutex::new(String::new())),
+        )
+    }
+
+    /// Same, plus the reasoning level the runner asks for. The two sides hold
+    /// the same `Arc`, so a chip in the composer and a write in settings move
+    /// the same value without a restart.
+    pub fn with_runtime_state(
+        path: PathBuf,
+        cfg: Config,
+        runtime_model: Arc<Mutex<String>>,
+        model_epoch: Arc<AtomicU64>,
+        runtime_effort: Arc<Mutex<String>>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 path,
                 cfg: Mutex::new(cfg),
+                runtime_model,
+                model_epoch,
+                runtime_effort,
                 write_lock: Mutex::new(()),
                 jobs: Mutex::new(HashMap::new()),
                 next: AtomicU64::new(1),
@@ -475,6 +526,324 @@ impl Admin for ProviderAdmin {
         };
         Ok(reply)
     }
+
+    fn catalog(&self, request: CatalogRequest) -> Result<CatalogReply, AdminError> {
+        let cfg = self.lock_config()?.clone();
+        let current = subscription::canonical_alias(cfg.provider.trim()).to_string();
+        let requested = request.provider.trim();
+        let provider = if requested.is_empty() {
+            current.clone()
+        } else {
+            subscription::canonical_alias(&requested.to_ascii_lowercase()).to_string()
+        };
+        let line =
+            if provider == current {
+                None
+            } else {
+                Some(subscription::find(&provider).ok_or_else(|| {
+                    AdminError::bad(format!("unknown provider line: {requested}"))
+                })?)
+            };
+        let account = if request.account.trim().is_empty() {
+            if line.is_none() {
+                cfg.oauth.account.trim().to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            Self::account(&cfg, &request.account)?
+        };
+        let mut target = match line {
+            Some(line) => Self::line_config(&cfg, line, &account),
+            None => cfg.clone(),
+        };
+        target.provider = provider.clone();
+        target.oauth.account = account.clone();
+        // A catalogue belongs to one line. Asking the fallback chain would let
+        // a healthy backup answer while the named line is down.
+        target.fallback.clear();
+
+        let started = std::time::Instant::now();
+        let client = match agent_evolution_llm::Client::new(crate::llm_options(&target)) {
+            Ok(client) => client,
+            Err(error) => return Ok(catalog_failure(provider, account, started, error)),
+        };
+        let configured = target.model.trim().to_string();
+        let models = match client.list_models() {
+            Ok(models) => models,
+            Err(error) => return Ok(catalog_failure(provider, account, started, error)),
+        };
+        let mut rows: Vec<CatalogModel> = models
+            .into_iter()
+            .map(|model| CatalogModel {
+                configured: !configured.is_empty() && model.id == configured,
+                id: model.id,
+                name: model.name,
+                context_window_tokens: model.context_window,
+                max_output_tokens: model.max_output_tokens,
+                reasoning: model.reasoning,
+                reasoning_efforts: model.reasoning_efforts,
+                capabilities: model.capabilities,
+            })
+            .collect();
+        rows.sort_by(|left, right| {
+            right.configured.cmp(&left.configured).then_with(|| {
+                left.id
+                    .to_ascii_lowercase()
+                    .cmp(&right.id.to_ascii_lowercase())
+            })
+        });
+        let truncated = rows.len() >= 500;
+        let count = rows.len();
+        Ok(CatalogReply {
+            ok: true,
+            provider,
+            account,
+            status: 200,
+            latency_ms: elapsed_ms(started),
+            models: rows,
+            truncated,
+            message: if count == 0 {
+                "上游返回了 0 个模型".to_string()
+            } else {
+                format!("已从上游获取 {count} 个模型")
+            },
+        })
+    }
+
+    fn write_defaults(&self, request: DefaultsRequest) -> Result<DefaultsReply, AdminError> {
+        let mut cfg = self.lock_config()?;
+        let current_provider = subscription::canonical_alias(cfg.provider.trim()).to_string();
+        let requested_provider = request.provider.trim();
+        if !requested_provider.is_empty()
+            && !current_provider.is_empty()
+            && subscription::canonical_alias(&requested_provider.to_ascii_lowercase())
+                != current_provider
+        {
+            return Err(AdminError::bad(format!(
+                "生成默认值只能写给当前线路，而不是 {requested_provider}"
+            )));
+        }
+        let model = if request.model.trim().is_empty() {
+            cfg.model.trim().to_string()
+        } else {
+            request.model.trim().to_string()
+        };
+        if model.is_empty() {
+            return Err(AdminError::bad(
+                "还没有模型：先选择或填写一个模型，再保存生成默认值",
+            ));
+        }
+        let effort = request.reasoning_effort.trim().to_string();
+        if !effort.is_empty() {
+            let api = crate::llm_options(&cfg).api;
+            if !matches!(
+                api,
+                Some(
+                    agent_evolution_llm::Api::OpenAi
+                        | agent_evolution_llm::Api::Responses
+                        | agent_evolution_llm::Api::Codex
+                )
+            ) {
+                return Err(AdminError::bad(
+                    "思考强度只对 OpenAI/Responses 协议生效；当前线路没有这个字段",
+                ));
+            }
+        }
+        let row = ModelDefaultConfig {
+            model: model.clone(),
+            temperature: request.temperature,
+            top_p: request.top_p,
+            max_output_tokens: request.max_output_tokens,
+            reasoning_effort: effort,
+        };
+        let mut candidate = cfg.clone();
+        candidate.set_model_default(row.clone());
+        candidate.validate().map_err(|error| {
+            AdminError::bad(format!("生成默认值未通过校验：{}", error.message()))
+        })?;
+
+        // Hold the same cross-process config lock the other writes use, then
+        // commit through a temp file so a crash cannot leave half a document.
+        let _write = self
+            .inner
+            .write_lock
+            .lock()
+            .map_err(|_| AdminError::internal("the provider write lock is poisoned"))?;
+        let saved = write_model_defaults(&self.inner.path, &row)
+            .map_err(|message| AdminError::internal(format!("保存生成默认值失败：{message}")))?;
+        *cfg = saved;
+
+        let defaults = ModelDefaults {
+            temperature: row.temperature,
+            top_p: row.top_p,
+            max_output_tokens: row.max_output_tokens,
+            reasoning_effort: row.reasoning_effort.clone(),
+        };
+        // Only the model the process is asking for decides the live level; a
+        // row written for another model must not change this turn's request.
+        let live_model = self
+            .inner
+            .runtime_model
+            .lock()
+            .map(|live| live.clone())
+            .unwrap_or_default();
+        if live_model.trim() == model {
+            if let Ok(mut live) = self.inner.runtime_effort.lock() {
+                *live = row.reasoning_effort.trim().to_string();
+            }
+        }
+        self.inner.model_epoch.fetch_add(1, Ordering::SeqCst);
+        let cleared = row.is_empty();
+        Ok(DefaultsReply {
+            provider: current_provider,
+            model,
+            defaults,
+            restart_required: true,
+            message: if cleared {
+                "已清除这个模型的生成默认值；思考强度下一条消息生效，其余重启后生效".to_string()
+            } else {
+                "已保存这个模型的生成默认值；思考强度下一条消息生效，其余重启后生效".to_string()
+            },
+        })
+    }
+
+    /// Change the reasoning level for the running process.
+    ///
+    /// The level is also written as this model's saved default, so a restart
+    /// comes back to the same choice. Temperature and the other generation
+    /// defaults are preserved: this endpoint only owns one field.
+    fn select_effort(&self, request: EffortRequest) -> Result<EffortReply, AdminError> {
+        let effort = request.effort.trim().to_ascii_lowercase();
+        if effort.len() > 32
+            || effort
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        {
+            return Err(AdminError::bad(
+                "思考强度只能是小写的档位名（字母、数字、-、_）",
+            ));
+        }
+        let mut cfg = self.lock_config()?;
+        if !effort.is_empty() {
+            let api = crate::llm_options(&cfg).api;
+            if !matches!(
+                api,
+                Some(
+                    agent_evolution_llm::Api::OpenAi
+                        | agent_evolution_llm::Api::Responses
+                        | agent_evolution_llm::Api::Codex
+                )
+            ) {
+                return Err(AdminError::bad(
+                    "思考强度只对 OpenAI/Responses 协议生效；当前线路没有这个字段",
+                ));
+            }
+        }
+        let model = self
+            .inner
+            .runtime_model
+            .lock()
+            .map_err(|_| AdminError::internal("the runtime model lock is poisoned"))?
+            .trim()
+            .to_string();
+        if model.is_empty() {
+            return Err(AdminError::bad("还没有模型：先选择一个模型再改思考强度"));
+        }
+        let current = cfg.model_defaults_for(&model).cloned().unwrap_or_default();
+        let row = ModelDefaultConfig {
+            model: model.clone(),
+            temperature: current.temperature,
+            top_p: current.top_p,
+            max_output_tokens: current.max_output_tokens,
+            reasoning_effort: effort.clone(),
+        };
+        let _write = self
+            .inner
+            .write_lock
+            .lock()
+            .map_err(|_| AdminError::internal("the provider write lock is poisoned"))?;
+        let saved = write_model_defaults(&self.inner.path, &row)
+            .map_err(|message| AdminError::internal(format!("保存思考强度失败：{message}")))?;
+        *cfg = saved;
+        if let Ok(mut live) = self.inner.runtime_effort.lock() {
+            *live = effort.clone();
+        }
+        // A resident host froze its options when it was built; bumping the
+        // epoch makes the next turn rebuild one that carries the new level.
+        self.inner.model_epoch.fetch_add(1, Ordering::SeqCst);
+        Ok(EffortReply {
+            model,
+            effort: effort.clone(),
+            applied: true,
+            message: if effort.is_empty() {
+                "已恢复提供商的默认思考强度；下一条消息生效".to_string()
+            } else {
+                format!("思考强度已改为 {effort}；下一条消息生效")
+            },
+        })
+    }
+
+    fn select_model(&self, model: &str) -> Result<ModelSwitchReply, AdminError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(AdminError::bad("model must not be empty"));
+        }
+        if model.len() > 512 {
+            return Err(AdminError::bad("model id is too long"));
+        }
+        let mut cfg = self.lock_config()?;
+        let _write = self
+            .inner
+            .write_lock
+            .lock()
+            .map_err(|_| AdminError::internal("the provider write lock is poisoned"))?;
+        let saved = write_model(&self.inner.path, model)
+            .map_err(|message| AdminError::internal(format!("保存模型失败：{message}")))?;
+        *cfg = saved;
+        {
+            let mut live = self
+                .inner
+                .runtime_model
+                .lock()
+                .map_err(|_| AdminError::internal("the runtime model lock is poisoned"))?;
+            *live = model.to_string();
+        }
+        // The new model may carry its own saved level. Keeping the previous
+        // model's level would send a level this model never declared.
+        if let Ok(mut live) = self.inner.runtime_effort.lock() {
+            *live = cfg
+                .model_defaults_for(model)
+                .map(|row| row.reasoning_effort.trim().to_string())
+                .unwrap_or_default();
+        }
+        self.inner.model_epoch.fetch_add(1, Ordering::SeqCst);
+        Ok(ModelSwitchReply {
+            model: model.to_string(),
+            runtime: true,
+            message: format!("已切换到 {model}；下一条消息生效"),
+        })
+    }
+
+    fn current_model(&self) -> Result<CurrentModelReply, AdminError> {
+        let live = self
+            .inner
+            .runtime_model
+            .lock()
+            .map_err(|_| AdminError::internal("the runtime model lock is poisoned"))?;
+        Ok(CurrentModelReply {
+            model: live.clone(),
+            runtime: true,
+        })
+    }
+
+    fn live_effort(&self) -> Option<String> {
+        self.inner
+            .runtime_effort
+            .lock()
+            .ok()
+            .map(|live| live.trim().to_string())
+    }
 }
 
 fn elapsed_ms(started: std::time::Instant) -> u64 {
@@ -527,6 +896,47 @@ fn probe_failure(
 
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
+}
+
+/// The same bounded diagnosis as a probe, for a catalogue request. `status` is
+/// the upstream HTTP status when there was one; the provider body is never
+/// echoed because it can contain an endpoint or an echoed key fragment.
+fn catalog_failure(
+    provider: String,
+    account: String,
+    started: std::time::Instant,
+    error: agent_evolution_core::Error,
+) -> CatalogReply {
+    if std::env::var_os("AGENT_EVOLUTION_PROBE_DEBUG").is_some() {
+        eprintln!(
+            "provider catalogue failed: provider={provider} kind={:?} message={}",
+            error.kind(),
+            first_line(error.message())
+        );
+    }
+    let status = agent_evolution_llm::provider_error(&error)
+        .map(|provider| provider.status)
+        .unwrap_or(0);
+    let message = if status > 0 {
+        format!("上游返回 HTTP {status}")
+    } else {
+        match error.kind() {
+            agent_evolution_core::ErrorKind::Io => "连接失败；检查端点与网络".to_string(),
+            agent_evolution_core::ErrorKind::Invalid => "线路配置无效".to_string(),
+            agent_evolution_core::ErrorKind::Json => "上游返回了无法解析的模型目录".to_string(),
+            _ => "获取模型目录失败".to_string(),
+        }
+    };
+    CatalogReply {
+        ok: false,
+        provider,
+        account,
+        status,
+        latency_ms: elapsed_ms(started),
+        models: Vec::new(),
+        truncated: false,
+        message,
+    }
 }
 
 /// Parse the login program's human lines into pollable state. It only keeps
@@ -649,8 +1059,76 @@ fn write_config(
         );
     }
 
-    let encoded =
-        serde_json::to_vec_pretty(&root).map_err(|err| format!("encode config: {err}"))?;
+    commit_config(path, &root)
+}
+
+/// Patch only `model`. This is the live model switch: it leaves the provider,
+/// endpoint, OAuth preset and every other key alone, then commits through the
+/// same validated temp-file path as the other writes.
+fn write_model(path: &Path, model: &str) -> Result<Config, String> {
+    let _lock = lock_config(path)?;
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => b"{}".to_vec(),
+        Err(err) => return Err(format!("read {}: {err}", path.display())),
+    };
+    let mut root: Value =
+        serde_json::from_slice(&raw).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let object = root
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    object.insert("model".to_string(), Value::String(model.trim().to_string()));
+    commit_config(path, &root)
+}
+
+/// Patch only `modelDefaults` for one model. Every other key, including the
+/// currently selected provider and endpoint, is preserved byte-for-byte as far
+/// as `serde_json` round-tripping allows. An all-empty row deletes that model's
+/// entry instead of writing a no-op object.
+fn write_model_defaults(path: &Path, row: &ModelDefaultConfig) -> Result<Config, String> {
+    let _lock = lock_config(path)?;
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => b"{}".to_vec(),
+        Err(err) => return Err(format!("read {}: {err}", path.display())),
+    };
+    let mut root: Value =
+        serde_json::from_slice(&raw).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let object = root
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    let rows = object
+        .entry("modelDefaults".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let rows = rows
+        .as_array_mut()
+        .ok_or_else(|| "modelDefaults in config.json is not an array".to_string())?;
+    let model = row.model.trim();
+    rows.retain(|entry| {
+        entry
+            .get("model")
+            .and_then(Value::as_str)
+            .map(|value| value.trim() != model)
+            .unwrap_or(true)
+    });
+    if !row.is_empty() {
+        let mut encoded =
+            serde_json::to_value(row).map_err(|err| format!("encode model defaults: {err}"))?;
+        if let Some(object) = encoded.as_object_mut() {
+            object.insert("model".to_string(), Value::String(model.to_string()));
+        }
+        rows.push(encoded);
+    }
+    if rows.is_empty() {
+        object.remove("modelDefaults");
+    }
+    commit_config(path, &root)
+}
+
+/// Validate and atomically replace `config.json` from an already-patched root.
+/// The caller holds the cross-process lock.
+fn commit_config(path: &Path, root: &Value) -> Result<Config, String> {
+    let encoded = serde_json::to_vec_pretty(root).map_err(|err| format!("encode config: {err}"))?;
     let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     {
         let mut temp_file = fs::OpenOptions::new()
@@ -1249,6 +1727,166 @@ mod tests {
                 .as_deref(),
             Some(target.id)
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn model_defaults_write_preserves_the_line_and_can_be_cleared() {
+        let dir = temp_dir("model-defaults");
+        let (path, cfg) = write_initial(&dir);
+        let admin = ProviderAdmin::new(path.clone(), cfg);
+
+        let reply = admin
+            .write_defaults(DefaultsRequest {
+                provider: String::new(),
+                model: String::new(),
+                temperature: Some(0.3),
+                top_p: Some(0.9),
+                max_output_tokens: 2048,
+                reasoning_effort: "high".into(),
+            })
+            .expect("defaults write");
+        assert_eq!(reply.model, "old-model");
+        assert_eq!(reply.defaults.temperature, Some(0.3));
+        assert!(reply.restart_required);
+
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["provider"], "openai",
+            "the selected line must not move"
+        );
+        assert_eq!(saved["baseUrl"], "https://old.example/v1");
+        assert_eq!(saved["oauth"]["preset"], "anthropic");
+        assert_eq!(saved["modelDefaults"][0]["model"], "old-model");
+        assert_eq!(saved["modelDefaults"][0]["temperature"], 0.3);
+        assert_eq!(saved["modelDefaults"][0]["topP"], 0.9);
+        assert_eq!(saved["modelDefaults"][0]["maxOutputTokens"], 2048);
+        assert_eq!(saved["modelDefaults"][0]["reasoningEffort"], "high");
+        assert!(path.with_extension("json.bak").exists());
+
+        let bad = admin
+            .write_defaults(DefaultsRequest {
+                provider: String::new(),
+                model: "old-model".into(),
+                temperature: Some(3.0),
+                top_p: None,
+                max_output_tokens: 0,
+                reasoning_effort: String::new(),
+            })
+            .expect_err("3.0 is not a valid temperature");
+        assert!(bad.message.contains("temperature"), "{}", bad.message);
+
+        admin
+            .write_defaults(DefaultsRequest {
+                provider: String::new(),
+                model: "old-model".into(),
+                temperature: None,
+                top_p: None,
+                max_output_tokens: 0,
+                reasoning_effort: String::new(),
+            })
+            .expect("clear row");
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(
+            saved.get("modelDefaults").is_none(),
+            "an empty row must be removed, not kept as a no-op: {saved}"
+        );
+        assert_eq!(saved["unknown"]["keep"], true);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn model_switch_writes_only_the_id_and_moves_runtime_state() {
+        let dir = temp_dir("model-switch");
+        let (path, cfg) = write_initial(&dir);
+        let runtime = Arc::new(Mutex::new("old-model".to_string()));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let admin = ProviderAdmin::with_runtime_model(
+            path.clone(),
+            cfg,
+            Arc::clone(&runtime),
+            Arc::clone(&epoch),
+        );
+
+        let reply = admin.select_model("new-model").expect("switch model");
+        assert_eq!(reply.model, "new-model");
+        assert!(reply.runtime);
+        assert!(reply.message.contains("new-model"));
+
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["model"], "new-model");
+        assert_eq!(saved["provider"], "openai", "the line must not move");
+        assert_eq!(saved["baseUrl"], "https://old.example/v1");
+        assert_eq!(saved["oauth"]["preset"], "anthropic");
+        assert_eq!(saved["unknown"]["keep"], true);
+        assert_eq!(*runtime.lock().unwrap(), "new-model");
+        assert_eq!(epoch.load(Ordering::SeqCst), 1);
+        let current = admin.current_model().expect("read running model");
+        assert_eq!(current.model, "new-model");
+        assert!(current.runtime);
+
+        let bad = admin.select_model("   ").expect_err("empty id is refused");
+        assert!(bad.message.contains("empty"), "{}", bad.message);
+        assert_eq!(
+            epoch.load(Ordering::SeqCst),
+            1,
+            "a refused switch is not a bump"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn effort_switch_keeps_the_other_defaults_and_moves_runtime_state() {
+        let dir = temp_dir("effort-switch");
+        let (path, cfg) = write_initial(&dir);
+        let runtime_model = Arc::new(Mutex::new("old-model".to_string()));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let effort = Arc::new(Mutex::new(String::new()));
+        let admin = ProviderAdmin::with_runtime_state(
+            path.clone(),
+            cfg,
+            Arc::clone(&runtime_model),
+            Arc::clone(&epoch),
+            Arc::clone(&effort),
+        );
+        admin
+            .write_defaults(DefaultsRequest {
+                provider: String::new(),
+                model: "old-model".into(),
+                temperature: Some(0.4),
+                top_p: Some(0.8),
+                max_output_tokens: 4096,
+                reasoning_effort: String::new(),
+            })
+            .expect("seed defaults");
+
+        let reply = admin
+            .select_effort(EffortRequest {
+                effort: "LOW".into(),
+            })
+            .expect("set effort");
+        assert_eq!(reply.model, "old-model");
+        assert_eq!(reply.effort, "low", "levels are stored lower-case");
+        assert!(reply.applied);
+        assert_eq!(*effort.lock().unwrap(), "low");
+        assert_eq!(admin.live_effort().as_deref(), Some("low"));
+
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["modelDefaults"][0]["reasoningEffort"], "low");
+        assert_eq!(
+            saved["modelDefaults"][0]["temperature"], 0.4,
+            "an effort change must not clear the other defaults"
+        );
+        assert_eq!(saved["modelDefaults"][0]["topP"], 0.8);
+        assert_eq!(saved["modelDefaults"][0]["maxOutputTokens"], 4096);
+        assert_eq!(saved["model"], "old-model", "the model must not move");
+
+        let bad = admin
+            .select_effort(EffortRequest {
+                effort: "high effort".into(),
+            })
+            .expect_err("a space is not a level id");
+        assert!(bad.message.contains("档位"), "{}", bad.message);
         let _ = fs::remove_dir_all(dir);
     }
 }

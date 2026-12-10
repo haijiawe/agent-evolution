@@ -170,6 +170,13 @@ pub struct Options {
     /// Sent as `max_tokens` on every request. `None` leaves the provider default
     /// in place, which is what every pre-existing caller did.
     pub max_tokens: Option<i64>,
+    /// Sent as `temperature` when the operator saved one for this model.
+    pub temperature: Option<f64>,
+    /// Sent as `top_p` when the operator saved one for this model.
+    pub top_p: Option<f64>,
+    /// Sent as `reasoning_effort` on wires that have that field. `None` means the
+    /// provider's own default, not a level this loop chose.
+    pub reasoning_effort: Option<String>,
     /// Plan mode: the turn may only look, never touch. Shared rather than a
     /// plain `bool` because the surface that flips it (the HTTP route) and the
     /// loop that enforces it are different threads on one resident agent.
@@ -257,6 +264,9 @@ impl Options {
             compact_after_bytes: DEFAULT_COMPACT_AFTER_BYTES,
             context: ContextBudget::default(),
             max_tokens: None,
+            temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             plan_mode: Arc::new(AtomicBool::new(false)),
             prompt_recorded: false,
             turn_attempt: 0,
@@ -1681,6 +1691,9 @@ impl Agent {
             messages,
             tools: specs,
             max_tokens: self.opt.max_tokens,
+            temperature: self.opt.temperature,
+            top_p: self.opt.top_p,
+            reasoning_effort: self.opt.reasoning_effort.clone(),
             ..Request::default()
         };
 
@@ -1764,6 +1777,8 @@ impl Agent {
                 req.messages.len(),
                 req.tools.len(),
                 req.temperature,
+                req.top_p,
+                req.reasoning_effort.as_deref(),
                 req.max_tokens,
                 self.opt.context.window_tokens,
                 &req.stop,

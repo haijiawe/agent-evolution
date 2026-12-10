@@ -82,6 +82,16 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/providers/catalog",
+        purpose: "实时向上游 /models 查询模型目录；只返回上游实际给出的型号、上下文与能力",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/defaults",
+        purpose: "按模型保存 temperature、top_p、最大输出与思考强度；只写 config.json，重启后生效",
+    },
+    Route {
+        method: "GET",
         path: "/api/providers/models",
         purpose: "本工作区真正用过的模型与各自会话数（扫日志头部，不联网）",
     },
@@ -149,6 +159,16 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/workbenches",
         purpose: "本进程能提供哪些工作台能力包（提示词正文不在这里）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/workspaces/pick",
+        purpose: "让本机弹出系统文件夹对话框并立即返回可轮询的句柄；网页自己拿不到绝对路径",
+    },
+    Route {
+        method: "GET",
+        path: "/api/workspaces/pick/{id}",
+        purpose: "读取文件夹对话框的结果：waiting / done / cancelled / failed，done 时给出绝对路径",
     },
     Route {
         method: "GET",

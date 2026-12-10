@@ -230,6 +230,13 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 81 | `GET` | `/api/core/index.ts` | The totals of the derived session index, or `available:false` | `200` |
 | 82 | `POST` | `/api/index/rebuild` | Drop and re-derive the index from the session logs | `200` |
 | 83 | `POST` | `/api/sessions/{id}/retry` | Re-run the last failed turn as a new attempt | `202` |
+| 84 | `GET` | `/api/providers/catalog` | Ask the upstream `GET /models` live and report only what it actually declared | `200` |
+| 85 | `POST` | `/api/providers/defaults` | Save one model's temperature, top-p, output cap and reasoning effort in `config.json` | `200` |
+| 86 | `POST` | `/api/providers/model` | Switch the running process's model and persist it; next turn uses it without a restart | `200` |
+| 87 | `GET` | `/api/providers/model` | Read the model the runner will use on the next turn (moves after a live switch) | `200` |
+| 88 | `POST` | `/api/providers/effort` | Change the next turn's reasoning effort and persist it; applies without a restart | `200` |
+| 89 | `POST` | `/api/workspaces/pick` | Open the native folder chooser on this machine; answers a pollable handle | `202` |
+| 90 | `GET` | `/api/workspaces/pick/{id}` | The chooser's answer: `waiting` / `done` / `cancelled` / `failed`, with the absolute path on `done` | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2646,6 +2653,206 @@ nothing under `sessions/` is rewritten.
   "stats": { "sessions": 7, "events": 91, "bytes": 4096 }
 }
 ```
+
+### 4.84 `GET /api/providers/catalog`
+
+Asks the current line (or the `provider` / `account` named by query) for its
+own `GET <base>/models`, then normalizes what the upstream actually returned:
+
+```json
+{
+  "ok": true,
+  "provider": "openai",
+  "account": "",
+  "status": 200,
+  "latencyMs": 15,
+  "models": [
+    {
+      "id": "workbuddy/deepseek-v4.1-flash",
+      "name": "DeepSeek-V4.1-Flash",
+      "contextWindowTokens": 1000000,
+      "maxOutputTokens": 128000,
+      "reasoning": true,
+      "reasoningEfforts": ["none", "low", "high", "max"],
+      "capabilities": ["tools", "vision", "reasoning"],
+      "configured": true
+    }
+  ],
+  "truncated": false,
+  "message": "已从上游获取 13 个模型"
+}
+```
+
+A zero `contextWindowTokens` / `maxOutputTokens`, or an empty
+`reasoningEfforts` / `capabilities` array, means **the upstream did not
+declare it**, never "the model lacks it". Capabilities come only from declared
+fields: `supported_parameters` entries `tools` / `tool_choice` / `reasoning` /
+`response_format`, `tool_call`, and `image` / `audio` in `modalities.input`.
+Nothing is inferred from a model name. Reasoning effort accepts
+`reasoning_efforts`, `reasoning_levels`, `supported_reasoning_levels`, and
+similar arrays of strings or `{effort}` objects.
+
+An upstream non-2xx, connection failure, or unparseable body is still `200`,
+but `ok:false`; `status` is the upstream status (`0` when unreachable) and
+`message` is one diagnostic line without the upstream body or credentials. The
+body read is capped at 1 MiB and the list at 500 rows, with `truncated:true`
+when the row budget is hit. The route does not read session logs, cache an old
+catalogue, or let a fallback line impersonate the named line.
+
+### 4.85 `POST /api/providers/defaults`
+
+Saves generation defaults for **one model** in `config.json`. Empty `provider`
+uses the running line and empty `model` uses the running model. The write is a
+file change, never a live mutation: the response says `restartRequired: true`.
+
+```json
+{
+  "provider": "openai",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "temperature": 0.3,
+  "topP": 0.8,
+  "maxOutputTokens": 4096,
+  "reasoningEffort": "high"
+}
+```
+
+The reply is the saved row, not an echo of what the client hoped to save:
+
+```json
+{
+  "provider": "openai",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "defaults": {
+    "temperature": 0.3,
+    "topP": 0.8,
+    "maxOutputTokens": 4096,
+    "reasoningEffort": "high"
+  },
+  "restartRequired": true,
+  "message": "已保存这个模型的生成默认值；重启后生效"
+}
+```
+
+`temperature` must be `0..=2`, `topP` `0..=1`, `maxOutputTokens` `>= 0` and no
+larger than a stated `contextWindowTokens`. `reasoningEffort` is accepted only
+on OpenAI / Responses / Codex wires; on Anthropic and Gemini the route refuses
+it instead of storing a knob that would be ignored. Sending no values removes
+that model's row. Every other `config.json` field, including the selected
+provider, `baseUrl`, OAuth preset and unknown members, is preserved. The write
+uses the same config lock, `.json.bak` backup, temporary file and
+`Config::validate` gate as `/api/providers/select`.
+
+### 4.86 `POST /api/providers/model`
+
+Switches the model the **running process** asks for from the next turn on. The
+id is also written to `config.json`; the provider, endpoint, OAuth preset and
+every unrelated member stay untouched. Unlike a provider switch this is a live
+mutation: the reply says `runtime: true` and the next turn rebuilds its resident
+host against the new id. A turn already in flight keeps the model it started
+with.
+
+```json
+{ "model": "workbuddy/deepseek-v4.1-flash" }
+```
+
+```json
+{
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "runtime": true,
+  "message": "已切换到 workbuddy/deepseek-v4.1-flash；下一条消息生效"
+}
+```
+
+An empty id is `400 bad_request`. The switch itself is a `POST` only. If the
+config write fails, the runtime state is not changed. The provider client itself
+is still the one built at startup; switching to a different provider remains
+`POST /api/providers/select` with its restart requirement.
+
+`GET /api/providers/model` reads the same live value without touching config:
+
+```json
+{ "model": "workbuddy/deepseek-v4.1-flash", "runtime": true }
+```
+
+This is deliberately not `GET /api/providers`: that report is the startup
+snapshot and keeps its original `model` until a restart. A client that reloads
+after a live switch should read this route (or use the id returned by the
+`POST`) rather than painting `session/start`'s older id.
+
+### 4.87 `POST /api/providers/effort`
+
+Change the reasoning effort the **running process** asks for from the next turn on,
+and persist it as the current model's `modelDefaults` row. Like
+`POST /api/providers/model`, this is a live update: the next turn rebuilds the
+resident host with the new level, while a turn already running is unaffected.
+Only `reasoningEffort` is replaced; `temperature`, `topP` and `maxOutputTokens`
+on the same row are preserved. An empty string clears it and restores the
+provider's own default.
+
+```json
+{ "effort": "medium" }
+```
+
+```json
+{
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "effort": "medium",
+  "applied": true,
+  "message": "思考强度已改为 medium；下一条消息生效"
+}
+```
+
+A level is letters, digits, `-` and `_`, at most 32 characters; anything else is
+`400 bad_request`. A non-empty level on a wire other than OpenAI / Responses /
+Codex is also `400`, so the server never stores a knob it would never send. A
+failed write leaves the running value unchanged.
+
+`GET /api/providers` is a startup snapshot, but its `defaults.reasoningEffort`
+is overlaid with the **live** value this route moved, so a reload does not show
+a stale level; every other field in that report still comes from startup.
+
+### 4.88 `POST /api/workspaces/pick` and `GET /api/workspaces/pick/{id}`
+
+Open the operating system's folder chooser on the desktop the server process
+runs on and hand back the absolute path the user picked. A browser cannot
+produce this value itself: `showDirectoryPicker()` returns a handle whose `name`
+is one component, and `webkitdirectory` only gives relative
+`webkitRelativePath` values, so this side has to be asked.
+
+The dialog waits for a person, so the request does not: `POST` starts the job
+and answers at once; `GET` is polled until `done`, `cancelled` or `failed`.
+
+```json
+{ "start": "E:\\GitHub\\我的项目\\agent-evolution" }
+```
+
+```json
+{ "id": "33556-1", "state": "waiting" }
+```
+
+`start` is only the dialog's opening folder: a path this process cannot see is
+ignored and the chooser opens at the platform default, rather than failing the
+request.
+
+```json
+{
+  "id": "33556-1",
+  "state": "done",
+  "path": "E:\\GitHub\\我的项目\\agent-evolution",
+  "message": "已选择文件夹"
+}
+```
+
+- `waiting` — the dialog is still on screen.
+- `done` — `path` is an absolute folder that this side checked is a directory.
+- `cancelled` — the person closed the dialog. That is an answer, not an error;
+  the page must keep whatever it had.
+- `failed` — `message` says why (no display, not a directory, dialog timeout).
+  The page shows that sentence verbatim and leaves the text box for typing.
+
+One dialog at a time: a second `POST` is `409 conflict`. A process embedded
+without a CLI answers `501 not_implemented` on both routes, and an unknown id is
+`404 not_found`. A `POST` without a body is `422 unprocessable`.
 
 ## 5. Error envelope
 

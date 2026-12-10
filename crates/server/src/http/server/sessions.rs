@@ -367,7 +367,33 @@ impl Server {
                 })
             };
             return match (segments.len(), method) {
-                (1, "GET") => Ok(Response::json(200, &self.shared.options.providers)),
+                (1, "GET") => {
+                    // The report is a startup snapshot. The reasoning level is
+                    // the one field this process moves without a restart, so
+                    // overlay the live value instead of showing a stale row.
+                    let mut report =
+                        serde_json::to_value(&self.shared.options.providers).map_err(|error| {
+                            ApiFailure::new(
+                                500,
+                                code::INTERNAL,
+                                format!("encode the provider report: {error}"),
+                            )
+                        })?;
+                    if let (Some(admin), Some(defaults)) = (
+                        self.shared.options.provider_admin.as_ref(),
+                        report
+                            .get_mut("defaults")
+                            .and_then(serde_json::Value::as_object_mut),
+                    ) {
+                        if let Some(effort) = admin.live_effort() {
+                            defaults.insert(
+                                "reasoningEffort".to_string(),
+                                serde_json::Value::String(effort),
+                            );
+                        }
+                    }
+                    Ok(Response::json(200, &report))
+                }
                 (1, _) => Err(method_not_allowed("GET")),
                 (2, "POST") if segments[1] == "select" => {
                     self.prepare_post(request)?;
@@ -423,6 +449,53 @@ impl Server {
                         .map(|reply| Response::json(200, &reply))
                         .map_err(provider_admin_failure)
                 }
+                (2, "POST") if segments[1] == "defaults" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::DefaultsRequest =
+                        self.parse_json(request)?.unwrap_or_default();
+                    admin()?
+                        .write_defaults(body)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
+                (2, "GET") if segments[1] == "model" => admin()?
+                    .current_model()
+                    .map(|reply| Response::json(200, &reply))
+                    .map_err(provider_admin_failure),
+                (2, "POST") if segments[1] == "effort" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::EffortRequest =
+                        self.parse_json(request)?.unwrap_or_default();
+                    admin()?
+                        .select_effort(body)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
+                (2, "POST") if segments[1] == "model" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::ModelSwitchRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                400,
+                                code::BAD_REQUEST,
+                                "POST /api/providers/model needs a JSON object",
+                            )
+                        })?;
+                    admin()?
+                        .select_model(&body.model)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
+                (2, "GET") if segments[1] == "catalog" => {
+                    let body = crate::providers_route::CatalogRequest {
+                        provider: request.query("provider").unwrap_or("").trim().to_string(),
+                        account: request.query("account").unwrap_or("").trim().to_string(),
+                    };
+                    admin()?
+                        .catalog(body)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
                 (3, "GET") if segments[1] == "oauth" => admin()?
                     .oauth_status(segments[2])
                     .map(|status| Response::json(200, &status))
@@ -431,7 +504,13 @@ impl Server {
                     Ok(Response::json(200, &self.observed_models()))
                 }
                 (2, _) if segments[1] == "models" => Err(method_not_allowed("GET")),
-                (2, _) if matches!(segments[1], "select" | "key" | "oauth" | "probe") => {
+                (2, _) if segments[1] == "catalog" => Err(method_not_allowed("GET")),
+                (2, _)
+                    if matches!(
+                        segments[1],
+                        "select" | "key" | "oauth" | "probe" | "defaults" | "model" | "effort"
+                    ) =>
+                {
                     Err(method_not_allowed("POST"))
                 }
                 (3, _) if segments[1] == "oauth" => Err(method_not_allowed("GET")),
@@ -536,6 +615,39 @@ impl Server {
                     },
                 )),
                 _ => Err(method_not_allowed("GET")),
+            };
+        }
+        // Choosing a workspace folder. The page cannot name a local directory,
+        // so the process that owns the desktop opens its own chooser; `POST`
+        // starts the job, `GET .../{id}` reports the answer. Beside
+        // `workbenches` because both describe the machine, not one log.
+        if segments.first().copied() == Some("workspaces") {
+            let admin = || {
+                self.shared.options.folder_admin.as_ref().ok_or_else(|| {
+                    ApiFailure::new(
+                        501,
+                        code::NOT_IMPLEMENTED,
+                        "a folder chooser is not available in this process",
+                    )
+                })
+            };
+            return match (segments.len(), request.method.as_str()) {
+                (2, "POST") if segments[1] == "pick" => {
+                    self.prepare_post(request)?;
+                    let body: crate::folder_route::PickRequest =
+                        self.parse_json(request)?.unwrap_or_default();
+                    admin()?
+                        .begin_pick(body)
+                        .map(|start| Response::json(202, &start))
+                        .map_err(provider_admin_failure)
+                }
+                (3, "GET") if segments[1] == "pick" => admin()?
+                    .pick_status(segments[2])
+                    .map(|status| Response::json(200, &status))
+                    .map_err(provider_admin_failure),
+                (2, _) if segments[1] == "pick" => Err(method_not_allowed("POST")),
+                (3, _) if segments[1] == "pick" => Err(method_not_allowed("GET")),
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such route")),
             };
         }
         // Scheduled tasks: what `agent-evolution schedule add` recorded, plus each rule's

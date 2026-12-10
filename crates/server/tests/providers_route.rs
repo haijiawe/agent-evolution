@@ -8,8 +8,10 @@
 mod common;
 
 use agent_evolution_server::providers_route::{
-    Admin, AdminError, KeyRequest, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply,
-    ProbeRequest, SelectRequest,
+    Admin, AdminError, CatalogModel, CatalogReply, CatalogRequest, CurrentModelReply,
+    DefaultsReply, DefaultsRequest, EffortReply, EffortRequest, KeyRequest, ModelDefaults,
+    ModelSwitchReply, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply, ProbeRequest,
+    SelectRequest,
 };
 use agent_evolution_server::{ProviderLine, ProviderReport, ProviderRoute};
 use common::Fixture;
@@ -80,6 +82,79 @@ impl Admin for FakeAdmin {
             message: "线路已响应".into(),
         })
     }
+
+    fn catalog(&self, request: CatalogRequest) -> Result<CatalogReply, AdminError> {
+        Ok(CatalogReply {
+            ok: true,
+            provider: if request.provider.is_empty() {
+                "anthropic".into()
+            } else {
+                request.provider
+            },
+            account: request.account,
+            status: 200,
+            latency_ms: 9,
+            models: vec![CatalogModel {
+                id: "claude-sonnet-4".into(),
+                name: "Claude Sonnet 4".into(),
+                context_window_tokens: 200_000,
+                max_output_tokens: 8_192,
+                reasoning: true,
+                reasoning_efforts: vec!["low".into(), "high".into()],
+                capabilities: vec!["tools".into(), "vision".into()],
+                configured: true,
+            }],
+            truncated: false,
+            message: "已从上游获取 1 个模型".into(),
+        })
+    }
+
+    fn select_model(&self, model: &str) -> Result<ModelSwitchReply, AdminError> {
+        Ok(ModelSwitchReply {
+            model: model.trim().into(),
+            runtime: true,
+            message: "switched".into(),
+        })
+    }
+
+    fn current_model(&self) -> Result<CurrentModelReply, AdminError> {
+        Ok(CurrentModelReply {
+            model: "claude-sonnet-4".into(),
+            runtime: true,
+        })
+    }
+
+    fn write_defaults(&self, request: DefaultsRequest) -> Result<DefaultsReply, AdminError> {
+        Ok(DefaultsReply {
+            provider: if request.provider.is_empty() {
+                "anthropic".into()
+            } else {
+                request.provider
+            },
+            model: if request.model.is_empty() {
+                "claude-sonnet-4".into()
+            } else {
+                request.model
+            },
+            defaults: ModelDefaults {
+                temperature: request.temperature,
+                top_p: request.top_p,
+                max_output_tokens: request.max_output_tokens,
+                reasoning_effort: request.reasoning_effort,
+            },
+            restart_required: true,
+            message: "saved".into(),
+        })
+    }
+
+    fn select_effort(&self, request: EffortRequest) -> Result<EffortReply, AdminError> {
+        Ok(EffortReply {
+            model: "claude-sonnet-4".into(),
+            effort: request.effort,
+            applied: true,
+            message: "effort set".into(),
+        })
+    }
 }
 
 fn snapshot() -> ProviderReport {
@@ -96,6 +171,12 @@ fn snapshot() -> ProviderReport {
         credential: "token-file".into(),
         context_window_tokens: 200_000,
         max_output_tokens: 8_192,
+        defaults: ModelDefaults {
+            temperature: Some(0.2),
+            top_p: Some(0.9),
+            max_output_tokens: 4_096,
+            reasoning_effort: "high".into(),
+        },
         fallback: vec![ProviderRoute {
             name: "backup".into(),
             provider: "openai".into(),
@@ -153,6 +234,10 @@ fn serves_the_snapshot_without_a_secret() {
     assert_eq!(value["credential"], "token-file");
     assert_eq!(value["contextWindowTokens"], 200_000);
     assert_eq!(value["maxOutputTokens"], 8_192);
+    assert_eq!(value["defaults"]["temperature"], 0.2);
+    assert_eq!(value["defaults"]["topP"], 0.9);
+    assert_eq!(value["defaults"]["maxOutputTokens"], 4_096);
+    assert_eq!(value["defaults"]["reasoningEffort"], "high");
     assert_eq!(value["fallback"][0]["name"], "backup");
     assert_eq!(value["fallback"][0]["credential"], "environment");
     assert_eq!(value["lines"][0]["active"], true);
@@ -260,6 +345,137 @@ fn a_probe_is_a_post_that_reports_the_line_without_a_body_or_secret() {
     assert!(!body.to_ascii_lowercase().contains("token"), "{body}");
     let (status, body) = fixture.call("GET", "/api/providers/probe", None);
     assert_eq!(status, 405, "{body}");
+}
+
+#[test]
+fn a_catalog_is_a_get_that_returns_declared_model_metadata_without_a_secret() {
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "catalog",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
+    let (status, body) = fixture.call(
+        "GET",
+        "/api/providers/catalog?provider=anthropic&account=work",
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["provider"], "anthropic");
+    assert_eq!(value["account"], "work");
+    assert_eq!(value["status"], 200);
+    assert_eq!(value["latencyMs"], 9);
+    assert_eq!(value["models"][0]["id"], "claude-sonnet-4");
+    assert_eq!(value["models"][0]["contextWindowTokens"], 200_000);
+    assert_eq!(value["models"][0]["maxOutputTokens"], 8_192);
+    assert_eq!(value["models"][0]["reasoning"], true);
+    assert_eq!(value["models"][0]["reasoningEfforts"][0], "low");
+    assert_eq!(value["models"][0]["capabilities"][0], "tools");
+    assert!(!body.contains("accessToken"), "{body}");
+    assert!(!body.contains("sk-"), "{body}");
+
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/providers/catalog",
+        Some(&serde_json::json!({})),
+    );
+    assert_eq!(status, 405, "{body}");
+}
+
+#[test]
+fn defaults_are_a_post_that_returns_the_saved_shape() {
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "defaults",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/providers/defaults",
+        Some(&serde_json::json!({
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "temperature": 0.3,
+            "topP": 0.8,
+            "maxOutputTokens": 2048,
+            "reasoningEffort": "medium"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["provider"], "anthropic");
+    assert_eq!(value["model"], "claude-sonnet-4");
+    assert_eq!(value["defaults"]["temperature"], 0.3);
+    assert_eq!(value["defaults"]["topP"], 0.8);
+    assert_eq!(value["defaults"]["maxOutputTokens"], 2048);
+    assert_eq!(value["defaults"]["reasoningEffort"], "medium");
+    assert_eq!(value["restartRequired"], true);
+    assert!(!body.contains("accessToken"), "{body}");
+    assert!(!body.contains("sk-"), "{body}");
+
+    let (status, body) = fixture.call("GET", "/api/providers/defaults", None);
+    assert_eq!(status, 405, "{body}");
+}
+
+#[test]
+fn effort_is_a_live_post_and_refuses_get() {
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "effort",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/providers/effort",
+        Some(&serde_json::json!({ "effort": "medium" })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["model"], "claude-sonnet-4");
+    assert_eq!(value["effort"], "medium");
+    assert_eq!(value["applied"], true);
+    assert!(!body.contains("accessToken"), "{body}");
+
+    let (status, body) = fixture.call("GET", "/api/providers/effort", None);
+    assert_eq!(status, 405, "{body}");
+}
+
+#[test]
+fn model_switch_is_a_live_post_and_get_reports_the_running_id() {
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "model-switch",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/providers/model",
+        Some(&serde_json::json!({ "model": "claude-sonnet-4" })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["model"], "claude-sonnet-4");
+    assert_eq!(value["runtime"], true);
+    assert_eq!(value["message"], "switched");
+
+    let (status, body) = fixture.call("GET", "/api/providers/model", None);
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["model"], "claude-sonnet-4");
+    assert_eq!(value["runtime"], true);
 }
 
 #[test]

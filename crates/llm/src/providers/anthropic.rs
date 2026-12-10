@@ -29,6 +29,8 @@ struct MessagesRequest {
     tools: Vec<WireTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stop_sequences: Vec<String>,
     stream: bool,
@@ -232,6 +234,7 @@ pub(crate) fn encode_request(request: &Request, cache: CachePolicy) -> Result<Ve
         system,
         tools,
         temperature: request.temperature,
+        top_p: request.top_p,
         stop_sequences: request.stop.clone(),
         stream: true,
     };
@@ -492,6 +495,8 @@ mod tests {
                 schema: json!({"type":"object","properties":{}}),
             }],
             temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             max_tokens: Some(32),
             stop: Vec::new(),
         };
@@ -515,6 +520,8 @@ mod tests {
                 schema: json!({"type":"object","properties":{}}),
             }],
             temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             max_tokens: Some(32),
             stop: Vec::new(),
         };
@@ -543,6 +550,8 @@ mod tests {
                 schema: json!({"type":"object","properties":{}}),
             }],
             temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             max_tokens: Some(32),
             stop: Vec::new(),
         };

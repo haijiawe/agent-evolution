@@ -400,6 +400,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             temperature: Some(0.0),
             max_tokens: Some(8),
             stop: Vec::new(),
+            ..Request::default()
         };
         match send_once(provider, &request) {
             Ok(Some(usage)) => points.push(Point { after, usage }),

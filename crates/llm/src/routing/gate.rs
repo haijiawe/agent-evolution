@@ -371,6 +371,7 @@ mod tests {
             temperature: None,
             max_tokens: None,
             stop: Vec::new(),
+            ..Request::default()
         }
     }
 

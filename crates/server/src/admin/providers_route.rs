@@ -73,8 +73,22 @@ pub struct Route {
     pub credential: String,
 }
 
+/// Per-model generation defaults, as saved in `config.json`.
+///
+/// Every field is optional on the wire. `None`/`0`/empty means "send nothing",
+/// which leaves the provider's own default in place. The server never fills a
+/// provider parameter with a number the operator did not choose.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModelDefaults {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub max_output_tokens: i64,
+    pub reasoning_effort: String,
+}
+
 /// `GET /api/providers`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     /// False when this server was embedded without a provider snapshot. The
@@ -105,6 +119,9 @@ pub struct Report {
     pub context_window_tokens: u64,
     /// `maxOutputTokens`; zero leaves the provider default in place.
     pub max_output_tokens: i64,
+    /// Saved generation defaults for `model`; empty means none were saved.
+    #[serde(default)]
+    pub defaults: ModelDefaults,
     /// Ordered backups, in the order they are tried.
     pub fallback: Vec<Route>,
     /// Every built-in line in catalogue order.
@@ -125,6 +142,28 @@ pub struct Mutation {
     pub label: String,
     pub model: String,
     pub restart_required: bool,
+    pub message: String,
+}
+
+/// `POST /api/providers/effort`. `effort` names one level the wire accepts;
+/// empty clears it and leaves the provider's own default in place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortRequest {
+    #[serde(default)]
+    pub effort: String,
+}
+
+/// The answer to one reasoning-effort change. Unlike the other writes this one
+/// also moves the running process: `applied` is true when the next turn will
+/// ask for the new level without a restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortReply {
+    pub model: String,
+    /// The level now in force; empty means the provider's default.
+    pub effort: String,
+    pub applied: bool,
     pub message: String,
 }
 
@@ -226,6 +265,112 @@ pub struct ProbeReply {
     pub message: String,
 }
 
+/// `GET /api/providers/catalog`. Empty `provider`/`account` use the running
+/// line. The catalogue is a live upstream call, never a saved snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRequest {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub account: String,
+}
+
+/// One model row as the upstream published it. `contextWindowTokens` and
+/// `maxOutputTokens` are zero when the catalogue did not say; `reasoningEfforts`
+/// is empty when no named levels were published; `capabilities` contains only
+/// discovered keys. None of these fields is guessed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub context_window_tokens: u64,
+    pub max_output_tokens: u64,
+    pub reasoning: bool,
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// True for the model the running config names.
+    pub configured: bool,
+}
+
+/// The answer to one catalogue request. Like a probe, an upstream failure is
+/// still `200` with `ok:false`, so the panel can show the status and keep the
+/// previous list instead of treating the line as missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogReply {
+    pub ok: bool,
+    pub provider: String,
+    #[serde(default)]
+    pub account: String,
+    pub status: i32,
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub models: Vec<CatalogModel>,
+    /// True when the upstream returned more rows than this answer keeps.
+    pub truncated: bool,
+    pub message: String,
+}
+
+/// `POST /api/providers/model`. The model is process state rather than a
+/// per-session override: the next turn rebuilds its resident host against this
+/// id, and the write also persists it in `config.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModelSwitchRequest {
+    pub model: String,
+}
+
+/// The model the process will ask for from the next turn on. `runtime` is true
+/// because this route mutates the live runner as well as the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSwitchReply {
+    pub model: String,
+    pub runtime: bool,
+    pub message: String,
+}
+
+/// `GET /api/providers/model`. The process currently asks for this id; unlike
+/// the startup [`Report`], it moves when a live switch succeeds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentModelReply {
+    pub model: String,
+    pub runtime: bool,
+}
+
+/// `POST /api/providers/defaults`. Empty `provider` uses the running line;
+/// empty `model` uses the running model. Omitting every value removes the saved
+/// row instead of writing a no-op.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DefaultsRequest {
+    pub provider: String,
+    pub model: String,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub max_output_tokens: i64,
+    pub reasoning_effort: String,
+}
+
+/// What the defaults write actually saved. Like a provider switch, this is a
+/// file change, not a live process change: `restartRequired` is true because the
+/// running client was built at startup.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultsReply {
+    pub provider: String,
+    pub model: String,
+    pub defaults: ModelDefaults,
+    pub restart_required: bool,
+    pub message: String,
+}
+
 /// Why a provider write could not be performed. The server maps these onto
 /// HTTP statuses; the CLI never decides a status code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,6 +437,43 @@ pub trait Admin: Send + Sync {
     /// Make one small real request to a line and report what the upstream said.
     /// The implementation must not echo a key, token or provider body.
     fn probe(&self, request: ProbeRequest) -> Result<ProbeReply, AdminError>;
+    /// Ask the selected line for its live model catalogue. The implementation
+    /// must not cache a stale table or fill missing metadata with guesses.
+    fn catalog(&self, request: CatalogRequest) -> Result<CatalogReply, AdminError>;
+    /// Save generation defaults for one model. This is a file write, never a
+    /// live mutation of the running client.
+    fn write_defaults(&self, request: DefaultsRequest) -> Result<DefaultsReply, AdminError>;
+    /// Switch the model the running process asks for from the next turn on. The
+    /// implementation writes `config.json` and updates the runner's shared model
+    /// state; it must not claim a change when the write failed.
+    fn select_model(&self, model: &str) -> Result<ModelSwitchReply, AdminError> {
+        let _ = model;
+        Err(AdminError::unavailable(
+            "this server cannot switch the running model",
+        ))
+    }
+    /// Change the reasoning level the running process asks for from the next
+    /// turn on. Like [`Self::select_model`], it must only claim success after
+    /// the write committed.
+    fn select_effort(&self, request: EffortRequest) -> Result<EffortReply, AdminError> {
+        let _ = request;
+        Err(AdminError::unavailable(
+            "this server cannot change the reasoning level",
+        ))
+    }
+    /// The level the next turn will ask for. `None` means this process does not
+    /// track one, and the startup report's saved value stands.
+    fn live_effort(&self) -> Option<String> {
+        None
+    }
+    /// Report the model the runner reads on the next turn. The default is an
+    /// unavailable answer rather than an echo of the startup snapshot: a caller
+    /// must not mistake a stale report for a live id.
+    fn current_model(&self) -> Result<CurrentModelReply, AdminError> {
+        Err(AdminError::unavailable(
+            "this server cannot report the running model",
+        ))
+    }
 }
 
 /// A shared handle stored on the server options. `None` is a server embedded
@@ -316,6 +498,7 @@ mod tests {
             "credential",
             "contextWindowTokens",
             "maxOutputTokens",
+            "defaults",
             "fallback",
             "lines",
             "note",

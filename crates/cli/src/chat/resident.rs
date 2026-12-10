@@ -151,6 +151,22 @@ impl SessionLease {
         self.epoch
     }
 
+    /// Release the OS lock while keeping this value alive.
+    ///
+    /// A host being replaced on a live model switch still has `Arc`s to its
+    /// `EventLog` (and therefore to this lease) until every turn-scoped reader
+    /// has drained. Waiting for the last `Arc` would leave the session locked
+    /// against the replacement host. Unlocking here lets the replacement claim
+    /// the next epoch; the stale host then fails [`Self::ensure_current`] before
+    /// it can write again.
+    pub fn release(&self) {
+        let file = self
+            ._file
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _ = file.unlock();
+    }
+
     /// Refuse to proceed if the lease on disk no longer names this host.
     ///
     /// The OS lock already prevents another process from taking over while this
@@ -476,6 +492,31 @@ mod tests {
         assert_eq!(second.epoch(), 2, "a takeover increments the epoch");
         drop(second);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn release_frees_the_lock_while_the_old_handle_is_alive() {
+        let dir = scratch("release");
+        let session = "lease_release";
+        let first = std::sync::Arc::new(
+            SessionLease::acquire(&dir, session).expect("first host claims the session"),
+        );
+        // An event log or a finishing turn can still hold this handle after the
+        // host cache lets go of it. That must not keep the lease locked.
+        let event_log_handle = std::sync::Arc::clone(&first);
+        first.release();
+
+        let second = SessionLease::acquire(&dir, session)
+            .expect("a released lease is free while the old Arc lives");
+        assert_eq!(second.epoch(), 2, "the replacement takes the next epoch");
+        let stale = first
+            .ensure_current()
+            .expect_err("the old handle must not write");
+        assert_eq!(stale.kind(), ErrorKind::Conflict);
+
+        drop(event_log_handle);
+        drop(second);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

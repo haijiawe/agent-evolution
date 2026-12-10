@@ -225,6 +225,8 @@ pub fn request_context(
     messages: usize,
     tools: usize,
     temperature: Option<f64>,
+    top_p: Option<f64>,
+    reasoning_effort: Option<&str>,
     max_tokens: Option<i64>,
     context_window: usize,
     stop: &[String],
@@ -243,6 +245,14 @@ pub fn request_context(
     m.insert("tools".into(), json!(tools));
     if let Some(temperature) = temperature {
         m.insert("temperature".into(), json!(temperature));
+    }
+    if let Some(top_p) = top_p {
+        m.insert("topP".into(), json!(top_p));
+    }
+    if let Some(reasoning_effort) = reasoning_effort {
+        if !reasoning_effort.trim().is_empty() {
+            m.insert("reasoningEffort".into(), json!(reasoning_effort.trim()));
+        }
     }
     if let Some(max_tokens) = max_tokens {
         m.insert("maxTokens".into(), json!(max_tokens));

@@ -4,7 +4,8 @@
 //! this build can list an arbitrary provider's catalogue without a network call
 //! and a credential, and a hard-coded list would go stale silently. What the
 //! logs can prove is which model ids ran here, so that is what this answers.
-//! The panel labels it "工作区已见模型" and keeps the configured model separate.
+//! The settings panel renders the live upstream catalogue instead; this route
+//! remains for clients that only need the local session history.
 
 use std::fs;
 use std::io::{BufRead, BufReader};

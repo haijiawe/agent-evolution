@@ -203,6 +203,10 @@ pub struct Options {
     /// embedded without a CLI, so the provider write routes answer 501 instead
     /// of pretending to edit a config or a token file.
     pub provider_admin: Option<crate::providers_route::AdminHandle>,
+    /// The platform folder chooser behind `POST /api/workspaces/pick`. `None`
+    /// means this server was embedded without a CLI, so the route answers 501
+    /// instead of pretending to have opened a window it cannot open.
+    pub folder_admin: Option<crate::folder_route::AdminHandle>,
     /// The write half of the workspace maintenance panel: worktrees and
     /// pre-edit checkpoints. `None` means this server was embedded without a
     /// CLI, so those routes answer 501 instead of pretending to spawn git or
@@ -269,6 +273,7 @@ impl Default for Options {
             doctor_admin: None,
             index_admin: None,
             provider_admin: None,
+            folder_admin: None,
             maintenance_admin: None,
             control_admin: None,
             workbenches: Vec::new(),

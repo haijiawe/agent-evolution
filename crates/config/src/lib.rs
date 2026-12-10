@@ -548,8 +548,44 @@ impl Default for PruneConfig {
     }
 }
 
+/// One model's generation defaults. Empty/`None` fields mean "send nothing",
+/// which is the provider's own default, not a number this harness invented.
+///
+/// `maxOutputTokens` is mirrored into `[context].maxOutputTokens` only when the
+/// older section is unset, so a per-model value can be added without rewriting
+/// the historical config shape.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModelDefaultConfig {
+    /// Exact model id this row applies to. Empty rows are refused by validation.
+    pub model: String,
+    /// Sent as `temperature` when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Sent as `top_p` when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    /// Sent as `max_tokens` / `max_output_tokens`; zero leaves the provider
+    /// default in place.
+    pub max_output_tokens: i64,
+    /// Sent as `reasoning_effort` where the wire supports it. Empty means the
+    /// provider's default.
+    pub reasoning_effort: String,
+}
+
+impl ModelDefaultConfig {
+    /// True when the row carries no instruction at all, so it should be removed
+    /// rather than persisted as a no-op.
+    pub fn is_empty(&self) -> bool {
+        self.temperature.is_none()
+            && self.top_p.is_none()
+            && self.max_output_tokens == 0
+            && self.reasoning_effort.trim().is_empty()
+    }
+}
+
 /// User-level configuration stored in `$AGENT_EVOLUTION_HOME/config.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     /// Named preset of model/tool settings.
@@ -607,6 +643,10 @@ pub struct Config {
     pub verify: VerifyConfig,
     /// Model context window and output budget.
     pub context: ContextConfig,
+    /// Per-model generation defaults. Empty is the historical behaviour: every
+    /// request leaves temperature, top_p and reasoning effort to the provider.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_defaults: Vec<ModelDefaultConfig>,
     /// OAuth 2.0 login settings for a provider that issues access tokens.
     pub oauth: OAuthConfig,
     /// Ordered backup routes. Empty keeps the single primary provider.
@@ -1092,9 +1132,44 @@ impl Config {
             cache: CacheConfig::default(),
             verify: VerifyConfig::default(),
             context: ContextConfig::default(),
+            model_defaults: Vec::new(),
             oauth: OAuthConfig::default(),
             fallback: Vec::new(),
         }
+    }
+
+    /// The defaults row for one exact model id, if the operator saved one.
+    ///
+    /// Matching is exact after trimming, never a prefix: `gpt-4` and `gpt-4o`
+    /// must not share a temperature just because one name starts with the other.
+    pub fn model_defaults_for(&self, model: &str) -> Option<&ModelDefaultConfig> {
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        self.model_defaults
+            .iter()
+            .find(|row| row.model.trim() == model)
+    }
+
+    /// Insert or replace one model's defaults, keeping every other row.
+    pub fn set_model_default(&mut self, defaults: ModelDefaultConfig) {
+        let model = defaults.model.trim().to_string();
+        self.model_defaults.retain(|row| row.model.trim() != model);
+        if !defaults.is_empty() {
+            self.model_defaults
+                .push(ModelDefaultConfig { model, ..defaults });
+        }
+    }
+
+    /// The output budget a request for `model` should carry. Zero means "leave
+    /// it to the provider", and a per-model value wins over the legacy
+    /// `[context]` value.
+    pub fn max_output_tokens_for(&self, model: &str) -> i64 {
+        self.model_defaults_for(model)
+            .map(|row| row.max_output_tokens)
+            .filter(|tokens| *tokens > 0)
+            .unwrap_or(self.context.max_output_tokens)
     }
 
     /// Read `path`, falling back to defaults when the file is absent.
@@ -1264,6 +1339,9 @@ impl Config {
         }
         if let Some(context) = raw.context {
             self.context = context;
+        }
+        if let Some(model_defaults) = raw.model_defaults {
+            self.model_defaults = model_defaults;
         }
         if let Some(oauth) = raw.oauth {
             self.oauth = oauth;
@@ -1523,6 +1601,74 @@ impl Config {
                     self.context.max_output_tokens
                 ),
             ));
+        }
+        let mut default_models = std::collections::BTreeSet::new();
+        for (index, row) in self.model_defaults.iter().enumerate() {
+            let model = row.model.trim();
+            if model.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: modelDefaults[{index}].model is empty"),
+                ));
+            }
+            if !default_models.insert(model.to_string()) {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: modelDefaults names {model:?} twice"),
+                ));
+            }
+            if let Some(temperature) = row.temperature {
+                if !temperature.is_finite() || !(0.0..=2.0).contains(&temperature) {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: modelDefaults[{index}].temperature {temperature} must be between 0 and 2"
+                        ),
+                    ));
+                }
+            }
+            if let Some(top_p) = row.top_p {
+                if !top_p.is_finite() || !(0.0..=1.0).contains(&top_p) {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: modelDefaults[{index}].topP {top_p} must be between 0 and 1"
+                        ),
+                    ));
+                }
+            }
+            if row.max_output_tokens < 0 {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: modelDefaults[{index}].maxOutputTokens {} is negative (0 means the provider default)",
+                        row.max_output_tokens
+                    ),
+                ));
+            }
+            if self.context.context_window_tokens > 0
+                && row.max_output_tokens as u64 > self.context.context_window_tokens
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: modelDefaults[{index}].maxOutputTokens {} is larger than contextWindowTokens {}",
+                        row.max_output_tokens, self.context.context_window_tokens
+                    ),
+                ));
+            }
+            let effort = row.reasoning_effort.trim();
+            if effort
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: modelDefaults[{index}].reasoningEffort {effort:?} is not a level id"
+                    ),
+                ));
+            }
         }
         if self.context.image_tokens == 0 {
             return Err(Error::new(
@@ -2214,6 +2360,7 @@ struct RawConfig {
     cache: Option<CacheConfig>,
     verify: Option<VerifyConfig>,
     context: Option<ContextConfig>,
+    model_defaults: Option<Vec<ModelDefaultConfig>>,
     oauth: Option<OAuthConfig>,
     fallback: Option<Vec<FallbackRouteConfig>>,
 }

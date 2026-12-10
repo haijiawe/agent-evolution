@@ -27,7 +27,11 @@ pub fn budget(cfg: &Config) -> ContextBudget {
     }
 }
 
-/// Fill the context budget and the output cap on options that are about to run.
+/// Fill the context budget, the output cap and the saved per-model generation
+/// defaults on options that are about to run.
+///
+/// The lookup is by the resolved model id this turn will ask for, never by a
+/// prefix or by the provider: `gpt-4o` must not inherit `gpt-4`'s temperature.
 pub fn apply(opts: &mut AgentOptions, cfg: &Config) {
     opts.context = budget(cfg);
     // Token mode is not an extra gate beside bytes: it replaces the byte
@@ -36,7 +40,15 @@ pub fn apply(opts: &mut AgentOptions, cfg: &Config) {
     if opts.context.compact_at_tokens > 0 {
         opts.compact_after_bytes = 0;
     }
-    opts.max_tokens = (cfg.context.max_output_tokens > 0).then_some(cfg.context.max_output_tokens);
+    let defaults = cfg.model_defaults_for(&opts.model);
+    opts.temperature = defaults.and_then(|row| row.temperature);
+    opts.top_p = defaults.and_then(|row| row.top_p);
+    opts.reasoning_effort = defaults
+        .map(|row| row.reasoning_effort.trim())
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_string);
+    let max_tokens = cfg.max_output_tokens_for(&opts.model);
+    opts.max_tokens = (max_tokens > 0).then_some(max_tokens);
 }
 
 #[cfg(test)]

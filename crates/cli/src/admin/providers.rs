@@ -12,7 +12,9 @@
 
 use agent_evolution_config::subscription::{self, SubscriptionLine};
 use agent_evolution_config::Config;
-use agent_evolution_server::{ProviderAccount, ProviderLine, ProviderReport, ProviderRoute};
+use agent_evolution_server::{
+    ModelDefaults, ProviderAccount, ProviderLine, ProviderReport, ProviderRoute,
+};
 
 /// What a credential probe saw. Kept explicit so tests do not read the
 /// operator's real environment or token file.
@@ -143,6 +145,15 @@ pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> Provide
     } else {
         String::new()
     };
+    let defaults = cfg
+        .model_defaults_for(model)
+        .map(|row| ModelDefaults {
+            temperature: row.temperature,
+            top_p: row.top_p,
+            max_output_tokens: row.max_output_tokens,
+            reasoning_effort: row.reasoning_effort.trim().to_string(),
+        })
+        .unwrap_or_default();
     ProviderReport {
         available: true,
         provider: id,
@@ -156,6 +167,7 @@ pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> Provide
         credential,
         context_window_tokens: cfg.context.context_window_tokens,
         max_output_tokens: cfg.context.max_output_tokens,
+        defaults,
         fallback,
         lines,
         note: "snapshot from process start; edit config.json and restart to change".to_string(),
@@ -255,6 +267,47 @@ mod tests {
 
     fn config() -> Config {
         Config::defaults()
+    }
+
+    #[test]
+    fn a_report_carries_only_the_current_models_saved_defaults() {
+        let mut cfg = Config::defaults();
+        cfg.model = "model-a".into();
+        cfg.set_model_default(agent_evolution_config::ModelDefaultConfig {
+            model: "model-a".into(),
+            temperature: Some(0.5),
+            top_p: Some(0.7),
+            max_output_tokens: 1024,
+            reasoning_effort: "low".into(),
+        });
+        cfg.set_model_default(agent_evolution_config::ModelDefaultConfig {
+            model: "model-b".into(),
+            temperature: Some(1.0),
+            ..agent_evolution_config::ModelDefaultConfig::default()
+        });
+        let report = report_with(
+            &cfg,
+            "model-a",
+            CredentialProbe {
+                token_file: false,
+                api_key: false,
+            },
+        );
+        assert_eq!(report.defaults.temperature, Some(0.5));
+        assert_eq!(report.defaults.top_p, Some(0.7));
+        assert_eq!(report.defaults.max_output_tokens, 1024);
+        assert_eq!(report.defaults.reasoning_effort, "low");
+        let other = report_with(
+            &cfg,
+            "model-b",
+            CredentialProbe {
+                token_file: false,
+                api_key: false,
+            },
+        );
+        assert_eq!(other.defaults.temperature, Some(1.0));
+        assert_eq!(other.defaults.top_p, None);
+        assert_eq!(other.defaults.max_output_tokens, 0);
     }
 
     #[test]

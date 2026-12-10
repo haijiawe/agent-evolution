@@ -35,6 +35,11 @@ mod delivery_route;
 /// handle. Public because the trait is implemented outside this crate.
 #[path = "admin/doctor_route.rs"]
 pub mod doctor_route;
+/// Choosing a workspace folder with the platform's own dialog. Public because
+/// `agent-evolution-cli` implements [`folder_route::Admin`] and hands it over in
+/// [`api::Options`]; this crate only owns the two routes and their wire shape.
+#[path = "admin/folder_route.rs"]
+pub mod folder_route;
 /// One session's goal, folded from its log for `GET /api/sessions/{id}/goal`.
 /// Private for the same reason as `teams`: a wire shape for one route, not
 /// part of this crate's boundary.
@@ -121,9 +126,10 @@ pub use api::{
 };
 pub use capabilities::{Entry, Report};
 pub use providers_route::{
-    Account as ProviderAccount, Admin, AdminError, AdminErrorKind, AdminHandle, KeyRequest,
-    Line as ProviderLine, Mutation, OAuthRequest, OAuthStart, OAuthStatus,
-    Report as ProviderReport, Route as ProviderRoute, SelectRequest,
+    Account as ProviderAccount, Admin, AdminError, AdminErrorKind, AdminHandle, CatalogModel,
+    CatalogReply, CatalogRequest, DefaultsReply, DefaultsRequest, KeyRequest, Line as ProviderLine,
+    ModelDefaults, Mutation, OAuthRequest, OAuthStart, OAuthStatus, Report as ProviderReport,
+    Route as ProviderRoute, SelectRequest,
 };
 pub use ratelimit::{RateLimit, RateLimiter};
 pub use routes::{Route, ROUTES};

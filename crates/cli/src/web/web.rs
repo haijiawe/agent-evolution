@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -674,7 +674,13 @@ struct WebRunner {
     /// The host the provider points at, for `request/context`. Empty when the
     /// base URL did not name one, and then the event omits the field.
     provider_name: String,
-    model: String,
+    /// Shared with the provider admin. A model switch updates this and bumps
+    /// `model_epoch`; the next `host_for` drops hosts built against the old id.
+    model: Arc<Mutex<String>>,
+    model_epoch: Arc<AtomicU64>,
+    /// Shared with the provider admin. The composer's level chip writes it and
+    /// bumps `model_epoch`; a host built after that reads the new level.
+    effort: Arc<Mutex<String>>,
     workspace: String,
     sandbox: SandboxMode,
     /// Installed on every child process this runner's tool sets start. `None` only
@@ -730,7 +736,9 @@ impl WebRunner {
             server,
             provider,
             provider_name,
-            model,
+            model: Arc::new(Mutex::new(model)),
+            model_epoch: Arc::new(AtomicU64::new(0)),
+            effort: Arc::new(Mutex::new(String::new())),
             workspace,
             sandbox,
             exec_sandbox: None,
@@ -745,6 +753,25 @@ impl WebRunner {
             host_evictions: std::sync::atomic::AtomicUsize::new(0),
             host_builds: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Share the process model with the provider admin. The admin writes the
+    /// id and bumps the epoch; this runner reads both when it rebuilds a host.
+    fn with_model_state(mut self, model: Arc<Mutex<String>>, model_epoch: Arc<AtomicU64>) -> Self {
+        self.model = model;
+        self.model_epoch = model_epoch;
+        self
+    }
+
+    /// Share the live reasoning level with the provider admin, which writes it
+    /// from settings or the composer chip.
+    fn with_effort_state(mut self, effort: Arc<Mutex<String>>) -> Self {
+        self.effort = effort;
+        self
+    }
+
+    fn current_model(&self) -> String {
+        self.model.lock().expect("web: model lock poisoned").clone()
     }
 
     /// Hand the enforcer to every tool set this runner builds.
@@ -827,7 +854,7 @@ impl WebRunner {
         })?;
         drop(store);
         let summarizer =
-            ProviderSummarizer::new(Some(Arc::clone(&self.provider)), self.model.clone());
+            ProviderSummarizer::new(Some(Arc::clone(&self.provider)), self.current_model());
         // No fallback text: a summary that is not the model's words would become the
         // permanent record of what those events said.
         let summary = summarizer.summarize(&covered)?;
@@ -910,6 +937,7 @@ impl<T> HostCache<T> {
         max: usize,
         idle: Duration,
         can_evict: impl Fn(&T) -> bool,
+        before_remove: impl Fn(&T),
     ) -> usize {
         let mut evicted = 0;
         if !idle.is_zero() {
@@ -921,7 +949,8 @@ impl<T> HostCache<T> {
                 .map(|(session, _)| session.clone())
                 .collect();
             for session in stale {
-                if self.entries.remove(&session).is_some() {
+                if let Some(entry) = self.entries.remove(&session) {
+                    before_remove(&entry.host);
                     evicted += 1;
                 }
             }
@@ -943,9 +972,12 @@ impl<T> HostCache<T> {
                         .entries
                         .get(&session)
                         .is_some_and(|entry| can_evict(&entry.host));
-                    if evictable && self.entries.remove(&session).is_some() {
-                        evicted += 1;
-                        removed = true;
+                    if evictable {
+                        if let Some(entry) = self.entries.remove(&session) {
+                            before_remove(&entry.host);
+                            evicted += 1;
+                            removed = true;
+                        }
                     }
                 }
                 if !removed {
@@ -992,6 +1024,11 @@ struct ResidentHost {
     /// narrower than the process cap; the host must match that decision rather
     /// than the cap it was launched with.
     approve: WebApproveMode,
+    /// The model id this host was built for, plus the epoch that changed with
+    /// it. Both are compared on every turn: a live switch must not keep sending
+    /// a host built against the old id merely because its workbench is unchanged.
+    model: String,
+    model_epoch: u64,
     /// The post-turn extractor, built with the same provider and model as the
     /// turn. `None` means the operator turned automatic extraction off.
     memory_extract: Option<crate::memory_extract::MemoryExtractor>,
@@ -1146,6 +1183,8 @@ impl WebRunner {
         // lock, because this opens the log and the lock is held across a build.
         let slug = crate::workbenches::slug_in_force(&log_path, &self.env.selected)?;
         let approve = self.approve_for(&log_path, session_id)?;
+        let model = self.current_model();
+        let model_epoch = self.model_epoch.load(Ordering::SeqCst);
         let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
             agent_evolution_core::Error::new(
                 agent_evolution_core::ErrorKind::Invalid,
@@ -1161,15 +1200,23 @@ impl WebRunner {
         // Evict before lookup: a host idle past its TTL should be rebuilt even
         // when this session is the one asking, not only when another session
         // happens to arrive. Only hosts whose turn lock is free are candidates.
-        let evicted = hosts.evict(now, max, idle, |host| {
-            host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok()
-        });
+        let evicted = hosts.evict(
+            now,
+            max,
+            idle,
+            |host| host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok(),
+            |host| host.lease.release(),
+        );
         if evicted > 0 {
             self.host_evictions
                 .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
         }
         if let Some(host) = hosts.get(session_id, now) {
-            if host.workbench == slug && host.approve == approve {
+            if host.workbench == slug
+                && host.approve == approve
+                && host.model == model
+                && host.model_epoch == model_epoch
+            {
                 host.in_flight.fetch_add(1, Ordering::SeqCst);
                 *self
                     .agent_cancel
@@ -1177,11 +1224,29 @@ impl WebRunner {
                     .expect("web: agent_cancel poisoned") = host.cancel.clone();
                 return Ok(HostLease { host });
             }
-            // The pack or approval mode changed. A resident host holds the tool
-            // registry, the system prompt and the approver it was built with, so
-            // reusing it would answer with the old decision while the log
-            // claimed the new one. Dropping it here also closes its MCP clients
-            // and plugins, which is what a rebuild means.
+            // The pack, approval mode or model changed. A resident host holds
+            // the tool registry, the system prompt and the approver it was
+            // built with, so reusing it would answer with the old decision
+            // while the log claimed the new one. Dropping it here also closes
+            // its MCP clients and plugins, which is what a rebuild means.
+            //
+            // A switch that arrives while the old host is serving a turn must
+            // not open a second writer on the same log. Keep the old host for
+            // that turn; the next call after it becomes idle rebuilds against
+            // the new model.
+            if host.in_flight.load(Ordering::SeqCst) > 0 || host.lock.try_lock().is_err() {
+                host.in_flight.fetch_add(1, Ordering::SeqCst);
+                *self
+                    .agent_cancel
+                    .lock()
+                    .expect("web: agent_cancel poisoned") = host.cancel.clone();
+                return Ok(HostLease { host });
+            }
+            // The host's `EventLog` also holds this lease, so dropping the
+            // cache entry is not enough to release the OS lock while a
+            // turn-scoped clone is still alive. Unlock first; the replacement
+            // takes the next epoch and the stale host refuses to write.
+            host.lease.release();
             hosts.remove(session_id);
         }
 
@@ -1248,7 +1313,7 @@ impl WebRunner {
             cfg: self.env.cfg.as_ref(),
             log: Some(log_path.clone()),
             provider: Arc::clone(&self.provider),
-            model: self.model.clone(),
+            model: model.clone(),
             data_dir: self.env.data_dir.clone(),
             workspace: self.workspace.clone(),
             sandbox: self.sandbox.as_str().to_string(),
@@ -1336,7 +1401,7 @@ impl WebRunner {
         let mut opts = AgentOptions::new(
             Arc::clone(&self.provider),
             Arc::clone(&log),
-            self.model.clone(),
+            model.clone(),
             session_id.to_string(),
             self.workspace.clone(),
         );
@@ -1361,7 +1426,19 @@ impl WebRunner {
         // policy cannot describe different hosts.
         crate::cachewire::apply(&mut opts, self.env.cfg.as_ref(), &self.provider_name);
         crate::contextwire::apply(&mut opts, self.env.cfg.as_ref());
-        opts.dispatch = crate::telemetry::dispatch(session_id, &self.model, &self.provider_name);
+        // A level picked in the composer wins over the startup snapshot of
+        // `config.json`. The chip writes both, but only this copy is live: the
+        // file is not re-read until the next restart.
+        let effort = self
+            .effort
+            .lock()
+            .expect("web: effort lock poisoned")
+            .trim()
+            .to_string();
+        if !effort.is_empty() {
+            opts.reasoning_effort = Some(effort);
+        }
+        opts.dispatch = crate::telemetry::dispatch(session_id, &model, &self.provider_name);
         // The web surface sent no system prompt at all before workbenches existed;
         // the pack's body is the first one it sends. `system_for` keeps any base
         // prompt below a separator so neither half can be read as the other.
@@ -1392,9 +1469,11 @@ impl WebRunner {
             lock: Mutex::new(()),
             workbench: slug,
             approve,
+            model: model.clone(),
+            model_epoch,
             memory_extract: crate::memory_extract::MemoryExtractor::from_config(
                 Arc::clone(&self.provider),
-                self.model.clone(),
+                model.clone(),
                 self.env.data_dir.clone(),
                 self.workspace.clone(),
                 self.env.cfg.as_ref(),
@@ -1404,9 +1483,13 @@ impl WebRunner {
         });
         hosts.insert(session_id.to_string(), Arc::clone(&host), now);
         host.in_flight.fetch_add(1, Ordering::SeqCst);
-        let evicted = hosts.evict(now, max, idle, |host| {
-            host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok()
-        });
+        let evicted = hosts.evict(
+            now,
+            max,
+            idle,
+            |host| host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok(),
+            |host| host.lease.release(),
+        );
         if evicted > 0 {
             self.host_evictions
                 .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
@@ -1597,6 +1680,17 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
             "no model configured: pass --model <name> or set \"model\" in config.json",
         );
     }
+    // The model line is process state. The provider admin writes this pair;
+    // every WebRunner reads it before building or reusing a resident host.
+    let runtime_model = Arc::new(Mutex::new(model.clone()));
+    let model_epoch = Arc::new(AtomicU64::new(0));
+    // Seeded from the saved row so a level chosen in settings under a previous
+    // process is what the first turn after this start asks for.
+    let runtime_effort = Arc::new(Mutex::new(
+        cfg.model_defaults_for(&model)
+            .map(|row| row.reasoning_effort.trim().to_string())
+            .unwrap_or_default(),
+    ));
 
     // The label names the primary endpoint; fallback routes are only visited
     // when it cannot open a stream, and that fact is in the error if they fail.
@@ -1786,12 +1880,16 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         ),
         // The write half of the same panel. It owns `config.json` and the token
         // file; the server only sees the trait and never learns either path.
-        provider_admin: Some(
-            std::sync::Arc::new(crate::provideradmin::ProviderAdmin::new(
+        provider_admin: Some(std::sync::Arc::new(
+            crate::provideradmin::ProviderAdmin::with_runtime_state(
                 config_path,
                 cfg.clone(),
-            )) as agent_evolution_server::providers_route::AdminHandle,
-        ),
+                Arc::clone(&runtime_model),
+                Arc::clone(&model_epoch),
+                Arc::clone(&runtime_effort),
+            ),
+        )
+            as agent_evolution_server::providers_route::AdminHandle),
         // The same boundary for worktrees and checkpoints: the CLI owns the
         // process runner and snapshot bodies; the server only sees the trait.
         maintenance_admin: Some(std::sync::Arc::new(crate::maintenance::Maintenance::new(
@@ -1799,6 +1897,13 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
             exec_sandbox.clone(),
         ))
             as agent_evolution_server::maintenance_route::AdminHandle),
+        // The native folder chooser. This process draws on the same desktop the
+        // browser is on, so it is the only side that can hand back an absolute
+        // path; the server just starts a job and polls it.
+        folder_admin: Some(
+            std::sync::Arc::new(crate::folderdialog::FolderDialog::default())
+                as agent_evolution_server::folder_route::AdminHandle,
+        ),
         // Prompting a child and dispatching a team re-enter this same binary.
         // A process that cannot find itself still serves every read route; the
         // two writes answer 501 rather than guessing another executable.
@@ -1879,6 +1984,8 @@ fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                         selected: selected.clone(),
                     },
                 )
+                .with_model_state(Arc::clone(&runtime_model), Arc::clone(&model_epoch))
+                .with_effort_state(Arc::clone(&runtime_effort))
                 .with_exec_sandbox(exec_sandbox.clone())
                 .with_remote(remote.clone())
                 .with_remote_sandbox(remote_sandbox.clone())
@@ -3061,7 +3168,7 @@ mod tests {
         cache.insert("fresh".to_string(), Arc::new(2), now);
 
         assert_eq!(
-            cache.evict(now, 0, Duration::from_secs(5), |_| true),
+            cache.evict(now, 0, Duration::from_secs(5), |_| true, |_| {}),
             1,
             "only the host idle past the TTL may go"
         );
@@ -3089,7 +3196,7 @@ mod tests {
         // Touch `first` so `second` is now the oldest.
         assert!(cache.get("first", now).is_some());
 
-        assert_eq!(cache.evict(now, 1, Duration::ZERO, |_| true), 1);
+        assert_eq!(cache.evict(now, 1, Duration::ZERO, |_| true, |_| {}), 1);
         assert!(
             cache.get("first", now).is_some(),
             "recently used host stays"
@@ -3109,13 +3216,13 @@ mod tests {
             now - Duration::from_secs(60),
         );
         assert_eq!(
-            cache.evict(now, 0, Duration::from_secs(5), |_| false),
+            cache.evict(now, 0, Duration::from_secs(5), |_| false, |_| {}),
             0,
             "a busy host is not an eviction candidate"
         );
         assert_eq!(cache.len(), 1);
         assert_eq!(
-            cache.evict(now, 1, Duration::ZERO, |_| false),
+            cache.evict(now, 1, Duration::ZERO, |_| false, |_| {}),
             0,
             "the count cap also yields while every host is busy"
         );

@@ -34,6 +34,12 @@ const ENV_BASE_URL: &str = "AGENT_EVOLUTION_BASE_URL";
 const ENV_API_KEY: &str = "AGENT_EVOLUTION_API_KEY";
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A catalogue is metadata, not a transcript. One megabyte is enough for
+/// hundreds of models and keeps a hostile endpoint from pinning memory.
+const MAX_MODEL_CATALOG_BODY: usize = 1_000_000;
+/// How many catalogue rows one answer keeps. A provider with more still gets a
+/// useful page; the caller can say it was capped instead of rendering forever.
+const MAX_MODEL_CATALOG_ROWS: usize = 500;
 
 /// Which wire transport a base URL selects. Kept separate from the socket code
 /// so the choice can be tested without opening a connection.
@@ -301,6 +307,43 @@ impl Client {
         &self.base_url
     }
 
+    /// Ask the upstream for its model catalogue.
+    ///
+    /// This is a real `GET {base}/models`, authenticated with the same
+    /// credential a stream would use. It deliberately returns only fields the
+    /// upstream actually published: an OpenAI-compatible endpoint that answers
+    /// `{"data":[{"id":"..."}]}` yields ids with unknown context, reasoning and
+    /// capabilities, not a guessed table. A non-2xx answer is an error carrying
+    /// the upstream status; the caller decides how to display it.
+    pub fn list_models(&self) -> Result<Vec<crate::ModelInfo>> {
+        let endpoint = self.endpoint_for_request()?;
+        let prefix = endpoint.path.trim_end_matches('/');
+        let path = match self.api {
+            Api::OpenAi | Api::Anthropic | Api::Responses | Api::Codex | Api::Gemini => {
+                format!("{prefix}/models")
+            }
+        };
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut connected =
+            self.send_http(&endpoint, "GET", &path, None, "application/json", closed)?;
+        if !(200..=299).contains(&connected.status) {
+            let mut body = vec![0u8; MAX_ERROR_BODY + 1];
+            let read = connected.body.read(&mut body).unwrap_or(0);
+            body.truncate(read);
+            return Err(status_error(connected.status, &body, connected.retry_after));
+        }
+        let mut body = Vec::new();
+        connected
+            .body
+            .take((MAX_MODEL_CATALOG_BODY + 1) as u64)
+            .read_to_end(&mut body)
+            .map_err(|err| transport_error(&format!("read model catalogue: {err}")))?;
+        if body.len() > MAX_MODEL_CATALOG_BODY {
+            return Err(transport_error("model catalogue is too large"));
+        }
+        parse_model_catalogue(&body)
+    }
+
     /// Resolve the credential for this request. A token provider runs here, not
     /// in `new`, so a long-lived `agent-evolution web` process cannot pin an expired
     /// access token for its whole lifetime.
@@ -351,6 +394,27 @@ impl Client {
         payload: &[u8],
         closed: Arc<AtomicBool>,
     ) -> Result<Connected> {
+        self.send_http(
+            endpoint,
+            "POST",
+            path,
+            Some(payload),
+            "text/event-stream",
+            closed,
+        )
+    }
+
+    /// One HTTP/1.1 request. `payload` is absent for a GET; the auth headers
+    /// stay identical so a catalogue call uses the same credential as a stream.
+    fn send_http(
+        &self,
+        endpoint: &ParsedUrl,
+        method: &str,
+        path: &str,
+        payload: Option<&[u8]>,
+        accept: &str,
+        closed: Arc<AtomicBool>,
+    ) -> Result<Connected> {
         let transport = transport_for_scheme(&endpoint.scheme);
         let host = host_without_port(&endpoint.authority);
         let port = port_from_authority(&endpoint.authority).unwrap_or(endpoint.default_port);
@@ -381,13 +445,13 @@ impl Client {
             )?)),
         };
 
-        let mut request = Vec::with_capacity(payload.len() + 512);
+        let length = payload.map_or(0, <[u8]>::len);
+        let mut request = Vec::with_capacity(length + 512);
         let api_key = self.auth_key()?;
         let oauth = self.api_key_provider.is_some();
         let header = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
-            endpoint.authority,
-            payload.len()
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: {accept}\r\nContent-Length: {length}\r\nConnection: close\r\n",
+            endpoint.authority
         );
         request.extend_from_slice(header.as_bytes());
         match self.api {
@@ -437,7 +501,9 @@ impl Client {
             request.extend_from_slice(b"\r\n");
         }
         request.extend_from_slice(b"\r\n");
-        request.extend_from_slice(payload);
+        if let Some(payload) = payload {
+            request.extend_from_slice(payload);
+        }
 
         if let Err(e) = stream.write_all(&request) {
             return Err(transport_error(&format!("{e}")));
@@ -1203,6 +1269,308 @@ fn status_error(status: u16, body: &[u8], retry_after: Duration) -> Error {
     provider_error_with(ErrorKind::Io, error)
 }
 
+/// Decode the common shapes of `GET /models`.
+///
+/// OpenAI-compatible endpoints answer `{data:[...]}`; Gemini answers
+/// `{models:[...]}`; a few gateways answer a bare array. Only fields the row
+/// actually contains are read. Missing metadata stays zero or empty, which the
+/// panel renders as "upstream did not say".
+fn parse_model_catalogue(body: &[u8]) -> Result<Vec<crate::ModelInfo>> {
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|err| Error::new(ErrorKind::Json, format!("model catalogue: {err}")))?;
+    let rows = value
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| value.get("models").and_then(Value::as_array))
+        .or_else(|| value.as_array())
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Json,
+                "model catalogue has no data or models array".to_string(),
+            )
+        })?;
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows.iter().take(MAX_MODEL_CATALOG_ROWS) {
+        let Some(model) = model_from_json(row) else {
+            continue;
+        };
+        if seen.insert(model.id.clone()) {
+            out.push(model);
+        }
+    }
+    Ok(out)
+}
+
+fn model_from_json(row: &Value) -> Option<crate::ModelInfo> {
+    let object = row.as_object()?;
+    let raw_id = string_at(object, &["id", "model", "name"])?;
+    let id = raw_id
+        .strip_prefix("models/")
+        .unwrap_or(&raw_id)
+        .trim()
+        .to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let display =
+        string_at(object, &["display_name", "displayName", "title", "name"]).unwrap_or_default();
+    let display = display
+        .strip_prefix("models/")
+        .unwrap_or(&display)
+        .trim()
+        .to_string();
+    let name = if display == raw_id || display == id {
+        String::new()
+    } else {
+        display
+    };
+
+    let context_window = number_at(object, &["context_length", "context_window"])
+        .or_else(|| number_path(object, &["top_provider", "context_length"]))
+        .or_else(|| {
+            number_at(
+                object,
+                &["inputTokenLimit", "input_token_limit", "max_input_tokens"],
+            )
+        })
+        .unwrap_or(0);
+    let max_output_tokens = number_at(
+        object,
+        &[
+            "max_output_tokens",
+            "max_completion_tokens",
+            "maxOutputTokens",
+        ],
+    )
+    .or_else(|| number_path(object, &["top_provider", "max_completion_tokens"]))
+    .or_else(|| number_at(object, &["outputTokenLimit", "output_token_limit"]))
+    .unwrap_or(0);
+
+    let supported = string_list_at(object, &["supported_parameters", "supportedParameters"]);
+    let features = string_list_at(object, &["features", "capabilities"]);
+    let has = |names: &[&str]| {
+        names.iter().any(|name| {
+            supported.iter().any(|value| value == name)
+                || features.iter().any(|value| value == name)
+        })
+    };
+
+    let reasoning = bool_at(object, &["reasoning", "supports_reasoning"])
+        || bool_path(object, &["capabilities", "reasoning"])
+        || has(&[
+            "reasoning",
+            "include_reasoning",
+            "reasoning_effort",
+            "thinking",
+        ]);
+    let efforts = reasoning_efforts(object);
+
+    let input_modalities = string_list_at(object, &["input_modalities", "inputModalities"]);
+    let input_modalities = if input_modalities.is_empty() {
+        string_list_path(object, &["architecture", "input_modalities"])
+    } else {
+        input_modalities
+    };
+    let input_modalities = if input_modalities.is_empty() {
+        string_list_path(object, &["modalities", "input"])
+    } else {
+        input_modalities
+    };
+    let output_modalities = string_list_at(object, &["output_modalities", "outputModalities"]);
+    let output_modalities = if output_modalities.is_empty() {
+        string_list_path(object, &["architecture", "output_modalities"])
+    } else {
+        output_modalities
+    };
+    let output_modalities = if output_modalities.is_empty() {
+        string_list_path(object, &["modalities", "output"])
+    } else {
+        output_modalities
+    };
+    let mut capabilities = Vec::new();
+    if has(&["tools", "tool_choice", "function_calling"])
+        || bool_at(object, &["tool_call", "tool_calls"])
+    {
+        capabilities.push("tools".to_string());
+    }
+    if input_modalities.iter().any(|value| value == "image")
+        || has(&["vision", "image_input"])
+        || bool_path(object, &["capabilities", "vision"])
+    {
+        capabilities.push("vision".to_string());
+    }
+    if has(&[
+        "response_format",
+        "structured_outputs",
+        "json_schema",
+        "structured-output",
+    ]) || bool_path(object, &["capabilities", "structured_outputs"])
+    {
+        capabilities.push("structured-output".to_string());
+    }
+    if reasoning {
+        capabilities.push("reasoning".to_string());
+    }
+    if output_modalities.iter().any(|value| value == "image")
+        || has(&["image_generation", "image-output"])
+    {
+        capabilities.push("image-output".to_string());
+    }
+    if input_modalities.iter().any(|value| value == "audio") {
+        capabilities.push("audio-input".to_string());
+    }
+    if output_modalities.iter().any(|value| value == "audio") {
+        capabilities.push("audio-output".to_string());
+    }
+    if has(&["web_search", "web_search_preview"]) {
+        capabilities.push("web-search".to_string());
+    }
+    if has(&["prompt_cache", "prompt_caching"]) {
+        capabilities.push("prompt-caching".to_string());
+    }
+
+    Some(crate::ModelInfo {
+        id,
+        name,
+        context_window,
+        max_output_tokens,
+        reasoning,
+        reasoning_efforts: efforts,
+        capabilities,
+    })
+}
+
+fn string_at(object: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn number_at(object: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|key| {
+        let value = object.get(*key)?;
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+            .filter(|number| *number > 0)
+    })
+}
+
+fn number_path(object: &serde_json::Map<String, Value>, path: &[&str]) -> Option<u64> {
+    let mut value = object.get(*path.first()?)?;
+    for key in &path[1..] {
+        value = value.get(*key)?;
+    }
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .filter(|number| *number > 0)
+}
+
+fn bool_at(object: &serde_json::Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|key| object.get(*key).and_then(Value::as_bool).unwrap_or(false))
+}
+
+fn bool_path(object: &serde_json::Map<String, Value>, path: &[&str]) -> bool {
+    let Some(mut value) = path.first().and_then(|key| object.get(*key)) else {
+        return false;
+    };
+    for key in &path[1..] {
+        let Some(next) = value.get(*key) else {
+            return false;
+        };
+        value = next;
+    }
+    value.as_bool().unwrap_or(false)
+}
+
+fn string_list_at(object: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
+    keys.iter()
+        .find_map(|key| object.get(*key).and_then(Value::as_array))
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.as_str())
+                .map(|row| row.trim().to_ascii_lowercase())
+                .filter(|row| !row.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn string_list_path(object: &serde_json::Map<String, Value>, path: &[&str]) -> Vec<String> {
+    let Some(mut value) = path.first().and_then(|key| object.get(*key)) else {
+        return Vec::new();
+    };
+    for key in &path[1..] {
+        let Some(next) = value.get(*key) else {
+            return Vec::new();
+        };
+        value = next;
+    }
+    value
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.as_str())
+                .map(|row| row.trim().to_ascii_lowercase())
+                .filter(|row| !row.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn reasoning_efforts(object: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in [
+        "reasoning_efforts",
+        "reasoningEfforts",
+        "reasoning_levels",
+        "reasoningLevels",
+        "supported_reasoning_efforts",
+        "supported_reasoning_levels",
+    ] {
+        if let Some(rows) = object.get(key).and_then(Value::as_array) {
+            append_efforts(rows, &mut out);
+        }
+    }
+    if out.is_empty() {
+        if let Some(rows) = object
+            .get("capabilities")
+            .and_then(|caps| caps.get("reasoning_efforts"))
+            .and_then(Value::as_array)
+        {
+            append_efforts(rows, &mut out);
+        }
+    }
+    out
+}
+
+fn append_efforts(rows: &[Value], out: &mut Vec<String>) {
+    for row in rows {
+        let level = row
+            .as_str()
+            .map(str::trim)
+            .filter(|level| !level.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                row.as_object()
+                    .and_then(|object| string_at(object, &["effort", "level", "name", "id"]))
+            });
+        if let Some(level) = level {
+            if !out.contains(&level) {
+                out.push(level);
+            }
+        }
+    }
+}
+
 /// Parse a `Retry-After` header as delta-seconds or an HTTP date.
 pub fn parse_retry_after(value: &str) -> Duration {
     let value = value.trim();
@@ -1319,6 +1687,10 @@ struct ChatRequest {
     tools: Vec<ChatTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "is_zero")]
     max_tokens: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1528,6 +1900,12 @@ fn encode_request(request: &Request) -> Result<Vec<u8>> {
         messages,
         tools,
         temperature: request.temperature,
+        top_p: request.top_p,
+        reasoning_effort: request
+            .reasoning_effort
+            .as_ref()
+            .map(|effort| effort.trim().to_string())
+            .filter(|effort| !effort.is_empty()),
         max_tokens: request.max_tokens.unwrap_or(0),
         stop: request.stop.clone(),
         stream: true,
@@ -1536,4 +1914,90 @@ fn encode_request(request: &Request) -> Result<Vec<u8>> {
         },
     };
     serde_json::to_vec(&wire).map_err(Error::from)
+}
+
+#[cfg(test)]
+mod model_catalogue_tests {
+    use super::*;
+
+    #[test]
+    fn an_openai_id_only_catalogue_keeps_unknown_metadata_unknown() {
+        let models = parse_model_catalogue(
+            br#"{"object":"list","data":[{"id":"gpt-5","object":"model"},{"id":"gpt-5"}]}"#,
+        )
+        .expect("parse");
+        assert_eq!(models.len(), 1, "duplicate ids collapse");
+        assert_eq!(models[0].id, "gpt-5");
+        assert_eq!(models[0].context_window, 0);
+        assert_eq!(models[0].max_output_tokens, 0);
+        assert!(!models[0].reasoning);
+        assert!(models[0].capabilities.is_empty());
+    }
+
+    #[test]
+    fn an_openrouter_shape_keeps_context_effort_and_capabilities() {
+        let models = parse_model_catalogue(
+            br#"{"data":[{
+                "id":"deepseek/deepseek-r1",
+                "name":"DeepSeek R1",
+                "context_length":131072,
+                "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
+                "modalities":{"input":["text","image"],"output":["text"]},
+                "supported_parameters":["tools","reasoning","response_format"],
+                "reasoning_levels":["low","medium","high"],
+                "tool_call":true,
+                "top_provider":{"max_completion_tokens":32768}
+            }]}"#,
+        )
+        .expect("parse");
+        assert_eq!(models[0].name, "DeepSeek R1");
+        assert_eq!(models[0].context_window, 131_072);
+        assert_eq!(models[0].max_output_tokens, 32_768);
+        assert!(models[0].reasoning);
+        assert_eq!(models[0].reasoning_efforts, ["low", "medium", "high"]);
+        assert!(models[0].capabilities.contains(&"tools".to_string()));
+        assert!(models[0].capabilities.contains(&"vision".to_string()));
+        assert!(models[0]
+            .capabilities
+            .contains(&"structured-output".to_string()));
+    }
+
+    #[test]
+    fn supported_reasoning_levels_objects_become_named_efforts_once() {
+        let models = parse_model_catalogue(
+            br#"{"data":[{
+                "id":"workbuddy/deepseek-v4.1-flash",
+                "reasoning":true,
+                "reasoning_levels":["low","high","max"],
+                "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"max"}]
+            }]}"#,
+        )
+        .expect("parse");
+        assert_eq!(models[0].reasoning_efforts, ["low", "high", "max"]);
+    }
+
+    #[test]
+    fn a_gemini_shape_reads_its_own_field_names() {
+        let models = parse_model_catalogue(
+            br#"{"models":[{
+                "name":"models/gemini-2.5-pro",
+                "displayName":"Gemini 2.5 Pro",
+                "inputTokenLimit":1048576,
+                "outputTokenLimit":65536,
+                "supportedGenerationMethods":["generateContent"]
+            }]}"#,
+        )
+        .expect("parse");
+        assert_eq!(models[0].id, "gemini-2.5-pro");
+        assert_eq!(models[0].name, "Gemini 2.5 Pro");
+        assert_eq!(models[0].context_window, 1_048_576);
+        assert_eq!(models[0].max_output_tokens, 65_536);
+        assert!(models[0].capabilities.is_empty());
+    }
+
+    #[test]
+    fn a_body_without_a_model_array_is_an_error_not_an_empty_catalogue() {
+        assert!(parse_model_catalogue(br#"{"error":{"message":"no"}}"#).is_err());
+        assert!(parse_model_catalogue(b"not json").is_err());
+    }
 }

@@ -53,6 +53,8 @@ struct GenerationConfig {
     max_output_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
+    #[serde(rename = "topP", skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
     #[serde(rename = "stopSequences", skip_serializing_if = "Vec::is_empty")]
     stop_sequences: Vec<String>,
 }
@@ -197,11 +199,13 @@ pub(crate) fn encode_request(request: &Request) -> Result<Vec<u8>> {
 
     let generation_config = if request.max_tokens.is_some()
         || request.temperature.is_some()
+        || request.top_p.is_some()
         || !request.stop.is_empty()
     {
         Some(GenerationConfig {
             max_output_tokens: request.max_tokens.filter(|n| *n > 0),
             temperature: request.temperature,
+            top_p: request.top_p,
             stop_sequences: request.stop.clone(),
         })
     } else {
@@ -461,6 +465,8 @@ mod tests {
                 schema: json!({"type":"object","properties":{}}),
             }],
             temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             max_tokens: Some(16),
             stop: Vec::new(),
         };

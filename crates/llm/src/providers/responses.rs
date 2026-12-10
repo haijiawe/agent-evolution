@@ -23,10 +23,19 @@ struct ResponsesRequest {
     max_output_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<Reasoning>,
     /// Codex rejects requests that ask the server to store the response.
     #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<bool>,
     stream: bool,
+}
+
+#[derive(Serialize)]
+struct Reasoning {
+    effort: String,
 }
 
 #[derive(Serialize)]
@@ -161,6 +170,13 @@ pub(crate) fn encode_request(request: &Request, store: Option<bool>) -> Result<V
         tools,
         max_output_tokens: request.max_tokens.filter(|n| *n > 0),
         temperature: request.temperature,
+        top_p: request.top_p,
+        reasoning: request
+            .reasoning_effort
+            .as_ref()
+            .map(|effort| effort.trim().to_string())
+            .filter(|effort| !effort.is_empty())
+            .map(|effort| Reasoning { effort }),
         store,
         stream: true,
     };
@@ -427,6 +443,8 @@ mod tests {
             ])],
             tools: vec![],
             temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             max_tokens: None,
             stop: Vec::new(),
         };
@@ -468,6 +486,8 @@ mod tests {
                 schema: json!({"type":"object","properties":{}}),
             }],
             temperature: None,
+            top_p: None,
+            reasoning_effort: None,
             max_tokens: Some(32),
             stop: Vec::new(),
         };
