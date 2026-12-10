@@ -12,7 +12,7 @@
 - 压缩在两条表面上都接了线（`agent-evolution chat` 每轮之前、`agent-evolution web` 在轮次的顶部，都沿用 Go 原版的
   200 条底线）。web 表面只折叠已经关闭的轮次，所以摘要覆盖的是用户已经看不见的历史、
   并且落在触发它的那一轮之内——待处理的提示在摘要之后被投影，和 CLI 上的顺序完全一致。
-  回来的摘要是空的会被拒绝而不是追加（`crates/cli/src/web/web.rs` 的
+  回来的摘要是空的会被拒绝而不是追加（`crates/cli/src/web/runner.rs` 的
   `web_compaction_refuses_an_empty_summary`）：一次空的折叠会删掉历史，却不在原地记录任何东西。
 
 - 附件正文既被**存下**也被**看懂**。POST /messages 把上传写进 `<dataDir>/blobs/`，事件里留一个引用

@@ -164,15 +164,15 @@ pub mod contextwire;
 mod flags;
 
 // auth: OAuth provider login and token resolution
-#[path = "auth/oauth.rs"]
-pub mod oauth;
+#[path = "auth/mod.rs"]
+pub mod auth;
+pub use auth::oauth;
 
 // workspace: capability-pack resolution and workbench switches
 #[path = "workspace/workbenches.rs"]
 pub mod workbenches;
 
 // web: the browser server command
-#[path = "web/web.rs"]
 pub mod web;
 
 pub use agent_evolution_runtime::bridges;

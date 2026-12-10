@@ -1,0 +1,954 @@
+//! The turn runner, its resident hosts and the tool/approval wiring.
+
+use super::*;
+
+/// What every turn needs in order to rebuild its tool set: the config the
+/// external bridges read, the data directory a subagent session must land in,
+/// the system prompt, and the capability packs a session may run under. Bundled
+/// so `WebRunner::new` stays readable and so the values a turn shares cannot
+/// drift apart.
+pub(super) struct TurnEnv {
+    pub(super) cfg: Arc<Config>,
+    pub(super) data_dir: PathBuf,
+    pub(super) system: String,
+    /// Every pack this process offers, resolved once at startup. Re-scanning per
+    /// turn would let an edit on disk change the tools under a running session.
+    pub(super) workbenches: Arc<agent_evolution_workbench::Set>,
+    /// The slug a session with nothing recorded starts in. The log wins over this
+    /// whenever it says anything (events-v1 §4.0.14).
+    pub(super) selected: String,
+}
+
+/// One `WebRunner` per session, in least-recently-used order. The server asks
+/// for a runner on every message; this cache is what keeps the resident host
+/// (and its frozen system prompt) alive across turn boundaries.
+pub(super) type SessionRunnerCache = Mutex<Vec<(String, Arc<dyn TurnRunner>)>>;
+
+/// One turn runner per session, supplied to the server by the factory closure.
+pub(super) struct WebRunner {
+    pub(super) server: Arc<agent_evolution_server::Server>,
+    pub(super) provider: Arc<dyn Provider>,
+    /// The host the provider points at, for `request/context`. Empty when the
+    /// base URL did not name one, and then the event omits the field.
+    pub(super) provider_name: String,
+    /// Shared with the provider admin. A model switch updates this and bumps
+    /// `model_epoch`; the next `host_for` drops hosts built against the old id.
+    pub(super) model: Arc<Mutex<String>>,
+    pub(super) model_epoch: Arc<AtomicU64>,
+    /// Shared with the provider admin. The composer's level chip writes it and
+    /// bumps `model_epoch`; a host built after that reads the new level.
+    pub(super) effort: Arc<Mutex<String>>,
+    pub(super) workspace: String,
+    pub(super) sandbox: SandboxMode,
+    /// Installed on every child process this runner's tool sets start. `None` only
+    /// in tests: a runner without an enforcer would start commands unrestricted
+    /// while `--sandbox` claimed otherwise.
+    pub(super) exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
+    /// When set, `shell` commands go to this SSH host. File tools remain local
+    /// unless `remote_fs` is also set.
+    pub(super) remote: Option<agent_evolution_tool::RemoteShell>,
+    /// A probed remote sandbox applied to `remote`; `None` keeps the remote
+    /// account as the only boundary.
+    pub(super) remote_sandbox: Option<agent_evolution_tool::RemoteSandbox>,
+    /// When set, the model's `fs_*` tools operate on this SSH host too. This is
+    /// the same value the server's file backend uses, so the panel and the
+    /// agent cannot drift onto different trees.
+    pub(super) remote_fs: Option<agent_evolution_tool::RemoteShell>,
+    pub(super) approve: WebApproveMode,
+    pub(super) env: TurnEnv,
+    /// The agent's cancellation flag; `cancel()` flips it without appending.
+    pub(super) agent_cancel: Arc<Mutex<agent_evolution_agent::Cancel>>,
+    /// Bridges the server's per-turn token to the agent's flag.
+    pub(super) turn_cancel: Arc<Mutex<Option<CancelToken>>>,
+    /// One resident agent per session, built on the first turn and reused after
+    /// that. See [`ResidentHost`] for why this is an object and not a loop.
+    pub(super) hosts: Mutex<HostCache<ResidentHost>>,
+    /// How many resident hosts were evicted by the capacity policy.
+    pub(super) host_evictions: AtomicUsize,
+    /// How many times a resident host was built, not reused.
+    ///
+    /// The map above cannot answer that question: it is keyed by session, so a
+    /// runner that rebuilt the host on every turn would still hold one entry.
+    /// This counter is the only honest witness that the tool registry, the MCP
+    /// servers and the plugins were dialled once per session rather than once
+    /// per message.
+    pub(super) host_builds: std::sync::atomic::AtomicUsize,
+}
+
+impl WebRunner {
+    // Eight arguments, each a distinct collaborator; a builder would hide the
+    // one ordering that matters (the server must exist before a runner can).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        server: Arc<agent_evolution_server::Server>,
+        provider: Arc<dyn Provider>,
+        provider_name: String,
+        model: String,
+        workspace: String,
+        sandbox: SandboxMode,
+        approve: WebApproveMode,
+        env: TurnEnv,
+    ) -> Self {
+        Self {
+            server,
+            provider,
+            provider_name,
+            model: Arc::new(Mutex::new(model)),
+            model_epoch: Arc::new(AtomicU64::new(0)),
+            effort: Arc::new(Mutex::new(String::new())),
+            workspace,
+            sandbox,
+            exec_sandbox: None,
+            remote: None,
+            remote_sandbox: None,
+            remote_fs: None,
+            approve,
+            env,
+            agent_cancel: Arc::new(Mutex::new(agent_evolution_agent::Cancel::default())),
+            turn_cancel: Arc::new(Mutex::new(None)),
+            hosts: Mutex::new(HostCache::default()),
+            host_evictions: std::sync::atomic::AtomicUsize::new(0),
+            host_builds: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Share the process model with the provider admin. The admin writes the
+    /// id and bumps the epoch; this runner reads both when it rebuilds a host.
+    pub(super) fn with_model_state(
+        mut self,
+        model: Arc<Mutex<String>>,
+        model_epoch: Arc<AtomicU64>,
+    ) -> Self {
+        self.model = model;
+        self.model_epoch = model_epoch;
+        self
+    }
+
+    /// Share the live reasoning level with the provider admin, which writes it
+    /// from settings or the composer chip.
+    pub(super) fn with_effort_state(mut self, effort: Arc<Mutex<String>>) -> Self {
+        self.effort = effort;
+        self
+    }
+
+    pub(super) fn current_model(&self) -> String {
+        self.model.lock().expect("web: model lock poisoned").clone()
+    }
+
+    /// Hand the enforcer to every tool set this runner builds.
+    ///
+    /// Separate from `new` because only `agent-evolution web` has one to give: the unit
+    /// tests build runners that never start a child process.
+    pub(super) fn with_exec_sandbox(
+        mut self,
+        sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
+    ) -> Self {
+        self.exec_sandbox = sandbox;
+        self
+    }
+
+    /// Hand the SSH execution surface to every tool set this runner builds.
+    /// Only `agent-evolution web` calls this; tests keep commands local.
+    pub(super) fn with_remote(mut self, remote: Option<agent_evolution_tool::RemoteShell>) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Apply the probed remote sandbox to the shell surface. The file backend
+    /// stays unsandboxed because it already confines every path to the
+    /// workspace and has to stage files outside the sandbox.
+    pub(super) fn with_remote_sandbox(
+        mut self,
+        sandbox: Option<agent_evolution_tool::RemoteSandbox>,
+    ) -> Self {
+        self.remote_sandbox = sandbox;
+        self
+    }
+
+    /// Hand the same SSH destination to the model's file tools. The browser's
+    /// file backend is separate (it lives in `ServerOptions`), but both are
+    /// built from this one value so they cannot name different hosts.
+    pub(super) fn with_remote_fs(
+        mut self,
+        remote_fs: Option<agent_evolution_tool::RemoteShell>,
+    ) -> Self {
+        self.remote_fs = remote_fs;
+        self
+    }
+}
+
+impl WebRunner {
+    /// Fold the oldest complete history into one summary record, when there is
+    /// something worth folding. Returns whether a record landed.
+    ///
+    /// The read goes through a short-lived [`agent_evolution_session::Store`] because the file
+    /// is the interface, and the write goes through `Server::append_event` because
+    /// the server owns the seq counter: a second writer holding its own counter
+    /// would mint duplicate seqs.
+    ///
+    /// Compaction is best effort. A failure is reported to the caller, which ignores
+    /// it: the log is correct whether or not this ran, and the turn should not fail
+    /// because a summary could not be produced.
+    pub(super) fn compact(&self, session_id: &str) -> Result<bool> {
+        let path = self.server.path(session_id);
+        let store = agent_evolution_session::Store::open(
+            &path,
+            agent_evolution_session::store::configured(),
+        )?;
+        // Plan from a streaming pass: turn spans and call/result pairs are
+        // metadata, so there is no reason to hold every payload just to count
+        // rows and decide a range.
+        let mut planner = agent_evolution_session::CompactionPlanner::new(0);
+        let mut count = 0u64;
+        store.read_from(1, |event| {
+            count += 1;
+            planner.push(event)
+        })?;
+        let plan = planner.finish();
+        if count < WEB_COMPACT_MESSAGE_EVENTS || plan.is_empty() {
+            drop(store);
+            return Ok(false);
+        }
+        // A second pass keeps only the range the plan replaces. Release the file
+        // handle before asking the server to append: two handles on one log are
+        // two seq counters, which is the bug this split exists to avoid.
+        let mut covered: Vec<Event> = Vec::new();
+        store.read_from(1, |event| {
+            if event.seq >= plan.from && event.seq <= plan.to {
+                covered.push(event.clone());
+            }
+            Ok(())
+        })?;
+        drop(store);
+        let summarizer =
+            ProviderSummarizer::new(Some(Arc::clone(&self.provider)), self.current_model());
+        // No fallback text: a summary that is not the model's words would become the
+        // permanent record of what those events said.
+        let summary = summarizer.summarize(&covered)?;
+        // An empty summary would replace hundreds of records with nothing: the
+        // session would lose its history and gain no account of it. The CLI path
+        // gets this guard from `compact_log`; the web path writes the event
+        // itself, so it has to check here.
+        if summary.trim().is_empty() {
+            return Ok(false);
+        }
+        // The plan and the append are separate reads: another turn can plan the
+        // same range before this one writes. The server checks the range again
+        // under the session write lock, so only the first summary lands and the
+        // second caller gets `false` instead of a duplicate record.
+        self.server
+            .append_compaction_summary(session_id, plan.from, plan.to, &summary)
+    }
+}
+
+/// One resident host plus the moment it last served a turn.
+pub(super) struct HostEntry<T> {
+    pub(super) host: Arc<T>,
+    pub(super) last_used: Instant,
+}
+
+/// A bounded map of resident hosts, with idle-time and count eviction.
+///
+/// The cache is deliberately lazy: eviction runs when a turn asks for a host,
+/// not on a background timer. A timer would be a second thread touching host
+/// locks and the diagnostics file for no user-visible benefit, and an idle
+/// server with no turns does not need the memory back.
+pub(super) struct HostCache<T> {
+    pub(super) entries: HashMap<String, HostEntry<T>>,
+}
+
+impl<T> Default for HostCache<T> {
+    fn default() -> Self {
+        HostCache {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<T> HostCache<T> {
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Return the host and mark it used now.
+    pub(super) fn get(&mut self, session: &str, now: Instant) -> Option<Arc<T>> {
+        let entry = self.entries.get_mut(session)?;
+        entry.last_used = now;
+        Some(Arc::clone(&entry.host))
+    }
+
+    pub(super) fn remove(&mut self, session: &str) -> Option<Arc<T>> {
+        self.entries.remove(session).map(|entry| entry.host)
+    }
+
+    pub(super) fn insert(&mut self, session: String, host: Arc<T>, now: Instant) {
+        self.entries.insert(
+            session,
+            HostEntry {
+                host,
+                last_used: now,
+            },
+        );
+    }
+
+    /// Drop hosts idle for `idle`, then the least-recently-used hosts until at
+    /// most `max` remain. `can_evict` is the caller's liveness test: a host
+    /// serving a turn must not be dropped, and may therefore keep the cache
+    /// temporarily over `max`.
+    ///
+    /// Returns the number evicted. Zero `idle` or zero `max` disables that
+    /// half of the policy.
+    pub(super) fn evict(
+        &mut self,
+        now: Instant,
+        max: usize,
+        idle: Duration,
+        can_evict: impl Fn(&T) -> bool,
+        before_remove: impl Fn(&T),
+    ) -> usize {
+        let mut evicted = 0;
+        if !idle.is_zero() {
+            let stale: Vec<String> = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| now.saturating_duration_since(entry.last_used) >= idle)
+                .filter(|(_, entry)| can_evict(&entry.host))
+                .map(|(session, _)| session.clone())
+                .collect();
+            for session in stale {
+                if let Some(entry) = self.entries.remove(&session) {
+                    before_remove(&entry.host);
+                    evicted += 1;
+                }
+            }
+        }
+        if max > 0 {
+            while self.entries.len() > max {
+                let mut candidates: Vec<(String, Instant)> = self
+                    .entries
+                    .iter()
+                    .map(|(session, entry)| (session.clone(), entry.last_used))
+                    .collect();
+                candidates.sort_by_key(|(_, last_used)| *last_used);
+                let mut removed = false;
+                for (session, _) in candidates {
+                    if self.entries.len() <= max {
+                        break;
+                    }
+                    let evictable = self
+                        .entries
+                        .get(&session)
+                        .is_some_and(|entry| can_evict(&entry.host));
+                    if evictable {
+                        if let Some(entry) = self.entries.remove(&session) {
+                            before_remove(&entry.host);
+                            evicted += 1;
+                            removed = true;
+                        }
+                    }
+                }
+                if !removed {
+                    // Every remaining host is serving a turn. Refusing to
+                    // exceed the cap here would mean blocking a new session
+                    // behind an unbounded one, so the cap is a target rather
+                    // than a hard wall.
+                    break;
+                }
+            }
+        }
+        evicted
+    }
+}
+
+/// One agent, many turns.
+///
+/// The loop is a pure function of the log, so a fresh `Agent` per turn is
+/// correct — but it is not *resident*: every turn rebuilt the tool registry,
+/// re-dialled MCP servers, reloaded plugins, and threw away the object the phase
+/// machine lives on. This holds one agent per session for as long as the process
+/// serves that session, which is what "resident" has to mean if it is to mean
+/// anything.
+///
+/// Two pieces of the loop are fixed when it is built but differ per turn — the
+/// delta sink and the steering source, both of which belong to the HTTP request
+/// being answered. They read `slot` instead of capturing a context, so one agent
+/// can serve many requests without losing the one that is live.
+pub(super) struct ResidentHost {
+    pub(super) agent: Agent,
+    pub(super) cancel: agent_evolution_agent::Cancel,
+    pub(super) slot: Arc<Mutex<Option<TurnContext>>>,
+    /// The cross-process claim on this session. Held for the host's lifetime;
+    /// eviction drops the host, which releases the OS lock for the next build.
+    pub(super) lease: Arc<SessionLease>,
+    /// Turns are serialised: two runs at once would interleave two turns in one
+    /// log, and the second would read a history the first is still writing.
+    pub(super) lock: Mutex<()>,
+    /// The pack this host was built under. Compared against the log on every
+    /// turn: a switch appends a row, and the row is what tells the next turn that
+    /// this object is stale.
+    pub(super) workbench: String,
+    /// The approval mode this host was built under. A log can record a mode
+    /// narrower than the process cap; the host must match that decision rather
+    /// than the cap it was launched with.
+    pub(super) approve: WebApproveMode,
+    /// The model id this host was built for, plus the epoch that changed with
+    /// it. Both are compared on every turn: a live switch must not keep sending
+    /// a host built against the old id merely because its workbench is unchanged.
+    pub(super) model: String,
+    pub(super) model_epoch: u64,
+    /// The post-turn extractor, built with the same provider and model as the
+    /// turn. `None` means the operator turned automatic extraction off.
+    pub(super) memory_extract: Option<crate::memory_extract::MemoryExtractor>,
+    /// Number of turns holding a lease on this host. The cache must not evict
+    /// a host between `host_for` returning it and `turn` taking its lock: the
+    /// Arc would keep the turn alive while the next turn built a second agent
+    /// for the same session, which is two writers on one log.
+    pub(super) in_flight: AtomicUsize,
+    /// Dropped with the host. `WiredTools` owns the plugin host and the MCP
+    /// children; dropping it unloads the plugins whose tools this agent exposes.
+    pub(super) _wired: crate::wiring::WiredTools,
+}
+
+/// A borrowed resident host. Dropping the lease makes the host evictable again.
+pub(super) struct HostLease {
+    pub(super) host: Arc<ResidentHost>,
+}
+
+impl std::ops::Deref for HostLease {
+    type Target = ResidentHost;
+
+    fn deref(&self) -> &Self::Target {
+        &self.host
+    }
+}
+
+impl Drop for HostLease {
+    fn drop(&mut self) {
+        self.host.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ResidentHost {
+    pub(super) fn turn(&self, ctx: &TurnContext, data_dir: &Path, text: &str) {
+        let _guard = self.lock.lock().expect("web: host lock poisoned");
+        *self.slot.lock().expect("web: turn slot poisoned") = Some(ctx.clone());
+        // The cancellation flag outlives the turn it stopped. Without this the
+        // second turn of a session would begin already cancelled, which is the
+        // kind of bug that only shows up after an operator presses stop once.
+        self.cancel.reset();
+        // The configured prompt was built with this host, including the
+        // memory snapshot and tool catalog in force when the session started.
+        // It is deliberately frozen for the host's lifetime: rebuilding it per
+        // turn lets the post-turn memory extractor rewrite the system prefix,
+        // and a provider prefix cache cannot hit once its first bytes moved.
+        // New memories stay available through the memory tool and are picked up
+        // by the next host build (a new session, or a resumed evicted host).
+        let (run, run_error) = self.agent.run(text);
+        // A session can accumulate work while this turn ran: a background
+        // subagent's answer is a `next-turn` message, another process's steer is
+        // a `next-step` one, and a second POST is accepted while the first turn
+        // is still going. Nothing consumes those until something asks.
+        let drained = crate::resident::drain(&self.agent);
+        if let Some(err) = &drained.error {
+            note_diagnostics(
+                data_dir,
+                &[format!(
+                    "drained turn stopped: {} ({} turn(s) ran)",
+                    err.message(),
+                    drained.turns
+                )],
+            );
+        } else if drained.capped {
+            note_diagnostics(
+                data_dir,
+                &[format!(
+                    "drain stopped at {} turns with work still queued; the next turn will pick it up",
+                    crate::resident::MAX_DRAINED_TURNS
+                )],
+            );
+        }
+        // Extraction runs after the turn has been written and drained, on a
+        // worker thread: the answer is already streamed and the HTTP turn must
+        // not wait for a second model call. A failure is a log line, never a
+        // failed turn.
+        if run_error.is_none() && run.reason == agent_evolution_agent::TURN_COMPLETED {
+            if let Some(extractor) = self.memory_extract.clone() {
+                let user = text.to_string();
+                let assistant = run
+                    .final_answer
+                    .clone()
+                    .unwrap_or_else(|| run.last_text.clone());
+                let log_dir = data_dir.to_path_buf();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("agent-evolution-memory-extract".to_string())
+                    .spawn(
+                        move || match extractor.extract_after_turn(&user, &assistant) {
+                            Ok(entries) if !entries.is_empty() => note_diagnostics(
+                                &log_dir,
+                                &[format!(
+                                    "memory auto-extract stored {} entr{}",
+                                    entries.len(),
+                                    if entries.len() == 1 { "y" } else { "ies" }
+                                )],
+                            ),
+                            Ok(_) => {}
+                            Err(error) => note_diagnostics(
+                                &log_dir,
+                                &[format!("memory auto-extract skipped: {}", error.message())],
+                            ),
+                        },
+                    )
+                {
+                    note_diagnostics(
+                        data_dir,
+                        &[format!("memory auto-extract could not start: {error}")],
+                    );
+                }
+            }
+        }
+        *self.slot.lock().expect("web: turn slot poisoned") = None;
+    }
+}
+
+impl WebRunner {
+    /// The approval mode recorded for this session, clamped to the process cap.
+    ///
+    /// An empty record is an old log: the process default applies. A mode this
+    /// build does not know is a refusal. A mode wider than the startup cap runs
+    /// at the cap: the restart signature is still the narrowest promise, and
+    /// clamping can only make the session stricter, never wider.
+    pub(super) fn approve_for(
+        &self,
+        log: &std::path::Path,
+        session_id: &str,
+    ) -> Result<WebApproveMode> {
+        let recorded = crate::workbenches::approve_in_force(log, self.approve.as_str())?;
+        if recorded == self.approve.as_str() {
+            return Ok(self.approve);
+        }
+        let mode = WebApproveMode::parse(&recorded).ok_or_else(|| {
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
+                format!("web: session {session_id} records unknown approval mode {recorded:?}"),
+            )
+        })?;
+        if mode.rank() > self.approve.rank() {
+            // The startup cap is the signature; a log that records a wider mode
+            // (for example after a restart with a stricter flag) runs at the
+            // cap. That is narrower than the log asked for, never wider.
+            return Ok(self.approve);
+        }
+        Ok(mode)
+    }
+
+    /// The resident agent for `session_id`, built on first use.
+    ///
+    /// Everything in the construction is a property of the session — the log, the
+    /// approver bound to it, the workspace, the model — so it is safe to keep. The
+    /// per-turn parts live in `slot` and in `agent_cancel`.
+    pub(super) fn host_for(&self, session_id: &str) -> Result<HostLease> {
+        let log_path = self.server.path(session_id);
+        // Which pack is in force is a fact about the log, not about this process:
+        // a switch the HTTP route appended must reach the next turn even though
+        // the resident host was built before it. Read before taking the hosts
+        // lock, because this opens the log and the lock is held across a build.
+        let slug = crate::workbenches::slug_in_force(&log_path, &self.env.selected)?;
+        let approve = self.approve_for(&log_path, session_id)?;
+        let model = self.current_model();
+        let model_epoch = self.model_epoch.load(Ordering::SeqCst);
+        let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
+                format!(
+                    "web: session {session_id} runs workbench {slug:?}, which this build does not offer"
+                ),
+            )
+        })?;
+        let mut hosts = self.hosts.lock().expect("web: hosts lock poisoned");
+        let now = Instant::now();
+        let max = self.env.cfg.web.max_resident_sessions as usize;
+        let idle = Duration::from_secs(self.env.cfg.web.resident_idle_secs);
+        // Evict before lookup: a host idle past its TTL should be rebuilt even
+        // when this session is the one asking, not only when another session
+        // happens to arrive. Only hosts whose turn lock is free are candidates.
+        let evicted = hosts.evict(
+            now,
+            max,
+            idle,
+            |host| host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok(),
+            |host| host.lease.release(),
+        );
+        if evicted > 0 {
+            self.host_evictions
+                .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(host) = hosts.get(session_id, now) {
+            if host.workbench == slug
+                && host.approve == approve
+                && host.model == model
+                && host.model_epoch == model_epoch
+            {
+                host.in_flight.fetch_add(1, Ordering::SeqCst);
+                *self
+                    .agent_cancel
+                    .lock()
+                    .expect("web: agent_cancel poisoned") = host.cancel.clone();
+                return Ok(HostLease { host });
+            }
+            // The pack, approval mode or model changed. A resident host holds
+            // the tool registry, the system prompt and the approver it was
+            // built with, so reusing it would answer with the old decision
+            // while the log claimed the new one. Dropping it here also closes
+            // its MCP clients and plugins, which is what a rebuild means.
+            //
+            // A switch that arrives while the old host is serving a turn must
+            // not open a second writer on the same log. Keep the old host for
+            // that turn; the next call after it becomes idle rebuilds against
+            // the new model.
+            if host.in_flight.load(Ordering::SeqCst) > 0 || host.lock.try_lock().is_err() {
+                host.in_flight.fetch_add(1, Ordering::SeqCst);
+                *self
+                    .agent_cancel
+                    .lock()
+                    .expect("web: agent_cancel poisoned") = host.cancel.clone();
+                return Ok(HostLease { host });
+            }
+            // The host's `EventLog` also holds this lease, so dropping the
+            // cache entry is not enough to release the OS lock while a
+            // turn-scoped clone is still alive. Unlock first; the replacement
+            // takes the next epoch and the stale host refuses to write.
+            host.lease.release();
+            hosts.remove(session_id);
+        }
+
+        // Claim the session before any host object exists. If another live
+        // process owns it, this fails here and no agent, MCP client or plugin
+        // is built for a session this process cannot advance.
+        let lease = Arc::new(SessionLease::acquire(&self.env.data_dir, session_id)?);
+        // Count only after the lease is ours: a refused claim built nothing, and
+        // the counter is the witness for "dialled once per session".
+        self.host_builds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+        let cancel = agent_evolution_agent::Cancel::default();
+        *self
+            .agent_cancel
+            .lock()
+            .expect("web: agent_cancel poisoned") = cancel.clone();
+
+        let log: Arc<dyn EventLog> = Arc::new(ServerLog {
+            server: Arc::clone(&self.server),
+            session: session_id.to_string(),
+            _lease: Arc::clone(&lease),
+        });
+
+        let approver: Option<Arc<dyn Approver>> = match approve {
+            WebApproveMode::Never => None,
+            WebApproveMode::Always => Some(Arc::new(RecordingApprover::new(
+                Arc::clone(&log),
+                session_id.to_string(),
+                Arc::new(AlwaysApprover),
+                "flag:--approve=always",
+                false,
+            ))),
+            WebApproveMode::Web => Some(Arc::new(RecordingApprover::new(
+                Arc::clone(&log),
+                session_id.to_string(),
+                Arc::new(WebApprover {
+                    path: log_path.clone(),
+                    cancel: cancel.clone(),
+                }),
+                "web",
+                true,
+            ))),
+        };
+
+        // A child approval belongs to the parent's browser card. `Always`
+        // reuses the standing grant; `Web` posts a request into the parent
+        // session log; `Never` leaves the child fail-closed.
+        let child_approver: Option<Arc<dyn Approver>> = match approve {
+            WebApproveMode::Never => None,
+            WebApproveMode::Always => approver.clone(),
+            WebApproveMode::Web => Some(Arc::new(WebChildApprover {
+                log: Arc::clone(&log),
+                session: session_id.to_string(),
+                path: log_path.clone(),
+                cancel: cancel.clone(),
+            })),
+        };
+
+        // A no-tool workbench must not install the executor adapter: its
+        // `batch` wrapper would still be advertised as a one-tool schema.
+        let tool_less = pack.tools.is_empty();
+        let wired = crate::wiring::build(crate::wiring::BuildOptions {
+            cfg: self.env.cfg.as_ref(),
+            log: Some(log_path.clone()),
+            provider: Arc::clone(&self.provider),
+            model: model.clone(),
+            data_dir: self.env.data_dir.clone(),
+            workspace: self.workspace.clone(),
+            sandbox: self.sandbox.as_str().to_string(),
+            remote: self.remote.clone(),
+            remote_sandbox: self.remote_sandbox.clone(),
+            remote_fs: self.remote_fs.clone(),
+            exec_sandbox: self.exec_sandbox.clone(),
+            approver,
+            child_approver,
+            mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
+            memory: Some(Arc::new(crate::memory_tool::MemoryTool::from_config(
+                self.env.data_dir.clone(),
+                self.env.cfg.as_ref(),
+            ))),
+            limits: DefaultLimits,
+            system: self.env.system.clone(),
+            parent_session: session_id.to_string(),
+            goal: false,
+            workbench: Some(pack),
+            asker: Some(Arc::new(WebAsker {
+                calls: crate::chat::CallLocator::new(Arc::clone(&log)),
+                log: Arc::clone(&log),
+                session: session_id.to_string(),
+                path: log_path.clone(),
+                cancel: cancel.clone(),
+            })),
+        })
+        .map_err(|e| {
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
+                format!("web: wiring: {}", e.message()),
+            )
+        })?;
+        note_diagnostics(&self.env.data_dir, &wired.notes);
+        // The catalog must come from the same registry the executor will
+        // advertise. A hand-written list would keep naming a tool this platform
+        // dropped, and the model would search for something that cannot exist.
+        let tool_catalog = wired.catalog();
+        let executor = wired.executor();
+        let auto_verify = (self.env.cfg.verify.after_edit
+            && executor.specs().iter().any(|spec| spec.name == "verify"))
+        .then(|| self.env.cfg.verify.only.clone());
+        let tools: Option<Arc<dyn agent_evolution_agent::ToolRunner>> = if tool_less {
+            None
+        } else {
+            let base: Arc<dyn agent_evolution_agent::ToolRunner> = Arc::new(ToolRunnerAdapter {
+                executor,
+                auto_verify,
+            });
+            if pack.search {
+                Some(Arc::new(
+                    agent_evolution_agent::search::SearchingRunner::new(base, pack.core.clone()),
+                ))
+            } else {
+                Some(base)
+            }
+        };
+
+        let slot: Arc<Mutex<Option<TurnContext>>> = Arc::new(Mutex::new(None));
+        let delta_slot = Arc::clone(&slot);
+        let on_delta: agent_evolution_agent::DeltaHook = Arc::new(move |turn, step, text| {
+            let live = delta_slot.lock().ok().and_then(|guard| guard.clone());
+            if let Some(ctx) = live {
+                ctx.delta(turn, step, text);
+            }
+        });
+        let reasoning_slot = Arc::clone(&slot);
+        let on_reasoning: agent_evolution_agent::ReasoningHook =
+            Arc::new(move |turn, step, text| {
+                let live = reasoning_slot.lock().ok().and_then(|guard| guard.clone());
+                if let Some(ctx) = live {
+                    ctx.reasoning(turn, step, text);
+                }
+            });
+        let steer_slot = Arc::clone(&slot);
+        let steering: agent_evolution_agent::SteeringHook = Arc::new(move || {
+            steer_slot
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+                .map(|ctx| ctx.take_steering())
+                .unwrap_or_default()
+        });
+
+        let mut opts = AgentOptions::new(
+            Arc::clone(&self.provider),
+            Arc::clone(&log),
+            model.clone(),
+            session_id.to_string(),
+            self.workspace.clone(),
+        );
+        opts.prompt_recorded = true; // the HTTP layer wrote turn/start + user/message
+        opts.tools = tools;
+        opts.attachments = Some(crate::attachments::parts_hook_with_remote(
+            &self.env.data_dir,
+            Some(PathBuf::from(&self.workspace)),
+            self.remote_fs
+                .clone()
+                .map(agent_evolution_tool::builtin::remote_fs::RemoteFs::new),
+        ));
+        opts.hidden = Some(Arc::new(crate::context_tools::hidden_hook(&log_path)));
+        opts.hooks = wired.hooks().clone();
+        opts.on_delta = Some(on_delta);
+        opts.on_reasoning = Some(on_reasoning);
+        opts.steering = Some(steering);
+        opts.cancel = cancel.clone();
+        // Same section, same resolution as the CLI turn: a config that turns the
+        // trim on must mean the same thing on both surfaces, or it is a lie on
+        // one of them. The call also sets `provider_name`, so the label and the
+        // policy cannot describe different hosts.
+        crate::cachewire::apply(&mut opts, self.env.cfg.as_ref(), &self.provider_name);
+        crate::contextwire::apply(&mut opts, self.env.cfg.as_ref());
+        // A level picked in the composer wins over the startup snapshot of
+        // `config.json`. The chip writes both, but only this copy is live: the
+        // file is not re-read until the next restart.
+        let effort = self
+            .effort
+            .lock()
+            .expect("web: effort lock poisoned")
+            .trim()
+            .to_string();
+        if !effort.is_empty() {
+            opts.reasoning_effort = Some(effort);
+        }
+        opts.dispatch = crate::telemetry::dispatch(session_id, &model, &self.provider_name);
+        // The web surface sent no system prompt at all before workbenches existed;
+        // the pack's body is the first one it sends. `system_for` keeps any base
+        // prompt below a separator so neither half can be read as the other.
+        opts.system = crate::memory_prompt::system_with_memory_query_and_tools(
+            Some(pack),
+            &self.env.system,
+            &self.env.data_dir,
+            &self.workspace,
+            "",
+            &tool_catalog,
+        );
+        opts.workbench = slug.clone();
+
+        let agent = match Agent::new(opts) {
+            Ok(agent) => agent,
+            Err(e) => {
+                return Err(agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Invalid,
+                    format!("web: agent: {}", e.message()),
+                ))
+            }
+        };
+        let host = Arc::new(ResidentHost {
+            agent,
+            cancel,
+            slot,
+            lease,
+            lock: Mutex::new(()),
+            workbench: slug,
+            approve,
+            model: model.clone(),
+            model_epoch,
+            memory_extract: crate::memory_extract::MemoryExtractor::from_config(
+                Arc::clone(&self.provider),
+                model.clone(),
+                self.env.data_dir.clone(),
+                self.workspace.clone(),
+                self.env.cfg.as_ref(),
+            ),
+            in_flight: AtomicUsize::new(0),
+            _wired: wired,
+        });
+        hosts.insert(session_id.to_string(), Arc::clone(&host), now);
+        host.in_flight.fetch_add(1, Ordering::SeqCst);
+        let evicted = hosts.evict(
+            now,
+            max,
+            idle,
+            |host| host.in_flight.load(Ordering::SeqCst) == 0 && host.lock.try_lock().is_ok(),
+            |host| host.lease.release(),
+        );
+        if evicted > 0 {
+            self.host_evictions
+                .fetch_add(evicted, std::sync::atomic::Ordering::SeqCst);
+        }
+        if hosts.len() > max && max > 0 {
+            note_diagnostics(
+                &self.env.data_dir,
+                &[format!(
+                    "resident hosts: {} live hosts exceed max {} because every candidate is serving a turn",
+                    hosts.len(),
+                    max
+                )],
+            );
+        }
+        Ok(HostLease { host })
+    }
+}
+
+impl TurnRunner for WebRunner {
+    fn run_turn(&self, ctx: &TurnContext, session_id: &str, text: &str) -> Result<()> {
+        // The lease comes before compaction, not after. Compaction appends a
+        // summary; a process that does not own the session must not get that
+        // far. Building the host is also what fails fast when another live
+        // process already owns this session.
+        let host = self.host_for(session_id)?;
+        host.lease.ensure_current()?;
+        // Compaction happens at the top of the turn, before the loop reads the log,
+        // which means it can never cut into the prompt the user is waiting on: the
+        // HTTP layer already wrote turn/start + user/message, so those records are
+        // the open tail the planner keeps. The cost is that this turn still sends
+        // the long history once; the next one does not.
+        let _ = self.compact(session_id);
+        // Bridge the server's cancellation token into the agent's flag. The
+        // server calls `cancel()` before flipping ctx.cancel, so this is mostly
+        // a belt-and-braces path for in-process callers.
+        *self.turn_cancel.lock().expect("web: turn_cancel poisoned") = Some(ctx.cancel.clone());
+        // Plan mode is a property of this turn, so it is set from the context on
+        // every turn rather than left on the agent: a host is resident across
+        // turns, and a flag nobody clears is a session stuck unable to write.
+        host.agent.set_plan_mode(ctx.plan);
+        host.turn(ctx, &self.env.data_dir, text);
+        Ok(())
+    }
+
+    fn cancel(&self) -> Result<()> {
+        if let Ok(guard) = self.agent_cancel.lock() {
+            guard.cancel_with(agent_evolution_agent::Cause::User);
+        }
+        Ok(())
+    }
+}
+
+/// Appends the tool-wiring diagnostics to `<data_dir>/web.log`.
+///
+/// A skipped MCP server, a skills root that does not exist, a child process
+/// that complained: all of it is the operator's business, and none of it may
+/// cost a turn. Writing that to stderr from the turn thread is a trap — stderr
+/// is a pipe whenever a harness, a CI job or `2>file` owns it, and a pipe whose
+/// reader has stopped reading blocks the writer, which here is the turn the
+/// client is waiting on. A file has no such back-pressure.
+pub(super) fn note_diagnostics(data_dir: &Path, notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
+    let path = data_dir.join("web.log");
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    else {
+        // Nowhere to write is not a reason to fail a turn; the notes are
+        // diagnostics, not results.
+        return;
+    };
+    for note in notes {
+        let _ = writeln!(file, "agent-evolution web: {note}");
+    }
+}
+
+pub(super) fn open_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}

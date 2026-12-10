@@ -208,7 +208,7 @@ Web UI **没有**移植。它是 TypeScript，讲 HTTP：原封不动搬过来�
 | 把"唯一性"当成全局的 | 同样的混淆会让 `import` 拒绝一份 id 来自其他工具的旧日志，或者让 W5 的索引键在 `(session, id)` 而不是 `(session, seq)` 上。 | events-v1 §9 |
 | 一个"看起来已完成"的占位 | `crates/{llm,protocol,server,tool}` 里只有一句点名自己属于哪一波的文档注释。它们的 README 写着 `public: []` 并说明**计划**做什么，因为半成品比空的更难被发现。 | AGENTS.md 法则 3 |
 | 一个投影出空的 fixture | `web_compaction_folds_closed_turns_into_one_summary` 的第一版给每条记录都塞了 `{"turn": n}`。摘要器投影的是 `text`，所以历史出来是空的，`summarize_messages` 走了它那条"一条消息（系统提示词）"的分支，**返回了空字符串且没有报错**——测试败在载荷上，不是败在压缩上。塞产品真正会写的东西，否则 fixture 什么都没量。 | m4 表面（`text` 才是被投影的字段） |
-| 两个写者，一道守卫 | `agent_evolution_session::compact` 拒绝空摘要（`ERR_EMPTY_SUMMARY`），而 `agent-evolution chat` 通过 `compact_log` 继承了这道守卫。`agent-evolution web` 自己手工拼摘要事件并直接调摘要器，所以它没有守卫：一份记录投影不出任何消息的日志，会把几百条记录换成一个空摘要。现在守卫也在 `crates/cli/src/web/web.rs` 里，由
+| 两个写者，一道守卫 | `agent_evolution_session::compact` 拒绝空摘要（`ERR_EMPTY_SUMMARY`），而 `agent-evolution chat` 通过 `compact_log` 继承了这道守卫。`agent-evolution web` 自己手工拼摘要事件并直接调摘要器，所以它没有守卫：一份记录投影不出任何消息的日志，会把几百条记录换成一个空摘要。现在守卫也在 `crates/cli/src/web/runner.rs` 里，由
 `web_compaction_refuses_an_empty_summary` 钉住（前后日志字节完全相同）。一个共用的 helper 本可以让这不可能发生；对同一个库的两次调用不是一条代码路径。 | 会话压缩不变量 |
 | 一个把被它守的 bug 编码进去的测试 | 握手测试断言 RFC 样例的 `Sec-WebSocket-Accept` 时**不带**它末尾的 `=`，而 WebSocket 语料在比较前把两边的 `=` 都裁掉了。于是一个丢掉填充的服务端能通过 100% 的套件，却对每个浏览器都失败：浏览器是逐字节比较 accept 的。SHA-1 是 20 字节，所以正确的值永远以单个 `=` 结尾。现在两处断言都要求它。当一个测试比较某种编码时，就比整个编码。 | RFC 6455 §4.2.2、api.md §3 |
 | 一个真实客户端做不出来的流程 | `api.md` 描述了一个浏览器：在 WebSocket 升级时发 `X-Agent-Evolution-Protocol`，并出示一个"带外设好的" cookie。页面两样都做不到：它不能设置握手头，而产品里也从来没有任何东西设过那个 cookie。所有测试都过了，因为测试自己写裸握手、想设什么头就设什么头。这个问题是靠把发出去的 bundle 放进真实浏览器驱动才发现的；见 `docs/web-ui.md`。一个只有手写客户端才能执行的协议步骤，等于没实现，只是被写进了文档。 | api.md §2、§3 |
