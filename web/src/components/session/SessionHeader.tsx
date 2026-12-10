@@ -29,6 +29,8 @@ export interface SessionHeaderProps {
   onSwitch(slug: string): void;
   onRename?(title: string): void;
   onOpenSearch?(): void;
+  /** 打开可停靠工作台宿主（#/host，保留当前会话）。 */
+  onOpenHost?(): void;
   onOpenDetails?(): void;
   onOpenMemory?(): void;
   onOpenSchedules?(): void;
@@ -53,6 +55,7 @@ export function SessionHeader({
   onSwitch,
   onRename,
   onOpenSearch,
+  onOpenHost,
   onOpenDetails,
   onOpenMemory,
   onOpenSchedules,
@@ -75,6 +78,7 @@ export function SessionHeader({
   };
   const tools = [
     { id: 'search', label: '搜索', title: 'ui.2b01bb6291', glyph: '⌕', open: onOpenSearch },
+    { id: 'host', label: '工作台', glyph: '▦', open: onOpenHost },
     { id: 'details', label: 'ui.sessionDetails', accessibleLabel: 'ui.sessionDetails.title', glyph: '◎', open: onOpenDetails },
     { id: 'memory', label: '记忆', glyph: '◈', open: onOpenMemory },
     { id: 'goal', label: '目标', glyph: '◉', open: onOpenGoal },

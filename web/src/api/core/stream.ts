@@ -64,6 +64,13 @@ export interface StreamState {
   events: Event[];
   /** Insertion-ordered pending deltas (one per turn/step). */
   deltas: PendingDelta[];
+  /**
+   * Turns whose `turn/end` already landed. The server stamps a delta with
+   * "last seq + 1", so a frame that was queued before the turn closed but sent
+   * after it would otherwise sit on screen as a second,永远 streaming bubble
+   * carrying text the assistant/message event already showed.
+   */
+  endedTurns: number[];
   /** Set when a gap or a protocol mismatch makes the stream untrustworthy. */
   needsResync: boolean;
   /** Non-fatal stream errors worth showing in the status bar. */
@@ -94,6 +101,7 @@ export function createStreamState(sessionId: string, protocolVersion: number): S
     headSeq: 0,
     events: [],
     deltas: [],
+    endedTurns: [],
     needsResync: false,
     streamError: null,
   };
@@ -254,9 +262,17 @@ export class StreamMachine {
       state.session = { ...state.session, pendingApproval: undefined };
       state.status = 'running';
     }
+    if (event.type === 'turn/start') {
+      const turn = event.turn;
+      // A retry reuses the turn number; its new deltas must be accepted again.
+      if (turn !== undefined) state.endedTurns = state.endedTurns.filter((ended) => ended !== turn);
+    }
     if (event.type === 'turn/end') {
       const turn = event.turn;
-      if (turn !== undefined) state.deltas = state.deltas.filter((delta) => delta.turn !== turn);
+      if (turn !== undefined) {
+        state.deltas = state.deltas.filter((delta) => delta.turn !== turn);
+        if (!state.endedTurns.includes(turn)) state.endedTurns.push(turn);
+      }
     }
   }
 
@@ -266,6 +282,9 @@ export class StreamMachine {
     }
     const state = this.state;
     if (state.needsResync) return []; // untrusted until the refetch lands
+    // A delta sent after its turn closed is stale advice: the turn's text is
+    // already in the log, so keeping it would draw a second streaming bubble.
+    if (state.endedTurns.includes(frame.turn)) return [];
     const seq = typeof frame.seq === 'number' ? frame.seq : 0;
     const text = typeof frame.text === 'string' ? frame.text : '';
     const reasoning = typeof frame.reasoning === 'string' ? frame.reasoning : '';
@@ -307,6 +326,16 @@ export class StreamMachine {
     this.state.lastSeq = decoded.length === 0 ? 0 : (decoded[decoded.length - 1]?.seq ?? 0);
     this.state.headSeq = Math.max(page.lastSeq, this.state.lastSeq);
     this.state.deltas = [];
+    this.state.endedTurns = [];
+    for (const event of decoded) {
+      const turn = event.turn;
+      if (turn === undefined) continue;
+      if (event.type === 'turn/end') {
+        if (!this.state.endedTurns.includes(turn)) this.state.endedTurns.push(turn);
+      } else if (event.type === 'turn/start') {
+        this.state.endedTurns = this.state.endedTurns.filter((ended) => ended !== turn);
+      }
+    }
     this.state.needsResync = this.state.lastSeq < this.state.headSeq;
     this.state.streamError = null;
     // The detail's status can be older than the tail page we just read; fold

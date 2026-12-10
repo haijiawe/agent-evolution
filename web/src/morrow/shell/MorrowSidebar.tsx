@@ -288,7 +288,8 @@ export function MorrowSidebar({
                         onOpenSession(session.id);
                       }}
                       onDoubleClick={() => {
-                        beginRename(session.id, session.title);
+                        // 占位词不是用户起的名字：重命名从空串开始。
+                        beginRename(session.id, session.untitled === true ? '' : session.title);
                       }}
                     >
                       <span className="sb-session-title mo-truncate">{session.title}</span>
@@ -374,9 +375,11 @@ export function MorrowSidebar({
             <span className="sb-conn-dot" aria-hidden="true" />
             {model.status === 'live' ? ui('morrow.sidebar.connected') : ui('morrow.sidebar.disconnected')}
           </span>
-          <span className="sb-foot-version mo-mono" aria-hidden="true">
-            v{model.version === '' ? '0.1.0' : model.version}
-          </span>
+          {/* 版本号只在真读到 /healthz 时出现：#/ 那边读的是同一条应答，
+              写死一个 0.1.0 会让同一台机器出现两个版本。 */}
+          {model.version === '' ? null : (
+            <span className="sb-foot-version mo-mono" aria-hidden="true">v{model.version}</span>
+          )}
         </button>
       </footer>
     </aside>

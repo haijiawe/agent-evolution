@@ -28,6 +28,7 @@ function props(overrides: Partial<Parameters<typeof CommandPalette>[0]> = {}) {
     onOpenSession: vi.fn(),
     onNew: vi.fn(),
     onSettings: vi.fn(),
+    onOpenHost: vi.fn(),
     onToggleSidebar: vi.fn(),
     onOpenPlan: vi.fn(),
     onOpenChanges: vi.fn(),
@@ -145,6 +146,20 @@ describe('ShortcutsDialog', () => {
     expect(text).toContain('AltN');
     expect(text).toContain('CtrlB');
     expect(text).not.toContain('CtrlN');
+    view.unmount();
+  });
+
+  it('takes Escape itself so the layer underneath stays open', () => {
+    const onClose = vi.fn();
+    const underneath = vi.fn();
+    document.addEventListener('keydown', underneath);
+    const view = mount(<ShortcutsDialog open onClose={onClose} />);
+    interact(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    document.removeEventListener('keydown', underneath);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(underneath).not.toHaveBeenCalled();
     view.unmount();
   });
 });

@@ -1,21 +1,29 @@
 // 主题偏好与字号：纯逻辑 + 一个可持久化的偏好 store，外加把结果落到 DOM 的初始化。
 //
 // 与 DSH 的 dsh-client-ui-theme/theme-settings.ts 对齐：preference 取 light/dark/system
-// （默认 system），字号夹在 10..22，三个角色 text/code/terminal 各自独立。
+// （默认 system），另加一个显式的 anime（二次元）。light/dark/system 仍按系统解析；
+// anime 是固定主题，不跟系统走。字号夹在 10..22，三个角色 text/code/terminal 各自独立。
 // 偏好持久化在 localStorage 的 'agent-evolution.ui-theme' 键下（JSON）；读不到合法值就回落默认，
 // 绝不因为一段坏数据让界面起不来。
 
-/** 用户选择的主题偏好：固定亮、固定暗，或跟随系统。 */
-export type ThemePreference = 'light' | 'dark' | 'system';
+/** 用户选择的主题偏好：固定亮、固定暗、跟随系统，或二次元。 */
+export type ThemePreference = 'light' | 'dark' | 'system' | 'anime';
 
-/** 偏好解析后真正生效的主题，只会是这两者之一。 */
-export type ResolvedTheme = 'light' | 'dark';
+/** 偏好解析后真正生效的主题。 */
+export type ResolvedTheme = 'light' | 'dark' | 'anime';
+
+/** 二次元星海的动态强度；对其它主题不起作用，但偏好本身仍保存。 */
+export type MotionPreference = 'full' | 'reduced' | 'off';
+
+export const MOTION_PREFERENCES: readonly MotionPreference[] = ['full', 'reduced', 'off'];
+
+export const DEFAULT_MOTION: MotionPreference = 'full';
 
 /** 三个可独立调字号的角色：正文、代码、终端。 */
 export type FontRole = 'text' | 'code' | 'terminal';
 
 /** 全部合法偏好，顺序即界面呈现顺序。 */
-export const THEME_PREFERENCES: readonly ThemePreference[] = ['light', 'dark', 'system'];
+export const THEME_PREFERENCES: readonly ThemePreference[] = ['light', 'dark', 'system', 'anime'];
 
 /** 无任何持久化记录时的默认偏好。 */
 export const DEFAULT_PREFERENCE: ThemePreference = 'system';
@@ -49,10 +57,11 @@ export const FONT_SIZE_VARS: Readonly<Record<FontRole, string>> = Object.freeze(
   terminal: '--agent-evolution-font-size-terminal',
 });
 
-/** 一份完整的主题状态：偏好 + 三角色字号。 */
+/** 一份完整的主题状态：偏好 + 三角色字号 + 星海动态强度。 */
 export interface ThemeState {
   preference: ThemePreference;
   fontSizes: Readonly<Record<FontRole, number>>;
+  motion: MotionPreference;
 }
 
 /**
@@ -62,6 +71,7 @@ export interface ThemeState {
  * @returns 生效的亮或暗。
  */
 export function resolve(preference: ThemePreference, systemDark: boolean): ResolvedTheme {
+  if (preference === 'anime') return 'anime';
   if (preference === 'light') return 'light';
   if (preference === 'dark') return 'dark';
   return systemDark ? 'dark' : 'light';
@@ -80,15 +90,19 @@ export function clampFontSize(px: number): number {
 /**
  * 判断一个值是否是合法偏好（用于跨越存储/边界时的收窄）。
  * @param value - 待判定值。
- * @returns 是否是 light/dark/system 之一。
+ * @returns 是否是 light/dark/system/anime 之一。
  */
 export function isThemePreference(value: unknown): value is ThemePreference {
-  return value === 'light' || value === 'dark' || value === 'system';
+  return value === 'light' || value === 'dark' || value === 'system' || value === 'anime';
+}
+
+export function isMotionPreference(value: unknown): value is MotionPreference {
+  return value === 'full' || value === 'reduced' || value === 'off';
 }
 
 /** 返回一份全新、可安全修改的默认状态。 */
 export function defaultThemeState(): ThemeState {
-  return { preference: DEFAULT_PREFERENCE, fontSizes: { ...DEFAULT_FONT_SIZES } };
+  return { preference: DEFAULT_PREFERENCE, fontSizes: { ...DEFAULT_FONT_SIZES }, motion: DEFAULT_MOTION };
 }
 
 /**
@@ -101,8 +115,11 @@ export function normalizeThemeState(raw: unknown): ThemeState {
   if (typeof raw !== 'object' || raw === null) return base;
   const record = raw as Record<string, unknown>;
   const preference = isThemePreference(record['preference']) ? record['preference'] : DEFAULT_PREFERENCE;
+  const motion = isMotionPreference(record['motion']) ? record['motion'] : DEFAULT_MOTION;
   const fontSizes: Record<FontRole, number> = { ...base.fontSizes };
-  const rawSizes = record['fontSizes'];
+  // 旧版本把三角色字号存在单数 `fontSize` 下；现在写的是 `fontSizes`。
+  // 读取时两种都认，避免升级后读者已经调过的字号被悄悄重置。
+  const rawSizes = record['fontSizes'] ?? record['fontSize'];
   if (typeof rawSizes === 'object' && rawSizes !== null) {
     const sizes = rawSizes as Record<string, unknown>;
     for (const role of FONT_ROLES) {
@@ -110,7 +127,7 @@ export function normalizeThemeState(raw: unknown): ThemeState {
       if (typeof value === 'number') fontSizes[role] = clampFontSize(value);
     }
   }
-  return { preference, fontSizes };
+  return { preference, fontSizes, motion };
 }
 
 /**
@@ -169,6 +186,8 @@ export interface ThemeStore {
   setPreference(preference: ThemePreference): void;
   /** 设置某角色字号（越界会被夹紧）并持久化。 */
   setFontSize(role: FontRole, px: number): void;
+  /** 设置星海动态强度并持久化。 */
+  setMotion(motion: MotionPreference): void;
   /** 恢复默认并持久化。 */
   reset(): void;
 }
@@ -204,6 +223,10 @@ export function createThemeStore(storage?: Storage | null): ThemeStore {
       if (state.fontSizes[role] === size) return;
       commit({ ...state, fontSizes: { ...state.fontSizes, [role]: size } });
     },
+    setMotion(motion: MotionPreference): void {
+      if (!isMotionPreference(motion) || motion === state.motion) return;
+      commit({ ...state, motion });
+    },
     reset(): void {
       commit(defaultThemeState());
     },
@@ -220,13 +243,14 @@ export interface ThemeHost {
  * 把状态落到 DOM：写 <html data-theme> 与三角色字号 CSS 变量。
  * @param state - 主题状态。
  * @param host - DOM 宿主。
- * @returns 实际生效的亮或暗。
+ * @returns 实际生效的亮、暗或二次元。
  */
 export function applyTheme(state: ThemeState, host: ThemeHost): ResolvedTheme {
   const query = host.matchMedia?.('(prefers-color-scheme: dark)');
   const resolved = resolve(state.preference, query?.matches ?? false);
   const root = host.document.documentElement;
   root.dataset['theme'] = resolved;
+  root.dataset['motion'] = state.motion;
   for (const role of FONT_ROLES) {
     root.style.setProperty(FONT_SIZE_VARS[role], `${state.fontSizes[role]}px`);
   }

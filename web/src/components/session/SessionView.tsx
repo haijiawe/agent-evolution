@@ -15,12 +15,15 @@ import { SessionStore } from '../../state/session/sessionStore';
 import type { Row } from '../../state/transcript/rows';
 import { lastFailedTurn } from '../../state/session/retryTurn';
 import { dismissedTurn, dismissTurn } from '../../state/session/attention';
+import { preferencesStore } from '../../state/preferences/preferences';
 import type { WorkbenchesStore } from '../../state/workspace/workbenches';
 import type { SessionUtilityPanel } from './SessionUtilities';
 import { ApprovalDialog } from './approvals/ApprovalDialog';
 import { CapabilityPanel } from './panels/CapabilityPanel';
 import { Composer } from './Composer';
+import { ModelChip } from '../ui/ModelChip';
 import { ErrorBanner } from '../ui/ErrorBanner';
+import { RetryTurnBanner, CONTINUE_TURN_PROMPT_KEY } from './RetryTurnBanner';
 import { PlanPanel, PlanStrip } from '../goals/PlanPanel';
 import { SessionHeader, type SessionHeaderStatus } from './SessionHeader';
 import { TaskBar } from './TaskBar';
@@ -37,6 +40,7 @@ import { DeliveryPanel } from '../delivery/DeliveryPanel';
 import type { DeliveryReport } from '../../api/delivery/delivery';
 import { Transcript } from '../transcript/Transcript';
 import { ChatViewHost } from '../transcript/ChatViewHost';
+import { setExternalLinkOpener } from '../ui/Markdown';
 
 // 容器开关：默认用 DSH 的 ChatView（外层滚动、贴底、回合轨、运行时钟都是它的），
 // 老的虚拟化转录退到 'off' 后面。留这个键是因为两者代价不同：DSH 的容器没有
@@ -124,12 +128,16 @@ export interface SessionViewProps {
   planSummarySlot: HTMLElement | null;
   /** 停靠套件里「会话详情」页的容器；工具、子代理、交付、成本、团队都从这里进右栏。 */
   detailsSlot?: HTMLElement | null;
+  /** 点会话头「工作台」时打开可停靠宿主，并保留当前会话。 */
+  onOpenHost?: () => void;
   /** 点会话头「详情」时由 App 打开右栏并切到详情页。 */
   onOpenDetails?: () => void;
   /** 点计划摘要条时打开整页计划；由 App 改停靠页签并回收焦点。 */
   onOpenPlan(): void;
   /** 点回合尾的「本轮改动」时打开右栏的逐文件改动；由 App 改停靠页签。 */
   onOpenChanges?: () => void;
+  /** 正文里的 HTTP(S) 链接交给 App；返回 true 表示已由右栏浏览器接管。 */
+  onOpenExternalLink?: (url: string) => boolean;
   /** 从某条消息分叉成功后，由 App 把路由切到新会话。 */
   onForked?: (sessionId: string) => void;
   /**
@@ -140,6 +148,18 @@ export interface SessionViewProps {
    */
   onWorkbenchKnown?: (slug: string | null) => void;
 }
+
+/** 本机排队的一条消息；只存活在当前页面，不写服务端日志。 */
+interface QueuedMessage {
+  id: number;
+  text: string;
+  attachments: OutgoingAttachment[];
+  plan: boolean;
+}
+
+/** 切到别的会话再回来时，队列还在；刷新页面才会丢。 */
+const sessionQueues = new Map<string, readonly QueuedMessage[]>();
+const sessionQueueSeq = new Map<string, number>();
 
 /** The header's four words live in state/session/sessionStatus.ts so the Morrow shell shares them. */
 function headerStatus(state: SessionStatusInput): SessionHeaderStatus {
@@ -160,9 +180,11 @@ export function SessionView({
   planSlot,
   planSummarySlot,
   detailsSlot,
+  onOpenHost,
   onOpenDetails,
   onOpenPlan,
   onOpenChanges,
+  onOpenExternalLink,
   onForked,
   onWorkbenchKnown,
 }: SessionViewProps) {
@@ -209,11 +231,20 @@ export function SessionView({
   }, [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const preferences = preferencesStore();
+  const prefs = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot, preferences.getSnapshot);
   const wb = useSyncExternalStore(
     workbenches.subscribe,
     workbenches.getSnapshot,
     workbenches.getSnapshot,
   );
+
+  // 两种转录容器（DSH 的 ChatViewHost 与旧虚拟化列表）都渲染 Markdown；
+  // 链接去向要在会话这一层注册，不能只挂在其中一个容器上。
+  useEffect(() => {
+    setExternalLinkOpener(onOpenExternalLink ?? null);
+    return () => { setExternalLinkOpener(null); };
+  }, [onOpenExternalLink]);
   const switchPack = useCallback(
     (slug: string) => {
       void workbenches.switchTo(sessionId, slug);
@@ -363,6 +394,39 @@ export function SessionView({
   );
   const steer = useCallback((text: string) => store.steerTurn(text), [store]);
   const stop = useCallback(() => store.cancelTurn(), [store]);
+
+  // 忙碌时的另一种 Enter：把下一条消息留在本机队列里，等当前回合结束再发。
+  // 不用服务端队列：这样读者能看见、能取消，且不需要在会话日志里新增一种状态。
+  const initialQueue = sessionQueues.get(sessionId) ?? [];
+  const queueSeq = useRef(sessionQueueSeq.get(sessionId) ?? 0);
+  const queueRef = useRef<QueuedMessage[]>([...initialQueue]);
+  const queueFlushing = useRef(false);
+  const [queued, setQueued] = useState<readonly QueuedMessage[]>(initialQueue);
+  const [queueTick, setQueueTick] = useState(0);
+  const [queueFailed, setQueueFailed] = useState(false);
+  const publishQueue = useCallback((next: readonly QueuedMessage[]): void => {
+    queueRef.current = [...next];
+    if (next.length === 0) sessionQueues.delete(sessionId);
+    else sessionQueues.set(sessionId, next);
+    setQueued(next);
+  }, [sessionId]);
+  const queueSend = useCallback(
+    async (text: string, attachments: OutgoingAttachment[], plan: boolean): Promise<boolean> => {
+      queueSeq.current += 1;
+      sessionQueueSeq.set(sessionId, queueSeq.current);
+      publishQueue([...queueRef.current, { id: queueSeq.current, text, attachments, plan }]);
+      return true;
+    },
+    [publishQueue, sessionId],
+  );
+  const clearQueue = useCallback((): void => {
+    publishQueue([]);
+    setQueueFailed(false);
+  }, [publishQueue]);
+  const retryQueue = useCallback((): void => {
+    setQueueFailed(false);
+    setQueueTick((tick) => tick + 1);
+  }, []);
   const retryTarget = useMemo(() => lastFailedTurn(state.rows), [state.rows]);
   // "Abandon" is a browser-local decision: the turn is already closed, so this
   // only remembers that this reader does not want the banner for it again.
@@ -400,7 +464,7 @@ export function SessionView({
     () =>
       runAttention('continue', () =>
         store.sendMessage(
-          ui('继续上一轮：从上次停止的地方接着做。先检查当前状态，不要重复已经成功的工作。'),
+          ui(CONTINUE_TURN_PROMPT_KEY),
           [],
           false,
         ),
@@ -428,6 +492,34 @@ export function SessionView({
   // The turn is open while it waits for an approval too, so stopping stays
   // available there; only input closes, because the dialog owns the decision.
   const turnActive = running || state.status === 'awaiting_approval';
+
+  // 队列只在没有任何回合开着时发下一条。`sendMessage()` 的 POST 成功不等于
+  // 状态已经变成 running（状态来自流事件），所以发完一条后等一小段时间再
+  // 看下一条，避免把整个队列在同一 tick 里倒给服务器。
+  useEffect(() => {
+    if (turnActive || queueFlushing.current || queueRef.current.length === 0) return;
+    const head = queueRef.current[0];
+    if (head === undefined) return;
+    queueFlushing.current = true;
+    setQueueFailed(false);
+    void send(head.text, head.attachments, head.plan)
+      .catch(() => false)
+      .then((accepted) => {
+        if (!accepted) {
+          // 不丢消息：失败的队首留在队列里，等人按“重试发送”，而不是被
+          // 下一次自动 flush 无限重试。
+          queueFlushing.current = false;
+          setQueueFailed(true);
+          return;
+        }
+        const rest = queueRef.current.slice(1);
+        publishQueue(rest);
+        window.setTimeout(() => {
+          queueFlushing.current = false;
+          setQueueTick((tick) => tick + 1);
+        }, 900);
+      });
+  }, [publishQueue, send, turnActive, queued.length, queueTick]);
   // 运行时钟的起点取自投影里最后一个 turn/start，不另存一份状态；
   // 连接断开时 paused，时钟冻住而不是假装还在走。
   const runStart = useMemo(() => {
@@ -651,6 +743,7 @@ export function SessionView({
           historyError={state.historyError}
           onLoadOlder={() => void store.loadOlder()}
           onForkAt={(seq) => void store.forkAt(seq)}
+          {...(onOpenExternalLink === undefined ? {} : { onOpenExternalLink })}
           {...(changeOpener === undefined ? {} : { onOpenChanges: changeOpener })}
         />
       ) : (
@@ -677,54 +770,53 @@ export function SessionView({
           instruction, retry re-sends the logged prompt, abandon only hides
           this banner in this browser. The server still decides what it accepts. */}
       {attentionTarget !== null && state.status === 'idle' && (
-        <div className="banner banner-warn retry-turn" role="status">
-          <p className="banner-detail">
-            {ui(
-              '第 {turn} 轮没有完成。继续会从当前进度往下做；重试会重跑这一轮；放弃只收起提示，不改日志。',
-              { turn: String(attentionTarget.turn) },
-            )}
-          </p>
-          <div className="banner-actions">
-            <button
-              type="button"
-              className="link-button"
-              disabled={attention !== null}
-              onClick={() => void continueTurn()}
-            >
-              {attention === 'continue' ? ui('继续中…') : ui('继续这一轮')}
-            </button>
-            <button
-              type="button"
-              className="link-button"
-              disabled={attention !== null}
-              onClick={() => void retryLastTurn()}
-            >
-              {attention === 'retry' ? ui('重试中…') : ui('重试上一轮')}
-            </button>
-            <button
-              type="button"
-              className="link-button"
-              disabled={attention !== null}
-              title={ui('只是不再提示这一轮，不改会话日志。')}
-              onClick={abandonTurn}
-            >
-              {ui('放弃这一轮')}
-            </button>
-          </div>
-        </div>
+        <RetryTurnBanner
+          target={attentionTarget}
+          busy={attention}
+          onContinue={() => void continueTurn()}
+          onRetry={() => void retryLastTurn()}
+          onAbandon={abandonTurn}
+        />
       )}
 
       {/* 统计条在 composer 上方（DSH 的 dock 位置）；它只报日志里记下的事。 */}
       <ChatStatsBar rows={state.rows} rowKeys={state.rowKeys} />
+
+      {queued.length > 0 && (
+        <div className="composer-queue-strip" data-testid="composer-queue" role="status">
+          <span>
+            {ui('composer.queueNotice', { count: String(queued.length) })}
+          </span>
+          {queueFailed && (
+            <button type="button" className="link-button" onClick={retryQueue}>
+              {ui('composer.queueRetry')}
+            </button>
+          )}
+          <button type="button" className="link-button" onClick={clearQueue}>
+            {ui('composer.queueClear')}
+          </button>
+        </div>
+      )}
+      {queueFailed && (
+        <p className="composer-queue-error" role="alert">{ui('composer.queueFailed')}</p>
+      )}
 
       <Composer
         disabled={state.status === 'awaiting_approval'}
         disabledReason={ui('ui.3b475c8a63')}
         onSend={send}
         running={turnActive}
-        onSteer={steer}
+        {...(prefs.busyEnter === 'queue' ? { onQueue: queueSend } : { onSteer: steer })}
         onStop={stop}
         onCommand={runCommand}
+        modelSlot={
+          <ModelChip
+            api={api}
+            persist={(model) => api.selectModel(model).then((reply) => ({ model: reply.model }))}
+            className="composer-model"
+            testId="composer-model"
+          />
+        }
       />
 
       <StatusBar
@@ -870,6 +962,7 @@ export function SessionView({
         onSwitch={switchPack}
         onRename={(title) => void store.rename(title)}
         onOpenSearch={() => setUtility('search')}
+        onOpenHost={onOpenHost}
         onOpenDetails={onOpenDetails}
         onOpenMemory={
           state.session === null ? undefined : () => setUtility('memory')

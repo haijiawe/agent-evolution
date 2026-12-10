@@ -3,6 +3,8 @@
 // 视图模型是预览壳与 Agent Evolution 真实会话之间的唯一契约（docs/18 §6）。
 // 这里只有形状，没有逻辑：demo.ts 与将来的 agent-evolutionAdapter.ts 必须产出同一个
 // MorrowShellModel，组件里因此不允许出现 `if (demo)`。
+import type { Plan } from '../../state/session/plan';
+import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 
 /** 左栏一条会话。字段是 Agent Evolution 能如实给出的那些，不是 Morrow store 的全集。 */
 export interface NavSession {
@@ -16,6 +18,11 @@ export interface NavSession {
   attention?: boolean;
   /** 右侧的短标记：时间或计划进度（如 5/5）。 */
   meta?: string;
+  /**
+   * 还没有标题：标题位只是占位词。重命名时预填空串，而不是把占位词当成
+   * 用户起的名字存回去；样式上也据此把占位词压短、把时刻让到 meta 列。
+   */
+  untitled?: boolean;
   /**
    * 已归档：这个会话不再开始新工作。
    *
@@ -76,6 +83,20 @@ export interface MorrowShellModel {
   status: MorrowStatus;
   messages: MorrowMessage[];
   plan: { done: number; total: number } | null;
+  /**
+   * 完整计划。`plan` 只够在标题栏画一个 4/9；计划面板需要每一项的文字与状态。
+   * demo 与只读快照没有这份数据时留空，面板会画自己的空态。
+   */
+  planDetail?: Plan | null;
+  /**
+   * 每一轮写过的文件。宿主里的 Workbench 用它回答「这一轮改了什么」，
+   * 没有会话数据时留空，不是「这一轮没改」。
+   */
+  turnChanges?: readonly TurnChangeTurn[];
+  /** 最新一次文件写入；Workbench 用它判断正在看的文件是否已被代理改写。 */
+  agentWrite?: { seq: number; path: string } | null;
+  /** 最新一次请求真正带给模型的工具名；详情页的工具分面用它。 */
+  toolNames?: readonly string[];
   composer: MorrowComposerModel;
   canvas: MorrowCanvasModel | null;
   /**

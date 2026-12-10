@@ -1,8 +1,10 @@
-// New-session page: card grouping and selection, the create payload, and the
-// states in which creating would be a lie (empty catalog, error, in flight).
+// New-session page: one composer, one line of choices. These tests are about
+// what the first screen promises — the caret is already in the box, Enter starts
+// the session, and the request repeats exactly what the page showed.
 import { afterEach, describe, expect, it } from 'vitest';
-import { interact, mount, typeInto, type Mounted } from '../../test/render';
+import { interact, mount, typeInto, waitFor, type Mounted } from '../../test/render';
 import type { WorkbenchInfo } from '../../api/core/protocol';
+import type { AgentPreset } from '../../state/presets/agentPresets';
 import { NewSessionPage, canCreate, type CreateRequest, type NewSessionPageProps } from './NewSessionPage';
 
 let live: Mounted | null = null;
@@ -49,7 +51,8 @@ function props(overrides: Partial<NewSessionPageProps> = {}): NewSessionPageProp
     error: null,
     creating: false,
     createError: null,
-    workspaces: ['D:\\agent-evolution', 'D:\\notes'],
+    // The folder comes from the conversation column; this page only reports it.
+    workspace: 'D:\\agent-evolution',
     defaultSlug: 'general',
     onCreate: () => undefined,
     onRetry: () => undefined,
@@ -57,118 +60,185 @@ function props(overrides: Partial<NewSessionPageProps> = {}): NewSessionPageProp
   };
 }
 
-function card(container: HTMLElement, slug: string): HTMLElement {
-  const found = container.querySelector(`[data-slug="${slug}"]`);
-  if (found === null) throw new Error(`no card for ${slug}`);
-  return found as HTMLElement;
+function preset(partial: Partial<AgentPreset> & { id: string; workbench: string }): AgentPreset {
+  return {
+    name: partial.id,
+    description: '',
+    model: '',
+    createdAt: 0,
+    updatedAt: 0,
+    ...partial,
+  };
+}
+
+function box(container: HTMLElement): HTMLTextAreaElement {
+  const found = container.querySelector('[data-testid="new-prompt"]');
+  if (found === null) throw new Error('no prompt box');
+  return found as HTMLTextAreaElement;
+}
+
+function select(container: HTMLElement, testId: string): HTMLSelectElement {
+  const found = container.querySelector(`[data-testid="${testId}"]`);
+  if (found === null) throw new Error(`no ${testId}`);
+  return found as HTMLSelectElement;
+}
+
+/** Choose an option the way a person would: set the value, then fire change. */
+function choose(element: HTMLSelectElement, value: string): void {
+  interact(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(element, value);
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function press(element: HTMLElement, key: string, shift = false): void {
+  interact(() => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: shift, bubbles: true }));
+  });
+}
+
+function startButton(container: HTMLElement): HTMLButtonElement {
+  const found = container.querySelector('.nav-start-go');
+  if (found === null) throw new Error('no start button');
+  return found as HTMLButtonElement;
 }
 
 describe('NewSessionPage', () => {
-  it('splits packs into built-in and custom groups with the default highlighted', () => {
+  it('opens with the caret in the box and every pack in one select', () => {
     live = mount(<NewSessionPage {...props()} />);
     const { container } = live;
-    const legends = [...container.querySelectorAll('.nav-pack-group legend')].map((l) => l.textContent);
-    expect(legends).toEqual(['内置', '自定义']);
 
-    const selected = container.querySelector('.nav-card-selected') as HTMLElement;
-    expect(selected.dataset['slug']).toBe('general');
-    expect(selected.getAttribute('aria-pressed')).toBe('true');
-    expect(selected.textContent).toContain('默认');
-    // The full description is on the title even when the body is clamped.
-    expect(card(container, 'coder').getAttribute('title')).toBe('写代码、跑测试、看差异。'.repeat(20));
+    // 打开就能用：光标在输入框里，不用先找地方点。
+    expect(document.activeElement).toBe(box(container));
+    expect(box(container).getAttribute('placeholder')).toContain('Enter');
+
+    const workbench = select(container, 'new-workbench');
+    expect([...workbench.options].map((option) => option.value)).toEqual(['general', 'coder']);
+    expect([...workbench.querySelectorAll('optgroup')].map((group) => group.getAttribute('label')))
+      .toEqual(['内置', '自定义']);
+    expect(workbench.options[0]?.textContent).toContain('默认');
+    expect(select(container, 'new-approval').value).toBe('web');
+    // 路径和工作台说明各一句，不是一块摘要面板。
+    expect(container.querySelector('[data-testid="new-where"]')?.textContent).toBe('D:\\agent-evolution');
+    expect(container.querySelector('.nav-start-note')?.textContent).toContain('不预设行业的助手');
   });
 
-  it('selects a card by clicking its body and moves the highlight', () => {
+  it('starts on Enter with what was typed, trimmed', () => {
     const requests: CreateRequest[] = [];
     live = mount(<NewSessionPage {...props({ onCreate: (req) => requests.push(req) })} />);
     const { container } = live;
-    interact(() => card(container, 'coder').click());
 
-    expect(card(container, 'coder').className).toContain('nav-card-selected');
-    expect(card(container, 'coder').getAttribute('aria-pressed')).toBe('true');
-    expect(card(container, 'general').className).not.toContain('nav-card-selected');
+    typeInto(box(container), '  修一下登录页的报错  ');
+    press(box(container), 'Enter');
 
-    const input = container.querySelector('.nav-input') as HTMLInputElement;
-    typeInto(input, '  D:\\agent-evolution  ');
-    const button = container.querySelector('.nav-create') as HTMLButtonElement;
-    interact(() => button.click());
-
-    expect(requests).toEqual([{ workspace: 'D:\\agent-evolution', workbench: 'coder', model: '', approve: 'web' }]);
+    expect(requests).toEqual([{
+      workspace: 'D:\\agent-evolution',
+      workbench: 'general',
+      model: '',
+      approve: 'web',
+      prompt: '修一下登录页的报错',
+    }]);
   });
 
-  it('sends the trimmed model and keeps the chosen slug', () => {
+  it('keeps the newline on Shift+Enter instead of starting', () => {
     const requests: CreateRequest[] = [];
     live = mount(<NewSessionPage {...props({ onCreate: (req) => requests.push(req) })} />);
     const { container } = live;
-    const inputs = container.querySelectorAll('.nav-input');
-    typeInto(inputs[0] as HTMLInputElement, 'D:\\work');
-    typeInto(inputs[1] as HTMLInputElement, '  claude-x  ');
-    interact(() => (container.querySelector('.nav-create') as HTMLElement).click());
-    expect(requests).toEqual([{ workspace: 'D:\\work', workbench: 'general', model: 'claude-x', approve: 'web' }]);
+
+    typeInto(box(container), '第一行');
+    press(box(container), 'Enter', true);
+
+    expect(requests).toEqual([]);
+    expect(box(container).value).toBe('第一行');
   });
 
-  it('offers recent workspaces through a datalist and one-click chips', () => {
+  it('keeps the button off until there is something to do and a folder to do it in', () => {
     live = mount(<NewSessionPage {...props()} />);
-    const { container } = live;
-    const input = container.querySelector('.nav-input') as HTMLInputElement;
-    expect(input.getAttribute('placeholder')).toBe('如 E:\\agent-evolution');
-    const listId = input.getAttribute('list');
-    expect(listId).not.toBeNull();
-    const options = [...container.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'));
-    expect(options).toEqual(['D:\\agent-evolution', 'D:\\notes']);
+    expect(startButton(live.container).disabled).toBe(true);
+    live.unmount();
 
-    const chips = [...container.querySelectorAll('.nav-workspace-chip')] as HTMLButtonElement[];
-    expect(chips.map((chip) => chip.textContent)).toEqual(['agent-evolution', 'notes']);
-    expect(chips.map((chip) => chip.getAttribute('title'))).toEqual(['D:\\agent-evolution', 'D:\\notes']);
-    expect(chips.map((chip) => chip.getAttribute('aria-label'))).toEqual(['D:\\agent-evolution', 'D:\\notes']);
-    const first = chips[0];
-    const second = chips[1];
-    if (first === undefined || second === undefined) throw new Error('missing workspace chips');
-    interact(() => second.click());
-    expect(input.value).toBe('D:\\notes');
-    expect(second.getAttribute('aria-pressed')).toBe('true');
-    expect(first.getAttribute('aria-pressed')).toBe('false');
+    live = mount(<NewSessionPage {...props({ workspace: '' })} />);
+    typeInto(box(live.container), '做点什么');
+    expect(startButton(live.container).disabled).toBe(true);
+    expect(live.container.querySelector('[data-testid="new-where"]')?.textContent).toBe('先在左栏选一个文件夹');
+    live.unmount();
+
+    live = mount(<NewSessionPage {...props({ creating: true })} />);
+    typeInto(box(live.container), '做点什么');
+    expect(startButton(live.container).disabled).toBe(true);
+    expect(startButton(live.container).textContent).toContain('正在创建');
   });
 
-  it('explains a non-empty relative workspace instead of only disabling the button', () => {
-    live = mount(<NewSessionPage {...props()} />);
+  it('rewrites the note and drops the preset when another workbench is picked', async () => {
+    const presets = [preset({ id: 'p1', name: '写长篇', workbench: 'coder', model: 'm1' })];
+    live = mount(<NewSessionPage {...props({ presets, defaultPresetId: 'p1' })} />);
     const { container } = live;
-    const input = container.querySelector('.nav-input') as HTMLInputElement;
-    typeInto(input, 'agent-evolution');
-    const button = container.querySelector('.nav-create') as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(input.getAttribute('aria-invalid')).toBe('true');
-    expect(container.querySelector('.nav-form-hint')?.textContent).toBe('必须是已存在的绝对路径，例如 D:\\agent-evolution');
+
+    const presetSelect = () => select(container, 'new-preset');
+    await waitFor(() => presetSelect().value === 'p1');
+    expect(select(container, 'new-workbench').value).toBe('coder');
+    expect((container.querySelector('[data-testid="new-model"]') as HTMLInputElement).value).toBe('m1');
+
+    choose(select(container, 'new-workbench'), 'general');
+    expect(select(container, 'new-workbench').value).toBe('general');
+    expect(presetSelect().value).toBe('');
+    // The model the preset filled in is the reader's now; changing the pack does
+    // not silently rewrite it.
+    expect((container.querySelector('[data-testid="new-model"]') as HTMLInputElement).value).toBe('m1');
   });
 
-  it('says the server has no packs instead of faking a create button', () => {
+  it('applies a preset and goes back to custom when the model is edited', () => {
+    const presets = [
+      preset({ id: 'p1', name: '通用', workbench: 'general', model: 'm1' }),
+      preset({ id: 'p2', name: '编码', workbench: 'coder', model: 'm2' }),
+    ];
+    live = mount(<NewSessionPage {...props({ presets })} />);
+    const { container } = live;
+
+    choose(select(container, 'new-preset'), 'p2');
+    expect(select(container, 'new-workbench').value).toBe('coder');
+    expect((container.querySelector('[data-testid="new-model"]') as HTMLInputElement).value).toBe('m2');
+
+    typeInto(container.querySelector('[data-testid="new-model"]') as HTMLInputElement, 'm3');
+    expect(select(container, 'new-preset').value).toBe('');
+    expect(select(container, 'new-workbench').value).toBe('coder');
+  });
+
+  it('sends the approval mode the server exposed and the reader picked', () => {
+    const requests: CreateRequest[] = [];
+    live = mount(<NewSessionPage {...props({ onCreate: (req) => requests.push(req) })} />);
+    const { container } = live;
+
+    choose(select(container, 'new-approval'), 'always');
+    typeInto(box(container), '跑一次测试');
+    interact(() => startButton(container).click());
+
+    expect(requests).toEqual([{
+      workspace: 'D:\\agent-evolution',
+      workbench: 'general',
+      model: '',
+      approve: 'always',
+      prompt: '跑一次测试',
+    }]);
+  });
+
+  it('names the reason a relative folder cannot be used', () => {
+    live = mount(<NewSessionPage {...props({ workspace: 'agent-evolution' })} />);
+    const { container } = live;
+    typeInto(box(container), '做点什么');
+
+    expect(startButton(container).disabled).toBe(true);
+    expect(container.querySelector('[data-testid="new-where"]')?.textContent)
+      .toBe('必须是已存在的绝对路径，例如 D:\\agent-evolution');
+  });
+
+  it('says the server has no packs instead of faking a composer', () => {
     const requests: CreateRequest[] = [];
     live = mount(<NewSessionPage {...props({ packs: [], onCreate: (req) => requests.push(req) })} />);
     const { container } = live;
     expect(container.textContent).toContain('这个服务器没有提供工作台能力包');
-    expect(container.querySelector('.nav-create')).toBeNull();
+    expect(container.querySelector('[data-testid="new-prompt"]')).toBeNull();
     expect(requests).toEqual([]);
-  });
-
-  it('disables the button while creating and while the workspace is empty', () => {
-    live = mount(<NewSessionPage {...props({ creating: true })} />);
-    const { container } = live;
-    const creating = container.querySelector('.nav-create') as HTMLButtonElement;
-    expect(creating.disabled).toBe(true);
-    expect(creating.textContent).toContain('正在创建');
-    live.unmount();
-
-    live = mount(<NewSessionPage {...props()} />);
-    const idle = live.container.querySelector('.nav-create') as HTMLButtonElement;
-    expect(idle.disabled).toBe(true);
-    expect(idle.textContent).toBe('创建会话');
-  });
-
-  it('shows createError verbatim', () => {
-    live = mount(<NewSessionPage {...props({ createError: 'invalid_request: 工作区不存在' })} />);
-    const alert = live.container.querySelector('.nav-create-error');
-    expect(alert?.getAttribute('role')).toBe('alert');
-    expect(alert?.textContent).toBe('invalid_request: 工作区不存在');
   });
 
   it('shows the catalog error with a retry that reaches onRetry', () => {
@@ -192,31 +262,25 @@ describe('NewSessionPage', () => {
     expect(retries).toBe(1);
   });
 
-  it('sends the approval mode the server exposed and the user picked', () => {
-    const requests: CreateRequest[] = [];
-    live = mount(<NewSessionPage {...props({ onCreate: (req) => requests.push(req) })} />);
-    const { container } = live;
-
-    expect(container.querySelector('[data-approve="web"]')?.getAttribute('aria-pressed')).toBe('true');
-    typeInto(container.querySelector('#nav-workspace-input') as HTMLInputElement, 'D:\\agent-evolution');
-    interact(() => (container.querySelector('[data-approve="always"]') as HTMLElement).click());
-    expect(container.querySelector('[data-approve="always"]')?.getAttribute('aria-pressed')).toBe('true');
-    interact(() => (container.querySelector('.nav-create') as HTMLElement).click());
-
-    expect(requests).toEqual([
-      { workspace: 'D:\\agent-evolution', workbench: 'general', model: '', approve: 'always' },
-    ]);
+  it('shows createError verbatim', () => {
+    live = mount(<NewSessionPage {...props({ createError: 'invalid_request: 工作区不存在' })} />);
+    const alert = live.container.querySelector('.nav-create-error');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toBe('invalid_request: 工作区不存在');
   });
 
   it('does not draw an approval picker when the server exposed no choice', () => {
     live = mount(<NewSessionPage {...props({ approvals: [], defaultApprove: '' })} />);
-    expect(live.container.querySelector('.nav-approval')).toBeNull();
+    expect(live.container.querySelector('[data-testid="new-approval"]')).toBeNull();
   });
 
-  it('canCreate refuses relative paths and a missing pack', () => {
-    expect(canCreate({ pack: PACKS[0], workspace: 'agent-evolution', creating: false })).toBe(false);
-    expect(canCreate({ pack: undefined, workspace: 'D:\\agent-evolution', creating: false })).toBe(false);
-    expect(canCreate({ pack: PACKS[0], workspace: 'D:\\agent-evolution', creating: true })).toBe(false);
-    expect(canCreate({ pack: PACKS[0], workspace: '/home/u/agent-evolution', creating: false })).toBe(true);
+  it('canCreate refuses relative paths, an empty prompt, a missing pack and a create in flight', () => {
+    const ok = { pack: PACKS[0], workspace: 'D:\\agent-evolution', creating: false, prompt: '做点什么' };
+    expect(canCreate(ok)).toBe(true);
+    expect(canCreate({ ...ok, workspace: 'agent-evolution' })).toBe(false);
+    expect(canCreate({ ...ok, prompt: '   ' })).toBe(false);
+    expect(canCreate({ ...ok, pack: undefined })).toBe(false);
+    expect(canCreate({ ...ok, creating: true })).toBe(false);
+    expect(canCreate({ ...ok, workspace: '/home/u/agent-evolution' })).toBe(true);
   });
 });

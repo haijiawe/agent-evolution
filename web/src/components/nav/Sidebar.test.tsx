@@ -191,9 +191,13 @@ describe('Sidebar', () => {
 
     const rows = [...container.querySelectorAll('.nav-session')];
     expect(rows.length).toBe(3);
-    const labels = rows.map((row) => row.querySelector('.nav-session-title')?.textContent);
+    const labels = rows.map((row) => row.querySelector('.nav-session-title')?.textContent ?? '');
     expect(labels).toEqual(['Fix the login redirect', '未命名会话', '未命名会话']);
     expect(rows[1]?.querySelector('.nav-session-title')?.classList.contains('nav-session-untitled')).toBe(true);
+    // 没有标题的行靠右列的绝对时刻区分：二十条同名的「未命名会话」没有身份，
+    // 而相对时间（「刚刚」「2 小时前」）说不清是哪一天。有标题的行仍用相对时间。
+    expect(rows[1]?.querySelector('.nav-session-time')?.textContent).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(rows[0]?.querySelector('.nav-session-time')?.textContent).not.toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
     // No blank rows and no invented content; an untitled session is still
     // identified by the id in the tooltip, which is the only place it belongs.
     for (const label of labels) {
@@ -443,5 +447,174 @@ describe('Sidebar task controls', () => {
     const busy = live.container.querySelector<HTMLButtonElement>('.nav-more');
     expect(busy?.disabled).toBe(true);
     expect(busy?.textContent).toBe('正在加载…');
+  });
+});
+
+describe('Sidebar workspace chip', () => {
+  it('shows the folder a new conversation will run in, and switches it on click', () => {
+    const picked: string[] = [];
+    live = mount(
+      <Sidebar
+        {...props({
+          workspace: 'D:\\agent-evolution',
+          onPickWorkspace: () => picked.push('pick'),
+        })}
+      />,
+    );
+    const chip = live.container.querySelector('[data-testid="nav-workspace-pick"]') as HTMLButtonElement;
+    expect(chip).not.toBeNull();
+    expect(chip.textContent).toContain('agent-evolution');
+    expect(chip.getAttribute('title')).toBe('D:\\agent-evolution');
+    expect(chip.getAttribute('aria-label')).toBe('当前工作区 D:\\agent-evolution，点击更换');
+    expect(chip.disabled).toBe(false);
+
+    interact(() => chip.click());
+    expect(picked).toEqual(['pick']);
+  });
+
+  it('is a dashed empty state with no invented path before anything is chosen', () => {
+    live = mount(<Sidebar {...props({ workspace: '', onPickWorkspace: () => undefined })} />);
+    const chip = live.container.querySelector('[data-testid="nav-workspace-pick"]') as HTMLButtonElement;
+    expect(chip.className).toContain('is-empty');
+    expect(chip.textContent).toContain('选择文件夹');
+    expect(chip.getAttribute('aria-label')).toBe('选择工作区文件夹');
+  });
+
+  it('waits on the dialog and reports a failure instead of staying silent', () => {
+    live = mount(
+      <Sidebar
+        {...props({
+          workspace: 'D:\\agent-evolution',
+          workspacePicking: true,
+          onPickWorkspace: () => undefined,
+        })}
+      />,
+    );
+    const chip = live.container.querySelector('[data-testid="nav-workspace-pick"]') as HTMLButtonElement;
+    expect(chip.disabled).toBe(true);
+    expect(chip.getAttribute('aria-busy')).toBe('true');
+    expect(chip.textContent).toContain('等待选择…');
+
+    live.rerender(
+      <Sidebar
+        {...props({
+          workspace: 'D:\\agent-evolution',
+          workspaceError: '这个进程所在的系统没有可用的文件夹对话框',
+          onPickWorkspace: () => undefined,
+        })}
+      />,
+    );
+    const alert = live.container.querySelector('.nav-workspace-error');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toContain('没有可用的文件夹对话框');
+    expect(alert?.getAttribute('title')).toBe('这个进程所在的系统没有可用的文件夹对话框');
+  });
+
+  it('offers the other folders this column already saw, never the current one twice', () => {
+    const chosen: string[] = [];
+    live = mount(
+      <Sidebar
+        {...props({
+          workspace: 'D:\\agent-evolution',
+          workspaces: ['D:\\agent-evolution', 'D:\\notes', 'D:\\shelf'],
+          onPickWorkspace: () => undefined,
+          onChooseWorkspace: (path) => chosen.push(path),
+        })}
+      />,
+    );
+    const chips = [...live.container.querySelectorAll<HTMLButtonElement>('[data-testid="nav-workspace-recent"]')];
+    expect(chips.map((chip) => chip.textContent)).toEqual(['notes', 'shelf']);
+    expect(chips.map((chip) => chip.getAttribute('title'))).toEqual(['D:\\notes', 'D:\\shelf']);
+    interact(() => chips[0]?.click());
+    expect(chosen).toEqual(['D:\\notes']);
+  });
+
+  it('draws no chip at all when the caller cannot open a chooser', () => {
+    live = mount(<Sidebar {...props({ workspace: 'D:\\agent-evolution' })} />);
+    expect(live.container.querySelector('[data-testid="nav-workspace-pick"]')).toBeNull();
+  });
+
+  it('opens the session actions from a right-click, and runs the one that was picked', () => {
+    const archived: string[] = [];
+    const pinned: string[] = [];
+    live = mount(
+      <Sidebar
+        {...props({
+          sessions: [summary({ id: 's-menu', title: 'Fix the login redirect' })],
+          onArchive: (id) => archived.push(id),
+          onTogglePin: (id) => pinned.push(id),
+          onDelete: () => undefined,
+        })}
+      />,
+    );
+    const row = live.container.querySelector<HTMLButtonElement>('.nav-session');
+    interact(() => {
+      row?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }),
+      );
+    });
+
+    const menu = document.querySelector<HTMLElement>('[data-testid="session-menu"]');
+    expect(menu).not.toBeNull();
+    expect(menu?.getAttribute('role')).toBe('menu');
+    const items = [...(menu?.querySelectorAll('[role="menuitem"]') ?? [])];
+    // 三个动作都在，且文案是短词（菜单里不放解释性长句）。
+    expect(items.map((item) => item.textContent)).toEqual(['固定', '归档', '删除']);
+
+    interact(() => items[1]?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(archived).toEqual(['s-menu']);
+    expect(pinned).toEqual([]);
+    expect(document.querySelector('[data-testid="session-menu"]')).toBeNull();
+  });
+
+  it('keeps those actions reachable in the folded rail, where the row renders no buttons', () => {
+    const opened: string[] = [];
+    live = mount(
+      <Sidebar
+        {...props({
+          collapsed: true,
+          sessions: [summary({ id: 's-rail', title: 'Fix the login redirect' })],
+          onOpen: (id: string) => opened.push(id),
+          onArchive: () => undefined,
+          onDelete: () => undefined,
+        })}
+      />,
+    );
+    expect(live.container.querySelector('.nav-row-actions')).toBeNull();
+
+    // 轨道里还有一个常显的入口按钮：不是所有人都知道去右键一个点。
+    const more = live.container.querySelector<HTMLButtonElement>('[data-testid="rail-more"]');
+    expect(more).not.toBeNull();
+    expect(more?.getAttribute('aria-haspopup')).toBe('menu');
+    interact(() => more?.click());
+    const items = [...document.querySelectorAll('[data-testid="session-menu"] [role="menuitem"]')];
+    expect(items.map((item) => item.textContent)).toEqual(['归档', '删除']);
+    expect(opened).toEqual([]);
+
+    // Escape 关掉菜单，且不把这次操作当成一次打开会话。
+    interact(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="session-menu"]')).toBeNull();
+
+    // 右键仍然可用：入口多一个，不是把旧的换掉。
+    const row = live.container.querySelector<HTMLButtonElement>('.nav-session');
+    interact(() => {
+      row?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 120 }),
+      );
+    });
+    expect(document.querySelectorAll('[data-testid="session-menu"] [role="menuitem"]')).toHaveLength(2);
+  });
+
+  it('does not open a menu when the caller offers no actions at all', () => {
+    live = mount(<Sidebar {...props({ sessions: [summary({ id: 's-bare' })] })} />);
+    const row = live.container.querySelector<HTMLButtonElement>('.nav-session');
+    interact(() => {
+      row?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
+      );
+    });
+    expect(document.querySelector('[data-testid="session-menu"]')).toBeNull();
   });
 });

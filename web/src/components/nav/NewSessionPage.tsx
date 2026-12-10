@@ -1,21 +1,22 @@
-// New-session page: pick a workbench, say where, optionally name a model.
+// New-session page: one box to type in, three small choices, one button.
 //
-// Card-group shape borrowed from @deepseek-ai/dsh-client-ui-agent-preset 0.2.2-rc.5
-// (README: preset cards grouped into built-in and custom, default highlighted,
-// the card body selects, descriptions clamped to four lines with the full text on
-// hover, MIT, Copyright (c) 2025 DeepSeek). The Creator flow, the configuration
-// viewer and the analytics of that package are not borrowed; this page has no
-// preset runtime behind it, only POST /api/sessions.
+// The shape is deliberately DSH/Morrow-flavoured: opening the app lands on a
+// composer, not on a form. Everything that used to be a card grid (workbench,
+// preset, approval) is a native select on one line, and the folder lives in the
+// conversation column — so the first screen asks for the only thing it cannot
+// guess, the task itself.
 //
-// Presentation only: packs, workspaces and every outcome arrive as props. The
-// page never calls the server itself, so "creating" and "createError" are shown
-// exactly as the owner reports them.
-import { useState } from 'react';
+// Presentation only: packs and every outcome arrive as props. The page never
+// calls the server, so "creating" and "createError" are shown exactly as the
+// owner reports them.
+import { useEffect, useRef, useState } from 'react';
 import type { WorkbenchInfo } from '../../api/core/protocol';
-import { packGlyph } from '../ui/PackGlyph';
+import type { AgentEvolutionApi } from '../../api/core/client';
+import type { AgentPreset } from '../../state/presets/agentPresets';
+import type { NewSessionDefaults } from '../../state/preferences/preferences';
+import { ModelChip } from '../ui/ModelChip';
 import '../../styles/shell/nav.css';
 import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
-import { workspaceName } from './format';
 
 
 export interface CreateRequest {
@@ -28,6 +29,8 @@ export interface CreateRequest {
    * default applies instead of a mode this page invented.
    */
   approve: string;
+  /** What the session should do first. Empty means "just open a session". */
+  prompt: string;
 }
 
 export interface NewSessionPageProps {
@@ -40,63 +43,51 @@ export interface NewSessionPageProps {
   error: string | null;
   creating: boolean;
   createError: string | null;
-  workspaces: string[];
+  /**
+   * The folder this session will run in. It is chosen in the conversation
+   * column, next to the list it will appear in — this page only reports it, so
+   * there is no second box that could disagree with the column.
+   */
+  workspace: string;
   defaultSlug: string;
+  /** 本机保存的智能体预设；空数组表示没有预设，页面不画这一项。 */
+  presets?: readonly AgentPreset[];
+  /** 新会话开始时自动套用的预设；null 表示从默认工作台开始。 */
+  defaultPresetId?: string | null;
+  /**
+   * 设置页里保存的新会话默认值。工作台和模型由智能体预设负责；
+   * 这里只套用审批模式，且只在服务端给出的 approvals 里取值。
+   */
+  defaults?: NewSessionDefaults;
+  /**
+   * Live upstream catalogue, for the real model picker. Omitted by tests and by
+   * any caller that has no client; the field then stays a text input.
+   */
+  modelApi?: Pick<AgentEvolutionApi, 'providerCatalog' | 'selectModel' | 'currentModel'>;
   onCreate: (req: CreateRequest) => void;
   onRetry: () => void;
 }
 
-const LIST_ID = 'nav-recent-workspaces';
-
 /**
  * canCreate is the one rule behind the button's disabled state: there is a pack
- * to ask for, an absolute-looking workspace and no create already in flight.
- * "Absolute-looking" is all a browser can honestly check — whether the path
- * exists is the server's answer, and it arrives as createError.
+ * to ask for, an absolute-looking workspace, something to do and no create
+ * already in flight. "Absolute-looking" is all a browser can honestly check —
+ * whether the path exists is the server's answer, and it arrives as createError.
  */
 export function looksAbsoluteWorkspace(value: string): boolean {
   const trimmed = value.trim();
   return trimmed !== '' && /^([A-Za-z]:[\\/]|\\\\|\/)/.test(trimmed);
 }
 
-export function canCreate(input: { pack: WorkbenchInfo | undefined; workspace: string; creating: boolean }): boolean {
+export function canCreate(input: {
+  pack: WorkbenchInfo | undefined;
+  workspace: string;
+  creating: boolean;
+  prompt: string;
+}): boolean {
   if (input.creating || input.pack === undefined) return false;
+  if (input.prompt.trim() === '') return false;
   return looksAbsoluteWorkspace(input.workspace);
-}
-
-function PackCard(props: {
-  pack: WorkbenchInfo;
-  selected: boolean;
-  isDefault: boolean;
-  onSelect: (slug: string) => void;
-}) {
-  const { pack, selected, isDefault } = props;
-  const name = pack.builtin ? workbenchName(pack.slug, pack.name) : pack.name;
-  const description = pack.description.trim() === ''
-    ? ui("dyn.1d6c210a59")
-    : pack.builtin
-      ? workbenchDescription(pack.slug, pack.description)
-      : pack.description;
-  return (
-    <button
-      type="button"
-      className={`nav-card${selected ? ' nav-card-selected' : ''}`}
-      aria-pressed={selected}
-      data-slug={pack.slug}
-      title={description}
-      onClick={() => props.onSelect(pack.slug)}
-    >
-      <span className="nav-card-head">
-        <span className="nav-card-emoji" aria-hidden="true">
-          {packGlyph(pack)}
-        </span>
-        <span className="nav-card-name">{name}</span>
-        {isDefault && <span className="nav-card-badge">{ui('ui.c8d09cf955')}</span>}
-        <span className="nav-card-slug mono muted">{pack.slug}</span>
-      </span>
-      <span className="nav-card-desc">{description}</span>
-    </button>
-  );
 }
 
 function approvalLabel(mode: string): string {
@@ -105,23 +96,70 @@ function approvalLabel(mode: string): string {
   return label === key ? mode : label;
 }
 
-function approvalHint(mode: string): string {
-  const key = `new.approval.${mode}.hint`;
-  const hint = ui(key);
-  return hint === key ? '' : hint;
+function packLabel(pack: WorkbenchInfo): string {
+  return pack.builtin ? workbenchName(pack.slug, pack.name) : pack.name;
 }
 
-/**
- * describeWorkspace turns the raw input into what the create button claims it
- * will do, so an empty box is visibly "nothing will be created" rather than a
- * disabled button with no reason.
- */
+function packDescription(pack: WorkbenchInfo): string {
+  if (pack.description.trim() === '') return ui('dyn.1d6c210a59');
+  return pack.builtin ? workbenchDescription(pack.slug, pack.description) : pack.description;
+}
+
 export function NewSessionPage(props: NewSessionPageProps) {
-  const { packs, approvals, defaultApprove, loading, error, creating, createError, workspaces, defaultSlug } = props;
+  const {
+    packs,
+    approvals,
+    defaultApprove,
+    loading,
+    error,
+    creating,
+    createError,
+    workspace,
+    defaultSlug,
+    defaults,
+    modelApi,
+  } = props;
+  const presetList = props.presets ?? [];
+  const defaultPresetId = props.defaultPresetId ?? null;
+  const knownSlugs = new Set(packs.map((pack) => pack.slug));
+  const defaultPreset = presetList.find(
+    (preset) => preset.id === defaultPresetId && knownSlugs.has(preset.workbench),
+  ) ?? null;
+  const presetChoices = presetList.filter((preset) => knownSlugs.has(preset.workbench));
+
+  const [text, setText] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
-  const [workspace, setWorkspace] = useState('');
+  const [chosenPreset, setChosenPreset] = useState<string | null>(null);
+  const [presetTouched, setPresetTouched] = useState(false);
   const [model, setModel] = useState('');
   const [approve, setApprove] = useState('');
+  const defaultsApplied = useRef(false);
+  const box = useRef<HTMLTextAreaElement | null>(null);
+
+  // 打开就能打字：光标在框里，不用先找输入处。
+  useEffect(() => {
+    box.current?.focus();
+  }, []);
+
+  // 预设和默认值都是本地同步数据，工作台目录却可能还在路上。等目录到了再套：
+  // 默认预设决定工作台与模型；用户只要动过相关字段，presetTouched 就把这次自动
+  // 套用关掉，不覆盖他刚填的值。工作区不在这里——它由左栏决定。
+  useEffect(() => {
+    if (defaultsApplied.current || packs.length === 0) return;
+    defaultsApplied.current = true;
+    if (!presetTouched && defaultPreset !== null) {
+      setChosenPreset(defaultPreset.id);
+      setChosen(defaultPreset.workbench);
+      setModel(defaultPreset.model);
+    }
+    if (defaults !== undefined && approvals.includes(defaults.approve)) {
+      setApprove(defaults.approve);
+    }
+  }, [approvals, defaultPreset, defaults, packs.length, presetTouched]);
+
+  const activePreset = presetList.find(
+    (preset) => preset.id === chosenPreset && knownSlugs.has(preset.workbench),
+  ) ?? null;
 
   // A slug the catalog does not offer is not a choice: the server would refuse
   // it, so the page falls back to the default rather than previewing a failure.
@@ -134,7 +172,7 @@ export function NewSessionPage(props: NewSessionPageProps) {
       : approvals[0] ?? '';
   const trimmed = workspace.trim();
   const workspaceInvalid = trimmed !== '' && !looksAbsoluteWorkspace(trimmed);
-  const canSubmit = canCreate({ pack: selected, workspace, creating });
+  const canSubmit = canCreate({ pack: selected, workspace, creating, prompt: text });
 
   const builtin = packs.filter((pack) => pack.builtin);
   const custom = packs.filter((pack) => !pack.builtin);
@@ -142,219 +180,219 @@ export function NewSessionPage(props: NewSessionPageProps) {
   // yet a fact, and saying so early would be a claim this page cannot keep.
   const emptyCatalog = !loading && error === null && packs.length === 0;
 
+  const pickWorkbench = (slug: string): void => {
+    setChosen(slug);
+    setPresetTouched(true);
+    if (activePreset === null || activePreset.workbench !== slug) setChosenPreset(null);
+  };
+
+  const changeModel = (value: string): void => {
+    setModel(value);
+    setPresetTouched(true);
+    if (activePreset !== null && activePreset.model !== value) setChosenPreset(null);
+  };
+
+  const applyPreset = (id: string): void => {
+    setPresetTouched(true);
+    if (id === '') {
+      setChosenPreset(null);
+      return;
+    }
+    const preset = presetChoices.find((item) => item.id === id);
+    if (preset === undefined) return;
+    setChosenPreset(preset.id);
+    setChosen(preset.workbench);
+    setModel(preset.model);
+  };
+
   const submit = (): void => {
     if (!canSubmit || selected === undefined) return;
-    props.onCreate({ workspace: trimmed, workbench: selected.slug, model: model.trim(), approve: approval });
+    props.onCreate({
+      workspace: trimmed,
+      workbench: selected.slug,
+      model: model.trim(),
+      approve: approval,
+      prompt: text.trim(),
+    });
   };
 
   return (
     <section className="nav-new-page" aria-label={ui('ui.db44360cd0')}>
-      <header className="nav-new-head">
-        <span className="nav-new-kicker">{ui('ui.db44360cd0')}</span>
-        <h1>{ui('ui.be9ac94083')}</h1>
-        <p className="muted">{ui('ui.c04aa98588')}</p>
-      </header>
+      <div className="nav-start">
+        <header className="nav-start-head">
+          <span className="nav-new-kicker">{ui('ui.db44360cd0')}</span>
+          <h1>{ui('想做什么？')}</h1>
+        </header>
 
-      {loading && (
-        <p className="nav-note" role="status">{ui('ui.52797eab69')}</p>
-      )}
+        {loading && (
+          <p className="nav-note" role="status">{ui('ui.52797eab69')}</p>
+        )}
 
-      {error !== null && (
-        <div className="nav-error" role="alert">
-          <p className="nav-note">{ui('ui.f0303266ab')}</p>
-          <p className="nav-error-detail">{error}</p>
-          <button type="button" className="nav-retry" onClick={props.onRetry}>{ui('ui.e2d53a6d3a')}</button>
-        </div>
-      )}
+        {error !== null && (
+          <div className="nav-error" role="alert">
+            <p className="nav-note">{ui('ui.f0303266ab')}</p>
+            <p className="nav-error-detail">{error}</p>
+            <button type="button" className="nav-retry" onClick={props.onRetry}>{ui('ui.e2d53a6d3a')}</button>
+          </div>
+        )}
 
-      {emptyCatalog && (
-        <p className="nav-note nav-note-standalone">{ui('ui.e9b74d4761')}</p>
-      )}
+        {emptyCatalog && (
+          <p className="nav-note nav-note-standalone">{ui('ui.e9b74d4761')}</p>
+        )}
 
-      {!loading && error === null && packs.length > 0 && (
-        <div className="nav-new-layout">
-          <div className="nav-new-main">
-          {builtin.length > 0 && (
-            <fieldset className="nav-pack-group">
-              <legend>{ui('ui.09ceea7644')}</legend>
-              <div className="nav-cards">
-                {builtin.map((pack) => (
-                  <PackCard
-                    key={pack.slug}
-                    pack={pack}
-                    selected={selected?.slug === pack.slug}
-                    isDefault={pack.slug === defaultSlug}
-                    onSelect={setChosen}
-                  />
-                ))}
-              </div>
-            </fieldset>
-          )}
+        {!loading && error === null && packs.length > 0 && (
+          <form
+            className="nav-start-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              submit();
+            }}
+          >
+            <textarea
+              ref={box}
+              className="nav-start-input"
+              data-testid="new-prompt"
+              rows={3}
+              value={text}
+              placeholder={ui('描述你要做的事，Enter 开始，Shift+Enter 换行')}
+              aria-label={ui('要做什么')}
+              spellCheck={false}
+              onChange={(event) => setText(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                // Enter sends; Shift+Enter keeps the newline. An IME composing a
+                // Chinese word also fires Enter — that key belongs to the IME.
+                if (event.key !== 'Enter' || event.shiftKey) return;
+                if (event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                submit();
+              }}
+            />
 
-          {custom.length > 0 && (
-            <fieldset className="nav-pack-group">
-              <legend>{ui('ui.c493338e8c')}</legend>
-              <div className="nav-cards">
-                {custom.map((pack) => (
-                  <PackCard
-                    key={pack.slug}
-                    pack={pack}
-                    selected={selected?.slug === pack.slug}
-                    isDefault={pack.slug === defaultSlug}
-                    onSelect={setChosen}
-                  />
-                ))}
-              </div>
-            </fieldset>
-          )}
-
-          <div className="nav-form">
-            <div className="nav-field">
-              <label className="nav-field-label" htmlFor="nav-workspace-input">{ui('ui.a1ff8da47d')}</label>
-              <input
-                id="nav-workspace-input"
-                type="text"
-                className="nav-input mono"
-                list={workspaces.length > 0 ? LIST_ID : undefined}
-                placeholder={ui('new.workspacePlaceholder')}
-                value={workspace}
-                aria-invalid={workspaceInvalid || undefined}
-                aria-describedby="nav-workspace-hint"
-                onChange={(event) => setWorkspace(event.currentTarget.value)}
-              />
-            </div>
-            {workspaces.length > 0 && (
-              <datalist id={LIST_ID}>
-                {workspaces.map((path) => (
-                  <option key={path} value={path} />
-                ))}
-              </datalist>
-            )}
-
-            <label className="nav-field">
-              <span className="nav-field-label">{ui('ui.98fd0cbd9c')}</span>
-              <input
-                type="text"
-                className="nav-input mono"
-                placeholder={ui('new.modelPlaceholder')}
-                value={model}
-                onChange={(event) => setModel(event.currentTarget.value)}
-              />
-            </label>
-
-            {approvals.length > 0 && (
-              <fieldset className="nav-approval">
-                <legend className="nav-field-label">{ui('new.approval')}</legend>
-                <div className="nav-approval-options">
-                  {approvals.map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`nav-approval-option${approval === mode ? ' nav-approval-option-selected' : ''}`}
-                      aria-pressed={approval === mode}
-                      data-approve={mode}
-                      onClick={() => setApprove(mode)}
-                    >
-                      {approvalLabel(mode)}
-                    </button>
-                  ))}
-                </div>
-                <p className="nav-approval-hint muted">{approvalHint(approval)}</p>
-                <p className="nav-approval-cap muted">{ui('new.approval.cap')}</p>
-              </fieldset>
-            )}
-
-            {workspaces.length > 0 && (
-              <div className="nav-workspace-recent" aria-label={ui('最近使用')}>
-                <span className="nav-workspace-recent-label">{ui('最近使用')}</span>
-                {workspaces.slice(0, 4).map((path) => (
-                  <button
-                    key={path}
-                    type="button"
-                    className="nav-workspace-chip mono"
-                    title={path}
-                    aria-label={path}
-                    aria-pressed={trimmed === path}
-                    onClick={() => setWorkspace(path)}
+            <div className="nav-start-bar">
+              {presetChoices.length > 0 && (
+                <label className="nav-start-field">
+                  <span className="nav-start-label">{ui('new.preset')}</span>
+                  <select
+                    className="nav-start-select"
+                    data-testid="new-preset"
+                    value={chosenPreset ?? ''}
+                    onChange={(event) => applyPreset(event.currentTarget.value)}
                   >
-                    {workspaceName(path) || path}
-                  </button>
-                ))}
-              </div>
-            )}
+                    <option value="">{ui('new.preset.custom')}</option>
+                    {presetChoices.map((preset) => (
+                      <option key={preset.id} value={preset.id}>{preset.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-            <div className="nav-form-foot">
-              <button type="button" className="nav-create" disabled={!canSubmit} onClick={submit}>
-                {creating ? ui("dyn.f5fd2680d8") : ui("dyn.69feaeaa1c")}
+              <label className="nav-start-field">
+                <span className="nav-start-label">{ui('工作台')}</span>
+                <select
+                  className="nav-start-select"
+                  data-testid="new-workbench"
+                  value={selected?.slug ?? ''}
+                  onChange={(event) => pickWorkbench(event.currentTarget.value)}
+                >
+                  {builtin.length > 0 && (
+                    <optgroup label={ui('ui.09ceea7644')}>
+                      {builtin.map((pack) => (
+                        <option key={pack.slug} value={pack.slug}>
+                          {packLabel(pack)}
+                          {pack.slug === defaultSlug ? ` · ${ui('ui.c8d09cf955')}` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {custom.length > 0 && (
+                    <optgroup label={ui('ui.c493338e8c')}>
+                      {custom.map((pack) => (
+                        <option key={pack.slug} value={pack.slug}>{packLabel(pack)}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+
+              {approvals.length > 0 && (
+                <label className="nav-start-field">
+                  <span className="nav-start-label">{ui('审批')}</span>
+                  <select
+                    className="nav-start-select"
+                    data-testid="new-approval"
+                    value={approval}
+                    onChange={(event) => setApprove(event.currentTarget.value)}
+                  >
+                    {approvals.map((mode) => (
+                      <option key={mode} value={mode}>{approvalLabel(mode)}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="nav-start-field nav-start-model">
+                <span className="nav-start-label">{ui('ui.98fd0cbd9c')}</span>
+                {modelApi === undefined ? (
+                  <input
+                    type="text"
+                    className="nav-start-input-model mono"
+                    data-testid="new-model"
+                    value={model}
+                    placeholder={ui('默认模型')}
+                    aria-label={ui('ui.98fd0cbd9c')}
+                    spellCheck={false}
+                    onChange={(event) => changeModel(event.currentTarget.value)}
+                  />
+                ) : (
+                  <ModelChip
+                    api={modelApi}
+                    value={model}
+                    onChange={changeModel}
+                    // 选中的模型要真的换掉这一进程的模型：只写进创建请求，
+                    // 会话跑起来还是旧模型，这个选择就是个假入口。
+                    persist={(next) => modelApi.selectModel(next).then((reply) => ({ model: reply.model }))}
+                    allowDefault
+                    testId="new-model"
+                    className="nav-start-model-chip"
+                  />
+                )}
+              </label>
+
+              <button type="submit" className="nav-start-go" disabled={!canSubmit}>
+                {creating ? ui('dyn.f5fd2680d8') : ui('开始')}
               </button>
-              <span className="muted nav-form-hint" id="nav-workspace-hint">
-                {selected === undefined
-                  ? ui("dyn.3b4cf62a24")
-                  : trimmed === ''
-                    ? ui("dyn.b7b2e99bcf")
-                    : workspaceInvalid
-                      ? ui('ui.aecbe52138')
-                      : ui("dyn.d842788e41", { v1: selected.name })}
-              </span>
             </div>
+
+            <p className="nav-start-note muted">
+              <span
+                className={`nav-start-where${trimmed === '' ? ' is-empty' : ''}${workspaceInvalid ? ' is-invalid' : ''}`}
+                title={trimmed === '' ? undefined : trimmed}
+                data-testid="new-where"
+              >
+                {trimmed === ''
+                  ? ui('dyn.b7b2e99bcf')
+                  : workspaceInvalid
+                    ? ui('ui.aecbe52138')
+                    : trimmed}
+              </span>
+              {selected !== undefined && (
+                <>
+                  <span className="nav-start-dot" aria-hidden="true">·</span>
+                  <span className="nav-start-desc" title={packDescription(selected)}>
+                    {packDescription(selected)}
+                  </span>
+                </>
+              )}
+            </p>
 
             {createError !== null && (
               <p className="nav-create-error" role="alert">
                 {createError}
               </p>
             )}
-          </div>
-          </div>
-
-          <aside className="nav-brief" aria-label={ui('new.summary.title')}>
-            <div className="nav-brief-head">
-              <span className="nav-brief-title">{ui('new.summary.title')}</span>
-              <span className={`nav-brief-state${canSubmit ? ' nav-brief-state-ready' : ''}`}>
-                {canSubmit ? ui('new.summary.ready') : ui('new.summary.waiting')}
-              </span>
-            </div>
-            <dl className="nav-brief-facts">
-              <div className="nav-brief-fact">
-                <dt>{ui('new.summary.workbench')}</dt>
-                <dd>
-                  {selected === undefined
-                    ? ui('new.summary.empty')
-                    : selected.builtin
-                      ? workbenchName(selected.slug, selected.name)
-                      : selected.name}
-                  {selected !== undefined && <span className="muted mono"> · {selected.slug}</span>}
-                </dd>
-              </div>
-              <div className="nav-brief-fact">
-                <dt>{ui('ui.a1ff8da47d')}</dt>
-                <dd className={`${trimmed === '' ? 'is-empty ' : 'is-path '}${workspaceInvalid ? 'is-invalid' : ''}`}>
-                  {trimmed === '' ? ui('new.summary.empty') : trimmed}
-                </dd>
-              </div>
-              <div className="nav-brief-fact">
-                <dt>{ui('ui.98fd0cbd9c')}</dt>
-                <dd className={model.trim() === '' ? 'is-empty' : undefined}>
-                  {model.trim() === '' ? ui('new.modelPlaceholder') : model.trim()}
-                </dd>
-              </div>
-              <div className="nav-brief-fact">
-                <dt>{ui('new.approval')}</dt>
-                <dd className={approval === '' ? 'is-empty' : undefined}>
-                  {approval === '' ? ui('new.summary.empty') : approvalLabel(approval)}
-                </dd>
-              </div>
-            </dl>
-            <div className="nav-brief-foot">
-              <div className="nav-brief-meter" aria-hidden="true">
-                <span className={selected === undefined ? '' : 'is-good'} />
-                <span className={trimmed !== '' && !workspaceInvalid ? 'is-good' : ''} />
-                <span className={approvals.length === 0 || approval !== '' ? 'is-good' : ''} />
-              </div>
-              <span>{ui('new.summary.caption')}</span>
-            </div>
-          </aside>
-        </div>
-      )}
+          </form>
+        )}
+      </div>
     </section>
   );
 }

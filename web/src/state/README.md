@@ -15,6 +15,7 @@ state/
 ├─ workspace/     工作台：WorkbenchStore、能力包目录、dock、打开文件桥、
 │                 diff/changed、终端、右栏浏览器
 ├─ preferences/   用户偏好：主题/字号、过程可见性
+├─ presets/       智能体预设：工作台 + 模型的本地组合
 ├─ app/           应用壳状态：右栏宽度、配额提示、置顶会话
 ├─ media/         会话图片加载器（attachment id → object URL）
 └─ manuscript/    手稿页：章节目录、当前章、草稿与保存
@@ -29,6 +30,7 @@ state/
 | `composer/` | 发送前的纯决策：附件上限、slash、草稿 | 输入框 DOM、按钮样式 |
 | `workspace/` | 工作台/终端/浏览器/停靠页的 store 与解析 | Monaco 组件、面板 JSX |
 | `preferences/` | 主题、字号、过程可见性 | 每会话的 dock 状态 |
+| `presets/` | 智能体预设的本地存储与默认项 | 工作台定义、提示词、会话事实 |
 | `app/` | 窗口级宽度、配额横幅、置顶 | 会话日志里的事实 |
 | `media/` | 图片鉴权与 object URL 生命周期 | 图片组件 |
 | `manuscript/` | 手稿目录、当前章、保存 | 手稿页 JSX |

@@ -167,8 +167,8 @@ web/src/morrow/            # 原 85 个文件中 84 个移入 7 个功能目录�
 | `styles.css` 的 `:root` token 块 | `morrow-tokens.css` | 颜色、字号、字重、圆角、阴影、glow/vignette/grain | `html/body/#root` 全局规则；改为 `.morrow-root` |
 | `features/shell.tsx` 的 `Sidebar` | `MorrowSidebar.tsx` | 新建/临时/搜索/项目/定时行、分组、会话行、页脚、class 名 | `useAppStore`、删除确认、文件树、`window.morrow` |
 | `features/shell.tsx` 的 `TitleBar` | `MorrowTitlebar.tsx` | 左/中/右三段、44px、状态点、画布开关 | `WindowControls`、`Studio`、`useShortcutLabel` 的 store |
-| `features/chat.tsx` | `MorrowConversation.tsx`、`MorrowMessage.tsx` | 用户气泡、assistant 文本、思考行、工具组、计划条、滚动贴底 | `useAppStore`、消息发送、模型选择 |
-| `features/composer.tsx` | `MorrowComposer.tsx` | 输入卡、工具条、发送三态、焦点环 | 53 处 store、4 处 IPC、附件实现 |
+| `features/chat.tsx` | `MorrowConversation.tsx`、`MorrowMessage.tsx` | 用户气泡、assistant 文本、思考行、工具组、计划条、滚动贴底 | `useAppStore`、消息发送（模型选择移到 composer） |
+| `features/composer.tsx` | `MorrowComposer.tsx` | 输入卡、工具条、发送三态、焦点环、真实模型选择 | 53 处 store、4 处 IPC、附件实现 |
 | `features/artifacts.tsx` | `MorrowCanvas.tsx` | 54px 画布头、标签、文档页、空态 | `pdfjs-dist`、Office、版本历史、7 处 IPC |
 | `components.tsx` | `morrow-primitives.css` | Button、IconButton、StatusDot、KeyCap 的样式 | Modal/Markdown/CodeBlock 等本波用不到的；原计划建的 `MorrowPrimitives.tsx` 没有建，图标改放 `icons.tsx` |
 

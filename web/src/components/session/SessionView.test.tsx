@@ -15,6 +15,7 @@ import type { EventEnvelope } from '../../api/core/events';
 import { SessionView } from './SessionView';
 import { WorkbenchesStore } from '../../state/workspace/workbenches';
 import { openInWorkbench } from '../../state/workspace/openInWorkbench';
+import { preferencesStore } from '../../state/preferences/preferences';
 import { flush, interact, mount, typeInto, waitFor } from '../../test/render';
 
 const sessionDetail: SessionDetail = {
@@ -118,6 +119,7 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
       credential: '',
       contextWindowTokens: 0,
       maxOutputTokens: 0,
+      defaults: { temperature: null, topP: null, maxOutputTokens: 0, reasoningEffort: '' },
       fallback: [],
       lines: [],
       note: '',
@@ -233,13 +235,24 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
     })),
     stopTeam: vi.fn(async (board: string) => ({ board, stopped: true, requested: true })),
     retryTeam: vi.fn(async (team: string) => ({ team, board: `${team}-b`, pid: 1, log: '' })),
-    providerModels: vi.fn(async () => ({
-      configured: '',
+    selectModel: vi.fn(async (model: string) => ({ model, runtime: true, message: 'switched' })),
+    currentModel: vi.fn(async () => ({ model: 'deepseek-v4', runtime: true })),
+    providerCatalog: vi.fn(async () => ({
+      ok: true,
+      provider: 'openai',
+      account: '',
+      status: 200,
+      latencyMs: 0,
       models: [],
-      scanned: 0,
-      unreadable: 0,
       truncated: false,
-      note: '',
+      message: '',
+    })),
+    saveProviderDefaults: vi.fn(async () => ({
+      provider: 'openai',
+      model: 'm1',
+      defaults: { temperature: null, topP: null, maxOutputTokens: 0, reasoningEffort: '' },
+      restartRequired: true,
+      message: '',
     })),
     publishPr: vi.fn(async () => ({ session: 'sess-1', accepted: true, log: '' })),
     githubCredential: vi.fn(async () => ({
@@ -361,6 +374,7 @@ function stopButton(container: HTMLElement): HTMLButtonElement {
 beforeEach(() => {
   FakeWebSocket.instances = [];
   window.localStorage.clear();
+  preferencesStore().reset();
   vi.stubGlobal('WebSocket', FakeWebSocket);
 });
 
@@ -650,6 +664,49 @@ describe('SessionView turn controls', () => {
     expect(api.postMessage).not.toHaveBeenCalled();
     expect(api.cancel).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it('queue mode keeps Enter local while the turn is running', async () => {
+    preferencesStore().setBusyEnter('queue');
+    const api = fakeApi({
+      events: vi.fn(async () => eventsPage(['session/start', 'turn/start'])),
+    });
+    const view = mountView(api);
+    const textarea = () => textareaOf(view.container);
+
+    await waitFor(() => textarea().placeholder.includes('排队消息'));
+    typeInto(textarea(), 'after this turn');
+    keydown(textarea());
+    await waitFor(() => view.container.querySelector('[data-testid="composer-queue"]') !== null);
+
+    expect(api.postMessage).not.toHaveBeenCalled();
+    expect(api.steer).not.toHaveBeenCalled();
+    expect(view.container.querySelector('[data-testid="composer-queue"]')?.textContent).toContain('1 条消息已排队');
+
+    interact(() => {
+      (view.container.querySelector('[data-testid="composer-queue"] button') as HTMLButtonElement).click();
+    });
+    expect(view.container.querySelector('[data-testid="composer-queue"]')).toBeNull();
+    view.unmount();
+  });
+
+  it('restores a queued message after switching away and sends it when idle', async () => {
+    preferencesStore().setBusyEnter('queue');
+    const running = fakeApi({
+      events: vi.fn(async () => eventsPage(['session/start', 'turn/start'])),
+    });
+    const first = mountView(running);
+    await waitFor(() => textareaOf(first.container).placeholder.includes('排队消息'));
+    typeInto(textareaOf(first.container), 'survive the switch');
+    keydown(textareaOf(first.container));
+    await waitFor(() => first.container.querySelector('[data-testid="composer-queue"]') !== null);
+    first.unmount();
+
+    const idle = fakeApi({ events: vi.fn(async () => eventsPage(['session/start'])) });
+    const second = mountView(idle);
+    await waitFor(() => vi.mocked(idle.postMessage).mock.calls.length === 1);
+    expect(idle.postMessage).toHaveBeenCalledWith('sess-1', 'survive the switch', []);
+    second.unmount();
   });
 
   it('running: Stop cancels once, and a second click in the same tick does not double-cancel', async () => {

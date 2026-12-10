@@ -10,14 +10,20 @@
 // 审批不进消息流（继续用现有 ApprovalDialog），错误横幅仍由 SessionView 负责。
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { AgentEvolutionClient, captureToken } from '../../api/core/client';
+import type { OutgoingAttachment } from '../../api/core/client';
 import { t } from '../../i18n';
 import { latestPlan, planCounts } from '../../state/session/plan';
 import type { Row, ToolRow } from '../../state/transcript/rows';
+import type { TurnChangeTurn } from '../../state/transcript/turnChanges';
 import { SessionStore } from '../../state/session/sessionStore';
+import { lastFailedTurn, type FailedTurn } from '../../state/session/retryTurn';
 import { currentRound } from '../../api/delivery/goal';
 import { workerState } from '../../api/collaboration/teams';
 import { sessionStatus } from '../../state/session/sessionStatus';
 import { listDir, readFile, type DirListing, type FileEntry, type FileText } from '../../api/workspace/workbench';
+import type { ApprovalDecision, PendingApproval } from '../../api/core/types';
+import type { ProviderCatalog } from '../../api/providers/models';
+import type { ModelSwitchReply, ProviderEffortReply } from '../../api/providers/providers';
 import type {
   ExecItem,
   MorrowBoard,
@@ -69,6 +75,12 @@ export interface AdapterInput {
   presents?: readonly MorrowPresent[];
   /** 定时任务；缺省表示没有排过。 */
   schedules?: readonly MorrowSchedule[];
+  /** 每轮写过的文件，交给宿主的文件工作台。 */
+  turnChanges?: readonly TurnChangeTurn[];
+  /** 最新一次文件写入；用于工作台提示磁盘已经变了。 */
+  agentWrite?: { seq: number; path: string } | null;
+  /** 最新一次请求带给模型的工具名。 */
+  toolNames?: readonly string[];
 }
 
 /**
@@ -175,16 +187,33 @@ export function workspaceLabel(workspace: string): string {
   return last === undefined || last === '' ? '临时' : last;
 }
 
+function stampOf(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return '';
+  const date = new Date(ms);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function sessionsToNav(sessions: readonly AdapterSession[]): MorrowShellModel['sessions'] {
-  return sessions.map((session) => ({
-    id: session.id,
-    title: session.title === '' ? '未命名会话' : session.title,
-    group: session.group === '' ? '更早' : session.group,
-    ...(session.archived === true ? { archived: true } : {}),
-    ...(session.running === true ? { running: true } : {}),
-    ...(session.attention === true ? { attention: true } : {}),
-    ...(session.updatedAt === undefined ? {} : { meta: relativeTime(session.updatedAt) }),
-  }));
+  return sessions.map((session) => {
+    // Twenty rows all named 未命名会话 carry no identity. The moment they were
+    // made is the only true difference left, so an untitled row puts the stamp
+    // in the meta column (the title slot keeps a short 未命名) — one time per
+    // row, and a column that lines up instead of a suffix that trails.
+    const stamp = session.title === '' ? stampOf(session.updatedAt) : '';
+    return {
+      id: session.id,
+      title: session.title === '' ? t('未命名') : session.title,
+      group: session.group === '' ? '更早' : session.group,
+      ...(session.title === '' ? { untitled: true } : {}),
+      ...(session.archived === true ? { archived: true } : {}),
+      ...(session.running === true ? { running: true } : {}),
+      ...(session.attention === true ? { attention: true } : {}),
+      ...(session.updatedAt === undefined
+        ? {}
+        : { meta: stamp === '' ? relativeTime(session.updatedAt) : stamp }),
+    };
+  });
 }
 
 /**
@@ -366,6 +395,10 @@ export function adapt(input: AdapterInput): MorrowShellModel {
     status: adapterStatus(input),
     messages: rowsToMessages(input.rows),
     plan: plan === null ? null : { done, total },
+    planDetail: plan,
+    turnChanges: input.turnChanges ?? [],
+    agentWrite: input.agentWrite ?? null,
+    toolNames: input.toolNames ?? [],
     composer: {
       disabled: input.status === 'awaiting_approval',
       running: input.status === 'running' || input.status === 'awaiting_approval',
@@ -390,9 +423,34 @@ export function adapt(input: AdapterInput): MorrowShellModel {
  * 一致。画布开关是本预览自己的视觉状态：它不改停靠语义，也不写日志。
  */
 export interface LiveModel extends MorrowShellModel {
+  /** 真正等待人决定的那一次调用；null 表示没有待审批。 */
+  pendingApproval: PendingApproval | null;
+  /** 最新一轮以失败/取消/中断收尾；宿主据此画「继续 / 重试 / 放弃」。 */
+  failedTurn: FailedTurn | null;
+  /** 最近一次动作错误（发送、重试、停止等）；null 表示没有。 */
+  actionError: string | null;
+  decide(decision: ApprovalDecision, note?: string): Promise<boolean>;
   send(text: string): Promise<boolean>;
+  /** 带附件与计划位的同一发送路径；宿主输入区用它，旧调用仍可只送文本。 */
+  sendMessage(
+    text: string,
+    attachments: readonly OutgoingAttachment[],
+    plan: boolean,
+  ): Promise<boolean>;
   stop(): Promise<boolean>;
+  retryLastTurn(): Promise<boolean>;
+  clearActionError(): void;
   toggleCanvas(): void;
+  /** Live upstream catalogue for the running line, used by the model picker. */
+  modelCatalog(): Promise<ProviderCatalog>;
+  /** Switch the process model; resolves with the id the next turn will use. */
+  selectModel(model: string): Promise<ModelSwitchReply>;
+  /** The reasoning level the next turn asks for; empty means provider default. */
+  effort: string;
+  /** Whether this line's wire carries a reasoning-effort field at all. */
+  effortSupported: boolean;
+  /** Change it for the next turn without a restart. */
+  setEffort(level: string): Promise<ProviderEffortReply>;
   /** 追加一条 session/renamed；返回服务端折叠后的标题，失败抛错。 */
   rename(id: string, title: string): Promise<string>;
   /** 追加一条 session/archived，并把左栏那一行标成已归档。 */
@@ -401,8 +459,16 @@ export interface LiveModel extends MorrowShellModel {
   remove(id: string): Promise<void>;
 }
 
-export function useAgentEvolutionModel(sessionId: string | null): LiveModel | null {
+export function useAgentEvolutionModel(sessionId: string | null, version = ''): LiveModel | null {
   const [canvasOpen, setCanvasOpen] = useState(true);
+  // A live switch changes the composer label before the next request lands in
+  // the log. Reset it on session change so one session cannot inherit another's
+  // just-selected id; a reload falls back to the session record.
+  const [modelOverride, setModelOverride] = useState<string | null>(null);
+  // The level the process asks for. Session records do not carry it, so it is
+  // read once from the provider report and then moved by the chip itself.
+  const [effort, setEffortState] = useState('');
+  const [effortSupported, setEffortSupported] = useState(false);
   const api = useMemo(() => new AgentEvolutionClient({ token: captureToken() }), []);
   const store = useMemo(() => {
     if (sessionId === null) return null;
@@ -412,6 +478,49 @@ export function useAgentEvolutionModel(sessionId: string | null): LiveModel | nu
   // 画布文档：这份预览自己读一份（Workbench 是组件内部构造的 store，没有单例）。
   // 两条界面各读各的同一个文件是允许的：真相在磁盘上，不在谁的内存里。
   const [canvasDocument, setCanvasDocument] = useState<CanvasDoc | null>(null);
+  useEffect(() => {
+    setModelOverride(null);
+  }, [sessionId]);
+  // A live switch belongs to the process, not to one session's start row. On a
+  // reload the runner still reads the new id while `session/start` keeps the
+  // old one, so ask the live route instead of painting a stale label.
+  useEffect(() => {
+    if (sessionId === null) return undefined;
+    let live = true;
+    api.currentModel().then(
+      (reply) => {
+        if (live && reply.model !== '') setModelOverride(reply.model);
+      },
+      () => {
+        // An older server without the route keeps the session record; a
+        // missing label is better than a guessed one.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, sessionId]);
+  // Same reason as the model: the saved row is the only place a reload can see
+  // which level the process will ask for.
+  useEffect(() => {
+    if (sessionId === null) return undefined;
+    let live = true;
+    api.providers().then(
+      (report) => {
+        if (!live) return;
+        setEffortState(report.defaults.reasoningEffort);
+        setEffortSupported(
+          ['openai', 'openai-compatible', 'responses', 'codex'].includes(report.api),
+        );
+      },
+      () => {
+        // Keep the empty default; the chip then shows "provider default".
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, sessionId]);
   useEffect(() => {
     if (sessionId === null) return undefined;
     let live = true;
@@ -597,8 +706,8 @@ export function useAgentEvolutionModel(sessionId: string | null): LiveModel | nu
     rows: state.rows,
     title: state.session?.title ?? '',
     workspace: state.session?.workspace ?? '',
-    model: state.session?.model ?? '',
-    version: '',
+    model: modelOverride ?? state.session?.model ?? '',
+    version,
     sessions: nav,
     canvasOpen,
     canvasDocument,
@@ -606,11 +715,43 @@ export function useAgentEvolutionModel(sessionId: string | null): LiveModel | nu
     boards,
     presents,
     schedules,
+    turnChanges: state.turnChanges,
+    agentWrite: state.agentWrite,
+    toolNames: state.toolNames,
   });
   return {
     ...base,
+    pendingApproval: state.pendingApproval,
+    failedTurn: state.status === 'idle' ? lastFailedTurn(state.rows) : null,
+    actionError: state.actionError,
+    decide: (decision: ApprovalDecision, note?: string) => store.decide(decision, note),
     send: (text: string) => store.sendMessage(text, [], false),
+    sendMessage: (text: string, attachments: readonly OutgoingAttachment[], plan: boolean) =>
+      store.sendMessage(text, attachments, plan),
     stop: () => store.cancelTurn(),
+    retryLastTurn: () => store.retryLastTurn(),
+    clearActionError: () => store.clearActionError(),
+    modelCatalog: () => api.providerCatalog('', ''),
+    effort,
+    effortSupported,
+    setEffort: (level: string) =>
+      api.setProviderEffort(level).then((reply) => {
+        setEffortState(reply.effort);
+        return reply;
+      }),
+    selectModel: (model: string) =>
+      api.selectModel(model).then((reply) => {
+        if (reply.model !== '') setModelOverride(reply.model);
+        // The new model carries its own saved level; repaint the chip from the
+        // same report the process read.
+        void api.providers().then(
+          (report) => {
+            setEffortState(report.defaults.reasoningEffort);
+          },
+          () => undefined,
+        );
+        return reply;
+      }),
     toggleCanvas: () => {
       setCanvasOpen((was) => !was);
     },

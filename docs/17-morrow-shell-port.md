@@ -131,7 +131,7 @@ MorrowPreviewPage
 第一波不做：
 
 - PDF/Office 预览、版本历史、编辑器；
-- Morrow 的完整文件树、权限切换、模型切换的真实后端；
+- Morrow 的完整文件树、权限切换的真实后端（模型切换已由 `POST /api/providers/model` 接通）；
 - 真实 agent 对话接入；
 - 生产壳替换。
 

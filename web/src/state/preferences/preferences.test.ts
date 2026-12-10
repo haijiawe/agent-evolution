@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_BUSY_ENTER,
+  DEFAULT_LINK_OPENING,
   DEFAULT_PROCESS,
   PREFERENCES_STORAGE_KEY,
   createPreferencesStore,
+  defaultPreferencesState,
   detailForJump,
   loadPreferences,
   normalizeProcess,
@@ -47,9 +50,12 @@ describe('preferences', () => {
 
   it('没有存储时读默认，存了就读回来', () => {
     const storage = new MemoryStorage();
-    expect(loadPreferences(storage)).toEqual({ process: 'standard' });
+    expect(loadPreferences(storage)).toEqual(defaultPreferencesState());
     storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({ process: 'brief' }));
-    expect(loadPreferences(storage).process).toBe('brief');
+    const loaded = loadPreferences(storage);
+    expect(loaded.process).toBe('brief');
+    expect(loaded.busyEnter).toBe(DEFAULT_BUSY_ENTER);
+    expect(loaded.linkOpening).toBe(DEFAULT_LINK_OPENING);
   });
 
   it('坏 JSON 与坏形状都回落默认，不抛', () => {
@@ -86,6 +92,63 @@ describe('preferences', () => {
     store.setProcess(DEFAULT_PROCESS);
     expect(seen).not.toHaveBeenCalled();
     expect(store.getSnapshot()).toBe(before);
+  });
+
+  it('坏掉的新字段回落默认，旧的工作台/模型默认值被丢弃', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      PREFERENCES_STORAGE_KEY,
+      JSON.stringify({
+        process: 'verbose',
+        busyEnter: 'explode',
+        linkOpening: 'teleport',
+        notifyOnComplete: 'yes',
+        newSession: {
+          workbench: 'coder',
+          model: 'deepseek-v4',
+          approve: 'always',
+          rememberWorkspace: 'yes',
+        },
+      }),
+    );
+    const loaded = loadPreferences(storage);
+    expect(loaded.process).toBe('verbose');
+    expect(loaded.busyEnter).toBe(DEFAULT_BUSY_ENTER);
+    expect(loaded.linkOpening).toBe(DEFAULT_LINK_OPENING);
+    expect(loaded.notifyOnComplete).toBe(false);
+    expect(loaded.newSession).toEqual({
+      approve: 'always',
+      rememberWorkspace: false,
+      lastWorkspace: '',
+    });
+    expect('workbench' in loaded.newSession).toBe(false);
+    expect('model' in loaded.newSession).toBe(false);
+  });
+
+  it('记住工作区只在开关打开时写入，并且会去空白', () => {
+    const store = createPreferencesStore(new MemoryStorage());
+    store.rememberWorkspace('  E:\\work\\one  ');
+    expect(store.getSnapshot().newSession.lastWorkspace).toBe('');
+    store.setNewSession({ rememberWorkspace: true });
+    store.rememberWorkspace('  E:\\work\\one  ');
+    expect(store.getSnapshot().newSession.lastWorkspace).toBe('E:\\work\\one');
+    const before = store.getSnapshot();
+    const seen = vi.fn();
+    store.subscribe(seen);
+    store.rememberWorkspace('E:\\work\\one');
+    expect(seen).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toBe(before);
+  });
+
+  it('通知开关与链接去向都会发布新快照', () => {
+    const store = createPreferencesStore(new MemoryStorage());
+    const seen = vi.fn();
+    store.subscribe(seen);
+    store.setNotify('complete', true);
+    store.setLinkOpening('sidebar');
+    expect(store.getSnapshot().notifyOnComplete).toBe(true);
+    expect(store.getSnapshot().linkOpening).toBe('sidebar');
+    expect(seen).toHaveBeenCalledTimes(2);
   });
 
   it('reset 回到默认档', () => {

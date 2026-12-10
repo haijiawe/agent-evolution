@@ -786,19 +786,39 @@
   }
 }
 
-/* 375 以下一行塞不下「菜单 + 工作区 + 轮次 + 状态 + 右栏」：工作区名会被
- * 截成 agent-evolution-m…。改成三行——工作区 / 状态组 / 标题，各占一行。 */
-@media (max-width: 420px) {
+/* 窄屏（≤520）标题栏：工作区名让位给图标。原来三行叠到 88px 高——菜单一行、
+ * 状态一行、标题一行——手机上一半的首屏被顶栏吃掉；工作区名截成
+ * 「E:\GitHub\我的项目\agent-ev…」也不比一个文件夹图标多说一句话。改成两行：
+ * 菜单 + 图标 + 右栏 / 标题。 */
+@media (max-width: 520px) {
   .morrow-root .tb-root.titlebar {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      'left'
-      'right'
-      'center';
+      'left right'
+      'center center';
+  }
+
+  .morrow-root .tb-left {
+    gap: 2px;
+  }
+
+  .morrow-root .tb-workspace {
+    width: 28px;
+    max-width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .morrow-root .tb-workspace-name {
+    display: none;
   }
 
   .morrow-root .tb-right {
     justify-self: end;
+  }
+
+  .morrow-root .tb-canvas-toggle {
+    height: 28px;
   }
 }
 
@@ -1225,6 +1245,15 @@ body:has(.morrow-root) .is-resizing-panel * {
 .morrow-root .sb-session:hover .sb-session-archive,
 .morrow-root .sb-session:focus-within .sb-session-archive {
   opacity: 1;
+}
+
+/* 触屏没有 hover：抽屉里的「归档」不能靠鼠标移上去才出现，改成常显并给足手指尺寸。 */
+@media (hover: none) {
+  .morrow-root .sb-session-archive {
+    min-width: 32px;
+    min-height: 28px;
+    opacity: 1;
+  }
 }
 
 .morrow-root .sb-session-archive:hover {

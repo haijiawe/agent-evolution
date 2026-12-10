@@ -1,9 +1,9 @@
 // 设置页的「模型与线路」一节。
 //
-// 读的部分回答「现在跟谁说话、拿什么证明、出问题该看哪里」；写的部分只做三件
-// 有边界的事：切到一条已有凭据的线路、给一条 API-key 线路写 key、为一条 OAuth
-// 线路启动浏览器登录。三条都写在同一份 `config.json` 与同一个受保护的令牌文件里，
-// 服务端说「要重启」就一定要重启——当前进程的 provider 是启动时建好的。
+// 读的部分回答「现在跟谁说话、拿什么证明、出问题该看哪里」；写的部分只做四件
+// 有边界的事：切到一条已有凭据的线路、给当前线路换模型（下一轮生效，不重启）、
+// 给一条 API-key 线路写 key、为一条 OAuth 线路启动浏览器登录。前三类写同一份
+// `config.json` 与同一个受保护的令牌文件；切线路仍要重启，只换模型是热切换。
 //
 // 安全边界写在类型里：写响应没有 token 字段，OAuth 轮询只拿到 URL 和用户码，
 // key 输入框在提交后立刻清空。页面不提供「把令牌贴进来」的入口。
@@ -11,18 +11,24 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type {
+  ModelDefaults,
+  ModelSwitchReply,
+  ProviderDefaultsReply,
+  ProviderDefaultsRequest,
   ProviderLine,
   ProviderMutation,
   ProviderOAuthStatus,
   ProviderProbe,
   ProviderReport,
 } from '../../api/providers/providers';
-import type { ProviderModelsReport } from '../../api/providers/models';
+import type { ProviderCatalog } from '../../api/providers/models';
 import { t as ui } from '../../i18n';
 
 /** The write half the settings page needs. `AgentEvolutionClient` satisfies it. */
 export interface ProviderWriter {
   selectProvider(provider: string, model: string, account: string): Promise<ProviderMutation>;
+  /** Hot-switch the model on the running line; the next turn uses it. */
+  selectModel(model: string): Promise<ModelSwitchReply>;
   setProviderKey(
     provider: string,
     key: string,
@@ -35,6 +41,7 @@ export interface ProviderWriter {
   ): Promise<{ id: string; provider: string; account: string; state: string }>;
   providerOAuthStatus(id: string): Promise<ProviderOAuthStatus>;
   probeProvider(provider: string, model: string, account: string): Promise<ProviderProbe>;
+  saveProviderDefaults(request: ProviderDefaultsRequest): Promise<ProviderDefaultsReply>;
 }
 
 export interface ProviderSectionProps {
@@ -44,20 +51,308 @@ export interface ProviderSectionProps {
   onRetry(): void;
   /** Omit in a read-only embed; the panel then says it cannot write. */
   writer?: ProviderWriter;
-  /** Loader for models already seen in this workspace's session logs. */
-  models?: () => Promise<ProviderModelsReport>;
+  /** Live upstream `/models` catalogue for the running line. */
+  catalog?: (provider: string, account: string) => Promise<ProviderCatalog>;
 }
 
-function ProviderModels({
+const CATALOG_CAPABILITIES = [
+  'tools',
+  'vision',
+  'structured-output',
+  'reasoning',
+  'image-output',
+  'audio-input',
+  'audio-output',
+  'web-search',
+  'prompt-caching',
+] as const;
+
+const EMPTY_DEFAULTS: ModelDefaults = {
+  temperature: null,
+  topP: null,
+  maxOutputTokens: 0,
+  reasoningEffort: '',
+};
+
+function capabilityLabel(key: string): string {
+  switch (key) {
+    case 'tools':
+      return ui('settings.provider.catalog.cap.tools');
+    case 'vision':
+      return ui('settings.provider.catalog.cap.vision');
+    case 'structured-output':
+      return ui('settings.provider.catalog.cap.structured');
+    case 'reasoning':
+      return ui('settings.provider.catalog.cap.reasoning');
+    case 'image-output':
+      return ui('settings.provider.catalog.cap.image');
+    case 'audio-input':
+      return ui('settings.provider.catalog.cap.audioIn');
+    case 'audio-output':
+      return ui('settings.provider.catalog.cap.audioOut');
+    case 'web-search':
+      return ui('settings.provider.catalog.cap.web');
+    case 'prompt-caching':
+      return ui('settings.provider.catalog.cap.cache');
+    default:
+      return key;
+  }
+}
+
+function catalogCapabilities(model: ProviderCatalog['models'][number]): string[] {
+  const known = CATALOG_CAPABILITIES.filter((key) => model.capabilities.includes(key));
+  const extra = model.capabilities.filter(
+    (key) => !CATALOG_CAPABILITIES.includes(key as (typeof CATALOG_CAPABILITIES)[number]),
+  );
+  return [...known, ...extra];
+}
+
+function ProviderDefaults({
+  model,
+  api,
+  initial,
+  efforts,
+  writer,
+}: {
+  model: string;
+  api: string;
+  initial: ModelDefaults;
+  efforts: string[];
+  writer?: ProviderWriter;
+}) {
+  const [temperature, setTemperature] = useState(
+    initial.temperature === null ? '' : String(initial.temperature),
+  );
+  const [topP, setTopP] = useState(initial.topP === null ? '' : String(initial.topP));
+  const [maxOutput, setMaxOutput] = useState(
+    initial.maxOutputTokens > 0 ? String(initial.maxOutputTokens) : '',
+  );
+  const [effort, setEffort] = useState(initial.reasoningEffort);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTemperature(initial.temperature === null ? '' : String(initial.temperature));
+    setTopP(initial.topP === null ? '' : String(initial.topP));
+    setMaxOutput(initial.maxOutputTokens > 0 ? String(initial.maxOutputTokens) : '');
+    setEffort(initial.reasoningEffort);
+  }, [
+    initial.temperature,
+    initial.topP,
+    initial.maxOutputTokens,
+    initial.reasoningEffort,
+    model,
+  ]);
+
+  // Only the wires that actually carry the field are offered. A catalogue that
+  // declares its own levels lists those first; the OpenAI levels stay available
+  // underneath, because many gateways accept the field and simply do not
+  // advertise it. A saved value is always visible so it is never dropped.
+  const reasoningWire = ['openai', 'openai-compatible', 'responses', 'codex'].includes(api);
+  const standardEfforts = ['minimal', 'low', 'medium', 'high'];
+  const levels = [
+    ...efforts,
+    ...standardEfforts.filter((level) => !efforts.includes(level)),
+  ];
+  if (effort !== '' && !levels.includes(effort)) levels.unshift(effort);
+  const reasoningReady = reasoningWire && levels.length > 0;
+  const effortLabel = (level: string): string => {
+    const key = `settings.provider.defaults.effort.${level}`;
+    const text = ui(key);
+    return text === key ? level : `${text} · ${level}`;
+  };
+
+  const save = (clear = false): void => {
+    if (writer === undefined) return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    let nextTemperature: number | null = null;
+    let nextTopP: number | null = null;
+    let nextMaxOutput = 0;
+    if (!clear) {
+      if (temperature.trim() !== '') {
+        nextTemperature = Number(temperature);
+        if (!Number.isFinite(nextTemperature) || nextTemperature < 0 || nextTemperature > 2) {
+          setError(ui('settings.provider.defaults.invalidTemperature'));
+          setBusy(false);
+          return;
+        }
+      }
+      if (topP.trim() !== '') {
+        nextTopP = Number(topP);
+        if (!Number.isFinite(nextTopP) || nextTopP < 0 || nextTopP > 1) {
+          setError(ui('settings.provider.defaults.invalidTopP'));
+          setBusy(false);
+          return;
+        }
+      }
+      if (maxOutput.trim() !== '') {
+        nextMaxOutput = Number(maxOutput);
+        if (!Number.isInteger(nextMaxOutput) || nextMaxOutput < 0) {
+          setError(ui('settings.provider.defaults.invalidMaxOutput'));
+          setBusy(false);
+          return;
+        }
+      }
+    }
+    writer
+      .saveProviderDefaults({
+        provider: '',
+        model,
+        temperature: nextTemperature,
+        topP: nextTopP,
+        maxOutputTokens: nextMaxOutput,
+        reasoningEffort: clear ? '' : effort,
+      })
+      .then((reply) => {
+        const saved = reply.defaults;
+        setTemperature(saved.temperature === null ? '' : String(saved.temperature));
+        setTopP(saved.topP === null ? '' : String(saved.topP));
+        setMaxOutput(saved.maxOutputTokens > 0 ? String(saved.maxOutputTokens) : '');
+        setEffort(saved.reasoningEffort);
+        setStatus(reply.message);
+      })
+      .catch((failure: unknown) => {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      })
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="settings-provider-defaults" data-testid="settings-provider-defaults">
+      <div className="settings-provider-write-head">
+        <h3 className="settings-group-title">{ui('settings.provider.defaults.title')}</h3>
+        <p className="settings-note">{ui('settings.provider.defaults.hint', { v1: model })}</p>
+      </div>
+      <div className="settings-provider-defaults-grid">
+        <label className="settings-provider-field">
+          <span>{ui('settings.provider.defaults.temperature')}</span>
+          <input
+            className="settings-input settings-provider-text"
+            data-testid="settings-provider-default-temperature"
+            value={temperature}
+            onChange={(event) => setTemperature(event.target.value)}
+            placeholder={ui('settings.provider.defaults.providerDefault')}
+            inputMode="decimal"
+            spellCheck={false}
+            autoComplete="off"
+            disabled={writer === undefined || busy}
+          />
+        </label>
+        <label className="settings-provider-field">
+          <span>{ui('settings.provider.defaults.topP')}</span>
+          <input
+            className="settings-input settings-provider-text"
+            data-testid="settings-provider-default-top-p"
+            value={topP}
+            onChange={(event) => setTopP(event.target.value)}
+            placeholder={ui('settings.provider.defaults.providerDefault')}
+            inputMode="decimal"
+            spellCheck={false}
+            autoComplete="off"
+            disabled={writer === undefined || busy}
+          />
+        </label>
+        <label className="settings-provider-field">
+          <span>{ui('settings.provider.defaults.maxOutput')}</span>
+          <input
+            className="settings-input settings-provider-text"
+            data-testid="settings-provider-default-max-output"
+            value={maxOutput}
+            onChange={(event) => setMaxOutput(event.target.value)}
+            placeholder={ui('settings.provider.defaults.maxOutputPlaceholder')}
+            inputMode="numeric"
+            spellCheck={false}
+            autoComplete="off"
+            disabled={writer === undefined || busy}
+          />
+        </label>
+        <label className="settings-provider-field">
+          <span>{ui('settings.provider.defaults.reasoning')}</span>
+          <select
+            className="settings-input settings-provider-text"
+            data-testid="settings-provider-default-reasoning"
+            value={effort}
+            onChange={(event) => setEffort(event.target.value)}
+            disabled={writer === undefined || busy || !reasoningReady}
+          >
+            <option value="">{ui('settings.provider.defaults.providerDefault')}</option>
+            {levels.map((level) => (
+              <option value={level} key={level}>
+                {effortLabel(level)}
+              </option>
+            ))}
+          </select>
+          <span className="settings-note">
+            {reasoningWire
+              ? efforts.length === 0
+                ? ui('settings.provider.defaults.reasoningUndeclared')
+                : ui('settings.provider.defaults.reasoningHint')
+              : ui('settings.provider.defaults.reasoningUnsupported')}
+          </span>
+        </label>
+      </div>
+      {error === null ? null : (
+        <p className="settings-note settings-provider-error" role="alert">
+          {error}
+        </p>
+      )}
+      {status === null ? null : (
+        <p className="settings-note settings-provider-defaults-status" role="status">
+          {status}
+        </p>
+      )}
+      {writer === undefined ? (
+        <p className="settings-note">{ui('settings.provider.readonly')}</p>
+      ) : (
+        <div className="settings-provider-defaults-actions">
+          <button
+            type="button"
+            className="button"
+            data-testid="settings-provider-default-save"
+            onClick={() => save()}
+            disabled={busy || model.trim() === ''}
+          >
+            {busy ? ui('settings.provider.defaults.saving') : ui('settings.provider.defaults.save')}
+          </button>
+          <button
+            type="button"
+            className="button button-ghost"
+            data-testid="settings-provider-default-clear"
+            onClick={() => save(true)}
+            disabled={busy || model.trim() === ''}
+          >
+            {ui('settings.provider.defaults.clear')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProviderCatalog({
   load,
   configured,
+  onPick,
+  defaults,
+  api,
+  writer,
 }: {
-  load: () => Promise<ProviderModelsReport>;
+  load: () => Promise<ProviderCatalog>;
   configured: string;
+  onPick: (model: string) => void;
+  defaults: ModelDefaults;
+  api: string;
+  writer?: ProviderWriter;
 }) {
-  const [report, setReport] = useState<ProviderModelsReport | null>(null);
+  const [report, setReport] = useState<ProviderCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [picked, setPicked] = useState('');
 
   const run = (): void => {
     setBusy(true);
@@ -70,50 +365,257 @@ function ProviderModels({
       .finally(() => setBusy(false));
   };
 
+  const rows = report?.models ?? [];
+  const isConfigured = (row: (typeof rows)[number]): boolean =>
+    configured !== '' ? row.id === configured : row.configured;
+  const current = rows.find(isConfigured);
+  const efforts = current?.reasoningEfforts ?? [];
+  const search = query.trim().toLowerCase();
+  const visible = rows.filter((row) => {
+    if (
+      search !== '' &&
+      !`${row.id} ${row.name}`.toLowerCase().includes(search)
+    ) {
+      return false;
+    }
+    if (filter === 'all') return true;
+    return row.capabilities.includes(filter);
+  });
+  const hasCapability = (key: string): boolean =>
+    rows.some((row) => row.capabilities.includes(key));
+
   return (
-    <section className="settings-provider-block" aria-labelledby="settings-provider-models-title">
-      <h3 className="settings-group-title" id="settings-provider-models-title">
-        {ui('settings.provider.models.title')}
-      </h3>
-      <p className="settings-note">
-        {ui('settings.provider.models.hint')}
-        {configured !== ''
-          ? ` ${ui('settings.provider.models.configured', { v1: configured })}`
-          : ''}
-      </p>
-      <button type="button" className="button" onClick={run} disabled={busy}>
-        {busy
-          ? ui('settings.provider.models.loading')
-          : report === null
-            ? ui('settings.provider.models.show')
-            : ui('settings.provider.models.reload')}
-      </button>
+    <section
+      className="settings-provider-block settings-provider-catalog"
+      aria-labelledby="settings-provider-catalog-title"
+    >
+      <div className="settings-provider-catalog-head">
+        <div>
+          <h3 className="settings-group-title" id="settings-provider-catalog-title">
+            {ui('settings.provider.catalog.title')}
+          </h3>
+          <p className="settings-note">{ui('settings.provider.catalog.hint')}</p>
+        </div>
+        <button
+          type="button"
+          className="button"
+          data-testid="settings-provider-catalog"
+          onClick={run}
+          disabled={busy}
+        >
+          {busy
+            ? ui('settings.provider.catalog.loading')
+            : report === null
+              ? ui('settings.provider.catalog.fetch')
+              : ui('settings.provider.catalog.reload')}
+        </button>
+      </div>
+
       {error === null ? null : (
-        <p className="settings-note settings-provider-error" role="alert">{error}</p>
-      )}
-      {report === null ? null : report.models.length === 0 ? (
-        <p className="settings-note" data-testid="settings-provider-models-empty">
-          {ui('settings.provider.models.empty', {
-            v1: String(report.scanned),
-            v2: String(report.unreadable),
-          })}
-          {report.note}
+        <p className="settings-callout settings-provider-error" role="alert">
+          {ui('settings.provider.catalog.failed')}: {error}
         </p>
-      ) : (
-        <ul className="settings-provider-models" data-testid="settings-provider-models">
-          {report.models.map((row) => (
-            <li key={row.model}>
-              <code>{row.model}</code>
-              <span className="muted">
-                {ui('settings.provider.models.sessions', { v1: String(row.sessions) })}
-              </span>
-            </li>
-          ))}
-        </ul>
       )}
-      {report !== null && report.truncated ? (
-        <p className="settings-note">{ui('settings.provider.models.truncated')}</p>
-      ) : null}
+
+      {report === null ? (
+        <p className="settings-note">{ui('settings.provider.catalog.idle')}</p>
+      ) : (
+        <>
+          <div
+            className={`settings-provider-catalog-summary${
+              report.ok ? '' : ' is-error'
+            }`}
+            role="status"
+            data-testid="settings-provider-catalog-summary"
+          >
+            <span
+              className={`settings-badge ${
+                report.ok ? 'settings-badge-accent' : 'settings-badge-error'
+              }`}
+            >
+              {report.ok
+                ? ui('settings.provider.catalog.ok')
+                : ui('settings.provider.catalog.failed')}
+            </span>
+            <span>{report.message}</span>
+            {report.status > 0 ? (
+              <span className="muted">
+                {ui('settings.provider.catalog.status', {
+                  v1: String(report.status),
+                  v2: String(report.latencyMs),
+                })}
+              </span>
+            ) : null}
+          </div>
+
+          {report.ok && rows.length === 0 ? (
+            <p className="settings-note" data-testid="settings-provider-catalog-empty">
+              {ui('settings.provider.catalog.empty')}
+            </p>
+          ) : null}
+
+          {rows.length > 0 ? (
+            <>
+              <div className="settings-provider-catalog-tools">
+                <input
+                  className="settings-input settings-provider-catalog-search"
+                  data-testid="settings-provider-catalog-search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={ui('settings.provider.catalog.search')}
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-label={ui('settings.provider.catalog.search')}
+                />
+                <div className="settings-provider-catalog-filters" role="group">
+                  <button
+                    type="button"
+                    className={`settings-provider-filter${filter === 'all' ? ' is-active' : ''}`}
+                    onClick={() => setFilter('all')}
+                  >
+                    {ui('settings.provider.catalog.filterAll', {
+                      v1: String(rows.length),
+                    })}
+                  </button>
+                  {hasCapability('reasoning') ? (
+                    <button
+                      type="button"
+                      className={`settings-provider-filter${
+                        filter === 'reasoning' ? ' is-active' : ''
+                      }`}
+                      onClick={() => setFilter('reasoning')}
+                    >
+                      {ui('settings.provider.catalog.cap.reasoning')}
+                    </button>
+                  ) : null}
+                  {hasCapability('tools') ? (
+                    <button
+                      type="button"
+                      className={`settings-provider-filter${filter === 'tools' ? ' is-active' : ''}`}
+                      onClick={() => setFilter('tools')}
+                    >
+                      {ui('settings.provider.catalog.cap.tools')}
+                    </button>
+                  ) : null}
+                  {hasCapability('vision') ? (
+                    <button
+                      type="button"
+                      className={`settings-provider-filter${
+                        filter === 'vision' ? ' is-active' : ''
+                      }`}
+                      onClick={() => setFilter('vision')}
+                    >
+                      {ui('settings.provider.catalog.cap.vision')}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {picked === '' ? null : (
+                <p className="settings-note settings-provider-catalog-picked" role="status">
+                  {ui('settings.provider.catalog.picked', { v1: picked })}
+                </p>
+              )}
+
+              {visible.length === 0 ? (
+                <p className="settings-note">{ui('settings.provider.catalog.noMatch')}</p>
+              ) : (
+                <ul className="settings-model-list" data-testid="settings-provider-catalog-models">
+                  {visible.map((row) => {
+                    const caps = catalogCapabilities(row);
+                    const isCurrent = isConfigured(row);
+                    return (
+                      <li
+                        className={`settings-model-card${isCurrent ? ' is-current' : ''}`}
+                        key={row.id}
+                        data-testid={`settings-provider-catalog-model-${row.id}`}
+                      >
+                        <div className="settings-model-card-head">
+                          <code className="settings-model-id">{row.id}</code>
+                          {isCurrent ? (
+                            <span className="settings-badge settings-badge-accent">
+                              {ui('settings.provider.catalog.current')}
+                            </span>
+                          ) : null}
+                          {isCurrent ? null : (
+                            <button
+                              type="button"
+                              className="button button-ghost settings-model-pick"
+                              onClick={() => {
+                                onPick(row.id);
+                                setPicked(row.id);
+                              }}
+                            >
+                              {ui('settings.provider.catalog.use')}
+                            </button>
+                          )}
+                        </div>
+                        {row.name === '' ? null : (
+                          <p className="settings-model-name">{row.name}</p>
+                        )}
+                        <div className="settings-model-meta">
+                          <span>
+                            {ui('settings.provider.catalog.context')}{' '}
+                            <strong>{tokenCount(row.contextWindowTokens)}</strong>
+                          </span>
+                          <span>
+                            {ui('settings.provider.catalog.maxOutput')}{' '}
+                            <strong>{tokenCount(row.maxOutputTokens)}</strong>
+                          </span>
+                        </div>
+                        <div className="settings-model-caps">
+                          {caps.length === 0 ? (
+                            <span className="settings-model-unknown">
+                              {ui('settings.provider.catalog.capUnknown')}
+                            </span>
+                          ) : (
+                            caps.map((cap) => (
+                              <span className="settings-model-cap" key={cap}>
+                                {capabilityLabel(cap)}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                        {row.reasoning ? (
+                          <p className="settings-model-reasoning">
+                            {ui('settings.provider.catalog.reasoning')}{' '}
+                            {row.reasoningEfforts.length === 0 ? (
+                              <span className="settings-model-unknown">
+                                {ui('settings.provider.catalog.reasoningUnknown')}
+                              </span>
+                            ) : (
+                              row.reasoningEfforts.map((effort) => (
+                                <span className="settings-model-effort" key={effort}>
+                                  {effort}
+                                </span>
+                              ))
+                            )}
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {report.truncated ? (
+                <p className="settings-note">{ui('settings.provider.catalog.truncated')}</p>
+              ) : null}
+            </>
+          ) : null}
+
+          <p className="settings-note settings-provider-catalog-note">
+            {ui('settings.provider.catalog.note')}
+          </p>
+        </>
+      )}
+
+      <ProviderDefaults
+        model={configured}
+        api={api}
+        initial={defaults}
+        efforts={efforts}
+        writer={writer}
+      />
     </section>
   );
 }
@@ -160,6 +662,10 @@ function tokenCount(value: number): string {
   return value > 0 ? value.toLocaleString('en-US') : ui('settings.provider.unknown');
 }
 
+function startupTokenCount(value: number): string {
+  return value > 0 ? value.toLocaleString('en-US') : ui('settings.provider.notProbed');
+}
+
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message !== '' ? error.message : fallback;
 }
@@ -194,9 +700,10 @@ export function ProviderSection({
   error,
   onRetry,
   writer,
-  models,
+  catalog,
 }: ProviderSectionProps) {
   const [model, setModel] = useState('');
+  const [liveModel, setLiveModel] = useState(report?.model ?? '');
   const [account, setAccount] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -209,6 +716,7 @@ export function ProviderSection({
 
   useEffect(() => {
     setModel(report?.model ?? '');
+    setLiveModel(report?.model ?? '');
   }, [report?.model, report?.provider]);
 
   useEffect(() => {
@@ -304,6 +812,25 @@ export function ProviderSection({
         targetAccount.trim(),
       );
       setNotice(result.message || ui('settings.provider.written'));
+    } catch (writeError) {
+      setFailure(messageOf(writeError, ui('settings.provider.writeFailed')));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function applyModel() {
+    if (writer === undefined) return;
+    const next = model.trim();
+    if (next === '') return;
+    setBusy('model');
+    setNotice(null);
+    setFailure(null);
+    try {
+      const result = await writer.selectModel(next);
+      setLiveModel(result.model);
+      setModel(result.model);
+      setNotice(ui('settings.provider.model.applied', { v1: result.model }));
     } catch (writeError) {
       setFailure(messageOf(writeError, ui('settings.provider.writeFailed')));
     } finally {
@@ -412,7 +939,7 @@ export function ProviderSection({
 
       <dl className="settings-kv settings-provider-facts">
         <dt>{ui('settings.provider.model')}</dt>
-        <dd>{report.model || ui('settings.provider.unknown')}</dd>
+        <dd>{liveModel || ui('settings.provider.unknown')}</dd>
         <dt>{ui('settings.provider.api')}</dt>
         <dd>{protocolLabel(report.api)}</dd>
         <dt>{ui('settings.provider.endpoint')}</dt>
@@ -426,11 +953,20 @@ export function ProviderSection({
         <dt>{ui('settings.provider.credential')}</dt>
         <dd>{credentialLabel(report.credential)}</dd>
         <dt>{ui('settings.provider.context')}</dt>
-        <dd>{tokenCount(report.contextWindowTokens)}</dd>
+        <dd>{startupTokenCount(report.contextWindowTokens)}</dd>
+        <dt>{ui('settings.provider.maxOutput')}</dt>
+        <dd>{startupTokenCount(report.maxOutputTokens)}</dd>
       </dl>
 
-      {models !== undefined ? (
-        <ProviderModels load={models} configured={report.model} />
+      {catalog !== undefined ? (
+        <ProviderCatalog
+          load={() => catalog(report.provider, report.account)}
+          configured={liveModel}
+          onPick={setModel}
+          defaults={liveModel === report.model ? report.defaults : EMPTY_DEFAULTS}
+          api={report.api}
+          writer={writer}
+        />
       ) : null}
 
       <section className="settings-provider-block" aria-labelledby="settings-provider-probe-title">
@@ -519,18 +1055,34 @@ export function ProviderSection({
               </h3>
               <p className="settings-note">{ui('settings.provider.switch.hint')}</p>
             </div>
-            <label className="settings-provider-field">
-              <span>{ui('settings.provider.model')}</span>
-              <input
-                className="settings-input settings-provider-text"
-                data-testid="settings-provider-model"
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-                placeholder={report.model}
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </label>
+            <div className="settings-provider-field">
+              <label htmlFor="settings-provider-model">{ui('settings.provider.model')}</label>
+              <span className="settings-provider-model-row">
+                <input
+                  id="settings-provider-model"
+                  className="settings-input settings-provider-text"
+                  data-testid="settings-provider-model"
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                  placeholder={liveModel}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  className="button button-ghost"
+                  data-testid="settings-provider-apply-model"
+                  disabled={disabled || model.trim() === '' || model.trim() === liveModel}
+                  onClick={() => {
+                    void applyModel();
+                  }}
+                >
+                  {busy === 'model'
+                    ? ui('settings.provider.model.applying')
+                    : ui('settings.provider.model.apply')}
+                </button>
+              </span>
+            </div>
             <label className="settings-provider-field">
               <span>{ui('settings.provider.account')}</span>
               <input

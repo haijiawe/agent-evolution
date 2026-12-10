@@ -83,6 +83,28 @@ describe('Composer', () => {
     view.unmount();
   });
 
+  it('running with queue mode: Enter queues the next message, not steers', async () => {
+    const onSend = vi.fn(async () => true);
+    const onQueue = vi.fn(async () => true);
+    const onSteer = vi.fn(async () => true);
+
+    const view = mount(
+      <Composer disabled={false} running onSend={onSend} onQueue={onQueue} onSteer={onSteer} />,
+    );
+    const textarea = textareaOf(view.container);
+    expect(buttonByText(view.container, '排队')).toBeDefined();
+    expect(textarea.placeholder).toContain('排队消息');
+
+    typeInto(textarea, 'after this turn');
+    keydown(textarea);
+
+    expect(onQueue).toHaveBeenCalledWith('after this turn', [], false);
+    expect(onSteer).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+    await waitFor(() => textarea.value === '');
+    view.unmount();
+  });
+
   it('running: Enter steers with the typed text, does not send, and clears the draft', async () => {
     const onSend = vi.fn(async () => true);
     const onSteer = vi.fn(async () => true);

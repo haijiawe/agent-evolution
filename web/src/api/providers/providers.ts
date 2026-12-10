@@ -48,9 +48,37 @@ export interface ProviderReport {
   credential: string;
   contextWindowTokens: number;
   maxOutputTokens: number;
+  defaults: ModelDefaults;
   fallback: ProviderRoute[];
   lines: ProviderLine[];
   note: string;
+}
+
+/** One model's saved generation defaults. `null`/empty means "not set". */
+export interface ModelDefaults {
+  temperature: number | null;
+  topP: number | null;
+  maxOutputTokens: number;
+  reasoningEffort: string;
+}
+
+/** The saved row returned by `POST /api/providers/defaults`. */
+export interface ProviderDefaultsReply {
+  provider: string;
+  model: string;
+  defaults: ModelDefaults;
+  restartRequired: boolean;
+  message: string;
+}
+
+/** One defaults write. `null` temperature/topP and an empty effort mean unset. */
+export interface ProviderDefaultsRequest {
+  provider: string;
+  model: string;
+  temperature: number | null;
+  topP: number | null;
+  maxOutputTokens: number;
+  reasoningEffort: string;
 }
 
 /** A successful write; it never carries a credential. */
@@ -61,6 +89,37 @@ export interface ProviderMutation {
   model: string;
   restartRequired: boolean;
   message: string;
+}
+
+/** The live model switch: the next turn asks this id, no restart. */
+export interface ModelSwitchReply {
+  model: string;
+  runtime: boolean;
+  message: string;
+}
+
+/** The answer to `POST /api/providers/effort`. `effort` empty means default. */
+export interface ProviderEffortReply {
+  model: string;
+  effort: string;
+  applied: boolean;
+  message: string;
+}
+
+export function parseProviderEffort(value: unknown): ProviderEffortReply {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    model: text(body.model),
+    effort: text(body.effort),
+    applied: body.applied === true,
+    message: text(body.message),
+  };
+}
+
+/** The model the process reads on the next turn. Moves after a live switch. */
+export interface CurrentModelReply {
+  model: string;
+  runtime: boolean;
 }
 
 /** The handle returned when a browser login starts. */
@@ -99,6 +158,48 @@ function text(value: unknown): string {
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function optionalNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function parseModelDefaults(value: unknown): ModelDefaults {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    temperature: optionalNumber(body.temperature),
+    topP: optionalNumber(body.topP),
+    maxOutputTokens: count(body.maxOutputTokens),
+    reasoningEffort: text(body.reasoningEffort),
+  };
+}
+
+export function parseProviderDefaults(value: unknown): ProviderDefaultsReply {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    provider: text(body.provider),
+    model: text(body.model),
+    defaults: parseModelDefaults(body.defaults),
+    restartRequired: body.restartRequired === true,
+    message: text(body.message),
+  };
+}
+
+export function parseModelSwitch(value: unknown): ModelSwitchReply {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    model: text(body.model),
+    runtime: body.runtime === true,
+    message: text(body.message),
+  };
+}
+
+export function parseCurrentModel(value: unknown): CurrentModelReply {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    model: text(body.model),
+    runtime: body.runtime === true,
+  };
 }
 
 function accounts(value: unknown): ProviderAccount[] {
@@ -174,6 +275,7 @@ export function parseProviders(value: unknown): ProviderReport {
     credential: text(body.credential),
     contextWindowTokens: count(body.contextWindowTokens),
     maxOutputTokens: count(body.maxOutputTokens),
+    defaults: parseModelDefaults(body.defaults),
     fallback: routes(body.fallback),
     lines: lines(body.lines),
     note: text(body.note),

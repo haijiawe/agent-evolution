@@ -37,7 +37,7 @@
   background: transparent;
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: var(--fs-body);
+  font-size: var(--agent-evolution-font-size-text, var(--fs-body));
   line-height: var(--lh-copy);
   resize: vertical;
   user-select: text;
@@ -85,6 +85,232 @@
   color: var(--text-3);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 模型名现在是宿主里的真选择器；预览没有 onLoadModels 时仍渲染上面的
+ * 只读 span，所以这段样式只影响宿主。 */
+.morrow-root .composer-model-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.morrow-root .composer-model-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: -2px -5px;
+  padding: 2px 5px;
+  overflow: visible;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .composer-model-button:hover:not(:disabled) {
+  background: var(--surface-inset);
+  color: var(--text-2);
+}
+
+.morrow-root .composer-model-button:focus-visible {
+  outline: 1px solid var(--line-gold);
+  outline-offset: 2px;
+}
+
+.morrow-root .composer-model-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.morrow-root .composer-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .composer-model-caret {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.morrow-root .composer-model-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 80;
+  width: min(390px, calc(100vw - 48px));
+  padding: 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 45%);
+}
+
+.morrow-root .composer-model-menu-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .composer-model-refresh {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--gold-bright);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.morrow-root .composer-model-refresh:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.morrow-root .composer-model-hint {
+  margin: 4px 0 7px;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.morrow-root .composer-model-search {
+  display: block;
+  width: 100%;
+  height: 27px;
+  margin: 0 0 6px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .composer-model-search:focus {
+  border-color: var(--line-gold);
+  outline: none;
+}
+
+.morrow-root .composer-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 286px;
+  overflow: auto;
+}
+
+.morrow-root .composer-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .composer-model-row:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--surface-inset);
+}
+
+.morrow-root .composer-model-row.is-current {
+  border-color: var(--line-gold);
+  background: var(--gold-dim);
+}
+
+.morrow-root .composer-model-row:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.morrow-root .composer-model-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.morrow-root .composer-model-row-id {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .composer-model-current {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--chip-radius);
+  color: var(--gold-bright);
+  font-family: var(--font-ui);
+  font-size: 9px;
+  line-height: 15px;
+}
+
+.morrow-root .composer-model-row-name {
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.morrow-root .composer-model-row-meta {
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: 9px;
+}
+
+.morrow-root .composer-model-empty,
+.morrow-root .composer-model-error {
+  margin: 4px 0;
+  padding: 6px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.morrow-root .composer-model-empty {
+  background: var(--surface-inset);
+  color: var(--text-3);
+}
+
+.morrow-root .composer-model-error {
+  border: 1px solid var(--rust);
+  background: var(--rust-dim);
+  color: var(--rust);
+}
+
+.morrow-root .mo-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .morrow-root .mo-spacer {
@@ -177,6 +403,187 @@
   color: var(--text-3);
 }
 
+/* 思考强度：一个包住原生 select 的 chip。原生箭头在 22px 的高度上又大又灰，
+ * 所以关掉它，用两个小渐变画一个 V；「思考」这个前缀由外层提供，窄屏时可以
+ * 只留档位本身。触屏下抬到 32px，20px 的 chip 高度对手指太窄。 */
+.morrow-root .mo-composer-effort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 15px 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--chip-radius);
+  background-color: var(--surface-inset);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-3) 50%),
+    linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
+  background-position:
+    calc(100% - 9px) 9px,
+    calc(100% - 6px) 9px;
+  background-size: 3px 3px, 3px 3px;
+  background-repeat: no-repeat;
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-effort:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.morrow-root .mo-composer-effort:focus-within {
+  border-color: var(--line-strong);
+}
+
+.morrow-root .mo-composer-effort:has(select:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.morrow-root .mo-composer-effort select {
+  width: 3.6em;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.morrow-root .mo-composer-effort select:disabled {
+  cursor: default;
+}
+
+.morrow-root .mo-composer-effort select:focus-visible {
+  outline: none;
+}
+
+.morrow-root .mo-composer-effort:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.morrow-root .mo-composer-effort:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (hover: none) {
+  .morrow-root .mo-composer-effort {
+    height: 32px;
+    min-width: 86px;
+    padding: 0 17px 0 9px;
+    background-position:
+      calc(100% - 11px) 14px,
+      calc(100% - 8px) 14px;
+  }
+}
+
+/* 宿主接通附件与计划位后，chip 才变成真按钮；预览里不渲染这两个。 */
+.morrow-root .mo-composer-action {
+  cursor: pointer;
+  font-family: var(--font-ui);
+}
+
+.morrow-root .mo-composer-action:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.morrow-root .mo-composer-action.is-on {
+  border-color: var(--line-gold);
+  background: var(--gold-dim);
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-composer-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 附件条与拒绝条都在输入框上方：它们说的是这一条消息，不是历史。 */
+.morrow-root .mo-composer-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 2px;
+  list-style: none;
+  font-size: var(--fs-xs);
+}
+
+.morrow-root .mo-composer-files {
+  flex-wrap: wrap;
+}
+
+.morrow-root .mo-composer-refusals {
+  flex-direction: column;
+  padding: 6px 8px;
+  border: 1px solid var(--rust);
+  border-radius: var(--r-xs);
+  background: var(--rust-dim);
+  color: var(--rust);
+}
+
+.morrow-root .mo-composer-refusals ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.morrow-root .mo-composer-strip-close {
+  align-self: flex-end;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--chip-radius);
+  background: var(--surface-inset);
+  color: var(--text-2);
+}
+
+.morrow-root .mo-composer-file > span:first-child {
+  max-width: 180px;
+}
+
+.morrow-root .mo-composer-file-meta {
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: 10px;
+}
+
+.morrow-root .mo-composer-file-remove {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-file-remove:hover {
+  color: var(--rust);
+}
+
 /* 输入区下方的 slash 回执：一行 mono，不占位时完全不渲染。 */
 .morrow-root .composer-notice {
   margin: 6px 0 0;
@@ -189,6 +596,30 @@
  * 「Ask」已是最短的可读权限词，再把间距收 2px，模型名才不会被压成 dee…。 */
 @media (max-width: 420px) {
   .morrow-root .composer-toolbar {
-    gap: 6px;
+    gap: 4px;
+  }
+  /* 375/320 上工具条原本刚好放下：模型、默认、计划、附件、每次询问、发送。
+   * 思考强度是第六个 chip，只能压缩自己：去掉「思考」前缀，同时收起纯展示
+   * 的「默认」模式 chip（计划中时计划按钮自己会写「计划中」）。 */
+  .morrow-root .mo-composer-effort-label {
+    display: none;
+  }
+  .morrow-root .mo-composer-effort {
+    min-width: 0;
+    padding: 0 13px 0 6px;
+  }
+  .morrow-root .mo-composer-effort select {
+    width: 2.6em;
+  }
+  .morrow-root .mo-composer-mode {
+    display: none;
+  }
+}
+
+/* 320/360 连压缩后的第六个 chip 都放不下：这里收起输入区的强度选择，
+ * 设置页的「生成默认值 → 思考强度」仍然可用，不让发送按钮被挤出屏幕。 */
+@media (max-width: 374px) {
+  .morrow-root .mo-composer-effort {
+    display: none;
   }
 }

@@ -113,8 +113,8 @@ describe('App', () => {
     view.unmount();
   });
 
-  it('routes #/s/<id> to the session screen', async () => {
-    window.location.hash = '#/s/sess-1';
+  it('routes #/classic/<id> to the session screen', async () => {
+    window.location.hash = '#/classic/sess-1';
     const view = mount(<App baseUrl="" />);
     const rendered = () => view.container.textContent ?? '';
     await waitFor(() => rendered().includes('hello') && rendered().includes('序号'));
@@ -135,7 +135,7 @@ describe('App', () => {
   });
 
   it('opens the dock as a slide-over when the three columns do not fit', async () => {
-    window.location.hash = '#/s/sess-1';
+    window.location.hash = '#/classic/sess-1';
     const view = mount(<App baseUrl="" />);
     const rendered = () => view.container.textContent ?? '';
     await waitFor(() => rendered().includes('hello') && rendered().includes('序号'));
@@ -200,6 +200,9 @@ describe('App', () => {
     window.location.hash = '#/settings';
     const view = mount(<App baseUrl="" />);
     await waitFor(() => view.container.querySelector('[data-testid="settings-page"]') !== null);
+    const page = view.container.querySelector('[data-testid="settings-page"]');
+    expect(page?.parentElement?.classList.contains('morrow-root')).toBe(true);
+    expect(page?.parentElement?.classList.contains('mo-settings-theme')).toBe(true);
     const text = view.container.textContent ?? '';
     expect(text).toContain('外观');
     expect(text).toContain('跟随系统');
@@ -207,7 +210,7 @@ describe('App', () => {
   });
 
   it('opens settings over the current session and returns to that session', async () => {
-    window.location.hash = '#/s/sess-1';
+    window.location.hash = '#/classic/sess-1';
     const view = mount(<App baseUrl="" />);
     const rendered = () => view.container.textContent ?? '';
     await waitFor(() => rendered().includes('hello'));
@@ -227,21 +230,97 @@ describe('App', () => {
       if (done === null) throw new Error('missing done button');
       done.click();
     });
-    await waitFor(() => window.location.hash === '#/s/sess-1');
+    await waitFor(() => window.location.hash === '#/classic/sess-1');
     expect(view.container.querySelector('[data-testid="settings-page"]')).toBeNull();
     expect(rendered()).toContain('hello');
     view.unmount();
   });
 
   it('Alt+N leaves a session for the new-session page', async () => {
-    window.location.hash = '#/s/sess-1';
+    window.location.hash = '#/classic/sess-1';
     const view = mount(<App baseUrl="" />);
     await waitFor(() => (view.container.textContent ?? '').includes('hello'));
     interact(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', altKey: true, bubbles: true, cancelable: true }));
     });
     await waitFor(() => window.location.hash === '#/');
-    await waitFor(() => view.container.querySelector('[data-testid="settings-page"]') === null && (view.container.textContent ?? '').includes('能力包'));
+    // The landing page is a composer now: it is ready when the box is there.
+    await waitFor(
+      () => view.container.querySelector('[data-testid="settings-page"]') === null
+        && view.container.querySelector('[data-testid="new-prompt"]') !== null,
+    );
+    view.unmount();
+  });
+
+  it('does not warn about a missing token while the cookie is authenticating', async () => {
+    // No `?token=` in the address and every call succeeds: this is the normal
+    // case after one visit with the printed URL left the HttpOnly cookie, and a
+    // banner there would be noise on a page that is working.
+    const view = mount(<App baseUrl="" />);
+    const rendered = () => view.container.textContent ?? '';
+    await waitFor(() => rendered().includes('未命名会话'));
+    expect(rendered()).not.toContain('没有令牌');
+    expect(view.container.querySelector('.banner-warn')).toBeNull();
+    view.unmount();
+  });
+
+  it('warns with the printed URL only after the server actually refuses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({ error: { code: 'unauthorized', message: 'missing or invalid token' } }, 401),
+      ),
+    );
+    const view = mount(<App baseUrl="" />);
+    await waitFor(() => view.container.querySelector('.banner-warn') !== null);
+    const banner = view.container.querySelector('.banner-warn');
+    expect(banner?.textContent).toContain('?token=');
+    expect(banner?.getAttribute('role')).toBe('status');
+    view.unmount();
+  });
+
+  it('asks the server for a folder from the sidebar chip and shows what it answered', async () => {
+    // Two answers in a row: a cancel must leave the chip exactly as it was, and
+    // the next attempt must land. Both are the same loop the operator sees.
+    const answers: Array<{ method: string; body: string; url: string }> = [];
+    const baseFetch = vi.mocked(globalThis.fetch);
+    let polls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/workspaces/pick')) {
+          answers.push({ method: init?.method ?? 'GET', body: String(init?.body ?? ''), url });
+          if (url.includes('/pick/job-1')) {
+            polls += 1;
+            return polls === 1
+              ? jsonResponse({ id: 'job-1', state: 'cancelled' })
+              : jsonResponse({ id: 'job-1', state: 'done', path: 'C:\\work\\picked' });
+          }
+          return jsonResponse({ id: 'job-1', state: 'waiting' }, 202);
+        }
+        return baseFetch(input as RequestInfo, init);
+      }),
+    );
+    const view = mount(<App baseUrl="" />);
+    const chip = () => view.container.querySelector<HTMLButtonElement>('[data-testid="nav-workspace-pick"]');
+    await waitFor(() => chip()?.textContent?.includes('repo') === true);
+
+    interact(() => chip()?.click());
+    await waitFor(() => polls === 1 && chip()?.disabled === false);
+    // A cancel is not a failure: the chip keeps the folder it had, no error line.
+    expect(chip()?.textContent).toContain('repo');
+    expect(view.container.querySelector('.nav-workspace-error')).toBeNull();
+
+    interact(() => chip()?.click());
+    await waitFor(() => chip()?.textContent?.includes('picked') === true);
+    expect(view.container.querySelector('.nav-workspace-error')).toBeNull();
+
+    const posts = answers.filter((call) => call.method === 'POST');
+    expect(posts.length).toBe(2);
+    // The dialog opens where the operator already was, so the start travels with
+    // the request instead of resetting to the platform default.
+    expect(JSON.parse(posts[0]?.body ?? '{}')).toEqual({ start: 'C:\\work\\repo' });
     view.unmount();
   });
 });

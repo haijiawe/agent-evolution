@@ -28,6 +28,18 @@ export function formatRelative(ms: number, now: number = Date.now()): string {
 }
 
 /**
+ * formatStamp is the short absolute stamp used when there is no title to tell
+ * two sessions apart: "12-10 14:32". A row called 未命名会话 with 20 siblings is
+ * not an identity; the moment it was made is.
+ */
+export function formatStamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const date = new Date(ms);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
  * shortWorkspace keeps the last two path segments so a session list can say
  * where it lives without a column of `C:\\Users\\someone\\src\\…`. Windows
  * separators are normalised to '/' only for display; no path is rewritten.

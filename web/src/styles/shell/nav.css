@@ -24,8 +24,8 @@
   overflow: hidden;
 }
 
-/* The rail is the frame's 56px track; the column does not invent its own width.
-   The column border belongs to .frame-sidebar, so there is exactly one line. */
+/* The rail is the frame's 56px track; the column does not invent its own width.   The column border belongs to .frame-sidebar, so there is exactly one line. */
+
 .nav-collapsed {
   width: 100%;
 }
@@ -52,11 +52,7 @@
   flex: 0 0 auto;
   border: 0;
   border-radius: 50%;
-  background: linear-gradient(
-    145deg,
-    var(--action-primary),
-    color-mix(in srgb, var(--accent) 58%, var(--action-primary))
-  );
+  background: linear-gradient(    145deg,    var(--action-primary),    color-mix(in srgb, var(--accent) 58%, var(--action-primary))  );
   color: var(--action-primary-text);
   font-size: 13px;
   font-weight: 700;
@@ -72,10 +68,8 @@
   padding: 12px 0 10px;
 }
 
-/* Collapse/expand. In the wide column it sits at the end of the brand row; in
-   the rail it is the only thing in that row, because the rail's whole job is to
-   be a strip of icons and the mark would compete with the one control that
-   brings the column back. */
+/* Collapse/expand. In the wide column it sits at the end of the brand row; in   the rail it is the only thing in that row, because the rail's whole job is to   be a strip of icons and the mark would compete with the one control that   brings the column back. */
+
 .nav-toggle {
   margin-left: auto;
   display: inline-flex;
@@ -94,8 +88,7 @@
   cursor: pointer;
 }
 
-.nav-toggle:hover,
-.nav-toggle:focus-visible {
+.nav-toggle:hover,.nav-toggle:focus-visible {
   border-color: var(--accent);
   background: var(--bg-raised);
   color: var(--text);
@@ -196,17 +189,8 @@
 
 /* The rail keeps the glyph and drops the label; the title attribute is the
  * label then, which is also what a screen reader reads. */
-.nav-collapsed .nav-brand-text,
-.nav-collapsed .nav-action-text,
-.nav-collapsed .nav-action-hint,
-.nav-collapsed .nav-group-title,
-.nav-collapsed .nav-session-title,
-.nav-collapsed .nav-session-time,
-.nav-collapsed .nav-version,
-.nav-collapsed .nav-pin,
-.nav-collapsed .nav-archived,
-.nav-collapsed .nav-note,
-.nav-collapsed .nav-error {
+
+.nav-collapsed .nav-brand-text,.nav-collapsed .nav-action-text,.nav-collapsed .nav-action-hint,.nav-collapsed .nav-group-title,.nav-collapsed .nav-session-title,.nav-collapsed .nav-session-time,.nav-collapsed .nav-version,.nav-collapsed .nav-pin,.nav-collapsed .nav-archived,.nav-collapsed .nav-note,.nav-collapsed .nav-error {
   display: none;
 }
 
@@ -226,6 +210,7 @@
 }
 
 /* Keep the workspace label in one line above its session rows. */
+
 .nav-group-title {
   display: flex;
   align-items: center;
@@ -241,8 +226,8 @@
   white-space: nowrap;
 }
 
-/* 名字自己省略：h2 是 flex 行，图标固定宽，名字必须自己撑满并截断，
-   否则长项目名会把整行推出栏外。 */
+/* 名字自己省略：h2 是 flex 行，图标固定宽，名字必须自己撑满并截断，   否则长项目名会把整行推出栏外。 */
+
 .nav-group-name {
   min-width: 0;
   overflow: hidden;
@@ -250,9 +235,8 @@
   white-space: nowrap;
 }
 
-/* 文件夹线框图标：13×10 的方框顶上一个小标签，跟 DSH 左栏工作区行同构。
-   纯 CSS 画出来 —— emoji 在深色底上是彩色的，和这一列的线条图标不是一套。
-   尺寸固定、flex:0 0 auto，好让标题文字自己截断而不是被图标挤走。 */
+/* 文件夹线框图标：13×10 的方框顶上一个小标签，跟 DSH 左栏工作区行同构。   纯 CSS 画出来 —— emoji 在深色底上是彩色的，和这一列的线条图标不是一套。   尺寸固定、flex:0 0 auto，好让标题文字自己截断而不是被图标挤走。 */
+
 .nav-folder {
   position: relative;
   width: 13px;
@@ -478,14 +462,12 @@
   transform: translateY(-50%);
 }
 
-.nav-session-row:hover .nav-row-actions,
-.nav-session-row:focus-within .nav-row-actions {
+.nav-session-row:hover .nav-row-actions,.nav-session-row:focus-within .nav-row-actions {
   opacity: 1;
   pointer-events: auto;
 }
 
-.nav-session-row:hover .nav-session-time,
-.nav-session-row:focus-within .nav-session-time {
+.nav-session-row:hover .nav-session-time,.nav-session-row:focus-within .nav-session-time {
   visibility: hidden;
 }
 
@@ -506,8 +488,7 @@
   cursor: pointer;
 }
 
-.nav-row-action:hover,
-.nav-row-action:focus-visible {
+.nav-row-action:hover,.nav-row-action:focus-visible {
   border-color: var(--border-strong);
   color: var(--text);
   background: var(--bg-sunken);
@@ -517,10 +498,32 @@
   color: var(--accent);
 }
 
-.nav-row-action-danger:hover,
-.nav-row-action-danger:focus-visible {
+.nav-row-action-danger:hover,.nav-row-action-danger:focus-visible {
   border-color: var(--bad);
   color: var(--bad);
+}
+
+/* 触屏没有「移开鼠标」这个动作：行操作挂 hover 就等于没有。改成常显、进流，
+ * 并把 21px 的方块抬到 28px——手指点不准 21px，尤其是两枚挨在一起时。 */
+@media (hover: none) {
+  .nav-row-actions {
+    position: static;
+    padding-left: 2px;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+
+  .nav-row-action {
+    width: 28px;
+    height: 28px;
+  }
+
+  .nav-session-row:hover .nav-session-time,
+  .nav-session-row:focus-within .nav-session-time {
+    visibility: visible;
+  }
 }
 
 .nav-more {
@@ -573,6 +576,7 @@
 }
 
 /* The inset rule marks the active session even when it is hovered. */
+
 .nav-session-active {
   background: var(--bg-raised);
   border-color: transparent;
@@ -581,6 +585,7 @@
 }
 
 /* 每行一枚小圆。常态是描边空心环，运行状态会改变底色。 */
+
 .nav-dot {
   width: 6px;
   height: 6px;
@@ -603,6 +608,7 @@
 }
 
 /* 会话标题使用正文字体并在一行内省略。 */
+
 .nav-session-title {
   flex: 1;
   min-width: 0;
@@ -701,6 +707,7 @@
 
 .nav-foot {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
@@ -731,29 +738,127 @@
 
 .nav-collapsed .nav-foot {
   flex-direction: column;
-  padding: 8px 0;
+  padding: 8px 0 10px;
+}
+
+/* 轨道态只剩齿轮：给它一块 34px 的方块，别缩成一条 12px 高的文字。 */
+.nav-collapsed .nav-foot .nav-action {
+  width: 36px;
+  height: 34px;
+  justify-content: center;
+  padding: 0;
+}
+
+/* 轨道行的常显菜单入口：56px 里只放得下一个 20px 的点，所以它压在行的右缘，
+ * 平常 55% 透明，指上去或聚焦才亮起来——常显是为了被发现，不是为了抢戏。 */
+.nav-collapsed .nav-rail-more {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.42;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.nav-collapsed .nav-rail-more:hover,
+.nav-collapsed .nav-rail-more:focus-visible {
+  border-color: var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  opacity: 1;
+}
+
+/* 触屏没有 hover 揭晓，常显就再明确一点；20px 也顺手放大到 24px 的拇指面。 */
+@media (hover: none) {
+  .nav-collapsed .nav-rail-more {
+    width: 24px;
+    height: 24px;
+    right: 2px;
+    opacity: 0.8;
+  }
+}
+
+/* 会话行的右键 / 长按菜单。折叠成 56px 轨道后行内根本不渲染固定/归档/删除，
+ * 触屏也没有 hover 去揭晓它们；这个菜单是那三个动作在两种形态下的共同入口。
+ * 它 portal 到 body，所以在 .nav 之外：背景与边框要带 body 级令牌兜底，
+ * 否则浅色下 --bg-raised 和 --border-strong 都是空的（那是深色侧栏自己的名字）。 */
+.nav-session-menu {
+  position: fixed;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  border: 1px solid var(--border-strong, var(--alias-border-l3));
+  border-radius: 10px;
+  background: var(--bg-raised, var(--alias-bg-layer-2));
+  box-shadow: var(--shadow-pop);
+  color: var(--text, var(--alias-label-primary));
+  font-size: 12px;
+}
+
+.nav-session-menu-item {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-session-menu-item:hover,
+.nav-session-menu-item:focus-visible {
+  background: var(--overlay-1);
+  outline: none;
+}
+
+.nav-session-menu-item-danger {
+  color: var(--bad, var(--alias-state-error-primary));
 }
 
 /* --- new-session page --- */
 
+/* One composer, not a setup wizard. A single column that centres itself, so the   first thing on screen is the box you type in; the choices below it are one   line of native selects instead of a grid of cards. */
+
 .nav-new-page {
   display: flex;
   flex-direction: column;
-  gap: 22px;
   width: 100%;
-  max-width: 900px;
+  max-width: 720px;
   margin: 0 auto;
-  padding: 38px 32px 56px;
+  padding: 10vh 32px 48px;
   overflow-y: auto;
   min-height: 0;
 }
 
-.nav-new-head {
+.nav-start {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
+  gap: 14px;
+}
+
+.nav-start-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .nav-new-kicker {
@@ -765,21 +870,13 @@
   text-transform: uppercase;
 }
 
-.nav-new-head h1 {
+.nav-start-head h1 {
   margin: 0;
   color: var(--text);
-  font-size: 27px;
+  font-size: 22px;
   font-weight: 600;
-  letter-spacing: -0.035em;
-  line-height: 1.18;
-}
-
-.nav-new-head p {
-  max-width: 630px;
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.8;
-  color: var(--text-muted);
+  letter-spacing: -0.025em;
+  line-height: 1.3;
 }
 
 .nav-note-standalone {
@@ -791,353 +888,95 @@
   color: var(--text-muted);
 }
 
-.nav-pack-group {
-  border: none;
-  margin: 0;
-  padding: 0;
-}
-
-.nav-pack-group legend {
-  padding: 0;
-  margin-bottom: 9px;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-}
-
-.nav-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 11px;
-}
-
-.nav-card {
-  position: relative;
+.nav-start-form {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
+}
+
+/* The box is the page: roomy, quiet, and readable at a glance. */
+
+.nav-start-input {
+  width: 100%;
+  min-height: 104px;
+  max-height: 280px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--bg-raised);
   color: var(--text);
-  border-radius: 5px;
-  padding: 13px 14px;
   font: inherit;
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-  min-height: 152px;
-  box-shadow: 0 1px 0 var(--paper-rule);
-  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
+  font-size: 14px;
+  line-height: 1.75;
+  resize: none;
 }
 
-.nav-card:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-1px);
+.nav-start-input::placeholder {
+  color: var(--text-muted);
 }
 
-.nav-card:focus-visible {
+.nav-start-input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.nav-card-selected {
-  border-color: var(--action-primary);
-  background: var(--action-primary);
-  color: var(--action-primary-text);
-  box-shadow: none;
-}
-
-.nav-card-selected:hover {
-  border-color: var(--action-primary-hover);
-  background: var(--action-primary-hover);
-}
-
-.nav-card-selected::after {
-  content: '✓';
-  position: absolute;
-  top: 11px;
-  right: 13px;
-  color: var(--action-primary-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.nav-card-selected .nav-card-emoji {
-  border-color: color-mix(in srgb, var(--action-primary-text) 30%, transparent);
-  color: var(--action-primary-text);
-}
-
-.nav-card-selected .nav-card-desc,
-.nav-card-selected .nav-card-slug {
-  color: color-mix(in srgb, var(--action-primary-text) 70%, transparent);
-}
-
-.nav-card-selected .nav-card-badge {
-  border-color: color-mix(in srgb, var(--action-primary-text) 35%, transparent);
-  color: color-mix(in srgb, var(--action-primary-text) 80%, transparent);
-}
-
-/* In light mode the forest border and check mark identify the selected card. */
-html[data-theme='light'] .nav-card-selected {
-  border-color: var(--action-primary);
-  background: color-mix(in srgb, var(--action-primary) 7%, var(--alias-bg-layer-2));
-  color: var(--alias-label-primary);
-  box-shadow: inset 0 0 0 1px var(--action-primary);
-}
-
-html[data-theme='light'] .nav-card-selected:hover {
-  border-color: var(--action-primary-hover);
-  background: color-mix(in srgb, var(--action-primary) 10%, var(--alias-bg-layer-2));
-}
-
-html[data-theme='light'] .nav-card-selected::after {
-  color: var(--action-primary);
-}
-
-html[data-theme='light'] .nav-card-selected .nav-card-emoji {
-  color: var(--action-primary);
-  border-color: var(--alias-border-l3);
-}
-
-html[data-theme='light'] .nav-card-selected .nav-card-desc,
-html[data-theme='light'] .nav-card-selected .nav-card-slug {
-  color: var(--alias-label-secondary);
-}
-
-html[data-theme='light'] .nav-card-selected .nav-card-badge {
-  border-color: var(--alias-border-l3);
-  color: var(--alias-label-secondary);
-}
-
-.nav-card-head {
+.nav-start-bar {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding-right: 22px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.nav-card-emoji {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 auto;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: transparent;
+.nav-start-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nav-start-label {
   color: var(--text-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.nav-start-select,.nav-start-input-model {
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
   font-size: 12px;
 }
 
-.nav-card-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+.nav-start-select {
+  max-width: 168px;
 }
 
-.nav-card-badge {
-  flex: 0 0 auto;
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  border-radius: 2px;
-  padding: 0 4px;
-  font-size: 11px;
-  line-height: 14px;
-}
-
-.nav-card-slug {
-  flex: 0 0 auto;
-}
-
-/* Four lines, then an ellipsis; the full text is on the card's title. */
-.nav-card-desc {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  line-clamp: 4;
-  overflow: hidden;
-  margin-top: 2px;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  line-height: 1.65;
-  white-space: normal;
-}
-
-.nav-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 13px 14px;
-  margin-top: 4px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--bg-raised);
-  box-shadow: 0 1px 0 var(--paper-rule);
-}
-
-.nav-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.nav-field-label {
-  color: var(--text-muted);
-  font-size: 11px;
-  letter-spacing: 0.03em;
-}
-
-.nav-input {
-  min-height: 34px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  border-radius: 3px;
-  padding: 7px 9px;
-  font-family: var(--mono);
-}
-
-.nav-input:hover {
-  border-color: var(--border-strong);
-}
-
-.nav-input::placeholder {
-  color: var(--text-muted);
-}
-
-.nav-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-.nav-workspace-recent {
-  display: flex;
-  grid-column: 1 / -1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: -1px;
-}
-
-.nav-workspace-recent-label {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.nav-workspace-chip {
-  max-width: 220px;
-  overflow: hidden;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.nav-workspace-chip:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.nav-workspace-chip[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-
-.nav-workspace-chip:focus-visible {
+.nav-start-select:focus-visible,.nav-start-input-model:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.nav-approval {
-  display: flex;
-  grid-column: 1 / -1;
-  flex-direction: column;
-  gap: 6px;
+.nav-start-model {
+  flex: 1 1 140px;
+}
+
+.nav-start-input-model {
+  width: 100%;
   min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
 }
 
-.nav-approval-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.nav-approval-option {
-  padding: 5px 11px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 1.5;
-  cursor: pointer;
-}
-
-.nav-approval-option:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.nav-approval-option-selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-
-.nav-approval-option:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.nav-approval-hint,
-.nav-approval-cap {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.nav-approval-cap {
-  color: var(--text-muted);
-}
-
-.nav-form-foot {
-  display: flex;
-  grid-column: 1 / -1;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
-}
-
-.nav-create {
-  min-height: 34px;
+.nav-start-go {
+  height: 30px;
+  margin-left: auto;
+  padding: 0 18px;
   border: 1px solid var(--action-primary);
+  border-radius: 6px;
   background: var(--action-primary);
   color: var(--action-primary-text);
-  border-radius: 3px;
-  padding: 6px 15px;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1145,22 +984,56 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
   cursor: pointer;
 }
 
-.nav-create:hover:not(:disabled) {
+.nav-start-go:hover:not(:disabled) {
   border-color: var(--action-primary-hover);
   background: var(--action-primary-hover);
 }
 
-.nav-create:disabled {
+.nav-start-go:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.nav-form-hint {
+/* Where it will run, and what the chosen pack is for: one muted line, not a panel. */
+
+.nav-start-note {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
   font-size: 11px;
+  line-height: 1.6;
+}
+
+.nav-start-where {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+
+.nav-start-where.is-empty,.nav-start-where.is-invalid {
+  color: var(--bad);
+  font-family: inherit;
+}
+
+.nav-start-dot {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.nav-start-desc {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
 }
 
 .nav-create-error {
-  grid-column: 1 / -1;
   margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--bad);
@@ -1172,48 +1045,26 @@ html[data-theme='light'] .nav-card-selected .nav-card-badge {
 
 @media (max-width: 1100px) {
   .nav-new-page {
-    padding: 30px 24px 48px;
+    padding: 6vh 24px 40px;
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 760px) {
   .nav-new-page {
     max-width: none;
-    padding: 26px 18px 44px;
+    padding: 30px 18px 40px;
   }
 
-  .nav-new-head h1 {
-    font-size: 24px;
+  .nav-start-head h1 {
+    font-size: 20px;
   }
 
-  .nav-form {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 720px) {
-  /* A full row per pack keeps the description readable on narrow viewports. */
-  .nav-cards {
-    grid-template-columns: minmax(0, 1fr);
+  .nav-start-select {
+    max-width: none;
   }
 
-  .nav-card {
-    min-height: 0;
-  }
-}
-
-@media (max-width: 560px) {
-  .nav-new-head h1 {
-    font-size: 21px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nav-card {
-    transition: none;
-  }
-
-  .nav-card:hover {
-    transform: none;
+  .nav-start-go {
+    width: 100%;
+    margin-left: 0;
   }
 }

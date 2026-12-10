@@ -12,7 +12,7 @@
 // 没搬的：目标徽记（模型里没有 goal 投影）、浏览器/终端/画布/主题开关（预览里
 // 没有对应行为，加了就是点了没反应）、窗口控制（归宿主）、临时对话徽记（模型里
 // 没有 temporary 字段）、创作台入口（Agent Evolution 没有这个面板）。
-import type { JSX } from 'react';
+import type { JSX, ReactNode } from 'react';
 import { FolderIcon, MenuIcon } from '../shared/icons';
 import type { MorrowShellModel } from '../shared/types';
 import { t as ui } from '../../i18n';
@@ -40,6 +40,11 @@ export interface MorrowTitlebarProps {
    * 与屏幕上的内容不符。没传就按画布自己的 open 算。
    */
   rightOpen?: boolean;
+  /**
+   * 标题栏最右侧的宿主按钮。窄屏下「面板」菜单曾经单独占一条 40px 的空工具条，
+   * 只放一个键；塞进这里就少掉一整条横带。不传就不画。
+   */
+  extraRight?: ReactNode;
 }
 
 /** 四个状态词与 SessionHeader 一致，只用颜色区分会漏掉色觉障碍读者。 */
@@ -57,6 +62,7 @@ export function MorrowTitlebar({
   sidebarOpen = false,
   onToggleCanvas,
   rightOpen,
+  extraRight,
 }: MorrowTitlebarProps): JSX.Element {
   const railOpen = rightOpen ?? (model.canvas !== null && model.canvas.open);
   const status = ui(STATUS_KEY[model.status]);
@@ -139,6 +145,7 @@ export function MorrowTitlebar({
             {ui('morrow.titlebar.rightRail')}
           </button>
         )}
+        {extraRight}
       </div>
     </header>
   );

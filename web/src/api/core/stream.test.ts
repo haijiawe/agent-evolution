@@ -116,6 +116,29 @@ describe('StreamMachine ordering', () => {
     expect(m.state.deltas).toHaveLength(0);
   });
 
+  it('ignores a delta that arrives after its turn ended', () => {
+    const m = machine();
+    m.apply({ kind: 'event', frame: eventFrame(1, 'turn/start', undefined, { turn: 1 }) });
+    m.apply({ kind: 'event', frame: eventFrame(2, 'assistant/message', { text: '收到' }, { turn: 1 }) });
+    m.apply({ kind: 'event', frame: eventFrame(3, 'turn/end', { reason: 'stop' }, { turn: 1 }) });
+    // The server stamps late deltas with "last seq + 1"; that number is past
+    // every applied event, so seq alone cannot reject the frame.
+    m.apply({ kind: 'delta', frame: delta(4, 1, 1, '收到') });
+    expect(m.state.deltas).toHaveLength(0);
+    expect(m.state.endedTurns).toEqual([1]);
+  });
+
+  it('accepts deltas again when a retry reuses the turn number', () => {
+    const m = machine();
+    m.apply({ kind: 'event', frame: eventFrame(1, 'turn/start', undefined, { turn: 1 }) });
+    m.apply({ kind: 'event', frame: eventFrame(2, 'turn/end', { reason: 'error' }, { turn: 1 }) });
+    m.apply({ kind: 'event', frame: eventFrame(3, 'turn/start', undefined, { turn: 1 }) });
+    m.apply({ kind: 'delta', frame: delta(4, 1, 1, '重来一遍') });
+    expect(m.state.endedTurns).toEqual([]);
+    expect(m.state.deltas).toHaveLength(1);
+    expect(m.state.deltas[0]?.text).toBe('重来一遍');
+  });
+
   it('keeps unknown event types and never rejects them', () => {
     const m = machine();
     m.apply({ kind: 'event', frame: eventFrame(1, 'future/thing', { whatever: true }) });

@@ -3,12 +3,14 @@
 // 对话流（Wave 3）：用户气泡、assistant 正文、思考行、工具组、计划条。
 // 结构取自 Morrow 的 features/chat.tsx，但去掉了 useAppStore、消息发送与模型选择；
 // 这里只把 MorrowMessage 画出来，滚动与贴底由本文件的容器负责。
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { JSX } from 'react';
 import { parseBlocksCached } from '../../markdown/parse';
 import { inline } from '../shared/inline';
 import type { ExecItem, MorrowMessage, MorrowShellModel } from '../shared/types';
 import { t as ui } from '../../i18n';
+import { preferencesStore } from '../../state/preferences/preferences';
+import type { ProcessDetail } from '../../state/preferences/preferences';
 
 export interface MorrowConversationProps {
   model: MorrowShellModel;
@@ -20,8 +22,17 @@ function StatusDot({ status }: { status: ExecItem['status'] }): JSX.Element {
   return <span className={'mo-exec-dot is-' + status} aria-hidden="true" />;
 }
 
-function ExecGroup({ message }: { message: Extract<MorrowMessage, { kind: 'exec' }> }): JSX.Element {
-  const [open, setOpen] = useState(false);
+function ExecGroup({
+  message,
+  openByDefault,
+}: {
+  message: Extract<MorrowMessage, { kind: 'exec' }>;
+  openByDefault: boolean;
+}): JSX.Element {
+  const [open, setOpen] = useState(openByDefault);
+  useEffect(() => {
+    setOpen(openByDefault);
+  }, [openByDefault]);
   const count = message.items.length;
   return (
     <section className="mo-exec">
@@ -102,8 +113,17 @@ function AssistantBody({ text, streaming }: { text: string; streaming: boolean }
  * 搬自 Morrow 的 features/chat.tsx::ThinkingBlock（第 346-400 行），去掉它的
  * 流式计时器与实时秒数——本模型里没有 startedAt，只有 done 与文本。
  */
-function ThinkingRow({ message }: { message: Extract<MorrowMessage, { kind: 'thinking' }> }): JSX.Element | null {
-  const [open, setOpen] = useState(false);
+function ThinkingRow({
+  message,
+  openByDefault,
+}: {
+  message: Extract<MorrowMessage, { kind: 'thinking' }>;
+  openByDefault: boolean;
+}): JSX.Element | null {
+  const [open, setOpen] = useState(openByDefault);
+  useEffect(() => {
+    setOpen(openByDefault);
+  }, [openByDefault]);
   if (message.text.trim() === '' && message.done) return null;
   return (
     <article className="mo-msg mo-msg-thinking">
@@ -129,7 +149,13 @@ function ThinkingRow({ message }: { message: Extract<MorrowMessage, { kind: 'thi
   );
 }
 
-function Message({ message }: { message: MorrowMessage }): JSX.Element {
+function Message({
+  message,
+  process,
+}: {
+  message: MorrowMessage;
+  process: ProcessDetail;
+}): JSX.Element {
   switch (message.kind) {
     case 'user':
       return (
@@ -144,11 +170,11 @@ function Message({ message }: { message: MorrowMessage }): JSX.Element {
         </article>
       );
     case 'thinking':
-      return <ThinkingRow message={message} />;
+      return <ThinkingRow message={message} openByDefault={process === 'verbose'} />;
     case 'exec':
       return (
         <article className="mo-msg mo-msg-exec">
-          <ExecGroup message={message} />
+          <ExecGroup message={message} openByDefault={process === 'verbose'} />
         </article>
       );
     case 'plan':
@@ -181,6 +207,17 @@ function Message({ message }: { message: MorrowMessage }): JSX.Element {
 }
 
 /**
+ * 设置页的过程可见性三档，在 Morrow 宿主的独立渲染器里也必须生效：
+ * - brief：只留对话正文与错误；工具、思考、轮次分隔都收起。
+ * - standard：工具卡与思考行保留，但默认折成一行；轮次分隔可见。
+ * - verbose：思考与工具组默认展开。
+ */
+function visibleMessages(messages: MorrowMessage[], process: ProcessDetail): MorrowMessage[] {
+  if (process !== 'brief') return messages;
+  return messages.filter((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'error');
+}
+
+/**
  * 自动贴底，但只在读者本来就在底部时。
  *
  * 用户向上滚动之后不再抢滚动条：把他拽回底部，等于让他没法读上面的内容。
@@ -189,12 +226,18 @@ function Message({ message }: { message: MorrowMessage }): JSX.Element {
 export function MorrowConversation({ model, emptyHint }: MorrowConversationProps): JSX.Element {
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
+  const preferences = useSyncExternalStore(
+    preferencesStore().subscribe,
+    preferencesStore().getSnapshot,
+    preferencesStore().getSnapshot,
+  );
+  const messages = visibleMessages(model.messages, preferences.process);
 
   useEffect(() => {
     const box = scroller.current;
     if (box === null || !stick.current) return;
     box.scrollTop = box.scrollHeight;
-  }, [model.messages, model.title]);
+  }, [model.messages, model.title, preferences.process]);
 
   return (
     <div
@@ -213,7 +256,7 @@ export function MorrowConversation({ model, emptyHint }: MorrowConversationProps
             <p className="mo-empty-hint">{emptyHint ?? ui('morrow.chat.emptyHint')}</p>
           </div>
         ) : (
-          model.messages.map((message) => <Message key={message.id} message={message} />)
+          messages.map((message) => <Message key={message.id} message={message} process={preferences.process} />)
         )}
       </div>
     </div>

@@ -206,7 +206,311 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* ---------- 浅色：同一片海，白天 ----------
+ *
+ * 宿主原来只会深海：设置里选「浅色」时首页是纸白，点进会话却整块变黑，像是
+ * 换了一个产品。这里把同一组令牌换成纸面调色板——底、卡、线、强调色都从
+ * Agent Evolution 的浅色托盘里取，组件一行不用改。
+ *
+ * 强调色取深林绿而不是海玻璃青：青在纸面上对比度只有 2 出头，读不清；
+ * 深林绿对纸面 7:1 以上，也和首页主按钮同色系。 */
+
+html[data-theme='light'] .morrow-root {
+  color-scheme: light;
+
+  --bg: #f6f3eb;
+  --bg-elev: #fbf8f1;
+  --surface: #fdfbf6;
+  --surface-hover: #f3efe3;
+  --surface-active: #eae4d4;
+  --surface-inset: #efeade;
+  --line: rgba(20, 38, 30, 0.1);
+  --line-strong: rgba(20, 38, 30, 0.18);
+  --line-gold: rgba(34, 96, 63, 0.38);
+  --text: #0a0e0b;
+  --text-2: #4f5a52;
+  --text-3: #77837a;
+  --text-invert: #f6f3eb;
+  --gold: #1d6244;
+  --gold-deep: #123b2b;
+  --gold-bright: #2c7d59;
+  --gold-fill: #14352a;
+  --gold-fill-deep: #0f2a21;
+  --gold-fill-hover: #1f4d3c;
+  --gold-dim: rgba(29, 98, 68, 0.12);
+  --gold-ghost: rgba(29, 98, 68, 0.06);
+  --patina: #1c7a5c;
+  --patina-dim: rgba(28, 122, 92, 0.12);
+  --rust: #a8402c;
+  --rust-dim: rgba(168, 64, 44, 0.1);
+  --amber: #8a5a12;
+  --amber-dim: rgba(138, 90, 18, 0.12);
+  --mauve: #4a5a86;
+  --mauve-dim: rgba(74, 90, 134, 0.12);
+  --danger: var(--rust);
+  --focus: var(--gold);
+  --glow: radial-gradient(1200px 620px at 74% -12%, rgba(34, 96, 63, 0.06), transparent 62%);
+  --vignette: radial-gradient(1400px 900px at 50% 120%, rgba(20, 38, 30, 0.05), transparent 70%);
+  --glass: rgba(253, 251, 246, 0.82);
+  --scrim: rgba(9, 18, 13, 0.42);
+  --shadow-float: 0 24px 70px -26px rgba(20, 38, 30, 0.26), 0 2px 10px rgba(20, 38, 30, 0.1);
+  --shadow-soft: 0 10px 28px -16px rgba(20, 38, 30, 0.22);
+  --grain-opacity: 0.012;
+  --user-bubble: #e9efe4;
+  --code-bg: #efeade;
+  --text-on-gold: #fdfbf6;
+  --scrollbar-thumb-color: rgba(20, 38, 30, 0.24);
+  --scrollbar-thumb-hover-color: rgba(20, 38, 30, 0.36);
+  --scrollbar-thumb-active-color: rgba(20, 38, 30, 0.48);
+  --divider-glow: 0 0 7px rgba(29, 98, 68, 0.28);
+}
+
 /* 噪点：纸张/桌面的触感，极低不透明度 */
+/* ---------- 二次元：星海夜航 ----------
+ *
+ * 不是樱花粉纸面，而是把宿主放进一张夜空：深靛底、星点、紫蓝星云，
+ * 下方接海面月光，再用霓虹青做强调。设置弹层通过同一组 token 一起变。
+ * 变量之外只加宿主背景和页签装饰，组件布局本身不动。 */
+html[data-theme='anime'] .morrow-root {
+  color-scheme: dark;
+
+  --font-display: 'Manrope Variable', 'Noto Sans SC', 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+
+  --bg: #060b19;
+  --bg-elev: #0a1428;
+  --surface: #0d1a33;
+  --surface-hover: #142848;
+  --surface-active: #1b3660;
+  --surface-inset: #081226;
+  --line: rgba(155, 220, 255, 0.14);
+  --line-strong: rgba(155, 220, 255, 0.25);
+  --line-gold: rgba(127, 231, 255, 0.34);
+  --text: #e9f5ff;
+  --text-2: #a3badb;
+  --text-3: #6e89aa;
+  --text-invert: #04101c;
+  --gold: #7fe7ff;
+  --gold-deep: #3fb5e6;
+  --gold-bright: #b8f5ff;
+  --gold-fill: #2fc3f2;
+  --gold-fill-deep: #1495cf;
+  --gold-fill-hover: #63ddff;
+  --gold-dim: rgba(127, 231, 255, 0.15);
+  --gold-ghost: rgba(127, 231, 255, 0.07);
+  --patina: #7ce0b8;
+  --patina-dim: rgba(124, 224, 184, 0.13);
+  --rust: #ff7f9c;
+  --rust-dim: rgba(255, 127, 156, 0.13);
+  --amber: #ffd27a;
+  --amber-dim: rgba(255, 210, 122, 0.13);
+  --mauve: #b69bff;
+  --mauve-dim: rgba(182, 155, 255, 0.13);
+  --danger: var(--rust);
+  --focus: var(--gold);
+  --glow:
+    radial-gradient(1000px 560px at 84% -8%, rgba(118, 78, 255, 0.3), transparent 62%),
+    radial-gradient(760px 520px at 0% 108%, rgba(0, 180, 255, 0.2), transparent 65%);
+  --vignette: radial-gradient(1200px 800px at 50% 120%, rgba(0, 18, 40, 0.5), transparent 72%);
+  --glass: rgba(6, 13, 28, 0.82);
+  --scrim: rgba(2, 6, 18, 0.74);
+  --shadow-float: 0 24px 70px -22px rgba(0, 0, 0, 0.62), 0 2px 12px rgba(0, 0, 0, 0.36);
+  --shadow-soft: 0 12px 32px -18px rgba(0, 0, 0, 0.48);
+  --grain-opacity: 0.028;
+  --user-bubble: #112b4c;
+  --code-bg: #071226;
+  --text-on-gold: #04101c;
+
+  --scrollbar-thumb-color: #2e6a8e;
+  --scrollbar-thumb-hover-color: #48a6c9;
+  --scrollbar-thumb-active-color: #7fe7ff;
+
+  --r-xs: 5px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-full: 999px;
+
+  --focus-ring-color: var(--gold);
+  --divider-idle: var(--gold);
+  --divider-active: var(--gold-bright);
+  --divider-glow: 0 0 8px rgba(127, 231, 255, 0.4);
+
+  --status-running: var(--gold);
+  --status-success: var(--patina);
+  --status-error: var(--rust);
+  --status-waiting: var(--amber);
+  --status-subagent: var(--mauve);
+}
+
+/* 夜空：三层不同密度星点 + 月亮 + 紫蓝星云 + 下方海面。 */
+html[data-theme='anime'] .mo-host {
+  background-color: #050a18;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.72) 0 1px, transparent 1.8px),
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.42) 0 1px, transparent 2px),
+    radial-gradient(circle at 1px 1px, rgba(182, 155, 255, 0.38) 0 1.4px, transparent 2.4px),
+    radial-gradient(circle at 86% 17%, rgba(245, 254, 255, 0.98) 0 2px, rgba(180, 245, 255, 0.6) 2px 4px, rgba(127, 231, 255, 0.2) 5px 13px, transparent 32px),
+    radial-gradient(540px 320px at 86% 17%, rgba(160, 235, 255, 0.24), transparent 66%),
+    radial-gradient(1100px 620px at 84% -12%, rgba(118, 78, 255, 0.34), transparent 64%),
+    radial-gradient(900px 520px at 8% 8%, rgba(0, 175, 255, 0.2), transparent 62%),
+    linear-gradient(180deg, #050a18 0%, #07132b 48%, #0a2742 76%, #061220 100%);
+  background-position: 0 0, 80px 40px, 30px 90px, center, center, center, center, center;
+  background-size: 220px 180px, 300px 250px, 430px 380px, auto, auto, auto, auto, auto;
+  background-repeat: repeat, repeat, repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+}
+
+/* 中列直接铺星海插画；插画放在负 z-index 的伪元素里单独漂移，
+   深色罩和星云光放在第二层，正文始终在两层之上。 */
+html[data-theme='anime'] .mo-host-center {
+  isolation: isolate;
+  background-color: #050a18;
+  background-image: var(--glow);
+  background-position: center;
+  background-size: auto;
+  background-repeat: no-repeat;
+}
+
+html[data-theme='anime'] .mo-host-center::before {
+  content: '';
+  position: absolute;
+  inset: -3%;
+  z-index: -2;
+  background: var(--star-sea-art) center top / cover no-repeat;
+  animation:
+    star-sea-art-drift 30s ease-in-out infinite alternate,
+    star-sea-reveal 0.8s ease-out both;
+  will-change: transform;
+  pointer-events: none;
+}
+
+html[data-theme='anime'] .mo-host-center::after {
+  content: '';
+  position: absolute;
+  inset: -2%;
+  z-index: -1;
+  background-image:
+    radial-gradient(520px 320px at 18% 26%, rgba(118, 78, 255, 0.14), transparent 70%),
+    radial-gradient(440px 300px at 92% 10%, rgba(0, 180, 255, 0.12), transparent 72%),
+    radial-gradient(260px 200px at 86% 16%, rgba(180, 245, 255, 0.14), transparent 70%),
+    linear-gradient(
+      180deg,
+      rgba(4, 8, 20, 0.7) 0%,
+      rgba(4, 8, 20, 0.46) 28%,
+      rgba(4, 8, 20, 0.56) 58%,
+      rgba(4, 8, 20, 0.8) 100%
+    );
+  background-position: center;
+  background-size: auto;
+  background-repeat: no-repeat;
+  animation: star-sea-sky-drift 19s ease-in-out infinite alternate;
+  will-change: transform;
+  pointer-events: none;
+}
+
+/* 左右/底栏做半透明玻璃，星海在面板边缘也能透一点。
+   但 anime 的星海在动，backdrop-filter 每帧都要重算背景模糊，实测会把
+   宿主从 60fps 拖到 30–40fps；这里改成高不透明底色 + 已有星点纹理，
+   保留玻璃感，去掉实时模糊。 */
+html[data-theme='anime'] .mo-host-left,
+html[data-theme='anime'] .mo-host-right,
+html[data-theme='anime'] .mo-host-bottom {
+  background-color: color-mix(in srgb, var(--bg-elev) 91%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-theme='anime'] .mo-host-toolbar {
+  background-color: color-mix(in srgb, var(--bg-elev) 94%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-theme='anime'] .mo-host-left,
+html[data-theme='anime'] .mo-host-right {
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.34) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.26) 0 1px, transparent 1.9px);
+  background-position: 0 0, 60px 80px;
+  background-size: 190px 160px, 310px 270px;
+  background-repeat: repeat, repeat;
+}
+
+/* 右栏底部留一个看海的少女剪影；用伪元素压在面板底色之上，空白区才看得见。 */
+html[data-theme='anime'] .mo-host-right {
+  position: relative;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.34) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.26) 0 1px, transparent 1.9px);
+  background-position: 0 0, 60px 80px;
+  background-size: 190px 160px, 310px 270px;
+  background-repeat: repeat, repeat;
+}
+
+html[data-theme='anime'] .mo-host-right.is-plan-empty::before {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 300px;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.3) 0 1px, transparent 1.4px),
+    repeating-linear-gradient(
+      116deg,
+      transparent 0 32px,
+      rgba(127, 231, 255, 0.07) 32px 33px,
+      transparent 33px 66px
+    );
+  background-size: 7px 7px, 264px 264px;
+  background-position: 0 0, 0 0;
+  opacity: 0.5;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 55%, #000 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 55%, #000 100%);
+  animation: star-sea-speed-lines 14s linear infinite;
+  pointer-events: none;
+  z-index: 1;
+}
+
+html[data-theme='anime'] .mo-host-right.is-plan-empty::after {
+  content: '';
+  position: absolute;
+  right: 8px;
+  bottom: -8px;
+  width: 210px;
+  height: 315px;
+  background: var(--star-sea-girl) right bottom / contain no-repeat;
+  filter: drop-shadow(0 0 18px rgba(127, 231, 255, 0.12));
+  transform-origin: 50% 100%;
+  animation:
+    star-sea-girl-sway 11s ease-in-out infinite alternate,
+    star-sea-girl-glow 6s ease-in-out infinite;
+  will-change: transform, filter;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 选中页签是月光青，下面再压一道星云紫；缓慢呼吸，给工作台一点活气。 */
+html[data-theme='anime'] .mo-host-tab.is-active {
+  box-shadow: inset 0 -2px 0 var(--gold), inset 0 -4px 0 rgba(182, 155, 255, 0.45);
+  animation: star-sea-tab-glow 5s ease-in-out infinite;
+}
+
+html[data-theme='anime'] .mo-host-left {
+  border-right-color: var(--line-strong);
+}
+
+html[data-theme='anime'] .mo-host > .titlebar {
+  border-bottom-color: var(--line-strong);
+}
+
+html[data-theme='anime'] .mo-host .mo-host-panel,
+html[data-theme='anime'] .mo-host .mo-host-panelstage {
+  border-color: var(--line);
+}
+
+/* 设置页的选择钮装饰在 settings-morrow.css 里，这里不反向依赖设置 DOM。 */
+
 .morrow-root .grain-overlay {
   position: absolute;
   inset: 0;

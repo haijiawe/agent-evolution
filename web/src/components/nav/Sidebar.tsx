@@ -12,10 +12,11 @@
 // action leaves as a callback. It fetches nothing, so a test can drive every
 // state without a server. Search, filter, pinning and selection are view state;
 // the App owns the session list and the archive/delete writes.
-import { useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import type { SessionSummary } from '../../api/core/protocol';
 import { StatusAwaitingApproval } from '../../api/core/protocol';
-import { formatRelative, shortWorkspace, workspaceName } from './format';
+import { formatRelative, formatStamp, shortWorkspace, workspaceName } from './format';
 import '../../styles/shell/nav.css';
 import { t as ui } from '../../i18n';
 
@@ -51,6 +52,21 @@ export interface SidebarProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  /**
+   * The folder the next conversation runs in. The column lists conversations
+   * grouped by folder, so the folder a new one will use belongs here, above the
+   * list — not inside the new-session form.
+   */
+  workspace?: string;
+  /** Opens the platform folder chooser. Absent means this column shows no chip. */
+  onPickWorkspace?: () => void;
+  /** True while a native dialog is on screen; the chip is not clickable then. */
+  workspacePicking?: boolean;
+  /** Why the chooser failed, shown under the chip and never swallowed. */
+  workspaceError?: string | null;
+  /** Folders this workspace has seen, offered as one-click chips. */
+  workspaces?: string[];
+  onChooseWorkspace?: (path: string) => void;
 }
 
 interface Group {
@@ -144,12 +160,100 @@ function searchable(session: SessionSummary): string {
   return [session.title ?? '', session.workspace, session.model ?? '', session.id].join('\n').toLowerCase();
 }
 
+/** One line of the session context menu. */
+interface SessionMenuItem {
+  label: string;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+/** Where a context menu was asked for, in viewport coordinates. */
+interface SessionMenuState {
+  label: string;
+  x: number;
+  y: number;
+  items: SessionMenuItem[];
+}
+
+const MENU_WIDTH = 168;
+const MENU_ROW = 32;
+
+/**
+ * The session menu the row actions could not offer on a phone.
+ *
+ * Below the auto-collapse line the column is a 56px rail: the pin/archive/delete
+ * buttons are not even rendered there (`!collapsed &&` in the row), and a touch
+ * screen has no hover to reveal them anyway. A right-click (or a long press)
+ * on the row is the one gesture that works in both states, so it carries the
+ * same three actions. Placement is clamped to the viewport: on a phone the row
+ * sits near the bottom edge and a naive `top: y` would open the menu off-screen.
+ */
+function SessionMenu({ state, onClose }: { state: SessionMenuState; onClose: () => void }): ReactElement {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const node = ref.current;
+    node?.querySelector('button')?.focus();
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    const onPointer = (event: Event): void => {
+      if (node !== null && event.target instanceof Node && !node.contains(event.target)) onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('resize', onClose);
+    document.addEventListener('scroll', onClose, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('resize', onClose);
+      document.removeEventListener('scroll', onClose, true);
+    };
+  }, [onClose]);
+
+  const height = state.items.length * MENU_ROW + 12;
+  const left = Math.max(8, Math.min(state.x, window.innerWidth - MENU_WIDTH - 8));
+  const top = Math.max(8, Math.min(state.y, window.innerHeight - height - 8));
+  return createPortal(
+    <div
+      ref={ref}
+      className="nav-session-menu"
+      role="menu"
+      aria-label={state.label}
+      data-testid="session-menu"
+      style={{ left, top, width: MENU_WIDTH }}
+    >
+      {state.items.map((item) => (
+        <button
+          key={item.label}
+          type="button"
+          role="menuitem"
+          className={`nav-session-menu-item${item.danger === true ? ' nav-session-menu-item-danger' : ''}`}
+          onClick={() => {
+            item.onSelect();
+            onClose();
+          }}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
 export function Sidebar(props: SidebarProps) {
   const { collapsed, sessions, activeId, loading, error, version } = props;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SidebarFilter>('all');
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [menu, setMenu] = useState<SessionMenuState | null>(null);
+  // 长按只对触屏有意义：同一个 ref 记着计时器，并标记「这次已经开过菜单」。
+  const press = useRef<{ timer: number; fired: boolean } | null>(null);
   const pins = props.pins ?? new Set<string>();
   const needle = query.trim().toLowerCase();
 
@@ -201,18 +305,49 @@ export function Sidebar(props: SidebarProps) {
     const active = session.id === activeId;
     const pinned = pins.has(session.id);
     const archived = archivedOf(session);
-    // 标题缺席时写「未命名会话」，不把日志 id 抬到标题位置。id 仍是会话在
-    // 日志里的真身份，完整地留在 hover 的 title 里；把 s_xxx 当作读者扫视的
-    // 第一行，只是在把内部命名当成内容。没有标题的会话靠相对时间区分。
+    // 标题缺席时标题位写「未命名会话」，不把日志 id 抬到标题位置。二十条同名
+    // 的「未命名会话」等于没有名字，所以右列从相对时间换成绝对时刻（12-10 17:52）：
+    // 只报一次时间，且能分清是哪一天；有标题的行仍用相对时间。
     const hasTitle = (session.title ?? '').trim() !== '';
+    const stamp = hasTitle ? '' : formatStamp(session.updatedAt);
     const label = hasTitle ? (session.title ?? '') : ui('dyn.16abc19987');
-    const when = formatRelative(session.updatedAt);
+    // 右列给未命名的行让位：相对时间解决不了「哪一条」，绝对时刻才行。
+    const when = hasTitle
+      ? formatRelative(session.updatedAt)
+      : stamp === ''
+        ? formatRelative(session.updatedAt)
+        : stamp;
     // 折叠成 56px 的图标轨道后，行里只剩状态点；标题本身也被 CSS 隐掉。此时
     // tooltip 若只给日志 id，十个会话看起来就是十个点。宽轨里标题会被省略号
     // 截断，同样需要完整标题。两种形态都把 label 放在第一行。
     const title = collapsed
       ? `${label}\n${when} · ${statusWord(session.status)}\n${session.id}`
       : `${label}\n${session.workspace === '' ? '' : shortWorkspace(session.workspace) + '\n'}${session.id}`;
+    // 折叠轨道里这三个按钮根本不渲染（见下面 `!collapsed &&`），而触屏没有
+    // hover 去揭晓它们。同一个菜单在两种形态都开，入口是右键或长按。
+    const menuItems: SessionMenuItem[] = [];
+    if (props.onTogglePin !== undefined) {
+      menuItems.push({
+        label: pinned ? ui('取消固定') : ui('固定'),
+        onSelect: () => props.onTogglePin?.(session.id),
+      });
+    }
+    if (props.onArchive !== undefined && !archived) {
+      menuItems.push({ label: ui('归档'), onSelect: () => props.onArchive?.(session.id) });
+    }
+    if (props.onDelete !== undefined) {
+      menuItems.push({ label: ui('删除'), danger: true, onSelect: () => props.onDelete?.(session.id) });
+    }
+    const openMenu = (x: number, y: number): void => {
+      if (menuItems.length === 0) return;
+      setMenu({ label, x, y, items: menuItems });
+    };
+    const cancelPress = (): void => {
+      const pending = press.current;
+      if (pending === null) return;
+      window.clearTimeout(pending.timer);
+      if (!pending.fired) press.current = null;
+    };
     return (
       <li className={`nav-session-row${pinned ? ' nav-session-row-pinned' : ''}`} key={session.id}>
         {selecting && (
@@ -230,7 +365,33 @@ export function Sidebar(props: SidebarProps) {
           data-session-id={session.id}
           aria-current={active ? 'page' : undefined}
           title={title}
-          onClick={() => props.onOpen(session.id)}
+          onClick={() => {
+            // 长按已经开过菜单：手指抬起时浏览器还会补一次 click，别让它顺带打开会话。
+            const pending = press.current;
+            if (pending !== null && pending.fired) {
+              press.current = null;
+              return;
+            }
+            props.onOpen(session.id);
+          }}
+          onContextMenu={(event) => {
+            if (menuItems.length === 0) return;
+            event.preventDefault();
+            openMenu(event.clientX, event.clientY);
+          }}
+          onPointerDown={(event) => {
+            if (event.pointerType !== 'touch' || menuItems.length === 0) return;
+            const { clientX, clientY } = event;
+            const timer = window.setTimeout(() => {
+              const pending = press.current;
+              if (pending !== null) pending.fired = true;
+              openMenu(clientX, clientY);
+            }, 480);
+            press.current = { timer, fired: false };
+          }}
+          onPointerUp={cancelPress}
+          onPointerCancel={cancelPress}
+          onPointerLeave={cancelPress}
         >
           <span className={`nav-dot nav-dot-${statusTone(session.status)}`} aria-hidden="true" />
           <span className={`nav-session-title${hasTitle ? '' : ' nav-session-untitled'}`}>{label}</span>
@@ -240,9 +401,28 @@ export function Sidebar(props: SidebarProps) {
             </span>
           )}
           {archived && <span className="nav-archived">{ui('已归档')}</span>}
-          <span className="nav-session-time">{formatRelative(session.updatedAt)}</span>
+          <span className="nav-session-time">{when}</span>
           {collapsed && <span className="nav-sr">{statusWord(session.status)}</span>}
         </button>
+        {collapsed && menuItems.length > 0 && (
+          // 轨道只有 56px，行里连标题都没有；右键与长按之外再给一个常显的入口，
+          // 否则十行会话在屏幕上就是十个点，没人会想到去右键。
+          <button
+            type="button"
+            className="nav-rail-more"
+            data-testid="rail-more"
+            aria-haspopup="menu"
+            aria-label={`${ui('会话操作')}：${label}`}
+            title={ui('会话操作')}
+            onClick={(event) => {
+              event.stopPropagation();
+              const rect = event.currentTarget.getBoundingClientRect();
+              openMenu(rect.right + 4, rect.bottom + 4);
+            }}
+          >
+            ⋯
+          </button>
+        )}
         {!collapsed && (
           <span className="nav-row-actions">
             {props.onTogglePin !== undefined && (
@@ -324,6 +504,70 @@ export function Sidebar(props: SidebarProps) {
           </span>
         </button>
       </div>
+
+      {props.onPickWorkspace !== undefined && (
+        <div className="nav-workspace-block" data-testid="nav-workspace">
+          <button
+            type="button"
+            className={`nav-workspace-switch${props.workspace === undefined || props.workspace === '' ? ' is-empty' : ''}`}
+            data-testid="nav-workspace-pick"
+            title={
+              props.workspacePicking === true
+                ? ui('正在等待系统文件夹对话框')
+                : props.workspace === undefined || props.workspace === ''
+                  ? ui('选择一个文件夹作为工作区')
+                  : props.workspace
+            }
+            aria-label={
+              props.workspace === undefined || props.workspace === ''
+                ? ui('选择工作区文件夹')
+                : ui('当前工作区 {v1}，点击更换', { v1: props.workspace })
+            }
+            aria-busy={props.workspacePicking === true || undefined}
+            disabled={props.workspacePicking === true}
+            onClick={props.onPickWorkspace}
+          >
+            <span className="nav-folder" aria-hidden="true" />
+            <span className="nav-workspace-name">
+              {props.workspacePicking === true
+                ? ui('等待选择…')
+                : props.workspace === undefined || props.workspace === ''
+                  ? ui('选择文件夹')
+                  : workspaceName(props.workspace) || props.workspace}
+            </span>
+            <span className="nav-workspace-chevron" aria-hidden="true">⌄</span>
+          </button>
+          {props.workspaceError !== undefined && props.workspaceError !== null && (
+            <p className="nav-workspace-error" role="alert" title={props.workspaceError}>
+              {props.workspaceError}
+            </p>
+          )}
+          {/*
+            The other folders this column already ran in. The current one is
+            skipped: a chip that only repeats the chip above it is noise.
+          */}
+          {(props.workspaces ?? []).filter((path) => path !== props.workspace).length > 0 && (
+            <div className="nav-workspace-recent" aria-label={ui('最近使用')}>
+              {(props.workspaces ?? [])
+                .filter((path) => path !== props.workspace)
+                .slice(0, 3)
+                .map((path) => (
+                  <button
+                    key={path}
+                    type="button"
+                    className="nav-workspace-recent-chip mono"
+                    title={path}
+                    aria-label={path}
+                    data-testid="nav-workspace-recent"
+                    onClick={() => props.onChooseWorkspace?.(path)}
+                  >
+                    {workspaceName(path) || path}
+                  </button>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {!collapsed && (
         <div className="nav-taskbar">
@@ -474,6 +718,7 @@ export function Sidebar(props: SidebarProps) {
           {version === '' ? '—' : `v${version.replace(/^v/, '')}`}
         </span>
       </div>
+      {menu !== null && <SessionMenu state={menu} onClose={() => setMenu(null)} />}
     </nav>
   );
 }

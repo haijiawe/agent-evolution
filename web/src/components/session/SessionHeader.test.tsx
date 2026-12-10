@@ -205,6 +205,18 @@ describe('SessionHeader', () => {
     view.unmount();
   });
 
+  it('有宿主回调时多一个工作台入口，并只回调一次', () => {
+    const opened: string[] = [];
+    const view = render({ onOpenHost: () => opened.push('host') });
+    const tools = must<HTMLElement>(view.container, '.hs-tools');
+    expect(tools.querySelectorAll('button')).toHaveLength(8);
+    interact(() => {
+      must<HTMLButtonElement>(view.container, '[data-testid="session-open-host"]').click();
+    });
+    expect(opened).toEqual(['host']);
+    view.unmount();
+  });
+
   it('switching 时切换器禁用', () => {
     const view = render({ switching: true });
     const button = must<HTMLButtonElement>(view.container, '[data-testid="workbench-picker-button"]');

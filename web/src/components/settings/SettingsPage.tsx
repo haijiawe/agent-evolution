@@ -1,8 +1,11 @@
-// 设置页：外观、过程可见性、模型与线路、工作台、能力、沙箱与审批、环境诊断、搜索索引、关于。
+// 设置页：通用、模型与线路、智能体预设、工作台、插件、诊断与维护。
 //
-// 形状是设置工作台：左侧是 tablist，右侧一次只显示一节。这里没有改成路由，
-// 因为设置页还没有深链需求，为它加一套 hash 规则会和 App.tsx 的路由抢所有权。
-// 九节仍全部留在 DOM 里，但未选中的节带 hidden，读屏和 Tab 顺序都不会穿过它们。
+// 这个形状是照着 DSH 的设置页收拢的：DSH 把语言、外观、字号、权限、快捷键、
+// 链接打开方式、Composer Enter、会话日志、版本都放在同一个「通用」页里，只把
+// 模型、插件、智能体预设拆成独立页。Agent Evolution 不需要照抄它的每一项能力，
+// 但需要同样的分组：常用偏好集中在通用，重配置的模型单独一页，工作台与插件
+// 各自一页，智能体预设把「工作台 + 模型」存成可复用组合，诊断与索引不再和
+// 偏好混在一起。
 //
 // 三条设计约束，写在源代码里因为它们会被读者质疑：
 //
@@ -15,6 +18,9 @@
 //      有一条测试钉住「这一节里没有任何 input/select/textarea/contenteditable」。
 //   3. 读不回来的东西写「读取中…」「读不到」，不画成空态。版本来自 GET /healthz，
 //      它在 404 或断网时就是「—」，绝不按协议版本号编一个。
+//
+// 未选中的节不挂载子组件：这是从 DSH 的设置外壳学来的。以前九节全留在 DOM 里，
+// 打开设置会同时发 capabilities、doctor、index 三条读；现在只有当前节发请求。
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AgentEvolutionClient, captureToken } from '../../api/core/client';
 import { fetchHealth } from '../../api/control/health';
@@ -23,11 +29,24 @@ import type { CapabilityReport } from '../../api/control/capabilities';
 import type { ProviderReport } from '../../api/providers/providers';
 import { preferencesStore } from '../../state/preferences/preferences';
 import {
+  BUSY_ENTER_MODES,
+  LINK_OPENINGS,
+  type BusyEnter,
+  type LinkOpening,
+} from '../../state/preferences/preferences';
+import {
+  notificationPermission,
+  requestNotificationPermission,
+  type NotificationPermissionView,
+} from '../../state/preferences/notifications';
+import {
   DEFAULT_FONT_SIZES,
   FONT_ROLES,
+  MOTION_PREFERENCES,
   THEME_PREFERENCES,
   themeStore,
   type FontRole,
+  type MotionPreference,
   type ThemePreference,
 } from '../../state/preferences/theme';
 import { CapabilityLists } from './CapabilityLists';
@@ -37,9 +56,11 @@ import { PacksList } from './PacksList';
 import { ProviderSection } from './ProviderSection';
 import { SectionShell } from './SectionShell';
 import { CapabilityAdmin } from './CapabilityAdmin';
+import { AgentPresetsSection } from './AgentPresetsSection';
 import { DoctorSection } from './DoctorSection';
 import { IndexSection } from './IndexSection';
 import '../../styles/panels/settings.css';
+import '../../styles/panels/settings-morrow.css';
 import { setLocale, useLocale, t as ui } from '../../i18n';
 
 
@@ -47,13 +68,48 @@ const THEME_WORDS: Record<ThemePreference, string> = {
   light: 'settings.theme.light',
   dark: 'settings.theme.dark',
   system: 'settings.theme.system',
+  anime: 'settings.theme.anime',
 };
 
 const THEME_TEXT: Record<ThemePreference, string> = {
   light: 'settings.theme.light.hint',
   dark: 'settings.theme.dark.hint',
   system: 'settings.theme.system.hint',
+  anime: 'settings.theme.anime.hint',
 };
+
+const MOTION_WORDS: Record<MotionPreference, string> = {
+  full: 'settings.motion.full',
+  reduced: 'settings.motion.reduced',
+  off: 'settings.motion.off',
+};
+
+const MOTION_TEXT: Record<MotionPreference, string> = {
+  full: 'settings.motion.full.hint',
+  reduced: 'settings.motion.reduced.hint',
+  off: 'settings.motion.off.hint',
+};
+
+const BUSY_ENTER_WORDS: Record<BusyEnter, string> = {
+  steer: 'settings.busyEnter.steer',
+  queue: 'settings.busyEnter.queue',
+};
+
+const LINK_OPENING_WORDS: Record<LinkOpening, string> = {
+  'new-tab': 'settings.linkOpening.newTab',
+  sidebar: 'settings.linkOpening.sidebar',
+};
+
+const LINK_OPENING_HINTS: Record<LinkOpening, string> = {
+  'new-tab': 'settings.linkOpening.newTab.hint',
+  sidebar: 'settings.linkOpening.sidebar.hint',
+};
+
+function approvalLabel(mode: string): string {
+  const key = `new.approval.${mode}`;
+  const label = ui(key);
+  return label === key ? mode : label;
+}
 
 const ROLE_WORDS: Record<FontRole, string> = {
   text: 'settings.font.text',
@@ -103,22 +159,19 @@ const PROCESS_CHOICES: readonly ProcessChoice[] = [
 ];
 
 const SECTION_LINKS = [
-  { id: 'appearance', label: 'settings.section.appearance', glyph: '◐' },
-  { id: 'process', label: 'settings.section.process', glyph: '≡' },
-  { id: 'provider', label: 'settings.section.provider', glyph: '◇' },
+  { id: 'general', label: 'settings.section.general', glyph: '⚙' },
+  { id: 'models', label: 'settings.section.provider', glyph: '◇' },
+  { id: 'presets', label: 'settings.section.presets', glyph: '◈' },
   { id: 'workbenches', label: 'settings.section.workbenches', glyph: '▦' },
-  { id: 'capabilities', label: 'settings.section.capabilities', glyph: '✦' },
-  { id: 'sandbox', label: 'settings.section.sandbox', glyph: '⚿' },
-  { id: 'diagnostics', label: 'settings.section.diagnostics', glyph: '✚' },
-  { id: 'index', label: 'settings.section.index', glyph: '⌕' },
-  { id: 'about', label: 'settings.section.about', glyph: 'ⓘ' },
+  { id: 'plugins', label: 'settings.section.plugins', glyph: '✦' },
+  { id: 'maintenance', label: 'settings.section.maintenance', glyph: '✚' },
 ] as const;
 
 type SectionId = (typeof SECTION_LINKS)[number]['id'];
 
 export interface SettingsPageProps {
   /**
-   * 工作台清单。传了就用传进来的；没传就从 GET /api/workbenches 读一次，
+   * 工作台清单。传了就用传进来的；没传就在打开「工作台」时从 GET /api/workbenches 读一次，
    * 失败给消息和重试。两种来源都在页面上标明，读者分辨得出这是谁说的事实。
    */
   packs?: readonly WorkbenchInfo[];
@@ -133,6 +186,12 @@ export interface SettingsPageProps {
   packsError?: string | null;
   /** 外面那份清单的重试入口；不传就画成一个没有按钮的错误。 */
   onRetryPacks?(): void;
+  /** 打开现有的快捷键速查弹窗；不传就不画这个入口，避免假按钮。 */
+  onOpenShortcuts?(): void;
+  /** 服务端允许的审批模式；只用于新会话默认值的下拉，不做运行时放宽。 */
+  approvals?: readonly string[];
+  /** 服务端默认审批模式；只作为下拉里的提示。 */
+  defaultApprove?: string;
   onBack?(): void;
 }
 
@@ -173,7 +232,15 @@ function readToken(): string {
   }
 }
 
-export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: SettingsPageProps) {
+export function SettingsPage({
+  packs,
+  packsError,
+  onRetryPacks,
+  onOpenShortcuts,
+  approvals = [],
+  defaultApprove = '',
+  onBack,
+}: SettingsPageProps) {
   // 与 main.tsx 启动时用的是同一个 store：两个实例会在系统亮暗变化时互相覆盖。
   const theme = themeStore();
   const state = useSyncExternalStore(theme.subscribe, theme.get, theme.get);
@@ -192,9 +259,12 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
   const [providers, setProviders] = useState<ProvidersState>({ report: null, loading: true, error: null });
   const [providersSeq, setProvidersSeq] = useState(0);
 
-  // 版本没有「重试」按钮：它只影响这一节的一行字，读不到就写「读不到」，
+  // 版本没有「重试」按钮：它只影响通用页「关于」里的一行字，读不到就写「读不到」，
   // 所以这里没有序号——加一个永远不会被调的 setState 只是噪音。
   const [health, setHealth] = useState<HealthState>({ health: null, loading: true, error: null });
+
+  const [activeSection, setActiveSection] = useState<SectionId>('general');
+  const [notifyNotice, setNotifyNotice] = useState<string | null>(null);
 
   // 一个客户端给两种读（工作台、能力）用，整个页面生命周期只建一次——token 来自地址栏，
   // 这个页面里它不会变，所以不需要「重建」。过期应答由各处的 live 标志与序号拦掉：
@@ -206,7 +276,7 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
   };
 
   useEffect(() => {
-    if (packs !== undefined) return;
+    if (packs !== undefined || (activeSection !== 'workbenches' && activeSection !== 'presets')) return;
     let live = true;
     setCatalog((current) => ({ ...current, loading: true, error: null }));
     clientFor()
@@ -225,11 +295,12 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
     return () => {
       live = false;
     };
-    // packs 只是「传没传」这一个开关，内容变了不需要重读。
+    // packs 只是「传没传」这一个开关，内容变了不需要重读；activeSection 决定什么时候开始读。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [packs === undefined, catalogSeq]);
+  }, [packs === undefined, catalogSeq, activeSection]);
 
   useEffect(() => {
+    if (activeSection !== 'plugins') return;
     let live = true;
     setReport((current) => ({ ...current, loading: true, error: null }));
     clientFor()
@@ -248,7 +319,7 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
     return () => {
       live = false;
     };
-  }, [reportSeq]);
+  }, [activeSection, reportSeq]);
 
   useEffect(() => {
     let live = true;
@@ -268,7 +339,6 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
     };
   }, []);
 
-  const [activeSection, setActiveSection] = useState<SectionId>('appearance');
   const navRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -288,15 +358,15 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
     };
   }, []);
 
-  // 切分类回到顶部，避免从高的「外观」切到矮的「关于」时继承上一个滚动位置。
+  // 切分类回到顶部，避免从高的「通用」切到矮的「工作台」时继承上一个滚动位置。
   useEffect(() => {
     if (panelRef.current !== null) panelRef.current.scrollTop = 0;
   }, [activeSection]);
 
-  // 线路是进程级快照，但只在第一次打开这一节时读：默认页不必为一个没看的面板
+  // 线路是进程级快照，但只在第一次打开「模型与线路」时读：默认页不必为一个没看的面板
   // 发请求。每次重新进入都重读，因为设置页关掉再打开可能已经重启过进程。
   useEffect(() => {
-    if (activeSection !== 'provider') return;
+    if (activeSection !== 'models') return;
     let live = true;
     setProviders((current) => ({ ...current, loading: true, error: null }));
     clientFor()
@@ -380,6 +450,34 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
   };
 
   const shownPacks = packs ?? catalog.packs;
+  const shownPacksLoading = packs === undefined && catalog.loading;
+  const shownPacksError = packs === undefined ? catalog.error : packsError ?? null;
+  const retryShownPacks = (): void => {
+    if (packs !== undefined) onRetryPacks?.();
+    else setCatalogSeq((n) => n + 1);
+  };
+
+  const notificationStatus: NotificationPermissionView = notificationPermission();
+  const toggleNotify = async (kind: 'complete' | 'approval', next: boolean): Promise<void> => {
+    if (!next) {
+      preferences.setNotify(kind, false);
+      setNotifyNotice(null);
+      return;
+    }
+    const permission = await requestNotificationPermission();
+    if (permission !== 'granted') {
+      setNotifyNotice(
+        permission === 'unsupported'
+          ? ui('settings.notify.unsupported')
+          : ui('settings.notify.denied'),
+      );
+      return;
+    }
+    preferences.setNotify(kind, true);
+    setNotifyNotice(null);
+  };
+
+  const newDefaults = prefs.newSession;
 
   return (
     <div
@@ -441,286 +539,489 @@ export function SettingsPage({ packs, packsError, onRetryPacks, onBack }: Settin
                 {ui(link.label)}
               </button>
             ))}
+            <div className="settings-nav-foot" aria-hidden="true">
+              <span className={`settings-nav-foot-dot is-${state.preference}`} />
+              <span>{ui(THEME_WORDS[state.preference])}</span>
+            </div>
           </nav>
 
           <div className="settings-panel" ref={panelRef}>
             <SectionShell
-              id="appearance"
-              title={ui('ui.09b58aa342')}
-              lead={ui('ui.4f3251b097')}
-              active={activeSection === 'appearance'}
+              id="general"
+              title={ui('settings.section.general')}
+              lead={ui('settings.general.lead')}
+              active={activeSection === 'general'}
             >
-            <div className="settings-row">
-              <span className="settings-label" id="settings-theme-label">{ui('ui.e848ddd482')}</span>
-              <div className="settings-choices" role="radiogroup" aria-labelledby="settings-theme-label">
-                {THEME_PREFERENCES.map((preference) => (
-                  <button
-                    key={preference}
-                    type="button"
-                    role="radio"
-                    aria-checked={state.preference === preference}
-                    className="button button-ghost settings-choice"
-                    data-testid={`theme-${preference}`}
-                    title={ui(THEME_TEXT[preference])}
-                    onClick={() => {
-                      theme.setPreference(preference);
-                    }}
-                  >
-                    {ui(THEME_WORDS[preference])}
-                  </button>
-                ))}
-              </div>
-            </div>
+              <section className="settings-general-block" aria-labelledby="settings-general-appearance-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-appearance-title">{ui('settings.general.appearance')}</h3>
+                  <p>{ui('settings.general.appearanceHint')}</p>
+                </div>
 
-            <div className="settings-row">
-              <span className="settings-label" id="settings-language-label">
-                {ui('settings.language')}
-              </span>
-              <div className="settings-choices" role="radiogroup" aria-labelledby="settings-language-label">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={locale === 'zh'}
-                  className="button button-ghost settings-choice"
-                  data-testid="locale-zh"
-                  onClick={() => {
-                    setLocale('zh');
-                  }}
-                >
-                  {ui('settings.language.zh')}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={locale === 'en'}
-                  className="button button-ghost settings-choice"
-                  data-testid="locale-en"
-                  onClick={() => {
-                    setLocale('en');
-                  }}
-                >
-                  {ui('settings.language.en')}
-                </button>
-              </div>
-            </div>
-
-            <div data-testid="settings-font-sizes">
-              {FONT_ROLES.map((role) => (
-                <FontSizeRow
-                  key={role}
-                  role={role}
-                  label={ui(ROLE_WORDS[role])}
-                  hint={ui(ROLE_HINTS[role])}
-                  sample={ui(ROLE_SAMPLE[role])}
-                  value={state.fontSizes[role]}
-                  defaultValue={DEFAULT_FONT_SIZES[role]}
-                  onChange={(px) => {
-                    theme.setFontSize(role, px);
-                  }}
-                  onReset={() => {
-                    theme.setFontSize(role, DEFAULT_FONT_SIZES[role]);
-                  }}
-                />
-              ))}
-            </div>
-
-            <p className="settings-note" role="note" data-testid="settings-font-coverage">{ui('ui.99b77f39be')}<code className="settings-pack-code">--agent-evolution-font-size-*</code>{ui('ui.5141ce6edb')}{' '}
-              <code className="settings-pack-code">web/src/styles/base/typography.css</code>{ui('ui.15611b7e19')}</p>
-
-            <div className="settings-row settings-row-actions">
-              <button
-                type="button"
-                className="button"
-                data-testid="settings-reset"
-                onClick={() => {
-                  theme.reset();
-                }}
-              >{ui('ui.65055bb8db')}</button>
-              <span className="muted">{ui('ui.5b2bee2cb6')}</span>
-            </div>
-          </SectionShell>
-
-          <SectionShell
-            id="process"
-            title={ui('ui.8bfc07941b')}
-            lead={ui('ui.28509b90d0')}
-            active={activeSection === 'process'}
-          >
-            <div className="settings-cards" role="radiogroup" aria-labelledby="settings-process-title">
-              {PROCESS_CHOICES.map((choice) => (
-                <ChoiceCard
-                  key={choice.detail}
-                  title={ui(choice.title)}
-                  body={ui(choice.body)}
-                  checked={prefs.process === choice.detail}
-                  testId={choice.testId}
-                  badge={
-                    choice.detail === 'standard' ? <span className="settings-badge">{ui('ui.c8d09cf955')}</span> : undefined
-                  }
-                  onChoose={() => {
-                    preferences.setProcess(choice.detail);
-                  }}
-                />
-              ))}
-            </div>
-          </SectionShell>
-
-          <SectionShell
-            id="provider"
-            title={ui('settings.section.provider')}
-            lead={ui('settings.provider.lead')}
-            active={activeSection === 'provider'}
-          >
-            <ProviderSection
-              report={providers.report}
-              loading={providers.loading}
-              error={providers.error}
-              writer={clientFor()}
-              models={() => clientFor().providerModels()}
-              onRetry={() => {
-                setProvidersSeq((value) => value + 1);
-              }}
-            />
-          </SectionShell>
-
-          <SectionShell
-            id="workbenches"
-            title={ui('ui.8483cd2b08')}
-            lead={ui('ui.28747b7434')}
-            active={activeSection === 'workbenches'}
-          >
-            <p className="settings-callout" data-testid="settings-packs-not-a-switch">{ui('ui.25f5de6108')}</p>
-            {packs !== undefined ? (
-              // 外面传了清单：读的就是那一份，并明说是谁给的——读者要能分辨这是谁说的事实。
-              // 空清单 + 有原因 = 读不出来，不是「一个都没有」；这两种必须分开画。
-              packs.length === 0 && packsError ? (
-                <div className="settings-readonly" role="alert" data-testid="settings-packs-error">
-                  <p className="settings-note">{ui('ui.5710634c20')}{packsError}</p>
-                  {onRetryPacks === undefined ? null : (
-                    <div>
+                <div className="settings-row settings-row-theme">
+                  <span className="settings-label" id="settings-theme-label">{ui('ui.e848ddd482')}</span>
+                  <div className="settings-choices settings-choices-theme" role="radiogroup" aria-labelledby="settings-theme-label">
+                    {THEME_PREFERENCES.map((preference) => (
                       <button
+                        key={preference}
                         type="button"
-                        className="button"
-                        data-testid="settings-packs-retry"
-                        onClick={onRetryPacks}
-                      >{ui('ui.e2d53a6d3a')}</button>
-                    </div>
+                        role="radio"
+                        aria-checked={state.preference === preference}
+                        className="button button-ghost settings-choice"
+                        data-testid={`theme-${preference}`}
+                        onClick={() => {
+                          theme.setPreference(preference);
+                        }}
+                      >
+                        {ui(THEME_WORDS[preference])}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="settings-note settings-theme-note" data-testid="theme-hint">
+                  {ui(THEME_TEXT[state.preference])}
+                </p>
+
+                <div className="settings-row">
+                  <span className="settings-label" id="settings-motion-label">{ui('settings.motion')}</span>
+                  <div className="settings-choices" role="radiogroup" aria-labelledby="settings-motion-label">
+                    {MOTION_PREFERENCES.map((motion) => (
+                      <button
+                        key={motion}
+                        type="button"
+                        role="radio"
+                        aria-checked={state.motion === motion}
+                        className="button button-ghost settings-choice"
+                        data-testid={`motion-${motion}`}
+                        onClick={() => {
+                          theme.setMotion(motion);
+                        }}
+                      >
+                        {ui(MOTION_WORDS[motion])}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="settings-note" data-testid="motion-hint">{ui(MOTION_TEXT[state.motion])}</p>
+
+                <div className="settings-row">
+                  <span className="settings-label" id="settings-language-label">
+                    {ui('settings.language')}
+                  </span>
+                  <div className="settings-choices" role="radiogroup" aria-labelledby="settings-language-label">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={locale === 'zh'}
+                      className="button button-ghost settings-choice"
+                      data-testid="locale-zh"
+                      onClick={() => {
+                        setLocale('zh');
+                      }}
+                    >
+                      {ui('settings.language.zh')}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={locale === 'en'}
+                      className="button button-ghost settings-choice"
+                      data-testid="locale-en"
+                      onClick={() => {
+                        setLocale('en');
+                      }}
+                    >
+                      {ui('settings.language.en')}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="settings-general-block" aria-labelledby="settings-general-font-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-font-title">{ui('settings.font.group')}</h3>
+                  <p>{ui('settings.font.groupHint')}</p>
+                </div>
+
+                <div data-testid="settings-font-sizes">
+                  {FONT_ROLES.map((role) => (
+                    <FontSizeRow
+                      key={role}
+                      role={role}
+                      label={ui(ROLE_WORDS[role])}
+                      hint={ui(ROLE_HINTS[role])}
+                      sample={ui(ROLE_SAMPLE[role])}
+                      value={state.fontSizes[role]}
+                      defaultValue={DEFAULT_FONT_SIZES[role]}
+                      onChange={(px) => {
+                        theme.setFontSize(role, px);
+                      }}
+                      onReset={() => {
+                        theme.setFontSize(role, DEFAULT_FONT_SIZES[role]);
+                      }}
+                    />
+                  ))}
+                </div>
+
+                <p className="settings-note" role="note" data-testid="settings-font-coverage">{ui('ui.99b77f39be')}<code className="settings-pack-code">--agent-evolution-font-size-*</code>{ui('ui.5141ce6edb')}{' '}
+                  <code className="settings-pack-code">web/src/styles/base/typography.css</code>{ui('ui.15611b7e19')}</p>
+              </section>
+
+              <section className="settings-general-block" aria-labelledby="settings-general-conversation-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-conversation-title">{ui('settings.general.conversation')}</h3>
+                  <p>{ui('settings.general.conversationHint')}</p>
+                </div>
+                <div className="settings-cards" role="radiogroup" aria-labelledby="settings-general-conversation-title">
+                  {PROCESS_CHOICES.map((choice) => (
+                    <ChoiceCard
+                      key={choice.detail}
+                      title={ui(choice.title)}
+                      body={ui(choice.body)}
+                      checked={prefs.process === choice.detail}
+                      testId={choice.testId}
+                      badge={
+                        choice.detail === 'standard' ? <span className="settings-badge">{ui('ui.c8d09cf955')}</span> : undefined
+                      }
+                      onChoose={() => {
+                        preferences.setProcess(choice.detail);
+                      }}
+                    />
+                  ))}
+                </div>
+
+                <div className="settings-row settings-row-wrap">
+                  <span className="settings-label" id="settings-busy-enter-label">{ui('settings.busyEnter')}</span>
+                  <div className="settings-choices" role="radiogroup" aria-labelledby="settings-busy-enter-label">
+                    {BUSY_ENTER_MODES.map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={prefs.busyEnter === mode}
+                        className="button button-ghost settings-choice"
+                        data-testid={`busy-enter-${mode}`}
+                        onClick={() => {
+                          preferences.setBusyEnter(mode);
+                        }}
+                      >
+                        {ui(BUSY_ENTER_WORDS[mode])}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="settings-note">{ui(`settings.busyEnter.${prefs.busyEnter}.hint`)}</p>
+
+                <div className="settings-row settings-row-wrap">
+                  <span className="settings-label" id="settings-link-opening-label">{ui('settings.linkOpening')}</span>
+                  <div className="settings-choices" role="radiogroup" aria-labelledby="settings-link-opening-label">
+                    {LINK_OPENINGS.map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={prefs.linkOpening === mode}
+                        className="button button-ghost settings-choice"
+                        data-testid={`link-opening-${mode}`}
+                        onClick={() => {
+                          preferences.setLinkOpening(mode);
+                        }}
+                      >
+                        {ui(LINK_OPENING_WORDS[mode])}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="settings-note">{ui(LINK_OPENING_HINTS[prefs.linkOpening])}</p>
+              </section>
+
+              <section className="settings-general-block" aria-labelledby="settings-general-attention-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-attention-title">{ui('settings.general.attention')}</h3>
+                </div>
+
+                <div className="settings-check-row">
+                  <label className="settings-check">
+                    <input
+                      type="checkbox"
+                      data-testid="notify-complete"
+                      checked={prefs.notifyOnComplete}
+                      disabled={notificationStatus === 'unsupported'}
+                      onChange={(event) => {
+                        void toggleNotify('complete', event.currentTarget.checked);
+                      }}
+                    />
+                    <span>
+                      <strong>{ui('settings.notify.complete')}</strong>
+                      <small>{ui('settings.notify.complete.hint')}</small>
+                    </span>
+                  </label>
+                  <label className="settings-check">
+                    <input
+                      type="checkbox"
+                      data-testid="notify-approval"
+                      checked={prefs.notifyOnApproval}
+                      disabled={notificationStatus === 'unsupported'}
+                      onChange={(event) => {
+                        void toggleNotify('approval', event.currentTarget.checked);
+                      }}
+                    />
+                    <span>
+                      <strong>{ui('settings.notify.approval')}</strong>
+                      <small>{ui('settings.notify.approval.hint')}</small>
+                    </span>
+                  </label>
+                </div>
+                <p className="settings-note" role="status" data-testid="notify-status">
+                  {notifyNotice
+                    ?? (notificationStatus === 'unsupported'
+                      ? ui('settings.notify.unsupported')
+                      : notificationStatus === 'denied'
+                        ? ui('settings.notify.denied')
+                        : notificationStatus === 'granted'
+                          ? ui('settings.notify.granted')
+                          : ui('settings.notify.notRequested'))}
+                </p>
+
+                <div className="settings-row settings-row-actions">
+                  <span className="settings-row-copy">
+                    <span className="settings-label" id="settings-shortcuts-label">{ui('settings.shortcuts')}</span>
+                    <span className="settings-note">{ui('settings.shortcuts.hint')}</span>
+                  </span>
+                  {onOpenShortcuts === undefined ? (
+                    <span className="muted">{ui('settings.shortcuts.unavailable')}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button"
+                      data-testid="settings-open-shortcuts"
+                      aria-describedby="settings-shortcuts-label"
+                      onClick={onOpenShortcuts}
+                    >
+                      {ui('settings.shortcuts.open')}
+                    </button>
                   )}
                 </div>
-              ) : (
-                <PacksList packs={packs} source={ui("dyn.90d98b6a10", { v1: String(packs.length) })} />
-              )
-            ) : catalog.loading && catalog.packs.length === 0 ? (
-              <p className="settings-note" data-testid="settings-packs-loading">{ui('ui.f950213ab7')}</p>
-            ) : catalog.error !== null ? (
-              <div className="settings-readonly" role="alert" data-testid="settings-packs-error">
-                <p className="settings-note">{ui('ui.5710634c20')}{catalog.error}</p>
-                <div>
-                  <button
-                    type="button"
-                    className="button"
-                    data-testid="settings-packs-retry"
-                    onClick={() => {
-                      setCatalogSeq((n) => n + 1);
-                    }}
-                  >{ui('ui.e2d53a6d3a')}</button>
+              </section>
+
+              <section className="settings-general-block" aria-labelledby="settings-general-new-session-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-new-session-title">{ui('settings.general.newSession')}</h3>
+                  <p>{ui('settings.general.newSessionHint')}</p>
                 </div>
-              </div>
-            ) : (
-              <PacksList packs={shownPacks} source={ui('ui.67a3a784ab')} />
-            )}
-          </SectionShell>
 
-          <SectionShell
-            id="capabilities"
-            title={ui('ui.eb9d53ce7f')}
-            lead={ui('ui.a321c01c53')}
-            active={activeSection === 'capabilities'}
-          >
-            <CapabilityLists
-              report={report.report}
-              loading={report.loading}
-              error={report.error}
-              onRetry={() => {
-                setReportSeq((n) => n + 1);
-              }}
-            />
-            <CapabilityAdmin client={clientFor()} />
-          </SectionShell>
+                <div className="settings-form-grid settings-form-grid-single">
+                  <label className="settings-field">
+                    <span className="settings-label">{ui('settings.newSession.approve')}</span>
+                    <select
+                      id="settings-default-approve"
+                      className="settings-select"
+                      data-testid="default-approve"
+                      value={newDefaults.approve}
+                      disabled={approvals.length === 0}
+                      onChange={(event) => {
+                        preferences.setNewSession({ approve: event.currentTarget.value });
+                      }}
+                    >
+                      <option value="">
+                        {defaultApprove === ''
+                          ? ui('settings.newSession.followServer')
+                          : ui('settings.newSession.followServerNamed', { name: approvalLabel(defaultApprove) })}
+                      </option>
+                      {newDefaults.approve !== '' && !approvals.includes(newDefaults.approve) && (
+                        <option value={newDefaults.approve}>
+                          {approvalLabel(newDefaults.approve)} · {ui('settings.newSession.missing')}
+                        </option>
+                      )}
+                      {approvals.map((mode) => (
+                        <option key={mode} value={mode}>{approvalLabel(mode)}</option>
+                      ))}
+                    </select>
+                    <small className="settings-field-hint">
+                      {approvals.length === 0
+                        ? ui('settings.newSession.approveUnavailable')
+                        : ui('settings.newSession.approveHint')}
+                    </small>
+                  </label>
+                </div>
 
-          <SectionShell
-            id="sandbox"
-            title={ui('ui.1088bdc334')}
-            lead={ui('ui.46ba82963e')}
-            active={activeSection === 'sandbox'}
-          >
-            <div className="settings-readonly settings-sandbox" data-testid="settings-sandbox-readonly">
-              <p className="settings-callout" role="note">{ui('ui.6363b31351')}</p>
-              <dl className="settings-kv">
-                <dt>
-                  <code className="settings-pack-code">--sandbox</code>
-                </dt>
-                <dd>{ui('ui.8f90f8cc95')}</dd>
-                <dt>
-                  <code className="settings-pack-code">--approve</code>
-                </dt>
-                <dd>{ui('ui.7984203bd3')}</dd>
-              </dl>
-              <div className="settings-why">
-                <h3 className="settings-why-title">{ui('ui.7d026912ae')}</h3>
-                <p className="settings-why-body">{ui('ui.2fcc6c941c')}</p>
-              </div>
-            </div>
-          </SectionShell>
-
-          <SectionShell
-            id="diagnostics"
-            title={ui('settings.section.diagnostics')}
-            lead={ui('settings.doctor.lead')}
-            active={activeSection === 'diagnostics'}
-          >
-            <DoctorSection client={clientFor()} />
-          </SectionShell>
-
-          <SectionShell
-            id="index"
-            title={ui('settings.section.index')}
-            lead={ui('settings.index.lead')}
-            active={activeSection === 'index'}
-          >
-            <IndexSection client={clientFor()} />
-          </SectionShell>
-
-          <SectionShell
-            id="about"
-            title={ui('ui.bed172efc9')}
-            lead={ui('ui.cd45a3c06b')}
-            active={activeSection === 'about'}
-          >
-            <dl className="settings-kv">
-              <dt>{ui('ui.989d1affa0')}</dt>
-              <dd>
-                {health.loading ? (
-                  <span data-testid="settings-version-loading">{ui('ui.f950213ab7')}</span>
-                ) : health.health !== null && health.health.version !== '' ? (
-                  <span data-testid="settings-version">{health.health.version}</span>
-                ) : (
-                  <span data-testid="settings-version">
-                    —{' '}
-                    <span className="muted" data-testid="settings-version-why">{ui('ui.c186ac8a42')}{health.error ?? ui("dyn.fdaf628848")}）
-                    </span>
+                <label className="settings-check settings-check-wide">
+                  <input
+                    type="checkbox"
+                    data-testid="remember-workspace"
+                    checked={newDefaults.rememberWorkspace}
+                    onChange={(event) => {
+                      preferences.setNewSession({ rememberWorkspace: event.currentTarget.checked });
+                    }}
+                  />
+                  <span>
+                    <strong>{ui('settings.newSession.rememberWorkspace')}</strong>
+                    <small>{ui('settings.newSession.rememberWorkspace.hint')}</small>
                   </span>
+                </label>
+                {newDefaults.rememberWorkspace && newDefaults.lastWorkspace !== '' && (
+                  <p className="settings-note mono" data-testid="last-workspace">
+                    {ui('settings.newSession.lastWorkspace')}{newDefaults.lastWorkspace}
+                  </p>
                 )}
-              </dd>
-              <dt>{ui('ui.3c4065adbc')}</dt>
-              <dd>{ui('ui.9b1e7e0c89')}</dd>
-              <dt>{ui('ui.cf330d7daf')}</dt>
-              <dd>{ui('ui.188d21fd15')}<code className="settings-pack-code">sessions/&lt;id&gt;.jsonl</code>{ui('ui.c4da9df3b4')}</dd>
-            </dl>
-            {health.error === null ? null : (
-              <p className="settings-note">{ui('ui.854c95279d')}</p>
-            )}
-          </SectionShell>
+                <p className="settings-note">{ui('settings.newSession.presetHint')}</p>
+              </section>
+
+              <section className="settings-general-block" aria-labelledby="settings-general-runtime-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-runtime-title">{ui('settings.general.runtime')}</h3>
+                </div>
+                <div className="settings-readonly settings-sandbox" data-testid="settings-sandbox-readonly">
+                  <p className="settings-callout" role="note">{ui('ui.6363b31351')}</p>
+                  <dl className="settings-kv">
+                    <dt>
+                      <code className="settings-pack-code">--sandbox</code>
+                    </dt>
+                    <dd>{ui('ui.8f90f8cc95')}</dd>
+                    <dt>
+                      <code className="settings-pack-code">--approve</code>
+                    </dt>
+                    <dd>{ui('ui.7984203bd3')}</dd>
+                  </dl>
+                </div>
+              </section>
+
+              <section className="settings-general-block" aria-labelledby="settings-general-about-title">
+                <div className="settings-general-head">
+                  <h3 id="settings-general-about-title">{ui('ui.bed172efc9')}</h3>
+                  <p>{ui('ui.cd45a3c06b')}</p>
+                </div>
+                <dl className="settings-kv">
+                  <dt>{ui('ui.989d1affa0')}</dt>
+                  <dd>
+                    {health.loading ? (
+                      <span data-testid="settings-version-loading">{ui('ui.f950213ab7')}</span>
+                    ) : health.health !== null && health.health.version !== '' ? (
+                      <span data-testid="settings-version">{health.health.version}</span>
+                    ) : (
+                      <span data-testid="settings-version">
+                        —{' '}
+                        <span className="muted" data-testid="settings-version-why">{ui('ui.c186ac8a42')}{health.error ?? ui("dyn.fdaf628848")}）
+                        </span>
+                      </span>
+                    )}
+                  </dd>
+                  <dt>{ui('ui.3c4065adbc')}</dt>
+                  <dd>{ui('ui.9b1e7e0c89')}</dd>
+                  <dt>{ui('ui.cf330d7daf')}</dt>
+                  <dd>{ui('ui.188d21fd15')}<code className="settings-pack-code">sessions/&lt;id&gt;.jsonl</code>{ui('ui.c4da9df3b4')}</dd>
+                </dl>
+              </section>
+            </SectionShell>
+
+            <SectionShell
+              id="models"
+              title={ui('settings.section.provider')}
+              lead={ui('settings.provider.lead')}
+              active={activeSection === 'models'}
+            >
+              <ProviderSection
+                report={providers.report}
+                loading={providers.loading}
+                error={providers.error}
+                writer={clientFor()}
+                catalog={(provider, account) =>
+                  clientFor().providerCatalog(provider, account)
+                }
+                onRetry={() => {
+                  setProvidersSeq((value) => value + 1);
+                }}
+              />
+            </SectionShell>
+
+            <SectionShell
+              id="presets"
+              title={ui('settings.section.presets')}
+              lead={ui('settings.presets.lead')}
+              active={activeSection === 'presets'}
+            >
+              <AgentPresetsSection
+                packs={shownPacks}
+                loading={shownPacksLoading}
+                error={shownPacksError}
+                onRetry={retryShownPacks}
+              />
+            </SectionShell>
+
+            <SectionShell
+              id="workbenches"
+              title={ui('settings.section.workbenches')}
+              lead={ui('settings.workbenches.lead')}
+              active={activeSection === 'workbenches'}
+            >
+              <p className="settings-callout" data-testid="settings-packs-not-a-switch">{ui('ui.25f5de6108')}</p>
+              {packs !== undefined ? (
+                // 外面传了清单：读的就是那一份，并明说是谁给的——读者要能分辨这是谁说的事实。
+                // 空清单 + 有原因 = 读不出来，不是「一个都没有」；这两种必须分开画。
+                packs.length === 0 && packsError ? (
+                  <div className="settings-readonly" role="alert" data-testid="settings-packs-error">
+                    <p className="settings-note">{ui('ui.5710634c20')}{packsError}</p>
+                    {onRetryPacks === undefined ? null : (
+                      <div>
+                        <button
+                          type="button"
+                          className="button"
+                          data-testid="settings-packs-retry"
+                          onClick={onRetryPacks}
+                        >{ui('ui.e2d53a6d3a')}</button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <PacksList packs={packs} source={ui("dyn.90d98b6a10", { v1: String(packs.length) })} />
+                )
+              ) : catalog.loading && catalog.packs.length === 0 ? (
+                <p className="settings-note" data-testid="settings-packs-loading">{ui('ui.f950213ab7')}</p>
+              ) : catalog.error !== null ? (
+                <div className="settings-readonly" role="alert" data-testid="settings-packs-error">
+                  <p className="settings-note">{ui('ui.5710634c20')}{catalog.error}</p>
+                  <div>
+                    <button
+                      type="button"
+                      className="button"
+                      data-testid="settings-packs-retry"
+                      onClick={() => {
+                        setCatalogSeq((n) => n + 1);
+                      }}
+                    >{ui('ui.e2d53a6d3a')}</button>
+                  </div>
+                </div>
+              ) : (
+                <PacksList packs={shownPacks} source={ui('ui.67a3a784ab')} />
+              )}
+            </SectionShell>
+
+            <SectionShell
+              id="plugins"
+              title={ui('settings.section.plugins')}
+              lead={ui('settings.plugins.lead')}
+              active={activeSection === 'plugins'}
+            >
+              <CapabilityLists
+                report={report.report}
+                loading={report.loading}
+                error={report.error}
+                onRetry={() => {
+                  setReportSeq((n) => n + 1);
+                }}
+              />
+              <CapabilityAdmin client={clientFor()} />
+            </SectionShell>
+
+            <SectionShell
+              id="maintenance"
+              title={ui('settings.section.maintenance')}
+              lead={ui('settings.maintenance.lead')}
+              active={activeSection === 'maintenance'}
+            >
+              <DoctorSection client={clientFor()} />
+              <IndexSection client={clientFor()} />
+            </SectionShell>
           </div>
         </div>
 

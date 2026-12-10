@@ -1,0 +1,466 @@
+/* 设置弹层的 Morrow 深海皮肤。
+ *
+ * SettingsPage 原来只读旧壳的语义变量（--bg-raised、--border、--text-muted、
+ * --ui-radius-*…）。这里只加一层别名和少量覆盖，不改它的结构：对话框仍是
+ * fixed 的窗口级弹层，宿主和 #/settings 共用同一份皮肤。
+ *
+ * 由 SettingsPage 自己 import，所以 #/settings 旧路由不需要另拉宿主样式；
+ * token 一并跟进设置 chunk，避免旧路由只拿到 .morrow-root 类却没有变量。
+ */
+@import '../../morrow/shell/morrow-tokens.css';
+
+/* 这层只负责把 Morrow token 传给 SettingsPage，不再接管视口。
+   .morrow-root 本身是 fixed inset:0 的宿主根；如果原样套在设置弹层外，
+   会在视觉上盖住底下的会话，看起来像“设置换了一页”而不是模态。
+   display:contents 让它不生成盒子，弹层仍是窗口级 fixed 遮罩。 */
+.morrow-root.mo-settings-theme {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  display: contents;
+  min-height: 0;
+  overflow: visible;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
+.mo-settings-theme {
+  color: var(--text);
+  font-family: var(--font-ui);
+  --bg: var(--surface);
+  --bg-raised: var(--surface-hover);
+  --bg-sunken: var(--surface-inset);
+  --border: var(--line);
+  --border-strong: var(--line-strong);
+  --border-subtle: var(--line);
+  --text-muted: var(--text-2);
+  --accent: var(--gold);
+  --bad: var(--danger);
+  --good: var(--patina);
+  --warn: var(--amber);
+  --danger: var(--rust);
+  --mono: var(--font-code);
+  --shadow-dialog: var(--shadow-float);
+  --ui-radius-lg: var(--r-lg);
+  --ui-radius-md: var(--r-md);
+  --ui-radius-sm: var(--r-sm);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog {
+  border-color: var(--line-strong);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+/* 二次元：遮罩直接用星海插画，对话框是深蓝舷窗；正文区仍是实色 surface。
+   插画和星空各占一层负 z-index，慢速漂移/呼吸，对话框始终在最上面。 */
+html[data-theme='anime'] .settings-layer {
+  isolation: isolate;
+  overflow: hidden;
+  background-color: var(--scrim);
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-theme='anime'] .settings-layer::before {
+  content: '';
+  position: absolute;
+  inset: -3%;
+  z-index: -2;
+  background-image:
+    linear-gradient(180deg, rgba(2, 6, 18, 0.24) 0%, rgba(2, 6, 18, 0.66) 100%),
+    var(--star-sea-art);
+  background-position: center, center;
+  background-size: auto, cover;
+  background-repeat: no-repeat, no-repeat;
+  animation:
+    star-sea-art-drift 34s ease-in-out infinite alternate,
+    star-sea-reveal 0.8s ease-out both;
+  will-change: transform;
+  pointer-events: none;
+}
+
+html[data-theme='anime'] .settings-layer::after {
+  content: '';
+  position: absolute;
+  inset: -4%;
+  z-index: -1;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.58) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.42) 0 1px, transparent 1.9px);
+  background-position: 0 0, 60px 80px;
+  background-size: 190px 160px, 310px 270px;
+  background-repeat: repeat, repeat;
+  opacity: 0.5;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 95%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 95%);
+  animation:
+    star-sea-star-twinkle 7s ease-in-out infinite alternate,
+    star-sea-star-drift 72s linear infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+/* 设置是覆盖全屏的模态层，底下的星海只作为静态背景透出来。
+   暂停底层装饰动画，避免“设置层 + 底页”两套全屏合成同时逐帧跑。 */
+body:has(.settings-layer) .frame::before,
+body:has(.settings-layer) .frame::after,
+body:has(.settings-layer) .mo-host-center::before,
+body:has(.settings-layer) .mo-host-center::after,
+body:has(.settings-layer) .mo-host-right::before,
+body:has(.settings-layer) .mo-host-right::after {
+  animation-play-state: paused;
+}
+
+/* 设置层是全屏星海插画，底下的工作台/旧壳已被完全盖住。
+   直接从合成树里移除，避免“看不见的页面”继续占满屏图层。 */
+body:has(.settings-layer) .frame,
+body:has(.settings-layer) .mo-host {
+  visibility: hidden;
+}
+
+html[data-theme='anime'] .mo-settings-theme .settings-layer .settings-dialog {
+  position: relative;
+  z-index: 1;
+  background-color: #0a1428;
+  background-image:
+    radial-gradient(680px 280px at 90% -16%, rgba(127, 231, 255, 0.16), transparent 70%),
+    radial-gradient(520px 300px at 0% 112%, rgba(118, 78, 255, 0.13), transparent 70%);
+  box-shadow:
+    0 0 0 1px rgba(127, 231, 255, 0.05),
+    0 34px 90px rgba(0, 0, 0, 0.56),
+    0 0 70px rgba(80, 190, 255, 0.08);
+}
+
+html[data-theme='anime'] .mo-settings-theme .settings-layer .settings-dialog-head,
+html[data-theme='anime'] .mo-settings-theme .settings-layer .settings-dialog-foot {
+  background-color: #0a1428;
+  background-image: linear-gradient(90deg, transparent, rgba(127, 231, 255, 0.24) 50%, transparent);
+  background-repeat: no-repeat;
+  background-size: 100% 1px;
+  background-position: 0 100%;
+}
+
+html[data-theme='anime'] .mo-settings-theme .settings-layer .settings-dialog-head {
+  background-position: 0 100%;
+}
+
+html[data-theme='anime'] .mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true'] {
+  border-color: rgba(127, 231, 255, 0.3);
+  background: rgba(127, 231, 255, 0.1);
+  color: var(--gold-bright);
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-close {
+  border-color: var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+  color: var(--text-2);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-close:hover {
+  border-color: var(--gold);
+  background: var(--surface-hover);
+  color: var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-head,
+.mo-settings-theme .settings-layer .settings-dialog-foot {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.mo-settings-theme .settings-layer .settings-nav {
+  border-right-color: var(--line);
+  background: var(--surface-inset);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link {
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* 旧 console 皮肤把选中项做成奶油白底 + 铜色左线；统一成深海底 + 金色。
+   选择器带 .settings-layer 是为了压过 console.css 里同名的 0,2,0 规则。 */
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true'] {
+  border-color: var(--line-strong);
+  background: var(--surface-active);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true']::before {
+  display: none;
+}
+
+.mo-settings-theme .settings-layer .settings-nav-glyph {
+  color: var(--text-3);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true'] .settings-nav-glyph {
+  color: var(--gold);
+}
+
+/* 选中项本身已经有底色和左侧金线，键盘焦点不再叠一圈 teal 描边，
+   否则刚打开设置时会出现“两个选中项”的错觉。 */
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true']:focus-visible {
+  outline: none;
+}
+
+.mo-settings-theme .settings-layer .settings-panel {
+  background: var(--surface);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(127, 231, 255, 0.28) transparent;
+}
+
+.mo-settings-theme .settings-layer .settings-panel::-webkit-scrollbar,
+.mo-settings-theme .settings-layer .settings-nav::-webkit-scrollbar {
+  width: 8px;
+}
+
+.mo-settings-theme .settings-layer .settings-panel::-webkit-scrollbar-track,
+.mo-settings-theme .settings-layer .settings-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mo-settings-theme .settings-layer .settings-panel::-webkit-scrollbar-thumb,
+.mo-settings-theme .settings-layer .settings-nav::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(127, 231, 255, 0.28);
+  background-clip: padding-box;
+}
+
+.mo-settings-theme .settings-layer .settings-panel::-webkit-scrollbar-thumb:hover,
+.mo-settings-theme .settings-layer .settings-nav::-webkit-scrollbar-thumb:hover {
+  background: rgba(127, 231, 255, 0.48);
+  background-clip: padding-box;
+}
+
+.mo-settings-theme .settings-layer .settings-section h2,
+.mo-settings-theme .settings-layer .settings-section-title {
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .settings-card,
+.mo-settings-theme .settings-layer .settings-section {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+/* Morrow 的 .morrow-root button 会把所有按钮的 padding/border 归零。设置页
+   的 .button / .settings-card 依赖旧壳的按压面积，这里把它们恢复成深海样式，
+   避免主题化之后选择项和卡片只剩一行字可点。 */
+.mo-settings-theme .settings-layer .button {
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-hover);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  box-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.mo-settings-theme .settings-layer .button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-active);
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .button-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.mo-settings-theme .settings-layer .button-ghost:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice {
+  transition: none;
+}
+
+/* 二次元选项自带一个漫画网点色环，未选中也能看出它不是普通亮暗色。 */
+.mo-settings-theme .settings-layer [data-testid='theme-anime'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mo-settings-theme .settings-layer [data-testid='theme-anime']::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: conic-gradient(#7fe7ff, #b69bff, #ffd27a, #7fe7ff);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  animation: star-sea-theme-dot 5.5s ease-in-out infinite;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[aria-checked='true'],
+.mo-settings-theme .settings-layer .button.settings-choice[aria-checked='true']:hover:not(:disabled) {
+  border-color: var(--gold);
+  background: transparent;
+  color: var(--gold);
+}
+
+/* 四张主题卡各自带一小块场景：浅色是暖纸，深色是夜窗，跟随系统把两种
+   底色斜着拼在一起，二次元直接截一张星海插画。卡面先让人看出气质，
+   文字只做署名。 */
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-'] {
+  --theme-ink: #eef7ff;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  min-height: 70px;
+  padding: 10px 12px;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid rgba(210, 235, 255, 0.18);
+  border-radius: 12px;
+  background: #0d1728;
+  color: var(--theme-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: left;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
+  transition: border-color 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-']:hover:not(:disabled) {
+  border-color: rgba(210, 235, 255, 0.4);
+  filter: brightness(1.06) saturate(1.04);
+}
+
+/* 每个预览左上角三点，像一张缩小的窗口，不是第二套图标。 */
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-']::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  left: 12px;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.55;
+  box-shadow: 8px 0 currentColor, 16px 0 currentColor;
+  animation: none;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid='theme-light'] {
+  --theme-ink: #322d26;
+  border-color: rgba(50, 45, 36, 0.16);
+  background:
+    radial-gradient(110% 120% at 88% 8%, rgba(255, 255, 255, 0.95), transparent 45%),
+    linear-gradient(135deg, #fbf7ee 0%, #e7dccb 100%);
+  text-shadow: none;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid='theme-dark'] {
+  background:
+    radial-gradient(95% 120% at 84% 4%, rgba(112, 158, 202, 0.2), transparent 52%),
+    linear-gradient(135deg, #1b293c 0%, #070b12 100%);
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid='theme-system'] {
+  --theme-ink: #1b2430;
+  background:
+    linear-gradient(112deg, #f3ede2 0 49.4%, #0c1422 50.6% 100%),
+    #0c1422;
+  text-shadow: none;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid='theme-anime'] {
+  background-image:
+    linear-gradient(180deg, rgba(4, 10, 24, 0.08) 0%, rgba(4, 10, 24, 0.76) 100%),
+    url('../../assets/star-sea-night.jpg');
+  background-position: 50% 44%;
+  background-size: cover;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-'][aria-checked='true'],
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-'][aria-checked='true']:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--theme-ink);
+  box-shadow:
+    0 0 0 1px var(--gold),
+    0 0 0 4px rgba(127, 231, 255, 0.08),
+    0 12px 26px rgba(0, 0, 0, 0.26);
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-'][aria-checked='true']::after {
+  content: '✓';
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  display: grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #06111e;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: none;
+}
+
+.mo-settings-theme .settings-layer .settings-theme-note {
+  border-left-color: var(--gold);
+  background: linear-gradient(90deg, rgba(127, 231, 255, 0.08), transparent 78%);
+  color: var(--text-2);
+}
+
+.mo-settings-theme .settings-layer .settings-group-title {
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .settings-group-note {
+  color: var(--text-3);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-foot {
+  border-top-color: var(--line);
+  color: var(--text-3);
+}
+
+.mo-settings-theme .settings-layer .settings-card {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+.mo-settings-theme .settings-layer .settings-card-select:hover {
+  border-color: var(--line-strong);
+}
+
+.mo-settings-theme .settings-layer .settings-card[aria-checked='true'],
+.mo-settings-theme .settings-layer .settings-card[aria-pressed='true'] {
+  border-color: var(--gold);
+  box-shadow: inset 0 0 0 1px var(--gold);
+}

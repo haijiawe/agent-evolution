@@ -32,7 +32,7 @@ import type { ChatStoreState } from '../../vendor/chat/contract/store';
 import { ChatFlowEntry } from './ChatFlow';
 import { emptyStateOf } from './Transcript';
 import { loadImage, renderFactorySlot, t, useGroupAction, usePresentation } from './chatSeats';
-import { Markdown, setFileLinkOpener } from '../ui/Markdown';
+import { Markdown, setExternalLinkOpener, setFileLinkOpener } from '../ui/Markdown';
 import '../../styles/chat/transcript.css';
 import '../../styles/chat/chat.css';
 import { collapsedProcessText, t as tx } from '../../i18n';
@@ -81,6 +81,11 @@ export interface ChatViewHostProps {
   /** 从某条消息所在回合分叉；未接线时按钮隐藏为不可用。 */
   onForkAt?: (seq: number) => void;
   /**
+   * 正文里的 HTTP(S) 链接。返回 true 表示应用已经打开它（例如右栏浏览器），
+   * Markdown 会阻止默认的新标签页；返回 false 或未接线时保持浏览器默认行为。
+   */
+  onOpenExternalLink?: (url: string) => boolean;
+  /**
    * 执行页发来的一次“在聊天中查看”请求。
    *
    * `requestId` 是单调递增的请求号：同一条日志被点两次也要再定位一次，
@@ -92,6 +97,7 @@ export interface ChatViewHostProps {
 export function ChatViewHost({
   sessionId, rows, rowKeys, emptyHint, detail, running, connecting, cwd, turnChanges, onOpenChanges,
   hasOlder = false, loadingOlder = false, historyError = null, onLoadOlder, onForkAt, focusSeq,
+  onOpenExternalLink,
 }: ChatViewHostProps) {
   const store = preferencesStore();
   const preferred = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot).process;
@@ -152,6 +158,12 @@ export function ChatViewHost({
     setFileLinkOpener((path) => openInWorkbench({ sessionId, path }));
     return () => { setFileLinkOpener(null); };
   }, [sessionId]);
+
+  // 外链的去向是用户偏好，由 App 决定；这里只把 Markdown 的点击接过去。
+  useEffect(() => {
+    setExternalLinkOpener(onOpenExternalLink ?? null);
+    return () => { setExternalLinkOpener(null); };
+  }, [onOpenExternalLink]);
 
   const scroll = useMemo(() => ({
     save: (position: ChatScrollPosition | null) => { writeChatScroll(sessionId, position); },

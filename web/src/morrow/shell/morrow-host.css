@@ -1,0 +1,1115 @@
+/* React 宿主壳 —— 固定左栏/中列 + 可停靠右栏/底栏。
+ *
+ * 只作用于 .mo-host 内部；根节点带 .morrow-root，因此颜色、字体、滚动条全部
+ * 沿用 Morrow 的 token。面板自己的标题栏在宿主里隐藏（标签已经承担标题），
+ * 面板内容仍由原组件负责。
+ */
+
+.mo-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--bg);
+  background-image: var(--glow), var(--vignette);
+}
+
+.mo-host > .titlebar {
+  flex: 0 0 auto;
+}
+
+.mo-host-body {
+  position: relative;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: var(--mo-host-left) minmax(0, 1fr) var(--mo-host-right);
+  grid-template-rows: minmax(0, 1fr) var(--mo-host-bottom);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ---- left rail ---------------------------------------------------------- */
+
+.mo-host-left {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+
+.mo-host-left .sidebar {
+  width: 100%;
+  height: 100%;
+  border-right: 0;
+}
+
+/* ---- center ------------------------------------------------------------- */
+
+.mo-host-center {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--bg);
+  background-image: var(--glow);
+  /* clip, not hidden: hidden is still a scroll container, and a focused menu
+     input can scroll this panel and drag the toolbar off-screen. */
+  overflow: clip;
+}
+
+.mo-host-conversation {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mo-host-conversation > .app-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 失败回合与动作错误都贴在中列底部、composer 上方。宽度跟对话列一致，
+   不让一条 8px 边距的横幅横跨到右栏里去。 */
+.mo-host-retry,
+.mo-host-action-error {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 0 16px 8px;
+}
+
+.mo-host-retry .banner,
+.mo-host-action-error .banner {
+  margin: 0;
+}
+
+.mo-host-action-error .banner {
+  margin-bottom: 6px;
+}
+
+/* 宿主是深海主题，不能用 Agent Evolution 亮色主题的 banner 底色：否则
+   标题和按钮会变成浅色字压在米色底上。这里用 Morrow 自己的 surface/amber
+   令牌重新着色，只影响宿主里的这两条。 */
+.mo-host-retry .banner-warn {
+  background: color-mix(in srgb, var(--amber) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--amber) 42%, transparent);
+  color: var(--text);
+}
+
+.mo-host-retry .retry-turn-mark {
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+  color: var(--amber);
+}
+
+.mo-host-retry .retry-turn-title {
+  color: var(--text);
+}
+
+.mo-host-retry .retry-turn-note {
+  color: var(--text-2);
+}
+
+.mo-host-retry .button {
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.mo-host-retry .button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.mo-host-retry .button-primary {
+  border-color: var(--line-gold);
+  background: var(--gold);
+  color: var(--text-invert);
+}
+
+.mo-host-retry .button-primary:hover:not(:disabled) {
+  background: var(--gold-bright);
+  color: var(--text-invert);
+}
+
+.mo-host-retry .button-ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.mo-host-action-error .banner-error {
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  color: var(--text);
+}
+
+.mo-host-action-error .banner-detail {
+  color: var(--text);
+}
+
+.mo-host-action-error .link-button {
+  color: var(--gold);
+}
+
+.mo-host-conversation .app-dock {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 800px;
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* ---- host toolbar ------------------------------------------------------- */
+
+.mo-host-toolbar {
+  position: relative;
+  z-index: 12;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.mo-host-kicker {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.mo-host-presets {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mo-host-preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--text-3);
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.mo-host-preset:hover {
+  color: var(--text-2);
+  background: var(--surface-hover);
+}
+
+.mo-host-preset.is-active {
+  border-color: var(--line-gold);
+  color: var(--gold-bright);
+  background: var(--gold-ghost);
+}
+
+.mo-host-preset.is-current {
+  color: var(--text-3);
+  border-color: var(--line);
+  background: transparent;
+}
+
+.mo-host-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mo-host-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.mo-host-action:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.mo-host-count {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  color: var(--text-3);
+  background: var(--surface-active);
+  font-size: 9px;
+  line-height: 15px;
+  text-align: center;
+}
+
+.mo-host-dock-switches {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+}
+
+.mo-host-dock-switch {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--text-3);
+  background: transparent;
+  font-size: 10px;
+}
+
+.mo-host-dock-switch:hover {
+  color: var(--text-2);
+  background: var(--surface-hover);
+}
+
+.mo-host-dock-switch.is-on {
+  color: var(--gold);
+  background: var(--gold-ghost);
+}
+
+.mo-host-mobile-only {
+  display: none;
+}
+
+/* ---- panel menu --------------------------------------------------------- */
+
+.mo-host-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  padding: 0;
+  border: 0;
+  background: rgb(0 0 0 / 18%);
+}
+
+.mo-host-menu {
+  position: absolute;
+  top: 38px;
+  right: 10px;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  width: 326px;
+  max-height: min(560px, calc(100vh - 120px));
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-elev);
+  box-shadow: 0 18px 50px rgb(0 0 0 / 45%);
+}
+
+.mo-host-menu-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 4px 8px;
+}
+
+.mo-host-menu-head strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+}
+
+.mo-host-menu-hint {
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.mo-host-menu-search {
+  width: 100%;
+  height: 30px;
+  margin-bottom: 7px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  color: var(--text);
+  background: var(--bg);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.mo-host-menu-search:focus-visible {
+  outline: 1px solid var(--gold);
+  outline-offset: 1px;
+}
+
+.mo-host-menu-list {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.mo-host-menu-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 4px 0;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: 9px;
+}
+
+.mo-host-menu-foot button {
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.mo-host-menu-foot button:hover {
+  border-color: var(--line-gold);
+  color: var(--gold-bright);
+  background: var(--gold-ghost);
+}
+
+.mo-host-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+
+.mo-host-menu-row:hover {
+  border-color: var(--line);
+  background: var(--surface-hover);
+}
+
+.mo-host-menu-row.is-open {
+  color: var(--text);
+}
+
+.mo-host-menu-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  color: var(--gold);
+  font-family: var(--font-code);
+  font-size: 11px;
+}
+
+.mo-host-menu-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.mo-host-menu-label {
+  overflow: hidden;
+  color: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mo-host-menu-desc {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mo-host-menu-state {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-family: var(--font-code);
+  font-size: 12px;
+}
+
+/* ---- right / bottom docks ---------------------------------------------- */
+
+.mo-host-right,
+.mo-host-bottom {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-elev);
+  /* Handles sit half outside the panel; the stage clips its own content. */
+  overflow: visible;
+}
+
+.mo-host-right {
+  grid-column: 3;
+  grid-row: 1;
+  border-left: 1px solid var(--line);
+}
+
+.mo-host-bottom {
+  grid-column: 2 / span 2;
+  grid-row: 2;
+  border-top: 1px solid var(--line);
+}
+
+.mo-host-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  height: 34px;
+  min-height: 34px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+  scrollbar-width: none;
+}
+
+.mo-host-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.mo-host-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 190px;
+  height: 100%;
+  padding: 0 8px 0 9px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  color: var(--text-3);
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: grab;
+}
+
+.mo-host-tab:hover {
+  color: var(--text-2);
+  background: var(--surface-hover);
+}
+
+.mo-host-tab.is-active {
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: inset 0 -2px 0 var(--gold);
+}
+
+.mo-host-tab:active {
+  cursor: grabbing;
+}
+
+.mo-host-tab-glyph {
+  flex: 0 0 auto;
+  color: var(--gold);
+  font-family: var(--font-code);
+  font-size: 10px;
+}
+
+.mo-host-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mo-host-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.55;
+}
+
+.mo-host-tab-close:hover {
+  color: var(--text);
+  background: var(--surface-active);
+  opacity: 1;
+}
+
+.mo-host-tab-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  flex: 0 0 auto;
+  border: 0;
+  border-right: 1px solid var(--line);
+  color: var(--text-3);
+  background: transparent;
+  font-family: var(--font-code);
+  font-size: 15px;
+}
+
+.mo-host-tab-add:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.mo-host-panelstage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mo-host-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mo-host-panel[hidden] {
+  display: none;
+}
+
+/* 宿主已经给每个面板一条标签，面板自己的 54px 标题栏在这里是第二条标题。 */
+.mo-host-panel .mo-canvas-track {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-left: 0;
+}
+
+.mo-host-panel .mo-canvas-track > .mo-canvas-head {
+  display: none;
+}
+
+.mo-host-panel .mo-canvas-body {
+  padding: 10px 12px;
+}
+
+/* 宿主标签已经写着「终端」，TerminalPanel 里再写一遍只会挤掉一行日志；
+   状态和清屏/中断仍保留，它们是这一格的操作。 */
+.mo-host-bottom .mo-term-body {
+  padding: 0;
+}
+
+.mo-host-bottom .mo-term-body .wb-term-title {
+  display: none;
+}
+
+.mo-host-bottom .mo-term-body .wb-term-head {
+  padding: 2px 8px;
+}
+
+/* 只读会话的终端没有输入：一条禁用输入行只会像一块灰补丁盖在日志上。 */
+.mo-host-bottom .mo-term-body .wb-term-form:has(input:disabled) {
+  display: none;
+}
+
+/* styles/base/console.css 把「终端已断开」画成一张居中的虚线卡；在 190px 的
+   宿主底栏里它看起来像一个浮起来的灰色按钮。这里是状态行，不是主视觉。 */
+.mo-host-bottom .wb-term-hint.is-dead {
+  max-width: none;
+  margin: 0;
+  padding: 1px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.mo-host-panel .mo-canvas-track > .mo-canvas-body:first-child {
+  border-top: 2px solid var(--gold);
+}
+
+.mo-host-empty {
+  margin: 0;
+  padding: 18px 14px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* ---- resize handles ----------------------------------------------------- */
+
+.mo-host-resize {
+  position: absolute;
+  z-index: 16;
+  background: transparent;
+  touch-action: none;
+}
+
+.mo-host-resize::after {
+  content: '';
+  position: absolute;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.mo-host-resize:hover::after,
+.mo-host-resize:active::after {
+  background: var(--gold);
+}
+
+.mo-host-resize-right {
+  top: 0;
+  bottom: var(--mo-host-bottom);
+  left: calc(var(--mo-host-left) - 3px);
+  width: 6px;
+  cursor: col-resize;
+}
+
+.mo-host-resize-right::after {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+}
+
+.mo-host-resize-left {
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.mo-host-resize-left::after {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+}
+
+.mo-host-resize-top {
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: row-resize;
+}
+
+.mo-host-resize-top::after {
+  top: 2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+}
+
+body.mo-host-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* ---- drag toast --------------------------------------------------------- */
+
+.mo-host-drag-hint {
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  z-index: 80;
+  transform: translateX(-50%);
+  padding: 7px 12px;
+  border: 1px solid var(--line-gold);
+  border-radius: 999px;
+  color: var(--text-2);
+  background: var(--bg-elev);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* Empty docks have no tab strip to drop on, so while a tab is being dragged
+   the two available edges become explicit targets. They sit above the docks
+   and below the drag toast. */
+.mo-host-dropzone {
+  position: fixed;
+  z-index: 66;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--line-gold);
+  color: var(--gold-bright);
+  background: color-mix(in srgb, var(--gold-ghost) 80%, var(--bg));
+  font-family: var(--font-ui);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  writing-mode: vertical-rl;
+  pointer-events: auto;
+}
+
+.mo-host-dropzone-right {
+  top: 46px;
+  right: 0;
+  bottom: 0;
+  width: 36px;
+}
+
+.mo-host-dropzone-bottom {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 36px;
+  writing-mode: horizontal-tb;
+}
+
+/* ---- mobile sheet ------------------------------------------------------- */
+
+.mo-host-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  padding: 0;
+  border: 0;
+  background: rgb(0 0 0 / 52%);
+}
+
+.mo-host-sheet {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 71;
+  display: flex;
+  flex-direction: column;
+  max-height: 88dvh;
+  min-height: 240px;
+  border-top: 1px solid var(--line-strong);
+  border-radius: 12px 12px 0 0;
+  background: var(--bg-elev);
+  box-shadow: 0 -20px 60px rgb(0 0 0 / 45%);
+}
+
+.mo-host-sheet-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mo-host-sheet-title {
+  flex: 1 1 auto;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.mo-host-sheet-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text-3);
+  background: transparent;
+  font-size: 16px;
+}
+
+.mo-host-sheet-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---- grain -------------------------------------------------------------- */
+
+.mo-host-grain {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.018;
+  pointer-events: none;
+}
+
+/* ---- narrow screens ---------------------------------------------------- */
+
+@media (max-width: 1023px) {
+  .mo-host-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .mo-host-left {
+    width: 0;
+    border: 0;
+    overflow: visible;
+  }
+
+  .mo-host-left .sidebar {
+    /* MorrowSidebar 在 1023 以下自己变成 fixed 抽屉。 */
+    width: min(280px, 86vw);
+  }
+
+  .mo-host-center {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .mo-host-presets,
+  .mo-host-kicker,
+  .mo-host-desktop-only {
+    display: none;
+  }
+
+  .mo-host-mobile-only {
+    display: inline-flex;
+  }
+
+  /* 窄屏下工具条只剩一个「面板」键，它已经搬进标题栏右端（extraRight），
+     这一条 40px 的空横带整条去掉；预设与桌面键本来就在这里隐藏。 */
+  .mo-host-toolbar {
+    display: none;
+  }
+
+  .tb-panel-toggle {
+    height: 28px;
+    padding: 0 10px;
+  }
+
+  .mo-host-menu {
+    position: fixed;
+    top: auto;
+    right: 10px;
+    bottom: 12px;
+    left: 10px;
+    width: auto;
+    max-height: 72dvh;
+    z-index: 72;
+    /* 移动端菜单是唯一入口，半透明会让正文透上来，读起来像两层字叠着。 */
+    background: var(--bg-elev);
+  }
+
+  .mo-host-menu-scrim {
+    z-index: 71;
+  }
+
+  .mo-host-sheet-body .mo-host-panel {
+    width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  /* 「面板」键搬到了标题栏右端：28px 高、整词不折，和旁边的「右栏」同高。 */
+  .mo-host-action,
+  .tb-panel-toggle {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+}
+
+/* ---------- 文件工作台与计划面板 ---------- */
+/* Workbench 是 Agent Evolution 的老组件，读的是一组旧的语义变量（--bg-raised、
+   --border、--text-muted…）。宿主只提供 Morrow 的深海令牌，所以在这个面板里
+   把旧名逐个别名过去；不改全局变量，也不改 Workbench 自己的样式。 */
+.mo-host-panel .wb-shell,
+.mo-host-planpanel,
+.mo-host-planstrip,
+.mo-host-details {
+  --bg-raised: var(--surface);
+  --bg-sunken: var(--surface-inset);
+  --bg-nav: var(--bg-elev);
+  --border: var(--line);
+  --border-strong: var(--line-strong);
+  --border-subtle: var(--line);
+  --text-muted: var(--text-2);
+  --text-faint: var(--text-3);
+  --accent: var(--gold);
+  --good: var(--patina);
+  --warn: var(--amber);
+  --bad: var(--danger);
+  --danger: var(--rust);
+  --mono: var(--font-code);
+  --sans: var(--font-ui);
+  --paper-rule: var(--line);
+  --console-rule: var(--line);
+  --action-primary: var(--gold);
+  --action-primary-text: var(--text-on-gold);
+  --action-primary-hover: var(--gold-bright);
+  --shadow-drawer: var(--shadow-float);
+}
+
+.mo-host-panel .wb-shell {
+  height: 100%;
+  min-height: 0;
+  max-width: 100%;
+}
+
+/* 文件面板是右栏里的窄工作台：给编辑器多留 24px，并把「视图」这种
+   在 420px 宽下只会把下拉框挤出边缘的标签收掉。 */
+.mo-host-files .wb-body {
+  grid-template-columns: 176px minmax(0, 1fr) !important;
+}
+
+.mo-host-files .wb-view-label {
+  display: none;
+}
+
+.mo-host-files {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.mo-host-files-empty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 14px 12px;
+  color: var(--text-3);
+}
+
+.mo-host-files-empty-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-ui);
+}
+
+.mo-host-files-empty-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+}
+
+.mo-host-planpanel {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mo-host-planpanel .plan-panel {
+  width: 100%;
+  padding: 14px 12px 18px;
+}
+
+.mo-host-planpanel .plan-head {
+  padding-bottom: 10px;
+}
+
+.mo-host-planstrip {
+  margin: 0 16px 6px;
+  flex: none;
+}
+
+/* 计划条在对话列里只是一条摘要，不需要 22px 的上下留白；宿主给它 3px 的内边距，
+   点开仍然进右栏的计划面板。 */
+.mo-host-planstrip .plan-strip {
+  min-height: 38px;
+  padding: 5px 8px;
+}
+
+.mo-host-details {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  --border: var(--line);
+  --bg-sunken: var(--surface-inset);
+}
+
+.mo-host-details .session-details {
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.mo-host-details .session-details-nav {
+  border-bottom-color: var(--line) !important;
+  background: var(--surface-inset) !important;
+}
+
+.mo-host-details .session-details-tab {
+  color: var(--text-2);
+}
+
+.mo-host-details .session-details-tab[aria-selected='true'] {
+  background: var(--surface-active);
+  color: var(--text);
+}
+
+.mo-host-details .session-details-pane {
+  padding: 10px 12px 16px;
+  overflow: auto;
+}
+
+.mo-host-details-empty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 14px 12px;
+}

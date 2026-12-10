@@ -20,7 +20,7 @@
 // shell draws the same composer without a second copy of the send path. This
 // file keeps the DOM: the picker, the caret and every ref to an element.
 import { useEffect, useRef } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, ReactNode } from 'react';
 import type { OutgoingAttachment } from '../../api/core/client';
 import {
   formatBytes,
@@ -47,6 +47,8 @@ export interface ComposerProps {
   running?: boolean;
   /** Resolves true when the text was appended to the running turn. */
   onSteer?: (text: string) => Promise<boolean>;
+  /** Resolves true when the next message was accepted into the local queue. */
+  onQueue?: (text: string, attachments: OutgoingAttachment[], plan: boolean) => Promise<boolean>;
   /** Ask the running turn to stop; absent hides the Stop button. */
   onStop?: () => Promise<boolean>;
   /**
@@ -55,6 +57,11 @@ export interface ComposerProps {
    * rejected record leaves the draft and the plan flag untouched.
    */
   onCommand?: (command: SlashCommand) => Promise<boolean>;
+  /**
+   * Rendered at the start of the control row. The app shell puts the live model
+   * picker here; tests that do not care pass nothing and the row is unchanged.
+   */
+  modelSlot?: ReactNode;
 }
 
 export function Composer({
@@ -63,8 +70,10 @@ export function Composer({
   onSend,
   running = false,
   onSteer,
+  onQueue,
   onStop,
   onCommand,
+  modelSlot,
 }: ComposerProps) {
   const pickerHint = ui('dyn.765a2fe3dc', {
     v1: formatBytes(MAX_ATTACHMENT_BYTES),
@@ -86,6 +95,7 @@ export function Composer({
     sending,
     stopping,
     steering,
+    queueing,
     blocked,
     submit,
     stop,
@@ -94,6 +104,7 @@ export function Composer({
     running,
     onSend,
     onSteer,
+    onQueue,
     onStop,
     onCommand,
   });
@@ -129,12 +140,16 @@ export function Composer({
   // 消息」「引导正在运行的回合」被 SessionView.test.tsx 钉住，不能改。
   const placeholder = disabled
     ? (disabledReason ?? ui("dyn.4f5f7a9371"))
+    : queueing
+      ? ui('composer.queuePlaceholder')
+      : steering
+        ? ui("dyn.af60920d5e")
+        : ui("dyn.7390ca76c6");
+  const keyboardHint = queueing
+    ? ui('composer.queueHint')
     : steering
-      ? ui("dyn.af60920d5e")
-      : ui("dyn.7390ca76c6");
-  const keyboardHint = steering
-    ? ui("dyn.c959c97b18")
-    : ui("dyn.0e9125bbfb");
+      ? ui("dyn.c959c97b18")
+      : ui("dyn.0e9125bbfb");
 
   return (
     <form
@@ -208,6 +223,7 @@ export function Composer({
           自己换行（见 styles/chat/composer.css），输入框不参与挤压。 */}
       <div className="composer-toolbar">
         <div className="composer-toolbar-side composer-toolbar-left">
+          {modelSlot}
           {/* The picker stays a real file input, but the visible affordance is a
               button: the native control's "Choose file / No file chosen" labels
               follow the browser's language, not this app's locale. The button
@@ -265,7 +281,13 @@ export function Composer({
             </button>
           )}
           <button type="submit" className="button button-primary" disabled={blocked || draft.trim() === ''}>
-            {sending ? ui("dyn.a822c08742") : steering ? ui("dyn.e3b92fe972") : ui("dyn.1214d633a4")}
+            {sending
+              ? ui("dyn.a822c08742")
+              : queueing
+                ? ui('composer.queueAction')
+                : steering
+                  ? ui("dyn.e3b92fe972")
+                  : ui("dyn.1214d633a4")}
           </button>
         </div>
       </div>

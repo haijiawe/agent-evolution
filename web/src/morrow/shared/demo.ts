@@ -211,6 +211,18 @@ export const demoSessions: NavSession[] = SPECS.map((spec) => ({
 /** 参考图那条会话的 id：默认打开它，尺寸验收也按它量。 */
 export const DEMO_PRIMARY_ID = 'demo-morrow';
 
+/** 预览里的完整计划；`plan` 的 5/5 就是从这五项数出来的。 */
+const DEMO_PLAN = {
+  seq: 1,
+  items: [
+    { text: '移植 token 与字体', status: 'completed' },
+    { text: '搭出三栏骨架与左栏会话', status: 'completed' },
+    { text: '把对话流与工具组接进中列', status: 'completed' },
+    { text: '接入输入区与右画布', status: 'completed' },
+    { text: '跑三档宽度与浏览器验收', status: 'completed' },
+  ],
+} as const;
+
 /**
  * 产出整个预览模型。sessionId 为空或认不出来时落在参考图那条会话上，
  * 而不是画一个空壳——预览页的第一屏必须能直接量尺寸。
@@ -234,6 +246,7 @@ export function demoModel(sessionId?: string | null): MorrowShellModel {
     status: primary ? 'live' : 'ended',
     messages,
     plan: primary ? { done: 5, total: 5 } : null,
+    planDetail: primary ? DEMO_PLAN : null,
     goal: primary
       ? { text: '把 Morrow 的壳移植进 Agent Evolution，保留 React/Vite/Rust', status: 'active', round: 2, maxRounds: 5 }
       : null,

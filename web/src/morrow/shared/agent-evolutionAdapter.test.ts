@@ -140,8 +140,11 @@ describe('agent-evolutionAdapter', () => {
       ],
     });
     expect(model.sessions.map((session) => session.id)).toEqual(['a', 'b']);
-    // 没有标题的会话不许画空白，也不许编标签。
-    expect(model.sessions[1]?.title).toBe('未命名会话');
+    // 没有标题的会话不许画空白，也不许编标签：标题位放占位词并打上 untitled，
+    // 让重命名从空串开始、时刻走 meta 列。
+    expect(model.sessions[1]?.title).toBe('未命名');
+    expect(model.sessions[1]?.untitled).toBe(true);
+    expect(model.sessions[0]?.untitled).toBeUndefined();
   });
 
   it('groups the sidebar by day, the way Morrow does, not by workspace', () => {

@@ -41,6 +41,11 @@ export interface ComposerDraftOptions {
   onSend: (text: string, attachments: OutgoingAttachment[], plan: boolean) => Promise<boolean>;
   /** Resolves true when the text was appended to the running turn. */
   onSteer?: (text: string) => Promise<boolean>;
+  /**
+   * Resolves true when the message was accepted into the local queue. It is sent
+   * after the current turn ends; attachments and the plan flag travel with it.
+   */
+  onQueue?: (text: string, attachments: OutgoingAttachment[], plan: boolean) => Promise<boolean>;
   /** Ask the running turn to stop; absent hides the Stop button. */
   onStop?: () => Promise<boolean>;
   /**
@@ -80,6 +85,8 @@ export interface ComposerDraft {
   stopping: boolean;
   /** True while Enter steers the running turn rather than opening the next one. */
   steering: boolean;
+  /** True while Enter queues the next message instead of steering this turn. */
+  queueing: boolean;
   /** True while the input must refuse both typing and sending. */
   blocked: boolean;
   submit: () => Promise<void>;
@@ -103,7 +110,7 @@ export function isSubmitKey(event: SubmitKeyEvent): boolean {
 }
 
 export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
-  const { disabled = false, running = false, onSend, onSteer, onStop, onCommand } = options;
+  const { disabled = false, running = false, onSend, onSteer, onQueue, onStop, onCommand } = options;
   // One narrowing for both the value and the decision: a surface is controlled
   // exactly when it passed a draft in, never half-controlled.
   const externalDraft = options.value;
@@ -197,9 +204,11 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
     setPlan((was) => !was);
   }, []);
 
-  // Steering is a different verb with a different failure mode (409 when the
-  // turn ended meanwhile), so it is only offered when the surface can do it.
+  // Steering and queueing are different verbs with different failure modes
+  // (409 when the turn ended meanwhile, or a local queue that outlives it), so
+  // each is only offered when the surface can do it.
   const steering = running && onSteer !== undefined;
+  const queueing = running && onQueue !== undefined;
   const blocked = disabled || sending;
 
   const submit = async (): Promise<void> => {
@@ -250,9 +259,14 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
     setSending(true);
     try {
       // 引导是往运行中的回合里塞一句话，它没有 plan 这个概念：那一回合的权限
-      // 早已按它自己的消息决定了，所以只有新消息才带这个意图。
+      // 早已按它自己的消息决定了，所以只有新消息才带这个意图。排队不同，它是
+      // 下一条新消息，附件与 plan 都跟着它走。
       const accepted =
-        steering && onSteer !== undefined ? await onSteer(draft) : await onSend(draft, files, plan);
+        queueing && onQueue !== undefined
+          ? await onQueue(draft, files, plan)
+          : steering && onSteer !== undefined
+            ? await onSteer(draft)
+            : await onSend(draft, files, plan);
       if (accepted) {
         // Cleared on acceptance only. A failed send keeps the text and the
         // files: the store reports the failure in its own banner, and a file
@@ -301,6 +315,7 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
     sending,
     stopping,
     steering,
+    queueing,
     blocked,
     submit,
     stop,

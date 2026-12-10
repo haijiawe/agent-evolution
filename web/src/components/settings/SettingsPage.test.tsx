@@ -1,4 +1,4 @@
-// 设置页（阶段四）：外观、过程可见性、模型与线路、工作台、能力、沙箱与审批、环境诊断、搜索索引、关于。
+// 设置页（阶段四）：通用、模型与线路、工作台、插件、诊断与维护。
 //
 // 几条测试是「钉钉子」而不是「记快照」：
 //   * 字号三行必须可以改，改了要调 themeStore().setFontSize、要落盘、要写到
@@ -6,6 +6,7 @@
 //   * 沙箱那一节里不许有任何能改策略的控件。这是安全边界，不是外观偏好，所以用
 //     遍历整节 DOM 的方式断言，而不是去点某几个按钮。
 //   * 版本读不到时是「—」，不是协议版本号，也不是空。
+//   * 未选中的节不挂载子组件：打开设置时不能同时发能力、诊断、索引三条读。
 //
 // CSS 在 jsdom 里不生效（vite 只把 .css 映射成空模块），所以这里不测量像素；
 // 像素那一半由 web/src/styles/base/typography.css 的选择器负责，文件名与选择器清单
@@ -13,16 +14,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsPage } from './SettingsPage';
 import {
-  DEFAULT_FONT_SIZE,
   FONT_SIZE_VARS,
   THEME_STORAGE_KEY,
   applyTheme,
   themeStore,
 } from '../../state/preferences/theme';
 import { PREFERENCES_STORAGE_KEY, preferencesStore } from '../../state/preferences/preferences';
+import { agentPresetsStore } from '../../state/presets/agentPresets';
 import { setLocale } from '../../i18n';
 import type { WorkbenchInfo } from '../../api/core/types';
-import { interact, mount, waitFor, type Mounted } from '../../test/render';
+import { interact, mount, typeInto, waitFor, type Mounted } from '../../test/render';
 
 let live: Mounted | null = null;
 const stubs: Array<() => void> = [];
@@ -30,6 +31,7 @@ const stubs: Array<() => void> = [];
 beforeEach(() => {
   themeStore().reset();
   preferencesStore().reset();
+  agentPresetsStore().reset();
 });
 
 afterEach(() => {
@@ -42,6 +44,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   themeStore().reset();
   preferencesStore().reset();
+  agentPresetsStore().reset();
   void setLocale('zh');
   localStorage.clear();
 });
@@ -108,6 +111,20 @@ function button(container: HTMLElement, testId: string): HTMLButtonElement {
   return element;
 }
 
+function presetCard(container: HTMLElement, id: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(
+    `[data-testid="settings-preset-card"][data-preset-id="${id}"]`,
+  );
+  if (element === null) throw new Error('missing preset card ' + id);
+  return element;
+}
+
+function openSection(container: HTMLElement, id: string): void {
+  interact(() => {
+    button(container, `settings-nav-${id}`).click();
+  });
+}
+
 function pack(partial: Partial<WorkbenchInfo> & { slug: string }): WorkbenchInfo {
   return {
     name: partial.slug,
@@ -126,7 +143,7 @@ function pack(partial: Partial<WorkbenchInfo> & { slug: string }): WorkbenchInfo
 }
 
 describe('SettingsPage appearance', () => {
-  it('checks the saved preference and leaves the other two unchecked', async () => {
+  it('checks the saved preference and leaves the other three unchecked', async () => {
     stubServer();
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
@@ -136,6 +153,7 @@ describe('SettingsPage appearance', () => {
     expect(button(container, 'theme-system').getAttribute('aria-checked')).toBe('true');
     expect(button(container, 'theme-light').getAttribute('aria-checked')).toBe('false');
     expect(button(container, 'theme-dark').getAttribute('aria-checked')).toBe('false');
+    expect(button(container, 'theme-anime').getAttribute('aria-checked')).toBe('false');
   });
 
   it('picking dark writes the attribute and persists the preference', async () => {
@@ -152,6 +170,21 @@ describe('SettingsPage appearance', () => {
     expect(themeStore().get().preference).toBe('dark');
     expect(localStorage.getItem(THEME_STORAGE_KEY)).not.toBeNull();
     expect(button(container, 'theme-dark').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('picking anime writes the fixed theme attribute and persists it', async () => {
+    stubServer();
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    interact(() => {
+      button(container, 'theme-anime').click();
+    });
+    expect(document.documentElement.dataset.theme).toBe('anime');
+    expect(themeStore().get().preference).toBe('anime');
+    expect(JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) ?? '{}').preference).toBe('anime');
+    expect(button(container, 'theme-anime').getAttribute('aria-checked')).toBe('true');
+    expect(button(container, 'theme-system').getAttribute('aria-checked')).toBe('false');
   });
 
   it('the three font rows are enabled and show the current px next to the default', async () => {
@@ -264,56 +297,110 @@ describe('SettingsPage appearance', () => {
     expect(themeStore().get().fontSizes.code).toBe(11);
     expect(button(container, 'font-reset-code').disabled).toBe(true);
   });
+});
 
-  it('the global reset returns to system and every default size', async () => {
+describe('SettingsPage working preferences', () => {
+  it('motion strength persists and reaches the html dataset', async () => {
     stubServer();
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
-    // 两条读（能力、版本）是异步的：先等它们落地再断言，否则请求回来时的 setState
-    // 会落到 act() 外面，在 stderr 里留警告并掩盖下一个真问题。
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    expect(button(container, 'motion-full').getAttribute('aria-checked')).toBe('true');
+    interact(() => {
+      button(container, 'motion-reduced').click();
+    });
+    expect(themeStore().get().motion).toBe('reduced');
+    expect(document.documentElement.dataset.motion).toBe('reduced');
+    expect(JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) ?? '{}').motion).toBe('reduced');
+    expect(button(container, 'motion-reduced').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('Enter-while-busy and link opening persist as local preferences', async () => {
+    stubServer();
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
     interact(() => {
-      button(container, 'theme-dark').click();
+      button(container, 'busy-enter-queue').click();
+      button(container, 'link-opening-sidebar').click();
     });
-    // 直接打到 store 上（模拟别处改了字号），要包在 act 里，React 才能把这一帧提交掉；
-    // 否则 setState 落到 act() 外面，会在别处冒出一个 act 警告。
+    const prefs = preferencesStore().getSnapshot();
+    expect(prefs.busyEnter).toBe('queue');
+    expect(prefs.linkOpening).toBe('sidebar');
+    expect(JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}').busyEnter).toBe('queue');
+    expect(container.textContent).toContain('点击链接时在右栏打开内置浏览器');
+    expect(container.textContent).not.toContain('settings.linkOpening.');
+  });
+
+  it('keeps only approval and workspace in new-session defaults', async () => {
+    stubServer();
+    live = mount(
+      <SettingsPage
+        onBack={() => undefined}
+        approvals={['never', 'web', 'always']}
+        defaultApprove="web"
+      />,
+    );
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    // 工作台和模型只由「智能体预设」管理，不能在第二处重复配置。
+    expect(container.querySelector('[data-testid="default-workbench"]')).toBeNull();
+    expect(container.querySelector('[data-testid="default-model"]')).toBeNull();
+
+    const approve = container.querySelector<HTMLSelectElement>('[data-testid="default-approve"]');
+    if (approve === null) throw new Error('missing default approval');
     interact(() => {
-      themeStore().setFontSize('text', 20);
+      approve.value = 'always';
+      approve.dispatchEvent(new Event('change', { bubbles: true }));
     });
     interact(() => {
-      button(container, 'settings-reset').click();
+      const remember = container.querySelector<HTMLInputElement>('[data-testid="remember-workspace"]');
+      if (remember === null) throw new Error('missing remember workspace');
+      remember.click();
     });
-    expect(themeStore().get().preference).toBe('system');
-    expect(themeStore().get().fontSizes.text).toBe(DEFAULT_FONT_SIZE);
-    expect(button(container, 'theme-system').getAttribute('aria-checked')).toBe('true');
-    const input = container.querySelector<HTMLInputElement>('[data-testid="font-text"]');
-    expect(input?.value).toBe(String(DEFAULT_FONT_SIZE));
+    expect(preferencesStore().getSnapshot().newSession.approve).toBe('always');
+    expect(preferencesStore().getSnapshot().newSession.rememberWorkspace).toBe(true);
+  });
+
+  it('opens the existing shortcut reference when the host provides one', async () => {
+    stubServer();
+    const open = vi.fn();
+    live = mount(<SettingsPage onBack={() => undefined} onOpenShortcuts={open} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    interact(() => {
+      button(container, 'settings-open-shortcuts').click();
+    });
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('SettingsPage section tabs', () => {
-  it('shows only the selected panel and keeps the tab state in sync', async () => {
+  it('has the six DSH-shaped sections and shows only the selected panel', async () => {
     stubServer();
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
     const nav = container.querySelector<HTMLElement>('[data-testid="settings-nav"]');
     expect(nav?.getAttribute('role')).toBe('tablist');
-    const appearanceTab = button(container, 'settings-nav-appearance');
-    const processTab = button(container, 'settings-nav-process');
-    expect(appearanceTab.getAttribute('aria-selected')).toBe('true');
-    expect(processTab.getAttribute('aria-selected')).toBe('false');
-    expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(false);
-    expect(container.querySelector('#settings-process')?.hasAttribute('hidden')).toBe(true);
+    expect(
+      [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('data-section')),
+    ).toEqual(['general', 'models', 'presets', 'workbenches', 'plugins', 'maintenance']);
 
-    interact(() => {
-      processTab.click();
-    });
+    const generalTab = button(container, 'settings-nav-general');
+    const modelsTab = button(container, 'settings-nav-models');
+    expect(generalTab.getAttribute('aria-selected')).toBe('true');
+    expect(modelsTab.getAttribute('aria-selected')).toBe('false');
+    expect(container.querySelector('#settings-general')?.hasAttribute('hidden')).toBe(false);
+    expect(container.querySelector('#settings-models')?.hasAttribute('hidden')).toBe(true);
 
-    expect(processTab.getAttribute('aria-selected')).toBe('true');
-    expect(appearanceTab.getAttribute('aria-selected')).toBe('false');
-    expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(true);
-    expect(container.querySelector('#settings-process')?.hasAttribute('hidden')).toBe(false);
+    openSection(container, 'models');
+    await waitFor(() => container.querySelector('[data-testid="settings-provider"]') !== null);
+
+    expect(modelsTab.getAttribute('aria-selected')).toBe('true');
+    expect(generalTab.getAttribute('aria-selected')).toBe('false');
+    expect(container.querySelector('#settings-general')?.hasAttribute('hidden')).toBe(true);
+    expect(container.querySelector('#settings-models')?.hasAttribute('hidden')).toBe(false);
   });
 
   it('moves with arrow keys, Home and End, and keeps focus on the tab', async () => {
@@ -327,20 +414,124 @@ describe('SettingsPage section tabs', () => {
     interact(() => {
       nav.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
-    expect(button(container, 'settings-nav-process').getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement?.id).toBe('settings-tab-process');
+    expect(button(container, 'settings-nav-models').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement?.id).toBe('settings-tab-models');
 
     interact(() => {
       nav.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     });
-    expect(button(container, 'settings-nav-about').getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelector('#settings-about')?.hasAttribute('hidden')).toBe(false);
+    expect(button(container, 'settings-nav-maintenance').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#settings-maintenance')?.hasAttribute('hidden')).toBe(false);
 
     interact(() => {
       nav.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     });
-    expect(button(container, 'settings-nav-appearance').getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelector('#settings-appearance')?.hasAttribute('hidden')).toBe(false);
+    expect(button(container, 'settings-nav-general').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#settings-general')?.hasAttribute('hidden')).toBe(false);
+  });
+});
+
+describe('SettingsPage agent presets', () => {
+  it('creates, defaults, edits and deletes a local workbench + model pair', async () => {
+    stubServer();
+    const packs = [
+      pack({ slug: 'general', name: '通用' }),
+      pack({ slug: 'writing', name: '写作' }),
+      pack({ slug: 'coding', name: '编程' }),
+    ];
+    live = mount(<SettingsPage packs={packs} onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+
+    openSection(container, 'presets');
+    await waitFor(() => button(container, 'settings-preset-new') !== null);
+    expect(container.querySelector('[data-testid="settings-presets-empty"]')).not.toBeNull();
+
+    // 第一枚：新建后自动成为默认。
+    interact(() => button(container, 'settings-preset-new').click());
+    typeInto(container.querySelector<HTMLInputElement>('[data-testid="settings-preset-name"]')!, '写长篇');
+    typeInto(
+      container.querySelector<HTMLInputElement>('[data-testid="settings-preset-description"]')!,
+      '连载小说',
+    );
+    interact(() => {
+      const select = container.querySelector<HTMLSelectElement>('[data-testid="settings-preset-workbench"]');
+      if (select === null) throw new Error('missing workbench select');
+      select.value = 'writing';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    typeInto(container.querySelector<HTMLInputElement>('[data-testid="settings-preset-model"]')!, 'deepseek-v4');
+    interact(() => button(container, 'settings-preset-save').click());
+
+    const first = agentPresetsStore().getSnapshot().presets[0];
+    expect(first).toMatchObject({
+      name: '写长篇',
+      description: '连载小说',
+      workbench: 'writing',
+      model: 'deepseek-v4',
+    });
+    expect(agentPresetsStore().getSnapshot().defaultId).toBe(first?.id);
+    expect(presetCard(container, first!.id).textContent).toContain('写长篇');
+    expect(presetCard(container, first!.id).textContent).toContain('默认');
+    expect(presetCard(container, first!.id).textContent).toContain('deepseek-v4');
+
+    // 第二枚：默认仍是第一枚，随后手动把默认挪过去。
+    interact(() => button(container, 'settings-preset-new').click());
+    typeInto(container.querySelector<HTMLInputElement>('[data-testid="settings-preset-name"]')!, '写代码');
+    interact(() => {
+      const select = container.querySelector<HTMLSelectElement>('[data-testid="settings-preset-workbench"]');
+      if (select === null) throw new Error('missing workbench select');
+      select.value = 'coding';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    interact(() => button(container, 'settings-preset-save').click());
+
+    const second = agentPresetsStore().getSnapshot().presets[1];
+    expect(agentPresetsStore().getSnapshot().defaultId).toBe(first?.id);
+    interact(() => {
+      const setDefault = container.querySelector<HTMLButtonElement>(
+        `[data-testid="settings-preset-default"][data-preset-id="${second!.id}"]`,
+      );
+      if (setDefault === null) throw new Error('missing set-default button');
+      setDefault.click();
+    });
+    expect(agentPresetsStore().getSnapshot().defaultId).toBe(second?.id);
+    expect(presetCard(container, second!.id).textContent).toContain('默认');
+
+    // 编辑第一枚：只改名字，工作台与模型保留。
+    interact(() => {
+      const edit = container.querySelector<HTMLButtonElement>(
+        `[data-testid="settings-preset-edit"][data-preset-id="${first!.id}"]`,
+      );
+      if (edit === null) throw new Error('missing edit button');
+      edit.click();
+    });
+    typeInto(container.querySelector<HTMLInputElement>('[data-testid="settings-preset-name"]')!, '写长篇小说');
+    interact(() => button(container, 'settings-preset-save').click());
+    expect(agentPresetsStore().getSnapshot().presets[0]).toMatchObject({
+      name: '写长篇小说',
+      workbench: 'writing',
+      model: 'deepseek-v4',
+    });
+
+    // 删除第二枚：先点删除，再点确认；默认回到第一枚。
+    interact(() => {
+      const remove = container.querySelector<HTMLButtonElement>(
+        `[data-testid="settings-preset-delete"][data-preset-id="${second!.id}"]`,
+      );
+      if (remove === null) throw new Error('missing delete button');
+      remove.click();
+    });
+    interact(() => {
+      const confirm = container.querySelector<HTMLButtonElement>(
+        `[data-testid="settings-preset-confirm-delete"][data-preset-id="${second!.id}"]`,
+      );
+      if (confirm === null) throw new Error('missing confirm delete button');
+      confirm.click();
+    });
+    expect(agentPresetsStore().getSnapshot().presets).toHaveLength(1);
+    expect(agentPresetsStore().getSnapshot().defaultId).toBe(first?.id);
+    expect(container.querySelector(`[data-preset-id="${second!.id}"]`)).toBeNull();
   });
 });
 
@@ -353,7 +544,7 @@ describe('SettingsPage model line', () => {
     expect(server.calls.some((url) => url.endsWith('/api/providers'))).toBe(false);
 
     interact(() => {
-      button(container, 'settings-nav-provider').click();
+      button(container, 'settings-nav-models').click();
     });
     await waitFor(() => container.querySelector('[data-testid="settings-provider"]') !== null);
     expect(server.calls.some((url) => url.endsWith('/api/providers'))).toBe(true);
@@ -380,7 +571,7 @@ describe('SettingsPage dialog', () => {
     expect(dialog?.getAttribute('aria-labelledby')).toBe('settings-dialog-title');
     expect(container.querySelector('#settings-dialog-title')?.textContent).toBe('设置');
     expect(button(container, 'settings-close').getAttribute('aria-label')).toBe('关闭');
-    expect(document.activeElement?.id).toBe('settings-tab-appearance');
+    expect(document.activeElement?.id).toBe('settings-tab-general');
 
     interact(() => {
       button(container, 'settings-close').click();
@@ -454,7 +645,7 @@ describe('SettingsPage process detail', () => {
     });
     expect(spy).toHaveBeenCalledWith('verbose');
     expect(preferencesStore().getSnapshot().process).toBe('verbose');
-    expect(JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}')).toEqual({ process: 'verbose' });
+    expect(JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}').process).toBe('verbose');
     expect(button(container, 'process-verbose').getAttribute('aria-checked')).toBe('true');
     expect(button(container, 'process-standard').getAttribute('aria-checked')).toBe('false');
   });
@@ -485,6 +676,8 @@ describe('SettingsPage workbenches', () => {
     // 两条读（能力、版本）是异步的：先等它们落地再断言，否则请求回来时的 setState
     // 会落到 act() 外面，在 stderr 里留警告并掩盖下一个真问题。
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'workbenches');
+    await waitFor(() => container.querySelector('[data-testid="settings-packs"]') !== null);
     const cards = [...container.querySelectorAll('[data-testid="settings-pack"]')];
     expect(cards.length).toBe(2);
     expect(cards[0]?.getAttribute('data-slug')).toBe('general');
@@ -511,9 +704,7 @@ describe('SettingsPage workbenches', () => {
     // 两条读（能力、版本）是异步的：先等它们落地再断言，否则请求回来时的 setState
     // 会落到 act() 外面，在 stderr 里留警告并掩盖下一个真问题。
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
-    // 传了 packs 就不读清单，但能力与版本两条读还在飞；等它们落地再断言，
-    // 免得 setState 漏出 act() 警告。
-    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'workbenches');
     const empty = container.querySelector('[data-testid="settings-packs-empty"]');
     expect(empty?.textContent).toContain('还没读到清单');
     // 空清单不等于「服务器上没有」——那句话只能在服务器真的答了零个时说。
@@ -535,6 +726,7 @@ describe('SettingsPage workbenches', () => {
     );
     const { container } = live;
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'workbenches');
     const box = container.querySelector('[data-testid="settings-packs-error"]');
     expect(box?.textContent).toContain('读不到工作台清单');
     expect(box?.textContent).toContain('Failed to fetch');
@@ -565,6 +757,7 @@ describe('SettingsPage workbenches', () => {
     // 两条读（能力、版本）是异步的：先等它们落地再断言，否则请求回来时的 setState
     // 会落到 act() 外面，在 stderr 里留警告并掩盖下一个真问题。
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'workbenches');
     await waitFor(() => container.querySelector('[data-testid="settings-packs-error"]') !== null);
     expect(container.querySelector('[data-testid="settings-packs-error"]')?.textContent).toContain('磁盘读不出来');
     interact(() => {
@@ -592,6 +785,7 @@ describe('SettingsPage capabilities', () => {
     // 两条读（能力、版本）是异步的：先等它们落地再断言，否则请求回来时的 setState
     // 会落到 act() 外面，在 stderr 里留警告并掩盖下一个真问题。
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'plugins');
     await waitFor(() => container.querySelector('[data-testid="settings-capabilities"]') !== null);
     const skills = container.querySelector('[data-testid="settings-skills"]');
     expect(skills?.textContent).toContain('office');
@@ -608,6 +802,7 @@ describe('SettingsPage capabilities', () => {
     stubServer({ capabilities: () => new Promise<Response>(() => undefined) });
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
+    openSection(container, 'plugins');
     expect(container.querySelector('[data-testid="settings-capabilities-loading"]')?.textContent).toContain('读取中…');
     expect(container.querySelector('[data-testid="settings-capabilities"]')).toBeNull();
     live.unmount();
@@ -616,6 +811,7 @@ describe('SettingsPage capabilities', () => {
     stubServer({ capabilities: () => Promise.reject(new Error('连接被重置')) });
     live = mount(<SettingsPage onBack={() => undefined} />);
     const second = live.container;
+    openSection(second, 'plugins');
     await waitFor(() => second.querySelector('[data-testid="settings-capabilities-error"]') !== null);
     expect(second.querySelector('[data-testid="settings-capabilities-error"]')?.textContent).toContain('连接被重置');
     expect(second.querySelector('[data-testid="settings-capabilities"]')).toBeNull();
@@ -629,6 +825,7 @@ describe('SettingsPage capabilities', () => {
     // 两条读（能力、版本）是异步的：先等它们落地再断言，否则请求回来时的 setState
     // 会落到 act() 外面，在 stderr 里留警告并掩盖下一个真问题。
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'plugins');
     await waitFor(() => container.querySelector('[data-testid="settings-capabilities"]') !== null);
     expect(container.querySelector('[data-testid="settings-skills"]')?.textContent).toContain('未记录');
   });

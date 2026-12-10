@@ -14,11 +14,20 @@
 import { decodeFrame, HeaderVersion, IdempotencyKeyHeader, Version } from './protocol';
 import { parseReport, type CapabilityReport } from '../control/capabilities';
 import {
+  parseModelSwitch,
+  parseCurrentModel,
+  parseProviderDefaults,
+  parseProviderEffort,
   parseProviderMutation,
   parseProviderOAuthStart,
   parseProviderOAuthStatus,
   parseProviderProbe,
   parseProviders,
+  type ProviderDefaultsReply,
+  type ProviderDefaultsRequest,
+  type ProviderEffortReply,
+  type ModelSwitchReply,
+  type CurrentModelReply,
   type ProviderMutation,
   type ProviderOAuthStart,
   type ProviderOAuthStatus,
@@ -37,7 +46,13 @@ import {
   type SkillsReport,
 } from '../control/capabilityAdmin';
 import { parseUsage, type SessionUsage } from '../control/usage';
-import { parseModels, type ProviderModelsReport } from '../providers/models';
+import { parseCatalog, type ProviderCatalog } from '../providers/models';
+import {
+  parsePickStart,
+  parsePickStatus,
+  type WorkspacePickStart,
+  type WorkspacePickStatus,
+} from '../workspace/pick';
 import { parseDoctorReport, type DoctorReport } from '../control/doctor';
 import { parseIndexReport, type IndexReport } from './index';
 import { parseGoal, type Goal } from '../delivery/goal';
@@ -448,8 +463,14 @@ export interface AgentEvolutionApi {
   indexStats(): Promise<IndexReport>;
   /** Drop and re-derive the index from the append-only session logs. */
   rebuildIndex(): Promise<IndexReport>;
-  /** Models this workspace has seen in session logs; not an upstream catalogue. */
-  providerModels(): Promise<ProviderModelsReport>;
+  /** Live `GET {base}/models` for the selected line; failures are 200 with ok:false. */
+  providerCatalog(provider: string, account: string): Promise<ProviderCatalog>;
+  /** Save one model's generation defaults; restart is required before it applies. */
+  saveProviderDefaults(request: ProviderDefaultsRequest): Promise<ProviderDefaultsReply>;
+  /** Switch the running process's model; the next turn uses it, no restart. */
+  selectModel(model: string): Promise<ModelSwitchReply>;
+  /** The model the runner reads on the next turn, not the startup snapshot. */
+  currentModel(): Promise<CurrentModelReply>;
   /** Switch to a line that already has a credential; restart is required. */
   selectProvider(provider: string, model: string, account: string): Promise<ProviderMutation>;
   /** Store an API key for one API-key line and switch to it. */
@@ -889,8 +910,54 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     return this.request<unknown>('/api/index/rebuild', { method: 'POST' }).then(parseIndexReport);
   }
 
-  providerModels(): Promise<ProviderModelsReport> {
-    return this.request<unknown>('/api/providers/models').then(parseModels);
+  providerCatalog(provider: string, account: string): Promise<ProviderCatalog> {
+    const query = new URLSearchParams();
+    if (provider.trim() !== '') query.set('provider', provider.trim());
+    if (account.trim() !== '') query.set('account', account.trim());
+    const suffix = query.toString() === '' ? '' : `?${query.toString()}`;
+    return this.request<unknown>(`/api/providers/catalog${suffix}`).then(parseCatalog);
+  }
+
+  saveProviderDefaults(request: ProviderDefaultsRequest): Promise<ProviderDefaultsReply> {
+    return this.request<unknown>('/api/providers/defaults', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then(parseProviderDefaults);
+  }
+
+  selectModel(model: string): Promise<ModelSwitchReply> {
+    return this.request<unknown>('/api/providers/model', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    }).then(parseModelSwitch);
+  }
+
+  currentModel(): Promise<CurrentModelReply> {
+    return this.request<unknown>('/api/providers/model').then(parseCurrentModel);
+  }
+
+  /** Set the reasoning level for the next turn; empty restores the default. */
+  setProviderEffort(effort: string): Promise<ProviderEffortReply> {
+    return this.request<unknown>('/api/providers/effort', {
+      method: 'POST',
+      body: JSON.stringify({ effort }),
+    }).then(parseProviderEffort);
+  }
+
+  // The workspace chooser. The POST opens a native dialog on the machine that
+  // serves this page and answers at once; the GET is polled until the person
+  // answers. Polling lives in api/workspace/pick.ts, not in a component.
+  beginWorkspacePick(start: string): Promise<WorkspacePickStart> {
+    return this.request<unknown>('/api/workspaces/pick', {
+      method: 'POST',
+      body: JSON.stringify({ start }),
+    }).then(parsePickStart);
+  }
+
+  workspacePickStatus(id: string): Promise<WorkspacePickStatus> {
+    return this.request<unknown>(`/api/workspaces/pick/${encodeURIComponent(id)}`).then(
+      parsePickStatus,
+    );
   }
 
   selectProvider(provider: string, model: string, account: string): Promise<ProviderMutation> {

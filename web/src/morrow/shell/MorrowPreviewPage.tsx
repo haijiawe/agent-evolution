@@ -13,6 +13,7 @@ import { DEMO_PRIMARY_ID, demoModel } from '../shared/demo';
 import { CANVAS_DEFAULT, canvasLimits, clampCanvasWidth } from './canvasWidth';
 import { useAgentEvolutionModel } from '../shared/agent-evolutionAdapter';
 import type { MorrowShellModel } from '../shared/types';
+import { openDemoSessionHash, readMorrowQuery, type MorrowQuery } from './previewRoute';
 // 预览壳自己的样式与字体，只在 #/morrow 这个懒加载块里付。
 import './morrow.css';
 import '../shared/fonts';
@@ -24,28 +25,11 @@ export interface MorrowPreviewPageProps {
   onOpenSettings: () => void;
 }
 
-export interface MorrowQuery {
-  source: 'demo' | 'agent-evolution';
-  session: string | null;
-  demo: string | null;
-}
-
-function readQuery(): MorrowQuery {
-  const hash = window.location.hash;
-  const query = hash.indexOf('?');
-  const params = new URLSearchParams(query < 0 ? '' : hash.slice(query + 1));
-  const session = params.get('session');
-  const demo = params.get('s');
-  return {
-    source: params.get('source') === 'agent-evolution' && session !== null && session !== '' ? 'agent-evolution' : 'demo',
-    session: session === '' ? null : session,
-    demo: demo === '' ? null : demo,
-  };
-}
+export { type MorrowQuery } from './previewRoute';
 
 /** 预览里切换 demo 会话只在本地发生：它不产生任何真实事件。 */
 export function openDemoSession(id: string): void {
-  window.location.hash = '#/morrow?s=' + encodeURIComponent(id);
+  openDemoSessionHash(id);
 }
 
 /** 视口宽度与左栏宽度：画布上限按它们算，窗口变化时跟着变。 */
@@ -66,7 +50,7 @@ function useViewportWidths(): { viewport: number; sidebar: number } {
 }
 
 export function MorrowPreviewPage({ onLeave, onOpenSettings }: MorrowPreviewPageProps): JSX.Element {
-  const [query, setQuery] = useState<MorrowQuery>(readQuery);
+  const [query, setQuery] = useState<MorrowQuery>(readMorrowQuery);
   const [draft, setDraft] = useState('');
   const widths = useViewportWidths();
   // 拖拽中的宽度是本地 state：预览不落盘，也不写任何真实日志。
@@ -79,7 +63,7 @@ export function MorrowPreviewPage({ onLeave, onOpenSettings }: MorrowPreviewPage
   const [demoDeleted, setDemoDeleted] = useState<string | null>(null);
 
   useEffect(() => {
-    const onHashChange = (): void => setQuery(readQuery());
+    const onHashChange = (): void => setQuery(readMorrowQuery());
     window.addEventListener('hashchange', onHashChange);
     return () => {
       window.removeEventListener('hashchange', onHashChange);

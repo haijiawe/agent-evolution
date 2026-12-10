@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_FONT_SIZE,
   DEFAULT_FONT_SIZES,
+  DEFAULT_MOTION,
   DEFAULT_PREFERENCE,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -57,6 +58,11 @@ describe('resolve', () => {
     expect(resolve('system', true)).toBe('dark');
     expect(resolve('system', false)).toBe('light');
   });
+
+  it('anime 是固定主题，不跟系统走', () => {
+    expect(resolve('anime', true)).toBe('anime');
+    expect(resolve('anime', false)).toBe('anime');
+  });
 });
 
 describe('clampFontSize', () => {
@@ -87,6 +93,7 @@ describe('默认状态', () => {
     expect(state.preference).toBe(DEFAULT_PREFERENCE);
     expect(state.preference).toBe('system');
     expect(state.fontSizes).toEqual(DEFAULT_FONT_SIZES);
+    expect(state.motion).toBe(DEFAULT_MOTION);
   });
 
   it('坏数据不抛错，回落默认', () => {
@@ -99,12 +106,29 @@ describe('默认状态', () => {
     expect(normalized.preference).toBe(DEFAULT_PREFERENCE);
     expect(normalized.fontSizes.text).toBe(FONT_SIZE_MAX);
   });
+
+  it('读取旧版单数 fontSize，避免升级后字号被重置', () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      THEME_STORAGE_KEY,
+      JSON.stringify({ preference: 'anime', fontSize: { text: 18, code: 15, terminal: 17 } }),
+    );
+    expect(loadTheme(storage)).toEqual({
+      preference: 'anime',
+      fontSizes: { text: 18, code: 15, terminal: 17 },
+      motion: DEFAULT_MOTION,
+    });
+  });
 });
 
 describe('持久化', () => {
   it('saveTheme 之后 loadTheme 能原样读回', () => {
     const storage = memoryStorage();
-    const state = { preference: 'dark' as const, fontSizes: { text: 18, code: 12, terminal: 15 } };
+    const state = {
+      preference: 'dark' as const,
+      fontSizes: { text: 18, code: 12, terminal: 15 },
+      motion: 'reduced' as const,
+    };
     saveTheme(state, storage);
     expect(loadTheme(storage)).toEqual(state);
   });
@@ -127,6 +151,16 @@ describe('持久化', () => {
     store.reset();
     expect(loadTheme(storage)).toEqual(defaultThemeState());
   });
+
+  it('动态效果强度会落盘并在新 store 里读回', () => {
+    const storage = memoryStorage();
+    const store = createThemeStore(storage);
+    store.setMotion('reduced');
+    expect(store.get().motion).toBe('reduced');
+    expect(createThemeStore(storage).get().motion).toBe('reduced');
+    store.setMotion('off');
+    expect(loadTheme(storage).motion).toBe('off');
+  });
 });
 
 describe('normalizeThemeState', () => {
@@ -139,11 +173,21 @@ describe('normalizeThemeState', () => {
 describe('applyTheme', () => {
   it('把解析后的主题写到 html data-theme，并同步字号变量', () => {
     applyTheme(
-      { preference: 'system', fontSizes: { text: 12, code: 10, terminal: 16 } },
+      { preference: 'system', fontSizes: { text: 12, code: 10, terminal: 16 }, motion: 'full' },
       { document, matchMedia: () => ({ matches: true }) as MediaQueryList },
     );
     expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.motion).toBe('full');
     expect(document.documentElement.style.getPropertyValue('--agent-evolution-font-size-text')).toBe('12px');
     expect(document.documentElement.style.getPropertyValue('--agent-evolution-font-size-terminal')).toBe('16px');
+  });
+
+  it('anime 直接写到 data-theme，不经过系统亮暗', () => {
+    applyTheme(
+      { preference: 'anime', fontSizes: DEFAULT_FONT_SIZES, motion: 'off' },
+      { document, matchMedia: () => ({ matches: true }) as MediaQueryList },
+    );
+    expect(document.documentElement.dataset.theme).toBe('anime');
+    expect(document.documentElement.dataset.motion).toBe('off');
   });
 });

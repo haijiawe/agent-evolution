@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseModelDefaults,
+  parseModelSwitch,
+  parseCurrentModel,
+  parseProviderDefaults,
   parseProviderMutation,
   parseProviderOAuthStart,
   parseProviderOAuthStatus,
   parseProviderProbe,
   parseProviders,
 } from './providers';
+import { parseCatalog } from './models';
 
 describe('parseProviders', () => {
   it('reads the snapshot and marks only explicit active rows', () => {
@@ -57,6 +62,60 @@ describe('parseProviders', () => {
     expect(parseProviders({ contextWindowTokens: -1 }).contextWindowTokens).toBe(0);
     expect(parseProviders({ contextWindowTokens: 'big' }).contextWindowTokens).toBe(0);
     expect(parseProviders({ maxOutputTokens: Number.POSITIVE_INFINITY }).maxOutputTokens).toBe(0);
+  });
+});
+
+describe('generation defaults', () => {
+  it('reads an empty row as unset instead of zero', () => {
+    const defaults = parseModelDefaults({});
+    expect(defaults.temperature).toBeNull();
+    expect(defaults.topP).toBeNull();
+    expect(defaults.maxOutputTokens).toBe(0);
+    expect(defaults.reasoningEffort).toBe('');
+  });
+
+  it('reads the saved row and rejects non-finite numbers', () => {
+    const defaults = parseModelDefaults({
+      temperature: 0.4,
+      topP: Number.POSITIVE_INFINITY,
+      maxOutputTokens: 4096,
+      reasoningEffort: 'high',
+    });
+    expect(defaults.temperature).toBe(0.4);
+    expect(defaults.topP).toBeNull();
+    expect(defaults.maxOutputTokens).toBe(4096);
+    expect(defaults.reasoningEffort).toBe('high');
+
+    const reply = parseProviderDefaults({
+      provider: 'openai',
+      model: 'm1',
+      defaults: { temperature: 0.2 },
+      restartRequired: true,
+      message: 'saved',
+    });
+    expect(reply.provider).toBe('openai');
+    expect(reply.model).toBe('m1');
+    expect(reply.defaults.temperature).toBe(0.2);
+    expect(reply.restartRequired).toBe(true);
+  });
+});
+
+describe('parseModelSwitch', () => {
+  it('reads the runtime flag and never invents a model id', () => {
+    expect(parseModelSwitch({ model: 'glm-5.3-flash', runtime: true, message: 'switched' })).toEqual({
+      model: 'glm-5.3-flash',
+      runtime: true,
+      message: 'switched',
+    });
+    expect(parseModelSwitch({ model: 7, runtime: 'yes' })).toEqual({
+      model: '',
+      runtime: false,
+      message: '',
+    });
+    expect(parseCurrentModel({ model: 'glm-5.3-flash', runtime: true })).toEqual({
+      model: 'glm-5.3-flash',
+      runtime: true,
+    });
   });
 });
 
@@ -131,5 +190,49 @@ describe('parseProviderProbe', () => {
   it('does not turn a malformed answer into a passing probe', () => {
     expect(parseProviderProbe(null).ok).toBe(false);
     expect(parseProviderProbe({ ok: 'yes', latencyMs: -1 }).latencyMs).toBe(0);
+  });
+});
+
+describe('parseCatalog', () => {
+  it('keeps only model rows with ids and treats missing metadata as unknown', () => {
+    const catalog = parseCatalog({
+      ok: true,
+      provider: 'anthropic',
+      account: 'work',
+      status: 200,
+      latencyMs: 42,
+      message: '2 models',
+      models: [
+        {
+          id: 'claude-sonnet-4',
+          name: 'Claude Sonnet 4',
+          contextWindowTokens: 200000,
+          maxOutputTokens: 8192,
+          reasoning: true,
+          reasoningEfforts: ['low', 'high', ''],
+          capabilities: ['tools', 'vision'],
+          configured: true,
+        },
+        { id: '', name: 'no id' },
+        { id: 'claude-haiku', contextWindowTokens: -1, capabilities: [1, 'tools'] },
+      ],
+    });
+    expect(catalog.ok).toBe(true);
+    expect(catalog.models.map((model) => model.id)).toEqual([
+      'claude-sonnet-4',
+      'claude-haiku',
+    ]);
+    expect(catalog.models[0]?.reasoningEfforts).toEqual(['low', 'high']);
+    expect(catalog.models[0]?.configured).toBe(true);
+    expect(catalog.models[1]?.contextWindowTokens).toBe(0);
+    expect(catalog.models[1]?.capabilities).toEqual(['tools']);
+  });
+
+  it('does not read a credential or invent rows from a malformed answer', () => {
+    expect(parseCatalog({ ok: 'yes', token: 'must-not-be-read' })).toMatchObject({
+      ok: false,
+      models: [],
+      truncated: false,
+    });
   });
 });

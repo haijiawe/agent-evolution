@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderSection, type ProviderWriter } from './ProviderSection';
-import type { ProviderReport } from '../../api/providers/providers';
+import type { ProviderDefaultsRequest, ProviderReport } from '../../api/providers/providers';
 import { flush, interact, mount, typeInto, type Mounted } from '../../test/render';
 
 let live: Mounted | null = null;
@@ -24,6 +24,12 @@ function report(overrides: Partial<ProviderReport> = {}): ProviderReport {
     credential: 'token-file',
     contextWindowTokens: 200000,
     maxOutputTokens: 8192,
+    defaults: {
+      temperature: null,
+      topP: null,
+      maxOutputTokens: 0,
+      reasoningEffort: '',
+    },
     fallback: [],
     lines: [
       {
@@ -63,6 +69,11 @@ function writer(overrides: Partial<ProviderWriter> = {}): ProviderWriter {
       restartRequired: true,
       message: 'written; restart',
     })),
+    selectModel: vi.fn(async (model: string) => ({
+      model,
+      runtime: true,
+      message: 'switched',
+    })),
     setProviderKey: vi.fn(
       async (provider: string, _key: string, model: string, account: string) => ({
         provider,
@@ -96,6 +107,18 @@ function writer(overrides: Partial<ProviderWriter> = {}): ProviderWriter {
       status: 200,
       latencyMs: 12,
       message: '线路已响应',
+    })),
+    saveProviderDefaults: vi.fn(async (request: ProviderDefaultsRequest) => ({
+      provider: 'openai',
+      model: request.model,
+      defaults: {
+        temperature: request.temperature,
+        topP: request.topP,
+        maxOutputTokens: request.maxOutputTokens,
+        reasoningEffort: request.reasoningEffort,
+      },
+      restartRequired: true,
+      message: 'saved; restart',
     })),
     ...overrides,
   };
@@ -329,5 +352,295 @@ describe('ProviderSection', () => {
       button?.click();
     });
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches the live upstream catalog, shows declared metadata and fills a model', async () => {
+    const api = writer();
+    const catalog = vi.fn(async () => ({
+      ok: true,
+      provider: 'anthropic',
+      account: '',
+      status: 200,
+      latencyMs: 42,
+      message: '已从上游获取 2 个模型',
+      truncated: false,
+      models: [
+        {
+          id: 'claude-sonnet-4',
+          name: 'Claude Sonnet 4',
+          contextWindowTokens: 200000,
+          maxOutputTokens: 8192,
+          reasoning: true,
+          reasoningEfforts: ['low', 'high'],
+          capabilities: ['tools', 'vision', 'reasoning'],
+          configured: true,
+        },
+        {
+          id: 'claude-haiku-3',
+          name: '',
+          contextWindowTokens: 0,
+          maxOutputTokens: 0,
+          reasoning: false,
+          reasoningEfforts: [],
+          capabilities: [],
+          configured: false,
+        },
+      ],
+    }));
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        catalog={catalog}
+        onRetry={() => undefined}
+      />,
+    );
+    const fetch = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-catalog"]',
+    );
+    expect(fetch).not.toBeNull();
+    interact(() => {
+      fetch?.click();
+    });
+    await flush();
+    expect(catalog).toHaveBeenCalledWith('anthropic', '');
+    const body = text(live.container);
+    expect(body).toContain('已从上游获取 2 个模型');
+    expect(body).toContain('claude-sonnet-4');
+    expect(body).toContain('200,000');
+    expect(body).toContain('8,192');
+    expect(body).toContain('工具调用');
+    expect(body).toContain('low');
+    expect(body).toContain('能力未声明');
+
+    const pick = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-catalog-model-claude-haiku-3"] button',
+    );
+    expect(pick).not.toBeNull();
+    interact(() => {
+      pick?.click();
+    });
+    const input = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-model"]',
+    );
+    expect(input?.value).toBe('claude-haiku-3');
+    expect(text(live.container)).toContain('已把 claude-haiku-3 填入下方模型框');
+  });
+
+  it('applies a model on the running line without asking for a restart', async () => {
+    const api = writer();
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        writer={api}
+        onRetry={() => undefined}
+      />,
+    );
+    const input = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-model"]',
+    );
+    expect(input).not.toBeNull();
+    typeInto(input as HTMLInputElement, 'claude-haiku-3');
+    const apply = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-apply-model"]',
+    );
+    expect(apply).not.toBeNull();
+    expect(apply?.disabled).toBe(false);
+    interact(() => {
+      apply?.click();
+    });
+    await flush();
+    expect(api.selectModel).toHaveBeenCalledWith('claude-haiku-3');
+    expect(text(live.container)).toContain('已切换到 claude-haiku-3；下一条消息生效。');
+  });
+
+  it('saves generation defaults with declared levels first and standard levels below', async () => {
+    const api = writer();
+    const catalog = vi.fn(async () => ({
+      ok: true,
+      provider: 'openai',
+      account: '',
+      status: 200,
+      latencyMs: 5,
+      message: '已从上游获取 1 个模型',
+      truncated: false,
+      models: [
+        {
+          id: 'gpt-test',
+          name: '',
+          contextWindowTokens: 100000,
+          maxOutputTokens: 8000,
+          reasoning: true,
+          reasoningEfforts: ['low', 'high'],
+          capabilities: ['tools', 'reasoning'],
+          configured: true,
+        },
+      ],
+    }));
+    live = mount(
+      <ProviderSection
+        report={report({
+          provider: 'openai',
+          api: 'openai',
+          model: 'gpt-test',
+          label: 'OpenAI-compatible',
+          defaults: {
+            temperature: 0.2,
+            topP: null,
+            maxOutputTokens: 1024,
+            reasoningEffort: '',
+          },
+        })}
+        loading={false}
+        error={null}
+        writer={api}
+        catalog={catalog}
+        onRetry={() => undefined}
+      />,
+    );
+    const fetch = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-catalog"]',
+    );
+    interact(() => {
+      fetch?.click();
+    });
+    await flush();
+
+    const temperature = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-default-temperature"]',
+    );
+    const topP = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-default-top-p"]',
+    );
+    const maxOutput = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-default-max-output"]',
+    );
+    const reasoning = live.container.querySelector<HTMLSelectElement>(
+      '[data-testid="settings-provider-default-reasoning"]',
+    );
+    expect(temperature?.value).toBe('0.2');
+    expect(maxOutput?.value).toBe('1024');
+    expect(reasoning?.disabled).toBe(false);
+    expect(Array.from(reasoning?.options ?? []).map((option) => option.value)).toEqual([
+      '',
+      'low',
+      'high',
+      'minimal',
+      'medium',
+    ]);
+
+    if (temperature !== null) typeInto(temperature, '0.5');
+    if (topP !== null) typeInto(topP, '0.9');
+    if (maxOutput !== null) typeInto(maxOutput, '2048');
+    if (reasoning !== null) {
+      interact(() => {
+        reasoning.value = 'high';
+        reasoning.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    const save = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-default-save"]',
+    );
+    interact(() => {
+      save?.click();
+    });
+    await flush();
+
+    expect(api.saveProviderDefaults).toHaveBeenCalledWith({
+      provider: '',
+      model: 'gpt-test',
+      temperature: 0.5,
+      topP: 0.9,
+      maxOutputTokens: 2048,
+      reasoningEffort: 'high',
+    });
+    expect(text(live.container)).toContain('saved; restart');
+    expect(temperature?.value).toBe('0.5');
+    expect(topP?.value).toBe('0.9');
+    expect(maxOutput?.value).toBe('2048');
+    expect(reasoning?.value).toBe('high');
+
+    const clear = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-default-clear"]',
+    );
+    interact(() => {
+      clear?.click();
+    });
+    await flush();
+    expect(api.saveProviderDefaults).toHaveBeenLastCalledWith({
+      provider: '',
+      model: 'gpt-test',
+      temperature: null,
+      topP: null,
+      maxOutputTokens: 0,
+      reasoningEffort: '',
+    });
+    expect(temperature?.value).toBe('');
+    expect(maxOutput?.value).toBe('');
+  });
+
+  it('opens the reasoning select on a wire whose catalogue declares no levels', async () => {
+    const catalog = vi.fn(async () => ({
+      ok: true,
+      provider: 'openai',
+      account: '',
+      status: 200,
+      latencyMs: 5,
+      message: 'fetched 1 model',
+      truncated: false,
+      models: [
+        {
+          id: 'deepseek-v4.1-flash',
+          name: '',
+          contextWindowTokens: 960000,
+          maxOutputTokens: 64000,
+          reasoning: true,
+          reasoningEfforts: [],
+          capabilities: ['tools', 'reasoning'],
+          configured: true,
+        },
+      ],
+    }));
+    live = mount(
+      <ProviderSection
+        report={report({
+          provider: 'openai',
+          api: 'openai',
+          model: 'deepseek-v4.1-flash',
+          label: 'OpenAI-compatible',
+        })}
+        loading={false}
+        error={null}
+        writer={writer()}
+        catalog={catalog}
+        onRetry={() => undefined}
+      />,
+    );
+    const fetch = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-catalog"]',
+    );
+    interact(() => {
+      fetch?.click();
+    });
+    await flush();
+
+    const reasoning = live.container.querySelector<HTMLSelectElement>(
+      '[data-testid="settings-provider-default-reasoning"]',
+    );
+    // A gateway that accepts the field but does not advertise levels must not
+    // leave the operator with a disabled control.
+    expect(reasoning?.disabled).toBe(false);
+    expect(Array.from(reasoning?.options ?? []).map((option) => option.value)).toEqual([
+      '',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ]);
+    expect(text(live.container)).toContain('标准档位');
   });
 });

@@ -12,6 +12,12 @@
   backdrop-filter: blur(2px);
 }
 
+/* 设置中心本身是 80 层；从设置里打开快捷键表时，这张表必须压在它上面，
+   否则 DOM 里有了、屏幕上却看不到。 */
+.cmdk-backdrop-shortcuts {
+  z-index: 90;
+}
+
 .cmdk-dialog {
   display: flex;
   flex-direction: column;

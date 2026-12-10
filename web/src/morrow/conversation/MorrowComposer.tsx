@@ -10,17 +10,42 @@
 // value 传进去，改动通过 onValueChange 回到外壳。
 //
 // 附件入口第一版不渲染：没有接通的东西不做成「点了没反应」的按钮。
-import type { JSX } from 'react';
+import { useRef, useState } from 'react';
+import type { ChangeEvent, JSX } from 'react';
+import type { OutgoingAttachment } from '../../api/core/client';
+import { formatBytes, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from '../../state/composer/attachments';
 import { isSubmitKey, useComposerDraft } from '../../state/composer/composerDraft';
 import { t as ui } from '../../i18n';
+import { MorrowModelPicker } from './MorrowModelPicker';
+import type { ProviderCatalog } from '../../api/providers/models';
+import type { ModelSwitchReply, ProviderEffortReply } from '../../api/providers/providers';
 
 export interface MorrowComposerProps {
   value: string;
   onChange: (next: string) => void;
-  /** 解析为 true 表示已受理；只有那时草稿才清空。 */
+  /** 只送文本；宿主之外的预览仍走这条。 */
   onSend: (text: string) => Promise<boolean>;
+  /**
+   * 宿主输入区的完整发送路径。给了它，附件与计划位才跟着这条消息走；
+   * 没给时附件入口不渲染，避免出现「选了文件却没送出去」的假按钮。
+   */
+  onSendRich?: (
+    text: string,
+    attachments: readonly OutgoingAttachment[],
+    plan: boolean,
+  ) => Promise<boolean>;
   /** 运行中才有停止；没有回调就不画停止按钮。 */
   onStop?: () => Promise<boolean>;
+  /** Host only: live catalogue for the model picker. Omitted in preview. */
+  onLoadModels?: () => Promise<ProviderCatalog>;
+  /** Host only: switch the running process's model without a restart. */
+  onSelectModel?: (model: string) => Promise<ModelSwitchReply>;
+  /** Reasoning level in force; empty means the provider's own default. */
+  effort?: string;
+  /** Whether the running line's wire carries the field at all. */
+  effortSupported?: boolean;
+  /** Host only: change the level for the next turn. */
+  onSelectEffort?: (level: string) => Promise<ProviderEffortReply>;
   disabled: boolean;
   running: boolean;
   model: string;
@@ -34,7 +59,13 @@ export function MorrowComposer({
   value,
   onChange,
   onSend,
+  onSendRich,
   onStop,
+  onLoadModels,
+  onSelectModel,
+  effort = '',
+  effortSupported = false,
+  onSelectEffort,
   disabled,
   running,
   model,
@@ -43,17 +74,41 @@ export function MorrowComposer({
 }: MorrowComposerProps): JSX.Element {
   // slash 与 plan 由 hook 负责（它在 submit() 里先跑 runSlash，命令根本到不了
   // onSend），所以这里不另写一套 —— 原来我在 onSend 里再做一次，那段是死代码。
-  const { draft, changeDraft, sending, stopping, steering, blocked, plan, notice, submit, stop } =
+  const {
+    draft,
+    changeDraft,
+    attachments,
+    remove,
+    refusals,
+    dismissRefusals,
+    reading,
+    addPicked,
+    plan,
+    togglePlan,
+    sending,
+    stopping,
+    steering,
+    blocked,
+    notice,
+    submit,
+    stop,
+  } =
     useComposerDraft({
     disabled,
     running,
     value,
     onValueChange: onChange,
-    // 这个外壳只送一句话：附件列表和计划模式是 Agent Evolution composer 的概念，
-    // Morrow 的动作签名里没有它们，所以按空列表、plan=false 交给它。
-    onSend: (text) => onSend(text),
+    // 宿主给了完整签名时，附件和计划位跟着消息走；预览只送一句话，保持旧行为。
+    onSend: (text, files, planMode) =>
+      onSendRich === undefined ? onSend(text) : onSendRich(text, files, planMode),
     onStop,
   });
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const pickerHint = ui('dyn.765a2fe3dc', {
+    v1: formatBytes(MAX_ATTACHMENT_BYTES),
+    v2: String(MAX_ATTACHMENTS),
+  });
+  const canAttach = onSendRich !== undefined;
   const empty = draft.trim() === '';
   const inputLabel = disabled
     ? ui('morrow.composer.waiting')
@@ -63,6 +118,30 @@ export function MorrowComposer({
   const modeText =
     mode === '默认' ? ui('morrow.composer.mode.default') : mode === '计划' ? ui('morrow.composer.mode.plan') : mode;
   const permissionText = permission === '每次询问' ? ui('morrow.composer.permission.ask') : permission;
+  // The same four levels the settings pane offers. A level the report saved but
+  // this list does not know stays visible instead of silently snapping back.
+  const effortLevels = ['minimal', 'low', 'medium', 'high'];
+  const effortOptions =
+    effort !== '' && !effortLevels.includes(effort) ? [effort, ...effortLevels] : effortLevels;
+  const effortLabel = (level: string): string => {
+    const key = `settings.provider.defaults.effort.${level}`;
+    const text = ui(key);
+    return text === key ? level : text;
+  };
+  const [effortBusy, setEffortBusy] = useState(false);
+  const [effortError, setEffortError] = useState('');
+  const chooseEffort = (level: string): void => {
+    if (onSelectEffort === undefined || level === effort) return;
+    setEffortBusy(true);
+    setEffortError('');
+    onSelectEffort(level)
+      .catch((failure: unknown) => {
+        // The select still shows the old level because the parent owns it; the
+        // sentence says why nothing moved.
+        setEffortError(failure instanceof Error ? failure.message : String(failure));
+      })
+      .finally(() => setEffortBusy(false));
+  };
 
   return (
     <form
@@ -72,6 +151,52 @@ export function MorrowComposer({
         void submit();
       }}
     >
+      {refusals.length > 0 ? (
+        <div className="mo-composer-strip mo-composer-refusals" role="alert">
+          <ul>
+            {refusals.map((refusal, index) => (
+              <li key={`${refusal.name ?? 'selection'}-${String(index)}`}>{refusal.reason}</li>
+            ))}
+          </ul>
+          <button type="button" className="mo-composer-strip-close" onClick={dismissRefusals}>
+            {ui('ui.6c14bd7f6f')}
+          </button>
+        </div>
+      ) : null}
+      {attachments.length > 0 ? (
+        <ul className="mo-composer-strip mo-composer-files" aria-label={pickerHint}>
+          {attachments.map((attachment) => (
+            <li key={attachment.id} className="mo-composer-file">
+              <span className="mo-mono mo-truncate" title={attachment.name}>{attachment.name}</span>
+              <span className="mo-composer-file-meta">
+                {attachment.kind} · {formatBytes(attachment.bytes)}
+              </span>
+              <button
+                type="button"
+                className="mo-composer-file-remove"
+                aria-label={ui('dyn.8123d266bf', { v1: attachment.name })}
+                disabled={blocked}
+                onClick={() => remove(attachment.id)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(event: ChangeEvent<HTMLInputElement>) => {
+          const input = event.currentTarget;
+          const picked = Array.from(input.files ?? []);
+          // 清空 value 才能再次选同一个文件；文件 input 只在新值不同时触发 change。
+          input.value = '';
+          void addPicked(picked);
+        }}
+      />
       <textarea
         className="composer-input"
         rows={2}
@@ -88,13 +213,66 @@ export function MorrowComposer({
         }}
       />
       <div className="composer-toolbar">
-        <span className="composer-model mo-mono">{model}</span>
+        {onLoadModels !== undefined && onSelectModel !== undefined ? (
+          <MorrowModelPicker
+            model={model}
+            disabled={disabled || running}
+            onLoad={onLoadModels}
+            onSelect={onSelectModel}
+          />
+        ) : (
+          <span className="composer-model mo-mono">{model}</span>
+        )}
+        {onSelectEffort !== undefined && effortSupported ? (
+          <label className="composer-chip mo-composer-effort" title={ui('morrow.composer.effortHint')}>
+            <span className="mo-composer-effort-label" aria-hidden="true">
+              {ui('morrow.composer.effortShort')}
+            </span>
+            <select
+              data-testid="composer-effort"
+              aria-label={ui('morrow.composer.effort')}
+              value={effort}
+              disabled={disabled || running || effortBusy}
+              onChange={(event) => chooseEffort(event.target.value)}
+            >
+              <option value="">{ui('morrow.composer.effortDefault')}</option>
+              {effortOptions.map((level) => (
+                <option value={level} key={level}>
+                  {effortLabel(level)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         {/* 模式与权限：Morrow 的输入区左边有一组 chip，值是 store 里的 plan 与
             permission。这里两个值都由模型给（mode/permission），不读任何 store；
-            它们是纯展示，不是可点的下拉——预览里没有切换器可点，做下拉就是死按钮。 */}
-        <span className="composer-chip mo-mono" title={ui('morrow.composer.mode')}>
+            它们是纯展示，不是可点的下拉——预览里没有切换器可点，做下拉就是死按钮。
+            宿主给了 onSendRich 时，计划位可以真的切换；attachment 入口也只在这时出现。 */}
+        <span className="composer-chip mo-composer-mode mo-mono" title={ui('morrow.composer.mode')}>
           {modeText}
         </span>
+        {canAttach ? (
+          <>
+            <button
+              type="button"
+              className={'composer-chip mo-composer-action' + (plan ? ' is-on' : '')}
+              aria-pressed={plan}
+              title={ui('morrow.composer.plan')}
+              onClick={togglePlan}
+            >
+              {plan ? ui('morrow.composer.planOn') : ui('morrow.composer.plan')}
+            </button>
+            <button
+              type="button"
+              className="composer-chip mo-composer-action"
+              title={pickerHint}
+              disabled={blocked || reading}
+              onClick={() => fileInput.current?.click()}
+            >
+              {reading ? ui('morrow.composer.reading') : ui('morrow.composer.attach')}
+            </button>
+          </>
+        ) : null}
         <span className="composer-chip composer-chip-quiet mo-mono" title={ui('morrow.composer.permission')}>
           {permissionText}
         </span>
@@ -121,6 +299,12 @@ export function MorrowComposer({
                 : ui('morrow.composer.send')}
         </button>
       </div>
+      {effortError === '' ? null : (
+        <p className="composer-notice mo-mono" role="alert">
+          {ui('morrow.composer.effortFailed')}
+          {effortError}
+        </p>
+      )}
       {notice === '' ? null : (
         <p className="composer-notice mo-mono" role="status">
           {notice}

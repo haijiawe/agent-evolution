@@ -17,6 +17,15 @@ const SAFE_URL = /^(https?:|mailto:|\/|#)/i;
 type FileLinkOpener = (path: string) => boolean;
 
 let fileLinkOpener: FileLinkOpener | null = null;
+
+/**
+ * HTTP(S) 链接的注册钩子。与应用里的「文件链接」分开：链接打开方式是一个
+ * 用户偏好，Markdown 不应该知道侧栏或路由；返回 true 表示这次点击已经被
+ * 接管，调用方要阻止浏览器默认的新标签页行为。
+ */
+type ExternalLinkOpener = (url: string) => boolean;
+
+let externalLinkOpener: ExternalLinkOpener | null = null;
 const openerWatchers = new Set<() => void>();
 
 /**
@@ -37,6 +46,15 @@ export function subscribeFileLinkOpener(watcher: () => void): () => void {
 
 export function currentFileLinkOpener(): FileLinkOpener | null {
   return fileLinkOpener;
+}
+
+/** 注册外链打开方式；返回 true 表示这次点击已经由应用处理。 */
+export function setExternalLinkOpener(opener: ExternalLinkOpener | null): void {
+  externalLinkOpener = opener;
+}
+
+export function currentExternalLinkOpener(): ExternalLinkOpener | null {
+  return externalLinkOpener;
 }
 
 /** 像不像一个工作区里的相对路径：没有协议、不是锚、带扩展名或斜杠。 */
@@ -72,7 +90,29 @@ export function inlineNodes(text: string, keyPrefix = 'i', opener: FileLinkOpene
       const openable = opener !== null && looksLikeFilePath(href);
       nodes.push(
         SAFE_URL.test(href) ? (
-          <a key={key} href={href} target="_blank" rel="noreferrer noopener">
+          <a
+            key={key}
+            href={href}
+            target="_blank"
+            rel="noreferrer noopener"
+            onClick={(event) => {
+              // 只接管普通左键：中键、Ctrl/Cmd/Shift+点击仍交给浏览器，
+              // 读者明确要开新窗口时不要替他改主意。
+              if (
+                event.defaultPrevented
+                || event.button !== 0
+                || event.metaKey
+                || event.ctrlKey
+                || event.shiftKey
+                || event.altKey
+                || !/^https?:/i.test(href)
+              ) {
+                return;
+              }
+              const opener = externalLinkOpener;
+              if (opener !== null && opener(href)) event.preventDefault();
+            }}
+          >
             {label}
           </a>
         ) : openable ? (

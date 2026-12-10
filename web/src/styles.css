@@ -207,6 +207,78 @@ textarea.input {
   margin-top: 6px;
 }
 
+/* 失败回合的收尾条：标题、三个可执行动作、解释各占一层。旧的三个
+   link-button 挤在一行里，既不像按钮，也没有给正文留下阅读顺序。 */
+.retry-turn {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+}
+
+.retry-turn-mark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border: 1px solid color-mix(in srgb, var(--warn) 48%, transparent);
+  border-radius: 50%;
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.retry-turn-main {
+  min-width: 0;
+}
+
+.retry-turn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.retry-turn-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.retry-turn-note {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.retry-turn-actions {
+  margin: 0 0 0 auto;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.retry-turn-actions .button {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .retry-turn-head {
+    align-items: flex-start;
+  }
+
+  .retry-turn-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
 .pill {
   display: inline-block;
   padding: 1px 7px;
@@ -2967,5 +3039,139 @@ textarea.input {
 
 .wb-term-input:disabled {
   opacity: 0.6;
+}
+
+/* ---------- 模型选择器（首页 / 经典输入框共用） ----------
+ * 一个原生 select，不加自定义弹层：键盘、读屏、触屏都用浏览器自己的。
+ * 目录读不到时退化成一个文本框（.model-chip-plain），仍然能填 id。 */
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.model-chip-select,
+.model-chip-input {
+  min-width: 0;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.model-chip-select {
+  cursor: pointer;
+}
+
+.model-chip-input {
+  font-family: var(--mono);
+}
+
+.model-chip-select:focus-visible,
+.model-chip-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.model-chip-select:disabled,
+.model-chip-input:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.model-chip-retry {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.model-chip-retry:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.model-chip-error {
+  flex: 0 0 auto;
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--bad);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 首页那一条：给模型字段留出和其它 select 相同的宽度，不把「开始」挤走。 */
+.nav-start-model .model-chip,
+.nav-start-model .model-chip-select,
+.nav-start-model .model-chip-input {
+  width: 100%;
+}
+
+/* 输入框工具条里的模型位：比首页窄，但要能看清当前 id 的前半段。 */
+.composer-toolbar-left .composer-model {
+  flex: 0 1 auto;
+  max-width: 220px;
+}
+
+.composer-model .model-chip-select {
+  height: 26px;
+  font-size: 11px;
+}
+
+/* ---------- 首句发送失败 ----------
+ * 会话已经建好、第一句话没发出去时，句子和原因都得留在屏幕上。 */
+.first-turn-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 18px;
+  z-index: 90;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong, var(--alias-border-l3));
+  border-radius: 10px;
+  background: var(--bg-raised, var(--alias-bg-layer-2));
+  box-shadow: var(--shadow-pop);
+  color: var(--text, var(--alias-label-primary));
+  font-size: 12px;
+}
+
+.first-turn-toast-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.first-turn-toast-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 520px) {
+  .first-turn-toast {
+    right: 10px;
+    bottom: 12px;
+    left: 10px;
+    max-width: none;
+  }
 }
 

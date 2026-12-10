@@ -8,10 +8,10 @@
 // A hash route is deliberate: this bundle is served from a Rust binary at '/',
 // so /s/<id> would need a fallback route on the server; '#/s/<id>' does not.
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AgentEvolutionClient, captureToken } from './api/core/client';
+import { AgentEvolutionClient, captureToken, type ApiError } from './api/core/client';
 import { fetchHealth } from './api/control/health';
 import type { SessionSummary } from './api/core/protocol';
-import { StatusAwaitingApproval } from './api/core/protocol';
+import { StatusAwaitingApproval, StatusIdle, StatusRunning, StatusEnded } from './api/core/protocol';
 import { setWorkbenchesClient } from './api/workspace/workbenches';
 import { AppFrame } from './components/frame/AppFrame';
 import {
@@ -24,6 +24,10 @@ import { DockPanel, type DockTab } from './components/dock/DockPanel';
 import { BrowserPanel } from './components/dock/BrowserPanel';
 import { Presents } from './components/delivery/Presents';
 import { openInWorkbench } from './state/workspace/openInWorkbench';
+import { writeBrowserUrl } from './state/workspace/browser';
+import { preferencesStore } from './state/preferences/preferences';
+import { postDesktopNotification } from './state/preferences/notifications';
+import { agentPresetsStore } from './state/presets/agentPresets';
 import { readFile } from './api/workspace/workbench';
 import { TerminalPanel } from './components/ide/TerminalPanel';
 // The width decision, not the workbench: importing the hook from Workbench.tsx
@@ -32,6 +36,7 @@ import { TerminalPanel } from './components/ide/TerminalPanel';
 import { useWideLayout } from './components/ide/layout';
 import { ManuscriptPage } from './components/manuscript/ManuscriptPage';
 import { NewSessionPage, type CreateRequest } from './components/nav/NewSessionPage';
+import { pickWorkspaceFolder } from './api/workspace/pick';
 import { Sidebar } from './components/nav/Sidebar';
 import { SessionView } from './components/session/SessionView';
 // Morrow 预览是一条独立的、没有任何生产路径依赖的 hash 路由，所以它是懒加载：
@@ -41,6 +46,12 @@ import { SessionView } from './components/session/SessionView';
 const MorrowPreviewPage = lazy(async () => {
   const module = await import('./morrow/shell/MorrowPreviewPage');
   return { default: module.MorrowPreviewPage };
+});
+// 宿主壳是 React 落点：固定左栏/中列 + 右栏/底栏可停靠。和预览一样只在
+// 自己的 hash 下加载，首屏不付它的字节。
+const MorrowHostPage = lazy(async () => {
+  const module = await import('./morrow/shell/MorrowHostPage');
+  return { default: module.MorrowHostPage };
 });
 // 设置中心同理：它只在 `#/settings` 这条 hash 路由下渲染，挂在 `route.name === 'settings'`
 // 的那一个分支上，首屏任何一条路径都不会用到它。静态 import 会把它（以及它独占的
@@ -64,7 +75,7 @@ const ShortcutsDialogLazy = lazy(async () => {
 import { DockStore, KNOWN_DOCK_TABS, withGlobalDockTabs } from './state/workspace/dock';
 import { readRightWidth, writeRightWidth } from './state/app/frame';
 import { TerminalStore } from './state/workspace/terminal';
-import { WorkbenchesStore } from './state/workspace/workbenches';
+import { WorkbenchesStore, failureMessage } from './state/workspace/workbenches';
 import { dismissNotice, keepNoticeOpen, noteApiFailure, useQuotaNotice } from './state/app/notice';
 import { loadPins, savePins } from './state/app/pins';
 import { QuotaNoticeHost } from './vendor/chat/chat/QuotaNoticeHost';
@@ -92,16 +103,30 @@ interface MorrowRoute {
   name: 'morrow';
 }
 
-type AppRoute = NewRoute | SessionRoute | SettingsRoute | MorrowRoute;
+// 可停靠工作台宿主：#/host 是独立整页；#/s/<id> 也从这里进入，
+// 让旧的会话链接与侧栏/命令面板共享同一个宿主入口。#/classic/<id>
+// 保留旧会话页，作为回退和逐项迁移期间的对照。
+interface HostRoute {
+  name: 'host';
+  /** #/s/<id> 带进来的真实会话；#/host 自己解析 query。 */
+  session: string | null;
+}
+
+type AppRoute = NewRoute | SessionRoute | SettingsRoute | MorrowRoute | HostRoute;
 
 function parseRoute(hash: string): AppRoute {
-  const match = /^#\/s\/(.+)$/.exec(hash);
-  if (match !== null && match[1] !== undefined && match[1] !== '') {
-    return { name: 'session', id: decodeURIComponent(match[1]) };
+  const hostSession = /^#\/s\/(.+)$/.exec(hash);
+  if (hostSession !== null && hostSession[1] !== undefined && hostSession[1] !== '') {
+    return { name: 'host', session: decodeURIComponent(hostSession[1]) };
+  }
+  const classic = /^#\/classic\/(.+)$/.exec(hash);
+  if (classic !== null && classic[1] !== undefined && classic[1] !== '') {
+    return { name: 'session', id: decodeURIComponent(classic[1]) };
   }
   if (hash === '#/settings') return { name: 'settings' };
   // 预览路由带查询串（#/morrow?s=<id>），所以只比前缀，不要求整串相等。
   if (hash === '#/morrow' || hash.startsWith('#/morrow?')) return { name: 'morrow' };
+  if (hash === '#/host' || hash.startsWith('#/host?')) return { name: 'host', session: null };
   // Everything else lands on the new-session page. The old list screen is the
   // sidebar now, so an unknown hash has nowhere else honest to go.
   return { name: 'new' };
@@ -116,9 +141,21 @@ export function App({ baseUrl }: AppProps) {
   // Read once, on mount: the token is stripped from the URL by captureToken so
   // it never lingers in the address bar, history or a screenshot.
   const [token] = useState(() => captureToken());
+  // The shell opens without a token on purpose: one visit with `?token=` leaves
+  // the server's HttpOnly cookie behind, and every later visit is authenticated
+  // by it. So "no token in the URL" is the normal case, not a warning — only a
+  // server that actually refuses us is worth a banner, and then it says why.
+  const [authRefused, setAuthRefused] = useState(false);
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.hash));
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // 宿主的设置是宿主内部弹层，不切 hash：底下的会话必须留在原地，
+  // 回来后不能重新挂载一次对话/终端。
+  const [hostSettingsOpen, setHostSettingsOpen] = useState(false);
+  // The landing page sends the first sentence as part of "start". A send that
+  // fails used to leave an empty session and no explanation; this keeps the
+  // text and the reason until the reader retries or dismisses it.
+  const [sendFailure, setSendFailure] = useState<{ sessionId: string; text: string; error: string } | null>(null);
   const locale = useLocale();
 
   // 设置是窗口级 dialog，不是一条把主内容换成设置页的路由：打开时底下的会话
@@ -130,7 +167,12 @@ export function App({ baseUrl }: AppProps) {
     if (route.name !== 'settings') lastRoute.current = route;
   }, [route]);
   const viewRoute = route.name === 'settings' ? lastRoute.current : route;
-  const routeSessionId = viewRoute.name === 'session' ? viewRoute.id : null;
+  const routeSessionId =
+    viewRoute.name === 'session'
+      ? viewRoute.id
+      : viewRoute.name === 'host'
+        ? viewRoute.session
+        : null;
 
   useEffect(() => {
     const onHashChange = (): void => setRoute(parseRoute(window.location.hash));
@@ -140,14 +182,23 @@ export function App({ baseUrl }: AppProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (route.name !== 'host' && hostSettingsOpen) setHostSettingsOpen(false);
+  }, [route.name, hostSettingsOpen]);
+
+  const noteFailure = useCallback((error: ApiError) => {
+    if (error.status === 401 || error.code === 'unauthorized') setAuthRefused(true);
+    noteApiFailure(error);
+  }, []);
+
   const api = useMemo(
     () =>
       new AgentEvolutionClient(
         baseUrl === undefined
-          ? { token, onError: noteApiFailure }
-          : { token, baseUrl, onError: noteApiFailure },
+          ? { token, onError: noteFailure }
+          : { token, baseUrl, onError: noteFailure },
       ),
-    [token, baseUrl],
+    [token, baseUrl, noteFailure],
   );
 
   // 左栏版本号与设置页「关于」读的是同一条 /healthz。读不到就保持空串，Sidebar
@@ -199,12 +250,39 @@ export function App({ baseUrl }: AppProps) {
     };
   }, [api, workbenches]);
 
+  // 智能体预设只在本机：App 订阅它，新会话页才能在设置页改完默认预设后
+  // 立刻读到新值，而不是等下一次刷新。设置页自己也订阅同一个单例。
+  const presetStore = useMemo(agentPresetsStore, []);
+  const presets = useSyncExternalStore(
+    presetStore.subscribe,
+    presetStore.getSnapshot,
+    presetStore.getSnapshot,
+  );
+
+  // 新会话默认值、通知开关、链接去向都在这一份里。App 订阅它，是为了把
+  // 默认值传给新会话页，并在会话状态变化时按开关发通知。
+  const preferences = useMemo(preferencesStore, []);
+  const prefs = useSyncExternalStore(
+    preferences.subscribe,
+    preferences.getSnapshot,
+    preferences.getSnapshot,
+  );
+
+  // 默认会话导航现在直接进可停靠宿主；`#/s/<id>` 由路由层映射到宿主，
+  // `#/classic/<id>` 保留旧会话页给旧链接和逐项迁移对照。
   const open = useCallback((id: string) => {
     window.location.hash = '#/s/' + encodeURIComponent(id);
   }, []);
   const back = useCallback(() => {
     window.location.hash = '#/';
   }, []);
+  const openHost = useCallback(() => {
+    // 从某个会话的命令面板打开宿主时，保留当前会话；只有在新会话页才让
+    // #/host 自己找最近一条有回合的会话。
+    window.location.hash = routeSessionId === null
+      ? '#/host'
+      : '#/host?source=agent-evolution&session=' + encodeURIComponent(routeSessionId);
+  }, [routeSessionId]);
   const settings = useCallback(() => {
     const here = window.location.hash;
     settingsReturnHash.current = here === '#/settings' ? null : here;
@@ -271,11 +349,18 @@ export function App({ baseUrl }: AppProps) {
 
   // A list that only reloads on navigation hides the one thing this column is
   // for: work changing while the reader is looking at something else. Polling
-  // stops while the tab is hidden, and an approval badge disappears on the next
-  // poll after the decision lands — no separate invalidation channel required.
+  // stops while the tab is hidden unless a desktop reminder is on — otherwise
+  // the very transition a reminder waits for (running → idle) would never reach
+  // this list while the page is in the background.
   useEffect(() => {
     const tick = (): void => {
-      if (document.visibilityState === 'visible') reloadSessions();
+      if (
+        document.visibilityState === 'visible'
+        || prefs.notifyOnComplete
+        || prefs.notifyOnApproval
+      ) {
+        reloadSessions();
+      }
     };
     const timer = window.setInterval(tick, 20_000);
     const onVisibility = (): void => {
@@ -286,7 +371,7 @@ export function App({ baseUrl }: AppProps) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [reloadSessions]);
+  }, [reloadSessions, prefs.notifyOnComplete, prefs.notifyOnApproval]);
 
   // Pins are a browser preference; the log never learns about them.
   const [pins, setPins] = useState<ReadonlySet<string>>(() => loadPins());
@@ -340,6 +425,27 @@ export function App({ baseUrl }: AppProps) {
   useEffect(() => {
     document.title = waitingCount > 0 ? `${String(waitingCount)} · ${t('app.title')}` : t('app.title');
   }, [waitingCount, locale]);
+
+  // 桌面通知：只在页面处于后台时发，且只对「运行中 → 结束/空闲」和
+  // 「进入等待审批」这两个状态变化发一次。第一次读到列表只记基线，不补发历史。
+  const lastStatus = useRef(new Map<string, string>());
+  useEffect(() => {
+    const previous = lastStatus.current;
+    const next = new Map<string, string>();
+    for (const session of sessions) {
+      next.set(session.id, session.status);
+      const before = previous.get(session.id);
+      if (before === undefined || before === session.status) continue;
+      const title = (session.title ?? '').trim() === '' ? session.id : (session.title ?? '');
+      if (prefs.notifyOnComplete && before === StatusRunning && (session.status === StatusIdle || session.status === StatusEnded)) {
+        postDesktopNotification(t('notify.complete.title'), t('notify.complete.body', { title }), `complete:${session.id}`);
+      }
+      if (prefs.notifyOnApproval && before !== StatusAwaitingApproval && session.status === StatusAwaitingApproval) {
+        postDesktopNotification(t('notify.approval.title'), t('notify.approval.body', { title }), `approval:${session.id}`);
+      }
+    }
+    lastStatus.current = next;
+  }, [sessions, prefs.notifyOnComplete, prefs.notifyOnApproval]);
 
   // Alt+N starts a new session. Not Ctrl+N: Chrome and Edge reserve that for a
   // new browser window and a page cannot take it back, so a Ctrl+N hint would be
@@ -398,14 +504,107 @@ export function App({ baseUrl }: AppProps) {
         })
         .then((answer) => {
           if (answer === null) return;
+          preferences.rememberWorkspace(request.workspace);
           reloadSessions();
           open(answer.session.id);
+          // The landing page is a composer, so the first message goes out with
+          // the create: opening a session only to retype what was just typed
+          // would make the front page a form again. If that send fails the
+          // session stays open and the sentence is kept in a banner with a
+          // retry — the alternative was an empty conversation and silence.
+          if (request.prompt !== '') {
+            api
+              .postMessage(answer.session.id, request.prompt)
+              .then(
+                () => setSendFailure(null),
+                (error: unknown) =>
+                  setSendFailure({
+                    sessionId: answer.session.id,
+                    text: request.prompt,
+                    error: failureMessage(error),
+                  }),
+              );
+          }
         });
     },
-    [workbenches, reloadSessions, open],
+    [api, workbenches, preferences, reloadSessions, open],
   );
 
+  // Same sentence, same session: the failed send is retried without rebuilding
+  // anything, and the banner reports the new failure if it fails again.
+  const retryFirstTurn = useCallback(() => {
+    if (sendFailure === null) return;
+    const { sessionId, text } = sendFailure;
+    setSendFailure(null);
+    api.postMessage(sessionId, text).catch((error: unknown) => {
+      setSendFailure({ sessionId, text, error: failureMessage(error) });
+    });
+  }, [api, sendFailure]);
+
+  const sendFailureBanner =
+    sendFailure === null ? null : (
+      <div className="first-turn-toast" role="alert" data-testid="first-turn-failure">
+        <p className="first-turn-toast-text">{t('第一句话没发出去：{v1}', { v1: sendFailure.error })}</p>
+        <div className="first-turn-toast-actions">
+          <button type="button" className="button button-primary" onClick={retryFirstTurn}>
+            {t('重发')}
+          </button>
+          <button type="button" className="link-button" onClick={() => setSendFailure(null)}>
+            {t('知道了')}
+          </button>
+        </div>
+      </div>
+    );
+
   const searchMessages = useCallback((query: string) => api.searchAll(query, 12), [api]);
+  // A new session's workspace has to be a real path, and a browser never learns
+  // one. The server opens the platform's chooser on this machine; the polling
+  // loop lives in api/workspace/pick.ts so this callback is just "ask and wait".
+  const pickWorkspace = useCallback(
+    (start: string) => pickWorkspaceFolder(start, api),
+    [api],
+  );
+
+  // The folder the next session will run in. It lives here, not in the new
+  // session form, because it belongs to the column that lists conversations:
+  // this is the one place the app says "everything you start from here runs in
+  // this folder". The picker is the source of truth because a browser cannot
+  // name a directory — see api/workspace/pick.ts.
+  const [workspace, setWorkspace] = useState(() =>
+    prefs.newSession.rememberWorkspace ? prefs.newSession.lastWorkspace : '',
+  );
+  const [workspacePicking, setWorkspacePicking] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  // Nothing remembered yet (the "remember" preference is off, or this is a fresh
+  // browser): start from the folder of the newest conversation once, so the chip
+  // answers "where am I" instead of asking before it can answer. It is only a
+  // starting value — the chip shows it, and one click replaces it.
+  const workspaceSeeded = useRef(false);
+  useEffect(() => {
+    if (workspaceSeeded.current) return;
+    if (workspace !== '') {
+      workspaceSeeded.current = true;
+      return;
+    }
+    const recent = sessions.find((session) => session.workspace !== '')?.workspace;
+    if (recent === undefined || recent === '') return;
+    workspaceSeeded.current = true;
+    setWorkspace(recent);
+  }, [sessions, workspace]);
+  const chooseWorkspace = useCallback(() => {
+    if (workspacePicking) return;
+    setWorkspacePicking(true);
+    setWorkspaceError(null);
+    pickWorkspace(workspace)
+      .then((path) => {
+        if (path === null || path === '') return; // a cancel keeps the old folder
+        setWorkspace(path);
+      })
+      .catch((error: unknown) => {
+        setWorkspaceError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => setWorkspacePicking(false));
+  }, [pickWorkspace, workspace, workspacePicking]);
 
   // --- frame geometry -------------------------------------------------------
   const [viewport, setViewport] = useState(() => window.innerWidth);
@@ -612,6 +811,28 @@ export function App({ baseUrl }: AppProps) {
     docks.setActive(sessionId, 'files');
   }, [docks, sessionId, wide]);
 
+  // 聊天正文里的链接：只有偏好是“内置浏览器”时才接管；否则返回 false，
+  // Markdown 继续走原来的新标签页。nonce 让已经挂着的 BrowserPanel 重挂载，
+  // 这样它会从 writeBrowserUrl 读到的就是刚点的那一条。
+  const [browserNonce, setBrowserNonce] = useState(0);
+  const openExternalLink = useCallback((url: string): boolean => {
+    if (sessionId === '' || preferences.getSnapshot().linkOpening !== 'sidebar') return false;
+    dockTouched.current.add(sessionId);
+    if (wide) {
+      docks.setOpen(sessionId, true);
+    } else {
+      setDockMounted(true);
+      setCompactDockOpen(true);
+    }
+    writeBrowserUrl(sessionId, url);
+    setBrowserNonce((nonce) => nonce + 1);
+    docks.setActive(sessionId, 'browser');
+    window.setTimeout(() => {
+      document.getElementById('dock-tab-browser')?.focus();
+    }, 0);
+    return true;
+  }, [docks, preferences, sessionId, wide]);
+
   const loadArtifact = useCallback((path: string) => readFile(sessionId, path), [sessionId]);
 
   const workspaces = useMemo(() => {
@@ -632,7 +853,7 @@ export function App({ baseUrl }: AppProps) {
   // 包一层：那会在它周围多出一条侧栏轨道。它走一条提前返回的分支，其余路由不变。
   if (route.name === 'morrow') {
     return (
-      <Suspense fallback={<div className="morrow-loading" role="status">{t('ui.e4ff85b198')}</div>}>
+      <Suspense fallback={<div className="morrow-loading" role="status">{t('正在加载…')}</div>}>
         <MorrowPreviewPage
           onLeave={back}
           onOpenSettings={settings}
@@ -641,11 +862,56 @@ export function App({ baseUrl }: AppProps) {
     );
   }
 
+  if (route.name === 'host') {
+    return (
+      <>
+        {sendFailureBanner}
+        <Suspense fallback={<div className="morrow-loading" role="status">{t('正在加载…')}</div>}>
+          <MorrowHostPage
+            onLeave={back}
+            onOpenSettings={() => setHostSettingsOpen(true)}
+            onNewSession={back}
+            version={version}
+          />
+        </Suspense>
+        {hostSettingsOpen ? (
+          // 宿主自己的设置弹层：不切 #/settings，所以底下的宿主、对话、终端
+          // 都还在原位；关掉后只收起这一层，不重新拉一次会话。
+          <div className="morrow-root mo-settings-theme">
+            <Suspense
+              fallback={
+                <div className="approval-backdrop" role="status">
+                  <p className="muted">{t('ui.f950213ab7')}</p>
+                </div>
+              }
+            >
+              <SettingsPageLazy
+                packs={wb.packs}
+                packsError={wb.loaded ? null : wb.error}
+                onRetryPacks={() => workbenches.refresh()}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
+                approvals={wb.approvals}
+                defaultApprove={wb.defaultApprove}
+                onBack={() => setHostSettingsOpen(false)}
+              />
+            </Suspense>
+          </div>
+        ) : null}
+        {shortcutsOpen ? (
+          <Suspense fallback={null}>
+            <ShortcutsDialogLazy open onClose={() => setShortcutsOpen(false)} />
+          </Suspense>
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <div className="app">
-      {token === '' && (
+      {authRefused && token === '' && (
         <p className="banner banner-warn" role="status">{t('ui.e4ff85b198')}<code>?token=&lt;token&gt;</code>{t('ui.a607085841')}</p>
       )}
+      {sendFailureBanner}
       <div className="app-frame">
         <AppFrame
           key={locale}
@@ -680,6 +946,12 @@ export function App({ baseUrl }: AppProps) {
               hasMore={nextCursor !== null}
               loadingMore={loadingMore}
               onLoadMore={loadMoreSessions}
+              workspace={workspace}
+              workspaces={workspaces}
+              workspacePicking={workspacePicking}
+              workspaceError={workspaceError}
+              onPickWorkspace={chooseWorkspace}
+              onChooseWorkspace={setWorkspace}
             />
           }
           right={
@@ -728,7 +1000,7 @@ export function App({ baseUrl }: AppProps) {
                   />
                 }
                 manuscript={<ManuscriptPage key={viewRoute.id} sessionId={viewRoute.id} />}
-                browser={<BrowserPanel key={viewRoute.id} sessionId={viewRoute.id} />}
+                browser={<BrowserPanel key={`${viewRoute.id}:${String(browserNonce)}`} sessionId={viewRoute.id} />}
               />
             ) : null
           }
@@ -751,8 +1023,10 @@ export function App({ baseUrl }: AppProps) {
               planSummarySlot={planSummarySlot}
               detailsSlot={detailsSlot}
               onOpenDetails={openDetailsPanel}
+              onOpenHost={openHost}
               onOpenPlan={openPlanPanel}
               onOpenChanges={openChangesPanel}
+              onOpenExternalLink={openExternalLink}
               onWorkbenchKnown={onWorkbenchKnown}
             />
           ) : (
@@ -764,8 +1038,12 @@ export function App({ baseUrl }: AppProps) {
               error={wb.error}
               creating={wb.creating}
               createError={wb.createError}
-              workspaces={workspaces}
+              workspace={workspace}
               defaultSlug={defaultSlug}
+              presets={presets.presets}
+              defaultPresetId={presets.defaultId}
+              defaults={prefs.newSession}
+              modelApi={api}
               onCreate={create}
               onRetry={() => workbenches.refresh()}
             />
@@ -777,20 +1055,25 @@ export function App({ baseUrl }: AppProps) {
         // 首帧它还没到，那样会先画出一个没有遮罩的裸边框，然后被真正的弹窗顶掉——正好
         // 是一次闪。这里复用首屏已有的 .approval-backdrop（同一个 --scrim 遮罩、同样铺满
         // 窗口）与 .muted 说明字：读者看到的是遮罩先落、对话框随后放上去，没有空白帧。
-        <Suspense
-          fallback={
-            <div className="approval-backdrop" role="status">
-              <p className="muted">{t('ui.f950213ab7')}</p>
-            </div>
-          }
-        >
-          <SettingsPageLazy
-            packs={wb.packs}
-            packsError={wb.loaded ? null : wb.error}
-            onRetryPacks={() => workbenches.refresh()}
-            onBack={closeSettings}
-          />
-        </Suspense>
+        <div className="morrow-root mo-settings-theme">
+          <Suspense
+            fallback={
+              <div className="approval-backdrop" role="status">
+                <p className="muted">{t('ui.f950213ab7')}</p>
+              </div>
+            }
+          >
+            <SettingsPageLazy
+              packs={wb.packs}
+              packsError={wb.loaded ? null : wb.error}
+              onRetryPacks={() => workbenches.refresh()}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              approvals={wb.approvals}
+              defaultApprove={wb.defaultApprove}
+              onBack={closeSettings}
+            />
+          </Suspense>
+        </div>
       ) : null}
       <QuotaNoticeHost
         useNotice={useQuotaNotice}
@@ -809,6 +1092,7 @@ export function App({ baseUrl }: AppProps) {
             onOpenSession={open}
             onNew={back}
             onSettings={settings}
+            onOpenHost={openHost}
             onToggleSidebar={toggleSidebar}
             onOpenPlan={openPlanPanel}
             onOpenChanges={openChangesPanel}

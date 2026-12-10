@@ -13,9 +13,9 @@ import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
 export interface PacksListProps {
   packs: readonly WorkbenchInfo[];
   /**
-   * 这份清单是谁给的（「外面传进来的」/「从 GET /api/workbenches 读到的」）。
-   * 两个来源的事实不该长得一模一样：一个是调用方塞进 props 的，一个是这个进程
-   * 自己答的，读者要能分辨。
+   * 这份清单是谁给的（「当前工作台目录」/「从 GET /api/workbenches 读到的」）。
+   * 两个来源的事实不该长得一模一样：一个是调用方已经在会话启动时读好的，一个是这个
+   * 进程自己现答的，读者要能分辨。
    */
   source?: string;
 }

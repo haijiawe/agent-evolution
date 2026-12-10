@@ -174,9 +174,445 @@ html[data-theme='dark'] {
   --diff-hunk-bg: rgba(216, 179, 106, 0.12);
 }
 
-/* 脚本尚未点亮 data-theme 时跟随系统：显式 light 会被 :not 排除，故不会打架。 */
+/* ---------- 二次元：星海夜航 ----------
+ *
+ * 固定主题，不跟随系统亮暗。不是樱花粉纸面，而是一整块夜空：
+ * 深靛底、白色星点、紫蓝星云、海面月光，再用霓虹青做交互色。
+ * 旧壳、设置页和 Morrow 宿主都从这一层取色。 */
+html[data-theme='anime'] {
+  color-scheme: dark;
+
+  /* 一张原创的二次元星海插画做底；界面用半透明深色罩住，文字仍然清楚。 */
+  --star-sea-art: url('../../assets/star-sea-night.jpg');
+  --star-sea-girl: url('../../assets/star-sea-girl.png');
+
+  --alias-bg-base: #060b19;
+  --alias-bg-nav: #081127;
+  --alias-bg-layer-1: #0b1730;
+  --alias-bg-layer-2: #0f1d3a;
+  --alias-bg-layer-3: #152747;
+  --alias-border-l2: rgba(155, 220, 255, 0.15);
+  --alias-border-l3: rgba(155, 220, 255, 0.24);
+  --alias-label-primary: #e9f5ff;
+  --alias-label-secondary: #9fb9db;
+  --alias-label-primary-foreground: #04101c;
+  --alias-brand-primary: #e9f5ff;
+  --alias-link: #7fe7ff;
+  --alias-state-success-primary: #7ce0b8;
+  --alias-state-warn-primary: #ffd27a;
+  --alias-state-error-primary: #ff7f9c;
+
+  --action-primary: #59d7ff;
+  --action-primary-hover: #8fefff;
+  --action-primary-text: #04101c;
+  --paper-rule: rgba(155, 220, 255, 0.1);
+  --ocean-sheen:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.8) 0 1px, transparent 1.9px) 0 0 / 160px 140px,
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.55) 0 1px, transparent 2.1px) 70px 35px / 240px 200px,
+    radial-gradient(circle at 1px 1px, rgba(182, 155, 255, 0.48) 0 1.4px, transparent 2.5px) 25px 80px / 360px 300px,
+    radial-gradient(circle at 96% 32%, rgba(247, 254, 255, 0.98) 0 2.8px, rgba(184, 245, 255, 0.72) 3px 6.4px, rgba(127, 231, 255, 0.18) 7px 22px, transparent 52px),
+    radial-gradient(680px 340px at 96% 32%, rgba(155, 232, 255, 0.24), transparent 68%),
+    radial-gradient(1000px 620px at 84% -12%, rgba(118, 78, 255, 0.3), transparent 64%),
+    radial-gradient(880px 520px at 8% 8%, rgba(0, 175, 255, 0.2), transparent 62%),
+    linear-gradient(180deg, transparent 0 63%, rgba(80, 215, 255, 0.12) 64%, rgba(10, 42, 67, 0.34) 68%, rgba(5, 12, 24, 0.62) 100%);
+
+  --on-accent: #04101c;
+  --scrim: rgba(2, 6, 18, 0.76);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.26);
+  --shadow-dialog: 0 36px 90px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.3);
+  --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-drawer: -18px 0 50px rgba(0, 0, 0, 0.5);
+  --overlay-1: rgba(180, 230, 255, 0.045);
+  --overlay-hairline: rgba(180, 230, 255, 0.09);
+  --hl-reveal-bg: rgba(255, 210, 122, 0.16);
+  --hl-reveal-faint: rgba(255, 210, 122, 0.08);
+  --hl-changed-bg: rgba(127, 231, 255, 0.14);
+  --hl-changed-edge: #7fe7ff;
+  --diff-add-bg: rgba(124, 224, 184, 0.1);
+  --diff-del-bg: rgba(255, 127, 156, 0.1);
+  --diff-hunk-bg: rgba(182, 155, 255, 0.12);
+
+  /* 旧 console 的绿色导航换成深夜蓝，交互色用月光青，和星海主题连起来。 */
+  --console-nav: #060d1f;
+  --console-nav-deep: #030814;
+  --console-nav-line: rgba(170, 225, 255, 0.14);
+  --console-nav-ink: #eaf5ff;
+  --console-nav-muted: #9bb3d3;
+  --console-nav-faint: #6b83a3;
+  --console-copper: var(--alias-link);
+  --console-radius: 16px;
+  --console-radius-sm: 10px;
+}
+
+/* 旧壳 .nav 自己写了一组浅色局部变量；anime 下用更高优先级换成夜航色。 */
+html[data-theme='anime'] .nav {
+  --bg: var(--console-nav);
+  --bg-raised: #101c36;
+  --bg-sunken: var(--console-nav-deep);
+  --bg-nav: var(--console-nav);
+  --border: var(--console-nav-line);
+  --border-strong: rgba(190, 230, 255, 0.24);
+  --border-subtle: rgba(190, 230, 255, 0.09);
+  --text: var(--console-nav-ink);
+  --text-muted: var(--console-nav-muted);
+  --text-faint: var(--console-nav-faint);
+  --accent: #7fe7ff;
+  --on-accent: #04101c;
+  --good: #7ce0b8;
+  --warn: #ffd27a;
+  --bad: #ff7f9c;
+  --action-primary: #7fe7ff;
+  --action-primary-hover: #a5f1ff;
+  --action-primary-text: #04101c;
+}
+
+/* 旧壳 .frame 在 console.css 里被一条实色盖住了；anime 下把星海插画和
+   深色罩放进负 z-index 的伪元素，既不被实色挡住，也不会盖住导航和正文。
+   插画单独慢速漂移，星空层再缓慢呼吸。 */
+html[data-theme='anime'] .frame {
+  position: relative;
+  isolation: isolate;
+  background-color: #081127;
+  background-image: none;
+}
+
+html[data-theme='anime'] .frame::before {
+  content: '';
+  position: absolute;
+  inset: -3%;
+  z-index: -2;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(3, 7, 18, 0.72) 0%,
+      rgba(3, 7, 18, 0.48) 30%,
+      rgba(3, 7, 18, 0.52) 58%,
+      rgba(3, 7, 18, 0.74) 100%
+    ),
+    var(--star-sea-art);
+  background-position: center, center;
+  background-size: auto, cover;
+  background-repeat: no-repeat, no-repeat;
+  animation:
+    star-sea-art-drift 32s ease-in-out infinite alternate,
+    star-sea-reveal 0.8s ease-out both;
+  will-change: transform;
+  pointer-events: none;
+}
+
+html[data-theme='anime'] .frame::after {
+  content: '';
+  position: absolute;
+  inset: -4%;
+  z-index: -1;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.58) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 1px 1px, rgba(127, 231, 255, 0.42) 0 1px, transparent 1.9px);
+  background-position: 0 0, 60px 80px;
+  background-size: 190px 160px, 310px 270px;
+  background-repeat: repeat, repeat;
+  opacity: 0.55;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 52%, transparent 86%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 52%, transparent 86%);
+  animation:
+    star-sea-star-twinkle 7s ease-in-out infinite alternate,
+    star-sea-star-drift 68s linear infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+html[data-theme='anime'] .frame-centre {
+  background: linear-gradient(
+    180deg,
+    rgba(4, 8, 20, 0.42) 0%,
+    rgba(4, 8, 20, 0.54) 45%,
+    rgba(4, 8, 20, 0.64) 100%
+  );
+}
+
+html[data-theme='anime'] .frame-centre .screen {
+  background: transparent;
+}
+
+/* 旧壳会话头和 dock 头也压在动态星海上；去掉实时模糊，改成更实的底，
+   避免滚动/漂移动画时每帧重算 backdrop-filter。 */
+html[data-theme='anime'] .hs-head {
+  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-theme='anime'] .dock-header {
+  background: color-mix(in srgb, var(--bg-raised) 95%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-theme='anime'] .approval-backdrop,
+html[data-theme='anime'] .modal-backdrop,
+html[data-theme='anime'] .command-backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 星海主题的公共动效。只改变装饰层，不碰文字和布局；减少动态偏好时统一停掉。 */
+@keyframes star-sea-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes star-sea-art-drift {
+  0% {
+    transform: scale(1.035) translate3d(0, 0, 0);
+  }
+  52% {
+    transform: scale(1.085) translate3d(-1.6%, -1%, 0);
+  }
+  100% {
+    transform: scale(1.05) translate3d(1.4%, 0.8%, 0);
+  }
+}
+
+@keyframes star-sea-star-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-22px, 13px, 0);
+  }
+}
+
+@keyframes star-sea-sky-drift {
+  from {
+    transform: scale(1.01) translate3d(0, 0, 0);
+  }
+  to {
+    transform: scale(1.045) translate3d(-1.2%, -0.7%, 0);
+  }
+}
+
+@keyframes star-sea-star-twinkle {
+  0% {
+    opacity: 0.28;
+  }
+  100% {
+    opacity: 0.72;
+  }
+}
+
+@keyframes star-sea-girl-sway {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  100% {
+    transform: translate3d(-5px, -6px, 0) rotate(-0.7deg);
+  }
+}
+
+@keyframes star-sea-girl-glow {
+  0%,
+  100% {
+    filter:
+      drop-shadow(0 0 10px rgba(127, 231, 255, 0.1))
+      brightness(1);
+  }
+  50% {
+    filter:
+      drop-shadow(0 0 25px rgba(127, 231, 255, 0.3))
+      brightness(1.08);
+  }
+}
+
+@keyframes star-sea-speed-lines {
+  from {
+    background-position: 0 0, 0 0;
+  }
+  to {
+    background-position: 0 0, 260px -260px;
+  }
+}
+
+@keyframes star-sea-theme-dot {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px var(--line-strong),
+      0 0 0 rgba(127, 231, 255, 0);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px var(--line-strong),
+      0 0 11px rgba(127, 231, 255, 0.48);
+  }
+}
+
+@keyframes star-sea-tab-glow {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 -2px 0 var(--gold),
+      inset 0 -4px 0 rgba(182, 155, 255, 0.45),
+      0 0 0 rgba(127, 231, 255, 0);
+  }
+  50% {
+    box-shadow:
+      inset 0 -2px 0 var(--gold),
+      inset 0 -4px 0 rgba(182, 155, 255, 0.45),
+      0 0 14px rgba(127, 231, 255, 0.26);
+  }
+}
+
+/* 偶尔划过的流星：让它成为“这主题是活的”的第一眼证据。
+   只在 transform/opacity 上跑，线宽 2px，不参与布局和命中测试。 */
+@keyframes star-sea-meteor {
+  0%,
+  80% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(18deg) scaleX(0.45);
+  }
+  82% {
+    opacity: 0;
+  }
+  85% {
+    opacity: 0.95;
+    transform: translate3d(14vw, 9vh, 0) rotate(18deg) scaleX(0.8);
+  }
+  91% {
+    opacity: 0.82;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(108vw, 70vh, 0) rotate(18deg) scaleX(1);
+  }
+}
+
+.star-sea-meteor {
+  display: none;
+}
+
+html[data-theme='anime'] .star-sea-meteor {
+  position: absolute;
+  z-index: 0;
+  display: block;
+  width: var(--star-meteor-length, 180px);
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(127, 231, 255, 0.18) 24%,
+    rgba(127, 231, 255, 0.75) 68%,
+    #f2feff 100%
+  );
+  box-shadow: 0 0 14px rgba(127, 231, 255, 0.42);
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: 100% 50%;
+  animation: star-sea-meteor var(--star-meteor-cycle, 11s) linear infinite;
+  animation-delay: var(--star-meteor-delay, 0s);
+  will-change: transform, opacity;
+}
+
+html[data-theme='anime'] .star-sea-meteor::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f2feff;
+  box-shadow:
+    0 0 10px rgba(127, 231, 255, 0.95),
+    0 0 22px rgba(127, 231, 255, 0.45);
+  transform: translateY(-50%);
+}
+
+html[data-theme='anime'] .star-sea-meteor-a {
+  top: 13%;
+  left: 44%;
+  --star-meteor-length: 190px;
+  --star-meteor-cycle: 7s;
+  --star-meteor-delay: -5.9s;
+}
+
+html[data-theme='anime'] .star-sea-meteor-b {
+  top: 42%;
+  left: 8%;
+  --star-meteor-length: 150px;
+  --star-meteor-cycle: 12s;
+  --star-meteor-delay: 3s;
+}
+
+html[data-theme='anime'] .star-sea-meteor-c {
+  top: 57%;
+  left: -4%;
+  --star-meteor-length: 170px;
+  --star-meteor-cycle: 9s;
+  --star-meteor-delay: -7.9s;
+}
+
+html[data-theme='anime'] .mo-host-right > .star-sea-meteor {
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme='anime'] .frame::before,
+  html[data-theme='anime'] .frame::after,
+  html[data-theme='anime'] .mo-host-center::before,
+  html[data-theme='anime'] .mo-host-center::after,
+  html[data-theme='anime'] .mo-host-right.is-plan-empty::before,
+  html[data-theme='anime'] .mo-host-right.is-plan-empty::after,
+  html[data-theme='anime'] .mo-host-tab.is-active,
+  html[data-theme='anime'] .star-sea-meteor,
+  html[data-theme='anime'] .mo-settings-theme .settings-layer::before,
+  html[data-theme='anime'] .mo-settings-theme .settings-layer::after,
+  html[data-theme='anime'] .mo-settings-theme .settings-layer [data-testid='theme-anime']::before {
+    animation: none !important;
+  }
+}
+
+/* 设置页里的“动态效果”偏好。reduced 停掉所有环境循环（漂移、呼吸、流星、
+   速度线、少女摆动），但不动按钮/面板的 120ms 过渡；off 连主题按钮的辉光
+   一起停，并把流星从布局里拿掉。系统 prefers-reduced-motion 仍是兜底：
+   即使读者在这里选 full，系统要求减少动态时上面的规则依然生效。 */
+html[data-motion='reduced'][data-theme='anime'] .frame::before,
+html[data-motion='reduced'][data-theme='anime'] .frame::after,
+html[data-motion='reduced'][data-theme='anime'] .mo-host-center::before,
+html[data-motion='reduced'][data-theme='anime'] .mo-host-center::after,
+html[data-motion='reduced'][data-theme='anime'] .mo-host-right.is-plan-empty::before,
+html[data-motion='reduced'][data-theme='anime'] .mo-host-right.is-plan-empty::after,
+html[data-motion='reduced'][data-theme='anime'] .mo-host-tab.is-active,
+html[data-motion='reduced'][data-theme='anime'] .star-sea-meteor,
+html[data-motion='reduced'][data-theme='anime'] .settings-layer::before,
+html[data-motion='reduced'][data-theme='anime'] .settings-layer::after,
+html[data-motion='reduced'][data-theme='anime'] .mo-settings-theme .settings-layer [data-testid='theme-anime']::before,
+html[data-motion='off'][data-theme='anime'] .frame::before,
+html[data-motion='off'][data-theme='anime'] .frame::after,
+html[data-motion='off'][data-theme='anime'] .mo-host-center::before,
+html[data-motion='off'][data-theme='anime'] .mo-host-center::after,
+html[data-motion='off'][data-theme='anime'] .mo-host-right.is-plan-empty::before,
+html[data-motion='off'][data-theme='anime'] .mo-host-right.is-plan-empty::after,
+html[data-motion='off'][data-theme='anime'] .mo-host-tab.is-active,
+html[data-motion='off'][data-theme='anime'] .star-sea-meteor,
+html[data-motion='off'][data-theme='anime'] .settings-layer::before,
+html[data-motion='off'][data-theme='anime'] .settings-layer::after,
+html[data-motion='off'][data-theme='anime'] .mo-settings-theme .settings-layer [data-testid='theme-anime']::before {
+  animation: none !important;
+}
+
+html[data-motion='reduced'][data-theme='anime'] .star-sea-meteor,
+html[data-motion='off'][data-theme='anime'] .star-sea-meteor {
+  display: none !important;
+}
+
+/* 脚本尚未点亮 data-theme 时跟随系统：显式 light/anime 会被 :not 排除，故不会打架。 */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
+  :root:not([data-theme='light']):not([data-theme='anime']) {
     color-scheme: dark;
 
     --alias-bg-base: var(--static-neutral-bluish-950);

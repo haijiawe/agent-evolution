@@ -19,6 +19,7 @@ export interface CommandPaletteProps {
   onOpenSession: (id: string) => void;
   onNew: () => void;
   onSettings: () => void;
+  onOpenHost: () => void;
   onToggleSidebar: () => void;
   onOpenPlan: () => void;
   onOpenChanges: () => void;
@@ -58,16 +59,19 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () 
     closeRef.current?.focus();
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
+        // 顶层弹窗优先：这一下只关快捷键表，不能让设置弹窗/命令面板
+        // 的 Esc 监听同时把下面的浮层也关掉。
         event.preventDefault();
+        event.stopImmediatePropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="cmdk-backdrop" role="presentation" onMouseDown={(event) => {
+    <div className="cmdk-backdrop cmdk-backdrop-shortcuts" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
       <section className="cmdk-dialog shortcuts-dialog" role="dialog" aria-modal="true" aria-label={ui('键盘快捷键')}>
@@ -155,6 +159,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactElement | null 
     const actions: Entry[] = [
       { id: 'new', group: ui('动作'), label: ui('新建会话'), hint: 'Alt+N', run: run(props.onNew) },
       { id: 'settings', group: ui('动作'), label: ui('打开设置'), run: run(props.onSettings) },
+      { id: 'host', group: ui('动作'), label: ui('打开工作台宿主'), run: run(props.onOpenHost) },
       {
         id: 'sidebar',
         group: ui('动作'),

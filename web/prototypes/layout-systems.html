@@ -1,0 +1,1819 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Evolution · 三套布局系统</title>
+<link rel="preconnect" href="https://miaoda.feishu.cn">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --paper:#f3efe5;
+  --paper-2:#faf7ef;
+  --paper-3:#fffdf7;
+  --paper-4:#f7f2e6;
+  --ink:#14231c;
+  --ink-2:#3f4c44;
+  --muted:#7a8176;
+  --faint:#a7a99e;
+  --line:rgba(20,35,28,.12);
+  --line-strong:rgba(20,35,28,.2);
+  --forest:#173b2c;
+  --forest-2:#24503d;
+  --moss:#5d7a68;
+  --clay:#b5522c;
+  --clay-2:#d07a52;
+  --clay-soft:#f0d8c7;
+  --gold:#c49a4a;
+  --danger:#a33b2c;
+  --ok:#2e6b4f;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:"Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --serif:"Noto Serif SC",Georgia,"Times New Roman",serif;
+  --rail-w:68px;
+  --plan-w:208px;
+  --content-max:920px;
+  --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{font-family:var(--sans);background:#e8e2d5;color:var(--ink);-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--clay);outline-offset:2px}
+::selection{background:var(--clay-soft)}
+.icon{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.svg-defs{position:absolute;width:0;height:0;overflow:hidden}
+[hidden]{display:none!important}
+
+/* ===== studio chrome ===== */
+.studio{min-height:100vh;display:flex;flex-direction:column}
+.studio-bar{position:sticky;top:0;z-index:100;min-height:68px;display:flex;align-items:center;gap:22px;padding:10px 22px;background:#10231a;color:#f6f1e5;border-bottom:1px solid rgba(255,255,255,.08)}
+.studio-brand{display:flex;align-items:center;gap:12px;min-width:252px}
+.studio-mark{width:38px;height:38px;border:1px solid rgba(255,255,255,.24);border-radius:10px;display:grid;place-items:center;font-family:var(--serif);font-size:15px;letter-spacing:-.06em;background:linear-gradient(145deg,rgba(255,255,255,.1),rgba(255,255,255,0));color:#f8f1df}
+.studio-brand strong{display:block;font-size:13px;letter-spacing:.02em;font-weight:600}
+.studio-brand small{display:block;font-size:9px;color:rgba(246,241,229,.48);letter-spacing:.13em;text-transform:uppercase;margin-top:3px}
+.studio-controls{display:flex;align-items:center;gap:12px;flex:1;min-width:0;flex-wrap:wrap}
+.seg{display:flex;padding:3px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.1);border-radius:9px;gap:2px}
+.seg-label{font-size:8px;color:rgba(246,241,229,.36);letter-spacing:.14em;text-transform:uppercase;padding:0 4px 0 7px;align-self:center}
+.seg button{border:0;background:transparent;color:rgba(246,241,229,.6);padding:7px 10px;border-radius:6px;font-size:10px;font-weight:500;display:flex;align-items:center;gap:5px;white-space:nowrap;transition:background .18s,color .18s}
+.seg button:hover{color:#fff;background:rgba(255,255,255,.06)}
+.seg button.is-active{background:#f4efe3;color:#14231c}
+.rec{font-size:7px;line-height:1;padding:3px 4px;border-radius:3px;background:var(--clay);color:#fff;letter-spacing:.02em}
+.studio-actions{display:flex;align-items:center;gap:9px;margin-left:auto}
+.studio-note{font-family:var(--mono);font-size:9px;color:rgba(246,241,229,.36);white-space:nowrap}
+.studio-reset{border:1px solid rgba(255,255,255,.14);background:transparent;color:rgba(246,241,229,.65);padding:7px 9px;border-radius:6px;font-size:10px}
+.studio-reset:hover{border-color:rgba(255,255,255,.3);color:#fff}
+
+.studio-stage{flex:1;padding:26px;display:flex;justify-content:center;align-items:flex-start;overflow:auto;background:
+  radial-gradient(1100px 560px at 50% -8%,#f9f4e8 0%,#e9e3d6 52%,#ddd5c6 100%)}
+.app-shell{width:1440px;height:900px;flex:none;display:flex;background:var(--paper-2);border:1px solid rgba(20,35,28,.17);border-radius:18px;overflow:hidden;box-shadow:0 40px 100px rgba(22,35,27,.24),0 2px 0 rgba(255,255,255,.55) inset;position:relative;transition:width .35s ease,height .35s ease,border-radius .35s ease}
+.app-shell[data-device="mobile"]{width:390px;height:844px;border-radius:42px;border:9px solid #16231c;box-shadow:0 42px 90px rgba(22,35,27,.32),0 0 0 1px rgba(255,255,255,.08) inset}
+.app-shell[data-device="mobile"]::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);width:112px;height:24px;background:#16231c;border-radius:0 0 16px 16px;z-index:90;pointer-events:none}
+
+/* ===== rail ===== */
+.rail{flex:none;width:68px;background:#10231a;color:#f4efe3;display:flex;flex-direction:column;align-items:center;padding:16px 0 14px;border-right:1px solid rgba(255,255,255,.07);position:relative;z-index:20;transition:width .3s ease}
+.app-shell[data-scheme="s2"] .rail{width:232px;align-items:stretch;padding:16px 12px 12px}
+.rail-icons{display:flex;flex-direction:column;align-items:center;width:100%;height:100%}
+.rail-logo{width:38px;height:38px;border-radius:10px;border:1px solid rgba(255,255,255,.2);display:grid;place-items:center;font-family:var(--serif);font-size:14px;letter-spacing:-.06em;color:#f6f1e5;background:linear-gradient(145deg,rgba(255,255,255,.1),transparent);text-decoration:none}
+.rail-add{width:40px;height:40px;border-radius:9px;border:0;background:var(--clay);color:#fff;display:grid;place-items:center;margin-top:18px;box-shadow:0 8px 18px rgba(181,82,44,.26)}
+.rail-add:hover{background:var(--clay-2)}
+.rail-nav{display:flex;flex-direction:column;gap:5px;width:100%;align-items:center;margin-top:20px}
+.rail-btn{width:42px;height:42px;border-radius:9px;border:0;background:transparent;color:rgba(244,239,227,.5);display:grid;place-items:center;position:relative}
+.rail-btn:hover{background:rgba(255,255,255,.07);color:#fff}
+.rail-btn.is-active{background:rgba(244,239,227,.1);color:#fff}
+.rail-btn.is-active::before{content:"";position:absolute;left:-13px;top:12px;bottom:12px;width:2px;background:var(--clay);border-radius:3px}
+.rail-btn .badge{position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:50%;background:var(--clay);border:1.5px solid #10231a}
+.rail-spacer{flex:1}
+.rail-avatar{width:32px;height:32px;border-radius:50%;background:#e7ddc9;color:var(--forest);display:grid;place-items:center;font-size:9px;font-weight:700;border:2px solid rgba(255,255,255,.16)}
+.rail-tools{width:100%;display:flex;flex-direction:column;align-items:center;gap:4px;padding-bottom:10px}
+
+.rail-projects{display:none;flex-direction:column;width:100%;height:100%;min-height:0}
+.app-shell[data-scheme="s2"] .rail-icons{display:none}
+.app-shell[data-scheme="s2"] .rail-projects{display:flex}
+.project-brand{display:flex;align-items:center;gap:10px;padding:2px 6px 15px}
+.project-mark{width:34px;height:34px;border-radius:9px;border:1px solid rgba(255,255,255,.2);display:grid;place-items:center;font-family:var(--serif);font-size:13px;background:rgba(255,255,255,.06);color:#f6f1e5}
+.project-brand-text strong{display:block;font-size:12px;font-weight:600}
+.project-brand-text small{display:block;font-size:8px;color:rgba(246,241,229,.4);margin-top:2px;letter-spacing:.04em}
+.project-switch{margin-left:auto;border:0;background:transparent;color:rgba(246,241,229,.45);display:grid;place-items:center;width:24px;height:24px;border-radius:5px}
+.project-switch:hover{background:rgba(255,255,255,.08);color:#fff}
+.new-task-btn{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;height:36px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#f7f1e4;border-radius:7px;font-size:10px;font-weight:500}
+.new-task-btn:hover{background:rgba(255,255,255,.11)}
+.rail-section{margin-top:18px;min-height:0}
+.rail-label{font-size:8px;letter-spacing:.15em;text-transform:uppercase;color:rgba(246,241,229,.34);padding:0 8px;margin:0 0 7px;display:flex;align-items:center;justify-content:space-between}
+.rail-label span{font-family:var(--mono);font-size:8px;letter-spacing:0}
+.session-row{width:100%;display:grid;grid-template-columns:7px minmax(0,1fr) auto;gap:8px;align-items:start;text-align:left;border:0;background:transparent;color:rgba(246,241,229,.66);padding:8px;border-radius:7px}
+.session-row:hover{background:rgba(255,255,255,.06);color:#fff}
+.session-row.is-active{background:rgba(244,239,227,.1);color:#fff}
+.session-dot{width:6px;height:6px;border-radius:50%;background:rgba(244,239,227,.25);margin-top:5px}
+.session-row.is-active .session-dot{background:var(--clay-2);box-shadow:0 0 0 3px rgba(208,122,82,.14)}
+.session-row.done .session-dot{background:#6e9a7a}
+.session-title{font-size:11px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.session-meta{font-size:8px;color:rgba(246,241,229,.35);margin-top:3px;display:flex;gap:5px;white-space:nowrap}
+.session-meta b{font-weight:500;color:rgba(246,241,229,.52)}
+.session-count{font-family:var(--mono);font-size:8px;color:rgba(246,241,229,.3);padding-top:2px}
+.rail-usage{margin-top:auto;padding:13px 8px 4px;border-top:1px solid rgba(255,255,255,.08)}
+.usage-top{display:flex;justify-content:space-between;font-size:8px;color:rgba(246,241,229,.4);margin-bottom:6px}
+.usage-top b{color:rgba(246,241,229,.72);font-weight:500}
+.usage-track{height:4px;border-radius:2px;background:rgba(255,255,255,.09);overflow:hidden}
+.usage-track span{display:block;height:100%;width:62%;background:linear-gradient(90deg,var(--clay),var(--clay-2));border-radius:2px}
+.rail-bottom{display:flex;align-items:center;gap:8px;padding:12px 8px 0;margin-top:10px;border-top:1px solid rgba(255,255,255,.08)}
+.rail-bottom .avatar-sm{width:26px;height:26px;border-radius:50%;background:#e7ddc9;color:var(--forest);display:grid;place-items:center;font-size:8px;font-weight:700}
+.rail-bottom-text{font-size:9px;color:rgba(246,241,229,.65);flex:1;min-width:0}
+.rail-bottom-text small{display:block;font-size:7px;color:rgba(246,241,229,.32);margin-top:2px}
+.rail-bottom .icon{color:rgba(246,241,229,.4)}
+
+/* ===== workarea / topbar ===== */
+.workarea{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;background:var(--paper-2)}
+.topbar{flex:none;height:64px;display:flex;align-items:center;gap:14px;padding:0 26px;border-bottom:1px solid var(--line);background:rgba(250,247,239,.9);backdrop-filter:blur(12px);z-index:12;position:relative}
+.app-shell[data-scheme="s2"] .topbar{height:78px}
+.topbar-default,.topbar-mission{display:flex;align-items:center;width:100%;gap:14px;min-width:0}
+.topbar-mission{display:none}
+.app-shell[data-scheme="s2"] .topbar-default{display:none}
+.app-shell[data-scheme="s2"] .topbar-mission{display:flex}
+.crumbs{display:flex;align-items:center;gap:6px;min-width:0;font-size:10px;color:var(--muted)}
+.crumbs .home{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.crumbs strong{color:var(--ink);font-weight:600;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb-sep{opacity:.4}
+.topbar-spacer{flex:1}
+.status-pill{display:inline-flex;align-items:center;gap:6px;font-size:9px;font-weight:600;color:var(--ok);background:#e7efe7;border:1px solid #cfe0d2;padding:5px 8px;border-radius:999px;white-space:nowrap}
+.status-pill .pulse{width:5px;height:5px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(46,107,79,.12)}
+.status-pill.clay{color:var(--clay);background:#f7e9df;border-color:#e8cdbb}
+.status-pill.clay .pulse{background:var(--clay);box-shadow:0 0 0 3px rgba(181,82,44,.12)}
+.icon-btn{width:29px;height:29px;border:1px solid transparent;background:transparent;border-radius:6px;color:var(--muted);display:grid;place-items:center;flex:none}
+.icon-btn:hover{background:var(--paper-3);border-color:var(--line);color:var(--ink)}
+.avatar{width:27px;height:27px;border-radius:50%;background:var(--forest);color:#f4efe3;display:grid;place-items:center;font-size:9px;font-weight:600;flex:none;border:2px solid rgba(255,255,255,.8)}
+.mission-main{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.mission-kicker{font-size:8px;letter-spacing:.15em;text-transform:uppercase;color:var(--clay);font-weight:700;white-space:nowrap}
+.mission-title{font-family:var(--serif);font-size:19px;line-height:1.2;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:300px}
+.mission-sub{font-size:9px;color:var(--muted);margin-top:3px;white-space:nowrap}
+.mission-progress{width:200px;flex:none}
+.progress-label{display:flex;justify-content:space-between;font-size:8px;color:var(--muted);margin-bottom:5px}
+.progress-track{height:5px;border-radius:3px;background:#e4ded1;overflow:hidden}
+.progress-fill{height:100%;width:66%;background:linear-gradient(90deg,var(--forest),var(--moss));border-radius:3px}
+.mission-stats{display:flex;gap:5px;flex:none}
+.mini-stat{border:1px solid var(--line);background:var(--paper-3);border-radius:5px;padding:5px 7px;font-size:8px;color:var(--muted);white-space:nowrap}
+.mini-stat strong{color:var(--ink);font-weight:600;font-family:var(--mono);font-size:8px}
+.mobile-menu{display:none;width:30px;height:30px;border:1px solid var(--line);background:var(--paper-3);border-radius:6px;color:var(--ink-2);place-items:center;flex:none}
+
+.app-body{flex:1;min-height:0;display:flex;position:relative}
+.plan-rail{display:none;flex:none;width:var(--plan-w);border-right:1px solid var(--line);background:#f6f1e5;padding:20px 16px 18px;overflow:auto;flex-direction:column}
+.app-shell[data-scheme="s2"] .plan-rail{display:flex}
+.app-shell[data-scheme="s2"][data-view="new"] .plan-rail,.app-shell[data-scheme="s2"][data-view="settings"] .plan-rail{display:none}
+.app-shell[data-scheme="s2"][data-view="new"] .topbar,.app-shell[data-scheme="s2"][data-view="settings"] .topbar{height:64px}
+.app-shell[data-scheme="s2"][data-view="new"] .mission-progress,.app-shell[data-scheme="s2"][data-view="new"] .mission-stats,.app-shell[data-scheme="s2"][data-view="new"] .topbar-mission>.status-pill,.app-shell[data-scheme="s2"][data-view="settings"] .mission-progress,.app-shell[data-scheme="s2"][data-view="settings"] .mission-stats,.app-shell[data-scheme="s2"][data-view="settings"] .topbar-mission>.status-pill{display:none}
+.plan-rail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:13px}
+.plan-rail-title{font-family:var(--serif);font-size:15px;line-height:1.2}
+.plan-rail-sub{font-size:8px;color:var(--muted);margin-top:3px}
+.plan-rail .ring{width:40px;height:40px;flex:none}
+.plan-rail .plan-item{padding:7px 0}
+.plan-rail .plan-item-title{font-size:10px}
+.plan-rail .plan-item-meta{font-size:7px}
+.plan-rail .plan-item-note{font-size:7px}
+.plan-rail-divider{height:1px;background:var(--line);margin:14px 0 12px}
+.plan-rail-label{font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:7px}
+.rail-artifact{display:flex;align-items:center;gap:7px;padding:5px 0;font-size:8px;color:var(--ink-2)}
+.rail-artifact .icon{color:var(--muted)}
+.rail-artifact b{margin-left:auto;font-family:var(--mono);font-size:7px;color:var(--muted);font-weight:400}
+.plan-rail-footer{margin-top:auto;padding-top:14px}
+.ghost-btn{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;height:30px;border:1px solid var(--line-strong);border-radius:6px;background:transparent;color:var(--ink-2);font-size:9px}
+.ghost-btn:hover{background:var(--paper-3)}
+
+.main-scroll{flex:1;min-width:0;overflow:auto;position:relative;scroll-behavior:smooth}
+.view{max-width:var(--content-max);margin:0 auto;padding:30px 38px 130px}
+.app-shell[data-scheme="s2"] .view{max-width:820px;padding-left:34px;padding-right:34px}
+.view-new,.view-settings{max-width:1040px;padding-top:20px}
+.app-shell[data-scheme="s2"] .view-new,.app-shell[data-scheme="s2"] .view-settings{max-width:980px}
+.app-shell[data-scheme="s1"] .view-settings,.app-shell[data-scheme="s3"] .view-settings{max-width:920px}
+
+/* ===== plan strip ===== */
+.plan-strip{display:flex;align-items:center;gap:12px;padding:9px 12px;border:1px solid var(--line);background:rgba(255,253,247,.58);border-radius:9px;margin-bottom:22px;min-width:0}
+.app-shell[data-scheme="s2"] .plan-strip{display:none}
+.plan-strip-label{font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);white-space:nowrap;display:flex;align-items:center;gap:5px}
+.plan-strip-track{flex:1;display:flex;align-items:center;min-width:0;overflow:hidden}
+.plan-node{display:flex;align-items:center;gap:5px;font-size:9px;color:var(--muted);white-space:nowrap;min-width:0}
+.plan-node .dot{width:16px;height:16px;border-radius:50%;border:1px solid var(--line-strong);display:grid;place-items:center;font-size:7px;background:var(--paper-3);flex:none;font-family:var(--mono)}
+.plan-node.done .dot{background:var(--forest);color:#fff;border-color:var(--forest)}
+.plan-node.current .dot{background:var(--clay);color:#fff;border-color:var(--clay);box-shadow:0 0 0 4px rgba(181,82,44,.12)}
+.plan-node.current{color:var(--ink);font-weight:600}
+.plan-node .label{overflow:hidden;text-overflow:ellipsis}
+.plan-line{width:14px;height:1px;background:var(--line-strong);margin:0 4px;flex:none}
+.plan-strip-more{font-size:9px;color:var(--clay);font-weight:600;white-space:nowrap}
+
+/* ===== session ===== */
+.turn-meta{display:flex;align-items:center;gap:8px;font-size:8px;color:var(--muted);letter-spacing:.07em;margin:0 0 18px}
+.turn-meta .rule{height:1px;flex:1;background:var(--line)}
+.msg{display:grid;grid-template-columns:30px minmax(0,1fr);gap:13px;margin-bottom:22px}
+.msg-avatar{width:29px;height:29px;border-radius:8px;background:#e7e1d3;color:var(--ink-2);display:grid;place-items:center;font-size:8px;font-weight:700;border:1px solid var(--line);font-family:var(--serif)}
+.msg-agent .msg-avatar{background:var(--forest);color:#f4efe3;border-color:var(--forest)}
+.msg-head{display:flex;align-items:center;gap:7px;margin-bottom:6px;min-height:18px}
+.msg-name{font-size:11px;font-weight:600}
+.msg-badge{font-size:7px;padding:2px 5px;border-radius:4px;background:#e9e3d4;color:var(--muted);letter-spacing:.04em}
+.msg-time{font-size:8px;color:var(--muted);margin-left:1px}
+.msg-text{font-size:13px;line-height:1.78;color:var(--ink-2);margin:0 0 11px}
+.msg-text strong{color:var(--ink);font-weight:600}
+.msg-user .msg-body{background:#f7f2e7;border:1px solid var(--line);border-radius:12px;padding:13px 15px}
+.msg-user .msg-head{margin-bottom:4px}
+.msg-user .msg-text{margin-bottom:0;font-size:12px;line-height:1.7}
+
+/* ===== run card ===== */
+.run-card{border:1px solid var(--line-strong);border-radius:13px;background:var(--paper-3);overflow:hidden;margin:7px 0 13px;box-shadow:0 1px 0 rgba(255,255,255,.8) inset}
+.run-head{display:flex;align-items:center;gap:9px;padding:11px 13px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fcf9f1,#f8f3e7);min-width:0}
+.run-status{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none;box-shadow:0 0 0 3px rgba(46,107,79,.1)}
+.run-status.clay{background:var(--clay);box-shadow:0 0 0 3px rgba(181,82,44,.1)}
+.run-title{font-size:11px;font-weight:600;white-space:nowrap}
+.run-sub{font-size:8px;color:var(--muted);white-space:nowrap}
+.run-chips{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:8px;color:var(--muted);border:1px solid var(--line);background:rgba(255,255,255,.55);border-radius:4px;padding:3px 5px;white-space:nowrap}
+.chip strong{color:var(--ink);font-weight:600;font-family:var(--mono);font-size:8px}
+.run-toggle{width:24px;height:24px;border:1px solid transparent;background:transparent;border-radius:5px;color:var(--muted);display:grid;place-items:center;flex:none}
+.run-toggle:hover{background:#efe8da;color:var(--ink)}
+.run-gantt{padding:10px 13px 7px;border-bottom:1px solid var(--line);background:#fbf8ef}
+.gantt-top{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.gantt-title{font-size:8px;letter-spacing:.11em;text-transform:uppercase;color:var(--muted)}
+.gantt-legend{display:flex;gap:8px;margin-left:auto;font-size:7px;color:var(--muted)}
+.legend-dot{display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:3px;vertical-align:1px}
+.gantt{position:relative;display:flex;flex-direction:column;gap:4px}
+.gantt-row{display:grid;grid-template-columns:66px 1fr;gap:7px;align-items:center;height:17px}
+.gantt-label{font-size:8px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gantt-track{position:relative;height:9px;background:#eee8dc;border-radius:3px}
+.gantt-bar{position:absolute;top:2px;height:5px;border-radius:3px;opacity:.92}
+.gantt-bar.forest{background:var(--forest)}
+.gantt-bar.clay{background:var(--clay)}
+.gantt-bar.gold{background:var(--gold)}
+.gantt-bar.moss{background:var(--moss)}
+.gantt-bar.faint{background:#b8b3a6}
+.gantt-playhead{position:absolute;top:-2px;bottom:-2px;width:1px;background:var(--clay);left:74%;z-index:2;transition:left 3.1s cubic-bezier(.4,0,.2,1)}
+.gantt-playhead::before{content:"";position:absolute;top:-2px;left:-3px;width:7px;height:7px;border-radius:50%;background:var(--clay);box-shadow:0 0 0 2px rgba(181,82,44,.15)}
+.gantt-time{display:flex;justify-content:space-between;padding-left:73px;font-family:var(--mono);font-size:7px;color:var(--faint);margin-top:3px}
+.run-steps{padding:2px 0}
+.step-row{display:grid;grid-template-columns:23px 19px minmax(0,1fr) auto auto;gap:7px;align-items:center;padding:8px 13px;border-bottom:1px solid rgba(20,35,28,.055);cursor:pointer;min-width:0}
+.step-row:hover{background:#fbf7ec}
+.step-row:last-child{border-bottom:0}
+.step-index{font-family:var(--mono);font-size:7px;color:var(--faint);text-align:right}
+.step-icon{width:19px;height:19px;border-radius:5px;background:#ede7da;display:grid;place-items:center;color:var(--muted)}
+.step-icon.ok{background:#e4eee5;color:var(--ok)}
+.step-icon.warn{background:#f3e3d9;color:var(--clay)}
+.step-icon .icon{width:12px;height:12px}
+.step-name{font-size:10px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.step-name code{font-family:var(--mono);font-size:9px;color:var(--ink);background:#f2ecdf;padding:1px 4px;border-radius:3px}
+.step-dur{font-family:var(--mono);font-size:8px;color:var(--muted);white-space:nowrap}
+.step-state{font-size:7px;padding:2px 5px;border-radius:4px;background:#e9e3d4;color:var(--muted);white-space:nowrap}
+.step-state.ok{background:#e4eee5;color:var(--ok)}
+.step-state.warn{background:#f3e3d9;color:var(--clay)}
+.step-extra{display:none;grid-column:2/-1;padding:2px 0 7px;font-family:var(--mono);font-size:8px;color:var(--muted);line-height:1.65;white-space:pre-wrap}
+.step-row.is-open .step-extra{display:block}
+.run-footer{display:flex;align-items:center;gap:8px;padding:8px 13px;border-top:1px solid var(--line);background:#faf6ec}
+.run-link{border:0;background:transparent;color:var(--clay);font-size:8px;font-weight:600;display:flex;align-items:center;gap:4px;padding:0}
+.run-link:hover{color:#8f3c1f}
+.run-footnote{margin-left:auto;font-size:7px;color:var(--faint);font-family:var(--mono)}
+.run-card.is-collapsed .run-gantt,.run-card.is-collapsed .run-steps{display:none}
+.run-card.is-collapsed .run-footer{border-top:0}
+
+/* artifacts */
+.artifact-strip{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 13px}
+.artifact{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--paper-3);border-radius:6px;padding:5px 7px;font-size:8px;color:var(--ink-2);cursor:pointer;text-align:left}
+.artifact:hover{border-color:var(--line-strong);background:#fbf7ec}
+.artifact .ficon{width:19px;height:19px;border-radius:5px;background:#eee8db;display:grid;place-items:center;color:var(--muted);flex:none}
+.artifact .ficon .icon{width:12px;height:12px}
+.artifact .add{color:var(--ok);font-family:var(--mono);font-size:7px}
+.artifact .del{color:var(--clay);font-family:var(--mono);font-size:7px}
+.artifact .thumb{width:34px;height:22px;border-radius:3px;background:linear-gradient(135deg,#d8cdbb,#f4ecdd);border:1px solid var(--line);position:relative;overflow:hidden;flex:none}
+.artifact .thumb::before{content:"";position:absolute;left:4px;top:4px;right:4px;height:3px;background:rgba(23,59,44,.35);border-radius:1px}
+.artifact .thumb::after{content:"";position:absolute;left:4px;top:10px;width:16px;height:2px;background:rgba(181,82,44,.5);border-radius:1px;box-shadow:0 4px 0 rgba(23,59,44,.16)}
+.artifact.shot{padding:4px 6px}
+.artifact .shot-meta strong{display:block;font-size:8px;font-weight:500}
+.artifact .shot-meta span{display:block;font-size:7px;color:var(--muted);margin-top:1px}
+
+/* approval */
+.approval{display:flex;align-items:center;gap:9px;border:1px solid #d8b89f;background:#fcf2e7;border-radius:9px;padding:9px 11px;margin:9px 0 14px}
+.approval-icon{width:26px;height:26px;border-radius:50%;background:#f2ddcb;color:var(--clay);display:grid;place-items:center;flex:none}
+.approval-copy{min-width:0}
+.approval-copy strong{display:block;font-size:10px;font-weight:600}
+.approval-copy p{margin:2px 0 0;font-size:8px;color:var(--muted);line-height:1.45}
+.approval-actions{margin-left:auto;display:flex;gap:5px;flex:none}
+.btn-sm{border:1px solid var(--line-strong);background:var(--paper-3);color:var(--ink-2);font-size:8px;padding:5px 8px;border-radius:5px}
+.btn-sm:hover{background:#f3eddf}
+.btn-clay{border:1px solid var(--clay);background:var(--clay);color:#fff;font-size:8px;padding:5px 8px;border-radius:5px}
+.btn-clay:hover{background:#9d4524}
+.approval.is-approved{border-color:#c8dacb;background:#eef5ef}
+.approval.is-approved .approval-icon{background:#dcebdf;color:var(--ok)}
+
+/* stats */
+.stats-bar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:8px;color:var(--muted);padding:10px 0 4px;border-top:1px solid var(--line);margin-top:12px}
+.stats-bar b{color:var(--ink-2);font-weight:600}
+.token-meter{width:64px;height:4px;background:#e5dfd2;border-radius:2px;overflow:hidden;display:flex;flex:none}
+.token-meter span{display:block;height:100%}
+.token-meter .in{width:46%;background:var(--forest)}
+.token-meter .out{width:32%;background:var(--clay)}
+.token-meter .cache{width:22%;background:var(--gold)}
+
+/* composer */
+.composer-wrap{position:sticky;bottom:0;padding:16px 0 14px;background:var(--paper-2);box-shadow:0 -18px 24px rgba(250,247,239,.92);z-index:15}
+.composer-wrap::before{content:"";position:absolute;left:0;right:0;top:-34px;height:34px;background:linear-gradient(180deg,rgba(250,247,239,0),var(--paper-2));pointer-events:none}
+.composer{border:1px solid var(--line-strong);background:var(--paper-3);border-radius:13px;box-shadow:0 10px 30px rgba(22,35,27,.06);padding:11px 11px 8px}
+.composer:focus-within{border-color:rgba(181,82,44,.55);box-shadow:0 0 0 3px rgba(181,82,44,.08),0 10px 30px rgba(22,35,27,.07)}
+.composer textarea{width:100%;border:0;background:transparent;resize:none;outline:none;font-size:12px;line-height:1.6;min-height:23px;max-height:110px;display:block}
+.composer textarea::placeholder{color:var(--faint)}
+.composer-row{display:flex;align-items:center;gap:5px;margin-top:7px}
+.composer-chip{border:1px solid var(--line);background:#f8f3e7;border-radius:4px;padding:3px 5px;font-size:8px;color:var(--muted);display:flex;align-items:center;gap:3px;white-space:nowrap}
+.composer-chip .icon{width:11px;height:11px}
+.composer-spacer{flex:1}
+.send-btn{width:27px;height:27px;border-radius:6px;border:0;background:var(--forest);color:#fff;display:grid;place-items:center;flex:none}
+.send-btn:hover{background:var(--forest-2)}
+.send-btn .icon{width:14px;height:14px}
+.composer-hint{font-size:7px;color:var(--faint);margin-top:5px;text-align:right;font-family:var(--mono)}
+
+/* ===== type scale + topbar alignment ===== */
+.app-shell[data-scheme="s1"] .topbar,.app-shell[data-scheme="s3"] .topbar{padding-left:max(26px,calc((100% - 920px)/2 + 38px));padding-right:max(26px,calc((100% - 920px)/2 + 38px))}
+.crumbs{font-size:11px}
+.crumbs strong{font-size:12px}
+.status-pill{font-size:10px}
+.mission-sub{font-size:10px}
+.progress-label,.mini-stat,.mini-stat strong{font-size:9px}
+.rail-label,.project-brand-text small,.session-meta,.session-count,.usage-top,.rail-bottom-text small{font-size:9px}
+.session-title{font-size:12px}
+.rail-artifact{font-size:9px}
+.plan-rail .plan-item-title{font-size:11px}
+.plan-rail .plan-item-meta,.plan-rail .plan-item-note{font-size:8.5px}
+.view .turn-meta,.view .msg-time,.view .msg-badge,.view .run-sub,.view .chip,.view .gantt-title,.view .gantt-legend,.view .gantt-label,.view .gantt-time,.view .step-index,.view .step-dur,.view .step-state,.view .run-link,.view .run-footnote,.view .artifact,.view .stats-bar,.view .composer-chip,.view .composer-hint{font-size:9.5px}
+.view .msg-avatar{font-size:9px}
+.view .step-name{font-size:11px}
+.view .step-name code{font-size:10px}
+.view .step-state{font-size:8.5px}
+.view .run-title{font-size:12px}
+.view .artifact .add,.view .artifact .del{font-size:9px}
+.view .artifact .shot-meta strong{font-size:9.5px}
+.view .artifact .shot-meta span{font-size:8.5px}
+.view .approval-copy strong{font-size:11px}
+.view .approval-copy p{font-size:9.5px}
+.view .btn-sm,.view .btn-clay{font-size:9.5px}
+.view .msg-text{font-size:14px}
+.view .msg-user .msg-text{font-size:13px}
+.view .plan-strip-label,.view .plan-strip-more{font-size:9.5px}
+.view .plan-node{font-size:10px}
+.view-new .eyebrow{font-size:9.5px}
+.view-new .new-hero p{font-size:12px}
+.view-new .suggestion{font-size:10px}
+.view-new .new-section-title{font-size:10px}
+.view-new .template-card strong{font-size:11px}
+.view-new .template-card p{font-size:9.5px}
+.view-new .recent-title{font-size:11px}
+.view-new .recent-meta,.view-new .recent-right{font-size:9px}
+.view-new .composer textarea{font-size:14px}
+.view-settings .settings-head p{font-size:10px}
+.view-settings .settings-nav button{font-size:10.5px}
+.view-settings .section-desc{font-size:10px}
+.view-settings .set-copy strong{font-size:11px}
+.view-settings .set-copy p{font-size:9.5px}
+.view-settings .theme-name{font-size:9.5px}
+.view-settings .seg-field button{font-size:9.5px}
+.view-settings .select{font-size:10px;height:30px}
+.view-settings .usage-copy span{font-size:9.5px}
+.context-panel .context-title{font-size:10.5px}
+.context-panel .context-tab{font-size:10px}
+.context-panel .plan-item-title{font-size:11px}
+.context-panel .plan-item-meta,.context-panel .plan-item-note{font-size:9.5px}
+.context-panel .file-summary,.context-panel .file-row .fname{font-size:10px}
+.context-panel .file-row .fpath{font-size:9px}
+.context-panel .file-stat{font-size:9px}
+.context-panel .diff-file-name{font-size:9.5px}
+.context-panel .diff-badge{font-size:9px}
+.context-panel .diff-code{font-size:9.5px;line-height:1.85}
+.context-panel .diff-line{white-space:pre-wrap;overflow-wrap:anywhere}
+.context-panel .term{font-size:10px;line-height:1.85}
+.context-panel .term-status,.context-panel .browser-status{font-size:9px}
+.context-panel .plan-summary-text strong{font-size:11px}
+.context-panel .plan-summary-text span{font-size:9px}
+
+
+/* ===== context ===== */
+.inline-context-slot{display:none;margin:2px 0 17px}
+.inline-context-slot.is-open{display:block}
+.inline-context-slot .context-panel{border:1px solid var(--line-strong);border-radius:11px;overflow:hidden;height:520px;max-height:calc(100vh - 170px);box-shadow:0 12px 30px rgba(22,35,27,.07)}
+.context-panel{display:flex;flex-direction:column;min-height:0;height:100%;background:var(--paper-3)}
+.context-head{display:flex;align-items:center;gap:8px;padding:9px 11px;border-bottom:1px solid var(--line);background:#f8f3e7;flex:none;min-height:38px}
+.context-title{font-size:9px;font-weight:600;letter-spacing:.04em;white-space:nowrap;display:flex;align-items:center;gap:5px}
+.context-title .icon{width:13px;height:13px;color:var(--clay)}
+.context-tabs{display:flex;gap:1px;margin-left:auto;overflow:auto}
+.context-tab{border:0;background:transparent;color:var(--muted);font-size:9.5px;padding:5px 6px;border-radius:4px;white-space:nowrap}
+.context-tab:hover{background:#eee7d8;color:var(--ink)}
+.context-tab.is-active{background:var(--forest);color:#fff}
+.context-close{width:24px;height:24px;border:0;background:transparent;color:var(--muted);display:grid;place-items:center;border-radius:4px;flex:none}
+.context-close:hover{background:#eee7d8;color:var(--ink)}
+.context-body{flex:1;min-height:0;overflow:auto}
+.context-pane{display:none;padding:11px}
+.context-pane.is-active{display:block}
+.context-pane[data-context-pane="files"].is-active{display:flex;flex-direction:column;height:100%}
+.context-pane[data-context-pane="files"] .diff-box{flex:1;min-height:0;display:flex;flex-direction:column}
+.context-pane[data-context-pane="files"] .diff-code{flex:1;min-height:0;max-height:none}
+.context-pane[data-context-pane="terminal"].is-active{display:flex;flex-direction:column;height:100%}
+.context-pane[data-context-pane="terminal"] .term{flex:1;min-height:0}
+.context-pane[data-context-pane="browser"].is-active{display:flex;flex-direction:column;height:100%}
+.context-pane[data-context-pane="browser"] .browser-frame{flex:none}
+.context-pane[data-context-pane="browser"] .browser-view{flex:none}
+.context-foot{flex:none;display:flex;align-items:center;gap:9px;min-height:29px;padding:0 11px;border-top:1px solid var(--line);background:#f8f3e7;font-size:9px;color:var(--muted);font-family:var(--mono)}
+.context-foot .live-dot{width:5px;height:5px;border-radius:50%;background:var(--ok);flex:none}
+.context-foot .spacer{margin-left:auto}
+.context-foot b{font-weight:500;color:var(--ink-2)}
+.plan-summary{display:flex;align-items:center;gap:10px;padding:2px 0 11px;border-bottom:1px solid var(--line);margin-bottom:9px}
+.ring{width:42px;height:42px;border-radius:50%;background:conic-gradient(var(--forest) 0 66%,#e6dfd1 66% 100%);display:grid;place-items:center;position:relative;flex:none}
+.ring::after{content:"";position:absolute;inset:5px;background:var(--paper-3);border-radius:50%}
+.ring span{position:relative;z-index:1;font-family:var(--mono);font-size:9px;font-weight:600}
+.plan-summary-text strong{display:block;font-size:10px;font-weight:600}
+.plan-summary-text span{display:block;font-size:8px;color:var(--muted);margin-top:2px}
+.plan-list{display:flex;flex-direction:column}
+.plan-item{display:grid;grid-template-columns:21px 1fr;gap:7px;padding:7px 0;position:relative;text-align:left;border:0;background:transparent;width:100%}
+.plan-item::before{content:"";position:absolute;left:10px;top:27px;bottom:-4px;width:1px;background:var(--line)}
+.plan-item:last-child::before{display:none}
+.plan-marker{width:19px;height:19px;border-radius:50%;border:1px solid var(--line-strong);background:var(--paper-3);display:grid;place-items:center;font-size:7px;color:var(--muted);position:relative;z-index:1;font-family:var(--mono)}
+.plan-item.done .plan-marker{background:var(--forest);color:#fff;border-color:var(--forest)}
+.plan-item.current .plan-marker{background:var(--clay);color:#fff;border-color:var(--clay);box-shadow:0 0 0 3px rgba(181,82,44,.12)}
+.plan-item-title{display:block;font-size:10px;font-weight:500;color:var(--ink-2);line-height:1.4}
+.plan-item.current .plan-item-title{color:var(--ink);font-weight:600}
+.plan-item-meta{display:block;font-size:8.5px;color:var(--muted);margin-top:2px}
+.plan-item-note{display:block;font-size:8.5px;color:var(--clay);margin-top:3px}
+.plan-item:hover .plan-item-title{color:var(--ink)}
+.plan-facts{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:2px 0 8px}
+.plan-facts div{border:1px solid var(--line);background:#f8f3e7;border-radius:6px;padding:6px 7px}
+.plan-facts b{display:block;font-family:var(--mono);font-size:12px;line-height:1;color:var(--ink)}
+.plan-facts span{display:block;font-size:8px;color:var(--muted);margin-top:4px}
+.accept-list{display:flex;flex-direction:column;gap:5px}
+.accept-row{display:flex;align-items:flex-start;gap:6px;font-size:9px;line-height:1.45;color:var(--ink-2)}
+.accept-dot{width:12px;height:12px;border-radius:50%;border:1px solid var(--line-strong);display:grid;place-items:center;font-size:7px;color:var(--muted);flex:none;margin-top:1px}
+.accept-dot.done{background:#e7efe7;border-color:#cfe0d2;color:var(--ok)}
+
+.file-summary{display:flex;align-items:center;gap:7px;margin-bottom:8px;font-size:8px;color:var(--muted)}
+.file-summary strong{font-size:10px;color:var(--ink);font-weight:600}
+.file-summary .stat-add{color:var(--ok);font-family:var(--mono)}
+.file-summary .stat-del{color:var(--clay);font-family:var(--mono)}
+.file-list{display:flex;flex-direction:column;gap:1px}
+.file-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:7px;align-items:center;padding:6px;border-radius:5px;border:0;background:transparent;text-align:left;width:100%}
+.file-row:hover,.file-row.is-active{background:#f3eddf}
+.file-row .fname{display:block;font-family:var(--mono);font-size:9.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-row .fpath{display:block;font-size:8.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.file-row .icon{color:var(--muted)}
+.file-stat{font-family:var(--mono);font-size:8.5px;white-space:nowrap}
+.file-stat .a{color:var(--ok)}
+.file-stat .d{color:var(--clay)}
+.diff-box{border:1px solid var(--line);border-radius:7px;overflow:hidden;margin-top:9px;background:#fbf8ef}
+.diff-head{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--line);background:#f5efe2}
+.diff-file-name{font-family:var(--mono);font-size:8px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.diff-badge{font-size:7px;color:var(--muted);margin-left:auto;white-space:nowrap}
+.diff-code{font-family:var(--mono);font-size:7.5px;line-height:1.75;padding:6px 0;max-height:178px;overflow:auto}
+.diff-line{display:flex;gap:7px;padding:0 7px;white-space:pre}
+.diff-line .ln{width:16px;text-align:right;color:#b9b3a6;flex:none;user-select:none}
+.diff-line.add{background:#e9f3e9;color:#2e5b42}
+.diff-line.del{background:#f7e6e0;color:#8c3d2c}
+.diff-line.ctx{color:var(--ink-2)}
+.diff-foot{display:flex;align-items:center;gap:8px;padding:5px 8px;border-top:1px solid var(--line);background:#f8f3e7;font-family:var(--mono);font-size:8px;color:var(--muted);flex:none}
+.diff-foot span:last-child{margin-left:auto}
+.term{background:#0e1f17;color:#d7e5da;border-radius:7px;padding:10px;font-family:var(--mono);font-size:8px;line-height:1.75;min-height:220px;overflow:auto}
+.term-line{white-space:pre-wrap}
+.term-line .prompt{color:#8fc7a4}
+.term-line .ok{color:#9fd3ad}
+.term-line .err{color:#e6a08a}
+.term-line .muted{color:#7f9587}
+.term-line .cmd{color:#f0d9b5}
+.term-status{display:flex;align-items:center;gap:5px;padding:7px 2px 0;font-size:8.5px;color:var(--muted)}
+.term-status .dot{width:5px;height:5px;border-radius:50%;background:var(--ok)}
+.browser-frame{border:1px solid var(--line-strong);border-radius:7px;overflow:hidden;background:#fff}
+.browser-chrome{height:25px;background:#e9e3d6;display:flex;align-items:center;gap:4px;padding:0 7px}
+.browser-dot{width:5px;height:5px;border-radius:50%;background:#c8c0b2}
+.browser-url{flex:1;background:#f8f3e7;border-radius:3px;font-family:var(--mono);font-size:7px;color:var(--muted);padding:3px 6px;margin-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.browser-view{height:252px;background:var(--paper-2);padding:9px;overflow:hidden;position:relative}
+.mini-app{width:100%;height:100%;border:1px solid var(--line);border-radius:7px;background:var(--paper-3);overflow:hidden;display:flex}
+.mini-rail{width:38px;background:#10231a;flex:none;padding:8px 0;display:flex;flex-direction:column;align-items:center;gap:6px}
+.mini-rail i{width:15px;height:15px;border-radius:3px;background:rgba(255,255,255,.16);display:block}
+.mini-rail i:first-child{background:var(--clay);width:19px;height:19px;border-radius:5px}
+.mini-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.mini-top{height:26px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:5px;padding:0 10px;background:#faf7ef}
+.mini-top b{display:block;width:74px;height:4px;border-radius:2px;background:#cfc6b7}
+.mini-top i{display:block;width:22px;height:10px;border-radius:5px;background:#e4eee5;margin-left:auto}
+.mini-content{padding:13px 15px;overflow:hidden;height:calc(100% - 26px);display:flex;flex-direction:column}
+.mini-plan{display:flex;gap:4px;margin-bottom:8px}
+.mini-plan i{display:block;flex:1;height:13px;border-radius:3px;border:1px solid var(--line);background:#f6f0e3}
+.mini-plan i.on{background:#e7efe6;border-color:#cddfd1}
+.mini-plan i.cur{background:#f5e1d4;border-color:#e5c3ad}
+.mini-user{height:24px;border:1px solid var(--line);border-radius:4px;background:#f7f2e7;margin-bottom:6px;display:flex;align-items:center;padding:0 6px}
+.mini-user i{display:block;width:58%;height:3px;border-radius:2px;background:#d5cbbb}
+.mini-agent{display:flex;align-items:center;gap:4px;margin-bottom:5px}
+.mini-agent b{display:block;width:8px;height:8px;border-radius:2px;background:var(--forest);flex:none}
+.mini-agent i{display:block;width:42%;height:3px;border-radius:2px;background:#d5cbbb}
+.mini-content .mini-line{height:4px;border-radius:2px;background:#ddd5c7;margin-bottom:5px}
+.mini-content .mini-line.w70{width:70%}
+.mini-content .mini-line.w48{width:48%}
+.mini-content .mini-line.w86{width:86%}
+.mini-run{border:1px solid var(--line);border-radius:5px;background:#fbf8ef;padding:7px;margin-top:5px}
+.mini-run-head{display:flex;gap:4px;align-items:center;margin-bottom:5px}
+.mini-run-head b{display:block;width:42px;height:4px;border-radius:2px;background:#a9a294}
+.mini-run-head i{display:block;width:14px;height:4px;border-radius:2px;background:#e3dbcd;margin-left:auto}
+.mini-bar{height:4px;border-radius:2px;background:#e8e1d4;position:relative;margin-top:3px}
+.mini-bar span{position:absolute;left:0;top:0;height:4px;border-radius:2px;background:var(--forest)}
+.mini-bar.c span{background:var(--clay)}
+.mini-steps{display:flex;flex-direction:column;gap:2px;margin-top:5px}
+.mini-step{height:11px;border-bottom:1px solid rgba(20,35,28,.05);display:flex;align-items:center;gap:4px}
+.mini-step b{width:7px;height:7px;border-radius:2px;background:#cfc5b5;flex:none}
+.mini-step i{height:3px;border-radius:2px;background:#d8cfbf;flex:1;max-width:62%}
+.mini-step em{display:block;width:14px;height:3px;border-radius:2px;background:#e3dbcd;margin-left:auto}
+.mini-artifacts{display:flex;gap:4px;margin-top:6px}
+.mini-artifacts i{display:block;flex:1;height:13px;border:1px solid var(--line);border-radius:3px;background:#fbf8ef}
+.mini-composer{height:26px;border:1px solid var(--line);border-radius:5px;margin-top:auto;background:#fffdf7;display:flex;align-items:center;padding:0 5px;flex:none}
+.mini-composer i{display:block;width:36px;height:3px;border-radius:2px;background:#ddd5c7}
+.mini-composer b{display:block;width:12px;height:12px;border-radius:3px;background:var(--forest);margin-left:auto}
+.browser-status{display:flex;align-items:center;gap:5px;padding:7px 2px 0;font-size:8.5px;color:var(--muted)}
+.browser-status .live{width:5px;height:5px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 2px rgba(46,107,79,.12)}
+.browser-tree{flex:1;min-height:0;overflow:auto;margin-top:9px;border:1px solid var(--line);border-radius:7px;background:#fbf8ef;padding:5px 7px}
+.browser-tree-head{display:flex;align-items:center;gap:6px;font-size:8px;color:var(--muted);padding:3px 0 6px;border-bottom:1px solid var(--line);margin-bottom:3px}
+.browser-tree-head b{font-weight:600;color:var(--ink-2);font-size:9px}
+.browser-tree-head span{margin-left:auto;font-family:var(--mono);font-size:7px}
+.tree-row{display:flex;align-items:center;gap:5px;height:19px;font-family:var(--mono);font-size:8.5px;color:var(--ink-2);border-radius:3px;padding:0 4px;white-space:nowrap}
+.tree-row:hover{background:#f3eddf}
+.tree-row .tag{color:var(--clay)}
+.tree-row .cls{color:var(--forest)}
+.tree-row .dim{color:var(--muted)}
+.tree-row.d1{padding-left:13px}
+.tree-row.d2{padding-left:25px}
+.tree-row.d3{padding-left:37px}
+.tree-row.d4{padding-left:49px}
+.context-empty{padding:20px;text-align:center;font-size:9px;color:var(--muted)}
+
+/* workbench / inspector */
+.workbench{flex:none;height:0;overflow:hidden;background:var(--paper-3);border-top:0 solid var(--line-strong);transition:height .28s ease,border-width .28s ease;position:relative;z-index:18}
+.workbench.is-open{height:372px;border-top-width:1px;box-shadow:0 -18px 40px rgba(22,35,27,.08)}
+.workbench .context-pane[data-context-pane="files"].is-active{display:grid;grid-template-columns:238px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:9px 14px;align-items:start}
+.workbench .context-pane[data-context-pane="files"] .file-summary{grid-column:1/-1;margin:0}
+.workbench .context-pane[data-context-pane="files"] .diff-box{margin-top:0}
+.workbench .context-pane[data-context-pane="files"] .diff-code{max-height:none}
+.workbench .browser-view{height:218px}
+.app-shell[data-scheme="s2"][data-context="open"] .composer-wrap{display:none}
+.workbench-grip{height:8px;display:grid;place-items:center;background:#f8f3e7;border-bottom:1px solid var(--line)}
+.workbench-grip span{width:32px;height:3px;border-radius:2px;background:#d6cdbc}
+.workbench #workbenchBody{height:calc(100% - 8px)}
+.inspector-backdrop{display:none}
+.inspector{position:absolute;top:68px;right:0;bottom:0;width:430px;background:var(--paper-3);border-left:1px solid var(--line-strong);box-shadow:-24px 0 60px rgba(22,35,27,.16);transform:translateX(102%);transition:transform .28s cubic-bezier(.4,0,.2,1);z-index:30;display:flex;flex-direction:column}
+.inspector.is-open{transform:translateX(0)}
+.inspector #inspectorBody{flex:1;min-height:0}
+.inspector .context-head{background:#f6f0e4}
+.inspector-handle{display:none;position:absolute;right:0;top:50%;transform:translateY(-50%);z-index:22;border:1px solid var(--line-strong);border-right:0;border-radius:9px 0 0 9px;background:var(--paper-3);color:var(--ink-2);padding:9px 6px;flex-direction:column;align-items:center;gap:6px;box-shadow:-10px 0 24px rgba(22,35,27,.09)}
+.app-shell[data-scheme="s3"][data-view="session"][data-context="closed"] .inspector-handle{display:flex}
+.inspector-handle .handle-label{writing-mode:vertical-rl;font-size:9px;letter-spacing:.1em}
+.inspector-handle b{font-family:var(--mono);font-size:8px;color:var(--clay);font-weight:600}
+.inspector-handle .icon{color:var(--clay)}
+.app-shell[data-device="mobile"] .inspector-handle{display:none!important}
+
+/* ===== new session ===== */
+.new-view{padding-top:10px}
+.new-hero{padding:7vh 0 24px;text-align:center}
+.eyebrow{display:inline-flex;align-items:center;gap:6px;font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--clay);font-weight:700;background:#f8eae0;border:1px solid #ecd2c1;padding:5px 8px;border-radius:999px}
+.eyebrow .dot{width:4px;height:4px;border-radius:50%;background:var(--clay)}
+.new-hero h1{font-family:var(--serif);font-size:50px;line-height:1.12;letter-spacing:-.045em;font-weight:600;margin:13px 0 9px}
+.new-hero p{font-size:11px;line-height:1.7;color:var(--muted);margin:0;max-width:520px;margin-inline:auto}
+.new-composer{max-width:710px;margin:0 auto}
+.new-composer .composer{padding:14px 14px 10px;border-radius:15px}
+.new-composer textarea{min-height:58px;font-size:13px;line-height:1.7}
+.suggestion-row{display:flex;justify-content:center;flex-wrap:wrap;gap:5px;margin:10px 0 0}
+.suggestion{border:1px solid var(--line);background:rgba(255,253,247,.55);border-radius:999px;padding:5px 8px;font-size:8px;color:var(--muted);display:inline-flex;align-items:center;gap:4px}
+.suggestion:hover{border-color:var(--line-strong);color:var(--ink);background:var(--paper-3)}
+.suggestion .icon{width:11px;height:11px;color:var(--clay)}
+.new-lower{display:grid;grid-template-columns:1fr;gap:26px;margin-top:44px}
+.app-shell[data-scheme="s2"] .new-lower{grid-template-columns:1.15fr .85fr}
+.new-section-title{display:flex;align-items:center;gap:7px;font-size:9px;letter-spacing:.11em;text-transform:uppercase;color:var(--muted);margin-bottom:9px}
+.new-section-title .icon{width:12px;height:12px;color:var(--clay)}
+.template-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.app-shell[data-scheme="s2"] .template-grid{grid-template-columns:1fr 1fr}
+.template-card{text-align:left;border:1px solid var(--line);background:rgba(255,253,247,.55);border-radius:9px;padding:10px;display:flex;gap:9px;align-items:flex-start;transition:background .18s,border-color .18s}
+.template-card:hover{background:var(--paper-3);border-color:var(--line-strong)}
+.template-icon{width:28px;height:28px;border-radius:7px;background:#eee7d8;color:var(--clay);display:grid;place-items:center;flex:none}
+.template-icon .icon{width:14px;height:14px}
+.template-card strong{display:block;font-size:10px;font-weight:600;color:var(--ink)}
+.template-card p{margin:3px 0 0;font-size:8px;line-height:1.5;color:var(--muted)}
+.recent-list{display:flex;flex-direction:column;border-top:1px solid var(--line)}
+.recent-row{display:grid;grid-template-columns:7px minmax(0,1fr) auto;gap:8px;align-items:center;padding:10px 2px;border-bottom:1px solid var(--line);text-align:left;background:transparent;border-left:0;border-right:0;border-top:0;width:100%}
+.recent-row:hover .recent-title{color:var(--clay)}
+.recent-dot{width:6px;height:6px;border-radius:50%;background:#bdb5a6}
+.recent-row.active .recent-dot{background:var(--clay);box-shadow:0 0 0 3px rgba(181,82,44,.1)}
+.recent-title{display:block;font-size:10px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recent-meta{display:block;font-size:7px;color:var(--muted);margin-top:2px}
+.recent-right{font-family:var(--mono);font-size:7px;color:var(--faint);white-space:nowrap}
+.app-shell[data-scheme="s1"] .new-hero h1,.app-shell[data-scheme="s3"] .new-hero h1{font-size:50px}
+.app-shell[data-scheme="s2"] .new-hero{padding-top:34px;text-align:left}
+.app-shell[data-scheme="s2"] .new-hero h1{font-size:38px}
+.app-shell[data-scheme="s2"] .new-hero p{margin-inline:0;max-width:560px}
+.app-shell[data-scheme="s2"] .new-composer{margin:0;max-width:760px}
+.app-shell[data-scheme="s2"] .suggestion-row{justify-content:flex-start}
+
+/* ===== settings ===== */
+.settings-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:16px 0 18px}
+.settings-head h1{font-family:var(--serif);font-size:28px;line-height:1.15;letter-spacing:-.03em;margin:0}
+.settings-head p{font-size:9px;color:var(--muted);margin:5px 0 0}
+.settings-layout{display:grid;grid-template-columns:180px minmax(0,1fr);gap:28px;align-items:start}
+.settings-nav{display:flex;flex-direction:column;gap:2px;position:sticky;top:0}
+.settings-nav button{display:flex;align-items:center;gap:7px;border:0;background:transparent;color:var(--muted);font-size:9px;text-align:left;padding:7px 8px;border-radius:6px;white-space:nowrap}
+.settings-nav button:hover{background:var(--paper-3);color:var(--ink)}
+.settings-nav button.is-active{background:var(--forest);color:#fff}
+.settings-nav .icon{width:13px;height:13px}
+.app-shell[data-scheme="s1"] .settings-layout,.app-shell[data-scheme="s3"] .settings-layout{grid-template-columns:1fr;gap:10px}
+.app-shell[data-scheme="s1"] .settings-section h2,.app-shell[data-scheme="s3"] .settings-section h2{display:none}
+.app-shell[data-scheme="s1"] .settings-section .section-desc,.app-shell[data-scheme="s3"] .settings-section .section-desc{margin-top:0}
+.app-shell[data-scheme="s1"] .settings-nav,.app-shell[data-scheme="s3"] .settings-nav{flex-direction:row;overflow:auto;position:static;border-bottom:1px solid var(--line);padding-bottom:6px;gap:3px}
+.app-shell[data-scheme="s1"] .settings-nav button,.app-shell[data-scheme="s3"] .settings-nav button{padding:6px 9px;font-size:10px}
+.settings-main{min-width:0}
+.settings-section{display:none}
+.settings-section.is-active{display:block}
+.settings-section h2{font-family:var(--serif);font-size:18px;margin:0 0 3px;letter-spacing:-.02em}
+.settings-section .section-desc{font-size:9.5px;color:var(--muted);margin:0 0 12px;line-height:1.6}
+.set-card{border:1px solid var(--line);border-radius:9px;background:var(--paper-3);padding:13px;margin-bottom:9px}
+.set-row{display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--line)}
+.set-row:first-child{padding-top:0}
+.set-row:last-child{border-bottom:0;padding-bottom:0}
+.density-preview{margin-top:10px;border:1px solid var(--line);border-radius:9px;background:rgba(255,253,247,.55);padding:11px 12px}
+.density-head{display:flex;align-items:center;gap:8px;font-size:8px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.density-head span:last-child{margin-left:auto;letter-spacing:0;text-transform:none;font-family:var(--mono);font-size:7px;color:var(--faint)}
+.density-msg{display:flex;gap:9px;margin-top:10px;align-items:flex-start}
+.density-avatar{width:24px;height:24px;border-radius:50%;background:var(--forest);color:#fff;display:grid;place-items:center;font-size:7px;font-weight:600;flex:none}
+.density-msg b{display:block;font-size:10px;font-weight:600;color:var(--ink)}
+.density-msg p{margin:2px 0 5px;font-size:8.5px;color:var(--muted)}
+.density-chips{display:flex;gap:4px}
+.density-chips span{font-size:7.5px;border:1px solid var(--line);background:#f8f3e7;border-radius:4px;padding:2px 5px;color:var(--muted)}
+.density-line{display:flex;flex-direction:column;gap:4px;margin-top:10px}
+.density-line span{height:5px;border-radius:3px;background:#e9e2d3}
+.density-line span:nth-child(2){width:72%}
+.density-line span:nth-child(3){width:44%}
+.set-copy{flex:1;min-width:0}
+.set-copy strong{display:block;font-size:10px;font-weight:600}
+.set-copy p{font-size:8px;color:var(--muted);margin:3px 0 0;line-height:1.5}
+.switch{width:33px;height:19px;border-radius:999px;background:#d9d2c4;position:relative;border:0;transition:background .18s;flex:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:left .18s;box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.switch.is-on{background:var(--forest)}
+.switch.is-on::after{left:16px}
+.theme-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.theme-row .theme-grid{width:270px;flex:none}
+.theme-card{border:1px solid var(--line);border-radius:7px;padding:6px;cursor:pointer;background:transparent;text-align:left}
+.theme-card.is-active{border-color:var(--clay);box-shadow:0 0 0 2px rgba(181,82,44,.09)}
+.theme-swatch{height:48px;border-radius:5px;border:1px solid var(--line);position:relative;overflow:hidden;margin-bottom:5px}
+.theme-swatch.paper{background:linear-gradient(135deg,#fbf7ed,#eee7d8)}
+.theme-swatch.paper::before{content:"";position:absolute;left:7px;top:7px;width:20px;height:30px;border-radius:3px;background:#173b2c}
+.theme-swatch.paper::after{content:"";position:absolute;left:31px;top:10px;width:32px;height:4px;border-radius:2px;background:#b5522c;box-shadow:0 7px 0 #d8d0c2,0 14px 0 #d8d0c2}
+.theme-swatch.forest{background:#10231a}
+.theme-swatch.forest::before{content:"";position:absolute;left:7px;top:7px;width:20px;height:30px;border-radius:3px;background:#d8c6a8}
+.theme-swatch.forest::after{content:"";position:absolute;left:31px;top:10px;width:32px;height:4px;border-radius:2px;background:#d07a52;box-shadow:0 7px 0 #2a4638,0 14px 0 #2a4638}
+.theme-swatch.auto{background:linear-gradient(90deg,#fbf7ed 50%,#10231a 50%)}
+.theme-swatch.auto::after{content:"";position:absolute;left:50%;top:8px;bottom:8px;width:1px;background:rgba(255,255,255,.3)}
+.theme-name{font-size:8px;color:var(--ink-2);display:flex;align-items:center;gap:4px}
+.theme-card.is-active .theme-name{color:var(--clay);font-weight:600}
+.seg-field{display:flex;border:1px solid var(--line);border-radius:6px;padding:2px;background:#f7f2e6;flex:none}
+.seg-field button{border:0;background:transparent;color:var(--muted);font-size:8px;padding:4px 7px;border-radius:4px;white-space:nowrap}
+.seg-field button.is-active{background:var(--paper-3);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08);font-weight:600}
+.select{height:28px;border:1px solid var(--line-strong);border-radius:5px;background:var(--paper-3);font-size:9px;padding:0 7px;min-width:150px}
+.usage-card{display:flex;align-items:center;gap:10px;padding:8px 0}
+.usage-card .ring{width:36px;height:36px}
+.usage-card .ring::after{inset:4px}
+.usage-copy strong{display:block;font-size:10px}
+.usage-copy span{display:block;font-size:8px;color:var(--muted);margin-top:2px}
+.danger-link{color:var(--clay);font-size:8px;text-decoration:none;border:0;background:transparent;padding:0}
+
+/* ===== mobile chrome ===== */
+.mobile-nav{display:none;position:absolute;left:0;right:0;bottom:0;height:62px;background:rgba(250,247,239,.97);border-top:1px solid var(--line);z-index:42;padding:7px 14px 8px;justify-content:space-around;backdrop-filter:blur(12px)}
+.mobile-nav button{border:0;background:transparent;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:3px;font-size:9px;flex:1}
+.mobile-nav button.is-active{color:var(--forest)}
+.mobile-nav button .icon{width:17px;height:17px}
+.mobile-drawer{display:none;position:absolute;top:0;bottom:0;left:0;width:286px;background:#10231a;color:#f4efe3;z-index:72;transform:translateX(-102%);transition:transform .26s cubic-bezier(.4,0,.2,1);padding:20px 13px;flex-direction:column}
+.mobile-drawer.is-open{transform:translateX(0)}
+.mobile-drawer-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.mobile-drawer-title{font-family:var(--serif);font-size:16px}
+.mobile-drawer .session-row{color:rgba(246,241,229,.68)}
+.mobile-drawer .rail-section{margin-top:12px}
+.drawer-backdrop{position:absolute;inset:0;background:rgba(8,18,13,.38);opacity:0;pointer-events:none;transition:opacity .25s;z-index:71}
+.drawer-backdrop.is-open{opacity:1;pointer-events:auto}
+.toast{position:absolute;left:50%;bottom:24px;transform:translate(-50%,12px);background:#10231a;color:#f7f1e4;font-size:10px;padding:8px 12px;border-radius:7px;box-shadow:0 12px 30px rgba(0,0,0,.22);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:120;white-space:nowrap;max-width:80%;overflow:hidden;text-overflow:ellipsis}
+.toast.is-visible{opacity:1;transform:translate(-50%,0)}
+.app-shell[data-device="mobile"] .rail{display:none}
+.app-shell[data-device="mobile"] .plan-rail{display:none!important}
+.app-shell[data-device="mobile"] .topbar{height:78px;padding:22px 14px 0}
+.app-shell[data-device="mobile"] .topbar-default .crumbs .home,.app-shell[data-device="mobile"] .topbar-default .crumb-sep{display:none}
+.app-shell[data-device="mobile"] .topbar-default .icon-btn.share,.app-shell[data-device="mobile"] .topbar-default .status-pill{display:none}
+.app-shell[data-device="mobile"] .topbar-mission .mission-progress,.app-shell[data-device="mobile"] .topbar-mission .mission-stats,.app-shell[data-device="mobile"] .topbar-mission .mission-kicker{display:none}
+.app-shell[data-device="mobile"] .topbar-mission .mission-title{font-size:17px;max-width:220px}
+.app-shell[data-device="mobile"] .topbar-mission .mission-sub{font-size:8px}
+.app-shell[data-device="mobile"] .topbar-mission .status-pill{display:inline-flex}
+.app-shell[data-device="mobile"] .mobile-menu{display:grid}
+.app-shell[data-device="mobile"] .topbar-spacer{display:none}
+.app-shell[data-device="mobile"] .view{padding:16px 14px 108px;max-width:none}
+.app-shell[data-device="mobile"] .view-new,.app-shell[data-device="mobile"] .view-settings{padding-top:14px}
+.app-shell[data-device="mobile"] .plan-strip{display:flex;overflow:auto;gap:7px;padding:7px 9px;margin-bottom:15px}
+.app-shell[data-device="mobile"] .plan-strip-label{font-size:7px}
+.app-shell[data-device="mobile"] .plan-strip-track{overflow:visible}
+.app-shell[data-device="mobile"] .plan-node .label{display:none}
+.app-shell[data-device="mobile"] .plan-node.current .label{display:inline;max-width:92px}
+.app-shell[data-device="mobile"] .plan-line{width:9px}
+.app-shell[data-device="mobile"] .msg{grid-template-columns:26px minmax(0,1fr);gap:9px;margin-bottom:18px}
+.app-shell[data-device="mobile"] .msg-avatar{width:25px;height:25px;font-size:7px}
+.app-shell[data-device="mobile"] .msg-text{font-size:12px;line-height:1.75}
+.app-shell[data-device="mobile"] .run-head{flex-wrap:wrap;gap:6px}
+.app-shell[data-device="mobile"] .run-chips{margin-left:0;justify-content:flex-start}
+.app-shell[data-device="mobile"] .run-gantt{padding:9px 10px 6px}
+.app-shell[data-device="mobile"] .gantt-row{grid-template-columns:56px 1fr}
+.app-shell[data-device="mobile"] .gantt-time{padding-left:63px}
+.app-shell[data-device="mobile"] .step-row{grid-template-columns:18px 18px minmax(0,1fr) auto;padding:7px 10px;gap:5px}
+.app-shell[data-device="mobile"] .step-index{display:none}
+.app-shell[data-device="mobile"] .step-dur{display:none}
+.app-shell[data-device="mobile"] .step-state{font-size:6px}
+.app-shell[data-device="mobile"] .step-extra{grid-column:2/-1}
+.app-shell[data-device="mobile"] .approval{flex-wrap:wrap}
+.app-shell[data-device="mobile"] .approval-actions{margin-left:35px}
+.app-shell[data-device="mobile"] .new-hero{padding:22px 0 18px;text-align:left}
+.app-shell[data-device="mobile"] .new-hero h1{font-size:34px;margin-top:10px}
+.app-shell[data-device="mobile"] .new-hero p{font-size:10px;margin-inline:0}
+.app-shell[data-device="mobile"] .new-composer{margin:0}
+.app-shell[data-device="mobile"] .new-lower{grid-template-columns:1fr;margin-top:28px;gap:20px}
+.app-shell[data-device="mobile"] .template-grid{grid-template-columns:1fr}
+.app-shell[data-device="mobile"] .settings-head{margin-top:8px}
+.app-shell[data-device="mobile"] .settings-head h1{font-size:24px}
+.app-shell[data-device="mobile"] .settings-layout{grid-template-columns:1fr;gap:12px}
+.app-shell[data-device="mobile"] .settings-nav{flex-direction:row;overflow:auto;position:static;border-bottom:1px solid var(--line);padding-bottom:6px;gap:3px}
+.app-shell[data-device="mobile"] .settings-nav button{padding:6px 7px;font-size:8px}
+.app-shell[data-device="mobile"] .settings-nav .icon{display:none}
+.app-shell[data-device="mobile"] .theme-grid{grid-template-columns:1fr 1fr 1fr}
+.app-shell[data-device="mobile"] .theme-row{flex-direction:column;align-items:stretch!important}
+.app-shell[data-device="mobile"] .theme-row .theme-grid{width:100%;margin-top:8px}
+.app-shell[data-device="mobile"] .inline-context-slot .context-panel{height:420px;max-height:54vh}
+.app-shell[data-device="mobile"] .context-foot{font-size:8px;gap:6px;padding:0 8px;min-height:26px}
+.app-shell[data-device="mobile"] .context-foot .spacer,.app-shell[data-device="mobile"] .context-foot span:last-child{display:none}
+.app-shell[data-device="mobile"] .gantt-top{flex-wrap:wrap;gap:4px}
+.app-shell[data-device="mobile"] .gantt-title{width:100%}
+.app-shell[data-device="mobile"] .gantt-legend{margin-left:0;width:100%;flex-wrap:wrap;gap:7px}
+.app-shell[data-device="mobile"] .gantt-legend span{white-space:nowrap}
+.app-shell[data-device="mobile"] .set-row{gap:10px}
+.app-shell[data-device="mobile"] .select{min-width:128px}
+.app-shell[data-device="mobile"] .composer-wrap{padding-top:10px;padding-bottom:10px}
+.app-shell[data-device="mobile"] .composer-hint{display:none}
+.app-shell[data-device="mobile"] .mobile-nav{display:flex}
+.app-shell[data-device="mobile"] .mobile-drawer{display:flex}
+.app-shell[data-device="mobile"] .workbench{position:absolute;left:0;right:0;bottom:0;height:0;z-index:50;border-radius:15px 15px 0 0;border-top:1px solid var(--line-strong)}
+.app-shell[data-device="mobile"][data-scheme="s2"][data-context="open"] .mobile-nav{display:none}
+.app-shell[data-device="mobile"][data-scheme="s3"][data-context="open"] .mobile-nav{display:none}
+.app-shell[data-device="mobile"] .workbench .context-pane[data-context-pane="files"].is-active{display:flex;flex-direction:column;height:100%}
+.app-shell[data-device="mobile"] .workbench .context-pane[data-context-pane="files"] .diff-code{max-height:none}
+.app-shell[data-device="mobile"] .workbench.is-open{height:72%;box-shadow:0 -20px 50px rgba(0,0,0,.22)}
+.app-shell[data-device="mobile"] .inspector{top:auto;bottom:0;left:0;width:100%;height:0;border-left:0;border-radius:15px 15px 0 0;transform:none;transition:height .28s ease;box-shadow:0 -20px 50px rgba(0,0,0,.22)}
+.app-shell[data-device="mobile"] .inspector.is-open{height:76%}
+.app-shell[data-device="mobile"] .inspector-backdrop{display:none}
+.app-shell[data-device="mobile"] .toast{bottom:78px;font-size:9px}
+.app-shell[data-device="mobile"] .context-tab{padding:5px}
+.app-shell[data-device="mobile"] .context-pane{padding:10px}
+.app-shell[data-device="mobile"] .browser-view{height:220px}
+
+@media (max-width:1500px){
+  .studio-stage{padding:16px}
+  .app-shell:not([data-device="mobile"]){transform:scale(.92);transform-origin:top center;margin-bottom:-72px}
+}
+@media (max-width:1280px){
+  .app-shell:not([data-device="mobile"]){transform:scale(.82);transform-origin:top center;margin-bottom:-162px}
+  .studio-brand{min-width:210px}
+  .studio-note{display:none}
+}
+@media (max-width:980px){
+  .studio-bar{gap:10px;padding:8px 12px}
+  .studio-brand{min-width:0}
+  .studio-brand small{display:none}
+  .studio-controls{gap:7px}
+  .seg-label{display:none}
+  .seg button{padding:6px 7px;font-size:9px}
+  .app-shell:not([data-device="mobile"]){transform:scale(.62);transform-origin:top center;margin-bottom:-342px}
+}
+</style>
+</head>
+<body>
+<svg class="svg-defs" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6.5A8 8 0 0 1 11 4h2a8 8 0 0 1 8 8Z"/></symbol>
+  <symbol id="i-plan" viewBox="0 0 24 24"><path d="M9 5h11M9 12h11M9 19h11"/><path d="M4 5h.01M4 12h.01M4 19h.01"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m21 3-7.5 18-4-7.5L2 9.5 21 3Z"/><path d="M21 3 9.5 13.5"/></symbol>
+  <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21 11.5-8.5 8.5a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4Z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 2h8l4 4v16H6V2Z"/><path d="M14 2v5h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13 5l-2 14"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="2"/><path d="M12 3v4M8 12h.01M16 12h.01M9 16h6"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12a3 3 0 0 0 3 3h9"/><circle cx="6" cy="3" r="2"/><circle cx="18" cy="18" r="2"/><path d="M18 9V6a3 3 0 0 0-3-3h-3"/></symbol>
+  <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6Z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 20V4M6 10l6-6 6 6"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 4h16v16H4V4Z"/><path d="M4 14h5l2 3h2l2-3h5"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></symbol>
+  <symbol id="i-plus-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 1.4-3.4 2 2 0 0 1 1.4-3.4H19a2 2 0 0 0 2-2A9 9 0 0 0 12 3Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/><circle cx="17" cy="11.5" r="1"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l2 2M14 9l2 2"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-git-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12h6M15 12h6"/></symbol>
+</svg>
+
+<div class="studio">
+  <header class="studio-bar">
+    <div class="studio-brand">
+      <div class="studio-mark">A/E</div>
+      <div><strong>Agent Evolution</strong><small>Layout Systems · 01—03</small></div>
+    </div>
+    <div class="studio-controls">
+      <div class="seg" aria-label="切换骨架方案">
+        <span class="seg-label">骨架</span>
+        <button data-scheme="s1">S1 静默单列</button>
+        <button data-scheme="s2">S2 任务双轴</button>
+        <button data-scheme="s3" class="is-active">S3 单列检查器 <span class="rec">推荐</span></button>
+      </div>
+      <div class="seg" aria-label="切换页面">
+        <span class="seg-label">页面</span>
+        <button data-view="session" class="is-active">会话</button>
+        <button data-view="new">新会话</button>
+        <button data-view="settings">设置</button>
+      </div>
+      <div class="seg" aria-label="切换设备">
+        <span class="seg-label">视口</span>
+        <button data-device="desktop" class="is-active"><svg class="icon" style="width:12px;height:12px"><use href="#i-monitor"/></svg>桌面</button>
+        <button data-device="mobile"><svg class="icon" style="width:12px;height:12px"><use href="#i-user"/></svg>窄屏</button>
+      </div>
+    </div>
+    <div class="studio-actions">
+      <span class="studio-note">1440 × 900</span>
+      <button class="studio-reset" id="resetBtn">重置</button>
+    </div>
+  </header>
+
+  <main class="studio-stage">
+    <div class="app-shell" id="appShell" data-scheme="s1" data-device="desktop">
+      <aside class="rail">
+        <div class="rail-icons">
+          <a class="rail-logo" href="#" aria-label="Agent Evolution">A/E</a>
+          <button class="rail-add" data-view-jump="new" aria-label="新建会话"><svg class="icon"><use href="#i-plus"/></svg></button>
+          <nav class="rail-nav" aria-label="主导航">
+            <button class="rail-btn is-active" data-rail="sessions" title="会话"><svg class="icon"><use href="#i-message"/></svg></button>
+            <button class="rail-btn" data-rail="search" title="搜索"><svg class="icon"><use href="#i-search"/></svg></button>
+            <button class="rail-btn" data-rail="plan" title="计划"><svg class="icon"><use href="#i-plan"/></svg></button>
+            <button class="rail-btn" data-rail="artifacts" title="产物"><svg class="icon"><use href="#i-folder"/></svg><span class="badge"></span></button>
+          </nav>
+          <div class="rail-spacer"></div>
+          <div class="rail-tools">
+            <button class="rail-btn" data-view-jump="settings" title="设置"><svg class="icon"><use href="#i-settings"/></svg></button>
+            <button class="rail-btn" data-rail="help" title="帮助"><svg class="icon"><use href="#i-command"/></svg></button>
+          </div>
+          <div class="rail-avatar">MS</div>
+        </div>
+        <div class="rail-projects">
+          <div class="project-brand">
+            <div class="project-mark">A/E</div>
+            <div class="project-brand-text"><strong>Agent Evolution</strong><small>agent-evolution / web</small></div>
+            <button class="project-switch" aria-label="切换工作区"><svg class="icon" style="width:12px;height:12px"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <button class="new-task-btn" data-view-jump="new"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>新建任务</button>
+          <div class="rail-section">
+            <div class="rail-label">进行中 <span>2</span></div>
+            <button class="session-row is-active" data-toast="已切换到「重构执行面板」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">重构执行面板</span><span class="session-meta"><b>主代理</b> · 42s</span></span>
+              <span class="session-count">25</span>
+            </button>
+            <button class="session-row" data-toast="已切换到「导出 CSV」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">把导出做成 CSV</span><span class="session-meta"><b>主代理</b> · 12s</span></span>
+              <span class="session-count">8</span>
+            </button>
+          </div>
+          <div class="rail-section">
+            <div class="rail-label">今天 <span>3</span></div>
+            <button class="session-row done" data-toast="已切换到「检查移动端布局」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">检查移动端布局</span><span class="session-meta"><b>视觉代理</b> · 28s</span></span>
+              <span class="session-count">14</span>
+            </button>
+            <button class="session-row done" data-toast="已切换到「修复 token 统计」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">修复 token 统计</span><span class="session-meta"><b>主代理</b> · 9s</span></span>
+              <span class="session-count">6</span>
+            </button>
+            <button class="session-row done" data-toast="已切换到「审计布局入口」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">审计布局入口</span><span class="session-meta"><b>架构代理</b> · 31s</span></span>
+              <span class="session-count">19</span>
+            </button>
+          </div>
+          <div class="rail-section">
+            <div class="rail-label">更早 <span>2</span></div>
+            <button class="session-row" data-toast="已切换到「旧执行页迁移」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">旧执行页迁移</span><span class="session-meta"><b>主代理</b> · 1m</span></span>
+              <span class="session-count">32</span>
+            </button>
+            <button class="session-row" data-toast="已切换到「接入浏览器预览」">
+              <span class="session-dot"></span>
+              <span><span class="session-title">接入浏览器预览</span><span class="session-meta"><b>工具组</b> · 48s</span></span>
+              <span class="session-count">17</span>
+            </button>
+          </div>
+          <div class="rail-usage">
+            <div class="usage-top"><span>本月用量</span><b>62%</b></div>
+            <div class="usage-track"><span></span></div>
+          </div>
+          <div class="rail-bottom">
+            <div class="avatar-sm">MS</div>
+            <div class="rail-bottom-text">MSUser<small>个人工作区</small></div>
+            <svg class="icon" style="width:13px;height:13px"><use href="#i-settings"/></svg>
+          </div>
+        </div>
+      </aside>
+
+      <section class="workarea">
+        <header class="topbar">
+          <div class="topbar-default">
+            <button class="mobile-menu" data-mobile-menu aria-label="打开导航"><svg class="icon"><use href="#i-menu"/></svg></button>
+            <div class="crumbs"><span class="home"><svg class="icon" style="width:12px;height:12px"><use href="#i-folder"/></svg>工作区</span><span class="crumb-sep">/</span><span>Agent Evolution</span><span class="crumb-sep">/</span><strong data-current-title>重构执行面板</strong></div>
+            <div class="topbar-spacer"></div>
+            <span class="status-pill"><span class="pulse"></span><span data-status-text>运行中 · 31s</span></span>
+            <button class="icon-btn share" title="分享" data-toast="分享链接已复制（原型示例）"><svg class="icon"><use href="#i-share"/></svg></button>
+            <button class="icon-btn" title="更多" data-toast="更多操作（原型）"><svg class="icon"><use href="#i-more"/></svg></button>
+            <div class="avatar">MS</div>
+          </div>
+          <div class="topbar-mission">
+            <button class="mobile-menu" data-mobile-menu aria-label="打开导航"><svg class="icon"><use href="#i-menu"/></svg></button>
+            <div class="mission-main">
+              <div><div class="mission-kicker" data-mission-kicker>Current mission</div><div class="mission-title" data-current-title>重构执行面板</div><div class="mission-sub" data-mission-sub>agent-evolution / web · 第 2 轮</div></div>
+            </div>
+            <div class="mission-progress">
+              <div class="progress-label"><span>计划 4 / 6</span><span>预计 3 分钟</span></div>
+              <div class="progress-track"><div class="progress-fill"></div></div>
+            </div>
+            <div class="mission-stats">
+              <span class="mini-stat"><strong>42s</strong> 用时</span>
+              <span class="mini-stat"><strong>18.4k</strong> tokens</span>
+              <span class="mini-stat"><strong>4</strong> 产物</span>
+            </div>
+            <span class="status-pill clay"><span class="pulse"></span><span>等待审批</span></span>
+            <button class="icon-btn" title="更多" data-toast="更多操作（原型）"><svg class="icon"><use href="#i-more"/></svg></button>
+            <div class="avatar">MS</div>
+          </div>
+        </header>
+
+        <div class="app-body">
+          <aside class="plan-rail">
+            <div class="plan-rail-head">
+              <div><div class="plan-rail-title">执行计划</div><div class="plan-rail-sub">本轮 6 步 · 4 完成</div></div>
+              <div class="ring"><span>66%</span></div>
+            </div>
+            <div class="plan-list">
+              <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">审计现有布局入口</span><span class="plan-item-meta">4 个入口 · 12s</span></span></button>
+              <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">重写全局壳与导航</span><span class="plan-item-meta">Sidebar / Topbar · 8s</span></span></button>
+              <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">主时间线内联执行</span><span class="plan-item-meta">ChatProcessGroup · 9s</span></span></button>
+              <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">压缩执行组信息</span><span class="plan-item-meta">25 步 → 6 行 · 5s</span></span></button>
+              <button class="plan-item current" data-plan-step><span class="plan-marker">5</span><span><span class="plan-item-title">文件 / 终端 / 浏览器面板</span><span class="plan-item-meta">当前 · 3 个面板</span><span class="plan-item-note">右侧检查器与底部工作台</span></span></button>
+              <button class="plan-item" data-plan-step><span class="plan-marker">6</span><span><span class="plan-item-title">窄屏与视觉验收</span><span class="plan-item-meta">390px · 待开始</span></span></button>
+            </div>
+            <div class="plan-rail-divider"></div>
+            <div class="plan-rail-label">本轮产物</div>
+            <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-file"/></svg><span>console.css</span><b>+386</b></div>
+            <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-file"/></svg><span>tokens.css</span><b>+18</b></div>
+            <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-code"/></svg><span>ChatProcessGroup.tsx</span><b>+42</b></div>
+            <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-image"/></svg><span>session-1440.png</span><b>1</b></div>
+            <div class="plan-rail-footer">
+              <button class="ghost-btn" data-context="plan"><svg class="icon" style="width:12px;height:12px"><use href="#i-plan"/></svg>打开完整计划</button>
+            </div>
+          </aside>
+
+          <main class="main-scroll" id="mainScroll">
+            <!-- ===== 会话 ===== -->
+            <section class="view view-session" data-view-panel="session">
+              <div class="plan-strip">
+                <span class="plan-strip-label"><svg class="icon" style="width:11px;height:11px"><use href="#i-plan"/></svg>计划 4/6</span>
+                <div class="plan-strip-track">
+                  <span class="plan-node done"><span class="dot"><svg class="icon" style="width:8px;height:8px"><use href="#i-check"/></svg></span><span class="label">审计</span></span>
+                  <span class="plan-line"></span>
+                  <span class="plan-node done"><span class="dot"><svg class="icon" style="width:8px;height:8px"><use href="#i-check"/></svg></span><span class="label">全局壳</span></span>
+                  <span class="plan-line"></span>
+                  <span class="plan-node done"><span class="dot"><svg class="icon" style="width:8px;height:8px"><use href="#i-check"/></svg></span><span class="label">时间线</span></span>
+                  <span class="plan-line"></span>
+                  <span class="plan-node done"><span class="dot"><svg class="icon" style="width:8px;height:8px"><use href="#i-check"/></svg></span><span class="label">压缩</span></span>
+                  <span class="plan-line"></span>
+                  <span class="plan-node current"><span class="dot">5</span><span class="label">面板</span></span>
+                  <span class="plan-line"></span>
+                  <span class="plan-node"><span class="dot">6</span><span class="label">验收</span></span>
+                </div>
+                <button class="plan-strip-more" data-context="plan">展开</button>
+              </div>
+
+              <div class="turn-meta"><span>第 2 轮</span><span>·</span><span>14:32</span><span>·</span><span>42s</span><span class="rule"></span><span>25 步执行</span></div>
+
+              <article class="msg msg-user">
+                <div class="msg-avatar">你</div>
+                <div class="msg-body">
+                  <div class="msg-head"><span class="msg-name">你</span><span class="msg-time">14:32</span></div>
+                  <p class="msg-text">把执行过程从右栏搬到主时间线，保留计划、文件和终端。不要再多一个常驻侧栏，长任务要能一眼看到进度。</p>
+                </div>
+              </article>
+
+              <article class="msg msg-agent">
+                <div class="msg-avatar">A/E</div>
+                <div class="msg-body">
+                  <div class="msg-head"><span class="msg-name">Agent</span><span class="msg-badge">主代理</span><span class="msg-time">14:32</span></div>
+                  <p class="msg-text">收到。我把执行组迁到主时间线，只保留一条阅读列；深层信息按需展开。先跑通布局骨架，再补三个上下文面板。</p>
+
+                  <div class="run-card" id="runCard">
+                    <div class="run-head">
+                      <span class="run-status"></span>
+                      <span class="run-title">执行过程</span>
+                      <span class="run-sub">25 步 · 42s</span>
+                      <div class="run-chips">
+                        <span class="chip"><strong>18.4k</strong> tokens</span>
+                        <span class="chip"><strong>3</strong> 子代理</span>
+                        <span class="chip"><strong>2</strong> 审批</span>
+                        <span class="chip"><strong>4</strong> 产物</span>
+                      </div>
+                      <button class="run-toggle" data-collapse-run title="收起/展开执行组"><svg class="icon" style="width:13px;height:13px"><use href="#i-chevron-down"/></svg></button>
+                    </div>
+                    <div class="run-gantt">
+                      <div class="gantt-top">
+                        <span class="gantt-title">并发轨道 · 回放 31s / 42s</span>
+                        <div class="gantt-legend"><span><i class="legend-dot" style="background:var(--forest)"></i>主代理</span><span><i class="legend-dot" style="background:var(--clay)"></i>子代理</span><span><i class="legend-dot" style="background:var(--gold)"></i>工具</span></div>
+                        <button class="run-link" data-replay style="margin-left:6px"><svg class="icon" style="width:10px;height:10px"><use href="#i-play"/></svg>回放</button>
+                      </div>
+                      <div class="gantt" id="gantt">
+                        <div class="gantt-row"><span class="gantt-label">主代理</span><span class="gantt-track"><i class="gantt-bar forest" style="left:0;width:26%"></i><i class="gantt-bar forest" style="left:31%;width:38%"></i><i class="gantt-bar forest" style="left:74%;width:24%"></i></span></div>
+                        <div class="gantt-row"><span class="gantt-label">布局代理</span><span class="gantt-track"><i class="gantt-bar clay" style="left:5%;width:38%"></i><i class="gantt-bar clay" style="left:52%;width:26%"></i></span></div>
+                        <div class="gantt-row"><span class="gantt-label">视觉代理</span><span class="gantt-track"><i class="gantt-bar gold" style="left:26%;width:33%"></i></span></div>
+                        <div class="gantt-row"><span class="gantt-label">工具组</span><span class="gantt-track"><i class="gantt-bar moss" style="left:12%;width:18%"></i><i class="gantt-bar moss" style="left:38%;width:22%"></i><i class="gantt-bar moss" style="left:64%;width:20%"></i></span></div>
+                        <div class="gantt-row"><span class="gantt-label">计划</span><span class="gantt-track"><i class="gantt-bar faint" style="left:0;width:14%"></i><i class="gantt-bar faint" style="left:22%;width:18%"></i><i class="gantt-bar faint" style="left:48%;width:12%"></i><i class="gantt-bar faint" style="left:84%;width:14%"></i></span></div>
+                        <div class="gantt-playhead" id="playhead" style="left:74%"></div>
+                      </div>
+                      <div class="gantt-time"><span>0s</span><span>10s</span><span>20s</span><span>30s</span><span>42s</span></div>
+                    </div>
+                    <div class="run-steps">
+                      <div class="step-row" data-step>
+                        <span class="step-index">01</span><span class="step-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+                        <span class="step-name">读取 <code>console.css</code></span><span class="step-dur">1.2s</span><span class="step-state ok">完成</span>
+                        <div class="step-extra">read_file · web/src/styles/base/console.css
+→ 3,542 行 · 73.1 KB · 已缓存</div>
+                      </div>
+                      <div class="step-row" data-step>
+                        <span class="step-index">02</span><span class="step-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+                        <span class="step-name">读取 <code>ChatProcessGroup.tsx</code></span><span class="step-dur">0.8s</span><span class="step-state ok">完成</span>
+                        <div class="step-extra">read_file · web/src/components/transcript/ChatProcessGroup.tsx
+→ 412 行 · 12.4 KB</div>
+                      </div>
+                      <div class="step-row" data-step>
+                        <span class="step-index">03</span><span class="step-icon"><svg class="icon"><use href="#i-code"/></svg></span>
+                        <span class="step-name">改写执行组样式 <code>console.css</code></span><span class="step-dur">3.4s</span><span class="step-state warn">+386 −92</span>
+                        <div class="step-extra">edit_file · web/src/styles/base/console.css
++ .run-card { border-radius: 14px; ... }
+- .execution-board { position: fixed; ... }</div>
+                      </div>
+                      <div class="step-row" data-step>
+                        <span class="step-index">04</span><span class="step-icon warn"><svg class="icon"><use href="#i-terminal"/></svg></span>
+                        <span class="step-name">运行 <code>npm run typecheck</code></span><span class="step-dur">8.1s</span><span class="step-state warn">失败 → 重试</span>
+                        <div class="step-extra">$ npm run typecheck
+✗ 3 errors in ChatProcessGroup.tsx
+→ 自动修复后重跑</div>
+                      </div>
+                      <div class="step-row" data-step>
+                        <span class="step-index">05</span><span class="step-icon ok"><svg class="icon"><use href="#i-check"/></svg></span>
+                        <span class="step-name">重跑 <code>npm run typecheck</code></span><span class="step-dur">7.2s</span><span class="step-state ok">通过</span>
+                        <div class="step-extra">$ npm run typecheck
+✓ 136 files · 1,321 tests
+→ 0 errors</div>
+                      </div>
+                      <div class="step-row" data-step>
+                        <span class="step-index">06</span><span class="step-icon"><svg class="icon"><use href="#i-image"/></svg></span>
+                        <span class="step-name">截取会话页 <code>1440×900</code></span><span class="step-dur">2.6s</span><span class="step-state ok">完成</span>
+                        <div class="step-extra">browser_screenshot · session-1440.png
+→ 1440 × 900 · DPR 2 · 已加入产物</div>
+                      </div>
+                    </div>
+                    <div class="run-footer">
+                      <button class="run-link" data-context="plan"><svg class="icon" style="width:11px;height:11px"><use href="#i-plan"/></svg>查看完整计划</button>
+                      <button class="run-link" data-context="files" style="color:var(--ink-2)"><svg class="icon" style="width:11px;height:11px"><use href="#i-file"/></svg>4 个产物</button>
+                      <span class="run-footnote">31s / 42s · 回放</span>
+                    </div>
+                  </div>
+
+                  <div class="inline-context-slot" id="inlineContextSlot"></div>
+
+                  <p class="msg-text">全局壳和主时间线已经完成，执行组现在只占一个阅读单元。下一步把文件、终端和浏览器收进同一个上下文层，按需出现，不改变主列宽度。</p>
+
+                  <div class="artifact-strip">
+                    <button class="artifact" data-context="files"><span class="ficon"><svg class="icon"><use href="#i-file"/></svg></span><span>console.css</span><span class="add">+386</span><span class="del">−92</span></button>
+                    <button class="artifact" data-context="files"><span class="ficon"><svg class="icon"><use href="#i-file"/></svg></span><span>tokens.css</span><span class="add">+18</span></button>
+                    <button class="artifact" data-context="files"><span class="ficon"><svg class="icon"><use href="#i-code"/></svg></span><span>ChatProcessGroup.tsx</span><span class="add">+42</span></button>
+                    <button class="artifact shot" data-context="browser"><span class="thumb"></span><span class="shot-meta"><strong>session-1440.png</strong><span>1440 × 900 · 预览</span></span></button>
+                  </div>
+
+                  <div class="approval" id="approvalCard">
+                    <div class="approval-icon"><svg class="icon" style="width:13px;height:13px"><use href="#i-shield"/></svg></div>
+                    <div class="approval-copy"><strong>需要确认 · 写入 3 个文件</strong><p>Agent 准备修改 console.css、tokens.css 和 ChatProcessGroup.tsx。</p></div>
+                    <div class="approval-actions"><button class="btn-sm" data-reject>拒绝</button><button class="btn-clay" data-approve>允许写入</button></div>
+                  </div>
+
+                  <div class="stats-bar">
+                    <span>本轮 <b>42s</b></span><span>·</span><span><b>18.4k</b> tokens</span>
+                    <span class="token-meter"><span class="in"></span><span class="out"></span><span class="cache"></span></span>
+                    <span>缓存 <b>33%</b></span><span>·</span><span><b>$0.04</b></span><span>·</span><span>3 个子代理</span>
+                  </div>
+                </div>
+              </article>
+
+              <div class="composer-wrap">
+                <div class="composer">
+                  <textarea id="sessionComposer" rows="1" placeholder="继续让 Agent 修改…"></textarea>
+                  <div class="composer-row">
+                    <button class="icon-btn" title="附件" data-toast="附件选择（原型）"><svg class="icon"><use href="#i-paperclip"/></svg></button>
+                    <span class="composer-chip"><svg class="icon"><use href="#i-folder"/></svg>agent-evolution</span>
+                    <span class="composer-chip"><svg class="icon"><use href="#i-cpu"/></svg>Agent Core · 标准</span>
+                    <span class="composer-spacer"></span>
+                    <button class="icon-btn" title="语音" data-toast="语音输入（原型）"><svg class="icon"><use href="#i-command"/></svg></button>
+                    <button class="send-btn" data-send="session" title="发送"><svg class="icon"><use href="#i-arrow-up"/></svg></button>
+                  </div>
+                </div>
+                <div class="composer-hint">⌘↵ 发送 · Agent 会在写入前请求审批</div>
+              </div>
+            </section>
+
+            <!-- ===== 新会话 ===== -->
+            <section class="view view-new" data-view-panel="new" hidden>
+              <div class="new-hero">
+                <span class="eyebrow"><span class="dot"></span>新会话 · Agent Evolution</span>
+                <h1>今天想推进什么？</h1>
+                <p>描述目标，Agent 会拆解计划、执行并留下可检查的记录。布局原型不会真的创建会话。</p>
+              </div>
+              <div class="new-composer">
+                <div class="composer">
+                  <textarea id="newComposer" rows="2" placeholder="例如：把执行过程做成一条可回放的时间线，并在窄屏下保持可读。"></textarea>
+                  <div class="composer-row">
+                    <button class="icon-btn" title="附件" data-toast="附件选择（原型）"><svg class="icon"><use href="#i-paperclip"/></svg></button>
+                    <span class="composer-chip"><svg class="icon"><use href="#i-folder"/></svg>agent-evolution</span>
+                    <span class="composer-chip"><svg class="icon"><use href="#i-cpu"/></svg>Agent Core · 标准</span>
+                    <span class="composer-spacer"></span>
+                    <button class="send-btn" data-send="new" title="开始"><svg class="icon"><use href="#i-arrow-up"/></svg></button>
+                  </div>
+                </div>
+                <div class="suggestion-row">
+                  <button class="suggestion" data-fill="审计这个仓库的布局入口，列出所有会互相抢宽度的容器"><svg class="icon"><use href="#i-search"/></svg>审计布局入口</button>
+                  <button class="suggestion" data-fill="把执行过程做成一条可回放的时间线，保留计划和产物"><svg class="icon"><use href="#i-zap"/></svg>做执行时间线</button>
+                  <button class="suggestion" data-fill="检查 390px 窄屏下会话页、设置页和检查器的可用性"><svg class="icon"><use href="#i-monitor"/></svg>检查窄屏</button>
+                </div>
+              </div>
+              <div class="new-lower">
+                <section>
+                  <div class="new-section-title"><svg class="icon"><use href="#i-grid"/></svg>任务模板</div>
+                  <div class="template-grid">
+                    <button class="template-card" data-fill="重构会话页：把执行、计划、产物收进一条主时间线"><span class="template-icon"><svg class="icon"><use href="#i-panel"/></svg></span><span><strong>重构会话页</strong><p>主时间线、执行组和按需面板。</p></span></button>
+                    <button class="template-card" data-fill="给现有页面做一次视觉审计，找出字号、间距和对比度问题"><span class="template-icon"><svg class="icon"><use href="#i-palette"/></svg></span><span><strong>视觉审计</strong><p>字号、间距、对比度和层级。</p></span></button>
+                    <button class="template-card" data-fill="检查移动端 390px 下的导航、消息和执行组"><span class="template-icon"><svg class="icon"><use href="#i-monitor"/></svg></span><span><strong>窄屏验收</strong><p>390px 下的导航与信息密度。</p></span></button>
+                    <button class="template-card" data-fill="把文件、终端和浏览器预览接入会话页的上下文面板"><span class="template-icon"><svg class="icon"><use href="#i-terminal"/></svg></span><span><strong>接入上下文面板</strong><p>文件、终端、浏览器三个视图。</p></span></button>
+                  </div>
+                </section>
+                <section>
+                  <div class="new-section-title"><svg class="icon"><use href="#i-clock"/></svg>最近</div>
+                  <div class="recent-list">
+                    <button class="recent-row active" data-toast="已切换到「重构执行面板」"><span class="recent-dot"></span><span><span class="recent-title">重构执行面板</span><span class="recent-meta">25 步 · 42s · 4 个产物</span></span><span class="recent-right">2m</span></button>
+                    <button class="recent-row" data-toast="已切换到「检查移动端布局」"><span class="recent-dot"></span><span><span class="recent-title">检查移动端布局</span><span class="recent-meta">14 步 · 28s · 1 个产物</span></span><span class="recent-right">1h</span></button>
+                    <button class="recent-row" data-toast="已切换到「修复 token 统计」"><span class="recent-dot"></span><span><span class="recent-title">修复 token 统计</span><span class="recent-meta">6 步 · 9s</span></span><span class="recent-right">3h</span></button>
+                    <button class="recent-row" data-toast="已切换到「审计布局入口」"><span class="recent-dot"></span><span><span class="recent-title">审计布局入口</span><span class="recent-meta">19 步 · 31s</span></span><span class="recent-right">昨天</span></button>
+                  </div>
+                </section>
+              </div>
+            </section>
+
+            <!-- ===== 设置 ===== -->
+            <section class="view view-settings" data-view-panel="settings" hidden>
+              <div class="settings-head">
+                <div><h1>设置</h1><p>外观、模型和工具行为。所有改动只保存在这个原型里。</p></div>
+                <span class="chip"><svg class="icon" style="width:10px;height:10px"><use href="#i-shield"/></svg>本地工作区</span>
+              </div>
+              <div class="settings-layout">
+                <nav class="settings-nav" aria-label="设置分区">
+                  <button class="is-active" data-settings-tab="appearance"><svg class="icon"><use href="#i-palette"/></svg>外观</button>
+                  <button data-settings-tab="model"><svg class="icon"><use href="#i-cpu"/></svg>模型</button>
+                  <button data-settings-tab="tools"><svg class="icon"><use href="#i-terminal"/></svg>工具与权限</button>
+                  <button data-settings-tab="data"><svg class="icon"><use href="#i-database"/></svg>数据</button>
+                </nav>
+                <div class="settings-main">
+                  <section class="settings-section is-active" data-settings-panel="appearance">
+                    <h2>外观</h2><p class="section-desc">控制阅读密度和信息展开方式。默认保持单列，不额外占用横向空间。</p>
+                    <div class="set-card">
+                      <div class="set-row theme-row" style="align-items:flex-start">
+                        <div class="set-copy"><strong>主题</strong><p>暖纸适合长时间阅读，深林适合低光环境。</p></div>
+                        <div class="theme-grid">
+                          <button class="theme-card is-active" data-theme-card="paper"><span class="theme-swatch paper"></span><span class="theme-name"><svg class="icon" style="width:10px;height:10px"><use href="#i-check"/></svg>暖纸</span></button>
+                          <button class="theme-card" data-theme-card="forest"><span class="theme-swatch forest"></span><span class="theme-name">深林</span></button>
+                          <button class="theme-card" data-theme-card="auto"><span class="theme-swatch auto"></span><span class="theme-name">自动</span></button>
+                        </div>
+                      </div>
+                      <div class="set-row"><div class="set-copy"><strong>信息密度</strong><p>紧凑模式会缩小消息间距和执行组行高。</p></div><div class="seg-field"><button class="is-active" data-density="comfort">舒适</button><button data-density="compact">紧凑</button></div></div>
+                      <div class="set-row"><div class="set-copy"><strong>默认展开执行详情</strong><p>打开会话时直接显示执行步骤和并发轨道。</p></div><button class="switch is-on" data-toggle aria-checked="true"></button></div>
+                      <div class="set-row"><div class="set-copy"><strong>自动展开工具结果</strong><p>工具完成后把输出展开到当前消息下方。</p></div><button class="switch" data-toggle aria-checked="false"></button></div>
+                    </div>
+                    <div class="density-preview">
+                      <div class="density-head"><span>版式预览</span><span>舒适 · 14 / 9.5 px</span></div>
+                      <div class="density-msg">
+                        <span class="density-avatar">A/E</span>
+                        <div><b>把文件、终端和浏览器收进同一个上下文层</b><p>25 步 · 3 个子代理 · 4 个产物</p><div class="density-chips"><span>主代理</span><span>42s</span><span>18.4k</span></div></div>
+                      </div>
+                      <div class="density-line"><span></span><span></span><span></span></div>
+                    </div>
+                  </section>
+                  <section class="settings-section" data-settings-panel="model">
+                    <h2>模型</h2><p class="section-desc">默认模型只影响新会话，已有会话可以单独覆盖。</p>
+                    <div class="set-card">
+                      <div class="set-row"><div class="set-copy"><strong>默认模型</strong><p>复杂重构任务建议使用标准模式。</p></div><select class="select"><option>Agent Core · 标准</option><option>Agent Core · 快速</option><option>Agent Core · 深度</option></select></div>
+                      <div class="set-row"><div class="set-copy"><strong>上下文窗口</strong><p>超过阈值时自动压缩旧工具输出。</p></div><select class="select"><option>200k tokens</option><option>120k tokens</option><option>400k tokens</option></select></div>
+                      <div class="set-row"><div class="set-copy"><strong>推理强度</strong><p>深度模式会增加子代理和自检步骤。</p></div><div class="seg-field"><button data-strength="fast">快速</button><button class="is-active" data-strength="standard">标准</button><button data-strength="deep">深度</button></div></div>
+                    </div>
+                  </section>
+                  <section class="settings-section" data-settings-panel="tools">
+                    <h2>工具与权限</h2><p class="section-desc">写文件、运行命令和访问网络前，Agent 会按这里的策略请求审批。</p>
+                    <div class="set-card">
+                      <div class="set-row"><div class="set-copy"><strong>文件写入审批</strong><p>修改工作区文件前暂停并展示差异。</p></div><button class="switch is-on" data-toggle aria-checked="true"></button></div>
+                      <div class="set-row"><div class="set-copy"><strong>命令执行审批</strong><p>运行构建、测试或安装依赖前请求确认。</p></div><button class="switch is-on" data-toggle aria-checked="true"></button></div>
+                      <div class="set-row"><div class="set-copy"><strong>终端访问</strong><p>允许 Agent 读取当前工作区的终端输出。</p></div><button class="switch is-on" data-toggle aria-checked="true"></button></div>
+                      <div class="set-row"><div class="set-copy"><strong>默认沙箱</strong><p>只读模式会阻止所有写入，直到你切换。</p></div><div class="seg-field"><button class="is-active" data-sandbox="readonly">只读</button><button data-sandbox="workspace">工作区写入</button></div></div>
+                    </div>
+                  </section>
+                  <section class="settings-section" data-settings-panel="data">
+                    <h2>数据</h2><p class="section-desc">会话、产物和缓存的存放位置。</p>
+                    <div class="set-card">
+                      <div class="usage-card"><div class="ring"><span>62%</span></div><div class="usage-copy"><strong>本月用量</strong><span>18.4M / 30M tokens · 12 个会话</span></div><button class="btn-sm" style="margin-left:auto" data-toast="用量明细（原型）">查看明细</button></div>
+                      <div class="set-row"><div class="set-copy"><strong>导出全部会话</strong><p>生成 JSON 归档，包含消息、工具调用和产物索引。</p></div><button class="btn-sm" data-toast="已生成导出任务（原型）"><svg class="icon" style="width:11px;height:11px"><use href="#i-download"/></svg>导出</button></div>
+                      <div class="set-row"><div class="set-copy"><strong>清理工具缓存</strong><p>释放 1.8 GB 的截图、日志和临时构建产物。</p></div><button class="danger-link" data-toast="清理需要二次确认（原型）">清理缓存</button></div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </section>
+          </main>
+        </div>
+
+        <div class="workbench" id="workbench"><div class="workbench-grip"><span></span></div><div id="workbenchBody"></div></div>
+        <div class="inspector-backdrop" id="inspectorBackdrop"></div>
+        <aside class="inspector" id="inspector"><div id="inspectorBody"></div></aside>
+        <button class="inspector-handle" data-context="files" title="打开检查器"><svg class="icon" style="width:13px;height:13px"><use href="#i-panel"/></svg><span class="handle-label">检查器</span><b>4</b></button>
+
+        <nav class="mobile-nav" aria-label="移动端导航">
+          <button class="is-active" data-view-jump="session"><svg class="icon"><use href="#i-message"/></svg>会话</button>
+          <button data-view-jump="new"><svg class="icon"><use href="#i-plus-circle"/></svg>新建</button>
+          <button data-rail="plan"><svg class="icon"><use href="#i-plan"/></svg>计划</button>
+          <button data-view-jump="settings"><svg class="icon"><use href="#i-settings"/></svg>设置</button>
+        </nav>
+
+        <div class="drawer-backdrop" id="drawerBackdrop"></div>
+        <aside class="mobile-drawer" id="mobileDrawer">
+          <div class="mobile-drawer-head"><div class="mobile-drawer-title">会话</div><button class="icon-btn" data-close-drawer style="color:rgba(246,241,229,.6)"><svg class="icon"><use href="#i-x"/></svg></button></div>
+          <button class="new-task-btn" data-view-jump="new" style="margin-bottom:12px"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>新建任务</button>
+          <div class="rail-section" style="margin-top:4px">
+            <div class="rail-label">进行中 <span>2</span></div>
+            <button class="session-row is-active" data-toast="已切换到「重构执行面板」"><span class="session-dot"></span><span><span class="session-title">重构执行面板</span><span class="session-meta"><b>主代理</b> · 42s</span></span><span class="session-count">25</span></button>
+            <button class="session-row" data-toast="已切换到「导出 CSV」"><span class="session-dot"></span><span><span class="session-title">把导出做成 CSV</span><span class="session-meta"><b>主代理</b> · 12s</span></span><span class="session-count">8</span></button>
+          </div>
+          <div class="rail-section">
+            <div class="rail-label">今天 <span>3</span></div>
+            <button class="session-row done" data-toast="已切换到「检查移动端布局」"><span class="session-dot"></span><span><span class="session-title">检查移动端布局</span><span class="session-meta"><b>视觉代理</b> · 28s</span></span><span class="session-count">14</span></button>
+            <button class="session-row done" data-toast="已切换到「修复 token 统计」"><span class="session-dot"></span><span><span class="session-title">修复 token 统计</span><span class="session-meta"><b>主代理</b> · 9s</span></span><span class="session-count">6</span></button>
+          </div>
+          <div class="rail-usage">
+            <div class="usage-top"><span>本月用量</span><b>62%</b></div>
+            <div class="usage-track"><span></span></div>
+          </div>
+          <div class="rail-bottom"><div class="avatar-sm">MS</div><div class="rail-bottom-text">MSUser<small>个人工作区</small></div><svg class="icon" style="width:13px;height:13px"><use href="#i-settings"/></svg></div>
+        </aside>
+
+        <div class="toast" id="toast"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<template id="contextTemplate">
+  <div class="context-panel">
+    <div class="context-head">
+      <span class="context-title"><svg class="icon"><use href="#i-panel"/></svg><span data-context-title>检查器</span></span>
+      <div class="context-tabs" role="tablist">
+        <button class="context-tab" data-context-tab="plan">计划</button>
+        <button class="context-tab" data-context-tab="files">文件</button>
+        <button class="context-tab" data-context-tab="terminal">终端</button>
+        <button class="context-tab" data-context-tab="browser">浏览器</button>
+      </div>
+      <button class="context-close" data-close-context aria-label="关闭"><svg class="icon" style="width:13px;height:13px"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="context-body">
+      <section class="context-pane" data-context-pane="plan">
+        <div class="plan-summary"><div class="ring"><span>66%</span></div><div class="plan-summary-text"><strong>本轮计划 · 4 / 6</strong><span>预计还需 3 分钟 · 2 个审批</span></div></div>
+        <div class="plan-list">
+          <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">审计现有布局入口</span><span class="plan-item-meta">4 个入口 · 12s</span></span></button>
+          <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">重写全局壳与导航</span><span class="plan-item-meta">Sidebar / Topbar · 8s</span></span></button>
+          <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">主时间线内联执行</span><span class="plan-item-meta">ChatProcessGroup · 9s</span></span></button>
+          <button class="plan-item done" data-plan-step><span class="plan-marker"><svg class="icon" style="width:9px;height:9px"><use href="#i-check"/></svg></span><span><span class="plan-item-title">压缩执行组信息</span><span class="plan-item-meta">25 步 → 6 行 · 5s</span></span></button>
+          <button class="plan-item current" data-plan-step><span class="plan-marker">5</span><span><span class="plan-item-title">文件 / 终端 / 浏览器面板</span><span class="plan-item-meta">当前 · 3 个面板</span><span class="plan-item-note">右侧检查器与底部工作台</span></span></button>
+          <button class="plan-item" data-plan-step><span class="plan-marker">6</span><span><span class="plan-item-title">窄屏与视觉验收</span><span class="plan-item-meta">390px · 待开始</span></span></button>
+        </div>
+        <div class="plan-rail-divider"></div>
+        <div class="plan-rail-label">本轮产物</div>
+        <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-file"/></svg><span>console.css</span><b>+386</b></div>
+        <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-file"/></svg><span>tokens.css</span><b>+18</b></div>
+        <div class="rail-artifact"><svg class="icon" style="width:12px;height:12px"><use href="#i-command"/></svg><span>2 个审批已通过</span><b>2/2</b></div>
+        <div class="plan-rail-divider"></div>
+        <div class="plan-rail-label">关键指标</div>
+        <div class="plan-facts">
+          <div><b>920</b><span>主列 px</span></div>
+          <div><b>0</b><span>常驻右栏</span></div>
+          <div><b>390</b><span>窄屏验过</span></div>
+        </div>
+        <div class="plan-rail-divider"></div>
+        <div class="plan-rail-label">验收条件</div>
+        <div class="accept-list">
+          <div class="accept-row"><span class="accept-dot done">✓</span><span>主列只有一条阅读线，执行组不抢宽</span></div>
+          <div class="accept-row"><span class="accept-dot done">✓</span><span>计划、文件、终端、浏览器按需出现</span></div>
+          <div class="accept-row"><span class="accept-dot">·</span><span>390px 下输入框与底栏不遮挡内容</span></div>
+        </div>
+      </section>
+      <section class="context-pane" data-context-pane="files">
+        <div class="file-summary"><strong>4 个文件</strong><span class="stat-add">+446</span><span class="stat-del">−92</span><span style="margin-left:auto">点击查看差异</span></div>
+        <div class="file-list">
+          <button class="file-row" data-file="console.css"><svg class="icon"><use href="#i-file"/></svg><span><span class="fname">console.css</span><span class="fpath">web/src/styles/base</span></span><span class="file-stat"><span class="a">+386</span> <span class="d">−92</span></span></button>
+          <button class="file-row" data-file="tokens.css"><svg class="icon"><use href="#i-file"/></svg><span><span class="fname">tokens.css</span><span class="fpath">web/src/styles/base</span></span><span class="file-stat"><span class="a">+18</span></span></button>
+          <button class="file-row" data-file="ChatProcessGroup.tsx"><svg class="icon"><use href="#i-code"/></svg><span><span class="fname">ChatProcessGroup.tsx</span><span class="fpath">web/src/components/transcript</span></span><span class="file-stat"><span class="a">+42</span></span></button>
+          <button class="file-row" data-file="layout-notes.md"><svg class="icon"><use href="#i-file"/></svg><span><span class="fname">layout-notes.md</span><span class="fpath">web/prototypes</span></span><span class="file-stat"><span class="a">+64</span></span></button>
+        </div>
+        <div class="diff-box"><div class="diff-head"><span class="diff-file-name" data-diff-name>console.css</span><span class="diff-badge">unified diff</span></div><div class="diff-code" data-diff-code></div><div class="diff-foot"><span>仅显示布局相关片段</span><span>完整文件 1,284 行</span></div></div>
+      </section>
+      <section class="context-pane" data-context-pane="terminal">
+        <div class="term">
+          <div class="term-line"><span class="prompt">$</span> <span class="cmd">npm run typecheck</span></div>
+          <div class="term-line"><span class="err">✗ 3 errors in ChatProcessGroup.tsx</span></div>
+          <div class="term-line muted">  src/components/transcript/ChatProcessGroup.tsx:118</div>
+          <div class="term-line muted">  src/components/transcript/ChatProcessGroup.tsx:204</div>
+          <div class="term-line muted">  src/components/transcript/ChatProcessGroup.tsx:311</div>
+          <div class="term-line"><span class="prompt">$</span> <span class="cmd">npm run typecheck</span></div>
+          <div class="term-line"><span class="ok">✓ 136 files · 1,321 tests</span></div>
+          <div class="term-line"><span class="prompt">$</span> <span class="cmd">npm run build</span></div>
+          <div class="term-line"><span class="ok">✓ built in 2.4s · bundle 218 KB</span></div>
+          <div class="term-line"><span class="prompt">$</span> <span class="cmd">npm run budget</span></div>
+          <div class="term-line"><span class="ok">✓ 218 KB / 240 KB</span></div>
+          <div class="term-line muted">  <span class="cmd">_</span></div>
+        </div>
+        <div class="term-status"><span class="dot"></span>只读终端 · 由 Agent 执行 · 31s / 42s</div>
+      </section>
+      <section class="context-pane" data-context-pane="browser">
+        <div class="browser-frame">
+          <div class="browser-chrome"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">127.0.0.1:8420/session/s_jk84gks9wb0p9w9v5dzszzd53w</span><svg class="icon" style="width:10px;height:10px;color:var(--muted)"><use href="#i-refresh"/></svg></div>
+          <div class="browser-view">
+            <div class="mini-app">
+              <div class="mini-rail"><i></i><i></i><i></i><i></i></div>
+              <div class="mini-main">
+                <div class="mini-top"><b></b><i></i></div>
+                <div class="mini-content">
+                  <div class="mini-plan"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="cur"></i><i></i></div>
+                  <div class="mini-user"><i></i></div>
+                  <div class="mini-agent"><b></b><i></i></div>
+                  <div class="mini-line w86"></div><div class="mini-line w70"></div>
+                  <div class="mini-run">
+                    <div class="mini-run-head"><b></b><i></i></div>
+                    <div class="mini-bar"><span style="width:74%"></span></div>
+                    <div class="mini-bar c" style="margin-top:4px"><span style="width:38%"></span></div>
+                    <div class="mini-bar" style="margin-top:4px"><span style="width:52%;background:var(--gold)"></span></div>
+                    <div class="mini-steps">
+                      <div class="mini-step"><b></b><i></i><em></em></div>
+                      <div class="mini-step"><b></b><i style="max-width:48%"></i><em></em></div>
+                      <div class="mini-step"><b></b><i style="max-width:70%"></i><em></em></div>
+                      <div class="mini-step"><b></b><i style="max-width:54%"></i><em></em></div>
+                      <div class="mini-step"><b></b><i style="max-width:66%"></i><em></em></div>
+                    </div>
+                    <div class="mini-artifacts"><i></i><i></i><i></i></div>
+                  </div>
+                  <div class="mini-line w86" style="margin-top:8px"></div><div class="mini-line w70"></div><div class="mini-line w48"></div>
+                  <div class="mini-composer"><i></i><b></b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="browser-status"><span class="live"></span>实时预览 · 1440 × 900 · 只读</div>
+        <div class="browser-tree">
+          <div class="browser-tree-head"><b>页面骨架</b><span>17 个节点</span></div>
+          <div class="tree-row"><span class="tag">body</span><span class="dim">#app</span></div>
+          <div class="tree-row d1"><span class="tag">main</span><span class="cls">.app-shell</span><span class="dim">1440×900</span></div>
+          <div class="tree-row d2"><span class="tag">aside</span><span class="cls">.rail</span><span class="dim">68px</span></div>
+          <div class="tree-row d3"><span class="tag">nav</span><span class="cls">.rail-icons</span></div>
+          <div class="tree-row d2"><span class="tag">section</span><span class="cls">.workarea</span></div>
+          <div class="tree-row d3"><span class="tag">header</span><span class="cls">.topbar</span><span class="dim">68px</span></div>
+          <div class="tree-row d3"><span class="tag">main</span><span class="cls">.main-scroll</span></div>
+          <div class="tree-row d4"><span class="tag">div</span><span class="cls">.view</span><span class="dim">max 920</span></div>
+          <div class="tree-row d4"><span class="tag">div</span><span class="cls">.plan-strip</span><span class="dim">6 步</span></div>
+          <div class="tree-row d4"><span class="tag">article</span><span class="cls">.msg.msg-user</span></div>
+          <div class="tree-row d4"><span class="tag">article</span><span class="cls">.msg.msg-agent</span></div>
+          <div class="tree-row d4"><span class="tag">div</span><span class="cls">.run-card</span><span class="dim">25 步</span></div>
+          <div class="tree-row d4"><span class="tag">div</span><span class="cls">.run-gantt</span><span class="dim">5 轨</span></div>
+          <div class="tree-row d4"><span class="tag">div</span><span class="cls">.run-steps</span><span class="dim">6 行</span></div>
+          <div class="tree-row d4"><span class="tag">div</span><span class="cls">.composer-wrap</span><span class="dim">sticky</span></div>
+          <div class="tree-row d4"><span class="tag">nav</span><span class="cls">.mobile-nav</span><span class="dim">390px</span></div>
+        </div>
+      </section>
+    </div>
+    <div class="context-foot"><span class="live-dot"></span><span>只读预览</span><span>31s / 42s</span><span><b>18.4k</b> tokens</span><span class="spacer"></span><span>agent-evolution · web</span></div>
+  </div>
+</template>
+
+<script>
+(function(){
+  const appShell = document.getElementById('appShell');
+  const mainScroll = document.getElementById('mainScroll');
+  const inlineSlot = document.getElementById('inlineContextSlot');
+  const workbench = document.getElementById('workbench');
+  const workbenchBody = document.getElementById('workbenchBody');
+  const inspector = document.getElementById('inspector');
+  const inspectorBody = document.getElementById('inspectorBody');
+  const inspectorBackdrop = document.getElementById('inspectorBackdrop');
+  const contextTemplate = document.getElementById('contextTemplate');
+  const toastEl = document.getElementById('toast');
+  const mobileDrawer = document.getElementById('mobileDrawer');
+  const drawerBackdrop = document.getElementById('drawerBackdrop');
+  let toastTimer = null;
+
+  const state = {
+    scheme: 's3',
+    view: 'session',
+    device: 'desktop',
+    contextOpen: false,
+    contextTab: 'plan',
+    activeFile: 'console.css',
+    settingsTab: 'appearance',
+    drawerOpen: false,
+    statusText: '运行中 · 31s'
+  };
+
+  const VIEW_TITLES = {session:'重构执行面板', new:'新会话', settings:'设置'};
+
+  const FILE_DIFFS = {
+    'console.css': [
+      '<span class="diff-line ctx"><span class="ln">1</span>/* console · transcript */</span>',
+      '<span class="diff-line del"><span class="ln">2</span>- .execution-board { position: fixed; right: 0; width: 420px; }</span>',
+      '<span class="diff-line add"><span class="ln">2</span>+ .run-card { border: 1px solid var(--line-strong); border-radius: 14px; }</span>',
+      '<span class="diff-line add"><span class="ln">3</span>+ .run-card .gantt { padding: 10px 13px; }</span>',
+      '<span class="diff-line ctx"><span class="ln">4</span> </span>',
+      '<span class="diff-line del"><span class="ln">5</span>- .execution-panel { display: flex; min-height: 100vh; }</span>',
+      '<span class="diff-line add"><span class="ln">5</span>+ .run-steps { padding: 2px 0; }</span>',
+      '<span class="diff-line add"><span class="ln">6</span>+ .step-row { border-bottom: 1px solid rgba(20,35,28,.055); }</span>',
+      '<span class="diff-line ctx"><span class="ln">7</span> </span>',
+      '<span class="diff-line add"><span class="ln">8</span>+ .inline-context-slot { display: block; margin: 2px 0 17px; }</span>',
+      '<span class="diff-line add"><span class="ln">9</span>+ .context-panel { border-radius: 11px; overflow: hidden; }</span>',
+      '<span class="diff-line add"><span class="ln">10</span>+ .context-head { min-height: 38px; border-bottom: 1px solid var(--line); }</span>',
+      '<span class="diff-line add"><span class="ln">11</span>+ .context-body { flex: 1; min-height: 0; overflow: auto; }</span>',
+      '<span class="diff-line add"><span class="ln">12</span>+ .context-pane[data-pane="files"] { display: flex; flex-direction: column; }</span>',
+      '<span class="diff-line add"><span class="ln">13</span>+ .diff-box { flex: 1; display: flex; flex-direction: column; }</span>',
+      '<span class="diff-line add"><span class="ln">14</span>+ .diff-code { flex: 1; overflow: auto; font-size: 9.5px; }</span>',
+      '<span class="diff-line add"><span class="ln">15</span>+ .term { flex: 1; background: #0e1f17; color: #d7e5da; }</span>',
+      '<span class="diff-line add"><span class="ln">16</span>+ .browser-frame { flex: 1; display: flex; flex-direction: column; }</span>',
+      '<span class="diff-line ctx"><span class="ln">17</span> </span>',
+      '<span class="diff-line add"><span class="ln">18</span>+ @media (max-width: 860px) { .workbench { height: 72%; } }</span>',
+      '<span class="diff-line add"><span class="ln">19</span>+ .composer-wrap { position: sticky; bottom: 0; background: var(--paper-2); }</span>',
+      '<span class="diff-line add"><span class="ln">20</span>+ .mobile-nav { display: flex; border-top: 1px solid var(--line); }</span>',
+      '<span class="diff-line ctx"><span class="ln">21</span> </span>',
+      '<span class="diff-line add"><span class="ln">22</span>+ .context-tabs { display: flex; gap: 2px; margin-left: auto; }</span>',
+      '<span class="diff-line add"><span class="ln">23</span>+ .context-tab.is-active { background: var(--paper-3); color: var(--ink); }</span>',
+      '<span class="diff-line add"><span class="ln">24</span>+ .file-row.is-active { background: #f3eddf; }</span>',
+      '<span class="diff-line add"><span class="ln">25</span>+ .diff-code { scrollbar-width: thin; }</span>',
+      '<span class="diff-line add"><span class="ln">26</span>+ .plan-item.current .plan-marker { box-shadow: 0 0 0 3px rgba(181,82,44,.12); }</span>',
+      '<span class="diff-line add"><span class="ln">27</span>+ .inspector { width: 430px; }</span>',
+      '<span class="diff-line add"><span class="ln">28</span>+ .workbench { height: 372px; }</span>',
+      '<span class="diff-line add"><span class="ln">29</span>+ .browser-view { height: 252px; }</span>',
+      '<span class="diff-line add"><span class="ln">30</span>+ .tree-row { font-size: 8.5px; }</span>'
+    ].join(''),
+    'tokens.css': [
+      '<span class="diff-line ctx"><span class="ln">1</span>:root {</span>',
+      '<span class="diff-line add"><span class="ln">2</span>+ --paper: #f3efe5;</span>',
+      '<span class="diff-line add"><span class="ln">3</span>+ --paper-2: #faf7ef;</span>',
+      '<span class="diff-line add"><span class="ln">4</span>+ --forest: #173b2c;</span>',
+      '<span class="diff-line add"><span class="ln">5</span>+ --clay: #b5522c;</span>',
+      '<span class="diff-line ctx"><span class="ln">6</span>}</span>',
+      '<span class="diff-line add"><span class="ln">7</span>+ --content-max: 920px;</span>',
+      '<span class="diff-line add"><span class="ln">8</span>+ --radius: 14px;</span>'
+    ].join(''),
+    'ChatProcessGroup.tsx': [
+      '<span class="diff-line ctx"><span class="ln">1</span>export function ChatProcessGroup({ run }: Props) {</span>',
+      '<span class="diff-line del"><span class="ln">2</span>-   return &lt;ExecutionPanel run={run} /&gt;;</span>',
+      '<span class="diff-line add"><span class="ln">2</span>+   return &lt;RunCard run={run} inline /&gt;;</span>',
+      '<span class="diff-line ctx"><span class="ln">3</span>}</span>',
+      '<span class="diff-line add"><span class="ln">4</span>+ // 25 steps collapse into 6 key rows</span>',
+      '<span class="diff-line add"><span class="ln">5</span>+ const visible = run.steps.slice(0, 6);</span>'
+    ].join(''),
+    'layout-notes.md': [
+      '<span class="diff-line add"><span class="ln">1</span>+ # Layout systems</span>',
+      '<span class="diff-line add"><span class="ln">2</span>+ - S1: single column, inline context</span>',
+      '<span class="diff-line add"><span class="ln">3</span>+ - S2: project rail + plan rail + workbench</span>',
+      '<span class="diff-line add"><span class="ln">4</span>+ - S3: single column + overlay inspector</span>',
+      '<span class="diff-line add"><span class="ln">5</span>+ </span>',
+      '<span class="diff-line add"><span class="ln">6</span>+ All three keep one main timeline.</span>'
+    ].join('')
+  };
+
+  function sync(){
+    appShell.dataset.scheme = state.scheme;
+    appShell.dataset.device = state.device;
+    appShell.dataset.view = state.view;
+    appShell.dataset.context = state.contextOpen ? 'open' : 'closed';
+    document.querySelectorAll('button[data-scheme]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.scheme === state.scheme));
+    document.querySelectorAll('button[data-view]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.view === state.view));
+    document.querySelectorAll('button[data-device]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.device === state.device));
+    document.querySelectorAll('[data-view-panel]').forEach(panel => { panel.hidden = panel.dataset.viewPanel !== state.view; });
+    document.querySelectorAll('[data-current-title]').forEach(el => { el.textContent = VIEW_TITLES[state.view] || '工作区'; });
+    document.querySelectorAll('[data-settings-tab]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.settingsTab === state.settingsTab));
+    document.querySelectorAll('[data-settings-panel]').forEach(panel => panel.classList.toggle('is-active', panel.dataset.settingsPanel === state.settingsTab));
+    document.querySelectorAll('.mobile-nav [data-view-jump]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.viewJump === state.view));
+    document.querySelectorAll('[data-status-text]').forEach(el => {
+      el.textContent = state.view === 'session' ? state.statusText : state.view === 'new' ? '就绪' : '本地工作区';
+    });
+    const kicker = document.querySelector('[data-mission-kicker]');
+    const missionSub = document.querySelector('[data-mission-sub]');
+    if(kicker) kicker.textContent = state.view === 'session' ? 'Current mission' : state.view === 'new' ? 'New session' : 'Settings';
+    if(missionSub) missionSub.textContent = state.view === 'session' ? 'agent-evolution / web · 第 2 轮' : state.view === 'new' ? '选择工作区 · 描述目标' : '本地偏好 · 仅此原型';
+    renderContext();
+  }
+
+  function setView(view){
+    state.view = view;
+    state.contextOpen = false;
+    sync();
+    mainScroll.scrollTop = 0;
+  }
+
+  function openContext(tab){
+    if(!tab) tab = 'plan';
+    if(state.view !== 'session'){ state.view = 'session'; }
+    state.contextTab = tab;
+    state.contextOpen = true;
+    sync();
+    if(state.scheme === 's1'){
+      setTimeout(() => scrollToInline(true), 80);
+    }
+  }
+
+  function scrollToInline(smooth){
+    const top = inlineSlot.getBoundingClientRect().top - mainScroll.getBoundingClientRect().top + mainScroll.scrollTop - 150;
+    if(smooth){
+      mainScroll.scrollTo({top: Math.max(0, top), behavior:'smooth'});
+      return;
+    }
+    const previous = mainScroll.style.scrollBehavior;
+    mainScroll.style.scrollBehavior = 'auto';
+    mainScroll.scrollTop = Math.max(0, top);
+    mainScroll.style.scrollBehavior = previous;
+  }
+
+  function closeContext(){
+    state.contextOpen = false;
+    sync();
+  }
+
+  function renderContext(){
+    document.querySelectorAll('.context-panel').forEach(el => el.remove());
+    workbench.classList.toggle('is-open', state.contextOpen && state.scheme === 's2');
+    inspector.classList.toggle('is-open', state.contextOpen && state.scheme === 's3');
+    inspectorBackdrop.classList.toggle('is-open', state.contextOpen && state.scheme === 's3' && state.device === 'desktop');
+    inlineSlot.classList.toggle('is-open', state.contextOpen && state.scheme === 's1');
+    if(!state.contextOpen) return;
+    const target = state.scheme === 's1' ? inlineSlot : state.scheme === 's2' ? workbenchBody : inspectorBody;
+    const frag = contextTemplate.content.cloneNode(true);
+    const panel = frag.querySelector('.context-panel');
+    const title = panel.querySelector('[data-context-title]');
+    if(title) title.textContent = state.scheme === 's2' ? '工作台' : state.scheme === 's1' ? '上下文' : '检查器';
+    panel.querySelectorAll('[data-context-tab]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.contextTab === state.contextTab));
+    panel.querySelectorAll('[data-context-pane]').forEach(pane => pane.classList.toggle('is-active', pane.dataset.contextPane === state.contextTab));
+    target.appendChild(frag);
+    updateDiff(target);
+  }
+
+  function updateDiff(root){
+    if(!root) return;
+    const rows = root.querySelectorAll('[data-file]');
+    rows.forEach(row => row.classList.toggle('is-active', row.dataset.file === state.activeFile));
+    const name = root.querySelector('[data-diff-name]');
+    const code = root.querySelector('[data-diff-code]');
+    if(name) name.textContent = state.activeFile;
+    if(code) code.innerHTML = FILE_DIFFS[state.activeFile] || '<span class="diff-line ctx"><span class="ln">1</span>暂无差异</span>';
+  }
+
+  function showToast(message){
+    toastEl.textContent = message;
+    toastEl.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), 2400);
+  }
+
+  function openDrawer(){
+    state.drawerOpen = true;
+    mobileDrawer.classList.add('is-open');
+    drawerBackdrop.classList.add('is-open');
+  }
+
+  function closeDrawer(){
+    state.drawerOpen = false;
+    mobileDrawer.classList.remove('is-open');
+    drawerBackdrop.classList.remove('is-open');
+  }
+
+  document.addEventListener('click', function(e){
+    const schemeBtn = e.target.closest('button[data-scheme]');
+    if(schemeBtn){ state.scheme = schemeBtn.dataset.scheme; sync(); if(state.scheme === 's1' && state.contextOpen){ setTimeout(() => scrollToInline(false), 60); } return; }
+
+    const viewBtn = e.target.closest('button[data-view]');
+    if(viewBtn){ setView(viewBtn.dataset.view); return; }
+
+    const viewJump = e.target.closest('[data-view-jump]');
+    if(viewJump){ closeDrawer(); setView(viewJump.dataset.viewJump); return; }
+
+    const deviceBtn = e.target.closest('button[data-device]');
+    if(deviceBtn){ state.device = deviceBtn.dataset.device; closeDrawer(); sync(); return; }
+
+    const contextBtn = e.target.closest('button[data-context]');
+    if(contextBtn){ openContext(contextBtn.dataset.context); return; }
+
+    const contextTab = e.target.closest('[data-context-tab]');
+    if(contextTab){ state.contextTab = contextTab.dataset.contextTab; renderContext(); return; }
+
+    if(e.target.closest('[data-close-context]')){ closeContext(); return; }
+
+    const settingsTab = e.target.closest('[data-settings-tab]');
+    if(settingsTab){ state.settingsTab = settingsTab.dataset.settingsTab; sync(); return; }
+
+    const fileRow = e.target.closest('[data-file]');
+    if(fileRow){ state.activeFile = fileRow.dataset.file; updateDiff(fileRow.closest('.context-panel')); return; }
+
+    const step = e.target.closest('[data-step]');
+    if(step){ step.classList.toggle('is-open'); return; }
+
+    if(e.target.closest('[data-collapse-run]')){
+      const card = document.getElementById('runCard');
+      if(card) card.classList.toggle('is-collapsed');
+      return;
+    }
+
+    if(e.target.closest('[data-replay]')){
+      const gantt = document.getElementById('gantt');
+      const playhead = document.getElementById('playhead');
+      if(gantt && playhead){
+        gantt.style.pointerEvents = 'none';
+        playhead.style.left = '100%';
+        setTimeout(() => { playhead.style.left = '74%'; gantt.style.pointerEvents = ''; }, 3300);
+        showToast('回放本轮执行 · 31s → 42s');
+      }
+      return;
+    }
+
+    if(e.target.closest('[data-approve]')){
+      const card = document.getElementById('approvalCard');
+      if(card){
+        card.classList.add('is-approved');
+        card.querySelector('.approval-copy strong').textContent = '已允许 · 正在写入 3 个文件';
+        card.querySelector('.approval-copy p').textContent = '审批已通过，Agent 继续执行。';
+        card.querySelectorAll('button').forEach(b => b.disabled = true);
+        card.querySelectorAll('button').forEach(b => b.style.opacity = '.45');
+        const status = document.querySelector('[data-status-text]');
+        state.statusText = '运行中 · 34s';
+        if(status) status.textContent = state.statusText;
+        showToast('已允许写入 · Agent 继续执行');
+      }
+      return;
+    }
+
+    if(e.target.closest('[data-reject]')){
+      const card = document.getElementById('approvalCard');
+      if(card){
+        card.querySelector('.approval-copy strong').textContent = '已拒绝 · 保持只读';
+        card.querySelector('.approval-copy p').textContent = 'Agent 会跳过写入，继续生成只读报告。';
+        card.querySelectorAll('button').forEach(b => b.disabled = true);
+        card.querySelectorAll('button').forEach(b => b.style.opacity = '.45');
+        showToast('已拒绝写入');
+      }
+      return;
+    }
+
+    const toggle = e.target.closest('[data-toggle]');
+    if(toggle){ const on = toggle.classList.toggle('is-on'); toggle.setAttribute('aria-checked', String(on)); return; }
+
+    const themeCard = e.target.closest('[data-theme-card]');
+    if(themeCard){
+      themeCard.parentElement.querySelectorAll('[data-theme-card]').forEach(c => c.classList.remove('is-active'));
+      themeCard.classList.add('is-active');
+      showToast('主题已选中 · 原型不切换配色');
+      return;
+    }
+
+    const density = e.target.closest('[data-density]');
+    if(density){
+      density.parentElement.querySelectorAll('[data-density]').forEach(b => b.classList.remove('is-active'));
+      density.classList.add('is-active');
+      appShell.classList.toggle('is-compact', density.dataset.density === 'compact');
+      return;
+    }
+
+    const strength = e.target.closest('[data-strength]');
+    if(strength){ strength.parentElement.querySelectorAll('[data-strength]').forEach(b => b.classList.remove('is-active')); strength.classList.add('is-active'); return; }
+
+    const sandbox = e.target.closest('[data-sandbox]');
+    if(sandbox){ sandbox.parentElement.querySelectorAll('[data-sandbox]').forEach(b => b.classList.remove('is-active')); sandbox.classList.add('is-active'); showToast('沙箱策略已更新（原型）'); return; }
+
+    const fill = e.target.closest('[data-fill]');
+    if(fill){
+      const ta = document.getElementById('newComposer');
+      if(ta){ ta.value = fill.dataset.fill; ta.focus(); }
+      return;
+    }
+
+    const send = e.target.closest('[data-send]');
+    if(send){
+      const isNew = send.dataset.send === 'new';
+      const ta = document.getElementById(isNew ? 'newComposer' : 'sessionComposer');
+      if(ta && !ta.value.trim() && isNew) ta.value = '把执行过程做成一条可回放的时间线，并在窄屏下保持可读。';
+      showToast(isNew ? '原型：已模拟创建会话' : '原型：消息已发送（示例）');
+      return;
+    }
+
+    if(e.target.closest('[data-mobile-menu]')){ openDrawer(); return; }
+    if(e.target.closest('[data-close-drawer]') || e.target.closest('#drawerBackdrop')){ closeDrawer(); return; }
+    if(e.target.closest('#inspectorBackdrop')){ closeContext(); return; }
+
+    const rail = e.target.closest('[data-rail]');
+    if(rail){
+      rail.parentElement.querySelectorAll('[data-rail]').forEach(b => b.classList.remove('is-active'));
+      rail.classList.add('is-active');
+      if(rail.dataset.rail === 'plan') openContext('plan');
+      if(rail.dataset.rail === 'artifacts') openContext('files');
+      if(rail.dataset.rail === 'sessions') showToast('会话导航 · 原型中为单会话');
+      return;
+    }
+
+    const toast = e.target.closest('[data-toast]');
+    if(toast){ showToast(toast.dataset.toast); return; }
+  });
+
+  document.addEventListener('keydown', function(e){
+    if(e.key === 'Escape'){
+      if(state.contextOpen) closeContext();
+      if(state.drawerOpen) closeDrawer();
+    }
+    if((e.metaKey || e.ctrlKey) && e.key === 'Enter'){
+      const active = document.activeElement;
+      if(active && active.tagName === 'TEXTAREA') showToast('原型：消息已发送（示例）');
+    }
+  });
+
+  document.getElementById('resetBtn').addEventListener('click', function(){
+    state.scheme = 's3'; state.view = 'session'; state.device = 'desktop'; state.contextOpen = false; state.contextTab = 'plan'; state.settingsTab = 'appearance'; state.statusText = '运行中 · 31s'; closeDrawer(); sync(); mainScroll.scrollTop = 0; showToast('已回到初始状态');
+  });
+
+  const hash = location.hash.replace('#','');
+  let hashDrawer = false;
+  if(hash){
+    const parts = hash.split('-');
+    for(const part of parts){
+      if(['s1','s2','s3'].includes(part)) state.scheme = part;
+      if(['session','new','settings'].includes(part)) state.view = part;
+      if(['plan','files','terminal','browser'].includes(part)){ state.view = 'session'; state.contextOpen = true; state.contextTab = part; }
+      if(part === 'mobile') state.device = 'mobile';
+      if(part === 'drawer') hashDrawer = true;
+    }
+  }
+  sync();
+  if(hashDrawer){ setTimeout(openDrawer, 260); }
+  if(state.scheme === 's1' && state.contextOpen){
+    setTimeout(() => scrollToInline(false), 180);
+  }
+})();
+</script>
+</body>
+</html>
