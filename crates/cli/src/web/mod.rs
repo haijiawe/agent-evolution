@@ -83,8 +83,8 @@ mod runner;
 use approvals::*;
 use log::*;
 use options::*;
-#[cfg(test)]
-use run::*;
+#[cfg(all(test, windows))]
+use run::plain_workspace;
 use runner::*;
 
 pub use run::run;
