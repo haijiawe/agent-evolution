@@ -38,6 +38,7 @@ const MAX_WAIT: Duration = Duration::from_secs(600);
 
 /// The number in a temp script's name. Two dialogs cannot overlap, but two
 /// processes can, and a leftover file from a crash must not be reused.
+#[cfg(target_os = "windows")]
 static SCRIPT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Whether this process can even try. Asked before a job is created so the
