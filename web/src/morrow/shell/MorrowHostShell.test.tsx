@@ -176,6 +176,19 @@ describe('MorrowHostShell retry prompt', () => {
       (node) => node.textContent === '编程',
     );
     interact(() => coding?.click());
+    const body = view.container.querySelector<HTMLElement>('.mo-host-body');
+    if (body === null) throw new Error('missing host body');
+    body.getBoundingClientRect = () => ({
+      width: 1200,
+      height: 900,
+      top: 0,
+      left: 0,
+      right: 1200,
+      bottom: 900,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
     const grip = view.container.querySelector<HTMLElement>('.mo-host-resize-left');
     if (grip === null) throw new Error('missing right grip');
     expect(grip.getAttribute('aria-valuenow')).toBe('420');

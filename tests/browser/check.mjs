@@ -2343,7 +2343,7 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   });
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseMoved',
-    x: grip.x - 40,
+    x: grip.x + 40,
     y: grip.y,
     button: 'left',
     buttons: 1,
@@ -2360,12 +2360,15 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   const after = await cdp.evaluate(
     `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
   );
-  if (!(after > before)) {
-    fail(`browser-check: dragging the right grip did not widen it (${before} -> ${after})`);
+  if (!(after < before)) {
+    const viewport = await cdp.evaluate(`window.innerWidth + 'x' + window.innerHeight`);
+    fail(
+      `browser-check: dragging the right grip did not shrink it (${before} -> ${after}, viewport ${viewport}, hint ${JSON.stringify(hint)})`,
+    );
   }
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
-    x: grip.x - 40,
+    x: grip.x + 40,
     y: grip.y,
     button: 'left',
     buttons: 0,
