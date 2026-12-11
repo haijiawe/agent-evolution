@@ -2357,13 +2357,28 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   const hint = await cdp.evaluate(
     `(document.querySelector('.mo-host-size-hint')?.textContent || '').trim()`,
   );
-  const after = await cdp.evaluate(
-    `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
-  );
+  let after = before;
+  const widthStarted = Date.now();
+  while (Date.now() - widthStarted < 2_000) {
+    after = await cdp.evaluate(
+      `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
+    );
+    if (Math.abs(after - before) > 0.5) break;
+    await sleep(50);
+  }
   if (!(after < before)) {
-    const viewport = await cdp.evaluate(`window.innerWidth + 'x' + window.innerHeight`);
+    const state = await cdp.evaluate(`(() => {
+      const body = document.querySelector('.mo-host-body');
+      return {
+        viewport: window.innerWidth + 'x' + window.innerHeight,
+        bodyStyle: body?.getAttribute('style') || '',
+        rightVar: body ? getComputedStyle(body).getPropertyValue('--mo-host-right') : '',
+        panels: document.querySelectorAll('.mo-host-right').length,
+        hint: (document.querySelector('.mo-host-size-hint')?.textContent || '').trim(),
+      };
+    })()`);
     fail(
-      `browser-check: dragging the right grip did not shrink it (${before} -> ${after}, viewport ${viewport}, hint ${JSON.stringify(hint)})`,
+      `browser-check: dragging the right grip did not shrink it (${before} -> ${after}, ${JSON.stringify(state)})`,
     );
   }
   await cdp.send('Input.dispatchMouseEvent', {
