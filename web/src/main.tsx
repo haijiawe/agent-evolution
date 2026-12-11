@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { getLocale, loadEnglish } from './i18n';
 import { themeStore } from './state/preferences/theme';
+import { installRuntimeDiagnostics } from './state/app/runtimeDiagnostics';
 // 展示字体走系统衬线（Georgia / Palatino / 宋体），不把 Web Font 塞进首屏。
 import './styles/base/tokens.css';
 import './styles.css';
@@ -32,6 +33,7 @@ import './styles/base/console.css';
 
 // 首帧之前把亮/暗与字号落到 <html>，避免先闪一帧错误的主题。
 themeStore();
+installRuntimeDiagnostics();
 
 // 英文表是独立 chunk（i18n.ts 里 loadEnglish）：存下来的语言是 en 时，必须先把它
 // 取回来再渲染，否则第一帧走 ZH 回退、界面上一闪中文。中文用户完全不会请求这个 chunk。

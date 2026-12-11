@@ -40,6 +40,7 @@ export function BrowserPanel({ sessionId }: BrowserPanelProps): React.JSX.Elemen
   const [sandboxed, setSandboxed] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const [blocked, setBlocked] = useState(false);
 
   const current = currentBrowserUrl(history);
   const back = canGoBack(history);
@@ -50,11 +51,27 @@ export function BrowserPanel({ sessionId }: BrowserPanelProps): React.JSX.Elemen
     writeBrowserUrl(sessionId, current);
     setDraft(current ?? '');
     setLoaded(false);
+    setBlocked(false);
   }, [sessionId, current]);
+
+  // An iframe gives no error for X-Frame-Options / frame-ancestors: the load
+  // event simply never arrives. After a short grace period, say that out loud
+  // and keep the system-browser escape hatch next to the address, rather than
+  // leaving a blank rectangle that looks like a slow page.
+  useEffect(() => {
+    if (current === null || loaded) return;
+    const timer = window.setTimeout(() => {
+      setBlocked(true);
+    }, 5_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [current, loaded, reloadKey]);
 
   function reload(): void {
     if (current === null) return;
     setLoaded(false);
+    setBlocked(false);
     setReloadKey((key) => key + 1);
   }
 
@@ -186,6 +203,14 @@ export function BrowserPanel({ sessionId }: BrowserPanelProps): React.JSX.Elemen
       )}
       {!sandboxed && (
         <p className="browser-message browser-warning" role="status">{ui('ui.3d789fa348')}</p>
+      )}
+      {blocked && current !== null && (
+        <div className="browser-fallback" data-testid="browser-blocked" role="status">
+          <span>{ui('browser.blocked')}</span>
+          <button type="button" className="browser-text-button" onClick={openExternal}>
+            {ui('browser.openExternal')}
+          </button>
+        </div>
       )}
 
       {current === null ? (

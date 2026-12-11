@@ -752,6 +752,27 @@
 
 /* ---- resize handles ----------------------------------------------------- */
 
+.mo-host-panel-error {
+  display: grid;
+  place-content: center;
+  gap: 10px;
+  height: 100%;
+  min-height: 160px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.mo-host-panel-error-title {
+  max-width: 38ch;
+  margin: 0;
+  line-height: 1.6;
+}
+
+.mo-host-panel-error .button {
+  justify-self: center;
+}
+
 .mo-host-resize {
   position: absolute;
   z-index: 16;
@@ -768,6 +789,15 @@
 
 .mo-host-resize:hover::after,
 .mo-host-resize:active::after {
+  background: var(--gold);
+}
+
+.mo-host-resize:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+
+.mo-host-resize:focus-visible::after {
   background: var(--gold);
 }
 

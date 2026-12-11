@@ -2283,6 +2283,106 @@ async function assertSubagentWindowPhone(cdp, timeoutMs, screenshotDir) {
   return `phone subagent window ${String(geometry.width)}px full-width, header intact`;
 }
 
+/**
+ * The host shell is its own product surface: the classic checks above never
+ * mount it. This drives the real thing at 1440px — preset switch, tabs, and a
+ * pointer drag that produces the live width hint — so a DOM-only test cannot
+ * pass while the shipped layout is broken.
+ */
+async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
+  await cdp.evaluate(`window.location.hash = '#/host'; true`);
+  await waitSelector(cdp, '[data-testid="host-shell"]', timeoutMs, 'the host shell');
+  const switched = await cdp.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.mo-host-preset'))
+      .find((node) => (node.textContent || '').trim() === '编程');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!switched) fail('browser-check: the host has no Coding preset');
+  await waitSelector(cdp, '.mo-host-right', timeoutMs, 'the host right rail');
+  await waitVisible(cdp, '.mo-host-right', timeoutMs, 'the host right rail');
+
+  const tabs = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.mo-host-right .mo-host-tab-label'))
+      .map((node) => (node.textContent || '').trim())`,
+  );
+  if (!tabs.includes('文件工作台') || !tabs.includes('浏览器预览')) {
+    fail(`browser-check: Coding right rail tabs are ${JSON.stringify(tabs)}`);
+  }
+  const bottomTabs = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.mo-host-bottom .mo-host-tab-label'))
+      .map((node) => (node.textContent || '').trim())`,
+  );
+  if (!bottomTabs.includes('终端')) {
+    fail(`browser-check: Coding bottom tabs are ${JSON.stringify(bottomTabs)}`);
+  }
+
+  const grip = await cdp.evaluate(`(() => {
+    const node = document.querySelector('.mo-host-resize-left');
+    if (!node) return null;
+    const rect = node.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height / 2, 240) };
+  })()`);
+  if (grip === null) fail('browser-check: the host right rail has no resize grip');
+  const before = await cdp.evaluate(
+    `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
+  );
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: grip.x,
+    y: grip.y,
+  });
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: grip.x,
+    y: grip.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: grip.x - 40,
+    y: grip.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.mo-host-size-hint') !== null`,
+    timeoutMs,
+    'the live resize hint',
+  );
+  const hint = await cdp.evaluate(
+    `(document.querySelector('.mo-host-size-hint')?.textContent || '').trim()`,
+  );
+  const after = await cdp.evaluate(
+    `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
+  );
+  if (!(after > before)) {
+    fail(`browser-check: dragging the right grip did not widen it (${before} -> ${after})`);
+  }
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: grip.x - 40,
+    y: grip.y,
+    button: 'left',
+    buttons: 0,
+  });
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.mo-host-size-hint') === null`,
+    timeoutMs,
+    'the resize hint to clear after pointerup',
+  );
+
+  if (screenshotDir) {
+    await capture(cdp, path.join(screenshotDir, 'host-coding-1440.png'));
+  }
+  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} resize=${before}->${after} hint=${JSON.stringify(hint)}`;
+}
+
 async function capture(cdp, file) {
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   if (!shot.data) fail(`browser-check: screenshot ${file} had no data`);
@@ -2439,6 +2539,13 @@ async function main() {
     checks.push(await assertSubagentWindowPhone(cdp, opts.timeoutMs, evidenceDir));
     const phoneFile = path.join(evidenceDir, `browser-gate-${stamp}-320.png`);
     checks.push(`screenshot 320x900 ${phoneFile} (${await capture(cdp, phoneFile)} bytes)`);
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    checks.push(await assertHostPanels(cdp, opts.timeoutMs, evidenceDir));
     consoleFailures(cdp, { allowAbortedWebSocket: true });
 
     await cdp.send('Browser.close').catch(() => {});

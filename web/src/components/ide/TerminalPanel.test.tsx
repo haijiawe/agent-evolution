@@ -15,6 +15,7 @@ interface FakeLink {
   sent: TerminalClientFrame[];
   emit: (frame: TerminalServerFrame) => void;
   emitAll: (frames: TerminalServerFrame[]) => void;
+  open: () => void;
   closeWith: (reason: string) => void;
 }
 
@@ -22,6 +23,7 @@ function fakeLink(): FakeLink {
   const sent: TerminalClientFrame[] = [];
   let frames: ((frame: TerminalServerFrame) => void) | null = null;
   let closed: ((reason: string) => void) | null = null;
+  let opened: (() => void) | null = null;
   const link: TerminalLink = {
     send: (frame) => {
       sent.push(frame);
@@ -35,6 +37,9 @@ function fakeLink(): FakeLink {
     onClose: (listener) => {
       closed = listener;
     },
+    onOpen: (listener) => {
+      opened = listener;
+    },
   };
   return {
     link,
@@ -47,6 +52,9 @@ function fakeLink(): FakeLink {
       interact(() => {
         for (const frame of batch) frames?.(frame);
       });
+    },
+    open: () => {
+      interact(() => opened?.());
     },
     closeWith: (reason) => {
       interact(() => closed?.(reason));
@@ -175,21 +183,40 @@ describe('TerminalPanel', () => {
     view.unmount();
   });
 
-  it('closes the input when a live socket drops, and says a refresh is the way back', () => {
-    const fake = fakeLink();
-    const view = mount(<TerminalPanel sessionId="s1" connect={() => fake.link} />);
+  it('re-opens a dropped live socket without throwing away the log', () => {
+    vi.useFakeTimers();
+    try {
+      const first = fakeLink();
+      const second = fakeLink();
+      const connect = vi.fn()
+        .mockReturnValueOnce(first.link)
+        .mockReturnValueOnce(second.link);
+      const view = mount(<TerminalPanel sessionId="s1" connect={connect} />);
 
-    fake.emit(startFrame('cargo build'));
-    fake.emit(outputFrame('stdout', 'compiling\n'));
-    fake.closeWith('the server went away');
+      first.open();
+      first.emit(startFrame('cargo build'));
+      first.emit(outputFrame('stdout', 'compiling\n'));
+      first.closeWith('the server went away');
 
-    expect(input(view.container).disabled).toBe(true);
-    const notice = view.container.querySelector('.wb-term-notice');
-    expect(notice?.textContent).toContain('终端连接已断开');
-    expect(notice?.textContent).toContain('the server went away');
-    expect(notice?.textContent).toContain('刷新页面');
+      // The protocol has no replay. Keep the rows, close the input while the
+      // transport is being replaced, and say what is happening.
+      expect(input(view.container).disabled).toBe(true);
+      expect(view.container.querySelector('.wb-term-state')?.textContent).toContain('正在重连');
+      expect(view.container.textContent).toContain('compiling');
+      expect(view.container.querySelector('.wb-term-notice')?.textContent).toContain('正在重连');
 
-    view.unmount();
+      interact(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(connect).toHaveBeenCalledTimes(2);
+      second.open();
+      expect(input(view.container).disabled).toBe(false);
+      expect(view.container.querySelector('.wb-term-state')?.textContent).toBe('空闲');
+      expect(view.container.textContent).toContain('compiling');
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the newest 2000 lines and drops the oldest', () => {
@@ -211,31 +238,38 @@ describe('TerminalPanel', () => {
     view.unmount();
   });
 
-  it('reports a failed handshake as a read-only session and never reconnects', () => {
-    const fake = fakeLink();
-    const connect = vi.fn(() => fake.link);
+  it('reports a failed handshake as a read-only session and offers a manual retry', () => {
+    const first = fakeLink();
+    const second = fakeLink();
+    const connect = vi.fn()
+      .mockReturnValueOnce(first.link)
+      .mockReturnValueOnce(second.link);
     const view = mount(<TerminalPanel sessionId="s1" connect={connect} />);
 
     // A read-only session is a 403 before the upgrade, which the browser can
     // only report as a connection that never opened.
-    fake.closeWith('');
+    first.closeWith('');
 
     const hint = view.container.querySelector('.wb-term-hint.is-dead');
     expect(hint?.textContent).toContain('这个会话是只读模式启动的，没有终端');
     expect(view.container.querySelector('.wb-term')?.classList.contains('is-dead')).toBe(true);
     expect(view.container.querySelector('.wb-term')?.classList.contains('is-empty')).toBe(true);
-    // 断线且没有历史时，清屏和中断都不会改变任何东西：不摆一排假按钮。
-    expect(view.container.querySelector('.wb-term-actions')).toBeNull();
-    // The header must not call a dead socket "idle" while the body says it is
-    // unreachable: both surfaces describe the same terminal.
+    // A failed handshake is not retried in a loop, but the operator gets one
+    // explicit retry control instead of being told to refresh the whole page.
+    const retry = view.container.querySelector<HTMLButtonElement>('.wb-term-reconnect');
+    expect(retry).not.toBeNull();
+    expect(retry?.textContent).toBe('重连');
     expect(view.container.querySelector('.wb-term-state')?.textContent).toBe('已断开');
     // The reason moves into the empty log, not a banner below a blank pane.
     expect(view.container.querySelector('.wb-term-notice')).toBeNull();
     expect(connect).toHaveBeenCalledTimes(1);
     // Typing into a socket that is gone would queue a command nobody sends.
     expect(input(view.container).disabled).toBe(true);
-    expect(input(view.container).placeholder).toContain('刷新页面');
 
+    interact(() => retry?.click());
+    expect(connect).toHaveBeenCalledTimes(2);
+    second.open();
+    expect(input(view.container).disabled).toBe(false);
     view.unmount();
   });
 

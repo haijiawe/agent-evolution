@@ -163,37 +163,12 @@ describe('App', () => {
     view.unmount();
   });
 
-  it('routes #/morrow to the Morrow preview shell', async () => {
+  it('retires #/morrow to the host instead of mounting the old preview shell', async () => {
     window.location.hash = '#/morrow';
     const view = mount(<App baseUrl="" />);
-    // The first visit pays Vite's cold transform of the whole lazy preview
-    // chunk; under a loaded machine that alone took over the 2s default.
-    await waitFor(() => view.container.querySelector('.morrow-root') !== null, 10_000);
-    // 预览壳自绘整页：它不能被 AppFrame 的三栏再包一层。
+    await waitFor(() => view.container.querySelector('[data-testid="host-shell"]') !== null, 10_000);
+    expect(view.container.querySelector('.mo-preview-bar')).toBeNull();
     expect(view.container.querySelector('[data-testid="frame-sidebar"]')).toBeNull();
-    const root = view.container.querySelector('.morrow-root');
-    expect(root?.querySelector('.titlebar')).not.toBeNull();
-    expect(root?.querySelector('.sidebar')).not.toBeNull();
-    // demo fixture 的第一屏：左栏分组与那条完整会话的标题。
-    expect(view.container.textContent).toContain('把 Morrow 的壳移植进 Agent Evolution');
-    expect(view.container.textContent).toContain('临时');
-    // 画布宽度来自模型，不是 CSS 常量。
-    const track = root?.querySelector<HTMLElement>('.mo-canvas-track');
-    expect(track?.style.width).toBe('360px');
-    view.unmount();
-  });
-
-  it('leaves the preview for the new-session route', async () => {
-    window.location.hash = '#/morrow';
-    const view = mount(<App baseUrl="" />);
-    await waitFor(() => view.container.querySelector('.morrow-root') !== null);
-    const back = view.container.querySelector<HTMLButtonElement>('.mo-preview-bar .mo-link');
-    if (back === null) throw new Error('missing leave button');
-    interact(() => {
-      back.click();
-    });
-    await waitFor(() => window.location.hash === '#/');
-    await waitFor(() => view.container.querySelector('.morrow-root') === null);
     view.unmount();
   });
 

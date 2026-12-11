@@ -7,12 +7,15 @@
 //
 // 面板内容全部复用已有组件；宿主只负责 chrome（标签、拖拽、尺寸、预设、
 // 面板菜单）。面板自己的标题栏在宿主里隐藏，避免一个面板两条标题。
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CSSProperties,
   DragEvent as ReactDragEvent,
+  ErrorInfo,
   JSX,
+  KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
+  ReactNode,
 } from 'react';
 import { MorrowTitlebar } from './MorrowTitlebar';
 import { MorrowSidebar } from './MorrowSidebar';
@@ -34,6 +37,7 @@ import {
   HOST_PANELS,
   HOST_PRESET_LABEL_KEYS,
   HOST_PRESET_ORDER,
+  HOST_DEFAULT_SIZES,
   HOST_SIZE_LIMITS,
   HOST_STORAGE_KEY,
   applyHostPreset,
@@ -197,6 +201,47 @@ function hostPanelDomId(dock: HostDock, id: HostPanelId): string {
 
 function presetLabel(preset: HostLayoutState['preset']): string {
   return preset === 'custom' ? ui('morrow.host.custom') : ui(HOST_PRESET_LABEL_KEYS[preset]);
+}
+
+/**
+ * A panel is a separate runtime surface: a bad file payload or a broken
+ * third-party view must not blank the whole workbench. React has no hook for
+ * this, so the boundary is a class; the fallback names the panel and retries
+ * the mount without reloading the session.
+ */
+class PanelBoundary extends Component<
+  { label: string; children: ReactNode },
+  { failed: boolean }
+> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
+    // Keep the trace local; the host has no telemetry endpoint yet, and
+    // swallowing it would make a panel crash invisible in the console.
+    console.error(`[host-panel:${this.props.label}]`, error, info.componentStack);
+  }
+
+  override render(): ReactNode {
+    if (this.state.failed) {
+      return (
+        <div className="mo-host-panel-error" role="alert">
+          <p className="mo-host-panel-error-title">{ui('morrow.host.panelError')}</p>
+          <button
+            type="button"
+            className="button button-ghost"
+            onClick={() => {
+              this.setState({ failed: false });
+            }}
+          >{ui('morrow.host.panelRetry')}</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 /**
@@ -666,6 +711,66 @@ export function MorrowHostShell({
     [layout.sizes],
   );
 
+  const sizeLimitFor = useCallback((dock: HostDock | 'left'): { min: number; max: number } => {
+    if (dock === 'right') {
+      const measured = bodyRef.current?.getBoundingClientRect().width ?? 0;
+      const bodyWidth = measured > 0 ? measured : window.innerWidth;
+      return {
+        min: HOST_SIZE_LIMITS.right.min,
+        max: Math.min(
+          HOST_SIZE_LIMITS.right.max,
+          Math.max(HOST_SIZE_LIMITS.right.min, bodyWidth - 360),
+        ),
+      };
+    }
+    return HOST_SIZE_LIMITS[dock];
+  }, []);
+
+  const resizeBy = useCallback(
+    (dock: HostDock | 'left', delta: number): void => {
+      const limit = sizeLimitFor(dock);
+      commitLayout((current) =>
+        setHostSizes(current, {
+          [dock]: clampHostSize(current.sizes[dock] + delta, limit.min, limit.max),
+        }),
+      );
+    },
+    [commitLayout, sizeLimitFor],
+  );
+
+  const resetSize = useCallback(
+    (dock: HostDock | 'left'): void => {
+      const limit = sizeLimitFor(dock);
+      commitLayout((current) =>
+        setHostSizes(current, {
+          [dock]: clampHostSize(HOST_DEFAULT_SIZES[dock], limit.min, limit.max),
+        }),
+      );
+    },
+    [commitLayout, sizeLimitFor],
+  );
+
+  const resizeKey = useCallback(
+    (dock: HostDock | 'left', event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      const step = event.shiftKey ? 64 : 16;
+      let delta = 0;
+      if (dock === 'bottom') {
+        if (event.key === 'ArrowUp') delta = step;
+        else if (event.key === 'ArrowDown') delta = -step;
+      } else if (dock === 'right') {
+        if (event.key === 'ArrowLeft') delta = step;
+        else if (event.key === 'ArrowRight') delta = -step;
+      } else {
+        if (event.key === 'ArrowRight') delta = step;
+        else if (event.key === 'ArrowLeft') delta = -step;
+      }
+      if (delta === 0) return;
+      event.preventDefault();
+      resizeBy(dock, delta);
+    },
+    [resizeBy],
+  );
+
   const rightActive =
     layout.activeRight !== null && layout.right.includes(layout.activeRight)
       ? layout.activeRight
@@ -703,7 +808,7 @@ export function MorrowHostShell({
             hidden={id !== active}
             data-panel={id}
           >
-            {renderPanel(id)}
+            <PanelBoundary label={panelLabel(id)}>{renderPanel(id)}</PanelBoundary>
           </div>
         );
       })}
@@ -934,8 +1039,12 @@ export function MorrowHostShell({
                 aria-valuemax={HOST_SIZE_LIMITS.right.max}
                 aria-valuenow={layout.sizes.right}
                 aria-valuetext={`${String(layout.sizes.right)} px`}
+                aria-keyshortcuts="ArrowLeft ArrowRight"
+                tabIndex={0}
                 title={ui('morrow.host.resizeRight')}
                 onPointerDown={(event) => beginResize('right', event)}
+                onKeyDown={(event) => resizeKey('right', event)}
+                onDoubleClick={() => resetSize('right')}
               />
               <DockTabs
                 dock="right"
@@ -964,8 +1073,12 @@ export function MorrowHostShell({
                 aria-valuemax={HOST_SIZE_LIMITS.bottom.max}
                 aria-valuenow={layout.sizes.bottom}
                 aria-valuetext={`${String(layout.sizes.bottom)} px`}
+                aria-keyshortcuts="ArrowUp ArrowDown"
+                tabIndex={0}
                 title={ui('morrow.host.resizeBottom')}
                 onPointerDown={(event) => beginResize('bottom', event)}
+                onKeyDown={(event) => resizeKey('bottom', event)}
+                onDoubleClick={() => resetSize('bottom')}
               />
               <DockTabs
                 dock="bottom"
@@ -993,8 +1106,12 @@ export function MorrowHostShell({
               aria-valuemax={HOST_SIZE_LIMITS.left.max}
               aria-valuenow={layout.sizes.left}
               aria-valuetext={`${String(layout.sizes.left)} px`}
+              aria-keyshortcuts="ArrowLeft ArrowRight"
+              tabIndex={0}
               title={ui('morrow.host.resizeLeft')}
               onPointerDown={(event) => beginResize('left', event)}
+              onKeyDown={(event) => resizeKey('left', event)}
+              onDoubleClick={() => resetSize('left')}
             />
           ) : null}
         </div>
@@ -1060,7 +1177,7 @@ export function MorrowHostShell({
                 </button>
               </header>
               <div className="mo-host-sheet-body">
-                {renderPanel(mobilePanel)}
+                <PanelBoundary label={panelLabel(mobilePanel)}>{renderPanel(mobilePanel)}</PanelBoundary>
               </div>
             </section>
           </>

@@ -27,6 +27,8 @@ export interface TerminalLink {
   close(): void;
   onFrame(listener: (frame: TerminalServerFrame) => void): void;
   onClose(listener: (reason: string) => void): void;
+  /** Optional so a fake link can omit it; the real socket calls it on open. */
+  onOpen?(listener: () => void): void;
 }
 
 export type TerminalConnect = (sessionId: string) => TerminalLink;
@@ -39,11 +41,16 @@ export type TerminalConnect = (sessionId: string) => TerminalLink;
 export function defaultConnect(sessionId: string): TerminalLink {
   const frameListeners: ((frame: TerminalServerFrame) => void)[] = [];
   const closeListeners: ((reason: string) => void)[] = [];
+  const openListeners: (() => void)[] = [];
   /** Frames typed before the handshake finished. Bounded: a dead socket drops. */
   let queue: string[] = [];
   let socket: WebSocket | null = null;
   let failure: string | null = null;
   let settled = false;
+
+  const announceOpen = (): void => {
+    for (const listener of openListeners) listener();
+  };
 
   const settle = (reason: string): void => {
     if (settled) return;
@@ -61,6 +68,7 @@ export function defaultConnect(sessionId: string): TerminalLink {
       const pending = queue;
       queue = [];
       for (const raw of pending) socket?.send(raw);
+      announceOpen();
     };
     socket.onmessage = (event: MessageEvent): void => {
       if (typeof event.data !== 'string') return;
@@ -109,6 +117,10 @@ export function defaultConnect(sessionId: string): TerminalLink {
     onClose: (listener) => {
       closeListeners.push(listener);
       if (failure !== null) listener(failure);
+    },
+    onOpen: (listener) => {
+      openListeners.push(listener);
+      if (socket !== null && socket.readyState === 1) listener();
     },
   };
 }
@@ -201,6 +213,8 @@ export interface TerminalState {
   running: boolean;
   notice: string | null;
   dead: boolean;
+  /** A dropped live socket is being re-opened; input waits for the handshake. */
+  reconnecting: boolean;
 }
 
 export const IDLE_TERMINAL: TerminalState = Object.freeze({
@@ -208,6 +222,7 @@ export const IDLE_TERMINAL: TerminalState = Object.freeze({
   running: false,
   notice: null,
   dead: false,
+  reconnecting: false,
 });
 
 export interface TerminalStoreOptions {
@@ -229,6 +244,8 @@ export class TerminalStore {
   private link: TerminalLink | null = null;
   private started = false;
   private sawFrame = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryAttempt = 0;
 
   constructor(options: TerminalStoreOptions) {
     this.sessionId = options.sessionId;
@@ -248,12 +265,55 @@ export class TerminalStore {
     if (this.started) return;
     this.started = true;
     this.sawFrame = false;
+    this.retryAttempt = 0;
     this.log = EMPTY_LOG;
     this.state = { ...IDLE_TERMINAL };
     this.notify();
+    this.openLink();
+  }
 
+  /**
+   * Re-open a socket after a drop. The protocol has no replay cursor, so the
+   * log stays exactly as it was; only the transport is replaced. A manual
+   * reconnect resets the backoff counter, while an automatic retry keeps it.
+   */
+  reconnect(): void {
+    if (!this.started) {
+      this.start();
+      return;
+    }
+    this.clearRetry();
+    this.link?.close();
+    this.link = null;
+    this.sawFrame = false;
+    this.retryAttempt = 0;
+    this.state = {
+      ...this.state,
+      dead: true,
+      reconnecting: true,
+      running: false,
+      notice: null,
+    };
+    this.notify();
+    this.openLink();
+  }
+
+  private openLink(): void {
     const link = this.connect(this.sessionId);
     this.link = link;
+
+    link.onOpen?.(() => {
+      if (!this.started || this.link !== link) return;
+      this.sawFrame = true;
+      this.retryAttempt = 0;
+      this.state = {
+        ...this.state,
+        dead: false,
+        reconnecting: false,
+        notice: null,
+      };
+      this.notify();
+    });
 
     link.onFrame((frame) => {
       if (!this.started || this.link !== link) return;
@@ -262,29 +322,66 @@ export class TerminalStore {
       this.state = {
         ...this.state,
         rows: this.log.rows,
-        running: frame.kind === 'start' ? true : frame.kind === 'exit' || frame.kind === 'denied' ? false : this.state.running,
+        running:
+          frame.kind === 'start'
+            ? true
+            : frame.kind === 'exit' || frame.kind === 'denied'
+              ? false
+              : this.state.running,
       };
       this.notify();
     });
 
     link.onClose((reason) => {
       if (!this.started || this.link !== link) return;
+      this.link = null;
       const because = reason === '' ? '' : `（${reason}）`;
       // The socket cannot say *why* it did not open. A read-only session is a 403
       // before the upgrade, which the browser reports only as a failed
       // connection, so a close before one frame is that case by default — and
       // saying so is the honest reading rather than an empty pane.
+      const shouldRetry = this.sawFrame || this.retryAttempt > 0;
       this.state = {
         ...this.state,
         rows: this.log.rows,
         running: false,
         dead: true,
-        notice: this.sawFrame
-          ? tx("dyn.2037a33db6", { v1: because })
-          : tx("dyn.6035ed6ddf", { v1: because }),
+        reconnecting: shouldRetry && this.retryAttempt < 5,
+        notice: shouldRetry
+          ? tx('terminal.reconnecting')
+          : tx('dyn.6035ed6ddf', { v1: because }),
       };
       this.notify();
+      if (shouldRetry) this.scheduleRetry();
     });
+  }
+
+  private scheduleRetry(): void {
+    if (this.retryAttempt >= 5) {
+      this.state = {
+        ...this.state,
+        dead: true,
+        reconnecting: false,
+        notice: tx('terminal.reconnectFailed'),
+      };
+      this.notify();
+      return;
+    }
+    const delay = Math.min(30_000, 1_000 * 2 ** this.retryAttempt);
+    this.retryAttempt += 1;
+    this.clearRetry();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.started) return;
+      this.openLink();
+    }, delay);
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
   }
 
   /** Runs have already been trimmed by the view; return false when refused. */
@@ -312,6 +409,8 @@ export class TerminalStore {
 
   stop(): void {
     this.started = false;
+    this.clearRetry();
+    this.retryAttempt = 0;
     this.link?.close();
     this.link = null;
     this.log = EMPTY_LOG;

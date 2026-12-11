@@ -110,6 +110,26 @@ describe('BrowserPanel', () => {
     );
   });
 
+  it('explains a frame that never loads and keeps the system-browser escape hatch', () => {
+    vi.useFakeTimers();
+    try {
+      live = mount(<BrowserPanel sessionId="s1" />);
+      const container = live.container;
+      submitAddress(container, 'https://blocked.example/');
+      expect(container.querySelector('[data-testid="browser-blocked"]')).toBeNull();
+      interact(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      const fallback = container.querySelector('[data-testid="browser-blocked"]');
+      expect(fallback?.textContent).toContain('X-Frame-Options');
+      const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+      interact(() => (fallback?.querySelector('button') as HTMLElement).click());
+      expect(open).toHaveBeenCalledWith('https://blocked.example/', '_blank', 'noopener,noreferrer');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('restores the last address after a remount', () => {
     live = mount(<BrowserPanel sessionId="s1" />);
     submitAddress(live.container, 'https://example.com/start');

@@ -39,15 +39,7 @@ import { NewSessionPage, type CreateRequest } from './components/nav/NewSessionP
 import { pickWorkspaceFolder } from './api/workspace/pick';
 import { Sidebar } from './components/nav/Sidebar';
 import { SessionView } from './components/session/SessionView';
-// Morrow 预览是一条独立的、没有任何生产路径依赖的 hash 路由，所以它是懒加载：
-// 首屏不该为它付字节。预算（scripts/bundle-budget.cjs）盯的就是首屏那份载荷，
-// 而 `MorrowPreviewPage` 自己的 chunk 约 120.6 KB（入口壳约 3.5 KB）—— 留着它就是让每个
-// 会话页的读者替一个对照页买单。
-const MorrowPreviewPage = lazy(async () => {
-  const module = await import('./morrow/shell/MorrowPreviewPage');
-  return { default: module.MorrowPreviewPage };
-});
-// 宿主壳是 React 落点：固定左栏/中列 + 右栏/底栏可停靠。和预览一样只在
+// 宿主壳是 React 落点：固定左栏/中列 + 右栏/底栏可停靠。和设置一样只在
 // 自己的 hash 下加载，首屏不付它的字节。
 const MorrowHostPage = lazy(async () => {
   const module = await import('./morrow/shell/MorrowHostPage');
@@ -97,22 +89,16 @@ interface SettingsRoute {
   name: 'settings';
 }
 
-// Morrow 预览壳：docs/18 的 Wave 1。它不是一条通往生产的路由——生产 AppFrame
-// 保持原样，预览只是多了一个可以从里面随时退回来的 hash。
-interface MorrowRoute {
-  name: 'morrow';
-}
-
 // 可停靠工作台宿主：#/host 是独立整页；#/s/<id> 也从这里进入，
 // 让旧的会话链接与侧栏/命令面板共享同一个宿主入口。#/classic/<id>
-// 保留旧会话页，作为回退和逐项迁移期间的对照。
+// 保留旧会话页，作为旧书签的兼容回退，不再有产品入口。
 interface HostRoute {
   name: 'host';
   /** #/s/<id> 带进来的真实会话；#/host 自己解析 query。 */
   session: string | null;
 }
 
-type AppRoute = NewRoute | SessionRoute | SettingsRoute | MorrowRoute | HostRoute;
+type AppRoute = NewRoute | SessionRoute | SettingsRoute | HostRoute;
 
 function parseRoute(hash: string): AppRoute {
   const hostSession = /^#\/s\/(.+)$/.exec(hash);
@@ -124,8 +110,9 @@ function parseRoute(hash: string): AppRoute {
     return { name: 'session', id: decodeURIComponent(classic[1]) };
   }
   if (hash === '#/settings') return { name: 'settings' };
-  // 预览路由带查询串（#/morrow?s=<id>），所以只比前缀，不要求整串相等。
-  if (hash === '#/morrow' || hash.startsWith('#/morrow?')) return { name: 'morrow' };
+  // 旧预览入口已退休：它展示的是已从产品移除的协作面板。把书签送到
+  // 真正在用的宿主，而不是再维护第二条壳。
+  if (hash === '#/morrow' || hash.startsWith('#/morrow?')) return { name: 'host', session: null };
   if (hash === '#/host' || hash.startsWith('#/host?')) return { name: 'host', session: null };
   // Everything else lands on the new-session page. The old list screen is the
   // sidebar now, so an unknown hash has nowhere else honest to go.
@@ -848,19 +835,6 @@ export function App({ baseUrl }: AppProps) {
   const defaultSlug = wb.packs.some((pack) => pack.slug === 'general')
     ? 'general'
     : (wb.packs[0]?.slug ?? '');
-
-  // 预览壳自绘整页（position: fixed + 自己的 .app），不能再被 AppFrame 的三栏
-  // 包一层：那会在它周围多出一条侧栏轨道。它走一条提前返回的分支，其余路由不变。
-  if (route.name === 'morrow') {
-    return (
-      <Suspense fallback={<div className="morrow-loading" role="status">{t('正在加载…')}</div>}>
-        <MorrowPreviewPage
-          onLeave={back}
-          onOpenSettings={settings}
-        />
-      </Suspense>
-    );
-  }
 
   if (route.name === 'host') {
     return (

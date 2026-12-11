@@ -10,6 +10,7 @@ import { t as ui } from '../../i18n';
 
 
 function stateText(state: TerminalState): string {
+  if (state.reconnecting) return ui('terminal.reconnecting');
   if (state.dead) return ui('status.disconnected');
   return state.running ? ui('status.running') : ui('status.idle');
 }
@@ -122,10 +123,21 @@ export function TerminalPanel({ sessionId, connect, store: shared }: TerminalPan
       <div className="wb-term-head">
         <span className="wb-term-title">{ui('ui.7f55a26d7d')}</span>
         <span className={state.dead ? 'wb-term-state is-dead' : 'wb-term-state'}>{stateText(state)}</span>
-        {(!state.dead || state.rows.length > 0) ? (
+        {state.dead || state.rows.length > 0 ? (
           <div className="wb-term-actions">
-            <button type="button" className="button button-ghost" onClick={clearLog}>{ui('ui.e8db7ce0cc')}</button>
-            {!state.dead ? (
+            {state.rows.length > 0 ? (
+              <button type="button" className="button button-ghost" onClick={clearLog}>{ui('ui.e8db7ce0cc')}</button>
+            ) : null}
+            {state.dead ? (
+              <button
+                type="button"
+                className="button button-ghost wb-term-reconnect"
+                onClick={() => {
+                  store.reconnect();
+                }}
+                disabled={state.reconnecting}
+              >{state.reconnecting ? ui('terminal.reconnecting') : ui('terminal.reconnect')}</button>
+            ) : (
               <button
                 type="button"
                 className="button button-ghost"
@@ -134,7 +146,7 @@ export function TerminalPanel({ sessionId, connect, store: shared }: TerminalPan
                 }}
                 disabled={!state.running}
               >{ui('ui.44e681a374')}</button>
-            ) : null}
+            )}
           </div>
         ) : null}
       </div>
@@ -165,7 +177,13 @@ export function TerminalPanel({ sessionId, connect, store: shared }: TerminalPan
           disabled={state.running || state.dead}
           aria-label={ui('ui.cf0b5df0dd')}
           placeholder={
-            state.dead ? ui("dyn.3540daf5f3") : state.running ? ui("dyn.6adb046768") : ui("dyn.1fb8d3aa07")
+            state.reconnecting
+              ? ui('terminal.reconnecting')
+              : state.dead
+                ? ui("dyn.3540daf5f3")
+                : state.running
+                  ? ui("dyn.6adb046768")
+                  : ui("dyn.1fb8d3aa07")
           }
           spellCheck={false}
           autoComplete="off"
@@ -228,17 +246,28 @@ export function TerminalDock({ store }: { store: TerminalStore }) {
       <div className="wb-term-head">
         <span className="wb-term-title">{ui('ui.7f55a26d7d')}</span>
         <span className={state.dead ? 'wb-term-state is-dead' : 'wb-term-state'}>{stateText(state)}</span>
-        {(!state.dead || state.rows.length > 0) ? (
+        {state.dead || state.rows.length > 0 ? (
           <div className="wb-term-actions">
-            <button
-              type="button"
-              className="button button-ghost"
-              onClick={() => {
-                store.clear();
-                stickRef.current = true;
-              }}
-            >{ui('ui.e8db7ce0cc')}</button>
-            {!state.dead ? (
+            {state.rows.length > 0 ? (
+              <button
+                type="button"
+                className="button button-ghost"
+                onClick={() => {
+                  store.clear();
+                  stickRef.current = true;
+                }}
+              >{ui('ui.e8db7ce0cc')}</button>
+            ) : null}
+            {state.dead ? (
+              <button
+                type="button"
+                className="button button-ghost wb-term-reconnect"
+                onClick={() => {
+                  store.reconnect();
+                }}
+                disabled={state.reconnecting}
+              >{state.reconnecting ? ui('terminal.reconnecting') : ui('terminal.reconnect')}</button>
+            ) : (
               <button
                 type="button"
                 className="button button-ghost"
@@ -247,7 +276,7 @@ export function TerminalDock({ store }: { store: TerminalStore }) {
                 }}
                 disabled={!state.running}
               >{ui('ui.44e681a374')}</button>
-            ) : null}
+            )}
           </div>
         ) : null}
       </div>
@@ -278,7 +307,13 @@ export function TerminalDock({ store }: { store: TerminalStore }) {
           disabled={state.running || state.dead}
           aria-label={ui('ui.cf0b5df0dd')}
           placeholder={
-            state.dead ? ui("dyn.3540daf5f3") : state.running ? ui("dyn.6adb046768") : ui("dyn.1fb8d3aa07")
+            state.reconnecting
+              ? ui('terminal.reconnecting')
+              : state.dead
+                ? ui("dyn.3540daf5f3")
+                : state.running
+                  ? ui("dyn.6adb046768")
+                  : ui("dyn.1fb8d3aa07")
           }
           spellCheck={false}
           autoComplete="off"

@@ -60,6 +60,7 @@ import { CapabilityAdmin } from './CapabilityAdmin';
 import { AgentPresetsSection } from './AgentPresetsSection';
 import { DoctorSection } from './DoctorSection';
 import { IndexSection } from './IndexSection';
+import { RuntimeSection } from './RuntimeSection';
 import '../../styles/panels/settings.css';
 import '../../styles/panels/settings-morrow.css';
 import { setLocale, useLocale, t as ui } from '../../i18n';
@@ -1030,6 +1031,7 @@ export function SettingsPage({
             >
               <DoctorSection client={clientFor()} />
               <IndexSection client={clientFor()} />
+              <RuntimeSection />
             </SectionShell>
           </div>
         </div>

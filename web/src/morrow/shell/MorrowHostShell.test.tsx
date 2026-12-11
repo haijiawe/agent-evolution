@@ -169,6 +169,31 @@ describe('MorrowHostShell retry prompt', () => {
     view.unmount();
   });
 
+  it('resizes the right rail with the keyboard and restores it on double-click', () => {
+    window.localStorage.clear();
+    const view = mountHost(null);
+    const coding = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset')).find(
+      (node) => node.textContent === '编程',
+    );
+    interact(() => coding?.click());
+    const grip = view.container.querySelector<HTMLElement>('.mo-host-resize-left');
+    if (grip === null) throw new Error('missing right grip');
+    expect(grip.getAttribute('aria-valuenow')).toBe('420');
+    expect(grip.tabIndex).toBe(0);
+
+    interact(() => {
+      grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    });
+    expect(grip.getAttribute('aria-valuenow')).toBe('436');
+
+    interact(() => {
+      grip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(grip.getAttribute('aria-valuenow')).toBe('420');
+    view.unmount();
+    window.localStorage.clear();
+  });
+
   it('opens the browser preview from the panel menu', () => {
     window.localStorage.clear();
     const view = mountHost(null);

@@ -171,6 +171,25 @@
   background: var(--bg-sunken);
 }
 
+.browser-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sunken);
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.45;
+  flex: 0 0 auto;
+}
+
+.browser-fallback .browser-text-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .browser-stage {
   display: flex;
   flex-direction: column;
