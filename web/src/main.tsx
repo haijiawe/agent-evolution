@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { AppErrorBoundary } from './components/frame/AppErrorBoundary';
 import { getLocale, loadEnglish } from './i18n';
 import { themeStore } from './state/preferences/theme';
 import { installRuntimeDiagnostics } from './state/app/runtimeDiagnostics';
@@ -44,6 +45,8 @@ if (root === null) throw new Error('#root is missing from index.html');
 
 createRoot(root).render(
   <StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </StrictMode>,
 );

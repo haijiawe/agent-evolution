@@ -13,13 +13,15 @@ export type HostDock = 'right' | 'bottom';
 export type HostPanelId =
   | 'files'
   | 'plan'
+  | 'team'
   | 'git'
   | 'search'
   | 'checkpoints'
   | 'preview'
+  | 'presents'
   | 'terminal';
 
-export type HostPreset = 'general' | 'coding';
+export type HostPreset = 'general' | 'coding' | 'team';
 
 export interface HostPanelMeta {
   id: HostPanelId;
@@ -34,11 +36,13 @@ export interface HostPanelMeta {
 /** The panel registry. Order is the menu order, not the dock order. */
 export const HOST_PANELS: readonly HostPanelMeta[] = [
   { id: 'files', labelKey: 'morrow.host.files', glyph: '▤', defaultDock: 'right' },
+  { id: 'team', labelKey: 'morrow.host.team', glyph: '♟', defaultDock: 'right' },
   { id: 'plan', labelKey: 'morrow.host.plan', glyph: '☰', defaultDock: 'right' },
   { id: 'git', labelKey: 'morrow.git.title', glyph: '◆', defaultDock: 'right' },
   { id: 'search', labelKey: 'morrow.search.title', glyph: '⌕', defaultDock: 'right' },
   { id: 'checkpoints', labelKey: 'morrow.checkpoints.title', glyph: '⚑', defaultDock: 'right' },
   { id: 'preview', labelKey: 'morrow.host.preview', glyph: '◫', defaultDock: 'right' },
+  { id: 'presents', labelKey: 'morrow.presents.title', glyph: '▧', defaultDock: 'right' },
   { id: 'terminal', labelKey: 'morrow.terminal.title', glyph: '❯', defaultDock: 'bottom' },
 ];
 
@@ -85,9 +89,9 @@ export interface WorkspaceHostApi {
 }
 
 export const HOST_STORAGE_KEY = 'agent-evolution.morrow.host.v2';
-// v2 drops the team / delivery / schedule / goal panels. Bumping the version
-// resets a saved v1 layout to the clean General preset instead of silently
-// keeping tabs whose components no longer exist.
+// v2 removed the old separate team / delivery / schedule / goal panels. The
+// Team page is one dockable panel again, but it is a single view over those
+// same routes, so the stored layout shape does not need another version bump.
 const HOST_STORAGE_VERSION = 2;
 
 export const HOST_SIZE_LIMITS = {
@@ -116,13 +120,20 @@ export const HOST_PRESETS: Record<HostPreset, {
     activeRight: 'files',
     activeBottom: 'terminal',
   },
+  team: {
+    right: ['team', 'presents', 'files', 'git'],
+    bottom: ['terminal'],
+    activeRight: 'team',
+    activeBottom: 'terminal',
+  },
 };
 
-export const HOST_PRESET_ORDER: readonly HostPreset[] = ['general', 'coding'];
+export const HOST_PRESET_ORDER: readonly HostPreset[] = ['general', 'coding', 'team'];
 
 export const HOST_PRESET_LABEL_KEYS: Record<HostPreset, string> = {
   general: 'morrow.host.general',
   coding: 'morrow.host.coding',
+  team: 'morrow.host.team',
 };
 
 export function clampHostSize(value: number, min: number, max: number): number {
@@ -156,8 +167,8 @@ export function defaultHostLayout(preset: HostPreset = 'general'): HostLayoutSta
     bottom: [...chosen.bottom],
     activeRight: chosen.activeRight,
     activeBottom: chosen.activeBottom,
-    rightOpen: preset === 'coding',
-    bottomOpen: preset === 'coding',
+    rightOpen: preset !== 'general',
+    bottomOpen: preset !== 'general',
     preset,
     sizes: { ...HOST_DEFAULT_SIZES },
   };
@@ -196,19 +207,26 @@ export function normalizeHostLayout(raw: unknown, fallback: HostPreset = 'genera
     const index = bottom.indexOf(id);
     if (index >= 0) bottom.splice(index, 1);
   }
+  const preset = HOST_PRESET_ORDER.includes(record['preset'] as HostPreset)
+    ? (record['preset'] as HostPreset)
+    : 'custom';
+  // The Team preset did not exist when the first v2 layouts were saved. Add its
+  // page at the front so a restored Team layout still opens on the team view;
+  // custom layouts are left alone.
+  const addedTeam = preset === 'team' && !right.includes('team');
+  if (addedTeam) right.unshift('team');
   const activeRightCandidate = knownOrNull(record['activeRight']);
   const activeBottomCandidate = knownOrNull(record['activeBottom']);
   const activeRight =
-    activeRightCandidate !== null && right.includes(activeRightCandidate)
-      ? activeRightCandidate
-      : (right[0] ?? null);
+    addedTeam
+      ? 'team'
+      : activeRightCandidate !== null && right.includes(activeRightCandidate)
+        ? activeRightCandidate
+        : (right[0] ?? null);
   const activeBottom =
     activeBottomCandidate !== null && bottom.includes(activeBottomCandidate)
       ? activeBottomCandidate
       : (bottom[0] ?? null);
-  const preset = HOST_PRESET_ORDER.includes(record['preset'] as HostPreset)
-    ? (record['preset'] as HostPreset)
-    : 'custom';
   // v2 的 Coding 布局是在 preview 面板存在之前保存的。补上它，老用户不用
   // 先打开面板菜单才能看到第七个面板；自定义布局不碰，避免把用户主动关掉
   // 的标签又塞回去。

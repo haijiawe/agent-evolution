@@ -28,6 +28,7 @@ import { MorrowGit } from '../workspace/MorrowGit';
 import { MorrowSearch } from '../workspace/MorrowSearch';
 import { MorrowCheckpoints } from '../workspace/MorrowCheckpoints';
 import { MorrowTerminal } from '../workspace/MorrowTerminal';
+import { MorrowPresents } from '../delivery/MorrowPresents';
 import { BrowserPanel } from '../../components/dock/BrowserPanel';
 import { PlanPanel, PlanStrip } from '../../components/goals/PlanPanel';
 import type { MorrowShellModel } from '../shared/types';
@@ -73,6 +74,15 @@ import './morrow-host.css';
 const LazyWorkbench = lazy(async () => {
   const module = await import('../../components/ide/Workbench');
   return { default: module.Workbench };
+});
+
+/**
+ * 团队页也只是打开时付费：它把子代理、交付、用量和团队板装在同一个懒加载块，
+ * 不把这些路由与表单塞进每个会话的首屏。
+ */
+const LazyHostTeamPanel = lazy(async () => {
+  const module = await import('./HostTeamPanel');
+  return { default: module.HostTeamPanel };
 });
 
 /** 文件面板的空态：没有会话时，编辑器没有可读的根目录。 */
@@ -284,6 +294,18 @@ function panelContent(
           <PlanPanel plan={model.planDetail ?? null} />
         </div>
       );
+    case 'team':
+      return (
+        <Suspense
+          fallback={(
+            <div className="mo-host-files-empty">
+              <p className="mo-host-files-empty-title">{ui('morrow.host.files.loading')}</p>
+            </div>
+          )}
+        >
+          <LazyHostTeamPanel sessionId={model.activeSessionId} toolNames={model.toolNames ?? []} />
+        </Suspense>
+      );
     case 'git':
       return <MorrowGit model={model} onClose={onClose} />;
     case 'search':
@@ -297,6 +319,8 @@ function panelContent(
           <BrowserPanel sessionId={model.activeSessionId} />
         </div>
       );
+    case 'presents':
+      return <MorrowPresents presents={model.presents ?? []} onClose={onClose} />;
     case 'terminal':
       return <MorrowTerminal model={model} onClose={onClose} />;
   }
@@ -483,6 +507,7 @@ export function MorrowHostShell({
   });
   const searchRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     saveHostLayout(storage, layout);
@@ -569,6 +594,59 @@ export function MorrowHostShell({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [menuOpen]);
+
+  // A mobile panel is a modal sheet: focus enters it, Tab stays inside, Escape
+  // closes it, and closing returns to the control that opened it. Without this
+  // the dialog role was only a label; keyboard and screen-reader users could
+  // tab into the page behind the scrim.
+  useEffect(() => {
+    if (!compact || mobilePanel === null) return undefined;
+    const sheet = sheetRef.current;
+    if (sheet === null) return undefined;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusable = (): HTMLElement[] =>
+      Array.from(
+        sheet.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((node) => !node.hasAttribute('hidden'));
+    const first = focusable()[0];
+    (first ?? sheet).focus();
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMobilePanel(null);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const nodes = focusable();
+      if (nodes.length === 0) {
+        event.preventDefault();
+        sheet.focus();
+        return;
+      }
+      const firstNode = nodes[0];
+      const lastNode = nodes[nodes.length - 1];
+      if (firstNode === undefined || lastNode === undefined) {
+        event.preventDefault();
+        sheet.focus();
+        return;
+      }
+      const active = document.activeElement;
+      if (event.shiftKey && (active === firstNode || !sheet.contains(active))) {
+        event.preventDefault();
+        lastNode.focus();
+      } else if (!event.shiftKey && active === lastNode) {
+        event.preventDefault();
+        firstNode.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (opener !== null && document.contains(opener)) opener.focus();
+    };
+  }, [compact, mobilePanel]);
 
   const close = useCallback((id: HostPanelId) => {
     commitLayout((current) => closeHostPanel(current, id));
@@ -1169,7 +1247,14 @@ export function MorrowHostShell({
               aria-label={ui('morrow.host.close')}
               onClick={() => setMobilePanel(null)}
             />
-            <section className="mo-host-sheet" role="dialog" aria-modal="true" aria-label={panelLabel(mobilePanel)}>
+            <section
+              ref={sheetRef}
+              className="mo-host-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label={panelLabel(mobilePanel)}
+              tabIndex={-1}
+            >
               <header className="mo-host-sheet-head">
                 <span className="mo-host-sheet-title">{panelLabel(mobilePanel)}</span>
                 <button type="button" className="mo-host-sheet-close" onClick={() => setMobilePanel(null)} aria-label={ui('morrow.host.close')}>

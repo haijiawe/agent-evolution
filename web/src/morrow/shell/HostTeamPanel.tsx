@@ -1,0 +1,206 @@
+// The host's team page: the read/write view of what this session delegated to.
+//
+// This is the new shell's replacement for the classic #/classic details pane.
+// The old pane owned the whole SessionView lifecycle; this one owns only the
+// data it draws and calls the same HTTP routes, so opening it does not mount a
+// second transcript or a second session socket.
+//
+// Writes stay explicit: spawn/prompt/interrupt a child, publish a PR, dispatch
+// a roster team. The read-only preview in MorrowHostDetails remains a separate
+// component for pages that must not touch the workspace.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { JSX } from 'react';
+import { createPortal } from 'react-dom';
+import { AgentEvolutionClient, captureToken } from '../../api/core/client';
+import type { CapabilityReport } from '../../api/control/capabilities';
+import type { SubagentRow, SubagentTree } from '../../api/collaboration/subagents';
+import type { DeliveryReport } from '../../api/delivery/delivery';
+import type { SessionDetailSection } from '../../components/session/SessionDetails';
+import { SessionDetails } from '../../components/session/SessionDetails';
+import { CapabilityPanel } from '../../components/session/panels/CapabilityPanel';
+import { SubagentPanel } from '../../components/collaboration/SubagentPanel';
+import { SubagentWindow } from '../../components/collaboration/SubagentWindow';
+import { DeliveryPanel } from '../../components/delivery/DeliveryPanel';
+import { UsagePanel } from '../../components/session/UsagePanel';
+import { TeamBoards } from '../../components/collaboration/TeamBoards';
+import { t as ui } from '../../i18n';
+
+export interface HostTeamPanelProps {
+  sessionId: string | null;
+  /** Names from the newest llm/call event; empty before the first request. */
+  toolNames: readonly string[];
+}
+
+function reason(failure: unknown): string {
+  return failure instanceof Error ? failure.message : String(failure);
+}
+
+/** The page a reader lands on when they open the Team preset. */
+const TEAM_SECTION: SessionDetailSection = 'teams';
+
+export function HostTeamPanel({ sessionId, toolNames }: HostTeamPanelProps): JSX.Element {
+  const api = useMemo(() => new AgentEvolutionClient({ token: captureToken() }), []);
+  const [section, setSection] = useState<SessionDetailSection>(TEAM_SECTION);
+  const [capabilities, setCapabilities] = useState<CapabilityReport | null>(null);
+  const [capabilityError, setCapabilityError] = useState<string | null>(null);
+  const [subagents, setSubagents] = useState<SubagentTree | null>(null);
+  const [subagentError, setSubagentError] = useState<string | null>(null);
+  const [subagentAttempt, setSubagentAttempt] = useState(0);
+  const [delivery, setDelivery] = useState<DeliveryReport | null>(null);
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
+  const [watching, setWatching] = useState<SubagentRow | null>(null);
+
+  // One read per session and one re-read after a write that can change the
+  // child tree. These routes are cheap snapshots, not streams; polling them
+  // while the panel is open would turn a viewing pane into a background load.
+  useEffect(() => {
+    if (sessionId === null) return undefined;
+    let live = true;
+    setCapabilities(null);
+    setCapabilityError(null);
+    setSubagents(null);
+    setSubagentError(null);
+    setDelivery(null);
+    setDeliveryError(null);
+    api.capabilities().then(
+      (report) => {
+        if (live) setCapabilities(report);
+      },
+      (failure: unknown) => {
+        if (live) setCapabilityError(reason(failure));
+      },
+    );
+    api.subagents(sessionId).then(
+      (tree) => {
+        if (!live) return;
+        setSubagents(tree);
+        setSubagentError(null);
+      },
+      (failure: unknown) => {
+        if (live) setSubagentError(reason(failure));
+      },
+    );
+    api.delivery(sessionId).then(
+      (report) => {
+        if (!live) return;
+        setDelivery(report);
+        setDeliveryError(null);
+      },
+      (failure: unknown) => {
+        if (!live) return;
+        setDelivery(null);
+        setDeliveryError(reason(failure));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, sessionId, subagentAttempt]);
+
+  const promptSubagent = useCallback(
+    async (child: string, text: string): Promise<void> => {
+      if (sessionId === null) return;
+      await api.promptSubagent(sessionId, child, text);
+      setSubagentAttempt((attempt) => attempt + 1);
+    },
+    [api, sessionId],
+  );
+
+  const interruptSubagent = useCallback(
+    async (child: string): Promise<void> => {
+      if (sessionId === null) return;
+      await api.interruptSubagent(sessionId, child);
+      setSubagentAttempt((attempt) => attempt + 1);
+    },
+    [api, sessionId],
+  );
+
+  const spawnSubagent = useCallback(
+    async (prompt: string): Promise<void> => {
+      if (sessionId === null) return;
+      await api.spawnSubagent(sessionId, { prompt });
+      setSubagentAttempt((attempt) => attempt + 1);
+    },
+    [api, sessionId],
+  );
+
+  // A fresh credential API object per mount keeps the token form's read and
+  // write paths on the same client. It is memoized because DeliveryPanel holds
+  // the object in a ref for its one-time status read.
+  const credentialApi = useMemo(
+    () => ({
+      load: () => api.githubCredential(),
+      save: (token: string) => api.saveGithubCredential(token),
+      remove: () => api.removeGithubCredential(),
+    }),
+    [api],
+  );
+
+  if (sessionId === null) {
+    return (
+      <div className="mo-host-details mo-host-details-empty" data-testid="host-team-empty">
+        <p className="mo-host-files-empty-title">{ui('morrow.host.team.empty')}</p>
+        <p className="mo-host-files-empty-note">{ui('morrow.host.team.emptyNote')}</p>
+      </div>
+    );
+  }
+
+  const sections: Record<SessionDetailSection, JSX.Element> = {
+    tools: (
+      <CapabilityPanel
+        names={toolNames}
+        report={capabilities}
+        reportError={capabilityError}
+        defaultOpen
+      />
+    ),
+    subagents: (
+      <SubagentPanel
+        tree={subagents}
+        error={subagentError}
+        onPrompt={promptSubagent}
+        onInterrupt={interruptSubagent}
+        onSpawn={spawnSubagent}
+        onOpen={setWatching}
+      />
+    ),
+    delivery: (
+      <DeliveryPanel
+        report={delivery}
+        error={deliveryError}
+        sessionId={sessionId}
+        publish={(id, request) => api.publishPr(id, request)}
+        credential={credentialApi}
+        defaultOpen
+      />
+    ),
+    usage: <UsagePanel session={sessionId} load={(id) => api.usage(id)} />,
+    teams: (
+      <TeamBoards
+        load={() => api.teams()}
+        roster={() => api.teamRoster()}
+        dispatch={(team, maxParallel) => api.dispatchTeam(team, maxParallel)}
+        log={(board) => api.teamLog(board)}
+        stop={(board) => api.stopTeam(board)}
+        retry={(board, team) => api.retryTeam(board, team)}
+      />
+    ),
+  };
+
+  return (
+    <div className="mo-host-details" data-testid="host-team-panel">
+      <SessionDetails section={section} onSection={setSection} sections={sections} />
+      {watching === null
+        ? null
+        : createPortal(
+            <SubagentWindow
+              api={api}
+              child={watching}
+              live={watching.timing?.active === true}
+              onClose={() => setWatching(null)}
+            />,
+            document.body,
+          )}
+    </div>
+  );
+}

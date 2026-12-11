@@ -91,13 +91,55 @@ describe('MorrowHostShell retry prompt', () => {
     view.unmount();
   });
 
-  it('offers only the General and Coding view presets', () => {
+  it('offers the General, Coding and Team view presets', () => {
     const view = mountHost(null);
     const labels = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset'))
       .map((node) => node.textContent);
-    expect(labels).toEqual(['通用', '编程']);
+    expect(labels).toEqual(['通用', '编程', '团队']);
     expect(view.container.textContent).not.toContain('交付清单');
     view.unmount();
+  });
+
+  it('opens the Team preset on the team panel', () => {
+    const view = mountHost(null);
+    const team = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset')).find(
+      (node) => node.textContent === '团队',
+    );
+    interact(() => team?.click());
+    expect(view.container.querySelector('[data-panel="team"]')).not.toBeNull();
+    const active = view.container.querySelector('.mo-host-tab.is-active');
+    expect(active?.textContent).toContain('团队');
+    view.unmount();
+  });
+
+  it('keeps keyboard focus in the mobile sheet and closes it with Escape', () => {
+    const media = {
+      matches: true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const original = window.matchMedia;
+    window.matchMedia = (() => media) as unknown as typeof window.matchMedia;
+    const view = mountHost(null);
+    try {
+      const opener = view.container.querySelector<HTMLButtonElement>('.mo-host-desktop-only');
+      if (opener === null) throw new Error('missing panel opener');
+      interact(() => opener.focus());
+      interact(() => {
+        (window as Window & { workspaceHost?: { openPanel: (id: string) => void } }).workspaceHost?.openPanel('files');
+      });
+      const sheet = view.container.querySelector<HTMLElement>('.mo-host-sheet');
+      expect(sheet).not.toBeNull();
+      expect(document.activeElement?.classList.contains('mo-host-sheet-close')).toBe(true);
+      interact(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(view.container.querySelector('.mo-host-sheet')).toBeNull();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      view.unmount();
+      window.matchMedia = original;
+    }
   });
 
   it('closes the active panel from its own tab button', () => {

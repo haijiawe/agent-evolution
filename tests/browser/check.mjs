@@ -2404,11 +2404,44 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   if (Math.abs(reset - before) > 0.5) {
     fail(`browser-check: double-click did not restore the right rail (${after} -> ${reset})`);
   }
-
   if (screenshotDir) {
     await capture(cdp, path.join(screenshotDir, 'host-coding-1440.png'));
   }
-  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} keyboard=${before}->${after} reset=${reset}`;
+
+  const teamSwitched = await cdp.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.mo-host-preset'))
+      .find((node) => (node.textContent || '').trim() === '团队');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!teamSwitched) fail('browser-check: the host has no Team preset');
+  await waitSelector(cdp, '[data-testid="host-team-panel"]', timeoutMs, 'the host team panel');
+  const teamTabs = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('[data-testid^="session-details-tab-"]'))
+      .map((node) => (node.textContent || '').trim())`,
+  );
+  const teamRailTabs = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.mo-host-right .mo-host-tab-label'))
+      .map((node) => (node.textContent || '').trim())`,
+  );
+  for (const label of ['工具', '子代理', '交付', '成本', '团队']) {
+    if (!teamTabs.includes(label)) {
+      fail(`browser-check: Team panel tabs are ${JSON.stringify(teamTabs)}`);
+    }
+  }
+  if (!teamRailTabs.includes('交付清单')) {
+    fail(`browser-check: Team rail tabs are ${JSON.stringify(teamRailTabs)}`);
+  }
+  const teamSelected = await cdp.evaluate(
+    `document.querySelector('[data-testid="session-details-tab-teams"]')?.getAttribute('aria-selected') === 'true'`,
+  );
+  if (!teamSelected) fail('browser-check: the Team panel did not open on the team section');
+  if (screenshotDir) {
+    await capture(cdp, path.join(screenshotDir, 'host-team-1440.png'));
+  }
+
+  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} keyboard=${before}->${after} reset=${reset} team=${teamTabs.join(',')}`;
 }
 
 async function capture(cdp, file) {

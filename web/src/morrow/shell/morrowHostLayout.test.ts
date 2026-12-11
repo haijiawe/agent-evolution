@@ -52,11 +52,13 @@ describe('morrowHostLayout', () => {
     expect(new Set(HOST_PANEL_IDS).size).toBe(HOST_PANEL_IDS.length);
     expect(HOST_PANEL_IDS).toEqual([
       'files',
+      'team',
       'plan',
       'git',
       'search',
       'checkpoints',
       'preview',
+      'presents',
       'terminal',
     ]);
   });
@@ -101,7 +103,7 @@ describe('morrowHostLayout', () => {
     expect(moved.activeRight).toBe('git');
   });
 
-  it('applies the two product presets as complete layouts', () => {
+  it('applies the three product presets as complete layouts', () => {
     const coding = applyHostPreset(state(), 'coding');
     expect(coding.right).toEqual(['files', 'git', 'preview']);
     expect(coding.bottom).toEqual(['terminal']);
@@ -109,7 +111,14 @@ describe('morrowHostLayout', () => {
     expect(coding.activeBottom).toBe('terminal');
     expect(coding.rightOpen).toBe(true);
     expect(coding.bottomOpen).toBe(true);
-    const general = applyHostPreset(coding, 'general');
+    const team = applyHostPreset(coding, 'team');
+    expect(team.right).toEqual(['team', 'presents', 'files', 'git']);
+    expect(team.bottom).toEqual(['terminal']);
+    expect(team.activeRight).toBe('team');
+    expect(team.activeBottom).toBe('terminal');
+    expect(team.rightOpen).toBe(true);
+    expect(team.bottomOpen).toBe(true);
+    const general = applyHostPreset(team, 'general');
     expect(general.right).toEqual([]);
     expect(general.bottom).toEqual([]);
     expect(general.rightOpen).toBe(false);
@@ -164,7 +173,7 @@ describe('morrowHostLayout', () => {
       preset: 'general',
       sizes: { left: 260, right: 380, bottom: 200 },
     });
-    expect(dirty.right).toEqual(['git']);
+    expect(dirty.right).toEqual(['git', 'presents']);
     expect(dirty.bottom).toEqual(['terminal']);
     expect(dirty.activeRight).toBe('git');
     expect(dirty.activeBottom).toBe('terminal');
