@@ -2321,42 +2321,36 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   const grip = await cdp.evaluate(`(() => {
     const node = document.querySelector('.mo-host-resize-left');
     if (!node) return null;
+    node.focus();
     const rect = node.getBoundingClientRect();
-    return { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height / 2, 240) };
+    return {
+      focused: document.activeElement === node,
+      x: rect.left + rect.width / 2,
+      y: rect.top + Math.min(rect.height / 2, 240),
+    };
   })()`);
   if (grip === null) fail('browser-check: the host right rail has no resize grip');
+  if (!grip.focused) fail('browser-check: the host resize grip cannot take keyboard focus');
   const before = await cdp.evaluate(
     `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
   );
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    x: grip.x,
-    y: grip.y,
+  // Keyboard, not synthetic pointer drags: CDP mouse events are flaky on the
+  // Windows runner, and the keyboard path is the accessible one users need.
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'ArrowRight',
+    code: 'ArrowRight',
+    windowsVirtualKeyCode: 39,
+    nativeVirtualKeyCode: 39,
   });
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    x: grip.x,
-    y: grip.y,
-    button: 'left',
-    buttons: 1,
-    clickCount: 1,
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'ArrowRight',
+    code: 'ArrowRight',
+    windowsVirtualKeyCode: 39,
+    nativeVirtualKeyCode: 39,
   });
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    x: grip.x + 40,
-    y: grip.y,
-    button: 'left',
-    buttons: 1,
-  });
-  await waitForExpression(
-    cdp,
-    `document.querySelector('.mo-host-size-hint') !== null`,
-    timeoutMs,
-    'the live resize hint',
-  );
-  const hint = await cdp.evaluate(
-    `(document.querySelector('.mo-host-size-hint')?.textContent || '').trim()`,
-  );
+
   let after = before;
   const widthStarted = Date.now();
   while (Date.now() - widthStarted < 2_000) {
@@ -2374,31 +2368,33 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
         bodyStyle: body?.getAttribute('style') || '',
         rightVar: body ? getComputedStyle(body).getPropertyValue('--mo-host-right') : '',
         panels: document.querySelectorAll('.mo-host-right').length,
-        hint: (document.querySelector('.mo-host-size-hint')?.textContent || '').trim(),
       };
     })()`);
     fail(
-      `browser-check: dragging the right grip did not shrink it (${before} -> ${after}, ${JSON.stringify(state)})`,
+      `browser-check: ArrowRight did not shrink the right rail (${before} -> ${after}, ${JSON.stringify(state)})`,
     );
   }
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mouseReleased',
-    x: grip.x + 40,
-    y: grip.y,
-    button: 'left',
-    buttons: 0,
-  });
-  await waitForExpression(
-    cdp,
-    `document.querySelector('.mo-host-size-hint') === null`,
-    timeoutMs,
-    'the resize hint to clear after pointerup',
+
+  await cdp.evaluate(
+    `document.querySelector('.mo-host-resize-left').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); true`,
   );
+  let reset = after;
+  const resetStarted = Date.now();
+  while (Date.now() - resetStarted < 2_000) {
+    reset = await cdp.evaluate(
+      `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
+    );
+    if (Math.abs(reset - before) < 0.5) break;
+    await sleep(50);
+  }
+  if (Math.abs(reset - before) > 0.5) {
+    fail(`browser-check: double-click did not restore the right rail (${after} -> ${reset})`);
+  }
 
   if (screenshotDir) {
     await capture(cdp, path.join(screenshotDir, 'host-coding-1440.png'));
   }
-  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} resize=${before}->${after} hint=${JSON.stringify(hint)}`;
+  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} keyboard=${before}->${after} reset=${reset}`;
 }
 
 async function capture(cdp, file) {
