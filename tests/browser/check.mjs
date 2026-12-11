@@ -895,6 +895,22 @@ async function waitForExpression(cdp, expression, timeoutMs, label) {
   fail(`browser-check: timed out waiting for ${label}`);
 }
 
+/// The Coding preset remounts the right rail, and the first frame can measure
+/// the grid before its custom property lands. Wait for a real rail width before
+/// using it as the baseline for a resize assertion.
+async function waitForRailWidth(cdp, min, timeoutMs) {
+  let width = 0;
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    width = await cdp.evaluate(
+      `document.querySelector('.mo-host-right')?.getBoundingClientRect().width || 0`,
+    );
+    if (width >= min) return width;
+    await sleep(50);
+  }
+  fail(`browser-check: the host right rail never reached ${min}px (last ${width}px)`);
+}
+
 /// Wait for the phone slide-over to take focus, and name every fact a failure
 /// needs. A bare timeout cannot tell a hidden panel from a panel the browser
 /// refused to focus in a headless session.
@@ -2331,9 +2347,7 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   })()`);
   if (grip === null) fail('browser-check: the host right rail has no resize grip');
   if (!grip.focused) fail('browser-check: the host resize grip cannot take keyboard focus');
-  const before = await cdp.evaluate(
-    `document.querySelector('.mo-host-right').getBoundingClientRect().width`,
-  );
+  const before = await waitForRailWidth(cdp, 420, timeoutMs);
   // Keyboard, not synthetic pointer drags: CDP mouse events are flaky on the
   // Windows runner, and the keyboard path is the accessible one users need.
   await cdp.send('Input.dispatchKeyEvent', {
