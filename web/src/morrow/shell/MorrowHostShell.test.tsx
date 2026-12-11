@@ -131,6 +131,44 @@ describe('MorrowHostShell retry prompt', () => {
     view.unmount();
   });
 
+  it('shows the live width and the matching cursor while the right rail is dragged', () => {
+    const view = mountHost(null);
+    const coding = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset')).find(
+      (node) => node.textContent === '编程',
+    );
+    interact(() => coding?.click());
+    const body = view.container.querySelector<HTMLElement>('.mo-host-body');
+    if (body === null) throw new Error('missing host body');
+    body.getBoundingClientRect = () => ({
+      width: 1200,
+      height: 900,
+      top: 0,
+      left: 0,
+      right: 1200,
+      bottom: 900,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const grip = view.container.querySelector<HTMLElement>('.mo-host-resize-left');
+    if (grip === null) throw new Error('missing right grip');
+    interact(() => {
+      grip.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 800, clientY: 400 }));
+    });
+    expect(document.body.classList.contains('mo-host-resizing-col')).toBe(true);
+    interact(() => {
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 760, clientY: 400 }));
+    });
+    expect(view.container.querySelector('.mo-host-size-hint')?.textContent).toContain('460 px');
+    interact(() => {
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 760, clientY: 400 }));
+    });
+    expect(view.container.querySelector('.mo-host-size-hint')).toBeNull();
+    expect(document.body.classList.contains('mo-host-resizing')).toBe(false);
+    expect(document.body.classList.contains('mo-host-resizing-col')).toBe(false);
+    view.unmount();
+  });
+
   it('opens the browser preview from the panel menu', () => {
     window.localStorage.clear();
     const view = mountHost(null);

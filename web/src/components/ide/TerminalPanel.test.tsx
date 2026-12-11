@@ -222,6 +222,10 @@ describe('TerminalPanel', () => {
 
     const hint = view.container.querySelector('.wb-term-hint.is-dead');
     expect(hint?.textContent).toContain('这个会话是只读模式启动的，没有终端');
+    expect(view.container.querySelector('.wb-term')?.classList.contains('is-dead')).toBe(true);
+    expect(view.container.querySelector('.wb-term')?.classList.contains('is-empty')).toBe(true);
+    // 断线且没有历史时，清屏和中断都不会改变任何东西：不摆一排假按钮。
+    expect(view.container.querySelector('.wb-term-actions')).toBeNull();
     // The header must not call a dead socket "idle" while the body says it is
     // unreachable: both surfaces describe the same terminal.
     expect(view.container.querySelector('.wb-term-state')?.textContent).toBe('已断开');

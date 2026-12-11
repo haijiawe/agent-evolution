@@ -118,21 +118,25 @@ export function TerminalPanel({ sessionId, connect, store: shared }: TerminalPan
   }
 
   return (
-    <div className="wb-term">
+    <div className={'wb-term' + (state.dead ? ' is-dead' : '') + (state.rows.length === 0 ? ' is-empty' : '')}>
       <div className="wb-term-head">
         <span className="wb-term-title">{ui('ui.7f55a26d7d')}</span>
         <span className={state.dead ? 'wb-term-state is-dead' : 'wb-term-state'}>{stateText(state)}</span>
-        <div className="wb-term-actions">
-          <button type="button" className="button button-ghost" onClick={clearLog}>{ui('ui.e8db7ce0cc')}</button>
-          <button
-            type="button"
-            className="button button-ghost"
-            onClick={() => {
-              store.cancel();
-            }}
-            disabled={!state.running}
-          >{ui('ui.44e681a374')}</button>
-        </div>
+        {(!state.dead || state.rows.length > 0) ? (
+          <div className="wb-term-actions">
+            <button type="button" className="button button-ghost" onClick={clearLog}>{ui('ui.e8db7ce0cc')}</button>
+            {!state.dead ? (
+              <button
+                type="button"
+                className="button button-ghost"
+                onClick={() => {
+                  store.cancel();
+                }}
+                disabled={!state.running}
+              >{ui('ui.44e681a374')}</button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="wb-term-log" ref={logRef} onScroll={onLogScroll} role="log" aria-label={ui('ui.2fb4bf22ac')}>
         {state.rows.map((row) => (
@@ -220,28 +224,32 @@ export function TerminalDock({ store }: { store: TerminalStore }) {
   }
 
   return (
-    <section className="wb-term wb-term-dock" aria-label={ui('ui.7f55a26d7d')}>
+    <section className={'wb-term wb-term-dock' + (state.dead ? ' is-dead' : '') + (state.rows.length === 0 ? ' is-empty' : '')} aria-label={ui('ui.7f55a26d7d')}>
       <div className="wb-term-head">
         <span className="wb-term-title">{ui('ui.7f55a26d7d')}</span>
         <span className={state.dead ? 'wb-term-state is-dead' : 'wb-term-state'}>{stateText(state)}</span>
-        <div className="wb-term-actions">
-          <button
-            type="button"
-            className="button button-ghost"
-            onClick={() => {
-              store.clear();
-              stickRef.current = true;
-            }}
-          >{ui('ui.e8db7ce0cc')}</button>
-          <button
-            type="button"
-            className="button button-ghost"
-            onClick={() => {
-              store.cancel();
-            }}
-            disabled={!state.running}
-          >{ui('ui.44e681a374')}</button>
-        </div>
+        {(!state.dead || state.rows.length > 0) ? (
+          <div className="wb-term-actions">
+            <button
+              type="button"
+              className="button button-ghost"
+              onClick={() => {
+                store.clear();
+                stickRef.current = true;
+              }}
+            >{ui('ui.e8db7ce0cc')}</button>
+            {!state.dead ? (
+              <button
+                type="button"
+                className="button button-ghost"
+                onClick={() => {
+                  store.cancel();
+                }}
+                disabled={!state.running}
+              >{ui('ui.44e681a374')}</button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="wb-term-log" ref={logRef} onScroll={onLogScroll} role="log" aria-label={ui('ui.2fb4bf22ac')}>
         {rows.map((row) => (

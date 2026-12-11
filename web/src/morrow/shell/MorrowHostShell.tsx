@@ -429,6 +429,7 @@ export function MorrowHostShell({
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [dragging, setDragging] = useState<HostPanelId | null>(null);
+  const [resizeHint, setResizeHint] = useState<ResizeHint | null>(null);
   const [visited, setVisited] = useState<ReadonlySet<HostPanelId>>(() => {
     const initial = new Set<HostPanelId>();
     if (layout.activeRight !== null) initial.add(layout.activeRight);
@@ -618,6 +619,9 @@ export function MorrowHostShell({
       const startX = event.clientX;
       const startY = event.clientY;
       const base = layout.sizes;
+      const note = (size: number, move: PointerEvent): void => {
+        setResizeHint({ dock, size, x: move.clientX, y: move.clientY });
+      };
       const onMove = (move: PointerEvent): void => {
         if (dock === 'left') {
           const next = clampHostSize(
@@ -627,6 +631,7 @@ export function MorrowHostShell({
           );
           if (next > window.innerWidth - 320) return;
           commitLayout((current) => setHostSizes(current, { left: next }));
+          note(next, move);
         } else if (dock === 'right') {
           const next = clampHostSize(
             base.right - (move.clientX - startX),
@@ -634,6 +639,7 @@ export function MorrowHostShell({
             Math.min(HOST_SIZE_LIMITS.right.max, Math.max(HOST_SIZE_LIMITS.right.min, rect.width - 360)),
           );
           commitLayout((current) => setHostSizes(current, { right: next }));
+          note(next, move);
         } else {
           const next = clampHostSize(
             base.bottom - (move.clientY - startY),
@@ -641,15 +647,18 @@ export function MorrowHostShell({
             HOST_SIZE_LIMITS.bottom.max,
           );
           commitLayout((current) => setHostSizes(current, { bottom: next }));
+          note(next, move);
         }
       };
       const finish = (): void => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', finish);
         window.removeEventListener('pointercancel', finish);
-        document.body.classList.remove('mo-host-resizing');
+        document.body.classList.remove('mo-host-resizing', 'mo-host-resizing-col', 'mo-host-resizing-row');
+        setResizeHint(null);
       };
-      document.body.classList.add('mo-host-resizing');
+      const resizingClass = dock === 'bottom' ? 'mo-host-resizing-row' : 'mo-host-resizing-col';
+      document.body.classList.add('mo-host-resizing', resizingClass);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', finish);
       window.addEventListener('pointercancel', finish);
@@ -916,7 +925,18 @@ export function MorrowHostShell({
               {rightActive === 'plan' && !model.planDetail ? (
                 <span className="star-sea-meteor star-sea-meteor-c" aria-hidden="true" />
               ) : null}
-              <div className="mo-host-resize mo-host-resize-left" role="separator" aria-orientation="vertical" onPointerDown={(event) => beginResize('right', event)} />
+              <div
+                className="mo-host-resize mo-host-resize-left"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={ui('morrow.host.resizeRight')}
+                aria-valuemin={HOST_SIZE_LIMITS.right.min}
+                aria-valuemax={HOST_SIZE_LIMITS.right.max}
+                aria-valuenow={layout.sizes.right}
+                aria-valuetext={`${String(layout.sizes.right)} px`}
+                title={ui('morrow.host.resizeRight')}
+                onPointerDown={(event) => beginResize('right', event)}
+              />
               <DockTabs
                 dock="right"
                 ids={layout.right}
@@ -935,7 +955,18 @@ export function MorrowHostShell({
 
           {!compact && layout.bottomOpen && layout.bottom.length > 0 ? (
             <section className="mo-host-bottom" aria-label={ui('morrow.host.bottom')}>
-              <div className="mo-host-resize mo-host-resize-top" role="separator" aria-orientation="horizontal" onPointerDown={(event) => beginResize('bottom', event)} />
+              <div
+                className="mo-host-resize mo-host-resize-top"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label={ui('morrow.host.resizeBottom')}
+                aria-valuemin={HOST_SIZE_LIMITS.bottom.min}
+                aria-valuemax={HOST_SIZE_LIMITS.bottom.max}
+                aria-valuenow={layout.sizes.bottom}
+                aria-valuetext={`${String(layout.sizes.bottom)} px`}
+                title={ui('morrow.host.resizeBottom')}
+                onPointerDown={(event) => beginResize('bottom', event)}
+              />
               <DockTabs
                 dock="bottom"
                 ids={layout.bottom}
@@ -953,9 +984,36 @@ export function MorrowHostShell({
           ) : null}
 
           {!compact && showLeftResize(layout) ? (
-            <div className="mo-host-resize mo-host-resize-right" role="separator" aria-orientation="vertical" onPointerDown={(event) => beginResize('left', event)} />
+            <div
+              className="mo-host-resize mo-host-resize-right"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={ui('morrow.host.resizeLeft')}
+              aria-valuemin={HOST_SIZE_LIMITS.left.min}
+              aria-valuemax={HOST_SIZE_LIMITS.left.max}
+              aria-valuenow={layout.sizes.left}
+              aria-valuetext={`${String(layout.sizes.left)} px`}
+              title={ui('morrow.host.resizeLeft')}
+              onPointerDown={(event) => beginResize('left', event)}
+            />
           ) : null}
         </div>
+
+        {resizeHint !== null ? (
+          <div
+            className="mo-host-size-hint"
+            style={{
+              left: Math.min(resizeHint.x + 14, Math.max(8, window.innerWidth - 96)),
+              top: Math.min(resizeHint.y + 14, Math.max(8, window.innerHeight - 32)),
+            }}
+            aria-hidden="true"
+          >
+            <span className="mo-host-size-hint-axis">
+              {resizeHint.dock === 'bottom' ? '↕' : '↔'}
+            </span>
+            {resizeHint.size} px
+          </div>
+        ) : null}
 
         {pendingApproval !== null && onDecideApproval !== undefined ? (
           <ApprovalDialog
@@ -1028,4 +1086,11 @@ export function MorrowHostShell({
 /** The left grip only exists when the left rail is in flow. */
 function showLeftResize(layout: HostLayoutState): boolean {
   return layout.sizes.left > 0;
+}
+
+interface ResizeHint {
+  dock: HostDock | 'left';
+  size: number;
+  x: number;
+  y: number;
 }
