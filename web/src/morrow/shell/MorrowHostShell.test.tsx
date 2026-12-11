@@ -100,6 +100,37 @@ describe('MorrowHostShell retry prompt', () => {
     view.unmount();
   });
 
+  it('closes the active panel from its own tab button', () => {
+    const view = mountHost(null);
+    const coding = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset')).find(
+      (node) => node.textContent === '编程',
+    );
+    interact(() => coding?.click());
+    expect(view.container.querySelector('[data-panel="files"]')).not.toBeNull();
+    const active = view.container.querySelector<HTMLElement>('.mo-host-tab.is-active');
+    const close = active?.querySelector<HTMLButtonElement>('.mo-host-tab-close');
+    expect(close?.getAttribute('aria-label')).toBe('关闭');
+    interact(() => close?.click());
+    expect(view.container.querySelector('[data-panel="files"]')).toBeNull();
+    view.unmount();
+  });
+
+  it('moves between panel tabs with the arrow keys', () => {
+    const view = mountHost(null);
+    const coding = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset')).find(
+      (node) => node.textContent === '编程',
+    );
+    interact(() => coding?.click());
+    const active = view.container.querySelector<HTMLElement>('.mo-host-tab.is-active');
+    const tab = active?.querySelector<HTMLButtonElement>('.mo-host-tab-main');
+    interact(() => {
+      tab?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    const next = view.container.querySelector('.mo-host-tab.is-active');
+    expect(next?.textContent).toContain('改动');
+    view.unmount();
+  });
+
   it('opens the browser preview from the panel menu', () => {
     window.localStorage.clear();
     const view = mountHost(null);

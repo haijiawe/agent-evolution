@@ -8,7 +8,12 @@
 // 面板内容全部复用已有组件；宿主只负责 chrome（标签、拖拽、尺寸、预设、
 // 面板菜单）。面板自己的标题栏在宿主里隐藏，避免一个面板两条标题。
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, DragEvent as ReactDragEvent, JSX, PointerEvent as ReactPointerEvent } from 'react';
+import type {
+  CSSProperties,
+  DragEvent as ReactDragEvent,
+  JSX,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 import { MorrowTitlebar } from './MorrowTitlebar';
 import { MorrowSidebar } from './MorrowSidebar';
 import { MorrowPalette } from './MorrowPalette';
@@ -182,6 +187,14 @@ function panelGlyph(id: HostPanelId): string {
   return HOST_PANELS.find((panel) => panel.id === id)?.glyph ?? '·';
 }
 
+function hostTabId(dock: HostDock, id: HostPanelId): string {
+  return `mo-host-tab-${dock}-${id}`;
+}
+
+function hostPanelDomId(dock: HostDock, id: HostPanelId): string {
+  return `mo-host-panel-${dock}-${id}`;
+}
+
 function presetLabel(preset: HostLayoutState['preset']): string {
   return preset === 'custom' ? ui('morrow.host.custom') : ui(HOST_PRESET_LABEL_KEYS[preset]);
 }
@@ -278,13 +291,10 @@ function DockTabs({
       {ids.map((id) => {
         const selected = id === active;
         return (
-          <button
+          <div
             key={id}
-            type="button"
-            role="tab"
+            role="presentation"
             className={'mo-host-tab' + (selected ? ' is-active' : '')}
-            aria-selected={selected}
-            title={ui('morrow.host.dragHint')}
             draggable
             onDragStart={(event) => onDragStart(event, id)}
             onDragEnd={onDragEnd}
@@ -293,24 +303,51 @@ function DockTabs({
               event.stopPropagation();
               onDrop(event, dock, id);
             }}
-            onClick={() => onActivate(id)}
           >
-            <span className="mo-host-tab-glyph" aria-hidden="true">{panelGlyph(id)}</span>
-            <span className="mo-host-tab-label mo-truncate">{panelLabel(id)}</span>
-            <span
+            <button
+              type="button"
+              role="tab"
+              id={hostTabId(dock, id)}
+              className="mo-host-tab-main"
+              aria-selected={selected}
+              tabIndex={selected ? 0 : -1}
+              title={ui('morrow.host.dragHint')}
+              onClick={() => onActivate(id)}
+              onKeyDown={(event) => {
+                const index = ids.indexOf(id);
+                let nextIndex = -1;
+                if (event.key === 'ArrowRight') nextIndex = (index + 1) % ids.length;
+                else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + ids.length) % ids.length;
+                else if (event.key === 'Home') nextIndex = 0;
+                else if (event.key === 'End') nextIndex = ids.length - 1;
+                if (nextIndex < 0) return;
+                event.preventDefault();
+                const next = ids[nextIndex];
+                if (next === undefined) return;
+                onActivate(next);
+                window.requestAnimationFrame(() => {
+                  document.getElementById(hostTabId(dock, next))?.focus();
+                });
+              }}
+            >
+              <span className="mo-host-tab-glyph" aria-hidden="true">{panelGlyph(id)}</span>
+              <span className="mo-host-tab-label mo-truncate">{panelLabel(id)}</span>
+            </button>
+            <button
+              type="button"
               className="mo-host-tab-close"
-              role="button"
-              tabIndex={-1}
+              tabIndex={selected ? 0 : -1}
               aria-label={ui('morrow.host.close')}
               title={ui('morrow.host.close')}
+              onDragStart={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
                 onClose(id);
               }}
             >
               ×
-            </span>
-          </button>
+            </button>
+          </div>
         );
       })}
       <button
@@ -648,7 +685,15 @@ export function MorrowHostShell({
       {ids.map((id) => {
         if (id !== active && !visited.has(id)) return null;
         return (
-          <div key={id} className="mo-host-panel" hidden={id !== active} data-panel={id}>
+          <div
+            key={id}
+            className="mo-host-panel"
+            id={hostPanelDomId(dock, id)}
+            role="tabpanel"
+            aria-labelledby={hostTabId(dock, id)}
+            hidden={id !== active}
+            data-panel={id}
+          >
             {renderPanel(id)}
           </div>
         );

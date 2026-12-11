@@ -525,11 +525,9 @@
 
 .mo-host-tab {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  align-items: stretch;
   max-width: 190px;
   height: 100%;
-  padding: 0 8px 0 9px;
   border: 0;
   border-right: 1px solid var(--line);
   color: var(--text-3);
@@ -538,6 +536,21 @@
   font-size: 11px;
   white-space: nowrap;
   cursor: grab;
+}
+
+.mo-host-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 9px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+  cursor: inherit;
 }
 
 .mo-host-tab:hover {
@@ -575,16 +588,36 @@
   width: 15px;
   height: 15px;
   flex: 0 0 auto;
+  align-self: center;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
   border-radius: 3px;
   color: var(--text-3);
+  background: transparent;
+  font-family: var(--font-ui);
   font-size: 12px;
   line-height: 1;
-  opacity: 0.55;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.mo-host-tab:hover .mo-host-tab-close,
+.mo-host-tab.is-active .mo-host-tab-close,
+.mo-host-tab-close:focus-visible {
+  opacity: 0.7;
 }
 
 .mo-host-tab-close:hover {
   color: var(--text);
   background: var(--surface-active);
+  opacity: 1;
+}
+
+.mo-host-tab-close:focus-visible {
+  outline: 1px solid var(--gold);
+  outline-offset: 1px;
   opacity: 1;
 }
 
@@ -1025,6 +1058,31 @@ body.mo-host-resizing {
 
 .mo-host-files .wb-view-label {
   display: none;
+}
+
+/* 宿主已经有独立的「搜索」页签，文件面板里再放一条工作区搜索只会把树往下推。
+   已经开着的搜索结果仍保留，读者不会因为换到宿主就丢掉答案。 */
+.mo-host-files .wb-search-form {
+  display: none;
+}
+
+.mo-host-files .wb-search:not(:has(.wb-search-results, .wb-empty)) {
+  display: none;
+}
+
+/* 右栏只有 420px：把工作台工具栏压到一行，给文件树和编辑区多留一行代码。 */
+.mo-host-files .wb-tools {
+  min-height: 32px;
+  padding: 3px 6px;
+  gap: 2px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.mo-host-files .wb-tools .button {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 10px;
 }
 
 .mo-host-files {
